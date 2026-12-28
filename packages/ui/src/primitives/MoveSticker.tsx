@@ -10,6 +10,7 @@ export function MoveSticker({
   to,
   mine,
   passkey = false,
+  brief = false,
   className,
   ...rest
 }: {
@@ -18,10 +19,22 @@ export function MoveSticker({
   readonly mine: boolean;
   /** It waits for the passkey of this viewer. */
   readonly passkey?: boolean;
+  /** Only its sign, beside a name that needs the room. The caller says the words to a screen reader. */
+  readonly brief?: boolean;
 } & HTMLAttributes<HTMLSpanElement>) {
   return (
     <span {...rest} className={cx("pending-sticker", mine && "mine", className)}>
-      {to === null ? (
+      {brief ? (
+        mine ? (
+          passkey ? (
+            "🔑"
+          ) : (
+            "⏳"
+          )
+        ) : (
+          "✋"
+        )
+      ) : to === null ? (
         waitTag(mine)
       ) : (
         <>

@@ -57,7 +57,7 @@ describe("roomsAndCards", () => {
     expect([pi.health, pi.line]).toEqual(["problem", "Offline"]);
     const photos = cards.find((card) => card.id === "photos")!;
     expect([photos.health, photos.line, photos.on?.name]).toEqual([
-      "problem",
+      "attention",
       "Its machine is offline",
       "pi",
     ]);

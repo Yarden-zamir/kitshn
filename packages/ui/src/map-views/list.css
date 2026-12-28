@@ -20,7 +20,6 @@
 }
 /* Framed like the Map, Activity and Health. A phone needs the width. */
 .list-view.columns {
-  margin: 6px 8px 8px;
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
   overflow: clip;
@@ -66,13 +65,19 @@
   }
 }
 .list-jump-item {
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
   min-width: 11rem;
+  & .list-count {
+    margin-inline-start: auto;
+    padding-inline-start: 16px;
+  }
 }
 .list-rooms {
+  /* The hidden texts for screen readers stay inside. Without it they make the page itself scroll. */
+  position: relative;
   flex: 1;
   min-height: 0;
 }
@@ -401,7 +406,7 @@
   overflow: hidden;
   font-size: 1.1rem;
   color: #19191b;
-  background: color-mix(in srgb, var(--rc) 55%, #fff);
+  background: color-mix(in srgb, var(--rc, var(--stone)) 55%, #fff);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
   & > .icon {
@@ -427,6 +432,7 @@
   }
 }
 .list-check {
+  border-color: var(--muted);
   background: var(--surface);
   &.on {
     background: var(--accent);
@@ -466,6 +472,13 @@
     font-weight: 700;
     color: var(--ink);
   }
+}
+/* What to fix now is read to its end, also in a narrow column. */
+.columns .list-line.loud .clip {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
 }
 .list-led {
   flex: none;
@@ -631,9 +644,11 @@ span.list-waits .pending-sticker {
   & strong {
     flex: 1;
     text-align: center;
+    white-space: nowrap;
   }
   & small {
     display: block;
+    white-space: normal;
     font-weight: 400;
     color: var(--muted);
   }
@@ -706,16 +721,16 @@ body:has(.list-bar) {
 .view-menu .create-item {
   width: 100%;
 }
-/* The hint of the switch, once on each device. */
+/* The hint of the switch, once on each device. A row of its own under the topbar, so it covers nothing. */
 .view-hint {
-  position: absolute;
-  z-index: 42;
-  top: calc(100% + 9px);
-  left: 0;
+  position: relative;
+  flex: none;
+  align-self: flex-start;
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: min(20rem, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  margin: 12px 12px 4px;
   padding: 6px 6px 6px 12px;
   font-size: 0.85rem;
   font-weight: 600;
@@ -724,6 +739,7 @@ body:has(.list-bar) {
   border: var(--bw) solid #19191b;
   border-radius: var(--r-card);
   box-shadow: var(--shadow);
+  /* It points at the first tab. */
   &::before {
     content: "";
     position: absolute;
@@ -737,9 +753,6 @@ body:has(.list-bar) {
     border-bottom: 0;
     rotate: 45deg;
   }
-}
-.view-nav {
-  position: relative;
 }
 .view-menu .create-item .icon:last-child:not(:first-child) {
   margin-inline-start: auto;

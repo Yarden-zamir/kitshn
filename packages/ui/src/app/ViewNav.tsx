@@ -15,8 +15,6 @@ interface ViewNavProps {
     readonly views: readonly ViewEntry[];
     readonly current: ViewEntry;
     readonly choose: (id: string) => void;
-    /** Closes the hint for good. null: it does not show. */
-    readonly closeHint: (() => void) | null;
   };
   readonly current: ViewId;
   readonly onSelect: (view: ViewId) => void;
@@ -88,17 +86,6 @@ export function ViewNav({ rooms, current, onSelect, inbox, health, disabled }: V
           </button>
         );
       })}
-      {rooms.closeHint !== null && current === "map" && choice === null && (
-        <div className="view-hint" role="note">
-          <span>
-            Your Rooms as a {rooms.current.name.toLowerCase()}. Tap here for the{" "}
-            {rooms.views.find(({ id }) => id !== rooms.current.id)?.name}.
-          </span>
-          <Button size="sm" icon aria-label="Close the hint" onClick={rooms.closeHint}>
-            ✕
-          </Button>
-        </div>
-      )}
       {choice && (
         <MenuPopover
           label="Show the Rooms as"
@@ -121,5 +108,28 @@ export function ViewNav({ rooms, current, onSelect, inbox, health, disabled }: V
         />
       )}
     </nav>
+  );
+}
+
+/** Once on each phone: that the first tab offers another view. */
+export function ViewHint({
+  views,
+  current,
+  onClose,
+}: {
+  readonly views: readonly ViewEntry[];
+  readonly current: ViewEntry;
+  readonly onClose: () => void;
+}) {
+  return (
+    <div className="view-hint" role="note">
+      <span>
+        Your Rooms as a {current.name.toLowerCase()}. Tap “{current.name}” again for the{" "}
+        {views.find(({ id }) => id !== current.id)?.name}.
+      </span>
+      <Button size="sm" icon aria-label="Close the hint" onClick={onClose}>
+        ✕
+      </Button>
+    </div>
   );
 }

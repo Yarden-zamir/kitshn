@@ -175,7 +175,7 @@ import { useHealth } from "../views/useHealth.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
 import { CardWaits } from "../rooms/CardWaits.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
-import { ViewNav } from "./ViewNav.tsx";
+import { ViewHint, ViewNav } from "./ViewNav.tsx";
 import {
   MAP_ROUTE,
   VIEWS,
@@ -1429,10 +1429,6 @@ export function App({
               views: ROOM_VIEWS,
               current: roomsView,
               choose: chooseView,
-              closeHint:
-                isPhoneDevice() && !knowsViews && ready !== null
-                  ? () => writeUiPrefs({ knowsViews: true })
-                  : null,
             }}
             current={route.view}
             onSelect={selectView}
@@ -1522,6 +1518,13 @@ export function App({
             </Button>
           </Tooltip>
         </header>
+        {isPhoneDevice() && !knowsViews && ready !== null && route.view === "map" && (
+          <ViewHint
+            views={ROOM_VIEWS}
+            current={roomsView}
+            onClose={() => writeUiPrefs({ knowsViews: true })}
+          />
+        )}
         <ReloadPrompt reload={reloadPage} />
         <OpenPrompt show={showInPlace} />
         {snapshot?.pageStop && (

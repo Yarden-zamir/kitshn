@@ -56,6 +56,17 @@ describe("what a card says", () => {
     expect(dot("riffle")).toBe("list-led attention");
   });
 
+  it("is never louder than Health: as many cards to fix now as the Health tab counts", async () => {
+    await renderApp();
+    await userEvent.click(screen.getByRole("button", { name: "Fold all" }));
+    const red = [...document.querySelectorAll(".list-sums .list-led.problem")].reduce(
+      (sum, dot) => sum + Number.parseInt(dot.parentElement!.textContent!, 10),
+      0,
+    );
+    expect(red).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: `Health, ${red} need attention` })).toBeTruthy();
+  });
+
   it("shows no state where nothing watches the card, and never repeats the name", async () => {
     await renderApp();
     expect([dot("notes-page"), line("notes-page")]).toEqual(["", "File"]);
@@ -141,6 +152,25 @@ describe.each(["map", "list"])("the frame around the view %s", (view) => {
     const { call } = await menu("Delete card", "riffle");
     expect(await screen.findByRole("dialog", { name: /riffle/ })).toBeTruthy();
     expect(call.mock.calls.map(([name]) => name)).not.toContain("card.delete");
+  });
+});
+
+describe("the panel of several picked cards", () => {
+  const picks = async () => {
+    await renderApp();
+    await userEvent.click(screen.getByRole("button", { name: "Select" }));
+    await userEvent.click(row("pi"));
+    await userEvent.click(row("studio"));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    return screen.findByRole("dialog", { name: "2 cards selected" });
+  };
+
+  it("leaves them picked when it closes without a change", async () => {
+    const panel = await picks();
+    await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("toolbar", { name: "Selection" }).textContent).toContain("2 selected");
+    expect(picked()).toEqual(["pi", "studio"]);
   });
 });
 

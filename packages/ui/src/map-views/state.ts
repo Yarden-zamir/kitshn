@@ -248,7 +248,8 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       issue?.when === "now"
         ? ["problem", issueText(issue)]
         : down?.kind === "machine_offline" && workloadDriver(card) !== null
-          ? ["problem", "Its machine is offline"]
+          ? // Health says it once, on the machine. Red here too would count one problem twice.
+            ["attention", "Its machine is offline"]
           : issue
             ? ["attention", issueText(issue)]
             : waits !== null

@@ -153,28 +153,39 @@ function Waits({
   pending,
   to,
   here,
+  brief,
   onOpen,
 }: {
   readonly pending: ViewPending;
   readonly to: string | null;
   /** It stands where it wants to go, and not where it is. */
   readonly here?: boolean;
+  /** Beside the name of a Folder, which needs the room: only the sign, and the words for a screen reader. */
+  readonly brief?: boolean;
   readonly onOpen: (request: ViewRequest) => void;
 }) {
   const { askId } = pending;
   const sticker =
     pending.toRoomId === null ? (
       <span className="pending-sticker mark">
-        {pending.waits === "passkey" ? "🔑" : "⏳"} <span className="clip">{pending.label}</span>
+        {pending.waits === "passkey" ? "🔑" : "⏳"}
+        {!brief && <span className="clip">{pending.label}</span>}
       </span>
     ) : (
       <MoveSticker
         to={here || pending.mayAnswer ? null : to}
         mine={!pending.mayAnswer}
         passkey={pending.waits === "passkey"}
+        brief={brief}
       />
     );
-  if (askId === null) return <span className="list-waits">{sticker}</span>;
+  if (askId === null)
+    return (
+      <span className="list-waits">
+        {sticker}
+        {brief && <span className="sr-only">{pending.label}</span>}
+      </span>
+    );
   return (
     <button
       type="button"
@@ -342,6 +353,8 @@ export function ListView({ state, ask }: ViewProps) {
 
   const [picking, setPicking] = useState<ReadonlySet<CardId> | null>(null);
   const [jump, setJump] = useState<MenuAnchor | null>(null);
+  /** Where the picked cards were when their panel opened. null: it is closed. */
+  const [grouped, setGrouped] = useState<string | null>(null);
 
   // --- what shows -------------------------------------------------------------------------------------------
   const found = useMemo(() => (search === null ? null : new Set(search.cards)), [search]);
@@ -402,6 +415,20 @@ export function ListView({ state, ask }: ViewProps) {
 
   // --- selection --------------------------------------------------------------------------------------------
   const selected = useMemo(() => picking ?? new Set(state.selected), [picking, state.selected]);
+  const placesOf = (ids: Iterable<CardId>) =>
+    JSON.stringify([...ids].map((id) => [id, cardById.get(id)?.roomId ?? null]));
+  // The panel of the picked cards leaves cards out, and closes. What is picked follows it, and stays when it closed with
+  // every card where it was.
+  if (grouped !== null && picking !== null) {
+    const inPanel = state.selected;
+    if (inPanel.length === 0) {
+      setGrouped(null);
+      if (placesOf(picking) !== grouped) setPicking(null);
+    } else if (inPanel.length !== picking.size && inPanel.every((id) => picking.has(id))) {
+      setPicking(new Set(inPanel));
+      setGrouped(placesOf(inPanel));
+    }
+  } else if (grouped !== null) setGrouped(null);
   const anchor = useRef<CardId | null>(null);
   /** The cards in the order of the screen, for a range with Shift. */
   const order = () =>
@@ -578,8 +605,15 @@ export function ListView({ state, ask }: ViewProps) {
   useLayoutEffect(() => {
     const box = root.current;
     if (state.openCard === null || !box) return;
-    const target = box.querySelector<HTMLElement>(`[data-card="${CSS.escape(state.openCard)}"]`);
-    if (target) reveal(target, box, { bottom: covered.bottom });
+    const { openCard } = state;
+    const aim = () => {
+      const target = box.querySelector<HTMLElement>(`[data-card="${CSS.escape(openCard)}"]`);
+      if (target) reveal(target, box, { bottom: covered.bottom });
+    };
+    // The room that the panel takes changes the size of the List, which then aims again: at this card, and not back at
+    // the place of the last visit. A screen reader presses with no pointer, so nothing else said that somebody is here.
+    settle.current = aim;
+    aim();
   }, [state.openCard, covered.right, covered.bottom]);
 
   // --- drawing ----------------------------------------------------------------------------------------------
@@ -672,6 +706,7 @@ export function ListView({ state, ask }: ViewProps) {
         {room.pending !== null && (
           <Waits
             pending={room.pending}
+            brief
             to={room.pending.toRoomId === null ? null : (roomById.get(room.pending.toRoomId)?.name ?? null)}
             onOpen={acts.ask}
           />
@@ -751,7 +786,9 @@ export function ListView({ state, ask }: ViewProps) {
             data-stop="more"
             onClick={() => setKept((current) => ({ ...current, full: toggled(current.full, room.id) }))}
           >
-            {kept.full.has(room.id) ? `Show the first ${FIRST_CARDS}` : `Show all ${own.length}`}
+            {kept.full.has(room.id)
+              ? `Show the first ${FIRST_CARDS}`
+              : `Show ${own.length - rows.length} more`}
           </button>
         )}
         {waits + own.length + folders.length === 0 && (
@@ -873,7 +910,9 @@ export function ListView({ state, ask }: ViewProps) {
       </div>
       {picking !== null && (
         <div className="list-bar" role="toolbar" aria-label="Selection">
-          <Button onClick={() => setPicking(null)}>Cancel</Button>
+          <Button icon aria-label="Cancel" onClick={() => setPicking(null)}>
+            ✕
+          </Button>
           <strong aria-live="polite">
             {picking.size > 0 ? `${picking.size} selected` : look.touch ? "Tap cards" : "Press cards"}
             {!look.touch && <small>Next time, hold ⌘, Ctrl or Shift and press a card</small>}
@@ -887,8 +926,8 @@ export function ListView({ state, ask }: ViewProps) {
               if (only !== undefined)
                 void ask({ ask: "menu", of: { cardId: only }, at: { x: at.left, y: at.top } });
               else {
+                setGrouped(placesOf(picking));
                 void ask({ ask: "select", cardIds: [...picking] });
-                setPicking(null);
               }
             }}
           >
