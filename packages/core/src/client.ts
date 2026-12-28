@@ -41,6 +41,7 @@ export * from "./session.ts";
 export * from "./size.ts";
 export * from "./json-schema.ts";
 export * from "./health.ts";
+export * from "./ssh-install.ts";
 export * from "./machine-copies.ts";
 export * from "./returned.ts";
 export * from "./http-rules.ts";

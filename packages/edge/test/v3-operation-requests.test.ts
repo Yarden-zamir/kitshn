@@ -1316,6 +1316,7 @@ function machine({ sql, hooks, run, allow, action }: Awaited<ReturnType<typeof s
       return { code: 0, signal: null, stdout: "", stderr: "", truncated: false };
     },
     osUser: () => "shop",
+    sshAgain: () => null,
     checksInput: () => state.checks,
     scriptProblem: () => state.scripts,
     inject: async () => {

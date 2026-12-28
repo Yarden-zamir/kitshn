@@ -265,6 +265,7 @@ const runtime = {
     host: "kit.example.com",
     connected: () => true,
     osUser: () => "kitshn",
+    sshAgain: () => null,
     sshCertificate: async () => "cert",
     update: () => ({ why: "open", since: 1, count: 1, open: [{ jobId: "j1" }] }),
     closeForUpdate: () => true,

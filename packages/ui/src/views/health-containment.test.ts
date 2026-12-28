@@ -120,6 +120,27 @@ describe("issue kinds", () => {
   });
 });
 
+it("lists every machine whose SSH waits for its command in one place, each with the command (K-638)", () => {
+  const again = { command: "sudo /home/sam/.local/bin/kitshn ssh install" };
+  const ssh = (machines: Record<string, PlaceLive>) =>
+    healthIssues(input({ liveMachines: machines })).filter(({ kind }) => kind === "machine_ssh");
+  expect(ssh({ attic: live(), studio: live({ sshReady: false }) })).toEqual([]);
+  expect(ssh({ attic: live({ sshAgain: again }) })).toMatchObject([
+    { cardId: "attic", text: "SSH waits for one command." },
+  ]);
+  const [both, ...more] = ssh({
+    attic: live({ sshAgain: again }),
+    studio: live({ sshAgain: { windows: true } }),
+  });
+  expect(more).toEqual([]);
+  expect(both).toMatchObject({ cardId: null, text: "SSH waits for one command on each of them." });
+  expect(both!.facts.map(([, command]) => command)).toEqual([
+    "kitshn run attic -- sudo -n /home/sam/.local/bin/kitshn ssh install",
+    "sudo /home/sam/.local/bin/kitshn ssh install",
+    expect.stringContaining('kitshn.exe" ssh install'),
+  ]);
+});
+
 describe("containment checks", () => {
   it("flags a 4.6 machine that shares its unchecked mesh between Compose apps and host tools", () => {
     const issues = healthIssues(input({ liveMachines: demoLiveMachines() }));

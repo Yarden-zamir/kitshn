@@ -73,6 +73,28 @@ export async function newSshCa(): Promise<StoredCa> {
   return { pkcs8: base64(pkcs8), publicKey: base64(raw) };
 }
 
+/** What comes before the 32 bytes of an Ed25519 private key in PKCS #8. */
+const PKCS8_ED25519 = unbase64("MC4CAQAwBQYDK2VwBCIEIA==");
+
+/**
+ * The CA of one machine (K-638). Its key comes from the stored one and the card of the machine, so there is nothing more
+ * to keep, and a certificate for one machine says nothing on another. The stored key itself signs no certificate.
+ */
+export async function machineCa(stored: StoredCa, placeId: string): Promise<StoredCa> {
+  const seed = await crypto.subtle.importKey("raw", unbase64(stored.pkcs8), "HKDF", false, ["deriveBits"]);
+  const info = encoder.encode(`kitshn ssh user ca\n${placeId}`);
+  const own = await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info },
+    seed,
+    256,
+  );
+  const pkcs8 = concat([PKCS8_ED25519, new Uint8Array(own)]);
+  const key = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, ["sign"]);
+  const { x } = (await crypto.subtle.exportKey("jwk", key)) as JsonWebKey;
+  const publicKey = x!.replaceAll("-", "+").replaceAll("_", "/").padEnd(44, "=");
+  return { pkcs8: base64(pkcs8), publicKey };
+}
+
 /** The OpenSSH public key line of the CA, for `TrustedUserCAKeys`. */
 export const caPublicLine = (ca: StoredCa) =>
   `${ED25519} ${base64(ed25519Blob(unbase64(ca.publicKey)))} kitshn`;
