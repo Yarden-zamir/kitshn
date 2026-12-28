@@ -51,10 +51,16 @@ export function contextPreflight(
     if (zones.length > 0 && ingressOf(app) !== "lan")
       for (const { field, host } of hostnames(app)) {
         if (insideZones(host.replaceAll("{pr}", "1"), zones)) continue;
-        const text = `${key}.${field}: ${host} is outside the zones of this kitshn (${zones.join(", ")}). Add its domain under Settings → Infrastructure, use a name in one of these zones, or set ingress: "lan" on a machine app whose DNS lives elsewhere.`;
-        // A preview always makes a new card. An existing card may already serve only on the LAN.
-        if (cardId === null || field === "previews.hostname") errors.push(text);
-        else warnings.push(`${text} The deploy refuses it unless ${cardId} already serves only on the LAN.`);
+        const outside = `${key}.${field}: ${host} is outside the domains of this kitshn (${zones.join(", ")}).`;
+        const otherwise = `Or use a name in one of these domains, or set ingress: "lan" on a machine app whose DNS lives elsewhere.`;
+        const add = `kitshn domains add ${host.replaceAll("{pr}", "1")}`;
+        // A preview gets no new domain by itself.
+        if (field === "previews.hostname")
+          errors.push(`${outside} Add its domain first: ${add}. ${otherwise}`);
+        else
+          warnings.push(
+            `${outside} The deploy asks an owner to add its domain, unless the app serves only on the LAN. To do that now: ${add}. ${otherwise}`,
+          );
       }
     const room = app.suggest?.room;
     if (cardId !== null || room === undefined) continue;

@@ -771,6 +771,27 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
   },
   {
+    name: "domains",
+    scope: "app",
+    group: "Publish & access",
+    summary: "show, check, add or remove the domains that kitshn publishes at",
+    server: true,
+    arity: [0, 2],
+    usage: ["domains [check|add|remove <domain|address>] [--json]"],
+    args: [
+      { values: ["check", "add", "remove"] },
+      { text: "a domain, or an address in it such as app.example.com" },
+    ],
+    flags: [{ name: "json", about: "print the answer of kitshn" }],
+    examples: ["kitshn domains", "kitshn domains add app.example.com --wait-for-approval 600"],
+    notes: [
+      "Without a share for it, an owner is asked. Exit 3: run the same command again after the yes.",
+      "Whoever asked may use the new domain for a day. deploy, publish, address and share ask for a missing domain by themselves.",
+      "If kitshn cannot do it, such as buying a domain, it says what a person has to do and where.",
+      "remove works only while nothing uses the domain.",
+    ],
+  },
+  {
     name: "limits",
     scope: "app",
     group: "Publish & access",

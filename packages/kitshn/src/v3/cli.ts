@@ -138,6 +138,7 @@ import { listReadiness, ready } from "./ready.ts";
 import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { address } from "./address.ts";
+import { domains, withDomains } from "./domains.ts";
 import { limits } from "./limits.ts";
 import { publish } from "./publish.ts";
 import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
@@ -2484,7 +2485,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       case "draft":
         return await discover(command, registering(client), mcp, io, rest, values);
       case "deploy":
-        return await deploy(asking, dir, values.app ?? null);
+        return await deploy(withDomains(asking), dir, values.app ?? null);
       case "apply":
         return await apply(withApprovals(asking, { resumes: true }), dir, values.app ?? null, values.machine);
       case "restart":
@@ -2515,7 +2516,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
       case "publish":
-        return await publish(asking, rest[0] ?? "", {
+        return await publish(withDomains(asking), rest[0] ?? "", {
           to: values.to,
           name: values.name,
           room: values.room,
@@ -2524,7 +2525,9 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
           json,
         });
       case "address":
-        return await address(asking, rest[0] ?? "", rest[1] ?? "", { json });
+        return await address(withDomains(asking), rest[0] ?? "", rest[1] ?? "", { json });
+      case "domains":
+        return await domains(target, rest, { json });
       case "limits":
         return await limits(
           target,
@@ -2539,8 +2542,8 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       case "share": {
         const port = portOf(rest[0] ?? "") ?? usage(SHARE_FILE);
         if (values.card !== undefined)
-          return await sharePort(target, port, values.card, required("hostname"));
-        return await shareEphemeral(target, {
+          return await sharePort(withApprovals(withDomains(asking)), port, values.card, required("hostname"));
+        return await shareEphemeral(withApprovals(withDomains(asking)), {
           port,
           ttl: values.ttl,
           room: values.room,

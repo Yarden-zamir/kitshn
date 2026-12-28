@@ -181,7 +181,7 @@ describe("check against the server's zones and Rooms", () => {
     expect(insideZones("noamzamir.com", ["example.com", "other.org"])).toBe(false);
   });
 
-  it("refuses a new app or preview outside the zones and allows names inside any zone", () => {
+  it("warns that a new app brings a new domain, refuses a preview outside the domains, and allows names inside any", () => {
     const result = contextPreflight(
       apps({
         web: { site: { output: "dist", hostname: ["web.example.com", "other.org", "noamzamir.com"] } },
@@ -194,12 +194,13 @@ describe("check against the server's zones and Rooms", () => {
       CONTEXT,
       {},
     );
-    expect(result.errors).toHaveLength(2);
-    expect(result.errors[0]).toContain(
-      "web.hostname: noamzamir.com is outside the zones of this kitshn (example.com, other.org)",
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("pr.previews.hostname: pr-{pr}.noamzamir.com");
+    expect(result.errors[0]).toContain("Add its domain first: kitshn domains add pr-1.noamzamir.com.");
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain(
+      "web.hostname: noamzamir.com is outside the domains of this kitshn (example.com, other.org). The deploy asks an owner to add its domain",
     );
-    expect(result.errors[1]).toContain("pr.previews.hostname: pr-{pr}.noamzamir.com");
-    expect(result.warnings).toEqual([]);
   });
 
   it("allows LAN hostnames anywhere and only warns for an existing card, which may already be LAN", () => {
@@ -214,8 +215,7 @@ describe("check against the server's zones and Rooms", () => {
     );
     expect(result.errors).toEqual([]);
     expect(result.warnings).toHaveLength(2);
-    expect(result.warnings[0]).toContain("unless docs already serves only on the LAN");
-    expect(result.warnings[1]).toContain("unless app-stored already serves only on the LAN");
+    for (const warning of result.warnings) expect(warning).toContain("unless the app serves only on the LAN");
   });
 
   it("checks no hostname when the server reports no zones", () => {
@@ -262,15 +262,17 @@ describe("check against the server's zones and Rooms", () => {
     expect(deployments.warnings[0]).toContain("the card goes to Deployments.");
   });
 
-  it("check --server fails on an out-of-zone hostname and only warns about the Room", async () => {
+  it("check --server warns about a new domain and about the Room", async () => {
     files({
       "kitshn.recipe.ts": recipe(
         '{ web: site({ output: "dist", hostname: "noamzamir.com", suggest: { room: "Sites" } }) }',
       ),
     });
-    expect(await cli(["check", "--server", "SERVER"])).toBe(EXIT.failed);
+    expect(await cli(["check", "--server", "SERVER"])).toBe(EXIT.ok);
     const text = err.join("\n");
-    expect(text).toContain("kitshn: web.hostname: noamzamir.com is outside the zones of this kitshn");
+    expect(text).toContain(
+      "kitshn: warning: web.hostname: noamzamir.com is outside the domains of this kitshn",
+    );
     expect(text).toContain('kitshn: warning: web.suggest.room: you see no Room "Sites"');
 
     err = [];

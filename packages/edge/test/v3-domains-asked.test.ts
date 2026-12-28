@@ -53,9 +53,9 @@ const yes = async (f: Fixture, combined: boolean, id: string) => {
   if (combined) return expect(await f.approve("owner", id)).toEqual({ accepted: true });
   const { review } = JSON.parse(await (await f.page("owner", id)).text()) as { review?: string };
   const answer = { askId: id, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(
-    await f.op("owner", "ask.answer", { ...answer, ...(review ? { review } : {}) }),
-  ).toMatchObject({ ok: true });
+  expect(await f.op("owner", "ask.answer", { ...answer, ...(review ? { review } : {}) })).toMatchObject({
+    ok: true,
+  });
 };
 const needs = (answer: Answer) => (answer.error as { needs?: NextStep } | undefined)?.needs;
 
@@ -106,7 +106,8 @@ describe.each([
   it("an agent who needs no approval for the app gets the call that asks for the domain, and goes on after it", () =>
     inside(combined, async (f) => {
       room(f);
-      const deploy = () => f.op("bot", "deploy.ensure_card", { ...app, cardId: "shop", suggest: { room: "Garden" } });
+      const deploy = () =>
+        f.op("bot", "deploy.ensure_card", { ...app, cardId: "shop", suggest: { room: "Garden" } });
       const refused = await deploy();
       expect(refused.error?.code).toBe("refused");
       expect(needs(refused)).toMatchObject({
