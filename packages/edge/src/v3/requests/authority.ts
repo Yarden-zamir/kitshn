@@ -106,7 +106,7 @@ export interface RequestAuthority {
   /** Check every held grant, proof, expiry and provider against the frozen row. */
   valid(review: Review, row: Row, answer: Answer): boolean;
   /** Whether signing out everywhere took this yes back. The same person can say it again. */
-  takenBack?(review: Review, answer: Answer): boolean;
+  takenBack?(answer: Answer): boolean;
   /** Match the remaining rows with the supplied reservations fixed. */
   feasible(review: Review): boolean;
   /** Whether this is who asked. An owner can give the leaf to another person later, and that one did not. */
