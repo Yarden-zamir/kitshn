@@ -238,6 +238,7 @@ it("gets nothing of a card that it may not see, from any part of the state", asy
   expect(whole).toMatchObject({ search: { text: SEARCH }, show: { roomId: "games" } });
   expect(whole.selected).toHaveLength(3);
   expect(got.search).toMatchObject({ text: null });
+  expect(got.search!.rooms.filter((id) => id !== "office")).toEqual([]);
   expect(got.selected.every((id) => cards.has(id))).toBe(true);
   expect([got.show, got.openCard !== null && !cards.has(got.openCard)]).toEqual([null, false]);
 });

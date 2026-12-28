@@ -36,6 +36,7 @@ import "./list.css";
 
 const PLACE = "list";
 const LONG_PRESS_MS = 450;
+const LATE_CLICK_MS = 350;
 /** A finger that moves this far scrolls, and presses nothing. */
 const TOUCH_SLOP = 8;
 /** A Room with more cards than this shows the first few, so no Room pushes all others away. */
@@ -135,6 +136,18 @@ function CardIcon({ icon }: { readonly icon: ViewIcon }) {
   );
 }
 
+/** `1 Room, 7 cards found`. */
+function foundWords({ cards, rooms }: NonNullable<ViewProps["state"]["search"]>, top: readonly ViewRoom[]) {
+  const named = top.filter((room) => rooms.includes(room.id)).length;
+  const folders = rooms.length - named;
+  const parts = [
+    ...(named > 0 ? [plural(named, "Room")] : []),
+    ...(folders > 0 ? [plural(folders, "Folder")] : []),
+    ...(cards.length > 0 || rooms.length === 0 ? [plural(cards.length, "card")] : []),
+  ];
+  return `${parts.join(", ")} found`;
+}
+
 /** A name with the part that the search found marked. */
 function Name({ name, find }: { readonly name: string; readonly find: string | null }) {
   const at = find === null ? -1 : name.toLowerCase().indexOf(find.toLowerCase());
@@ -152,29 +165,37 @@ function Name({ name, find }: { readonly name: string; readonly find: string | n
 function Waits({
   pending,
   to,
-  here,
+  brief,
   onOpen,
 }: {
   readonly pending: ViewPending;
   readonly to: string | null;
-  /** It stands where it wants to go, and not where it is. */
-  readonly here?: boolean;
+  /** Beside the name of a Folder, which needs the room: only the sign, and the words for a screen reader. */
+  readonly brief?: boolean | undefined;
   readonly onOpen: (request: ViewRequest) => void;
 }) {
   const { askId } = pending;
   const sticker =
     pending.toRoomId === null ? (
       <span className="pending-sticker mark">
-        {pending.waits === "passkey" ? "🔑" : "⏳"} <span className="clip">{pending.label}</span>
+        {pending.waits === "passkey" ? "🔑" : "⏳"}
+        {!brief && <span className="clip">{pending.label}</span>}
       </span>
     ) : (
       <MoveSticker
-        to={here || pending.mayAnswer ? null : to}
+        to={pending.mayAnswer ? null : to}
         mine={!pending.mayAnswer}
         passkey={pending.waits === "passkey"}
+        brief={brief === true}
       />
     );
-  if (askId === null) return <span className="list-waits">{sticker}</span>;
+  if (askId === null)
+    return (
+      <span className="list-waits">
+        {sticker}
+        {brief && <span className="sr-only">{pending.label}</span>}
+      </span>
+    );
   return (
     <button
       type="button"
@@ -183,6 +204,45 @@ function Waits({
       onClick={() => onOpen({ ask: "open-request", askId })}
     >
       {sticker}
+    </button>
+  );
+}
+
+/** What waits to come to this place. There is no card here yet, so a press anywhere on it opens the request. */
+function ComingRow({
+  icon,
+  name,
+  pending,
+  onOpen,
+}: {
+  readonly icon: ViewIcon;
+  readonly name: string;
+  readonly pending: ViewPending;
+  readonly onOpen: (request: ViewRequest) => void;
+}) {
+  const { askId } = pending;
+  const inside = (
+    <>
+      <CardIcon icon={icon} />
+      <span className="list-text">
+        <span className="list-name" dir="auto">
+          {name}
+        </span>
+      </span>
+      <MoveSticker to={null} mine={!pending.mayAnswer} />
+    </>
+  );
+  // A move of this tab is on its way and has no request.
+  if (askId === null) return <span className="list-row">{inside}</span>;
+  return (
+    <button
+      type="button"
+      className="list-row"
+      data-stop="request"
+      aria-label={`${name}, ${pending.label}: open the request`}
+      onClick={() => onOpen({ ask: "open-request", askId })}
+    >
+      {inside}
     </button>
   );
 }
@@ -266,8 +326,7 @@ const Row = memo(function Row(props: RowProps) {
           </span>
           {(line !== "" || card.isPublic) && (
             <span className={cx("list-line", card.health === "problem" && "loud")}>
-              {/* While it waits, the sticker is the state that counts. */}
-              {pending === null && card.health !== "unknown" && <i className={cx("list-led", card.health)} />}
+              {card.health !== "unknown" && <i className={cx("list-led", card.health)} />}
               {card.isPublic && <Icon name="globe" />}
               <span className="clip" dir="auto">
                 {line === "" ? "Public" : line}
@@ -278,7 +337,7 @@ const Row = memo(function Row(props: RowProps) {
         {card.running && <span className={cx("list-run", card.running.state)}>{card.running.label}</span>}
       </button>
       {pending !== null && <Waits pending={pending} to={to} onOpen={acts.ask} />}
-      {!picking && main !== null && pending === null && (
+      {!picking && main !== null && (
         <Button
           icon
           className="list-main"
@@ -321,6 +380,8 @@ export function ListView({ state, ask }: ViewProps) {
    * after the first drawing, and a phone can turn.
    */
   const settle = useRef<(() => void) | null>(null);
+  /** Where the List stood when a card opened, to go back there when it closes. A touch of the List forgets it. */
+  const before = useRef<{ readonly top: number; readonly left: number } | null>(null);
   useLayoutEffect(() => {
     const box = root.current;
     if (!box) return;
@@ -329,7 +390,10 @@ export function ListView({ state, ask }: ViewProps) {
     };
     settle.current = restore;
     restore();
-    const touched = () => (settle.current = null);
+    const touched = () => {
+      settle.current = null;
+      before.current = null;
+    };
     const events = ["wheel", "pointerdown", "keydown"] as const;
     for (const event of events) box.addEventListener(event, touched, { capture: true, passive: true });
     const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => settle.current?.());
@@ -340,12 +404,19 @@ export function ListView({ state, ask }: ViewProps) {
     };
   }, [first]);
 
-  const [picking, setPicking] = useState<ReadonlySet<CardId> | null>(null);
+  const [pickedNow, setPicking] = useState<ReadonlySet<CardId> | null>(null);
   const [jump, setJump] = useState<MenuAnchor | null>(null);
+  /** Where the picked cards were when their panel opened. null: it is closed. */
+  const [grouped, setGrouped] = useState<string | null>(null);
 
   // --- what shows -------------------------------------------------------------------------------------------
   const found = useMemo(() => (search === null ? null : new Set(search.cards)), [search]);
   const cardById = useMemo(() => new Map(state.cards.map((card) => [card.id, card])), [state.cards]);
+  /** A picked card can go while somebody picks more. */
+  const picking = useMemo(
+    () => (pickedNow === null ? null : new Set([...pickedNow].filter((id) => cardById.has(id)))),
+    [pickedNow, cardById],
+  );
   const roomById = useMemo(() => new Map(rooms.map((room) => [room.id, room])), [rooms]);
   const inRoom = useMemo(() => {
     const map = new Map<RoomId, ViewCard[]>();
@@ -362,7 +433,11 @@ export function ListView({ state, ask }: ViewProps) {
   const allIn = (room: ViewRoom) => [...foldersIn(room).flatMap(cardsIn), ...cardsIn(room)];
   // A Folder whose Room this viewer does not see stands on its own.
   const top = rooms.filter((room) => room.parentId === null || !roomById.has(room.parentId));
-  const shown = found === null ? top : top.filter((room) => allIn(room).length > 0);
+  /** The Rooms and Folders that the search finds by their own name, also empty ones. */
+  const named = new Set(search?.rooms);
+  const isFound = (room: ViewRoom) =>
+    found === null || named.has(room.id) || cardsIn(room).length > 0 || foldersIn(room).some(isFound);
+  const shown = top.filter(isFound);
 
   // The frame points at a card or a Room, for example the one of a link: what holds it opens first.
   const { show } = state;
@@ -400,8 +475,42 @@ export function ListView({ state, ask }: ViewProps) {
     return cards.filter((card, index) => index < FIRST_CARDS || card.id === state.openCard);
   };
 
+  /** Select goes on at the cards, and its end back at Select, because the pressed button leaves the page. */
+  const selectButton = useRef<HTMLButtonElement>(null);
+  const focusFirst = useRef(false);
+  const isPicking = picking !== null;
+  const wasPicking = useRef(false);
+  useLayoutEffect(() => {
+    const box = root.current;
+    if (isPicking && focusFirst.current && box) {
+      const { top: from } = box.getBoundingClientRect();
+      const rows = [...box.querySelectorAll<HTMLElement>("[data-card]")];
+      const next = rows.find((each) => each.getBoundingClientRect().top >= from) ?? rows[0];
+      next?.focus({ preventScroll: true });
+    }
+    // Not from a dialog or a card that has the focus.
+    const left = document.activeElement === null || document.activeElement === document.body;
+    if (!isPicking && wasPicking.current && left) selectButton.current?.focus({ preventScroll: true });
+    focusFirst.current = false;
+    wasPicking.current = isPicking;
+  }, [isPicking]);
+
   // --- selection --------------------------------------------------------------------------------------------
   const selected = useMemo(() => picking ?? new Set(state.selected), [picking, state.selected]);
+  const placesOf = (ids: Iterable<CardId>) =>
+    JSON.stringify([...ids].map((id) => [id, cardById.get(id)?.roomId ?? null]));
+  // The panel of the picked cards leaves cards out, and closes. What is picked follows it, and stays when it closed with
+  // every card where it was.
+  if (grouped !== null && picking !== null) {
+    const inPanel = state.selected;
+    if (inPanel.length === 0) {
+      setGrouped(null);
+      if (placesOf(picking) !== grouped) setPicking(null);
+    } else if (inPanel.length !== picking.size && inPanel.every((id) => picking.has(id))) {
+      setPicking(new Set(inPanel));
+      setGrouped(placesOf(inPanel));
+    }
+  } else if (grouped !== null) setGrouped(null);
   const anchor = useRef<CardId | null>(null);
   /** The cards in the order of the screen, for a range with Shift. */
   const order = () =>
@@ -445,6 +554,20 @@ export function ListView({ state, ask }: ViewProps) {
   /** A press that became something else, so the click that ends it opens nothing. */
   const spent = useRef(false);
   const press = useRef<{ readonly x: number; readonly y: number; readonly timer: number } | null>(null);
+  /**
+   * The click comes right after the press ends, or not at all, as after a drag to another Room. `late`: a browser can send
+   * the click of a finger a moment later.
+   */
+  const spend = (late: number) => {
+    spent.current = true;
+    const over = () => {
+      window.removeEventListener("pointerup", over, true);
+      window.removeEventListener("pointercancel", over, true);
+      setTimeout(() => (spent.current = false), late);
+    };
+    window.addEventListener("pointerup", over, true);
+    window.addEventListener("pointercancel", over, true);
+  };
   const endPress = () => {
     if (press.current !== null) clearTimeout(press.current.timer);
     press.current = null;
@@ -456,7 +579,7 @@ export function ListView({ state, ask }: ViewProps) {
       if (event.pointerType === "touch") {
         const timer = window.setTimeout(() => {
           press.current = null;
-          spent.current = true;
+          spend(LATE_CLICK_MS);
           anchor.current = card.id;
           setPicking((current) => new Set([...(current ?? NO_IDS), card.id]));
           navigator.vibrate?.(10);
@@ -471,7 +594,7 @@ export function ListView({ state, ask }: ViewProps) {
         name: cardIds.length === 1 ? card.name : plural(cardIds.length, "card"),
         // A drop where every card already is moves nothing.
         stays: (roomId) => cardIds.every((id) => cardById.get(id)?.roomId === roomId),
-        onLift: () => (spent.current = true),
+        onLift: () => spend(0),
       });
     },
     move(event: ReactPointerEvent<HTMLElement>) {
@@ -480,7 +603,8 @@ export function ListView({ state, ask }: ViewProps) {
     },
     end: endPress,
     click(card: ViewCard, event: ReactMouseEvent<HTMLElement>) {
-      if (spent.current) spent.current = false;
+      // A key and a screen reader press with no pointer (`detail` 0), so their click never belongs to the press before.
+      if (spent.current && event.detail !== 0) spent.current = false;
       else choose(card, event);
     },
     menu(card: ViewCard, event: ReactMouseEvent<HTMLElement>) {
@@ -549,6 +673,19 @@ export function ListView({ state, ask }: ViewProps) {
         }
         if (isHead && isOpen && (stacked || here.dataset["stop"] === "folder")) return foldHere();
         return go(here === heads[room] ? heads[room - 1] : heads[room]);
+      case "F10":
+      case "ContextMenu": {
+        if (event.key === "F10" && !event.shiftKey) return;
+        // Not every browser and system turns these keys into a menu of the focused element.
+        const spot = here.getBoundingClientRect();
+        const cardId = here.dataset["card"] as CardId | undefined;
+        const roomId = here.dataset["head"] as RoomId | undefined;
+        const of = cardId !== undefined ? { cardId } : roomId !== undefined ? { roomId } : null;
+        if (of === null || !exists(cardId ?? roomId ?? "")) return;
+        event.preventDefault();
+        void ask({ ask: "menu", of, at: { x: spot.left + 12, y: spot.bottom } });
+        return;
+      }
       case " ": {
         const card = cardById.get((here.dataset["card"] ?? "") as CardId);
         if (!card || !exists(card.id)) return;
@@ -577,9 +714,23 @@ export function ListView({ state, ask }: ViewProps) {
   }, [wanted, shownCard, shownRoom]);
   useLayoutEffect(() => {
     const box = root.current;
-    if (state.openCard === null || !box) return;
-    const target = box.querySelector<HTMLElement>(`[data-card="${CSS.escape(state.openCard)}"]`);
-    if (target) reveal(target, box, { bottom: covered.bottom });
+    if (!box) return;
+    const { openCard } = state;
+    if (openCard === null) {
+      if (before.current !== null)
+        [box.scrollTop, box.scrollLeft] = [before.current.top, before.current.left];
+      before.current = null;
+      return;
+    }
+    if (before.current === null) before.current = { top: box.scrollTop, left: box.scrollLeft };
+    const aim = () => {
+      const target = box.querySelector<HTMLElement>(`[data-card="${CSS.escape(openCard)}"]`);
+      if (target) reveal(target, box, { bottom: covered.bottom });
+    };
+    // The room that the panel takes changes the size of the List, which then aims again: at this card, and not back at
+    // the place of the last visit. A screen reader presses with no pointer, so nothing else said that somebody is here.
+    settle.current = aim;
+    aim();
   }, [state.openCard, covered.right, covered.bottom]);
 
   // --- drawing ----------------------------------------------------------------------------------------------
@@ -607,7 +758,7 @@ export function ListView({ state, ask }: ViewProps) {
     const count = (health: ViewHealth) => (closed ? all.filter((card) => card.health === health).length : 0);
     const bad = count("problem");
     const soon = count("attention");
-    const waiting = closed ? all.filter((card) => card.pending !== null).length : 0;
+    const waiting = closed ? [...all, ...foldersIn(room)].filter((each) => each.pending !== null).length : 0;
     const H = isFolder ? "h3" : "h2";
     const menuAt = (x: number, y: number) => void ask({ ask: "menu", of: { roomId: room.id }, at: { x, y } });
     return (
@@ -672,6 +823,7 @@ export function ListView({ state, ask }: ViewProps) {
         {room.pending !== null && (
           <Waits
             pending={room.pending}
+            brief
             to={room.pending.toRoomId === null ? null : (roomById.get(room.pending.toRoomId)?.name ?? null)}
             onOpen={acts.ask}
           />
@@ -698,15 +850,7 @@ export function ListView({ state, ask }: ViewProps) {
   /** What waits to come here: it shows pale, with the request behind it. */
   const coming = (key: string, icon: ViewIcon, name: string, pending: ViewPending) => (
     <li key={key} className="list-card coming">
-      <span className="list-row">
-        <CardIcon icon={icon} />
-        <span className="list-text">
-          <span className="list-name" dir="auto">
-            {name}
-          </span>
-        </span>
-      </span>
-      <Waits pending={pending} to={null} here onOpen={acts.ask} />
+      <ComingRow icon={icon} name={name} pending={pending} onOpen={acts.ask} />
     </li>
   );
 
@@ -716,14 +860,17 @@ export function ListView({ state, ask }: ViewProps) {
     const comingCards =
       found === null ? state.cards.filter((card) => card.pending?.toRoomId === room.id) : NO_CARDS;
     const comingFolders = found === null ? rooms.filter((each) => each.pending?.toRoomId === room.id) : [];
-    const folders = foldersIn(room).filter((each) => found === null || cardsIn(each).length > 0);
+    const folders = foldersIn(room).filter(isFound);
     const waits = comingCards.length + comingFolders.length;
     return (
       <>
         {folders.map((folder) => (
           <div
             key={folder.id}
-            className={cx("list-folder", lift?.over === folder.id && "over")}
+            className={cx(
+              "list-folder",
+              (lift?.over === folder.id || state.dropRoom === folder.id) && "over",
+            )}
             data-into={exists(folder.id) ? folder.id : undefined}
           >
             {head(folder)}
@@ -751,7 +898,9 @@ export function ListView({ state, ask }: ViewProps) {
             data-stop="more"
             onClick={() => setKept((current) => ({ ...current, full: toggled(current.full, room.id) }))}
           >
-            {kept.full.has(room.id) ? `Show the first ${FIRST_CARDS}` : `Show all ${own.length}`}
+            {kept.full.has(room.id)
+              ? `Show the first ${FIRST_CARDS}`
+              : `Show ${own.length - rows.length} more`}
           </button>
         )}
         {waits + own.length + folders.length === 0 && (
@@ -782,7 +931,7 @@ export function ListView({ state, ask }: ViewProps) {
         <div className="list-tools" role="toolbar" aria-label="List">
           {search !== null ? (
             <span className="muted" role="status">
-              {plural(search.cards.length, "card")} found
+              {foundWords(search, top)}
             </span>
           ) : (
             <button
@@ -801,7 +950,14 @@ export function ListView({ state, ask }: ViewProps) {
           )}
           <span className="grow" />
           {picking === null && state.cards.length > 1 && (
-            <Button size="sm" onClick={() => setPicking(new Set(state.selected))}>
+            <Button
+              ref={selectButton}
+              size="sm"
+              onClick={() => {
+                setPicking(new Set(state.selected));
+                focusFirst.current = true;
+              }}
+            >
               Select
             </Button>
           )}
@@ -840,7 +996,7 @@ export function ListView({ state, ask }: ViewProps) {
                   "list-section",
                   room.isPrivate && "private",
                   closed && "folded",
-                  lift?.over === room.id && "over",
+                  (lift?.over === room.id || state.dropRoom === room.id) && "over",
                 )}
                 style={colorOf(room)}
                 aria-label={`Room ${room.name}`}
@@ -853,13 +1009,14 @@ export function ListView({ state, ask }: ViewProps) {
           })}
         {search !== null && shown.length === 0 && (
           <div className="list-none" role="status">
-            <strong>{search.text === null ? "No card matches." : `No card matches “${search.text}”.`}</strong>
+            <strong>{search.text === null ? "Nothing matches." : `Nothing matches “${search.text}”.`}</strong>
             <Button size="sm" onClick={() => void ask({ ask: "clear-search" })}>
               Clear the search
             </Button>
           </div>
         )}
-        {search === null && nothing && (
+        {/* With no Room at all nothing is shared yet, and the page says so. */}
+        {search === null && nothing && rooms.length > 0 && (
           <div className="list-none">
             <strong>No cards yet.</strong>
             <span className="muted">
@@ -873,7 +1030,9 @@ export function ListView({ state, ask }: ViewProps) {
       </div>
       {picking !== null && (
         <div className="list-bar" role="toolbar" aria-label="Selection">
-          <Button onClick={() => setPicking(null)}>Cancel</Button>
+          <Button icon aria-label="Cancel" onClick={() => setPicking(null)}>
+            ✕
+          </Button>
           <strong aria-live="polite">
             {picking.size > 0 ? `${picking.size} selected` : look.touch ? "Tap cards" : "Press cards"}
             {!look.touch && <small>Next time, hold ⌘, Ctrl or Shift and press a card</small>}
@@ -887,8 +1046,8 @@ export function ListView({ state, ask }: ViewProps) {
               if (only !== undefined)
                 void ask({ ask: "menu", of: { cardId: only }, at: { x: at.left, y: at.top } });
               else {
+                setGrouped(placesOf(picking));
                 void ask({ ask: "select", cardIds: [...picking] });
-                setPicking(null);
               }
             }}
           >

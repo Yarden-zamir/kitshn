@@ -1,15 +1,21 @@
-// How something that waits to move shows, in every view: `⏳ → Home lab` where it still is, and `⏳ Yours` or `✋ Approve?`
+// How something that waits to move shows, in every view: `⏳ → Home lab` where it still is, and `⏳ You asked` or `✋ Approve?`
 // where it will be. Blue: this viewer asked. Yellow: this viewer must answer.
 import type { HTMLAttributes } from "react";
 import { cx } from "./cx.ts";
 
 /** The words of a request at the place where it wants to go. */
-export const waitTag = (mine: boolean) => (mine ? "⏳ Yours" : "✋ Approve?");
+export const WaitTag = ({ mine }: { readonly mine: boolean }) => (
+  <>
+    <span className="wait-sign">{mine ? "⏳ " : "✋ "}</span>
+    {mine ? "You asked" : "Approve?"}
+  </>
+);
 
 export function MoveSticker({
   to,
   mine,
   passkey = false,
+  brief = false,
   className,
   ...rest
 }: {
@@ -18,11 +24,23 @@ export function MoveSticker({
   readonly mine: boolean;
   /** It waits for the passkey of this viewer. */
   readonly passkey?: boolean;
+  /** Only its sign, beside a name that needs the room. The caller says the words to a screen reader. */
+  readonly brief?: boolean;
 } & HTMLAttributes<HTMLSpanElement>) {
   return (
     <span {...rest} className={cx("pending-sticker", mine && "mine", className)}>
-      {to === null ? (
-        waitTag(mine)
+      {brief ? (
+        mine ? (
+          passkey ? (
+            "🔑"
+          ) : (
+            "⏳"
+          )
+        ) : (
+          "✋"
+        )
+      ) : to === null ? (
+        <WaitTag mine={mine} />
       ) : (
         <>
           {passkey ? "🔑" : "⏳"}

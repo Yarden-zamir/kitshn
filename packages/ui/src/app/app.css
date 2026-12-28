@@ -563,7 +563,8 @@ body,
   }
 }
 @media (min-width: 900px) and (max-width: 1069px) {
-  .view-tab .icon {
+  /* Not the arrow of the first tab, which says that there is a choice. */
+  .view-tab-mark .icon {
     display: none;
   }
 }

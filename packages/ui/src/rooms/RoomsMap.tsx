@@ -635,7 +635,8 @@ function MapView(props: MapViewProps) {
     startRename,
     commitRename,
   } = mapOnly;
-  const { listen, cardItems, roomItems, folderItems, openMenu: setMapMenu, dropRoom } = mapOnly;
+  const { listen, cardItems, roomItems, folderItems, openMenu: setMapMenu } = mapOnly;
+  const { dropRoom } = state;
   const { target: matrix, turn: shareTurn } = mapOnly.share;
   const setMatrix = mapOnly.setShare;
   const selection: ReadonlySet<CardId> = useMemo(() => new Set(state.selected), [state.selected]);
@@ -898,7 +899,7 @@ function MapView(props: MapViewProps) {
           ? {
               label: state.search.text ?? "",
               cards: new Map(state.search.cards.map((id) => [id, null])),
-              rooms: new Set<RoomId>(),
+              rooms: new Set(state.search.rooms),
             }
           : null,
     [graph, spotlight, state.search],
@@ -3495,9 +3496,9 @@ function MapView(props: MapViewProps) {
         <p className="lens-sr" aria-live="polite">
           {resolved.announce}
         </p>
-        {state.search?.cards.length === 0 && graph.cards.size > 0 && (
+        {state.search?.cards.length === 0 && state.search.rooms.length === 0 && graph.cards.size > 0 && (
           <p className="map-empty" role="status">
-            No card matches “{state.search.text}”.
+            Nothing matches “{state.search.text}”.
           </p>
         )}
         {drag?.kind === "marquee" && drag.moved && (

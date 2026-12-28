@@ -25,7 +25,8 @@ describe("view nav", () => {
     const map = { id: "map", name: "Map", icon: { symbol: "fit", tint: null, text: null, image: null } };
     render(
       <ViewNav
-        rooms={{ views: [map], current: map, choose: vi.fn(), closeHint: null }}
+        rooms={{ views: [map], current: map, choose: vi.fn(), onOffered: vi.fn() }}
+        home={{ current: null }}
         current="map"
         onSelect={vi.fn()}
         inbox={100}

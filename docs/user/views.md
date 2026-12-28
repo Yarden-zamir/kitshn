@@ -72,7 +72,7 @@ To see it before you publish, run `kitshn try`. It prints an address where the p
 | --- | --- |
 | `rooms` | `id`, `name`, `parentId` of a Folder, `isPrivate`, `isPublic`, `color` |
 | `cards` | `id`, `roomId`, `name`, `icon`, `kind`, `health`, `line`, `on` (its machine), `running`, `main` (its address), `isPublic`, `isAlone`, `pending` |
-| `selected`, `openCard`, `search`, `show` | The cards that the person selected, opened and found, and the card to show. `search.text` is always `null`. |
+| `selected`, `openCard`, `search`, `show`, `dropRoom` | The cards that the person selected, opened and found, the card to show, and the Room under a file that somebody drags in. `search.text` is always `null`. |
 | `paused`, `look` | Whether kitshn takes changes now, and how the page looks |
 
 `health` is `ok`, `attention`, `problem`, `off` or `unknown`. Nothing watches an `unknown` card, so show no state for it. The [types](../../packages/core/src/view-contract.ts) say each field.

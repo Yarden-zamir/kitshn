@@ -120,6 +120,11 @@
   text-align: left;
   border-radius: var(--r-ctl);
 }
+@media (pointer: coarse) {
+  .menu [role="menuitem"] {
+    min-height: 44px;
+  }
+}
 .menu [role="menuitem"]:hover,
 .menu [role="menuitem"]:focus-visible {
   background: var(--accent);

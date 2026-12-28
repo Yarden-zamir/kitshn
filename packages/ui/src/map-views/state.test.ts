@@ -1,10 +1,10 @@
 // What crosses the contract of a view: plain data, in one order, with no name of anything else in a line.
-import { buildGraph, type CardId } from "@kitshn/core/client";
+import { buildGraph, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
 import type { Issue } from "../views/health.ts";
-import { roomsAndCards } from "./state.ts";
+import { roomsAndCards, searchOf } from "./state.ts";
 
 const NOW = Date.now();
 const drawn = async (
@@ -26,6 +26,15 @@ const drawn = async (
     checks: none,
   });
 };
+
+describe("searchOf", () => {
+  it("finds a Room by its name, also an empty one", async () => {
+    const { graph } = await demoRoomsSource({ latencyMs: 0, live: false }).load();
+    const attic = { id: "attic-room" as RoomId, name: "Attic things", parentRoomId: null };
+    const found = searchOf(buildGraph({ ...graph, rooms: [...graph.rooms, attic] }), " attic THINGS ");
+    expect(found).toEqual({ text: "attic THINGS", cards: [], rooms: ["attic-room"] });
+  });
+});
 
 describe("roomsAndCards", () => {
   it("is plain data that a message can carry", async () => {
@@ -57,7 +66,7 @@ describe("roomsAndCards", () => {
     expect([pi.health, pi.line]).toEqual(["problem", "Offline"]);
     const photos = cards.find((card) => card.id === "photos")!;
     expect([photos.health, photos.line, photos.on?.name]).toEqual([
-      "problem",
+      "attention",
       "Its machine is offline",
       "pi",
     ]);

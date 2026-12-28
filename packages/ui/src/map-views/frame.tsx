@@ -214,7 +214,6 @@ export interface MapOnlyInput {
   readonly openMenu: (menu: OpenMenu) => void;
   /** A dialog of the frame has the keys now. */
   readonly busy: boolean;
-  readonly dropRoom: RoomId | null;
   readonly dropHandlers: OutsideDropHandlers;
 }
 
@@ -236,6 +235,13 @@ const NO_ISSUES: readonly Issue[] = [];
 const NO_CHECKS: EnvChecks = new Map();
 const NOT_COVERED: Covered = { right: 0, bottom: 0 };
 const NOWHERE = { roomId: null, turn: 0 } as const;
+
+/** What came of a request. A refusal says why, or null when the person knows already: they said no, or read it. */
+type Answer = Exclude<ViewAnswer, "refused"> | { readonly refused: string | null };
+const TOLD: Answer = { refused: null };
+/** The same words for what is gone and for what this viewer may not see. */
+const GONE: Answer = { refused: "This is not here any more, so nothing changed." };
+const told = (answer: ViewAnswer): Answer => (answer === "refused" ? TOLD : answer);
 
 /** Keeps a menu on the page, whatever spot a view names. */
 const inside = ({ x, y }: MenuAnchor): MenuAnchor => ({
@@ -299,6 +305,15 @@ export function useViewFrame(
           : { cardId: null, roomId: shown.roomId, turn: shown.turn },
     [graph, spotlight, shown.roomId, shown.turn],
   );
+  // --- drops from outside the page --------------------------------------------------------------------------
+  const outside = useOutsideDrop({
+    graph,
+    snapshot,
+    now,
+    setNotice: store.setNotice,
+    onDrop: facts.onDrop,
+  });
+
   const state: ViewState = {
     contract: VIEW_CONTRACT,
     ...drawn,
@@ -306,6 +321,7 @@ export function useViewFrame(
     openCard: facts.openCard ?? null,
     search,
     show,
+    dropRoom: outside.dropRoom,
     paused: snapshot.pauseMode === "off" ? null : snapshot.pauseMode === "pause" ? "pause" : "lockdown",
     look: { dark, phone: narrow || isPhoneDevice(), touch, stillness, covered },
   };
@@ -330,8 +346,8 @@ export function useViewFrame(
     readonly chosen?: (answer: ViewAnswer) => void;
   } | null>(null);
   const movingCards = (moving?.cardIds ?? []).flatMap((id) => graph.cards.get(id) ?? []);
-  const closeMoving = (answer: ViewAnswer) => {
-    moving?.chosen?.(answer);
+  const closeMoving = () => {
+    moving?.chosen?.("refused");
     setMoving(null);
   };
 
@@ -432,6 +448,8 @@ export function useViewFrame(
   };
   /** The menu of a Room, a Folder or the empty canvas, with its items as they were at the click. */
   const [menu, setMenu] = useState<OpenMenu | null>(null);
+  /** What had the focus when a view opened a menu: the focus goes back there. */
+  const menuOpener = useRef<HTMLElement | null>(null);
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
   const copy = (text: string) => {
     if (!navigator.clipboard) {
@@ -587,20 +605,11 @@ export function useViewFrame(
     ];
   };
 
-  // --- drops from outside the page --------------------------------------------------------------------------
-  const outside = useOutsideDrop({
-    graph,
-    snapshot,
-    now,
-    setNotice: store.setNotice,
-    onDrop: facts.onDrop,
-  });
-
   // --- what a view asks for ---------------------------------------------------------------------------------
-  const ask = async (request: ViewRequest): Promise<ViewAnswer> => {
+  const answer = async (request: ViewRequest): Promise<Answer> => {
     switch (request.ask) {
       case "open-card":
-        if (!graph.cards.has(request.cardId)) return "refused";
+        if (!graph.cards.has(request.cardId)) return GONE;
         onOpenCard(request.cardId);
         return "done";
       case "select":
@@ -609,42 +618,45 @@ export function useViewFrame(
       case "main": {
         const card = graph.cards.get(request.cardId);
         const main = state.cards.find((each) => each.id === request.cardId)?.main;
-        if (!card || !main) return "refused";
+        if (!card || !main) return GONE;
         if (main.kind === "visit") {
           const url = addressUrl(main.url);
-          if (url === null) return "refused";
+          if (url === null) return { refused: "This address does not open in a browser." };
           window.open(url, "_blank", "noopener,noreferrer");
           return "done";
         }
-        if (!facts.onRunAction) return "refused";
+        if (!facts.onRunAction) return "unknown";
         facts.onRunAction(card, main.name);
         return "done";
       }
       case "move-cards": {
         const cards = request.cardIds.flatMap((id) => graph.cards.get(id) ?? []);
-        if (cards.length !== request.cardIds.length || !graph.rooms.has(request.roomId)) return "refused";
+        if (cards.length !== request.cardIds.length || !graph.rooms.has(request.roomId)) return GONE;
         if (cards.every((card) => card.roomId === request.roomId)) return "done";
-        return moveAll(cards, request.roomId, undefined, { click: true });
+        return told(await moveAll(cards, request.roomId, undefined, { click: true }));
       }
       case "choose-room":
-        if (!request.cardIds.some((id) => graph.cards.has(id))) return "refused";
+        if (!request.cardIds.some((id) => graph.cards.has(id))) return GONE;
         // The list opens once: a second request takes the place of the first.
         moving?.chosen?.("refused");
-        return new Promise((chosen) => setMoving({ cardIds: request.cardIds, chosen }));
+        return new Promise<ViewAnswer>((chosen) => setMoving({ cardIds: request.cardIds, chosen })).then(
+          told,
+        );
       case "move-folder": {
         const folder = graph.rooms.get(request.folderId);
-        if (folder?.parentRoomId == null || !graph.rooms.has(request.roomId)) return "refused";
+        if (folder?.parentRoomId == null || !graph.rooms.has(request.roomId)) return GONE;
         if (folder.parentRoomId === request.roomId) return "done";
         const [moved] = await store.runBatch(
           [{ name: "room.move", input: { roomId: folder.id, toParentRoomId: request.roomId } }],
           { click: true },
         );
-        return moved?.ok === true ? "done" : moved && "askId" in moved ? "waits" : "refused";
+        return moved?.ok === true ? "done" : moved && "askId" in moved ? "waits" : TOLD;
       }
       case "menu": {
         const anchor = inside(request.at);
+        menuOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         if ("cardId" in request.of) {
-          if (!graph.cards.has(request.of.cardId)) return "refused";
+          if (!graph.cards.has(request.of.cardId)) return GONE;
           const { cardId } = request.of;
           if (selection.size > 1 && selection.has(cardId)) {
             const cardIds = [...selection];
@@ -671,7 +683,7 @@ export function useViewFrame(
           return "done";
         }
         const room = graph.rooms.get(request.of.roomId);
-        if (!room) return "refused";
+        if (!room) return GONE;
         const here: MenuItem[] = facts.onNewCard
           ? [{ id: "new", label: "New card here", onSelect: () => facts.onNewCard?.(room.id) }]
           : [];
@@ -689,15 +701,15 @@ export function useViewFrame(
       case "new":
         if (request.what === "folder") {
           const room = request.roomId === null ? undefined : graph.rooms.get(request.roomId);
-          if (!room || room.parentRoomId !== null) return "refused";
-          return (await newFolder(room.id)).ok ? "done" : "refused";
+          if (!room || room.parentRoomId !== null) return GONE;
+          return (await newFolder(room.id)).ok ? "done" : TOLD;
         }
-        if (request.roomId !== null && !graph.rooms.has(request.roomId)) return "refused";
+        if (request.roomId !== null && !graph.rooms.has(request.roomId)) return GONE;
         if (request.what === "room") facts.onNewRoom?.();
         else facts.onNewCard?.(request.roomId);
         return "done";
       case "open-request":
-        if (!pending.some((move) => move.ask.id === request.askId)) return "refused";
+        if (!pending.some((move) => move.ask.id === request.askId)) return GONE;
         showMove(request.askId);
         return "done";
       case "clear-search":
@@ -706,6 +718,13 @@ export function useViewFrame(
       default:
         return "unknown";
     }
+  };
+  /** The one way out for every answer, so a request is never refused without a word. */
+  const ask = async (request: ViewRequest): Promise<ViewAnswer> => {
+    const given = await answer(request);
+    if (typeof given === "string") return given;
+    if (given.refused !== null) store.setNotice(given.refused);
+    return "refused";
   };
 
   const [firstMoving] = movingCards;
@@ -762,7 +781,10 @@ export function useViewFrame(
           label={menu.label}
           items={menu.items}
           anchor={menu.anchor}
-          onClose={() => setMenu(null)}
+          onClose={(refocus) => {
+            setMenu(null);
+            if (refocus) menuOpener.current?.focus();
+          }}
         />
       )}
       {openMove && (
@@ -781,7 +803,7 @@ export function useViewFrame(
       {firstMoving && (
         <Dialog
           open
-          onClose={() => closeMoving("refused")}
+          onClose={closeMoving}
           heading={`Move ${movingCards.length === 1 ? cardFace(firstMoving).title : `${movingCards.length} cards`} to…`}
         >
           <MoveTo
@@ -794,9 +816,9 @@ export function useViewFrame(
             always
             foot="Read only here. Open the card to edit Wires."
             onMove={(toRoomId, intent) => {
-              closeMoving("done");
+              setMoving(null);
               hears.current.moved?.(firstMoving);
-              void moveAll(movingCards, toRoomId, intent);
+              void moveAll(movingCards, toRoomId, intent).then((answer) => moving?.chosen?.(answer));
             }}
           />
         </Dialog>
@@ -837,7 +859,6 @@ export function useViewFrame(
       openMenu: setMenu,
       // A card can go while its list of Rooms is open, and then nothing is open any more.
       busy: renaming !== null || movingCards.length > 0,
-      dropRoom: outside.dropRoom,
       dropHandlers: outside.handlers,
     },
   };
@@ -866,8 +887,10 @@ export function ViewFrame({
     (target.targetKind === "room" ? graph.rooms.has(target.targetId) : graph.cards.has(target.targetId));
   const onEscape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || !known) return;
-    if (event.target instanceof Element && event.target.closest("dialog, [role='dialog'], [role='menu']"))
-      return;
+    // The Access Matrix is a dialog too, and has the focus when it opens.
+    const over =
+      event.target instanceof Element && event.target.closest("dialog, [role='dialog'], [role='menu']");
+    if (over && over !== matrix.current) return;
     if (matrix.current?.getAttribute("aria-busy") !== "true") setShare(null);
   });
   useEffect(() => {

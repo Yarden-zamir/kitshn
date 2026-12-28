@@ -569,7 +569,7 @@ export const reachedRooms = (graph: Graph, highlight: Highlight): number => {
   return rooms.size;
 };
 
-/** The cards whose title, kind or address holds `query`. */
+/** The Rooms and Folders whose name holds `query`, all their cards, and the cards whose title, kind or address holds it. */
 export function searchReach(graph: Graph, query: string): Highlight {
   const needle = query.trim().toLowerCase();
   const cards = new Map<CardId, null>();
@@ -586,7 +586,7 @@ export function searchReach(graph: Graph, query: string): Highlight {
     if ([face.title, cardLook(card), face.address ?? ""].some((part) => part.toLowerCase().includes(needle)))
       cards.set(card.id, null);
   }
-  return { label: query, cards, rooms: new Set() };
+  return { label: query, cards, rooms: named };
 }
 
 /** Whether a room box takes part in a highlight: it is reached itself, or holds a reached card. */

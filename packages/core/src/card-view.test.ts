@@ -66,7 +66,12 @@ const state: ViewState = {
   ],
   selected: [id<CardId>("nas"), id<CardId>("hidden-card")],
   openCard: id<CardId>("hidden-card"),
-  search: { text: `${HIDDEN} words`, cards: [id<CardId>("hidden-card"), id<CardId>("disk")] },
+  search: {
+    text: `${HIDDEN} words`,
+    cards: [id<CardId>("hidden-card"), id<CardId>("disk")],
+    rooms: [id<RoomId>("hidden-room"), id<RoomId>("inner")],
+  },
+  dropRoom: id<RoomId>("hidden-room"),
   show: { cardId: id<CardId>("hidden-card"), roomId: id<RoomId>("hidden-room"), turn: 3 },
   paused: null,
   look: { dark: true, phone: false, touch: false, stillness: true, covered: { right: 10, bottom: 0 } },
@@ -93,7 +98,9 @@ describe("cutForView", () => {
       ["inner", "lab"],
     ]);
     expect(cut.selected).toEqual(["nas"]);
-    expect(cut.search).toEqual({ text: null, cards: ["disk"] });
+    expect(cut.search).toEqual({ text: null, cards: ["disk"], rooms: ["inner"] });
+    expect(cut.dropRoom).toBeNull();
+    expect(cutForView({ ...state, dropRoom: id<RoomId>("lab") }, reads).dropRoom).toBe("lab");
     expect([cut.openCard, cut.show]).toEqual([null, null]);
     expect(cut.cards.map((each) => each.pending?.mayAnswer)).toEqual([false, false, false]);
     expect(cut.look).toEqual(state.look);

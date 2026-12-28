@@ -1312,7 +1312,7 @@ export function TargetPicker(props: {
             {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">in Private</Tag>}
           </Button>
         ))}
-        {cards.length === 0 && <span className="muted">No card matches.</span>}
+        {cards.length === 0 && <span className="muted">Nothing matches.</span>}
       </div>
     </div>
   );

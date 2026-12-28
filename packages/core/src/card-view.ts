@@ -164,7 +164,12 @@ export function cutForView(state: ViewState, reads: ViewReads): ViewState {
     })),
     selected: only(state.selected),
     openCard: state.openCard !== null && cardIds.has(state.openCard) ? state.openCard : null,
-    search: search && { text: null, cards: only(search.cards) },
+    search: search && {
+      text: null,
+      cards: only(search.cards),
+      rooms: search.rooms.filter((id) => roomIds.has(id)),
+    },
+    dropRoom: state.dropRoom !== null && roomIds.has(state.dropRoom) ? state.dropRoom : null,
     show: at && (at.cardId ?? at.roomId) !== null ? at : null,
     paused: state.paused,
     look: {

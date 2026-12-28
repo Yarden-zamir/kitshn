@@ -70,6 +70,7 @@ export const SAMPLE_STATE: ViewState = {
   openCard: null,
   search: null,
   show: null,
+  dropRoom: null,
   paused: null,
   look: { dark: false, phone: false, touch: false, stillness: false, covered: { right: 0, bottom: 0 } },
 } as ViewState;

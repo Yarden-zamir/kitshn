@@ -178,7 +178,7 @@ import { useHealth } from "../views/useHealth.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
 import { CardWaits } from "../rooms/CardWaits.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
-import { ViewNav } from "./ViewNav.tsx";
+import { ViewHint, ViewNav } from "./ViewNav.tsx";
 import {
   MAP_ROUTE,
   VIEWS,
@@ -835,6 +835,7 @@ export function App({
   const inputGraph = snapshot?.graph;
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
+  const homeTab = useRef<HTMLButtonElement>(null);
   const { roomsView: chosenView, knowsViews, cardViews } = useUiPrefs();
   const chooseView = (id: string) => {
     toMap();
@@ -1452,11 +1453,11 @@ export function App({
               views: roomViews,
               current: roomsView,
               choose: chooseView,
-              closeHint:
-                isPhoneDevice() && !knowsViews && ready !== null
-                  ? () => writeUiPrefs({ knowsViews: true })
-                  : null,
+              onOffered: () => {
+                if (!knowsViews) writeUiPrefs({ knowsViews: true });
+              },
             }}
+            home={homeTab}
             current={route.view}
             onSelect={selectView}
             inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
@@ -1545,6 +1546,14 @@ export function App({
             </Button>
           </Tooltip>
         </header>
+        {isPhoneDevice() && !knowsViews && ready !== null && route.view === "map" && (
+          <ViewHint
+            views={ROOM_VIEWS}
+            current={roomsView}
+            onOpen={() => homeTab.current?.click()}
+            onClose={() => writeUiPrefs({ knowsViews: true })}
+          />
+        )}
         <ReloadPrompt reload={reloadPage} />
         <OpenPrompt show={showInPlace} />
         {snapshot?.pageStop && (

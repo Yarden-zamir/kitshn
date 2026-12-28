@@ -750,9 +750,9 @@ describe("Who panel on the map", () => {
     expect(tile(/^secrets/).classList.contains("dim")).toBe(true);
     // Escape clears the filter, folds the field and hands the focus back to the icon.
     field = screen.getByRole("searchbox", { name: "Search cards" });
-    expect(screen.queryByText(/^No card matches/)).toBeNull();
+    expect(screen.queryByText(/^Nothing matches/)).toBeNull();
     await userEvent.type(field, "zzz");
-    expect((await screen.findByText(/^No card matches/)).textContent).toMatch(/zzz”\.$/);
+    expect((await screen.findByText(/^Nothing matches/)).textContent).toMatch(/zzz”\.$/);
     act(() => field.focus());
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("searchbox")).toBeNull();

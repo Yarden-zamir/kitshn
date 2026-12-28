@@ -2786,6 +2786,11 @@ body:has(.pick-bar) {
   min-width: 0;
   font-size: 0.82rem;
 }
+@media (pointer: coarse) {
+  .move-go {
+    min-height: 44px;
+  }
+}
 .move-summary-head {
   display: flex;
   align-items: center;
@@ -2993,6 +2998,14 @@ body:has(.pick-bar) {
 }
 .s1x1 .pending-sticker .pending-to {
   display: none;
+}
+/* A tile of one cell has room for `You asked` as written, and its dashed frame already says that it waits. */
+.pending-ghost .pending-tag {
+  letter-spacing: 0;
+  text-transform: none;
+  & .wait-sign {
+    display: none;
+  }
 }
 .pending-links {
   position: absolute;
