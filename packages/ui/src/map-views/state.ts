@@ -28,7 +28,7 @@ import { actionsOf, manualActions } from "../rooms/actions.ts";
 import { activityLabel, isRunning, type Activity } from "../rooms/activity.ts";
 import { iconUrl } from "../rooms/CardMark.tsx";
 import { cardFace, cardTitle, lookName, lookOf } from "../rooms/face.ts";
-import { alertBadge, alertsOf, effectiveStatus, healthOf, healthText } from "../rooms/health.ts";
+import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { gateOptionsOf } from "../rooms/impact.ts";
 import {
   ROOM_COLORS,
@@ -45,6 +45,9 @@ import { flightMoves, type MovePath, type PendingMove } from "../rooms/pending-m
 import { placementWarning } from "../rooms/placement.ts";
 import { checksAddress } from "../rooms/site-face.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
+import type { EnvChecks } from "../rooms/use-env-checks.ts";
+import { plural } from "../lib/format.ts";
+import { kindLabel, type Issue } from "../views/health.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 
 /** How the machines of the page are connected now: the dot and the words that their tiles show. */
@@ -58,6 +61,9 @@ export interface DrawnFacts {
   readonly actions: readonly PendingAction[];
   readonly pending: readonly PendingMove[];
   readonly machines: MachineBadges;
+  /** What Health says now, the worst first, so the List and Health never disagree. */
+  readonly issues: readonly Pick<Issue, "kind" | "when" | "text" | "cardId">[];
+  readonly checks: EnvChecks;
 }
 
 const HEALTH: Readonly<Record<DotState, ViewHealth>> = {
@@ -66,8 +72,19 @@ const HEALTH: Readonly<Record<DotState, ViewHealth>> = {
   stopped: "off",
   unknown: "unknown",
 };
-/** The worst first: a card with two problems says the worse one. */
-const WORST: readonly ViewHealth[] = ["problem", "attention", "off"];
+/** The issues whose text says what is wrong with the card alone. The text of another one can name a card or a person. */
+const OWN_TEXT: ReadonlySet<string> = new Set([
+  "app_health",
+  "app_missing",
+  "site_closed",
+  "key_expired",
+  "key_expiring",
+  "action_failing",
+  "job_failed",
+]);
+const SHORT_TEXT: Readonly<Record<string, string>> = { machine_offline: "Offline", app_drift: "Runs with old settings" };
+const issueText = ({ kind, text }: Pick<Issue, "kind" | "text">) =>
+  OWN_TEXT.has(kind) ? text.replace(/\.$/, "") : (SHORT_TEXT[kind] ?? kindLabel(kind));
 
 /** Nothing watches these, so "well" would say nothing: files and pages that Cloudflare serves, and Cloudflare itself. */
 const cannotBeIll = (card: Card) => card.id === PLACE_EDGE_ID || workloadDriver(card) === "site";
@@ -111,8 +128,9 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
       waits: mark.passkey ? "passkey" : "kitshn",
       label: mark.label === "" ? "Moves…" : markWords(mark),
       askId: null,
+      mayAnswer: false,
     });
-  const put = ({ subject, to }: MovePath, more: Pick<ViewPending, "waits" | "askId">, tail: string) => {
+  const put = ({ subject, to }: MovePath, more: Pick<ViewPending, "waits" | "askId" | "mayAnswer">, tail: string) => {
     const key = targetKey(
       subject.kind === "card" ? cardTarget(subject.card.id) : roomTarget(subject.room.id),
     );
@@ -123,13 +141,13 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
   for (const move of pending)
     put(
       move,
-      { waits: "approval", askId: move.ask.id },
+      { waits: "approval", askId: move.ask.id, mayAnswer: !move.mine },
       move.mine ? `, waits for ${move.ask.approver}` : `, ${move.ask.caller.name} asks you`,
     );
   for (const move of flightMoves(graph, actions))
     put(
       move,
-      { waits: move.flight.passkey ? "passkey" : "kitshn", askId: null },
+      { waits: move.flight.passkey ? "passkey" : "kitshn", askId: null, mayAnswer: false },
       move.flight.passkey ? ", waits for your passkey" : "…",
     );
   return { byTarget, plan };
@@ -163,7 +181,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
     isPrivate: false,
     isPublic: false,
     color: parentId === null ? null : (colors.get(parentId) ?? null),
-    pending: { kind: "new", toRoomId: null, waits: passkey ? "passkey" : "kitshn", label, askId: null },
+    pending: { kind: "new", toRoomId: null, waits: passkey ? "passkey" : "kitshn", label, askId: null, mayAnswer: false },
   });
   const rooms: ViewRoom[] = [
     ...top.flatMap((room) => [
@@ -194,42 +212,38 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
     return { kind: "action", name: first.action.name, title: first.action.title, gate };
   };
 
+  /** The first of each card is the worst one. */
+  const ill = new Map<CardId, (typeof facts.issues)[number]>();
+  for (const issue of facts.issues) if (issue.cardId !== null && !ill.has(issue.cardId)) ill.set(issue.cardId, issue);
   const cardOf = (card: Card): ViewCard => {
     const face = cardFace(card);
-    const kernel = healthOf(snapshot.cardHealth, card.id);
-    const alerts = alertsOf(snapshot.cardAlerts, card.id);
-    const badge = alerts && alertBadge(alerts);
     const job = activity.get(card.id);
-    const machine = isMachineCard(card) ? machines.get(card.id) : undefined;
-    const misplaced = placementWarning(card, snapshot.placements);
     const status: DotState = isMachineCard(card)
-      ? (machine?.dot ?? "unknown")
-      : misplaced !== null
-        ? "unknown"
-        : effectiveStatus(face.status, kernel);
+      ? (machines.get(card.id)?.dot ?? "unknown")
+      : effectiveStatus(face.status, healthOf(snapshot.cardHealth, card.id));
+    const issue = ill.get(card.id);
+    const down = card.placeId === null ? undefined : ill.get(card.placeId);
+    const blocked = facts.checks.get(card.id)?.blocksDeploy.length ?? 0;
+    // What Health says comes first, then what only a tile of the Map warned of until now.
+    const waits =
+      blocked > 0
+        ? `${plural(blocked, "env key blocks", "env keys block")} the next deploy`
+        : snapshot.emptySites?.includes(card.id)
+          ? "No file yet"
+          : (placementWarning(card, snapshot.placements) ?? (status === "offline" ? "Offline" : null));
+    const sign: readonly [ViewHealth, string] | null =
+      issue?.when === "now"
+        ? ["problem", issueText(issue)]
+        : down?.kind === "machine_offline" && workloadDriver(card) !== null
+          ? ["problem", "Its machine is offline"]
+          : issue
+            ? ["attention", issueText(issue)]
+            : waits !== null
+              ? ["attention", waits]
+              : status === "stopped"
+                ? ["off", "Stopped"]
+                : null;
     const kind = lookName(lookOf(card));
-    const signs: (readonly [ViewHealth, string])[] = [
-      ...(kernel
-        ? [
-            [
-              kernel.state === "unhealthy" || kernel.state === "restarting"
-                ? "attention"
-                : kernel.state === "stopped"
-                  ? "off"
-                  : "problem",
-              healthText(kernel),
-            ] as const,
-          ]
-        : []),
-      ...(badge
-        ? [[badge.tone === "coral" ? "problem" : "attention", badge.text.replace(/\.$/, "")] as const]
-        : []),
-      ...(!kernel && status === "offline" ? [["problem", machine?.label ?? "Offline"] as const] : []),
-      ...(!kernel && status === "stopped" ? [["off", "Stopped"] as const] : []),
-      ...(misplaced !== null ? [["attention", misplaced] as const] : []),
-    ];
-    const worst = WORST.flatMap((health) => signs.find(([each]) => each === health) ?? [])[0] as
-      readonly [ViewHealth, string] | undefined;
     const address = checksAddress(snapshot.siteReleases[card.id]) ? null : face.address;
     const place = card.placeId === null ? undefined : graph.cards.get(card.placeId);
     return {
@@ -238,9 +252,9 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       name: face.title,
       icon: iconOf(card),
       kind,
-      health: worst?.[0] ?? (cannotBeIll(card) ? "unknown" : HEALTH[status]),
+      health: sign?.[0] ?? (cannotBeIll(card) ? "unknown" : HEALTH[status]),
       on: place ? { cardId: place.id, name: cardFace(place).title } : null,
-      line: worst?.[1] ?? [address, kind].find((text) => text !== null && !sameText(text, face.title)) ?? "",
+      line: sign?.[1] ?? [address, kind].find((text) => text !== null && !sameText(text, face.title)) ?? "",
       running: job
         ? {
             label: activityLabel(job).toLowerCase(),
@@ -275,6 +289,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
           waits: each.passkey ? "passkey" : "kitshn",
           label: each.label,
           askId: null,
+          mayAnswer: false,
         },
       });
   return { rooms, cards: cards.sort((a, b) => a.name.localeCompare(b.name)) };

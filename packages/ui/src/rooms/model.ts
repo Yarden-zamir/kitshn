@@ -569,8 +569,16 @@ export const reachedRooms = (graph: Graph, highlight: Highlight): number => {
 export function searchReach(graph: Graph, query: string): Highlight {
   const needle = query.trim().toLowerCase();
   const cards = new Map<CardId, null>();
+  /** The Rooms and Folders that the name finds: each shows all its cards. */
+  const named = new Set<RoomId>();
+  for (const room of mapRooms(graph)) if (room.name.toLowerCase().includes(needle)) named.add(room.id);
   for (const card of graph.cards.values()) {
     const face = cardFace(card);
+    const parent = graph.rooms.get(card.roomId)?.parentRoomId;
+    if (named.has(card.roomId) || (parent != null && named.has(parent))) {
+      cards.set(card.id, null);
+      continue;
+    }
     if ([face.title, cardLook(card), face.address ?? ""].some((part) => part.toLowerCase().includes(needle)))
       cards.set(card.id, null);
   }

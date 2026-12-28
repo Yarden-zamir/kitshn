@@ -237,6 +237,18 @@ function nextOf(result: OpResult<"ask.read">): "wait" | "send" | "closed" {
   return state === "pending" || (next?.kind === "verify" && next.reason === "paused") ? "wait" : "closed";
 }
 
+/** A message about a change that is done, with the changes that the Undo button beside it takes back. */
+export interface UndoNotice {
+  readonly message: string;
+  readonly undo: readonly ChangeId[];
+}
+
+/** `message` with the Undo of all that `results` changed. */
+export const undoable = (message: string, results: readonly OpResult<OpName>[]): UndoNotice => ({
+  message,
+  undo: results.flatMap((result) => (result.ok ? (changeIdOf(result.data) ?? []) : [])),
+});
+
 /** The session Undo stack after `call` answered `result`. */
 function undoAfter(
   stack: readonly ChangeId[],
@@ -257,9 +269,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
-  /** The changes that the last batch made, which one Undo beside its message takes back together. */
-  const lastBatch = useRef<readonly ChangeId[]>([]);
-  const [notice, rawSetNotice] = useState<string | UploadNotice | null>(null);
+  const [notice, rawSetNotice] = useState<string | UploadNotice | UndoNotice | null>(null);
   const [live, rawSetLive] = useState<LiveStatus>("connecting");
   /**
    * Whether the hook is still mounted. A batch (`runBatch`), a load (`refresh`) or a socket event (`handle`) that
@@ -624,10 +634,6 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
                 reloaded.failure ??
                   (options.quiet || lastResult === undefined ? null : resultNotice(lastResult)),
               );
-            if (calls[0]?.name !== "change.undo")
-              lastBatch.current = results.flatMap((result) =>
-                result.ok ? (changeIdOf(result.data) ?? []) : [],
-              );
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );
@@ -781,14 +787,24 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     if (changeId !== undefined) void run("change.undo", { changeId });
   };
 
-  /** Takes back all that the last batch did, such as the moves of several cards. */
-  const undoBatch = () => {
-    const changes = lastBatch.current.filter((changeId) => undo.includes(changeId)).toReversed();
-    if (changes.length > 0)
-      void runBatch(
-        changes.map((changeId) => ({ name: "change.undo", input: { changeId } })),
-        { click: true },
-      );
+  /** Takes back the changes of one message, such as the moves of several cards, and says what stays. */
+  const undoChanges = async (changes: readonly ChangeId[]) => {
+    // The newest first. A change that somebody took back meanwhile needs nothing.
+    const held = changes.filter((changeId) => undo.includes(changeId)).toReversed();
+    if (held.length === 0) return setNotice("That is taken back already.");
+    const results = await runBatch(
+      held.map((changeId) => ({ name: "change.undo", input: { changeId } })),
+      { click: true },
+    );
+    const back = results.filter((result) => result.ok).length;
+    // A batch stops at the first refusal, and its own message says why. Alone, that says it all.
+    const last = results.at(-1);
+    if (back === held.length || held.length === 1 || last === undefined) return;
+    const why = resultNotice(last);
+    setNotice({
+      message: `Took back ${back} of ${held.length} changes. The rest stays${why === null ? "." : `: ${why}`}`,
+      undo: held.slice(back).toReversed(),
+    });
   };
 
   /**
@@ -890,7 +906,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     runCall,
     runBatch,
     undo: undoLast,
-    undoBatch,
+    undoChanges,
     canUndo: undo.length > 0,
     notice,
     setNotice,
@@ -920,12 +936,9 @@ export interface RoomsStore {
    */
   readonly snapshot?: RoomsSnapshot | null;
   readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
-  readonly setNotice: (notice: string | null) => void;
+  readonly setNotice: (notice: string | UndoNotice | null) => void;
   readonly trackAction: TrackAction;
 }
-
-/** Where app.css hides the Undo button of the topbar. */
-const NO_TOP_UNDO = "(max-width: 899px)";
 
 /** The `card.move` of each card that is not in `toRoomId` yet. */
 export const moveCalls = (cards: readonly Card[], toRoomId: RoomId): Call[] =>
@@ -963,16 +976,17 @@ export async function moveCards(
   if (!movesLanded(results)) return { ok: false, dismantled: [] };
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
-  // A phone has no Undo button in its topbar, so the message brings one (App.tsx).
   const [moved] = cards.filter((card) => card.roomId !== toRoomId);
-  if (moved && gone.length === 0 && window.matchMedia(NO_TOP_UNDO).matches) {
-    const what = moves.length === 1 ? cardFace(moved).title : `${moves.length} cards`;
-    store.setNotice(
-      `Moved ${what} to ${graph.rooms.get(toRoomId)?.name ?? toRoomId}. Undo brings ${moves.length === 1 ? "it" : "them"} back.`,
-    );
-  }
-  if (gone.length === 1) store.setNotice(`Folder ${names} was empty, so it is gone. Undo brings it back.`);
-  if (gone.length > 1)
-    store.setNotice(`Folders ${names} were empty, so they are gone. Undo brings them back.`);
+  if (moved === undefined) return { ok: true, dismantled: [] };
+  const what = moves.length === 1 ? cardFace(moved).title : `${moves.length} cards`;
+  const folder =
+    gone.length === 0
+      ? ""
+      : gone.length === 1
+        ? ` Folder ${names} was empty, so it is gone.`
+        : ` Folders ${names} were empty, so they are gone.`;
+  store.setNotice(
+    undoable(`Moved ${what} to ${graph.rooms.get(toRoomId)?.name ?? toRoomId}.${folder}`, results),
+  );
   return { ok: true, dismantled: gone.map((folder) => folder.id) };
 }

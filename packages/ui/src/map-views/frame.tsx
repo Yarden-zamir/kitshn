@@ -57,8 +57,12 @@ import { pendingMoves, requestedMoves, subjectName, type PendingMove } from "../
 import { PendingMoveDialog, answerMove as answerMoveAsk } from "../rooms/PendingMoves.tsx";
 import { checksAddress } from "../rooms/site-face.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
-import { moveCards, type MoveOptions, type useRooms } from "../rooms/store.ts";
+import { moveCards, undoable, type MoveOptions, type useRooms } from "../rooms/store.ts";
 import type { NewShare } from "../rooms/WireEditor.tsx";
+import type { Issue } from "../views/health.ts";
+import type { StoresSource } from "../viewers/stores.ts";
+import { useUiPrefs } from "../lib/prefs.ts";
+import { useEnvAnswers, useEnvRound, type EnvChecks } from "../rooms/use-env-checks.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { useOutsideDrop, type OutsideDropHandlers } from "./outside-drop.tsx";
 import { roomsAndCards, searchOf } from "./state.ts";
@@ -128,6 +132,10 @@ export interface FrameFacts {
   readonly askSource?: AskSource;
   /** An Ask was answered or cancelled from a view: re-read the Asks. */
   readonly onAsksChanged?: () => void;
+  /** What Health says now, "Fix now" first. */
+  readonly issues?: readonly Issue[];
+  /** One passive read for store connectors and env badges. */
+  readonly checkMany?: StoresSource["checkMany"];
   readonly onNewRoom?: () => void;
   readonly onNewCard?: () => void;
   readonly onClearSearch?: () => void;
@@ -199,6 +207,8 @@ interface OpenMenu {
 const NO_ASKS: readonly AskView[] = [];
 const NO_ACTIONS: readonly PendingAction[] = [];
 const NO_REQUESTS: readonly MovingRequest[] = [];
+const NO_ISSUES: readonly Issue[] = [];
+const NO_CHECKS: EnvChecks = new Map();
 const NOWHERE = { roomId: null, turn: 0 } as const;
 
 /** Keeps a menu that a view opens inside the view, whatever spot it names. */
@@ -216,7 +226,9 @@ export function useViewFrame(
   {
     initialShare = null,
     shown = NOWHERE,
+    checks = NO_CHECKS,
   }: {
+    readonly checks?: EnvChecks;
     readonly initialShare?: Target | null;
     readonly shown?: { readonly roomId: RoomId | null; readonly turn: number };
   } = {},
@@ -240,9 +252,10 @@ export function useViewFrame(
   const phone = usePhone();
   const touch = useSyncExternalStore(TOUCH.subscribe, TOUCH.now);
   const stillness = useSyncExternalStore(STILL.subscribe, STILL.now);
+  const issues = facts.issues ?? NO_ISSUES;
   const drawn = useMemo(
-    () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, machines }),
-    [graph, snapshot, now, activity, actions, pending, machines],
+    () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, machines, issues, checks }),
+    [graph, snapshot, now, activity, actions, pending, machines, issues, checks],
   );
   const spotlight = facts.spotlight ?? null;
   const search = useMemo(
@@ -344,7 +357,7 @@ export function useViewFrame(
   };
   const deleteRoom = async (room: Room) => {
     const deleted = await store.run("room.delete", { roomId: room.id });
-    if (deleted.ok) store.setNotice(`Deleted ${room.name}. Undo brings it back.`);
+    if (deleted.ok) store.setNotice(undoable(`Deleted ${room.name}.`, [deleted]));
   };
   /** The app card whose delete waits for the warning dialog. */
   const [deleting, setDeleting] = useState<CardId | null>(null);
@@ -352,7 +365,7 @@ export function useViewFrame(
   const deleteCard = async (card: Card) => {
     setDeleting(null);
     const deleted = await store.run("card.delete", { cardId: card.id });
-    if (deleted.ok) store.setNotice(`Deleted ${cardFace(card).title}. Undo brings it back.`);
+    if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
   };
   /** Share in a menu always starts at the list of who has access, and not in an editor that was left open. */
   const [share, setShareState] = useState<MapOnlyInput["share"]>({ target: initialShare, turn: 0 });
@@ -755,7 +768,9 @@ export function ViewFrame({
   readonly view: ComponentType<ViewProps>;
   readonly shown: { readonly roomId: RoomId | null; readonly turn: number };
 }) {
-  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { shown });
+  const answers = useEnvAnswers(facts.graph, facts.snapshot, facts.now);
+  useEnvRound(answers, facts.snapshot.viewer, facts.checkMany, useUiPrefs().envAlerts);
+  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { shown, checks: answers.checks });
   const { share, setShare } = mapOnly;
   const { graph, snapshot, now, store, onInspectMember } = facts;
   const matrix = useRef<HTMLDivElement>(null);

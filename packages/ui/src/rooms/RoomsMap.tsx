@@ -53,8 +53,8 @@ import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { kernelCall, newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
-import type { AppEnvCheck } from "@kitshn/edge/store-env";
-import { bindingsOf, canCheckEnv, type StoresSource } from "../viewers/stores.ts";
+import { useEnvAnswers, useEnvRound } from "./use-env-checks.ts";
+import type { StoresSource } from "../viewers/stores.ts";
 import {
   BASE_LENS_IDS,
   baseLens,
@@ -186,7 +186,7 @@ import { cardFace, cardTitle } from "./face.ts";
 import { checksAddress } from "./site-face.ts";
 import { movesOf, organize, organizeGate } from "./organize.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
-import { moveCards, type MoveOptions, type useRooms } from "./store.ts";
+import { moveCards, undoable, type MoveOptions, type useRooms } from "./store.ts";
 import type { NewShare } from "./WireEditor.tsx";
 import {
   accessPending,
@@ -397,7 +397,6 @@ const MODES = [
 type Mode = (typeof MODES)[number]["value"];
 const NO_CARDS: ReadonlySet<CardId> = new Set();
 const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
-const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
 const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
@@ -556,8 +555,6 @@ export interface RoomsMapProps extends FrameFacts {
   readonly passiveLink?: boolean;
   /** Arrange moved every Room: the layout before it, for its Undo, and the new places. */
   readonly onArranged?: (arranged: Arranged) => void;
-  /** One passive read for store connectors and env badges. */
-  readonly checkMany?: StoresSource["checkMany"];
   /** Hears each change of the highlighted Member, so the Who panel shows its lens. */
   readonly onHighlightChange?: (who: MemberId | null) => void;
   readonly ref?: Ref<RoomsMapHandle>;
@@ -960,40 +957,8 @@ function MapView(props: MapViewProps) {
   );
   // The server revision covers stored recipes, value edits and the viewer's grants on the sources.
   // Partial snapshots and the demo can also change the app set or bindings locally.
-  const checkable = useMemo(() => {
-    const recipes = snapshot.recipeCards && new Set(snapshot.recipeCards);
-    return [...graph.cards.values()]
-      .filter(
-        (card) =>
-          (!recipes || recipes.has(card.id)) &&
-          appKindOf(card) !== null &&
-          canCheckEnv(graph, snapshot.viewer, card.id, now),
-      )
-      .map((card) => card.id)
-      .sort()
-      .join("\0");
-  }, [graph, snapshot.viewer, now, snapshot.recipeCards]);
-  const checkKey = useMemo(
-    () =>
-      JSON.stringify([
-        snapshot.viewer,
-        snapshot.storesRevision,
-        checkable,
-        checkable ? checkable.split("\0").map((id) => bindingsOf(graph.cards.get(id as CardId)!)) : [],
-      ]),
-    [snapshot.viewer, snapshot.storesRevision, checkable, graph],
-  );
-  const [result, setResult] = useState<{ viewer: MemberId; answers: readonly AppEnvCheck[] } | null>(null);
-  // Keep the last badges during refresh, but never across viewers or for a card that lost access.
-  const checks = useMemo(() => {
-    if (!result || result.viewer !== snapshot.viewer || !checkable) return NO_CHECKS;
-    const allowed = new Set(checkable.split("\0"));
-    return new Map(
-      result.answers
-        .filter((answer) => allowed.has(answer.cardId))
-        .map((answer) => [answer.cardId as CardId, answer]),
-    );
-  }, [result, snapshot.viewer, checkable]);
+  const envAnswers = useEnvAnswers(graph, snapshot, now);
+  const { checks } = envAnswers;
   const { recipeNeeds, cardHealth, placements } = snapshot;
   const prepared = useMemo(
     () =>
@@ -1046,42 +1011,7 @@ function MapView(props: MapViewProps) {
     overlays,
     focusCard === null ? undefined : graph.cards.get(focusCard),
   );
-  // An ended hover can still populate this round. Retire it only when its inputs change or the map closes.
-  const round = useRef<AbortController | null>(null);
-  useEffect(
-    () => () => {
-      round.current?.abort();
-      round.current = null;
-    },
-    [checkKey, checkMany],
-  );
-  useEffect(() => {
-    if (!wantChecks || !checkMany || !checkable || round.current) return;
-    const start = () => {
-      if (document.visibilityState === "hidden") {
-        document.addEventListener("visibilitychange", start, { once: true });
-        return;
-      }
-      const controller = new AbortController();
-      round.current = controller;
-      void checkMany(checkable.split("\0") as CardId[], controller.signal).then(
-        (answers) => {
-          if (!controller.signal.aborted) setResult({ viewer: snapshot.viewer, answers });
-        },
-        () => {
-          if (!controller.signal.aborted) {
-            round.current = null;
-            setResult(null);
-          }
-        },
-      );
-    };
-    const timer = setTimeout(start, 100);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", start);
-    };
-  }, [checkKey, checkMany, checkable, wantChecks, snapshot.viewer]);
+  useEnvRound(envAnswers, snapshot.viewer, checkMany, wantChecks);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
   const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
@@ -1741,7 +1671,7 @@ function MapView(props: MapViewProps) {
     const at = (target: Target, level: Level) =>
       void store.runCall(newWireCall(target, who, level), { click: true }).then((result) => {
         if (result.ok)
-          store.setNotice(`${memberName} now has ${level} on ${targetName(target)}. Undo reverts it.`);
+          store.setNotice(undoable(`${memberName} now has ${level} on ${targetName(target)}.`, [result]));
       });
     switch (spot.kind) {
       case "room":

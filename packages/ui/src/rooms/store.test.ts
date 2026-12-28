@@ -6,7 +6,7 @@ import { OpTransportError } from "../lib/op.ts";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
-import { moveCards, RELOAD_FAILED, useRooms } from "./store.ts";
+import { moveCards, RELOAD_FAILED, useRooms, type UndoNotice } from "./store.ts";
 
 const MOVED = ["docs", "pr-412", "pr-415"];
 
@@ -25,9 +25,8 @@ function held<T>() {
 }
 
 describe("useRooms", () => {
-  it("takes back all moves of one batch with one Undo, and names them on a phone", async () => {
-    const { hook } = await mountDemo();
-    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+  it("gives the message of a move the Undo of all its cards, and says what stays when a part fails", async () => {
+    const { source, hook } = await mountDemo();
     const store = () => hook.result.current;
     const graph = buildGraph(store().snapshot!.graph);
     const cards = ["pi", "studio"].map((id) => graph.cards.get(id as CardId)!);
@@ -35,10 +34,27 @@ describe("useRooms", () => {
       cards.map((card) => store().snapshot!.graph.cards.find((each) => each.id === card.id)!.roomId);
     await act(async () => void (await moveCards(store(), graph, cards, "games" as RoomId)));
     expect(rooms()).toEqual(["games", "games"]);
-    expect(store().notice).toBe("Moved 2 cards to Games. Undo brings them back.");
-    await act(async () => store().undoBatch());
-    await waitFor(() => expect(rooms()).toEqual(["machines", "machines"]));
-    expect(store().canUndo).toBe(false);
+    const said = () => store().notice as UndoNotice;
+    expect([said().message, said().undo.length]).toEqual(["Moved 2 cards to Games.", 2]);
+    // The passkey for the second one gets cancelled.
+    const send = source.call;
+    let calls = 0;
+    vi.spyOn(source, "call").mockImplementation(async (name, input) => {
+      calls += 1;
+      return calls === 2
+        ? { ok: false, error: { code: "refused", message: "You cancelled it." } }
+        : send(name, input);
+    });
+    const { undo } = said();
+    await act(async () => store().undoChanges(undo));
+    expect(rooms()).toEqual(["games", "machines"]);
+    expect(said().message).toBe("Took back 1 of 2 changes. The rest stays: You cancelled it.");
+    expect(said().undo).toEqual([undo[0]]);
+    await act(async () => store().undoChanges(said().undo));
+    expect(rooms()).toEqual(["machines", "machines"]);
+    expect([store().notice, store().canUndo]).toEqual([null, false]);
+    await act(async () => store().undoChanges(undo));
+    expect(store().notice).toBe("That is taken back already.");
     vi.restoreAllMocks();
   });
 
