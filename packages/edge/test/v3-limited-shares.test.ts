@@ -276,11 +276,25 @@ const call = (
   input: unknown,
   who = "sam",
   ask = NO_ASK_HINT,
-  { login, ...plugins }: Partial<PluginRun> & Pick<Caller, "login"> = {},
+  {
+    login,
+    oidcPr,
+    wrongRef,
+    ...plugins
+  }: Partial<PluginRun> & Pick<Caller, "login" | "oidcPr" | "wrongRef"> = {},
 ): Promise<OpOutcome> =>
   runOp(
     storage,
-    { memberId: who as MemberId, plugin: null, preview: false, ask, passkey: false, ...(login && { login }) },
+    {
+      memberId: who as MemberId,
+      plugin: null,
+      preview: oidcPr !== undefined,
+      ask,
+      passkey: false,
+      ...(login && { login }),
+      ...(oidcPr !== undefined && { oidcPr }),
+      ...(wrongRef && { wrongRef }),
+    },
     name,
     input,
     now,
@@ -354,6 +368,62 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
   });
   expect(unexplained).toEqual([]);
   expect(Object.keys(WITHOUT_SHARE).filter((name) => !refusals.has(name))).toEqual([]);
+});
+
+inside("a pull request run uses only its own preview, with every operation", async (storage) => {
+  setup(storage);
+  const { sql } = storage;
+  const link = { relation: "preview_of", toCardId: "c1", config: { pr: 42 } } as const;
+  // `action.run` and `ports.connect` look at the app before they ask.
+  const app = {
+    roomId: "r1",
+    placeId: "m1",
+    capabilities: {
+      workload: { driver: "port", port: 8080, protocol: "http" },
+      actions: { restart: { title: "Restart", level: "use", run: ["true"] } },
+    },
+  } as never as object;
+  putCard(sql, card("c1", app));
+  putCard(sql, card("mine", { ...app, links: [link] }));
+  const registry = plainRegistry(storage);
+  const only = "can use only its own preview card, not ";
+  const refused = async (name: string, cardId: string, oidcPr?: number | null, wrongRef?: string) => {
+    const more = name === "action.run" ? inputs["ports.connect"] : {};
+    const input = { ...inputs[name as keyof typeof inputs], ...more, cardId };
+    const pr = { ...(oidcPr !== undefined && { oidcPr }), ...(wrongRef && { wrongRef }) };
+    return reason(await call(storage, name, input, "owner", NO_ASK_HINT, { registry, ...pr }));
+  };
+  const uses = Object.keys(contracts(storage).all).filter((name) => OPERATION_LEVELS[name] === "use");
+  expect(uses).toContain("action.run");
+  const open: string[] = [];
+  for (const name of uses) {
+    const other = await refused(name, "c1", 42);
+    if (!other.includes(only)) open.push(name);
+    else {
+      // It looks at all repositories of kitshn, and at no card.
+      const all = name === "github.resolve_repo";
+      expect(other).toContain(`A pull request run (#42) ${only}${all ? "kitshn" : "c1"}.`);
+      if (all) continue;
+      expect(other).toContain(
+        name.includes(".logs") ? "Read the logs of its preview, or" : "Use its preview, or",
+      );
+      expect(await refused(name, "mine", 99), name).toContain(only);
+      // A run that a comment started, and a push to another branch.
+      const production = "Only a run that may deploy production can use mine.";
+      expect(await refused(name, "mine", null), name).toContain(production);
+      expect(await refused(name, "mine", null, "feat/a deploys nothing."), name).toBe(
+        "feat/a deploys nothing.",
+      );
+    }
+    // Its own preview, and a run of the main branch.
+    expect(await refused(name, "mine", 42), name).not.toContain(only);
+    expect(await refused(name, "c1"), name).not.toContain(only);
+  }
+  // It only reads the code, and refuses anything more itself.
+  expect(open).toEqual(["github.mint_token"]);
+  // Level `view` stays as the shares of the repository say.
+  const views = Object.keys(contracts(storage).all).filter((name) => OPERATION_LEVELS[name] === "view");
+  for (const name of views) expect(await refused(name, "c1", 42), name).not.toContain(only);
 });
 
 /** What an operation checks and says on its page needs the real app, and changes nothing about who asks. */

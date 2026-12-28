@@ -439,6 +439,12 @@ const unsupported = (message: string) => fail(501, "unsupported", message);
 
 const noBackend = () => fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
 
+/** `key`: how `leftOut` calls it. */
+const hasNo = (site: Site, key: string, name: string, what: string) =>
+  own(site.config.leftOut, `${key}:${name}`)
+    ? fail(403, "refused", `This preview has no ${key} ${name}, because it belongs to another card.`)
+    : fail(404, "not-found", `This site has no ${what} ${name} (site.configure).`);
+
 /**
  * `POST /_kitshn/hook/<name>`: the guards in order of cost (CSRF, Pause, level, hops, rate limit, body), then the
  * kernel resolves the target and the Turnstile secret, and the call goes now (`sync`) or into the queue (`queue`).
@@ -451,7 +457,7 @@ async function hook(
   runtime: SiteRuntime,
 ): Promise<Response> {
   const config = own(site.config.hooks, name);
-  if (config === undefined) return fail(404, "not-found", `This site has no hook ${name} (site.configure).`);
+  if (config === undefined) return hasNo(site, "hook", name, "hook");
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   if (!sameSiteWrite(request, url))
     return fail(403, "csrf", `A hook call comes from the site itself and sends ${REQUESTED_HEADER}: 1.`);
@@ -1400,8 +1406,7 @@ async function opButton(
   runtime: SiteRuntime,
 ): Promise<Response> {
   const config = own(site.config.ops, name);
-  if (config === undefined)
-    return fail(404, "not-found", `This site has no op button ${name} (site.configure).`);
+  if (config === undefined) return hasNo(site, "button", name, "op button");
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   const refused = writeGuard(request, url, site);
   if (refused !== null) return refused;
@@ -1489,8 +1494,7 @@ async function inbound(
   runtime: SiteRuntime,
 ): Promise<Response> {
   const config = own(site.config.inbound, name);
-  if (config === undefined)
-    return fail(404, "not-found", `This site has no inbound webhook ${name} (site.configure).`);
+  if (config === undefined) return hasNo(site, "webhook", name, "inbound webhook");
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   if (crossSiteBrowser(request, url))
     return fail(403, "csrf", "An inbound webhook takes calls from servers, not from other sites.");

@@ -25,7 +25,7 @@ import {
   type SubscriptionSpec,
 } from "@kitshn/core";
 import {
-  ActiveConfigSchema,
+  RECIPE_ACTIVE_FIELDS,
   SiteSpaSchema,
   HookConfigSchema,
   HookNames,
@@ -580,7 +580,7 @@ const recipeHook = Schema.Struct({
   ]),
 });
 const recipeActive = Schema.Struct({
-  ...ActiveConfigSchema.fields,
+  ...RECIPE_ACTIVE_FIELDS,
   hooks: Schema.optionalKey(
     Schema.Record(Schema.String, recipeHook).check(HookNames, Schema.isMaxProperties(MAX_HOOKS)),
   ),
