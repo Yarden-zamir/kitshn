@@ -7259,6 +7259,17 @@ const managedSetRefusal = (set: SetMember) =>
         : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
   );
 
+const REMOVED_AGENT = "removed-agent";
+/**
+ * An attested subject of a machine, such as an agent, gets a Member at its first call, in the set of its group. Its
+ * machine can go on signing for it, so a deleted one gets a new Member later, but no place in the group: whoever deleted
+ * it took that away. An owner can put it back.
+ */
+const rememberRemovedAgent = (sql: SqlStorage, externalId: string) =>
+  store.putPluginKv(sql, REMOVED_AGENT, externalId, new ArrayBuffer(0));
+export const isRemovedAgent = (sql: SqlStorage, externalId: string): boolean =>
+  store.getPluginKv(sql, REMOVED_AGENT, externalId) !== null;
+
 /**
  * Deletes a Member with its Wires and its edges in identities and Member sets, all through the Writer so Undo brings those rows back.
  * A machine's place leaf goes with its place card, a token goes through `device.revoke`, and a Member that approves a
@@ -7310,6 +7321,7 @@ export function deleteMemberRows(
     });
   }
   writer.member(memberId, null);
+  if (member.kind === "leaf" && member.verifier === "place") rememberRemovedAgent(sql, member.externalId);
   const lost = lostApprovals(sql, graph, wholeGraph(sql), now);
   if (lost.length > 0)
     throw invalid(
