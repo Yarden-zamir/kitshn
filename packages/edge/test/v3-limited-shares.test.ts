@@ -8,7 +8,6 @@ import {
   notAsked,
   unseenApprover,
   KITSHN_ROOM_ID,
-  OPERATION_LEVELS,
   type MemberId,
   type WireRequirement,
 } from "@kitshn/core";
