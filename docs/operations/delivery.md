@@ -51,7 +51,7 @@ The offline Active Sites checks cover the receiver, calculator and each recipe. 
 
 The [consumer fixtures](../../scripts/app-recipes/) exercise the public declarations and the CLI offline. Keep each recipe and its local files together. Check an intentional contract change against the affected consumers before you update a fixture.
 
-The separate [live check](../../.github/workflows/recipe-compat.yml) runs daily and on manual dispatch. It evaluates code from public repositories. Use a disposable runner without credentials for `node scripts/check-app-recipes.ts --live <owner>`. If discovery fails or finds no recipes, the job fails. Investigate consumer drift separately from the candidate.
+The separate [live check](../../.github/workflows/recipe-compat.yml) runs daily and on manual dispatch. It evaluates code from public repositories. Use a disposable runner without credentials for `node scripts/check-app-recipes.ts --live <owner>`. If GitHub is busy or a connection breaks, it asks up to four times. If discovery still fails or finds no recipes, the job fails. Investigate consumer drift separately from the candidate.
 
 ## Merge
 
