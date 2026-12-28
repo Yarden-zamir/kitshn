@@ -50,10 +50,10 @@ To see it before you publish, run `kitshn try`. It prints an address where the p
 
   onState(({ cards }) => {
     document.querySelector("#cards").replaceChildren(
-      ...cards.map((card) => {
+      ...cards.map((each) => {
         const button = document.createElement("button");
-        button.textContent = card.name;
-        button.onclick = () => ask({ ask: "open-card", cardId: card.id });
+        button.textContent = each.name;
+        button.onclick = () => ask({ ask: "open-card", cardId: each.id });
         return button;
       }),
     );

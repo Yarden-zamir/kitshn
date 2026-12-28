@@ -1,5 +1,4 @@
-// The page of a card that follows the contract and asks for everything, in the frame that the List has. Nobody pressed
-// anything unless a test says so. What it gets and may do is what the frame decides, whatever the page says.
+// What the page of a card gets, and what kitshn does when it asks: the limits of `access/card-view` in the frame of the List.
 import {
   buildGraph,
   cutForView,
@@ -22,7 +21,7 @@ afterEach(() => vi.restoreAllMocks());
 /** Words that stand only in what the view may not see. */
 const SEARCH = "secret words";
 
-async function hostile(sees: (state: ViewState) => ViewReads) {
+async function frameOf(sees: (state: ViewState) => ViewReads) {
   const source = demoRoomsSource({ latencyMs: 0, live: false, moves: true });
   const [snapshot, myAsks, asksToAnswer] = await Promise.all([source.load(), source.mine(), source.inbox()]);
   const graph = buildGraph(snapshot.graph);
@@ -56,7 +55,7 @@ async function hostile(sees: (state: ViewState) => ViewReads) {
     got = cutForView(state, sees(state));
     answer = (value) =>
       answerCardView(value, {
-        name: "Bad",
+        name: "Table",
         state: got,
         pressed: () => pressed,
         focused: () => focused,
@@ -118,7 +117,7 @@ const all = (state: ViewState): ViewReads => ({
 });
 
 it("does none of what the contract knows but a card's view may not do, also right after a real press", async () => {
-  const { ask, did, got, page, opened, press } = await hostile(all);
+  const { ask, did, got, page, opened, press } = await frameOf(all);
   const [card] = got.cards;
   const cardIds = [card!.id];
   const roomId = got.rooms.find((room) => room.id !== card!.roomId)!.id;
@@ -155,7 +154,7 @@ it("does none of what the contract knows but a card's view may not do, also righ
 });
 
 it("starts no Action, also one that needs no yes", async () => {
-  const { ask, did, whole, got, press } = await hostile(all);
+  const { ask, did, whole, got, press } = await frameOf(all);
   press("yes");
   const actions = whole.cards.filter((card) => card.main?.kind === "action");
   expect(actions.length).toBeGreaterThan(0);
@@ -165,28 +164,28 @@ it("starts no Action, also one that needs no yes", async () => {
 });
 
 it("opens an address only after a press inside the view, and only that of a card that it sees", async () => {
-  const { ask, got, opened, press, whole } = await hostile((state) => {
+  const { ask, got, opened, press, whole } = await frameOf((state) => {
     const [first] = state.cards.filter((card) => card.main?.kind === "visit");
     return { cards: [first!.id], rooms: [] };
   });
   const [card] = got.cards;
   const url = (card!.main as { url: string }).url;
-  expect(await ask({ ask: "main", cardId: card!.id, url: "https://evil.example.net" })).toMatchObject({
+  expect(await ask({ ask: "main", cardId: card!.id, url: "https://other.example.net" })).toMatchObject({
     said: "refused",
-    word: { text: "Bad wanted to open an address without a press of yours.", open: null },
+    word: { text: "Table wanted to open an address without a press of yours.", open: null },
   });
   // Somebody pressed kitshn itself a moment ago. The person decides, on kitshn.
   press("maybe", true);
   expect(await ask({ ask: "main", cardId: card!.id })).toEqual({
     said: "refused",
-    word: { text: `Bad wants to open ${new URL(url).host}.`, open: url },
+    word: { text: `Table wants to open ${new URL(url).host}.`, open: url },
   });
   expect(opened).not.toHaveBeenCalled();
   press("yes");
   const other = whole.cards.find((each) => each.main?.kind === "visit" && each.id !== card!.id)!;
   expect(await ask({ ask: "main", cardId: other.id })).toMatchObject({ said: "refused" });
   expect(opened).not.toHaveBeenCalled();
-  expect(await ask({ ask: "main", cardId: card!.id, url: "https://evil.example.net" })).toEqual({
+  expect(await ask({ ask: "main", cardId: card!.id, url: "https://other.example.net" })).toEqual({
     said: "done",
     word: null,
   });
@@ -194,7 +193,7 @@ it("opens an address only after a press inside the view, and only that of a card
 });
 
 it("opens the panel of a card that it sees after a press, and no other", async () => {
-  const { ask, got, page, press } = await hostile((state) => ({ cards: [state.cards[0]!.id], rooms: [] }));
+  const { ask, got, page, press } = await frameOf((state) => ({ cards: [state.cards[0]!.id], rooms: [] }));
   const cardId = got.cards[0]!.id;
   expect((await ask({ ask: "open-card", cardId })).said).toBe("refused");
   // After a press on kitshn, only a press that went into the view counts.
@@ -211,7 +210,7 @@ it("opens the panel of a card that it sees after a press, and no other", async (
 });
 
 it("gets nothing of a card that it may not see, from any part of the state", async () => {
-  const { whole, got } = await hostile((state) => ({
+  const { whole, got } = await frameOf((state) => ({
     cards: state.cards.filter((card) => card.roomId === "office").map((card) => card.id),
     rooms: ["office" as RoomId],
   }));
@@ -244,7 +243,7 @@ it("gets nothing of a card that it may not see, from any part of the state", asy
 });
 
 it("learns of a waiting change on its own card neither the Room, nor the person, nor the request", async () => {
-  const { whole, got } = await hostile((state) => ({
+  const { whole, got } = await frameOf((state) => ({
     cards: state.cards.filter((card) => card.pending !== null).map((card) => card.id),
     rooms: [],
   }));

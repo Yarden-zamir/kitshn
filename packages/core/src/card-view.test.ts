@@ -120,7 +120,7 @@ describe("readCardViewRequest", () => {
       cardId: nas,
     });
     // The address is the one that kitshn knows, and never one that the page names.
-    expect(readCardViewRequest({ ask: "main", cardId: nas, url: "https://evil.example.net" }, got)).toEqual({
+    expect(readCardViewRequest({ ask: "main", cardId: nas, url: "https://other.example.net" }, got)).toEqual({
       ask: "main",
       cardId: nas,
       url: "https://nas.example.com",
