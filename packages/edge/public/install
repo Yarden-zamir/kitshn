@@ -139,7 +139,7 @@ if [ "$(command -v curl)" != curl ]; then
       shift
       case "$flag$word" in
       "-HAuthorization: "*)
-        printf '%s' "$word" | sed 's/[\\"]/\\&/g; s/^/header = "/; s/$/"/' >"$WORK/authorization"
+        printf '%s\n' "$word" | sed 's/[\\"]/\\&/g; s/^/header = "/; s/$/"/' >"$WORK/authorization"
         set -- "$@" -K "$WORK/authorization"
         flag=""
         ;;
