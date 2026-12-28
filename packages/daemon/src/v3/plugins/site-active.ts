@@ -392,7 +392,13 @@ export function visitorRequest(request: Request): Request {
   const proto = request.headers.get("x-forwarded-proto") === "https" ? "https" : "http";
   if (host === null) return request;
   const visible = new URL(`${url.pathname}${url.search}`, `${proto}://${host}`);
-  return visible.href === url.href ? request : new Request(visible.href, request);
+  // Cloudflare names the address of a visitor. In the local network the proxy of this machine does, for the same limits.
+  const address = request.headers.get("x-forwarded-for");
+  if (address === null || request.headers.has("cf-connecting-ip"))
+    return visible.href === url.href ? request : new Request(visible.href, request);
+  const named = new Request(visible.href, request);
+  named.headers.set("cf-connecting-ip", address);
+  return named;
 }
 
 /** Answers one `/_kitshn/*` request of a machine site. */

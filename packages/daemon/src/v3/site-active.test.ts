@@ -14,8 +14,35 @@ import {
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { serveMesh } from "./mesh.ts";
-import { MachineSiteBackend, serveActive, visitOf } from "./plugins/site-active.ts";
+import { MachineSiteBackend, serveActive, visitOf, visitorRequest } from "./plugins/site-active.ts";
 import { C, tempFolder } from "./testkit.ts";
+
+describe("the request of a visitor", () => {
+  const seen = (headers: Record<string, string>) =>
+    visitorRequest(
+      new Request("http://localhost/_kitshn/data/asks", {
+        method: "POST",
+        body: "hello",
+        headers: { host: "board.home.example", ...headers },
+      }),
+    );
+
+  it("carries the address that the proxy of this machine saw, so each visitor has limits of their own", async () => {
+    const request = seen({ "x-forwarded-for": "192.168.1.20" });
+    expect(request.headers.get("cf-connecting-ip")).toBe("192.168.1.20");
+    expect([request.url, request.method, await request.text()]).toEqual([
+      "http://board.home.example/_kitshn/data/asks",
+      "POST",
+      "hello",
+    ]);
+  });
+
+  it("keeps the address that Cloudflare names, and names none by itself", () => {
+    const cloudflare = { "cf-connecting-ip": "192.0.2.1", "x-forwarded-for": "127.0.0.1" };
+    expect(seen(cloudflare).headers.get("cf-connecting-ip")).toBe("192.0.2.1");
+    expect(seen({}).headers.has("cf-connecting-ip")).toBe(false);
+  });
+});
 
 describe("Bun Active Site", () => {
   it("upgrades quota accounting and rolls back a failed import", async () => {

@@ -1,0 +1,27 @@
+# Limit what visitors write
+
+A visitor of an [Active Site](active-sites.md) is anybody who is no Member: whoever opens a public Site without a login, and [anyone who signs in](active-sites.md#let-anyone-sign-in). Three settings of the Site say how much they can write. Members have no such limits.
+
+```ts
+site({
+  output: "public",
+  collections: { guestbook: {} },
+  visitorLimits: { perMinute: 30, perVisitorPerDay: 200, perDay: 2000 },
+});
+```
+
+| Setting | What it limits | When you set nothing |
+| --- | --- | --- |
+| `perMinute` | Writes of one visitor in a minute, for each kind of write. All visitors together get ten times as many. | 30 |
+| `perVisitorPerDay` | Writes of one visitor in a day | 200 |
+| `perDay` | Writes of all visitors together in a day | 2,000 |
+
+Each takes a number up to 1,000,000, or `false` for no limit. A day ends at midnight UTC.
+
+- **What counts.** Rows, shared state, keys, uploads, hooks and notifications, and changing or deleting any of them. Each of these is one kind of write. For the day, only what the Site accepted counts, and an upload is one write whatever its size. Reading, named queries, live updates and signing out never count. An inbound webhook has its own `rateLimit`.
+- **Who is one visitor.** Without a login, a network address (one IPv6 /64 counts as one). So people behind one connection, such as an office or a school, share `perMinute` and `perVisitorPerDay`. For an event with many people in one place, raise both. With a login, each person counts alone. The Site stores no address for this: only a code that changes every day. It counts the first 20,000 visitors of a day one by one. Later ones count for `perDay` only.
+- **What a refused visitor gets.** Status 429 with `Retry-After`, and a message that names the setting and its value.
+- **See and change them.** On the map, open the Site, then **Active Site** and **Visitors**. The values stand there also when nobody changed them, with the writes of today for a Site on Cloudflare. In a terminal, `kitshn show board` and `kitshn limits board` print them, and `kitshn limits board --per-day 10000 --per-visitor off` changes them. If the recipe sets features of the Site, put the limits there, because the next deploy replaces what you set on the map.
+- **Limits of a route.** A `createRateLimit` of a collection, or a `rateLimit` of a hook or of notify, takes the place of `perMinute` there. `false` in one of these does not turn off `perMinute`. The two limits for a day hold in every case.
+- **Why a day has a limit.** The free plan of Cloudflare writes 100,000 rows a day for all of your kitshn. A new row takes about 6 of them, with its count, and more with indexes or an event handler. Without `perDay`, visitors of one Site can use up what the others need, and kitshn too.
+- **A Site on a machine** counts on its disk. kitshn runs its hooks and notifications and counts those apart, with the same limits.
