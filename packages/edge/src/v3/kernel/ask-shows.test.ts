@@ -61,6 +61,7 @@ const NAMES: AskNames = {
   preview: () => false,
   proxies: () => [],
   builds: () => [],
+  repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => "20261221100000-abc1234",
   starts: () => [],
   machine: () => null,

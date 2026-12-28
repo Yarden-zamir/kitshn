@@ -515,6 +515,10 @@ export interface Caller {
   readonly oidcRunAttempt?: string | null;
   /** The commit that GitHub started the run for, from OIDC, when present. */
   readonly oidcSha?: string | null;
+  /** The refs of its repository that deploy (`DEPLOY_REFS`), for the page of a request. */
+  readonly deploysFrom?: readonly string[];
+  /** Why the ref of this run does not deploy (`refRefusal`). Such a run is a `preview` with no pull request. */
+  readonly wrongRef?: string;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
@@ -566,6 +570,8 @@ const NARROWER = {
   oidcRunId: false,
   oidcRunAttempt: false,
   oidcSha: false,
+  deploysFrom: false,
+  wrongRef: false,
   ask: false,
   plugin: true,
   siteButton: true,
@@ -2975,7 +2981,7 @@ function decideCall(
         )
           throw new OpFailure(
             "refused",
-            "A pull request run without a pull request number cannot control cards.",
+            caller.wrongRef ?? "A pull request run without a pull request number cannot control cards.",
           );
         for (const need of controlNeeds) {
           if (need.targetKind !== "card")
@@ -3377,6 +3383,8 @@ const pluginCaller = (
   ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
   ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
   ...(caller.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: caller.oidcRunAttempt }),
+  ...(caller.deploysFrom === undefined ? {} : { deploysFrom: caller.deploysFrom }),
+  ...(caller.wrongRef === undefined ? {} : { wrongRef: caller.wrongRef }),
   ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
   ...(caller.cause === undefined ? {} : { cause: caller.cause }),
   ...(caller.ownRepoId === undefined ? {} : { ownRepoId: caller.ownRepoId }),

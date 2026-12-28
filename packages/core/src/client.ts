@@ -7,6 +7,7 @@ export * from "./model.ts";
 export * from "./card.ts";
 export * from "./look.ts";
 export * from "./card-look.ts";
+export * from "./deploy-refs.ts";
 export * from "./capability-rules.ts";
 export * from "./build.ts";
 export * from "./audience.ts";

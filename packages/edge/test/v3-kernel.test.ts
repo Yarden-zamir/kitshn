@@ -9120,11 +9120,21 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       oidcOwner: "example",
       oidcRef: ref,
     });
-    const setData = async (who: Identity) =>
-      (await op(object, who, "card.set_data", { cardId: "worker", notes: who.oidcRef ?? "" })).status;
+    const send = (who: Identity) =>
+      op(object, who, "card.set_data", { cardId: "worker", notes: who.oidcRef ?? "" });
+    const setData = async (who: Identity) => (await send(who)).status;
     // A feature branch is a preview, so it controls no card; main is the repo itself.
     expect(await setData(push("refs/heads/feature", true, "1"))).toBe(403);
     expect(await setData(push("refs/heads/main", false, "2"))).toBe(200);
+    // Whoever reads the log sees the setting, its value and where it is.
+    const tag = await send({ ...push("refs/tags/v1.2.0", false, "6"), oidcEvent: "release" });
+    expect([tag.status, tag.body.error?.message]).toEqual([
+      403,
+      "This run is on tag v1.2.0, and “Branches and tags that deploy” of example/app is: main. That is the value until the repository has a card. Link it to one, then change it there, on the map or with github.link_repo.",
+    ]);
+    expect((await send(push("refs/heads/master", false, "7"))).body.error?.message).toContain(
+      "This run is on master,",
+    );
     // The repo card trusts its release branches only: such a push acts as the repo, and a push to main is a preview.
     await inDb(object, (sql) =>
       putCard(
@@ -9138,7 +9148,9 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       ),
     );
     expect(await setData(push("refs/heads/release/2", true, "3"))).toBe(200);
-    expect(await setData(push("refs/heads/main", false, "4"))).toBe(403);
+    expect((await send(push("refs/heads/main", false, "4"))).body.error?.message).toBe(
+      "This run is on main, and “Branches and tags that deploy” of example/app is: release/*. Change it on the card of the repository, on the map or with github.link_repo.",
+    );
     // A comment event is a preview on any ref.
     expect(await setData({ ...push("refs/heads/release/2", false, "5"), oidcEvent: "issue_comment" })).toBe(
       403,

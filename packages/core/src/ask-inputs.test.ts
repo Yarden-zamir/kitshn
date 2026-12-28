@@ -40,6 +40,7 @@ const names: AskNames = {
   machineOf: () => null,
   onMachine: () => false,
   builds: () => [],
+  repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => null,
   starts: () => [],
   machine: () => null,

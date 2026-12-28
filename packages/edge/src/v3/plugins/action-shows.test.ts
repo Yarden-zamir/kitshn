@@ -26,6 +26,7 @@ function page(op: string, actions: Actions | null | undefined, before: Actions =
     preview: () => false,
     proxies: () => [],
     builds: () => [],
+    repository: () => ({ settings: null, also: [], hidden: 0 }),
     previousRelease: () => null,
     starts: () => [],
     machine: () => null,

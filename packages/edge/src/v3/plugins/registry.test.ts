@@ -153,6 +153,7 @@ describe("createRegistry", () => {
           deleteRunLogs: async () => "",
         },
         runs: { allow: () => {} },
+        linked: () => [],
         linkRepo: async () => "change",
         verifierOf: () => null,
         recordChange: () => "change",

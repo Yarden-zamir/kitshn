@@ -269,6 +269,7 @@ export const SHOW_FIELDS = [
   "machine",
   "version",
   "addresses",
+  "repository",
   "access",
   "hidden",
   "actions",

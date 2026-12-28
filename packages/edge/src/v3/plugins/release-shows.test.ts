@@ -32,6 +32,7 @@ const names = (features: ActiveConfig = {}, open = false): AskNames => ({
   preview: () => false,
   proxies: () => [],
   builds: () => [],
+  repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => null,
   starts: () => [],
   machine: () => null,

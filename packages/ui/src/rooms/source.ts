@@ -201,7 +201,8 @@ export interface RoomsSource {
   readonly sites: SitesSource;
   /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
-  readonly linkRepo: (cardId: CardId, repo: string) => Promise<void>;
+  /** `trustedRefs`: the refs that deploy. Without them, the ones that hold stay, or a new link takes the default branch. */
+  readonly linkRepo: (cardId: CardId, repo: string, trustedRefs?: readonly string[]) => Promise<void>;
 }
 
 const EVENT_TYPES = [
@@ -385,8 +386,8 @@ export const httpRoomsSource: RoomsSource = {
   devices: httpDevices,
   sites: httpSites,
   endpoints: httpEndpoints,
-  async linkRepo(cardId, repo) {
-    pluginData(await callPluginOp("github.link_repo", { cardId, repo }));
+  async linkRepo(cardId, repo, trustedRefs) {
+    pluginData(await callPluginOp("github.link_repo", { cardId, repo, ...(trustedRefs && { trustedRefs }) }));
   },
   async upload(cardId, live, pages) {
     const drop = await import("./drop/pipeline.ts");

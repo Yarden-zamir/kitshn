@@ -63,6 +63,7 @@ const names: AskNames = {
   preview: () => false,
   proxies: () => [],
   builds: () => [],
+  repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => "20261218091500-4f0c2ab",
   starts: () => [],
   machine: () => null,
