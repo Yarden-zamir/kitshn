@@ -20,7 +20,7 @@ If something is missing, **Health** says what to do, and kitshn tries again the 
 
 kitshn does not wait for a machine that is offline: its old rules end. If its daemon is old, it gets the update when it connects, and gives nobody access until then.
 
-**What stays:** every share, with the people it asks. A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start.
+**What stays:** every share, with the people it asks. A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. For a new app and for the preview of a pull request, whoever approves can also choose one that lasts. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start.
 
 **What changes for good:** this kitshn cannot go back to a release from before combined approvals, even after you turn them off.
 
@@ -32,8 +32,9 @@ Open **Settings → Combined approvals & trusted devices** on the map as an owne
 
 - Shares that only combined approvals can enforce give no access until you turn it on again. Other shares keep working.
 - Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.
-- What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves. It does not come back when you turn combined approvals on again.
+- What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, later pushes to a preview, and the Actions and events that run by themselves on approvals. It does not come back when you turn combined approvals on again.
 - A deploy that runs on several approvals stops. It goes on if you turn combined approvals on again within a day.
+- A new app that somebody approved stays with whoever deploys it. So do its buttons, its builds, and what its service runs by itself.
 
 If the map does not open, or your own share needs a passkey and yours does not work, turn it off with the installer. It says what ends and asks once. Then it installs the newest release, and kitshn turns combined approvals off when that starts:
 

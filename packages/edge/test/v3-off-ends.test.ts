@@ -1,10 +1,20 @@
 // Turning combined approvals off ends what people approved together, for good. It names that first, and nothing of it
 // comes back when somebody turns them on again.
 import { describe, expect, vi } from "vitest";
-import { getMeta, putCard, putMeta } from "../src/v3/db/store.ts";
+import { addMemberEdge, getMeta, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
-import { type Answer, type Fixture, HOUR, TWO, both, machineOf, origin, scenario } from "./two-approvals.ts";
+import {
+  type Answer,
+  type Fixture,
+  HOUR,
+  TWO,
+  both,
+  machineOf,
+  origin,
+  REPO,
+  scenario,
+} from "./two-approvals.ts";
 
 const KEY = "identity-switch";
 const turnOff = async (f: Fixture, headers: Record<string, string>) =>
@@ -303,4 +313,46 @@ describe("from before the start", () => {
     expect(await f.activate(revision)).toMatchObject({ ok: true });
     expect(f.live()).toBe(revision);
   });
+});
+
+describe("a new service of a repository, asked for before the start", () => {
+  for (const [what, approved] of [
+    ["still open", false],
+    ["approved and not used yet", true],
+  ] as const)
+    scenario(`${what}: it asks once more, and then its deploys need nobody`, async (f) => {
+      f.unshare();
+      putMember(f.sql, { kind: "set", id: "label:deploy", body: { name: "Deploy machines" } } as never);
+      machineOf(f);
+      addMemberEdge(f.sql, "label:deploy", "studio");
+      f.awake.add("box");
+      vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+      const capability = { workload: ["service"] };
+      const ops = [{ name: "service.publish", mode: "session", level: "control" }];
+      f.sites.plugins = [{ plugin: "service", version: "3.0.0", external: false, capability, ops }] as never;
+      f.restart();
+      f.changed();
+      await off(f);
+      const run = { ...REPO, oidcRunId: "1", oidcRunAttempt: "1", oidcEvent: "push" };
+      const app = () => f.as(run, "deploy.ensure_card", { key: "app", driver: "service", hostnames: [] });
+      const before = await app();
+      const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+      if (approved) await f.op("owner", "ask.answer", { askId: before.askId, ...yes });
+      f.advance(1000);
+      await on(f);
+      const { askId } = await app();
+      expect(askId).not.toBe(before.askId);
+      await f.approve("owner", askId);
+      const made = await app();
+      expect(made).toMatchObject({ ok: true });
+      const files = { count: 1, digest: "a".repeat(64) };
+      const version = {
+        cardId: made.data.cardId,
+        key: f.thumbprint,
+        command: ["./run"],
+        files,
+        envNames: [],
+      };
+      expect(await f.as(run, "service.publish", version)).toMatchObject({ ok: true });
+    });
 });

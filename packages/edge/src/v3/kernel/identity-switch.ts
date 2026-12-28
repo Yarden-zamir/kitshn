@@ -363,8 +363,9 @@ function aftermath(sql: SqlStorage, enabled: boolean): Aftermath {
 /** What it ends whatever the map holds. The installer says the same (`public/install`). */
 export const OFF_ENDS = [
   "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
-  "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
+  "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, later pushes to a preview, and the Actions and events that run by themselves on approvals.",
   "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+  "A new app that somebody approved stays with whoever deploys it. So do its buttons, its builds, and what its service runs by itself.",
   "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
 ];
 /** How many names stand in one line. */
