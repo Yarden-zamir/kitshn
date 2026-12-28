@@ -149,9 +149,13 @@ describe("a button of a service that somebody approved for good", () => {
     expect(
       await f.op("owner", "actions.configure", {
         cardId: "web",
-        actions: { hello: { ...HELLO, title: "Hi", ofApp: true } },
+        actions: { hello: { ...HELLO, title: "Hi", ofApp: true, approval: "mine", webhookNonce: "mine" } },
       }),
     ).toMatchObject({ ok: true });
-    expect(actionsOf(getCard(f.sql, "web") as never)["hello"]).not.toHaveProperty("ofApp");
+    expect(actionsOf(getCard(f.sql, "web") as never)["hello"]).toEqual({
+      ...HELLO,
+      title: "Hi",
+      grantedBy: "owner",
+    });
   });
 });

@@ -4,6 +4,7 @@
 import {
   EMAIL_PATTERN,
   ACTION_NAME,
+  ACTION_STAMPS,
   validateGatewayRoute,
   DeployStrategySchema,
   ExecStores,
@@ -504,10 +505,8 @@ function actionIssues(
   for (const [name, action] of Object.entries(actions)) {
     for (const problem of actionProblems(action, field === "compose"))
       issue(`actions.${name}.${problem.field}`, problem.message);
-    if (action.grantedBy !== undefined) issue(`actions.${name}.grantedBy`, "kitshn sets grantedBy.");
-    if (action.webhookNonce !== undefined) issue(`actions.${name}.webhookNonce`, "kitshn sets webhookNonce.");
-    if (action.approval !== undefined) issue(`actions.${name}.approval`, "kitshn sets approval.");
-    if (action.ofApp !== undefined) issue(`actions.${name}.ofApp`, "kitshn sets ofApp.");
+    for (const field of ACTION_STAMPS)
+      if (action[field] !== undefined) issue(`actions.${name}.${field}`, `kitshn sets ${field}.`);
     const used = new Set((action.run ?? []).flatMap(placeholdersOf));
     const declared = action.params ?? {};
     for (const placeholder of used)

@@ -260,6 +260,14 @@ export const OP_PATTERN =
 /** A secret key, a plain value key and the per-key ops that narrow `control` on a card's values. */
 /** The name of an Action of a card, and of each of its params, as a recipe declares them. */
 export const ACTION_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+/** The fields of an Action that only kitshn writes. What a caller sends in them counts for nothing. */
+export const ACTION_STAMPS = ["grantedBy", "webhookNonce", "approval", "ofApp"] as const;
+type ActionStamp = (typeof ACTION_STAMPS)[number];
+/** An Action as somebody wrote it. */
+export const withoutStamps = <A extends object>(action: A): Omit<A, ActionStamp> =>
+  Object.fromEntries(
+    Object.entries(action).filter(([field]) => !ACTION_STAMPS.includes(field as ActionStamp)),
+  ) as Omit<A, ActionStamp>;
 
 export const SECRET_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export const secretReadOp = (key: string) => `secrets.read.${key}`;

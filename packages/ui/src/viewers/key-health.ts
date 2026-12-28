@@ -5,6 +5,7 @@ import {
   hidesKey,
   keyExpiry,
   rotateUrlProblem,
+  withoutStamps,
   type Card,
   type JsonObject,
   type KeyMeta,
@@ -183,8 +184,8 @@ export function presetProblem(draft: PresetDraft, key: string, secret: boolean):
 }
 
 /**
- * The Actions of a card with `name` set to `action`, as `actions.configure` takes them: kitshn writes `grantedBy` and
- * `webhookNonce` itself, so they go, and keeps both on each Action that stays as it was. An error when the card holds a
+ * The Actions of a card with `name` set to `action`, as `actions.configure` takes them: kitshn writes some fields
+ * itself (`ACTION_STAMPS`), so they go, and keeps them on each Action that stays as it was. An error when the card holds a
  * key reference that this viewer cannot see, since writing it back would break that Action, or when `name` is an
  * Action of the card other than `replaces`, which this write must not overwrite.
  */
@@ -205,8 +206,7 @@ export function withAction(
   const actions: Record<string, JsonObject> = {};
   for (const [each, value] of Object.entries(current)) {
     if (!isRecord(value)) continue;
-    const { grantedBy: _granted, webhookNonce: _nonce, ofApp: _app, ...rest } = value;
-    actions[each] = rest as JsonObject;
+    actions[each] = withoutStamps(value) as JsonObject;
   }
   actions[name] = action;
   return { actions };

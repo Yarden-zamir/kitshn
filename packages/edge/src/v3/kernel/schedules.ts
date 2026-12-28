@@ -20,6 +20,7 @@ import {
   previewOf,
   workloadDriver,
   type Card,
+  withoutStamps,
   type CardId,
   type Graph,
   type JobId,
@@ -265,10 +266,7 @@ export function checkActions(
 }
 
 /** An Action as its definer wrote it: without the fields that kitshn stamps. */
-const definition = (action: RecipeAction) => {
-  const { grantedBy: _by, webhookNonce: _nonce, approval: _approval, ofApp: _app, ...rest } = action;
-  return canonicalJson(rest);
-};
+const definition = (action: RecipeAction) => canonicalJson(withoutStamps(action));
 
 /**
  * The Actions with `grantedBy` set to the Member who defines them, and a `webhookNonce` on each webhook Action: the one
@@ -299,7 +297,7 @@ export function stampActions(
         keeps(name, before)
       )
         return [name, before];
-      const { webhookNonce: _sent, approval: _other, ofApp: _app, ...rest } = action;
+      const rest = withoutStamps(action);
       const kept = before?.trigger === "webhook" ? before.webhookNonce : undefined;
       return [
         name,
