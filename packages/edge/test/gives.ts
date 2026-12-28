@@ -3,6 +3,7 @@
 import {
   atLeast,
   EVERYONE_MEMBER_ID,
+  KERNEL_SETS,
   KITSHN_ROOM_ID,
   LEVELS,
   type Level,
@@ -40,10 +41,15 @@ export interface State {
   readonly everyone: ReadonlySet<string>;
   /** Each login by what it proves, so another address is another login. Its groups and its account, and Everyone. */
   readonly logins: ReadonlyMap<string, { readonly in: ReadonlySet<string>; readonly person: boolean }>;
+  /** The Sites that `Anyone who signs in` can open. A share of that group does nothing anywhere else. */
+  readonly sites: ReadonlySet<string>;
   /** A card or Room, and all that it takes shares from. */
   readonly places: ReadonlyMap<string, readonly string[]>;
 }
 
+const ANYONE = "anyone who signs in";
+export const isSite = (card: Pick<store.Card, "placeId" | "capabilities">) =>
+  card.placeId === "place-edge" && card.capabilities["workload"]?.config["driver"] === "site";
 /** What is stored now, read without the code that decides. */
 export function read(sql: SqlStorage): State {
   const { rooms, cards, members, edges, recorded } = store.graphRows(store.graphRowsAt(sql, null));
@@ -56,13 +62,17 @@ export function read(sql: SqlStorage): State {
     id,
     ...[...edges].flatMap(([set, list]) => (list.some((edge) => edge.member_id === id) ? holders(set) : [])),
   ];
+  const signedIn = KERNEL_SETS.signedIn.id as string;
   return {
     wires: recorded,
+    sites: new Set(cards.filter(isSite).map(({ id }) => "card:" + id)),
     everyone: new Set(holders(EVERYONE_MEMBER_ID)),
-    logins: new Map(
-      members.flatMap((row) =>
+    logins: new Map([
+      // Somebody with a login and no Member.
+      [ANYONE, { in: new Set([signedIn]), person: false }] as const,
+      ...members.flatMap((row) =>
         row.kind === "leaf" && row.verifier !== "proxy_token"
-          ? [
+          ? ([
               [
                 `${row.verifier}:${row.externalId}`,
                 {
@@ -70,10 +80,10 @@ export function read(sql: SqlStorage): State {
                   person: row.verifier === "person",
                 },
               ],
-            ]
+            ] as const)
           : [],
       ),
-    ),
+    ]),
     places: new Map<string, readonly string[]>([
       ...rooms.map((room) => ["room:" + room.id, above(room.id)] as const),
       ...cards.map((card) => ["card:" + card.id, ["card:" + card.id, ...above(card.roomId)]] as const),
@@ -109,6 +119,7 @@ function sharesOf(state: State, login: string, place: string): Row[] {
   if (!who || !chain) return [];
   return state.wires.filter((wire) => {
     if (!chain.includes(`${wire.targetKind}:${wire.targetId}`)) return false;
+    if (wire.who === KERNEL_SETS.signedIn.id && !state.sites.has(place)) return false;
     // Only a person verifies, and Everyone is no person.
     const verifies = needsOf(wire).some((row) => row.kind === "verification");
     return (who.in.has(wire.who) && (who.person || !verifies)) || (state.everyone.has(wire.who) && !verifies);
@@ -207,6 +218,19 @@ const access = (turn: Turn) => ({
   asks: turn.rng.chance(0.2) ? someone(turn) : null,
   endsAt: turn.rng.chance(0.5) ? null : NOW + HOUR * turn.rng.int(1, 5),
 });
+/** A Site opens to anyone who signs in. That group takes no other kind of share. */
+export const opensSite = ({ rng, sql }: Pick<Turn, "rng" | "sql">) => {
+  const sites = ids(sql, "cards").filter((id) => isSite(store.getCard(sql, id)!));
+  return {
+    targetKind: "card",
+    targetId: rng.pick(sites),
+    level: rng.pick(["view", "use"] as const),
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: rng.chance(0.5) ? null : NOW + HOUR * rng.int(1, 5),
+  } as const;
+};
 const edited = (turn: Turn) =>
   turn.rng.pick(ids(turn.sql, "members", "id NOT LIKE '%:%' AND id<>'everyone' AND kind<>'identity'"));
 
@@ -255,6 +279,7 @@ export const CALLS: Partial<Record<string, (turn: Turn) => object | null>> = {
   }),
   "card.delete": ({ rng, sql }) => ({ cardId: rng.pick(ids(sql, "cards", "id<>'place-edge'")) }),
   "wire.set": (turn) => {
+    if (turn.rng.chance(0.1)) return { wireId: null, who: KERNEL_SETS.signedIn.id, ...opensSite(turn) };
     const wires = turn.sql.exec<{ id: string }>("SELECT id FROM wires ORDER BY id").toArray();
     const old = turn.rng.chance(0.5) ? turn.rng.pick(wires).id : null;
     const wire = old && store.getWire(turn.sql, old);

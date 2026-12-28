@@ -13,6 +13,7 @@ import {
   isActive,
   isApprover,
   isRestrictedVerifier,
+  KERNEL_SETS,
   leavesOf,
   loginAlone,
   type MemberId,
@@ -44,11 +45,12 @@ export const OWN_RULES = {
   "wire.set": "compares the share itself with what its caller or its approver holds (`capWire`)",
   "wire.share": "the same as wire.set",
   "ask.answer": "the approver holds what the approval gives (`evaluateAnswer`)",
-  "client.grant": "the person holds each grant of the app (`client-grants.ts`)",
+  "client.grant":
+    "the person who connects the app, or whoever approves it, holds each of its grants (`client-grants.ts`)",
   "oauth.connect": "the person holds what they give the app (`mayGive`)",
   "deploy.ensure_card": "whoever approves a new app holds what it gets (`first-deploy.ts`)",
   "deploy.preview_ensure": "a preview gives Everyone no more than its app, and a run only its own preview",
-  "app.builds": "an owner of the machines and keys approves them for the builds of an app",
+  "app.builds": "whoever holds the machines and the keys approves them for the builds of an app",
   "member.attest": "an owner shares with a group of a machine, and the machine names who is in it",
   "member.repo": "an owner trusts the account of the repository, which comes here by its own login",
 } as const;
@@ -101,8 +103,13 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
     );
   };
   const changed = new Set([...after.members.keys()].filter((id) => !same(id)));
+  // `Anyone who signs in` holds nobody, and still opens a Site to each login that has no Member (`signedInLevel`).
+  const signedIn = KERNEL_SETS.signedIn.id;
+  const reached = (graph: Graph, who: MemberId): ReadonlySet<MemberId> =>
+    who === signedIn ? new Set([who]) : leavesOf(graph, who);
   const receivers = (wire: Wire) =>
-    [...leavesOf(after, wire.who)].filter((id) => {
+    [...reached(after, wire.who)].filter((id) => {
+      if (id === signedIn) return true;
       const leaf = after.members.get(id);
       return (
         leaf?.kind === "leaf" && !isRestrictedVerifier(leaf.verifier) && receivesWire(wire, leaf.verifier)
@@ -118,18 +125,20 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
         ? inheritanceChain(after, on).find((each) => exists(before, each))
         : undefined;
     if (at === undefined) return;
-    const gets = to.filter((id) => !holds(changed.has(id) ? EVERYONE_MEMBER_ID : id, wire, at, false));
+    const gets = to.filter(
+      (id) => !holds(changed.has(id) || id === signedIn ? EVERYONE_MEMBER_ID : id, wire, at, false),
+    );
     if (gets.length > 0) gifts.push({ wire, on, to: gets, at });
   };
   const terms = (graph: Graph, wire: Wire) => JSON.stringify([wire, rowsOf(graph, wire)]);
   for (const wire of after.wires.values()) {
     const old = before.wires.get(wire.id);
     const had =
-      old && terms(before, old) === terms(after, wire) ? leavesOf(before, wire.who) : new Set<MemberId>();
+      old && terms(before, old) === terms(after, wire) ? reached(before, wire.who) : new Set<MemberId>();
     give(
       wire,
       asTarget(wire),
-      receivers(wire).filter((id) => !had.has(id) || changed.has(id)),
+      receivers(wire).filter((id) => !had.has(id) || (changed.has(id) && id !== signedIn)),
     );
   }
   const moved: Target[] = [

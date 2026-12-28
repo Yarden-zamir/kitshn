@@ -18,6 +18,7 @@ import { leaf, random, RANDOM_NOW, randomGraph } from "../../core/src/testkit.ts
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
+import { card as cardWith } from "../src/v3/db/testkit.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { devicePlugin, exchangeDevice } from "../src/v3/kernel/devices.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -32,18 +33,23 @@ import {
   HOUR,
   ids,
   inputOf,
+  isSite,
   loginRow,
   NO_ACCESS,
   NOW,
+  opensSite,
   OPS,
   read,
   type Rng,
+  type State,
   Steps,
 } from "./gives.ts";
 
 const settings = env as unknown as V3Env & { GIVES?: string };
 const [maps = 200, start = 1, first = 0] = (settings.GIVES ?? "").split(",").filter(Boolean).map(Number);
 const CHANGES = 12;
+/** Somebody uses an invite after more changes of the map. */
+const LATER = "an invite that waited";
 
 function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
   for (const table of ["changes", "asks", "wires", "member_edges"]) sql.exec(`DELETE FROM ${table}`);
@@ -55,7 +61,16 @@ function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
   sql.exec(`DELETE FROM rooms WHERE id NOT IN (?,?)`, KITSHN_ROOM_ID, PRIVATE_ROOM_ID);
   for (const room of input.rooms)
     if (room.id !== KITSHN_ROOM_ID && room.id !== PRIVATE_ROOM_ID) store.putRoom(sql, room as never);
-  for (const card of input.cards) store.putCard(sql, card as never);
+  for (const card of input.cards)
+    store.putCard(sql, {
+      ...card,
+      ...(card.placeId === null && !("place" in card.capabilities) && rng.chance(0.5)
+        ? {
+            placeId: "place-edge",
+            capabilities: cardWith("x", { capabilities: { workload: { driver: "site" } } }).capabilities,
+          }
+        : {}),
+    } as never);
   store.putMember(sql, {
     id: "owner",
     kind: "leaf",
@@ -101,7 +116,7 @@ function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
         level: "control",
         // One that covers the change, and one that covers what it reaches: more or less of it, for longer or shorter.
         ops: rng.chance(n === 0 ? 0.1 : 0.5) ? null : [rng.pick(OPS), rng.pick(OPS), rng.pick(OPS)],
-        needsPasskey: rng.chance(0.15),
+        needsPasskey: rng.chance(n === 0 ? 0.15 : 0.4),
         asks: null,
         endsAt: rng.chance(0.5) ? null : RANDOM_NOW + 100,
       } as never);
@@ -129,6 +144,8 @@ function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
       store.insertExtendedWire(sql, { ...scope, requirements } as never, requirements);
     } else store.putWire(sql, row as never);
   }
+  if (input.cards.some(({ id }) => isSite(store.getCard(sql, id)!)))
+    store.putWire(sql, { id: "anyone", who: KERNEL_SETS.signedIn.id, ...opensSite({ rng, sql }) } as never);
 }
 
 /** As a kitshn with combined approvals serves a call that no login names. */
@@ -225,7 +242,36 @@ const tried = (several: boolean) =>
       );
       seed(sql, { ...graph, members }, rng, several);
       const changes: string[] = [];
+      /** Invites that somebody uses later, and who stands behind each of them. */
+      const codes: { code: string; home: string; by: { id: string; proved: boolean }[] }[] = [];
+      const check = (before: State, givers: Parameters<typeof given>[2], name: string, what: string) => {
+        ran.set(name, (ran.get(name) ?? 0) + 1);
+        const [gift] = given(before, read(sql), givers, name === "change.undo");
+        if (gift !== undefined) findings.push(steps.finding(`${what} gives ${gift}`, sql));
+      };
+      /** Whoever has the link uses it, and only what its people hold by now counts. */
+      const join = async ({ code, home, by }: (typeof codes)[number], name: string) => {
+        // What the device joins gets more in the meantime.
+        if (name === LATER && rng.chance(0.7)) {
+          const share = {
+            targetKind: "room",
+            targetId: rng.pick(ids(sql, "rooms", `id<>'${PRIVATE_ROOM_ID}'`)),
+          };
+          const rest = { level: "view", ops: null, needsPasskey: false, asks: null, endsAt: null };
+          const input = { wireId: null, who: home, ...share, ...rest };
+          const { result } = await send("owner", "wire.set", input, false);
+          steps.add("owner", "wire.set", input, result.ok ? "ok" : "refused");
+        }
+        const before = read(sql);
+        const givers = by.flatMap(({ id, proved }) =>
+          loginRow(sql, id) ? [{ login: loginOf(id).login, proved }] : [],
+        );
+        const { status } = (await trade(code)).response;
+        if (name === LATER) steps.add("somebody", "uses the invite of " + by[0]!.id, {}, String(status));
+        if (status === 200) check(before, givers, name, `an invite of ${by[0]!.id}`);
+      };
       for (let i = 0; i < CHANGES; i++) {
+        if (codes.length > 0 && rng.chance(0.25)) await join(codes.shift()!, LATER);
         const others = ids(sql, "members", "kind='leaf' AND verifier IN ('person','token') AND id<>'owner'");
         const by = others.length === 0 || rng.chance(0.15) ? "owner" : rng.pick(others);
         const name = rng.pick(Object.keys(CALLS));
@@ -235,6 +281,7 @@ const tried = (several: boolean) =>
         const proved = person && rng.chance(0.4);
         const before = read(sql);
         const givers = [{ login, proved }];
+        const behind = [{ id: by, proved }];
         let { result } = await send(by, name, input, proved);
         const ask = !several && !result.ok && "askId" in result ? result.askId : null;
         if (ask !== null) {
@@ -253,6 +300,7 @@ const tried = (several: boolean) =>
             const who = { login: loginOf(id).login, proved: true };
             if (!(await send(id, "ask.answer", answer, true)).result.ok) continue;
             givers.push(who);
+            behind.push({ id, proved: true });
             steps.add(id, "ask.answer", answer, "ok");
             ({ result } = await send(by, name, input, proved));
             break;
@@ -268,11 +316,15 @@ const tried = (several: boolean) =>
         }
         const data = result.data as { changeId?: string; code?: string };
         if (data.changeId !== undefined && data.changeId !== "0") changes.push(data.changeId);
-        if (data.code !== undefined && (await trade(data.code)).response.status !== 200) continue;
-        ran.set(name, (ran.get(name) ?? 0) + 1);
-        const [gift] = given(before, read(sql), givers, name === "change.undo");
-        if (gift !== undefined) findings.push(steps.finding(`${name} by ${who} gives ${gift}`, sql));
+        if (data.code === undefined) check(before, givers, name, `${name} by ${who}`);
+        else {
+          const { memberSetId, identityId } = input as { memberSetId?: string; identityId?: string };
+          const invite = { code: data.code, home: (memberSetId ?? identityId)!, by: behind };
+          if (rng.chance(0.4)) await join(invite, name);
+          else codes.push(invite);
+        }
       }
+      for (const code of codes) await join(code, LATER);
     }
     return { findings, ran };
   });
@@ -289,7 +341,7 @@ describe("whoever changes the map", () => {
           `${findings.length} findings. The first ones:\n${findings.slice(0, 3).join("\n\n")}`,
         ).toBe(0);
         // Each of them really ran, else this proves nothing about it.
-        if (maps >= 200) expect(Object.keys(CALLS).filter((name) => !ran.has(name))).toEqual([]);
+        if (maps >= 200) expect([...Object.keys(CALLS), LATER].filter((name) => !ran.has(name))).toEqual([]);
       },
     );
 

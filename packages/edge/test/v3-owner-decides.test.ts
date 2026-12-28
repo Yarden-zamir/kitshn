@@ -286,4 +286,23 @@ for (const on of [false, true])
       expect(await answers(f, "owner", first.askId)).toMatchObject({ ok: true });
       expect(await f.op("kim", ...join)).toMatchObject({ ok: true });
     });
+
+    test("an Undo that opens a Site again to anyone who signs in", async (f) => {
+      const capabilities = { workload: { driver: "site" }, data: { collections: {} } };
+      putCard(f.sql, card("site", { roomId: "shed", placeId: "place-edge", capabilities } as never));
+      const open = { targetKind: "card", targetId: "site", who: "all:signed-in", level: "use" } as const;
+      putWire(f.sql, { ...full, id: "anyone", ...open });
+      const gone = await f.op("owner", "wire.delete", { wireId: "anyone" });
+      gives(f, "kim", { ops: ["change.undo"] });
+      await asked(
+        f,
+        "kim",
+        ["change.undo", { changeId: gone.data.changeId }],
+        ["An owner decides, because this gives access that kim does not have."],
+        () => getWire(f.sql, "anyone") !== null,
+      );
+      // A share that stays as it was gives nothing new.
+      gives(f, "bot", { ops: ["card.*"] });
+      expect(await f.op("bot", "card.set_data", { cardId: "site", notes: "x" })).toMatchObject({ ok: true });
+    });
   });

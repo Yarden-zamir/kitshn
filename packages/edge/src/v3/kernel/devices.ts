@@ -85,6 +85,8 @@ const InviteRecord = Schema.Struct({
   /** The identity that the device token joins. Missing on invites from before identities. */
   identityId: Schema.optionalKey(Schema.String),
   createdBy: Schema.String,
+  /** Whether they proved a passkey for it. Missing on older invites, as on a join code. */
+  createdPasskey: Schema.optionalKey(Schema.Boolean),
   /** The approval that made the code, and the login that got it, as for a join code (join.ts). */
   request: Schema.optionalKey(Schema.String),
   login: Schema.optionalKey(Schema.String),
@@ -375,6 +377,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
               memberSetId: set?.id ?? null,
               ...(identity === null ? {} : { identityId: identity.id }),
               createdBy: context.caller.memberId,
+              createdPasskey: context.caller.passkey === true,
               ...(basis && basis.kind !== "shares" ? { request: basis.id } : {}),
               ...(login === undefined ? {} : { login: login.login }),
               ...(signIn === undefined ? {} : { signIn }),
@@ -502,9 +505,13 @@ const invited = (graph: Graph, name: string, homes: readonly Member[]): Graph =>
     { kind: "leaf", id: NEW_DEVICE, name, verifier: "token", externalId: NEW_DEVICE },
     homes.map(({ id }) => id),
   );
-/** Whoever made the invite, and whoever approved it. An invite needed a passkey only where the share of its maker did. */
-const inviters = (sql: SqlStorage, { createdBy, request }: InviteRecord): readonly Giver[] =>
-  behindCode(sql, { memberId: createdBy as MemberId, passkey: true }, request);
+/** Whoever made the invite, and whoever approved it. */
+const inviters = (sql: SqlStorage, record: InviteRecord): readonly Giver[] =>
+  behindCode(
+    sql,
+    { memberId: record.createdBy as MemberId, passkey: record.createdPasskey ?? true },
+    record.request,
+  );
 
 /** Why this code lets no device in now, or null. It ends when its approval or the right of its maker does. */
 function inviteRefusal(sql: SqlStorage, record: InviteRecord, now: number, holds: Holds): Response | null {
