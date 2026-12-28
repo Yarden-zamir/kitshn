@@ -41,6 +41,7 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
 | `contact` | none | An email address or an `https://` link that a person reads [while sign-in is closed](#let-anyone-sign-in). It turns no feature on. |
+| `visitorLimits` | none | How much people who are no Members can write. The defaults hold while you set nothing. See [Limit what visitors write](visitor-limits.md). |
 
 For owner-only editing, check who actually holds `control`, including inherited grants. A collection with `rules: { read: "view", create: "control", update: "control", delete: "control" }` allows all controllers to edit. Hiding the editor does not restrict writes. Test a valid same-origin write on a test Site. A signed-out visitor should get 401, a signed-in reader without permission should get 403 or a passkey challenge, and an authorized controller should succeed.
 
@@ -87,7 +88,7 @@ site({
 ```
 
 - Each visitor gets 3 attempts per 60 seconds. All visitors together get ten times that limit per collection. A visitor is a principal or, for guests, an IP address (one IPv6 /64 counts as one address).
-- Authorized `POST` attempts count before the body check, including requests with `?id=`. Excess attempts return 429 with `Retry-After`. Counters live in memory and can reset on restart or eviction. Omit `createRateLimit` or set it to `false` for no rate limit.
+- Authorized `POST` attempts count before the body check, including requests with `?id=`. Excess attempts return 429 with `Retry-After`. Counters live in memory and can reset on restart or eviction. Omit `createRateLimit` or set it to `false` for no limit of the collection. This does not turn off `visitorLimits.perMinute` for people who are no Members. See [Limit what visitors write](visitor-limits.md).
 - `maxCreateBodyBytes` limits the request body in bytes, up to 256 KiB. Larger bodies return 413. Both settings apply only to direct collection creates. Edits and inbound webhooks keep their own limits.
 
 ### Let anyone sign in
@@ -114,7 +115,7 @@ site({
 - **Public or private.** With an `everyone` Wire of `view`, anyone reads the Site and a login adds the level of this Wire. Without one, visitors sign in before they see any page.
 - **What opens.** Every route that the level allows, such as shared state, KV writes, hooks and queries with `level: "use"`. Give owner-only data the rule `control`. Op buttons and inbound webhooks still need a Member.
 - **Who they are.** `/_kitshn/me` gives `kind: "visitor"`, `name: null` and a random-looking `principalId`. It is the same at each login on this Site and differs on other Sites. The page gets no email, so ask for a contact in your form. The owner of the Cloudflare account can see the emails in Zero Trust. If you add the person as a Member later, their earlier rows stay under the visitor ID.
-- **How much they can write.** Each person gets 30 writes a minute on each route. A `createRateLimit` or hook limit of your own replaces that, but `false` does not turn it off for them. One person gets 200 writes a day on each Site, and all of them together get 2,000. So a busy person has to wait until the next day (UTC), and the others go on. Only a write that the Site accepted counts for the day. Members have no such limit.
+- **How much they can write.** As much as visitors without a login. See [Limit what visitors write](visitor-limits.md).
 - **Sign-in seats.** Cloudflare counts each new person as one of the 50 seats of the free plan. At 40 seats in use, kitshn closes these Sites to new logins without a Member until seats are free. People who are in stay in. When their session ends, they cannot come back until the Site opens, although they already hold a seat. That keeps seats for your own people. While you have such a Site, **Health** shows the count, and says when and why the Sites are closed. A seat becomes free when the person stays away for a month, or when you remove them in Cloudflare Zero Trust. The Cloudflare token from the installer can count the seats. Without a count, the Sites stay closed.
 - **What people read while it is closed.** The login page of Cloudflare says: "This Site takes no new people at the moment. If you were here before, try again later." Add a contact with `contact: "ask@example.com"` in the recipe, or on the map under **Active Site**, **Visitors**. It is an email address or an `https://` link. kitshn fills in nothing by itself. If the recipe sets features of the Site, put the contact there, because the next deploy replaces what you set on the map.
 - **Block one person.** On the map, open the Site and choose **Active Site**, then **Visitors**. You see an ID for each person who left something, the busiest first, with the number of their rows and files. **Block** closes the Site for that person at their next request and ends their open live updates. Their rows stay until you delete them. **Unblock** takes it back. History shows both. Their entries under **Data** have the same buttons.
@@ -766,7 +767,7 @@ These changes protect visitors’ data and files. Sites written for earlier rele
 - Every write sends `X-Kitshn-Requested: 1` from a page of the same origin. The SDK does it. No route sends CORS headers, so no other site reads an answer.
 - A Pause refuses every write and hook call. Reads and open live sockets keep working.
 - On `GET`, `PATCH`, and `DELETE`, a caller who may touch only the rows or files that it wrote (an `author` rule) gets the same refusal for a missing id as for an id of someone else, so reads and edits never probe ids (a `POST ?id=` create still reports `exists` if an id is taken).
-- On a public site where `everyone` holds `use`, each hook allows each visitor 30 calls in 60 s by default. Notify allows 10 calls in 60 s on every site. Set `rateLimit` to change a limit, or `false` to turn it off. A hook can also ask for Cloudflare Turnstile with `turnstile: { secretStore }`.
+- On a public site where `everyone` holds `use`, each hook allows each Member 30 calls in 60 s by default. For everybody else, [`visitorLimits`](visitor-limits.md) hold. Notify allows 10 calls in 60 s on every site. Set `rateLimit` to change a limit, or `false` to turn it off. `false` does not turn off `visitorLimits.perMinute`. A hook can also ask for Cloudflare Turnstile with `turnstile: { secretStore }`.
 - A hook call that goes through other hooks stops after 3 hops (`X-Kitshn-Hop`), so hooks cannot loop.
 - A named query runs one read-only `SELECT` or `WITH` statement over `rows`, `kv` and `uploads` with `:name` parameters. The transaction always rolls back. It returns at most 500 rows. Check the query’s own level and filters before making a Site public. Its default `view` audience can read everything the SQL returns, even from author-only collections.
 - `site.export` returns the keys, the rows and the list of uploads as JSON, at most 16 MiB (some 60,000 files alone fill that). `site.import` replaces the keys or rows that its input holds, all or nothing. `site.upload_add` stores one file and `site.upload_read` reads one, without a browser. To move or copy a whole Site with a script, see [Copy a Site with its files](copy-site.md).
@@ -801,6 +802,7 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 | Hooks | 32 per site; 256 KiB body by default, 1 MiB at most |
 | Op buttons, inbound webhooks, crons | 32, 16 and 16 per site |
 | Queue | 200 waiting calls per site |
+| Writes of visitors | Your own [`visitorLimits`](visitor-limits.md): by default 30 a minute and 200 a day for one visitor, and 2,000 a day for all of them |
 
 ## Cost on the Cloudflare Free plan
 

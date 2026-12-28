@@ -78,6 +78,11 @@ const coverage: Record<string, Coverage> = {
     "Open the printed address. Check who can open it and which files it left out.",
     "Up to 500 files. No headers, navigation fallback or Active Site.",
   ],
+  "app:limits": [
+    "Shows how much visitors can write to a Site. With a flag it changes that and keeps the other settings.",
+    "Read the three printed values, or `visitorLimits` in `kitshn show <site> --json`.",
+    "The next deploy of a recipe sets the values of the recipe again.",
+  ],
   "app:address": [
     "Replaces the main address of a page. The old one stops answering at once. Changes no access and no file.",
     "Open the printed address. It can still connect for a minute, and the command says so.",

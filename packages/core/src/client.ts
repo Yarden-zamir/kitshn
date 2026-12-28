@@ -24,6 +24,7 @@ export * from "./site-name.ts";
 export * from "./signed-in.ts";
 export * from "./run-on.ts";
 export * from "./stranger-starts.ts";
+export * from "./visitor-limits.ts";
 export { Said, said } from "./ask-inputs.ts";
 export { nextPlainTime } from "./schedule-words.ts";
 export * from "./new-app.ts";

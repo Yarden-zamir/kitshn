@@ -23,6 +23,7 @@ import {
   said,
   startSaid,
   strangersStart,
+  limitsSaid,
   unlimitedSaid,
   workloadIngress,
   type AnyShows,
@@ -377,6 +378,7 @@ function plainNames(
               startSaid(start, machine, siteOf(start.cardId)),
             )),
         ...unlimitedSaid(graph, now, change, siteOf),
+        ...limitsSaid(graph, now, change, siteOf),
       ];
     },
     machine,

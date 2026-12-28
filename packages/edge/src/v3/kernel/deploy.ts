@@ -1189,6 +1189,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
+          /** The new Site is an Active Site: how much its visitors can write. Only that page reads it too. */
+          visitorLimits: Schema.optionalKey(
+            Schema.Struct({
+              perMinute: Schema.Union([Schema.Literal(false), Schema.Int]),
+              perDay: Schema.Union([Schema.Literal(false), Schema.Int]),
+              perVisitorPerDay: Schema.Union([Schema.Literal(false), Schema.Int]),
+            }),
+          ),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
           /**
            * `lan`: the app gets no Cloudflare DNS record, Tunnel route or Access application, even on a machine with
@@ -1502,6 +1510,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               : on === "site.uploaded" &&
                 (typeof subject === "string" ? subject === cardId : onEdge || handler.kind === "op"),
           );
+          const { unlimitedUploads: unlimited = false, visitorLimits: limits } = input;
+          const filled = unlimited || limits !== undefined;
           /** What uploads start, and that strangers can fill the Site with these Wires or through its Room. */
           const uploadsSaid = (wires: readonly ApprovedWire[]) => (names: AskNames) => {
             const who = wires.flatMap(({ who, level, ops, needsPasskey, asks }) =>
@@ -1513,13 +1523,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...[...new Set(starts.map((each) => recipeStartSaid(each, names.machine).text))].map(
                 line.decides,
               ),
-              ...(input.unlimitedUploads === true
-                ? newStarts({ newSite: { cardId, roomId, onEdge, who } }, names)
+              ...(filled
+                ? newStarts({ newSite: { cardId, roomId, onEdge, who, unlimited, limits } }, names)
                 : []),
             ];
           };
           const suggestedUploads =
-            input.driver === "site" && (starts.length > 0 || input.unlimitedUploads === true)
+            input.driver === "site" && (starts.length > 0 || filled)
               ? { inputs: uploadsSaid(defaultWires(suggestion.wires)) }
               : {};
           const candidates = onEdge ? [] : fittingPlaces(graph, criteria, config.machineStatus);

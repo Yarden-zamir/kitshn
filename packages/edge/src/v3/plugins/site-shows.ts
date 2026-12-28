@@ -2,8 +2,10 @@
 // or address a hook calls, and what starts by itself stand on the first screen. A call that changes a site shows what
 // differs (`differenceOf`). Limits and storage details of a new feature stand in Details.
 import {
+  noDayLimit,
   Said,
   addressText,
+  canonicalJson,
   deciding,
   fieldsOf,
   hiddenText,
@@ -19,8 +21,11 @@ import {
   sorted,
   spanText,
   targetOf,
+  visitorLimitsOf,
+  visitorLimitsSaid,
   type InputLine,
   type AskNames,
+  type VisitorLimits,
 } from "@kitshn/core";
 import {
   DEFAULT_HOOK_BODY_BYTES,
@@ -29,6 +34,7 @@ import {
   DEFAULT_PUBLIC_RATE_LIMIT,
   MAX_BODY_BYTES,
   envelopeOf,
+  hasActiveFeatures,
   queryLevel,
   rulesOf,
   MACHINE_VISITORS,
@@ -151,7 +157,7 @@ const hooks: Kind<HookConfig> = {
     ],
     rateLimit: limit(
       said`Calls of one visitor at most`,
-      said`${rate(DEFAULT_PUBLIC_RATE_LIMIT)} while Everyone may use the app`,
+      said`the limits of visitors, and ${rate(DEFAULT_PUBLIC_RATE_LIMIT)} for a Member while Everyone may use the app`,
     ),
     maxBodyBytes: size(said`Data at most`, ({ maxBodyBytes = DEFAULT_HOOK_BODY_BYTES }) => maxBodyBytes),
     turnstile: [
@@ -556,7 +562,18 @@ const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
           ],
           same: [],
         },
+  visitorLimits: (before = {}, after = {}) => {
+    const [was, is] = [before, after].map((visitorLimits) => visitorLimitsOf({ visitorLimits }));
+    return canonicalJson(was) === canonicalJson(is)
+      ? { lines: [], same: Object.keys(after).length === 0 ? [] : [said`the limits of visitors`] }
+      : { lines: [limitsLine(is!, was)], same: [] };
+  },
 };
+/** How much visitors can write now, and before. */
+const limitsLine = (is: VisitorLimits, was?: VisitorLimits) =>
+  opens(
+    said`${visitorLimitsSaid(is)}${is.perDay === false ? said` ${noDayLimit}` : said``}${was ? said` Before: ${visitorLimitsSaid(was)}` : said``}`,
+  );
 
 /** The features as kitshn stores them (`siteGrants`): each entry with whoever sends the call, or as it was. */
 function stored(before: ActiveConfig, active: ActiveConfig, by: string): ActiveConfig {
@@ -590,6 +607,11 @@ export function featureChanges(
   const before = names.features(cardId);
   const after = active === undefined ? before : stored(before, active, names.caller());
   const { lines, same } = changesOf(before, after, names);
+  // They hold from the first feature on, also when nobody set them.
+  if (!hasActiveFeatures(before) && hasActiveFeatures(after) && names.uses(cardId)) {
+    const now = visitorLimitsOf(after);
+    if (canonicalJson(now) === canonicalJson(visitorLimitsOf(before))) lines.push(limitsLine(now));
+  }
   if (after.uploads?.enabled === true) {
     const { maxTotalBytes } = after.uploads;
     const { create } = uploadRulesOf(after.uploads);

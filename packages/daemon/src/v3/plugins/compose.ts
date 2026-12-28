@@ -21,7 +21,7 @@ import type { BackupHook, BackupPath } from "../backup.ts";
 import type { AccessTable } from "../grants.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { PreviewLimitsView } from "@kitshn/core/client";
-import { BundleHeader, ComposeBundleInput, type Exposure, type Service } from "../protocol.ts";
+import { BundleHeader, type Caller, ComposeBundleInput, type Exposure, type Service } from "../protocol.ts";
 import {
   preparePreviewGroup,
   previewCap,
@@ -342,6 +342,7 @@ export async function deployComposeSession(
   deps: {
     readonly data: string;
     readonly runner: Runner;
+    readonly caller: Caller;
     readonly access?: AccessTable;
     readonly cgroup?: CgroupDeps;
     readonly onDeployed?: (cardId: CardId) => void;
@@ -395,6 +396,7 @@ export async function deployComposeSession(
           {
             data: deps.data,
             runner: deps.runner,
+            caller: deps.caller,
             keep: KEEP(),
             emit,
             log: deps.log ?? (() => {}),
@@ -476,9 +478,10 @@ export function composePlugin({
   /** A command for the project that serves the app now. */
   const compose = (cardId: CardId, ...args: string[]) =>
     ["docker", "compose", "-p", activeProjectOf(data, cardId), ...args] as const;
-  const rolloutDeps = (cardId: CardId, emit: (text: string) => void = () => {}) => ({
+  const rolloutDeps = (cardId: CardId, caller: Caller, emit: (text: string) => void = () => {}) => ({
     data,
     runner,
+    caller,
     keep: KEEP(),
     emit,
     log,
@@ -533,7 +536,11 @@ export function composePlugin({
             const folders = prepareAppFolders(data, cardId);
             let output = "";
             const deploy = await rollout(
-              rolloutDeps(cardId, (text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
+              rolloutDeps(
+                cardId,
+                context.caller,
+                (text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS)),
+              ),
               planOf(access, cardId, folders, {
                 env: input.env ?? {},
                 recipeKey: app.recipeKey,
@@ -616,6 +623,7 @@ export function composePlugin({
             {
               data,
               runner,
+              caller: context.caller,
               ...(access === undefined ? {} : { access }),
               cgroup,
               ...(onDeployed ? { onDeployed } : {}),
