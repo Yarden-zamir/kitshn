@@ -1,0 +1,127 @@
+// Turning combined approvals off ends what people approved together, for good. It names that first, and nothing of it
+// comes back when somebody turns them on again.
+import { describe, expect, vi } from "vitest";
+import { getMeta, putCard, putMeta } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { type Fixture, HOUR, TWO, both, machineOf, scenario } from "./two-approvals.ts";
+
+const KEY = "identity-switch";
+const off = async (f: Fixture) => {
+  expect(await f.op("owner", "identity.set", { enabled: false })).toMatchObject({ ok: true });
+  expect(JSON.parse(getMeta(f.sql, KEY)!)).toMatchObject({ state: "off" });
+  f.flags.enabled = false;
+  f.changed();
+  await f.settle();
+};
+const on = async (f: Fixture) => {
+  putMeta(f.sql, KEY, JSON.stringify({ state: "on", since: Date.now() }));
+  f.flags.enabled = true;
+  f.changed();
+  await f.settle();
+};
+const rename = (f: Fixture, name = "Diary") => f.op("bot", "card.set_data", { cardId: "app", name });
+const shared = (f: Fixture) => {
+  f.share(TWO);
+  f.changed();
+};
+const OVER = "Somebody turned combined approvals off";
+
+describe("off", () => {
+  scenario("ends an open request, says so to whoever asked or was asked, and to nobody else", async (f) => {
+    shared(f);
+    f.grant("garden", "kim", { level: "view" });
+    f.changed();
+    const { askId } = await rename(f);
+    await f.approve("owner", askId);
+    await off(f);
+    for (const who of ["bot", "jo"]) {
+      const read = await f.op(who, "ask.read", { askId });
+      expect(read.error?.message, who).toContain(OVER);
+    }
+    expect((await f.op("bot", "ask.cancel", { askId })).error?.message).toContain(OVER);
+    expect((await f.op("kim", "ask.read", { askId })).error?.message).toBe(`No Ask ${askId}.`);
+    await on(f);
+    expect(f.requests()).toEqual(["stale"]);
+    expect(JSON.stringify(await f.view("jo", askId!))).toContain(OVER);
+    const again = await rename(f);
+    expect(again.askId).toEqual(expect.any(String));
+    expect(again.askId).not.toBe(askId);
+  });
+  scenario("ends one that everybody approved and that nobody used yet", async (f) => {
+    shared(f);
+    const { askId } = await rename(f);
+    await both(f, askId);
+    await off(f);
+    await on(f);
+    const again = await rename(f);
+    expect(again).toMatchObject({ ok: false });
+    expect(again.askId).not.toBe(askId);
+  });
+  scenario("ends an unused code that rests on approvals, and no other", async (f) => {
+    const codes = () => f.sql.exec("SELECT 1 FROM plugin_kv WHERE plugin_kind='join'").toArray().length;
+    f.shareAll([{ id: "share", targetKind: "room", targetId: "garden", who: "bot", requirements: TWO }]);
+    f.changed();
+    const join = () => f.op("bot", "machine.join", { name: "Attic", roomId: "garden" });
+    await both(f, (await join()).askId);
+    expect(await join()).toMatchObject({ ok: true });
+    await f.op("owner", "machine.join", { name: "Cellar", roomId: "garden" });
+    expect(codes()).toBe(2);
+    await off(f);
+    expect(codes()).toBe(1);
+  });
+  scenario("ends an Action that runs by itself on approvals, also after it is on again", async (f) => {
+    vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+    machineOf(f);
+    const service = { workload: { driver: "service" } } as never;
+    putCard(f.sql, card("nas", { roomId: "garden", placeId: "box", capabilities: service }));
+    const capability = { workload: ["service"] };
+    f.sites.plugins = [
+      { plugin: "service", version: "3.0.0", external: false, capability, ops: [] },
+    ] as never;
+    f.restart();
+    f.changed();
+    const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 } as never);
+    const run = ["restic", "backup"];
+    const backup = { title: "Nightly backup", level: "control", run, schedule: "0 3 * * *" };
+    const set = () => f.op("bot", "actions.configure", { cardId: "nas", actions: { backup } });
+    await both(f, (await set()).askId);
+    expect(await set()).toMatchObject({ ok: true });
+    await off(f);
+    await on(f);
+    f.advance(24 * HOUR);
+    await f.ticks();
+    expect(start).not.toHaveBeenCalled();
+    const why = "SELECT json_extract(projection,'$.standsUntil.why') AS why FROM request_operation_refs";
+    expect(f.sql.exec(why).toArray()).toEqual([{ why: "off" }]);
+  });
+  scenario("leaves a request to one person from before, and its answer counts", async (f) => {
+    await off(f);
+    f.unshare();
+    f.grant("garden", "bot", { id: "one", asks: "jo" });
+    f.changed();
+    const { askId } = await rename(f);
+    expect(askId).toEqual(expect.any(String));
+    await on(f);
+    await off(f);
+    expect(await f.op("bot", "ask.read", { askId })).toMatchObject({ ok: true, data: { state: "pending" } });
+  });
+  scenario("works during a Pause", async (f) => {
+    shared(f);
+    await rename(f);
+    f.pause(true);
+    await off(f);
+    expect(f.requests()).toEqual(["stale"]);
+  });
+  scenario("says before what ends, and names the shares", async (f) => {
+    shared(f);
+    const { data } = await f.op("owner", "identity.status", {});
+    expect(data.offEnds[0]).toMatch(/^These shares give no access until this is on again: .+ in .+\.$/);
+    expect(data.offEnds.join(" ")).toContain("Every open request ends.");
+    await off(f);
+    expect((await f.op("owner", "identity.status", {})).data).toMatchObject({
+      offEnds: [],
+      suspendedWires: 1,
+    });
+  });
+});

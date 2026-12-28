@@ -22,6 +22,8 @@ import {
   type AskLine,
   type CardId,
   type MemberId,
+  type RoomId,
+  type Wire,
   decides,
   leftOut,
 } from "@kitshn/core";
@@ -34,6 +36,7 @@ import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
+import { endRequests } from "./pause-end.ts";
 
 /** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
 export const COMPLETION_GRACE_MS = 15 * 60 * 1000;
@@ -166,6 +169,7 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
     state: current.state,
     readyAt: current.state === "starting" ? current.readyAt : null,
     blockers: current.state === "off" ? [...blockers, ...machineBlockers(source, [])] : blockers,
+    offEnds: current.state === "on" ? whatEnds(sql) : [],
     suspendedWires: current.state === "off" ? omittedWires(loadGraph(sql)) : 0,
   };
 }
@@ -227,6 +231,8 @@ async function stop(source: IdentitySwitchSource, member: MemberId, now: number)
   const stopped = storage.transactionSync(() => {
     const { state } = stored(storage.sql);
     if (state === "off") return false;
+    // Else they would come back with their approvals when somebody turns it on again.
+    if (state === "on") endRequests(storage.sql, now, "off");
     end(
       storage.sql,
       member,
@@ -257,6 +263,34 @@ function aftermath(sql: SqlStorage, enabled: boolean): Aftermath {
   return identityEnabled(sql) ? { undo: "call", access: accessOf(sharesToResume(sql)) } : lost(ONE_WAY);
 }
 
+/** How many names stand in one line. */
+const NAMED = 10;
+/** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
+function whatEnds(sql: SqlStorage): string[] {
+  const graph = loadGraph(sql);
+  const name = (wire: Wire) => {
+    const who = graph.members.get(wire.who)?.name ?? wire.who;
+    const at =
+      wire.targetKind === "room"
+        ? graph.rooms.get(wire.targetId as RoomId)?.name
+        : graph.cards.has(wire.targetId as CardId) && cardTitle(graph.cards.get(wire.targetId as CardId)!);
+    return `${who} in ${at || wire.targetId}`;
+  };
+  const shares = sharesToResume(sql).map(name).sort();
+  const more = shares.length > NAMED ? ` and ${shares.length - NAMED} more` : "";
+  return [
+    ...(shares.length === 0
+      ? []
+      : [
+          said`These shares give no access until this is on again: ${shares.slice(0, NAMED)}`.text +
+            `${more}.`,
+        ]),
+    "Every open request ends. Whoever asked can ask again.",
+    "What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves.",
+    "Shares that ask nobody or one person go on.",
+  ];
+}
+
 /** What an approver of a change must know, besides the change itself. */
 function consequences(
   source: IdentitySwitchSource,
@@ -265,8 +299,7 @@ function consequences(
 ): AskLine[] {
   const { sql } = source.storage;
   const { cards } = loadGraph(sql);
-  if (!enabled)
-    return [line.change("Shares that need combined approvals give no access until this is on again.")];
+  if (!enabled) return whatEnds(sql).map(line.change);
   const resumed = sharesToResume(sql).length;
   const titles = acceptOffline.map((id) => {
     // It can go while the request waits, and then its page changed.
@@ -335,6 +368,8 @@ const Status = Schema.Struct({
   readyAt: Schema.NullOr(Schema.Int),
   /** What stops the start now. Empty: ready. */
   blockers: Schema.Array(Blocker),
+  /** What turning it off ends, one sentence each. Empty unless it is on. */
+  offEnds: Schema.Array(Schema.String),
   /** The Wires that grant nothing while this is off, because only combined requirements can enforce them. */
   suspendedWires: Schema.Int,
 });

@@ -75,7 +75,7 @@ export const ApprovalViewSchema = Schema.Struct({
   ended: Schema.NullOr(
     Schema.Struct({
       at: Schema.Number,
-      why: Schema.Literals(["pause", "share", "end", "copy"]),
+      why: Schema.Literals(["pause", "off", "share", "end", "copy"]),
       by: Schema.optionalKey(Schema.String),
     }),
   ),

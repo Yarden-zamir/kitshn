@@ -50,6 +50,12 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** A real start waits about two minutes for the machines. */
+const DEMO_OFF_ENDS = [
+  "These shares give no access until this is on again: Dana in Garden, Kim in recipes.",
+  "Every open request ends. Whoever asked can ask again.",
+  "What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves.",
+  "Shares that ask nobody or one person go on.",
+];
 const DEMO_IDENTITY_START_MS = 8000;
 const DEMO_VERSION = "3.0.0-demo";
 const LIBRARY_KINDS = new Set(["file", "site"]);
@@ -464,7 +470,13 @@ export function demoPanelsSource({
   let plan: PlanView = { plan: "free", assumed: true };
   let appsOn = true;
   let apps = connectedApps(Date.now());
-  let identity: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0 };
+  let identity: IdentityStatus = {
+    state: "off",
+    readyAt: null,
+    blockers: [],
+    suspendedWires: 0,
+    offEnds: DEMO_OFF_ENDS,
+  };
   const source: PanelsSource = {
     async usage() {
       await wait();
