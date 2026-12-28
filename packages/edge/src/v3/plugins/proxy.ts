@@ -34,13 +34,13 @@ import {
   inside,
   leftOut,
   lost,
+  outsideUrlProblem,
   parts,
   said,
   spanText,
   type Shows,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { hookUrlProblem } from "../kernel/hooks.ts";
 import { CardIdSchema, PluginError, callOp, type CardReader, type Need, type Plugin } from "./contract.ts";
 
 export { PROXY_CALL_OP };
@@ -51,7 +51,7 @@ export const proxyPath = (cardId: string) => `${PROXY_ROUTE}${cardId}`;
 const MAX_BASE_URL_CHARS = 2048;
 /**
  * The base URL in the form that kitshn stores (`https://host/path`, no trailing slash), or why it is not one: https on
- * the default port, a public name, no credentials, no query and no fragment (`hookUrlProblem`, the SSRF check of hooks).
+ * the default port, a public name, no credentials, no query and no fragment (`outsideUrlProblem`, the check that `http` Actions share).
  */
 export function normalizeBaseUrl(
   text: string,
@@ -64,14 +64,7 @@ export function normalizeBaseUrl(
   const url = new URL(text);
   if (url.search !== "" || url.hash !== "" || text.includes("?") || text.includes("#"))
     return { problem: "The base URL has no query and no fragment." };
-  const host = url.hostname.toLowerCase();
-  const zones = reservedZones.map((zone) => zone.toLowerCase()).filter((zone) => zone !== "");
-  if (zones.some((zone) => host === zone || host.endsWith(`.${zone}`)))
-    return { problem: `kitshn does not call ${url.origin}: hosts in kitshn's own zones are reserved.` };
-  const problem = hookUrlProblem(
-    url,
-    reservedHosts.map((host) => host.toLowerCase()),
-  );
+  const problem = outsideUrlProblem(url, reservedHosts, reservedZones);
   if (problem !== null) return { problem: `kitshn does not call ${url.origin}: ${problem}` };
   let path = url.pathname;
   while (path.endsWith("/")) path = path.slice(0, -1);

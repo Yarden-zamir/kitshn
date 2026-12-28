@@ -129,10 +129,30 @@ $(
 )"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-# Every request has an end. The last --max-time counts, so a call that moves a file sets 300. The entry for Windows
-# (install.ps1) brings its own curl, which also keeps secrets out of the arguments.
+# Every request has an end. The last --max-time counts, so a call that moves a file sets 300. A credential goes to curl in
+# a file of $WORK, which only this user can read, and never as an argument. The entry for Windows (install.ps1) brings its
+# own curl, which does the same.
 if [ "$(command -v curl)" != curl ]; then
-  curl() { command curl --max-time 60 "$@"; }
+  curl() {
+    flag=""
+    for word do
+      shift
+      case "$flag$word" in
+      "-HAuthorization: "*)
+        printf '%s\n' "$word" | sed 's/[\\"]/\\&/g; s/^/header = "/; s/$/"/' >"$WORK/authorization"
+        set -- "$@" -K "$WORK/authorization"
+        flag=""
+        ;;
+      -H) flag=-H ;;
+      *)
+        [ -z "$flag" ] || set -- "$@" "$flag"
+        set -- "$@" "$word"
+        flag=""
+        ;;
+      esac
+    done
+    command curl --max-time 60 "$@"
+  }
 fi
 # Read only from the controlling terminal. Standard input may still contain the rest of this script.
 # terminal: opens it as 3, once, or fails when there is none.
