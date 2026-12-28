@@ -102,6 +102,8 @@ export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage
 export const META_FATES = {
   pause_mode: "moves",
   "notify_mutes:*": "moves",
+  "notify_quiet_hours:*": "moves",
+  notify_quiet: "never",
   /** "Sign out everybody" also holds after a return: an older login must not work again. */
   signed_out_at: "moves",
   /** Only an "off": an owner wants no app here. */
@@ -216,6 +218,7 @@ export const KV_FATES = {
   join: "never",
   "device-invites": "never",
   push: "never",
+  /** Until 28 December 2026. A kitshn from before it can still hold one row. */
   "issue-push-cooldown": "never",
   "address-takeover": "never",
   /** It names a moment of the one database of an app. */

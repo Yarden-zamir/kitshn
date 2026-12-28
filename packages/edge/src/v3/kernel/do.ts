@@ -583,19 +583,15 @@ import type { DeployedWorker } from "../plugins/cf-app.ts";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import {
   VAPID_META_KEY,
-  MAX_ISSUE_PUSH_BATCHES,
   MAX_ISSUE_PUSH_TARGETS,
   actionFailingPush,
   askPushes,
   deliveryPush,
   devicesOf,
   jobEndPush,
-  notifyCardIssues,
   ownerIssueTargets,
   ownersPush,
-  jobPushes,
   keyExpiryPush,
-  machinePush,
   nextOfflineDue,
   noteMachineOffline,
   parityRoute,
@@ -603,7 +599,13 @@ import {
   signOutAll,
   takeOfflineDue,
   type PushDeviceTarget,
+  failedJobPushes,
+  issuePushes,
+  machinePushes,
+  reminders,
+  type PushBatch,
 } from "./parity.ts";
+import { Quiet, nextQuietEnd, ringing } from "./quiet.ts";
 import {
   pushTopic,
   sendPush,
@@ -1772,15 +1774,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             card,
             action.title,
             owner,
-            jobId,
             actionName,
             Date.now(),
           );
           if (batch !== null)
-            await this.deliverPush(batch.targets, batch.message, {
-              urgency: "normal",
-              event: jobId === null ? `action:${card.id}:${actionName}` : `job:${jobId}`,
-            });
+            await this.sendRinging((quiet, now) =>
+              ringing(batch, now, (viewer) => quiet.happened({ viewer, about: batch.message.tag })),
+            );
         });
     } else if (change.kind === "recovered")
       this.publishKernelEvent(
@@ -2046,11 +2046,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async pushDelivery(ended: EndedDelivery): Promise<void> {
     const sql = this.ctx.storage.sql;
     const batch = deliveryPush(sql, pushGraph(sql), ended, Date.now());
-    if (batch !== null)
-      await this.deliverPush(batch.targets, batch.message, {
+    if (batch === null) return;
+    // Somebody asked to hear of these runs. The others hear of a failure only because nobody said anything.
+    if (ended.asked)
+      return void (await this.deliverPush(batch.targets, batch.message, {
         urgency: "normal",
         event: `delivery:${ended.deliveryId}`,
-      });
+      }));
+    const about = `handler:${ended.subscriptionId}`;
+    const message = { ...batch.message, id: about, tag: about };
+    await this.sendRinging((quiet, now) =>
+      ringing({ ...batch, message }, now, (viewer) => quiet.happened({ viewer, about })),
+    );
   }
 
   /**
@@ -3301,11 +3308,40 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
     if (job === null || !FAILED_JOB_STATES.has(job.state)) return;
+    await this.sendRinging((quiet, now) => failedJobPushes(sql, pushGraph(sql), job, quiet, now));
+  }
+
+  /** Sends the pushes that `make` lets through the quiet time (quiet.ts), which it writes before the first one goes out. */
+  private async sendRinging(
+    make: (quiet: Quiet, now: number) => readonly PushBatch[],
+    urgency: (batch: PushBatch) => PushOptions["urgency"] = () => "normal",
+    now = Date.now(),
+  ): Promise<void> {
+    const quiet = new Quiet(this.ctx.storage.sql, now);
+    const batches = make(quiet, now);
+    // Its end needs an alarm, for the reminder.
+    if (quiet.save()) this.planInBackground(null);
     await Promise.all(
-      jobPushes(sql, pushGraph(sql), job, Date.now()).map(({ targets, message }) =>
-        this.deliverPush(targets, message, { urgency: "normal", event: `job:${jobId}` }),
+      batches.map((batch) =>
+        this.deliverPush(batch.targets, batch.message, { urgency: urgency(batch), event: batch.message.tag }),
       ),
     );
+  }
+
+  /** Reminds each person of what is still bad at the end of its quiet time. The alarm calls it; tests choose the time. */
+  async remindOfPushes(now: number): Promise<void> {
+    const { sql } = this.ctx.storage;
+    if ((nextQuietEnd(sql) ?? Infinity) > now) return;
+    await this.sendRinging(
+      (quiet) => reminders(sql, pushGraph(sql), quiet, now, (id) => this.isGone(id)),
+      undefined,
+      now,
+    );
+  }
+  /** Its connection closed. One that is only silent sleeps, perhaps. */
+  private isGone(placeId: CardId): boolean {
+    const { online, silent } = this.machineStatus(placeId);
+    return !online && !silent;
   }
 
   /** Pushes the end of a Job to its caller or the person behind it, when the run asked for it (`jobEndPush`). */
@@ -3350,19 +3386,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   async pushOfflineMachines(now: number): Promise<void> {
     const sql = this.ctx.storage.sql;
-    const due = takeOfflineDue(sql, now).filter((placeId) => {
-      const { online, silent } = this.machineStatus(placeId);
-      return !online && !silent;
-    });
+    const due = takeOfflineDue(sql, now).filter((placeId) => this.isGone(placeId));
     if (due.length === 0) return;
     const graph = pushGraph(sql);
-    await Promise.all(
-      due.map(async (placeId) => {
-        const place = graph.cards.get(placeId);
-        if (place === undefined || !isPlaceCard(place)) return;
-        const { targets, message } = machinePush(sql, graph, place, now);
-        await this.deliverPush(targets, message, { urgency: "normal", event: `machine:${placeId}` });
-      }),
+    const places = due.flatMap((placeId) => {
+      const place = graph.cards.get(placeId);
+      return place !== undefined && isPlaceCard(place) ? [place] : [];
+    });
+    await this.sendRinging(
+      (quiet) =>
+        machinePushes(sql, graph, places, now, (viewer, id) =>
+          quiet.happened({ viewer, about: `machine:${id}` }),
+        ),
+      undefined,
+      now,
     );
   }
 
@@ -3494,7 +3531,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (to.length === 0) continue;
       const message = alertMessage(alert, title);
       try {
-        await this.deliverPush(to, message, { urgency: alertUrgency(alert), event: message.tag });
+        // Each step of a quota warns once a day already (`usageTick`).
+        if (alert.kind === "quota")
+          await this.deliverPush(to, message, { urgency: alertUrgency(alert), event: message.tag });
+        else
+          await this.sendRinging(
+            (quiet, at) =>
+              ringing({ targets: to, message }, at, (viewer) =>
+                quiet.happened({ viewer, about: message.tag }),
+              ),
+            () => alertUrgency(alert),
+          );
       } catch (pushError) {
         console.error(`v3 usage push ${message.id} failed`, pushError);
       }
@@ -4267,66 +4314,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               (entries) => {
                 if (pauseModeOf(this.ctx.storage.sql) !== "off") return;
                 this.pushLater(`issues on ${entries.length} card(s)`, async () => {
-                  const sql = this.ctx.storage.sql;
-                  const graph = pushGraph(sql);
-                  const now = Date.now();
-                  // Persisted in `plugin_kv` so the 15-minute push cooldown survives DO hibernation.
-                  const cooldownKind = "issue-push-cooldown";
-                  const cooldownKey = "all";
-                  const readCooldown = (): Record<string, number> => {
-                    const rawBlob = store.getPluginKv(sql, cooldownKind, cooldownKey);
-                    const map: Record<string, number> = {};
-                    if (rawBlob === null) return map;
-                    try {
-                      const parsed = JSON.parse(new TextDecoder().decode(rawBlob)) as Record<string, unknown>;
-                      for (const [k, v] of Object.entries(parsed)) {
-                        if (typeof v === "number" && v > now) map[k] = v;
-                      }
-                    } catch {
-                      // Ignore malformed cooldown row.
-                    }
-                    return map;
-                  };
-                  const cooldown = readCooldown();
-                  const sentKeys: string[] = [];
-                  // K-406: share one target subrequest budget across every card of a single daemon report/sync.
-                  const budget = { remaining: MAX_ISSUE_PUSH_TARGETS };
-                  for (const { cardId, added } of entries) {
-                    if (budget.remaining <= 0) break;
-                    let cardBatches = 0;
-                    for (const issue of added) {
-                      if (cardBatches >= MAX_ISSUE_PUSH_BATCHES || budget.remaining <= 0) break;
-                      const key = `${cardId}\u0000${issue.kind}\u0000${issue.slotId ?? ""}`;
-                      if ((cooldown[key] ?? 0) > now) continue;
-                      const pushed = await notifyCardIssues(
-                        sql,
-                        graph,
-                        cardId,
-                        [issue],
-                        now,
-                        (batch, options) => this.deliverPush(batch.targets, batch.message, options),
-                        budget,
-                      );
-                      if (pushed > 0) {
-                        cardBatches += pushed;
-                        cooldown[key] = now + 15 * 60_000;
-                        sentKeys.push(key);
-                      }
-                    }
-                  }
-                  if (sentKeys.length > 0) {
-                    // Re-read before writing so concurrent push batches merge rather than clobbering each other.
-                    const merged = readCooldown();
-                    for (const key of sentKeys) {
-                      merged[key] = Math.max(merged[key] ?? 0, now + 15 * 60_000);
-                    }
-                    store.putPluginKv(
-                      sql,
-                      cooldownKind,
-                      cooldownKey,
-                      new TextEncoder().encode(JSON.stringify(merged)).buffer as ArrayBuffer,
-                    );
-                  }
+                  const { sql } = this.ctx.storage;
+                  const critical = new Set<PushBatch>();
+                  await this.sendRinging(
+                    (quiet, now) =>
+                      issuePushes(sql, pushGraph(sql), entries, quiet, now).map(({ batch, urgency }) => {
+                        if (urgency === "high") critical.add(batch);
+                        return batch;
+                      }),
+                    (batch) => (critical.has(batch) ? "high" : "normal"),
+                  );
                 });
               },
               {
@@ -8436,7 +8433,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
     let offline: number | null = null;
     try {
-      offline = nextOfflineDue(sql);
+      const times = [nextOfflineDue(sql), nextQuietEnd(sql)].filter((time) => time !== null);
+      offline = times.length === 0 ? null : Math.min(...times);
     } catch (offlineError) {
       console.error("v3 offline episodes not read", offlineError);
     }
@@ -8902,6 +8900,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } else this.unconfirmedLive = live.length > 0;
       try {
         await this.pushOfflineMachines(now);
+        await this.remindOfPushes(now);
       } catch (offlineError) {
         console.error("v3 offline pushes failed", offlineError);
       }

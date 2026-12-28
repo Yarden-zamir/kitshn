@@ -7,7 +7,7 @@ import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
-import { type CardId, type MemberId, type PauseMode, unbase64url } from "@kitshn/core/client";
+import { QUIET_HOURS, type CardId, type MemberId, type PauseMode, unbase64url } from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
@@ -392,6 +392,12 @@ function PushSection({
   );
 }
 
+const QUIET_OPTIONS = QUIET_HOURS.map((hours) => ({
+  value: String(hours),
+  label: hours === 0 ? "Each time" : `${hours} h`,
+  ariaLabel: hours === 0 ? "Each time" : `After ${hours} ${hours === 1 ? "hour" : "hours"}`,
+}));
+
 /** `Snoozed until 15:00`, `Muted` or `On`. */
 const muteText = (until: MuteUntil | undefined) =>
   until === undefined ? "On" : until === "forever" ? "Muted" : `Snoozed until ${when(until)}`;
@@ -400,10 +406,10 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
   const { state, reload } = useLoad(source.notifications);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const mute = async (kind: NotificationKind, until: MuteUntil | null) => {
+  const change = async (run: () => Promise<void>) => {
     setBusy(true);
     try {
-      await source.mute(kind, until);
+      await run();
       setNotice(null);
       reload();
     } catch (error) {
@@ -411,11 +417,12 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
     }
     setBusy(false);
   };
+  const mute = (kind: NotificationKind, until: MuteUntil | null) => change(() => source.mute(kind, until));
   return (
     <section className="ops-group" aria-label="Notifications">
       <h3>Notifications</h3>
       <Loaded state={state} what="the notifications" onRetry={reload}>
-        {({ events, mutes }) => (
+        {({ events, mutes, quietHours }) => (
           <>
             <ul className="ops-list" aria-label="Notification kinds">
               {NOTIFICATION_KINDS.map((kind) => (
@@ -441,6 +448,23 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
                 </li>
               ))}
             </ul>
+            <div className="label">Ring again about the same thing</div>
+            <Segmented
+              label="Ring again about the same thing"
+              options={QUIET_OPTIONS}
+              value={String(quietHours)}
+              disabled={busy}
+              onChange={(value) => {
+                const hours = QUIET_HOURS.find((each) => String(each) === value);
+                if (hours !== undefined) void change(() => source.quiet(hours));
+              }}
+            />
+            <p className="muted">
+              {quietHours === 0
+                ? "Your phone rings each time, also when the same machine comes and goes all day."
+                : `A machine that comes and goes, or a job that keeps failing, rings your phone once in ${quietHours} ${quietHours === 1 ? "hour" : "hours"}. The next push says how often it happened. If it is still bad then, you get one reminder.`}{" "}
+              Requests that wait for you ring at once. Health and the card always show the state at once.
+            </p>
             {events.length === 0 ? (
               <p className="muted">Nothing needs you.</p>
             ) : (

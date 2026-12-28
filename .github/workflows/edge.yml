@@ -238,6 +238,14 @@ jobs:
         env:
           KITSHN_UPDATE_TRAFFIC: "1"
           KITSHN_FAR_PORT: "8443"
+      # K-603: it uses the tunnel service of kitshn, below the systemd of this user.
+      - run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for try in {1..20}; do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
+          pnpm --filter @kitshn/daemon run test src/v3/cloudflared-service.test.ts
+        env:
+          KITSHN_REAL_SERVICE: "1"
       - if: always()
         run: sudo ss -ltnp 'sport = :443'
 

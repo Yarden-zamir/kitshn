@@ -9,6 +9,8 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(message.title, {
       body: message.body,
       tag: message.tag,
+      // Else a phone that still shows the last one replaces it without a sound. It needs a tag.
+      renotify: message.renotify === true && Boolean(message.tag),
       icon: "/favicon.svg",
       data: { path: message.path, url: message.url },
     }),

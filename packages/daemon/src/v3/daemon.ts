@@ -38,6 +38,7 @@ import { bindMetricsPort, isTunnelRemoved } from "../tunnel.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
 import { skillUpdates } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
+import { CloudflaredRenewal } from "./cloudflared.ts";
 import {
   type BackupEnv,
   backup,
@@ -221,6 +222,8 @@ export interface DaemonOptions {
   readonly sshAgentUpstream?: string | null;
   /** Restarts a stuck tunnel service (tunnel-watchdog.ts). Missing: no restart, as in a dev `kitshn run`. */
   readonly tunnelWatch?: TunnelWatch;
+  /** Keeps the cloudflared of that service at the version that this kitshn names. */
+  readonly cloudflared?: (watch: TunnelWatch) => Pick<CloudflaredRenewal, "due" | "run">;
   /** How often the daemon checks direct Sessions and the tunnel. Missing: every minute. */
   readonly sessionCheckMs?: number;
   /** How long a request waits for the first policy, `OPENING_MS` when missing. */
@@ -787,6 +790,15 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     recheck = setTimeout(() => void checkSessions(), watch.recheckMs);
     recheck.unref?.();
   };
+  const cloudflared = tunnelWatch && options.cloudflared?.(tunnelWatch);
+  const renewCloudflared = async () => {
+    restarting = true;
+    try {
+      await cloudflared?.run();
+    } finally {
+      restarting = false;
+    }
+  };
   const places = osProbes(runner);
   let boot: Promise<string | null> | undefined;
   const large =
@@ -878,7 +890,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         };
         const step = watchTunnel(watchState, facts, tunnelWatch.policy);
         watchState = step.state;
-        if (step.restart && (tunnel === "down" || tunnel === "stopped"))
+        // The restart of the tunnel ends each Session, so a new version waits for them, as an update of kitshn does.
+        const now = { ready: tunnel === "ready", open: sessions.size > 0 };
+        if (facts.installed && !facts.removed && cloudflared?.due(now)) void renewCloudflared();
+        else if (step.restart && (tunnel === "down" || tunnel === "stopped"))
           void restartTunnel(tunnelWatch, step.state.restarts, tunnel);
         else void large?.look(tunnelStatus(factsForSession) === "ready" && connection?.accepted === true);
       }
@@ -1483,6 +1498,17 @@ export async function startMachine(
     ...(ownsTunnel
       ? {
           tunnelWatch: serviceTunnelWatch(config.os, paths.tunnelService, ownUid(), bunRunner),
+          cloudflared: (watch) =>
+            new CloudflaredRenewal({
+              platform: config.os,
+              arch: process.arch,
+              paths,
+              runner: bunRunner,
+              log,
+              stop: watch.stop,
+              restart: watch.restart,
+              ready: async () => (await probeTunnel(paths.data)).state === "ready",
+            }),
         }
       : {}),
   });
