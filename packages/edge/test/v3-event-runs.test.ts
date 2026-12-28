@@ -106,6 +106,32 @@ it("shows the run of a tag as a Job of the app, and only the end of its lease en
   daemon.socket.close(1000);
 });
 
+it("plans the alarm for a heartbeat only when something can be due earlier", async () => {
+  const box = await machine("beat-box");
+  const daemon = await box.daemon(V3_PROTOCOL);
+  const { tag } = await app("beat-app", "507", [box.id]);
+  await tag("beat-1");
+  await daemon.until("deliveries.wake");
+  const { deliveryId } = (await claim(box))!;
+  const planned = async (more: object) => {
+    const spy = await runInDurableObject(kernel(), (instance) =>
+      vi.spyOn(instance as unknown as { scheduleAlarm(due: number | null): Promise<void> }, "scheduleAlarm"),
+    );
+    const { data } = await box.op("deliveries.heartbeat", { deliveryId, attempt: 1, ...more });
+    const calls = spy.mock.calls.length;
+    spy.mockRestore();
+    return [data?.["status"], calls > 0];
+  };
+  expect(await planned({})).toEqual(["ok", false]);
+  expect(await planned({ checkpoint: { step: 1 } })).toEqual(["ok", false]);
+  // The check at GitHub changes, and the alarm sends that.
+  expect(await planned({ gettingCode: true })).toEqual(["ok", true]);
+  expect(await planned({ gettingCode: false })).toEqual(["ok", true]);
+  // The end of the run can start the next one.
+  expect(await planned({ attempt: 2 })).toEqual(["fenced", true]);
+  daemon.socket.close(1000);
+});
+
 it("says in the log of a run that never started why it did not, also while its machine is away", async () => {
   const box = await machine("code-box");
   const daemon = await box.daemon(V3_PROTOCOL);
