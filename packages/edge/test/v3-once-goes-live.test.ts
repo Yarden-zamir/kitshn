@@ -1,7 +1,10 @@
 // "Approve once" for a new app of each kind, the whole way: the app is made, one deploy of it goes live, and another
 // version asks again.
 import { describe, expect, vi } from "vitest";
-import { addMemberEdge, getCard, putMember } from "../src/v3/db/store.ts";
+import type { CardId, MemberId } from "@kitshn/core";
+import { addMemberEdge, getCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { startNeed } from "../src/v3/kernel/app-rights.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { type Answer, type Fixture, REPO, approval, machineOf, scenario } from "./two-approvals.ts";
 
@@ -224,4 +227,88 @@ describe("a machine that was connected again", () => {
           expect((await publish("f")).askId).toBeUndefined();
         },
       );
+});
+
+describe("around the right of a service on its machine", () => {
+  const ensure = (f: Fixture, id: string) =>
+    f.op("bot", "deploy.ensure_card", {
+      cardId: id,
+      key: id,
+      driver: "service",
+      hostnames: [],
+      suggest: { room: "Garden" },
+    });
+  const publish = (f: Fixture, id: string, more: object = {}) =>
+    f.op("bot", "service.publish", {
+      cardId: id,
+      key: f.thumbprint,
+      command: ["./run"],
+      files: { count: 2, digest: "a".repeat(64) },
+      envNames: [],
+      ...more,
+    });
+  const good = async (f: Fixture, id: string) => {
+    await f.approve("owner", (await ensure(f, id)).askId);
+    expect(await ensure(f, id)).toMatchObject({ ok: true });
+  };
+  const again = async (f: Fixture) => {
+    machineOf(f, "second.access");
+    f.changed();
+    f.restart();
+    await f.settle();
+  };
+  const share = (f: Fixture, id: string, targetId: string, ops: string[] | null = null) => {
+    const plain = { asks: null, needsPasskey: false, endsAt: null };
+    putWire(f.sql, { id, targetKind: "card", targetId, who: "bot", level: "control", ops, ...plain });
+    f.changed();
+  };
+  scenario("two services on a machine that was connected again wait side by side", async (f) => {
+    start(f, "service");
+    await good(f, "one");
+    await good(f, "two");
+    await again(f);
+    const first = await publish(f, "one");
+    const second = await publish(f, "two");
+    expect((await publish(f, "one")).askId).toBe(first.askId);
+    expect((await publish(f, "two")).askId).toBe(second.askId);
+    await f.approve("owner", first.askId);
+    expect(await publish(f, "one")).toMatchObject({ ok: true });
+    // The caller has another share on this machine now, so the second one asks once more, and then it goes too.
+    const { askId } = await publish(f, "two");
+    await f.approve("owner", askId);
+    expect(await publish(f, "two")).toMatchObject({ ok: true });
+    expect(await publish(f, "one")).toMatchObject({ ok: true });
+  });
+  scenario("a share for app.* starts nothing on a machine", async (f) => {
+    start(f, "service");
+    share(f, "deploys", "box", ["app.*"]);
+    share(f, "own", "tool");
+    const need = startNeed(
+      loadGraph(f.sql),
+      "bot" as MemberId,
+      "box" as CardId,
+      "tool" as CardId,
+      Date.now(),
+    );
+    expect(need.op).toBe("exec.run");
+  });
+  scenario("an owner who makes something else of that share ends the question too", async (f) => {
+    start(f, "service");
+    await good(f, "one");
+    await again(f);
+    f.sql.exec("DELETE FROM wires WHERE id='asks'");
+    expect((await publish(f, "one")).askId).toEqual(expect.any(String));
+    share(f, "w:box:app.run.one", "box", ["jobs.list"]);
+    expect((await publish(f, "one")).askId).toBeUndefined();
+  });
+  scenario("buttons come along once an owner shares the app, also within the time of once", async (f) => {
+    await begin(f, "service");
+    await lives(f, (await publish(f, "new")).data);
+    share(f, "own", "new");
+    share(f, "machine", "box");
+    const actions = { hello: { title: "Hello", level: "use", run: ["echo", "hi"] } };
+    const { data } = await publish(f, "new", { actions });
+    expect(data).toMatchObject({ bringsActions: true });
+    expect(data.leftOut).toBeUndefined();
+  });
 });

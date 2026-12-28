@@ -18,7 +18,7 @@ import {
 // 3. Each daemon on another daemon release gets one `update` job per release, so no machine is stranded (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, READ_CALLS, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
-import { approvedOnce } from "./preview-access.ts";
+import { withoutButtons } from "./preview-access.ts";
 import { serviceCall, servicePage, withActions } from "./service-page.ts";
 import {
   CONFIGURE_OP,
@@ -2933,7 +2933,7 @@ export class ConnectBridge {
     const service = plugin.external ? null : serviceCall(name, rawInput);
     /** "Once" gives no buttons, so they stay out and nothing checks them. */
     const leftOut =
-      brought !== undefined && !plugin.external && approvedOnce(graph, caller.memberId, cardId, Date.now());
+      brought !== undefined && !plugin.external && withoutButtons(graph, caller.memberId, cardId, Date.now());
     const actions =
       brought === undefined || plugin.external || leftOut ? null : Option.getOrNull(decodeActions(brought));
     const recipeEvents =

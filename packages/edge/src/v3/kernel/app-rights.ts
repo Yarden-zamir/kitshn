@@ -17,7 +17,7 @@ import { ownRepoId } from "./placement.ts";
 import { clientOf } from "./machine-client.ts";
 
 const RUN = "app.run.";
-/** It had the right there, on the computer that the machine was then. It gives nothing. */
+/** It had the right there, on the computer that the machine was then. It starts nothing. The deployer still sees the machine. */
 const BEFORE = "app.before.";
 const KEYS = "app.keys.";
 /**
@@ -65,6 +65,8 @@ export function lostComputer(graph: Graph, who: MemberId, place: CardId, app: Ca
   return wire?.who === who &&
     wire.endsAt === null &&
     wire.ops?.length === 1 &&
+    // Somebody can have made another share of it since.
+    (isAppRun(wire.ops[0]!, app) || wire.ops[0] === BEFORE + app) &&
     wire.ops[0] !== right.op &&
     runs(graph, who, [control], now) &&
     !runs(graph, who, [any], now) &&

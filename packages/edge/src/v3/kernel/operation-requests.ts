@@ -430,7 +430,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
         ...(app
           ? { replaces: deployOperations }
-          : SERVICE_STARTS.includes(op)
+          : SERVICE_STARTS.includes(op) && !ofApp(spec)
             ? { replaces: SERVICE_STARTS }
             : {}),
         completion: "retry",

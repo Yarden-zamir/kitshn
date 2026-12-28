@@ -175,7 +175,7 @@ import { callerRepo, repoRunOf } from "./asks.ts";
 import type { RunsOn } from "./passes.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
 import {
-  approvedOnce,
+  withoutButtons as leavesButtons,
   keepPreview,
   onceWire,
   approvedBefore,
@@ -771,7 +771,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
 
   /** "Once" gives no buttons, so such a deploy leaves the Actions of its recipe out. */
   const withoutButtons = (input: StartInput, { memberId }: PluginCaller): StartInput => {
-    if (!input.actions || !approvedOnce(loadGraph(sql), memberId, input.cardId, Date.now())) return input;
+    if (!input.actions || !leavesButtons(loadGraph(sql), memberId, input.cardId, Date.now())) return input;
     const { actions: _actions, ...rest } = input;
     return rest;
   };

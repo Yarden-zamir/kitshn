@@ -352,6 +352,10 @@ export function approvedOnce(graph: Graph, memberId: MemberId, cardId: CardId, n
   return wire !== undefined && wire.who === memberId && isActive(wire, now);
 }
 
+/** Whether a deploy leaves the buttons of its app out: "once" gives none, and nothing else gives the caller the app. */
+export const withoutButtons = (graph: Graph, memberId: MemberId, cardId: CardId, now: number): boolean =>
+  approvedOnce(graph, memberId, cardId, now) && !holdsAll(graph, { memberId }, cardId, now, () => true);
+
 const refuse = (message: string) => new PluginError("refused", message);
 /**
  * Why this caller may not do `op` with the preview card `id`, or null. The shares of `previewWires` count for the run and
