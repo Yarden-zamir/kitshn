@@ -106,13 +106,22 @@ export function answerProofs(
     const key = rowId(rule);
     // It proves that they were there as they said yes. So the yes stands for as long as the request.
     const once = rule === plan.approversProve;
-    if (once && !fresh) return bundle?.ids[YES + key] !== undefined;
+    // To sign out everywhere takes it back, as it ends each login.
+    if (once && !fresh)
+      return bundle?.ids[YES + key] !== undefined && s.standsSince(leaf, row.answer?.at ?? 0);
     if (fresh) missing.set(key, rule);
     if (!session || !live(s, session, leaf)) return false;
-    const a = verification(plan, review, row, rule, leaf, session);
+    const own = verification(plan, review, row, rule, leaf, session);
+    const prove = plan.approversProve;
+    // One verification for this request alone counts for the share of the approver too, where it lasts as long there. A
+    // share with a longer time gets its own, or the yes would end too early.
+    const both =
+      !once && prove && supportsVerification(rule, method, own.maxAgeMs)
+        ? [verification(plan, review, row, prove, leaf, session)].filter((a) => a.maxAgeMs === own.maxAgeMs)
+        : [];
     // Try the newest submission first, even when a revoked assertion lasts longer.
     // A recorded answer can only use the original, row-bound evidence.
-    function accept(id: string | undefined) {
+    function accept(id: string | undefined, a = own) {
       if (!id) return false;
       try {
         const proof = checkProof(s, a, id);
@@ -132,19 +141,22 @@ export function answerProofs(
         throw e;
       }
     }
-    if (!fresh) return accept(bundle?.ids[key]);
-    const candidates = s.sql
-      .exec<{ id: string }>(
-        `SELECT id FROM verification_proofs WHERE session=? AND attempt=? AND scope=? AND expires>?
+    if (!fresh) return [own, ...both].some((a) => accept(bundle?.ids[key], a));
+    const candidates = [own, ...both].flatMap((a) =>
+      s.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM verification_proofs WHERE session=? AND attempt=? AND scope=? AND expires>?
            ORDER BY issued DESC, rowid DESC LIMIT 16`,
-        session,
-        a.attempt,
-        a.scope,
-        review.now,
-      )
-      .toArray();
+          session,
+          a.attempt,
+          a.scope,
+          review.now,
+        )
+        .toArray()
+        .map(({ id }) => ({ id, a })),
+    );
     // One of another request says nothing about this one.
-    return candidates.some(({ id }) => accept(id)) || (!once && accept(reusableProof(s, a)?.id));
+    return candidates.some(({ id, a }) => accept(id, a)) || (!once && accept(reusableProof(s, own)?.id));
   };
   return {
     verified,

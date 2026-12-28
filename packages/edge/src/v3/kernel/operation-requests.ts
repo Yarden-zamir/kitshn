@@ -735,6 +735,8 @@ export function gateSeveral(
     ...(app && bindsOf(op).untilStart ? { fields: [] } : {}),
   };
   const rests = change && timeRests(sql, call.requirements[0]!.targetId as CardId, change, s.now());
+  // `oneTimeReview` said already why it cannot run. Without this, nobody would have to verify for the request.
+  if (change && rests === null) throw refused({ reason: "interrupted" });
   const starts = call.run ?? call.starts;
   const lent = deploys?.lent ?? call.lent;
   const project = (finished?: Graph): Projection => ({
@@ -748,8 +750,7 @@ export function gateSeveral(
       ...(lent ? { lent } : {}),
       ...(instead ? { instead } : {}),
       ...(deploys?.place ? { place: deploys.place } : {}),
-      // `oneTimeReview` said already why it cannot run.
-      ...(change && rests !== null ? { time: { change, rests: rests! } } : {}),
+      ...(change && rests ? { time: { change, rests } } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(starts

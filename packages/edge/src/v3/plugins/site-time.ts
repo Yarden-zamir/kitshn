@@ -77,6 +77,7 @@ const ALWAYS: readonly AskLine[] = [
   line.change("Uploaded files are not part of it. A file that was deleted since then stays deleted."),
 ];
 /** Between the page and the last yes, people go on writing in the app. */
+const DAY = 24 * 60 * 60 * 1000;
 const UNTIL_THEN = line.change("That is also what people write in it from now on, until this runs.");
 const EACH_PROVES = line.detail("Each approver confirms with a passkey.");
 
@@ -149,6 +150,14 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
           UNTIL_THEN,
           ...ALWAYS,
           EACH_PROVES,
+          // A request lives for a day (`ASK_TTL_MS`).
+          ...(last!.undo!.until < Date.now() + DAY
+            ? [
+                line.change(
+                  `This Undo works until ${utcTime(last!.undo!.until)}. Then this request ends too.`,
+                ),
+              ]
+            : []),
           line.final("After 30 days, what leaves the app now is gone for good."),
         ];
       },

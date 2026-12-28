@@ -83,6 +83,20 @@ it("takes a request back for the one who asked, at once while nobody approved", 
   expect(source.takeBack).toHaveBeenCalledExactlyOnceWith("one");
 });
 
+it("says that signing everybody out took a yes back, only to those who can say it again", async () => {
+  const { source } = fixture();
+  const again = { ...approval, again: true as const };
+  source.load.mockResolvedValue({ ...account, requests: [{ ...request, rows: [again] }] });
+  render(<RequestInbox source={source} opened="one" />);
+  expect(await screen.findByText(/^Everybody was signed out, so the yes from before/)).toBeTruthy();
+  cleanup();
+  const waits = { ...again, actions: [], nonce: null };
+  source.load.mockResolvedValue({ ...account, requests: [{ ...request, rows: [waits] }] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Requirements", { exact: false }).catch(() => null);
+  expect(screen.queryByText(/^Everybody was signed out/)).toBeNull();
+});
+
 it("tells the one who asked to do it again, once everybody approved", async () => {
   const { source } = fixture();
   const decision = { headline: null, lines: [], undo: "history" as const, access: null };
