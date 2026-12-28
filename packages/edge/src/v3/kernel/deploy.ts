@@ -84,6 +84,7 @@ import {
   refusalSentence,
   said,
   withHostnames,
+  DEFAULT_DEPLOY_REFS,
 } from "@kitshn/core";
 import { MACHINE_VISITORS } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -1188,6 +1189,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
+          /** The new Site is an Active Site: how much its visitors can write. Only that page reads it too. */
+          visitorLimits: Schema.optionalKey(
+            Schema.Struct({
+              perMinute: Schema.Union([Schema.Literal(false), Schema.Int]),
+              perDay: Schema.Union([Schema.Literal(false), Schema.Int]),
+              perVisitorPerDay: Schema.Union([Schema.Literal(false), Schema.Int]),
+            }),
+          ),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
           /**
            * `lan`: the app gets no Cloudflare DNS record, Tunnel route or Access application, even on a machine with
@@ -1353,7 +1362,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (caller.preview)
             throw new PluginError(
               "refused",
-              "Deploy the main branch first to create the app card before opening previews.",
+              caller.wrongRef ??
+                "Deploy the main branch first to create the app card before opening previews.",
             );
           // Before the gate, so a retry during a pause never uses up a one-time approval.
           const refusePaused = () => {
@@ -1500,6 +1510,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               : on === "site.uploaded" &&
                 (typeof subject === "string" ? subject === cardId : onEdge || handler.kind === "op"),
           );
+          const { unlimitedUploads: unlimited = false, visitorLimits: limits } = input;
+          const filled = unlimited || limits !== undefined;
           /** What uploads start, and that strangers can fill the Site with these Wires or through its Room. */
           const uploadsSaid = (wires: readonly ApprovedWire[]) => (names: AskNames) => {
             const who = wires.flatMap(({ who, level, ops, needsPasskey, asks }) =>
@@ -1511,13 +1523,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...[...new Set(starts.map((each) => recipeStartSaid(each, names.machine).text))].map(
                 line.decides,
               ),
-              ...(input.unlimitedUploads === true
-                ? newStarts({ newSite: { cardId, roomId, onEdge, who } }, names)
+              ...(filled
+                ? newStarts({ newSite: { cardId, roomId, onEdge, who, unlimited, limits } }, names)
                 : []),
             ];
           };
           const suggestedUploads =
-            input.driver === "site" && (starts.length > 0 || input.unlimitedUploads === true)
+            input.driver === "site" && (starts.length > 0 || filled)
               ? { inputs: uploadsSaid(defaultWires(suggestion.wires)) }
               : {};
           const candidates = onEdge ? [] : fittingPlaces(graph, criteria, config.machineStatus);
@@ -1822,7 +1834,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime, key }));
             if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
-            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
+            commit(
+              sql,
+              writer,
+              { memberId: caller.memberId, gives: "deploy.ensure_card" },
+              `${ENSURE_OP} ${cardId}`,
+              writeTime,
+              null,
+            );
             if (approvalId) keepApprovals(sql, current, approvalId, key, writeTime);
             return placed;
           };
@@ -2007,7 +2026,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     lan,
                     keeps,
                     deployer: names.member(caller.memberId),
-                    repo: repoRun !== undefined,
+                    repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
                     several: one === null,
                     service: input.driver === "service",
                     buttons: input.buttons === true,
@@ -2397,7 +2416,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             commit(
               sql,
               writer,
-              context.caller.memberId,
+              { memberId: context.caller.memberId, gives: "deploy.preview_ensure" },
               `deploy.preview_ensure ${previewId}`,
               context.now,
               null,

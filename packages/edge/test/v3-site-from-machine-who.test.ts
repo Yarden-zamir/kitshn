@@ -115,7 +115,7 @@ describe("who counts as the machine", () => {
     };
     const seen: Record<string, unknown> = {};
     const cookie = async (email: string, changes = {}) =>
-      `CF_Authorization=${await accessToken(aud, { email }, changes)}`;
+      `__Host-kitshn-login-token=${await accessToken(aud, { email }, changes)}`;
     seen["person without a share + machine"] = await who({
       "cf-access-jwt-assertion": machineToken,
       cookie: await cookie("mix-none@example.com"),
@@ -161,7 +161,7 @@ describe("who counts as the machine", () => {
         common_name: "mix-box.access",
       } as never),
     });
-    seen["machine in a cookie"] = await who({ cookie: `CF_Authorization=${machineToken}` });
+    seen["machine in a cookie"] = await who({ cookie: `__Host-kitshn-login-token=${machineToken}` });
     // Signed out everywhere: the login counts no more, and the same request still carries the machine.
     const early = await cookie("mix-none@example.com", { issuedAt: now - 60 });
     const oldMachine = await jwt(host, "mix-box.access", { issuedAt: now - 60 });
@@ -207,7 +207,7 @@ describe("a machine gets no more than its share", () => {
         path,
         {
           ...Object.fromEntries(new Headers(init.headers)),
-          cookie: `CF_Authorization=${await accessToken(`aud-${host}`, { email: "level-ana@example.com" })}`,
+          cookie: `__Host-kitshn-login-token=${await accessToken(`aud-${host}`, { email: "level-ana@example.com" })}`,
         },
         init,
       );
@@ -297,7 +297,7 @@ describe("a machine gets no more than its share", () => {
     await wire(cardId, ana, "use");
     const box = await machine("anyone-own");
     await wire(cardId, box.id, "use");
-    const cookie = `CF_Authorization=${await accessToken(`aud-${host}`, { email: "anyone-ana@example.com" })}`;
+    const cookie = `__Host-kitshn-login-token=${await accessToken(`aud-${host}`, { email: "anyone-ana@example.com" })}`;
     const answer = await op("member.set", {
       memberId: null,
       name: "Ana",

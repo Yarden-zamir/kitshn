@@ -1,5 +1,6 @@
-// The code of a private repo, from a real `git http-backend` that wants the token: what a build can do to the next one, and
-// what is left when a run stops or a daemon dies.
+// The code of a private repo, from real Git: what a build can do to the next one, and what is left when a run stops or a
+// daemon dies. Each fetch over HTTP starts Git about six times more, so only a test about the token, the address or a
+// fetch that takes long has the `git http-backend` that wants the token.
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -8,22 +9,24 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { type CheckoutOptions, type CheckoutRequest, checkouts } from "./event-checkout.ts";
 import { type RunOptions, type Runner, bunRunner } from "./run.ts";
-import { SHIM, git, tempFolder, until } from "./testkit.ts";
+import { SHIM, git, repoOnce, tempFolder, until } from "./testkit.ts";
 
 const TOKEN = "fake-token-that-reads-the-shop";
 const BASIC = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
 const CLEAN = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 
-/** A private GitHub. `hold` keeps every answer to a fetch back until it is let go. */
-function privateGitHub(root: string) {
+/** A private GitHub with the repositories in `root`. `hold` keeps every answer to a fetch back until it is let go. */
+function privateGitHub() {
+  const root = tempFolder();
   const backend = join(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "git-http-backend");
   const seen = { fetches: 0 };
   let gate: Promise<void> | null = null;
@@ -73,6 +76,7 @@ function privateGitHub(root: string) {
   onTestFinished(() => void http.stop(true));
   return {
     seen,
+    root,
     base: `http://127.0.0.1:${http.port}/`,
     hold() {
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -85,13 +89,15 @@ function privateGitHub(root: string) {
   };
 }
 
-function shop(limits: Partial<CheckoutOptions> = {}) {
-  const [data, root] = [tempFolder(), tempFolder()];
-  const dir = join(root, "shop.git");
-  mkdirSync(dir);
+const empty = repoOnce((dir) => {
   git(dir, "init", "--quiet", "--initial-branch=main");
   git(dir, "config", "uploadpack.allowFilter", "true");
   git(dir, "config", "uploadpack.allowAnySHA1InWant", "true");
+});
+
+function shop(limits: Partial<CheckoutOptions> = {}, hub?: ReturnType<typeof privateGitHub>) {
+  const data = tempFolder();
+  const { dir } = empty(join(hub?.root ?? tempFolder(), "shop.git"));
   const commit = (files: Record<string, string>) => {
     for (const [name, text] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -100,16 +106,17 @@ function shop(limits: Partial<CheckoutOptions> = {}) {
     }
     git(dir, "add", ".");
     git(dir, "commit", "--quiet", "-m", "c");
-    return git(dir, "rev-parse", "HEAD");
+    return readFileSync(join(dir, ".git", "refs", "heads", "main"), "utf8").trim();
   };
-  const hub = privateGitHub(root);
   // The code gives the token to github.com only. This GitHub has another address.
   const here = (options: RunOptions | undefined): RunOptions => ({
     ...options,
     env: Object.fromEntries(
       Object.entries(options?.env ?? {}).map(([key, value]) => [
         key,
-        value === "http.https://github.com/.extraheader" ? `http.${hub.base}.extraheader` : value,
+        hub !== undefined && value === "http.https://github.com/.extraheader"
+          ? `http.${hub.base}.extraheader`
+          : value,
       ]),
     ),
   });
@@ -128,7 +135,7 @@ function shop(limits: Partial<CheckoutOptions> = {}) {
       }
     },
   };
-  const remoteUrl = () => `${hub.base}shop.git`;
+  const remoteUrl = () => (hub === undefined ? dir : `${hub.base}${basename(dir)}`);
   const checkout = checkouts({ data, runner, log: () => {}, remoteUrl, ...limits });
   const build = (revision: string, line = "cat code", more: Partial<CheckoutRequest> = {}) =>
     checkout(
@@ -147,14 +154,14 @@ function shop(limits: Partial<CheckoutOptions> = {}) {
       },
     );
   const mirror = join(data, "repos", "shop.git");
-  return { data, dir, commit, build, hub, withToken, mirror, running: () => running };
+  return { data, dir, commit, build, withToken, mirror, running: () => running };
 }
 
 describe.skipIf(process.platform === "win32")("the code of a private repo", () => {
   it(
     "comes with the token, which no build and no file sees",
     async () => {
-      const { build, commit, mirror, withToken } = shop();
+      const { build, commit, mirror, withToken } = shop({}, privateGitHub());
       commit({ code: "one" });
       const two = commit({ code: "two" });
       const { out, code } = await build(two, "cat code; git log --oneline | wc -l; env; git config --list");
@@ -208,7 +215,7 @@ describe.skipIf(process.platform === "win32")("the code of a private repo", () =
   it(
     "takes nothing from a mirror that a build of an older kitshn changed",
     async () => {
-      const { build, commit, data, mirror } = shop();
+      const { build, commit, data, mirror } = shop({}, privateGitHub());
       const seen = join(data, "seen");
       const one = commit({ code: "one", ".gitattributes": "code filter=big\n" });
       await build(one);
@@ -357,10 +364,34 @@ describe.skipIf(process.platform === "win32")("the code of a private repo", () =
   );
 
   it(
+    "packs the refs again only after a fetch that brought one, and each build has all of them",
+    async () => {
+      const { build, commit, dir, mirror } = shop();
+      const one = commit({ code: "one" });
+      // Git writes a new file each time.
+      const packed = () => statSync(join(mirror, "packed-refs")).ino;
+      const refs = async () => (await build(one, "git for-each-ref --format='%(refname)'")).out.split("\n");
+      const main = await refs();
+      const first = packed();
+      expect(await refs()).toEqual(main);
+      expect(packed()).toBe(first);
+      git(dir, "branch", "a/b");
+      git(dir, "tag", "v1");
+      expect(await refs()).toEqual(["refs/heads/a/b", "refs/heads/main", "refs/tags/v1", ""]);
+      expect(packed()).not.toBe(first);
+      git(dir, "branch", "-D", "a/b");
+      git(dir, "tag", "-d", "v1");
+      expect(await refs()).toEqual(main);
+    },
+    SHIM.timeout,
+  );
+
+  it(
     "leaves no git with the token when the daemon stops, and nothing big of a fetch that failed",
     async () => {
       const stopping = new AbortController();
-      const { build, commit, hub, mirror, running } = shop({ stopping: stopping.signal });
+      const hub = privateGitHub();
+      const { build, commit, mirror, running } = shop({ stopping: stopping.signal }, hub);
       const one = commit({ code: "one" });
       const go = hub.hold();
       const first = build(one);
@@ -381,7 +412,8 @@ describe.skipIf(process.platform === "win32")("the code of a private repo", () =
   it(
     "comes in the end, also when each push cancels the run before, and a run in line says why it waits",
     async () => {
-      const { build, commit, hub, mirror } = shop({ slowMs: 20 });
+      const hub = privateGitHub();
+      const { build, commit, mirror } = shop({ slowMs: 20 }, hub);
       const one = commit({ code: "one" });
       const go = hub.hold();
       const stop = new AbortController();

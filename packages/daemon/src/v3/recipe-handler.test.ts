@@ -9,11 +9,10 @@ import type { ChildStart } from "./event-run.ts";
 import { NO_RECIPE_RUNTIME } from "kitshn/recipe-callback";
 import { recipeHandler, spawnEventRun } from "./recipe-handler.ts";
 import { bunRunner } from "./run.ts";
-import { git, tempFolder } from "./testkit.ts";
+import { fakeCheckouts, git, repoOnce, tempFolder } from "./testkit.ts";
 
 /** A repo with one commit on `main`, and one commit that only `refs/pull/1/head` holds, as a fork's PR head. */
-function source() {
-  const dir = tempFolder();
+const source = repoOnce((dir) => {
   git(dir, "init", "--quiet", "--initial-branch=main");
   writeFileSync(join(dir, "kitshn.recipe.ts"), "export default 1;\n");
   git(dir, "add", ".");
@@ -21,8 +20,8 @@ function source() {
   const main = git(dir, "rev-parse", "HEAD");
   const fork = git(dir, "commit-tree", "-p", main, "-m", "fork", `${main}^{tree}`);
   git(dir, "update-ref", "refs/pull/1/head", fork);
-  return { dir, main, fork };
-}
+  return { main, fork };
+});
 
 const run = (revision: string, event: { type: string; data: unknown }): HandlerRun =>
   ({
@@ -65,18 +64,17 @@ const run = (revision: string, event: { type: string; data: unknown }): HandlerR
   }) as HandlerRun;
 
 describe.skipIf(process.platform === "win32")("recipe handler", () => {
-  it("runs only reachable deployed revisions and masks delivery secrets on failure", async () => {
+  it("runs only reachable deployed revisions", async () => {
     const repo = source();
     const data = tempFolder();
     const seen: { start: ChildStart; env: Record<string, string>; file: string }[] = [];
-    let failure: string | undefined;
     const handler = recipeHandler({
       checkouts: checkouts({ data, runner: bunRunner, log: () => {}, remoteUrl: () => repo.dir }),
       zone: () => "example.com",
       baseEnv: async () => ({ PATH: process.env["PATH"] ?? "" }),
       child: async (folder, start, env) => {
         seen.push({ start, env: { ...env }, file: readFileSync(join(folder, "kitshn.recipe.ts"), "utf8") });
-        return failure === undefined ? { _tag: "ack" } : { _tag: "term", reason: failure };
+        return { _tag: "ack" };
       },
     });
 
@@ -129,8 +127,27 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
       _tag: "term",
       reason: "the callback has no immutable revision",
     });
-    expect(seen).toHaveLength(2);
-    const uploaded = run(repo.main, { type: "site.uploaded", data: {} });
+    expect(seen.map((each) => each.file)).toEqual(Array(2).fill("export default 1;\n"));
+    // Every checkout is gone.
+    expect(readdirSync(join(data, "event-runs"))).toEqual([]);
+    expect(existsSync(join(data, "repos", "repo1.git", "HEAD"))).toBe(true);
+    if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
+  }, 30_000);
+
+  it("gives a run its file only while it has its lease, and masks delivery secrets on failure", async () => {
+    const revision = "a".repeat(40);
+    const seen: { start: ChildStart; env: Record<string, string> }[] = [];
+    let failure: string | undefined;
+    const handler = recipeHandler({
+      checkouts: fakeCheckouts(tempFolder(), { [revision]: {} }),
+      zone: () => "example.com",
+      baseEnv: async () => ({}),
+      child: async (_folder, start, env) => {
+        seen.push({ start, env: { ...env } });
+        return failure === undefined ? { _tag: "ack" } : { _tag: "term", reason: failure };
+      },
+    });
+    const uploaded = run(revision, { type: "site.uploaded", data: {} });
     expect(await handler({ ...uploaded, file: "/copy/scan.pdf" })).toEqual({ _tag: "ack" });
     expect(seen.pop()).toMatchObject({
       start: { file: { path: "/copy/scan.pdf" } },
@@ -139,21 +156,15 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     // The lease can go during the fetch and the checkout. Only a run with a file asks again.
     const lost = { ...uploaded, heartbeat: async () => "fenced" as const };
     expect(await handler({ ...lost, file: "/copy/scan.pdf" })).toEqual({ _tag: "retry" });
-    expect(seen).toHaveLength(2);
-    expect(readdirSync(join(data, "event-runs"))).toEqual([]);
+    expect(seen).toEqual([]);
     expect(await handler(lost)).toEqual({ _tag: "ack" });
     expect(seen.pop()!.start).not.toHaveProperty("file");
     failure = `the API refused s3cret (${btoa("s3cret")}) in production`;
-    expect(await handler(run(repo.main, { type: "job.ended", data: {} }))).toEqual({
+    expect(await handler(run(revision, { type: "job.ended", data: {} }))).toEqual({
       _tag: "term",
       reason: "the API refused [secret] ([secret]) in production",
     });
-    expect(seen.map((each) => each.file)).toEqual(Array(3).fill("export default 1;\n"));
-    // Every checkout is gone.
-    expect(readdirSync(join(data, "event-runs"))).toEqual([]);
-    expect(existsSync(join(data, "repos", "repo1.git", "HEAD"))).toBe(true);
-    if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
-  }, 30_000);
+  });
 
   const RECIPE = `import { ack, defineApp, service, snooze, subscribe, term } from "kitshn";
 import { tag } from "./lib.ts";

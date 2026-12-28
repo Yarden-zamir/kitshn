@@ -5,6 +5,9 @@ import { defineApps, site, subscribe } from "kitshn";
 export default defineApps({
   site: site({
     output: "site",
+    // The installers come from the same place as the guide, so nobody has to trust a second one.
+    build:
+      "cp packages/edge/public/install site/install.sh && cp packages/edge/public/install.ps1 site/install.ps1",
     hostname: ["kitshn-site", "kitshn.com"],
     previews: true,
     visitorChoices: true,
@@ -15,8 +18,11 @@ export default defineApps({
         on: "github.pr_synced",
         runOn: "place:os-macos",
         run: "scripts/checks.sh",
-        timeout: "30m",
-        concurrency: { mode: "cancel-previous", key: "pr" },
+        // 20 minutes of it are for a Mac that is busy with something else (scripts/checks.sh).
+        timeout: "50m",
+        concurrency: { mode: "cancel-previous", key: "pr", perMachine: 1 },
+        // After this long in line it ends as "Not checked".
+        startTimeout: "2h",
       }),
     },
   }),

@@ -88,6 +88,8 @@ export type WebhookFact =
       readonly authorId: string;
       /** The owner of the head repo, who can push to its branch; null when GitHub names none (a deleted fork). */
       readonly headOwner: { readonly login: string; readonly id: string } | null;
+      /** Who did this: pushed the commits, or opened or reopened it. null when GitHub names nobody. */
+      readonly sender: { readonly login: string; readonly id: string } | null;
     });
 
 /** The pull request actions that mean new code to build. */
@@ -103,6 +105,11 @@ const shaOf = (value: unknown): string | null => {
 };
 const numericId = (value: unknown): string | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+
+const account = (value: unknown) => {
+  const login = text(record(value)?.["login"]);
+  return login === null ? null : { login, id: numericId(record(value)?.["id"]) ?? "" };
+};
 
 function factRepo(payload: Record<string, unknown>): FactRepo | null {
   const repository = record(payload["repository"]);
@@ -174,8 +181,6 @@ export function webhookFact(event: string, body: unknown): WebhookFact | null {
     // A head repo that GitHub no longer names (a deleted fork) or another repo than the base is a fork: fail closed.
     const headRepo = record(head?.["repo"]);
     const headRepoId = numericId(headRepo?.["id"]);
-    const headOwnerRecord = record(headRepo?.["owner"]);
-    const headOwnerLogin = text(headOwnerRecord?.["login"]);
     return {
       ...repo,
       kind: "pr_synced",
@@ -187,16 +192,14 @@ export function webhookFact(event: string, body: unknown): WebhookFact | null {
       fork: headRepoId === null || headRepoId !== repo.repoId,
       author,
       authorId: authorId ?? "",
-      headOwner:
-        headOwnerLogin === null
-          ? null
-          : { login: headOwnerLogin, id: numericId(headOwnerRecord?.["id"]) ?? "" },
+      headOwner: account(headRepo?.["owner"]),
+      sender: account(payload["sender"]),
     };
   }
   return null;
 }
 
-/** The trust rules of kitshn for authors, from `DEPLOY_OWNER_IDS`, `DEPLOY_PREVIEW_TRUST` and `DEPLOY_TRUSTED_ACTORS`. */
+/** The trust rules of kitshn for the people of a pull request, from `DEPLOY_OWNER_IDS`, `DEPLOY_PREVIEW_TRUST` and `DEPLOY_TRUSTED_ACTORS`. */
 export interface AuthorTrust {
   readonly ownerIds: readonly string[];
   readonly defaultTrust: PreviewTrustMode;
@@ -206,8 +209,9 @@ export interface AuthorTrust {
 /**
  * Whether a pull request passes the trust rules of its repo card, the same rules as the preview gate of a GitHub run:
  * a blocked login never; the repo owner, an owner id or a trusted actor always; and in `same-repo` mode (the default)
- * the author of a branch of the repo itself, which only a person with write access pushes. A fork counts as an event
- * that an outsider can start, and both its author and the owner of its head repo must pass, since the owner pushes
+ * everybody on a branch of the repo itself, since pushing there needs write access. Whoever pushed must pass as well as
+ * the author, so in `strict` mode a trusted author does not vouch for the commits of somebody else. A fork counts as an event
+ * that an outsider can start, so the owner of its head repo must pass too, since the owner pushes
  * the commits that a `synchronize` brings: a trusted author never vouches for the fork of a stranger. A fork whose
  * head repo names no owner is untrusted, so its code never runs on a machine.
  */
@@ -235,6 +239,7 @@ export function pullRequestTrusted(
       },
     ).allowed;
   if (!passes(fact.author, fact.authorId)) return false;
+  if (!fact.sender || !passes(fact.sender.login, fact.sender.id)) return false;
   if (!fact.fork) return true;
   return fact.headOwner !== null && passes(fact.headOwner.login, fact.headOwner.id);
 }

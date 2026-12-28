@@ -42,6 +42,7 @@ import { CardIdSchema, PluginError } from "./plugins/contract.ts";
 import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { authorOf, loadGraph } from "./kernel/graph.ts";
+import { linkedFor } from "./kernel/state.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
 import { forVisitor, pages } from "./shared/visitor-page.ts";
@@ -58,6 +59,7 @@ import {
   type VerifyScope,
 } from "./kernel/router.ts";
 import {
+  ACCESS_JWT_HEADER,
   accessKeys,
   cfAccessPlugin,
   contentTokens,
@@ -94,6 +96,7 @@ import {
   ACTIVE_PREFIX,
   SDK_PATH,
   SITE_ANSWER_HEADER,
+  OLD_SITE_CALL_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
   SITE_FILE_KEY,
@@ -476,6 +479,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               cards,
               app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
               runs,
+              linked: (viewer) => linkedFor(loadGraph(sql), viewer, Date.now()),
               linkRepo: (cardId, repo, memberId) => this.linkRepo(cardId, repo, memberId),
               verifierOf: (memberId) => {
                 const member = loadGraph(sql).members.get(memberId);
@@ -745,6 +749,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       defaultTrust: parsePreviewTrustEnv(this.env.DEPLOY_PREVIEW_TRUST),
       trustedActors: parseTrustedActorsEnv(this.env.DEPLOY_TRUSTED_ACTORS),
     };
+  }
+
+  protected override workerEntries() {
+    return deployRepositories(this.env.DEPLOY_REPOSITORIES);
   }
 
   protected override previewGateConfig() {
@@ -1032,6 +1040,7 @@ function teamKeys(domain: string) {
 }
 
 async function contentViewer(
+  request: Request,
   tokens: string[],
   url: URL,
   env: V3Env,
@@ -1050,7 +1059,8 @@ async function contentViewer(
       ctx,
     );
     const audiences = contentAudiences(env, library, auth.audiences);
-    return { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt };
+    const access = request.headers.get(ACCESS_JWT_HEADER);
+    return { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt, access };
   };
   const config = await configFrom(reuseAuth ? cache.auth : cache.freshAuth);
   const viewer = await verifyContentLogin(tokens, config);
@@ -1350,12 +1360,13 @@ export async function serveHost(
 
   if (host?.kind === "none") return serveOrigin(request, url.hostname);
 
-  const tokens = contentTokens(request);
+  const tokens = contentTokens(request, library !== null);
   // K-415: when choosing between different logins, a newly issued audience must win immediately.
   const reuseAuth = host?.kind === "private" && new Set(tokens).size === 1;
   // A login that kitshn cannot check opens what everybody can read, and nothing else says that it is no login.
   let unchecked: LoginUnchecked | null = null;
   const { viewer, service } = await contentViewer(
+    request,
     tokens,
     url,
     env,
@@ -1646,7 +1657,8 @@ async function handleMachineSite(
 ): Promise<Response> {
   const identity = await verify(request);
   if (identity?.verifier !== "token") return text("Only a machine's service token calls for a Site.", 403);
-  const header = Buffer.from(request.headers.get(SITE_CALL_HEADER) ?? "", "base64").toString();
+  const sent = request.headers.get(SITE_CALL_HEADER) ?? request.headers.get(OLD_SITE_CALL_HEADER) ?? "";
+  const header = Buffer.from(sent, "base64").toString();
   const call = Option.getOrNull(decodeSiteCall(header));
   if (request.method !== "POST" || call === null) return text("POST the call of a visitor.", 400);
   const { cardId, method, headers } = call;
@@ -1659,7 +1671,7 @@ async function handleMachineSite(
   const visitor = new Request(url, { method, headers, body });
   // The data of this Site is on its machine, so nothing may write any here.
   if (!(await atKitshn(visitor))) return text("The machine answers this itself.", 400);
-  const { viewer } = await contentViewer(contentTokens(visitor), url, env, null, stub, isolateSites);
+  const { viewer } = await contentViewer(visitor, contentTokens(visitor), url, env, null, stub, isolateSites);
   const site = (await stub.machineSite(
     identity.externalId,
     cardId,

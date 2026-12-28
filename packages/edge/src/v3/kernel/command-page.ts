@@ -113,6 +113,7 @@ export function commandPage(
     key: _session,
     stdinByDefault: _offered,
     input: exact,
+    allowKeys = [],
     ...none
   }: Call,
   at: CommandPlace,
@@ -144,6 +145,7 @@ export function commandPage(
             : `${held.length}, whose names not everybody here may see`,
       );
     }
+    add("Takes keys that change how programs start", allowKeys.join(", "));
     // A command names its programs and scripts, and each of them can change without the command.
     add(
       "What it runs",

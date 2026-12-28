@@ -96,6 +96,7 @@ import { SHOWN_JOB, jobReader, shownJobArgs } from "./job-view.ts";
 import type { CloudflarePlan } from "@kitshn/core/usage";
 import { setPlan } from "./cloudflare-plan.ts";
 import { changeRows } from "./parity.ts";
+import { showsRepos, type RepoDefaults } from "./repo-settings.ts";
 import { READ_MAP, holdsTopRoom, seenMap, shownCard } from "./state.ts";
 import { MCP_ROWS } from "../reconcile/mcp-oauth.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
@@ -114,6 +115,7 @@ export interface Deployment {
 /** Everything the introspection ops read, from the Durable Object. */
 export interface IntrospectSource {
   readonly inspectRelease?: import("./release.ts").InspectRelease;
+  readonly repos?: () => RepoDefaults;
   readonly planChanged?: (memberId: MemberId, plan: CloudflarePlan) => void;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
@@ -272,6 +274,8 @@ interface Scope {
   readonly wires: ReadonlyMap<string, readonly Wire[]>;
   /** The cards that the caller may see. */
   readonly cards: ReadonlySet<string>;
+  /** Shows the setting of the repository that counts (`showsRepos`). */
+  readonly repo?: (card: Card) => Card;
 }
 
 /** What the caller of `op` sees: the whole map when its Wire on the top Room covers that op, else what it reaches. */
@@ -341,7 +345,9 @@ function cardView(
       ? scope.map.projection.access(card.id, scope.now, pauseMode).bypass
       : everyoneViews(audience),
     capabilities: capabilityRecord(
-      scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now, scope.cards),
+      (scope.repo ?? ((each) => each))(
+        scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now, scope.cards),
+      ),
     ),
     links: card.links,
     tags: card.tags,
@@ -406,7 +412,7 @@ const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId)
 };
 
 export function readStateSummary(
-  source: Pick<IntrospectSource, "sql" | "registry" | "deployment" | "machine" | "update">,
+  source: Pick<IntrospectSource, "repos" | "sql" | "registry" | "deployment" | "machine" | "update">,
   graph: Graph,
   viewer: MemberId,
   now: number,
@@ -431,13 +437,19 @@ export function readStateSummary(
         return [cardId, failed ? ("failed" as const) : ("waiting" as const)];
       }),
   );
+  const repo = showsRepos(
+    () => graph.cards.values(),
+    source.repos?.() ?? { previewTrust: "same-repo", entries: [] },
+  );
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
     pauseMode,
     rooms: visible.rooms.map((room) => roomView(scope, room)),
-    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads, unapplied }, card, pauseMode)),
+    cards: visible.cards.map((card) =>
+      cardView(registry, { ...scope, heads, unapplied, repo }, card, pauseMode),
+    ),
     places: visible.cards
       .filter((card) => isMachineCard(card))
       .map((card) => {

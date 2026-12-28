@@ -81,7 +81,7 @@ jobs:
       queue: max
     steps:
       # The source of a Compose app goes to the machine with .git, so the checkout keeps no token in it.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - if: inputs.artifact != '' && github.event.action != 'closed'
@@ -95,16 +95,16 @@ jobs:
               ;;
           esac
       - if: inputs.artifact != '' && github.event.action != 'closed'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.artifact }}
           path: ${{ inputs.artifact-path }}
       - if: inputs.artifacts != '' && github.event.action != 'closed'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/kitshn-artifacts
       # Empty values keep the setup-node default, so callers without npm-cache see no change.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: >-

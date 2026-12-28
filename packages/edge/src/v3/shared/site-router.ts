@@ -7,13 +7,12 @@ import { dailyLimit } from "../plan-limit.ts";
 import { isSiteClosed } from "./site-closed.ts";
 import { atLeast, type CardId, type Level, type MemberId } from "@kitshn/core/client";
 import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
+import { decodeJwt } from "jose";
 import { createHash, type Hash } from "node:crypto";
 import { removePlace, type PlaceRemover } from "@kitshn/core/photo-place";
 import {
   ACTIVE_PREFIX,
   DEFAULT_PUBLIC_RATE_LIMIT,
-  MAX_SIGNED_IN_WRITES_PER_DAY,
-  MAX_SIGNED_IN_WRITES_PER_PERSON,
   queryLevel,
   ASK_ROUTE,
   DEFAULT_HOOK_BODY_BYTES,
@@ -93,9 +92,16 @@ import {
   depthProblem,
   nestsDeeper,
 } from "@kitshn/core/active-site";
+import { visitorLimitsOf, visitorLimitText, type VisitorLimit } from "@kitshn/core/client";
 import { accessLogout, forVisitor, pages } from "./visitor-page.ts";
-import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
+import {
+  ACCESS_JWT_HEADER,
+  LOGIN_STEP_COOKIE,
+  PASSKEY_STEP_COOKIE,
+  type ContentLogin,
+} from "./content-login.ts";
 import { readLimited } from "./read-limited.ts";
+import { RECEIPT_ACTOR_LIMIT } from "./site-receipts.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./site-hooks.ts";
 import { SDK_SOURCE } from "./site-sdk.ts";
 
@@ -128,7 +134,7 @@ export interface ActiveSiteVisit {
   readonly config: ActiveConfig;
   /** K-1504: any Pause refuses every runtime write; reads keep working. */
   readonly paused: boolean;
-  /** `everyone`, or anyone who signs in, holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
+  /** `everyone`, or anyone who signs in, holds `use` (not in Lockdown): a Member gets the default limit on hooks with none of their own. */
   readonly everyoneUses: boolean;
   /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
   readonly everyoneLevel: Level | null;
@@ -433,6 +439,12 @@ const unsupported = (message: string) => fail(501, "unsupported", message);
 
 const noBackend = () => fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
 
+/** `key`: how `leftOut` calls it. */
+const hasNo = (site: Site, key: string, name: string, what: string) =>
+  own(site.config.leftOut, `${key}:${name}`)
+    ? fail(403, "refused", `This preview has no ${key} ${name}, because it belongs to another card.`)
+    : fail(404, "not-found", `This site has no ${what} ${name} (site.configure).`);
+
 /**
  * `POST /_kitshn/hook/<name>`: the guards in order of cost (CSRF, Pause, level, hops, rate limit, body), then the
  * kernel resolves the target and the Turnstile secret, and the call goes now (`sync`) or into the queue (`queue`).
@@ -445,7 +457,7 @@ async function hook(
   runtime: SiteRuntime,
 ): Promise<Response> {
   const config = own(site.config.hooks, name);
-  if (config === undefined) return fail(404, "not-found", `This site has no hook ${name} (site.configure).`);
+  if (config === undefined) return hasNo(site, "hook", name, "hook");
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   if (!sameSiteWrite(request, url))
     return fail(403, "csrf", `A hook call comes from the site itself and sends ${REQUESTED_HEADER}: 1.`);
@@ -456,7 +468,7 @@ async function hook(
   if (hop === "invalid") return fail(400, "invalid", `${HOP_HEADER} is a whole number.`);
   if (hop >= MAX_HOPS)
     return fail(508, "loop", `This call already passed ${hop} hooks; the limit is ${MAX_HOPS}.`);
-  const limit = rateLimitOf(config, site.everyoneUses);
+  const limit = rateLimitOf(config, site.everyoneUses && !isVisitor(site));
   const queued = config.delivery === "queue";
   const handle = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/hook/")
     ? recoverable(request, site, url, "hook", name)
@@ -577,7 +589,9 @@ const rowResponse = (row: SiteRow, status = 200) => json(row, status, { etag: et
 
 const RECOVERY_COOKIE = "__Host-kitshn-recovery";
 function browserContext(request: Request) {
-  return request.headers.get("cookie")?.match(/(?:^|;\s*)__Host-kitshn-recovery=([a-f0-9]{32})(?:;|$)/)?.[1];
+  return request.headers
+    .get("cookie")
+    ?.match(/(?:^|;[ \t]*)__Host-kitshn-recovery=([a-f0-9]{32})(?:;|$)/)?.[1];
 }
 function recoveryScope(site: Site, url: URL, collection: string, context?: string) {
   const actor = site.caller.signedIn
@@ -611,12 +625,12 @@ const commitLimited = (
   site: Site,
   action: string,
   name: string,
-) => limited(backend, `!recovery:${action}:${name}`, visitorOf(request, site), DEFAULT_PUBLIC_RATE_LIMIT);
+) => limited(backend, `!recovery:${action}:${name}`, visitorOf(request, site), usualLimit(site));
 const recoveryLimit = () =>
   fail(
     429,
     "recovery-limit",
-    "You saved too many recoverable actions in the last 7 days. Submit without recovery, or try again later.",
+    `You saved ${RECEIPT_ACTOR_LIMIT.toLocaleString("en-US")} recoverable actions in the last 7 days, the most for one visitor of a Site. Submit without recovery, or try again later.`,
   );
 function progress({ id, hook, status, attempts, lastStatus, updatedAt }: HookDelivery) {
   return { id, hook, status, attempts, lastStatus, updatedAt };
@@ -687,7 +701,7 @@ async function recovery(
     backend,
     `!recovery:${init ? "init" : "status"}:${name}`,
     visitorOf(request, site),
-    DEFAULT_PUBLIC_RATE_LIMIT,
+    usualLimit(site),
   );
   if (limitedResponse) return limitedResponse;
   const context =
@@ -867,7 +881,7 @@ async function data(
         backend,
         `!recovery:create:${name}`,
         visitorOf(request, site),
-        DEFAULT_PUBLIC_RATE_LIMIT,
+        usualLimit(site),
       );
       if (refused) return refused;
     } else if (createRateLimit) {
@@ -1284,8 +1298,10 @@ async function limited(
   backend: ActiveSiteBackend,
   key: string,
   visitor: string,
-  limit: { readonly max: number; readonly windowSec: number },
+  /** null: none. */
+  limit: { readonly max: number; readonly windowSec: number } | null,
 ): Promise<Response | null> {
+  if (limit === null) return null;
   const buckets = rateBuckets(key, visitor, limit.max);
   if (await backend.rateLimit(buckets, limit.windowSec)) return null;
   return json(
@@ -1297,16 +1313,17 @@ async function limited(
 
 /** Whether the route of a write limits each caller itself. A limit that the Site turned off counts as none. */
 function limitsItself(site: Site, method: string, path: string): boolean {
-  const limits = (config: { readonly rateLimit?: unknown } | undefined) =>
-    config !== undefined && config.rateLimit !== false;
-  if (path === NOTIFY_PATH) return limits(site.config.notify);
-  const route = path.replace(/^recovery\/(?=hook\/)/, "");
-  if (route.startsWith(HOOK_ROUTE)) return limits(own(site.config.hooks, route.slice(HOOK_ROUTE.length)));
-  if (path.startsWith("recovery/create/"))
-    return own(site.config.collections, path.slice("recovery/create/".length)) !== undefined;
+  // Notify has a limit of its own also when the Site sets none.
+  if (path === NOTIFY_PATH) return site.config.notify !== undefined && site.config.notify.rateLimit !== false;
+  if (path.startsWith(HOOK_ROUTE))
+    return Boolean(own(site.config.hooks, path.slice(HOOK_ROUTE.length))?.rateLimit);
   const name = method === "POST" && path.startsWith("data/") ? path.slice("data/".length) : null;
   return name !== null && Boolean(own(site.config.collections, name)?.createRateLimit);
 }
+/** Nobody signed in, or a login that no Member stands behind. `visitorLimits` hold for these. */
+const isVisitor = ({ caller }: Site) => !caller.signedIn || caller.kind === "visitor";
+/** The limit of a route that sets none: `visitorLimits` hold a visitor already. */
+const usualLimit = (site: Site) => (isVisitor(site) ? null : DEFAULT_PUBLIC_RATE_LIMIT);
 
 const WRITE_ROUTES = ["state", "kv", "data", "uploads", "hook", "op", "notify"];
 const RECOVERY_CHECKS = ["init", "status", "prepare", "check"];
@@ -1321,11 +1338,16 @@ function writeBucket(path: string): string {
   return WRITE_ROUTES.includes(head) ? head : "unknown";
 }
 
+const refuseVisitor = (which: VisitorLimit, limit: number, retryAfter: number) =>
+  json({ error: { code: "rate-limited", message: visitorLimitText(which, limit) } }, 429, {
+    "retry-after": String(retryAfter),
+  });
+
 /**
- * `access/signed-in`: the limits of a write by a caller with no Member, around every route at once, so no route can
- * miss them. Only a write that the Site accepted counts for the day, so refused calls take nothing from the others.
+ * `access/signed-in`: `visitorLimits`, around every route at once, so no route can miss them. Only a write that the Site
+ * accepted counts for the day, so refused calls take nothing from the others.
  */
-async function limitSignedIn(
+async function limitVisitor(
   request: Request,
   url: URL,
   site: Site,
@@ -1333,50 +1355,37 @@ async function limitSignedIn(
   backend: () => ActiveSiteBackend | null,
   route: () => Promise<Response>,
 ): Promise<Response> {
-  // A query reads, and a webhook takes no such caller or knows them by its secret only.
+  // A query reads, a webhook takes no such caller or knows them by its secret only, and anybody may sign out.
   if (!MUTATING.has(request.method) || path.startsWith("query/") || path.startsWith(INBOUND_ROUTE))
     return route();
+  if ([LOGIN_PATH, LOGIN_PASSKEY_PATH, LOGOUT_PATH].includes(url.pathname)) return route();
   // The route refuses these before it does anything.
   if (site.paused || !sameSiteWrite(request, url)) return route();
   const data = backend();
   if (data === null) return noBackend();
-  if (!limitsItself(site, request.method, path)) {
-    const refused = await limited(
-      data,
-      `!signed-in:${writeBucket(path)}`,
-      visitorOf(request, site),
-      DEFAULT_PUBLIC_RATE_LIMIT,
-    );
-    if (refused !== null) return refused;
+  const { perMinute, perDay, perVisitorPerDay } = visitorLimitsOf(site.config);
+  const visitor = visitorOf(request, site);
+  if (perMinute !== false && !limitsItself(site, request.method, path)) {
+    // `perDay` limits all of them together.
+    const own = { key: `!visitor:${writeBucket(path)}\n${visitor}`, max: perMinute };
+    if (!(await data.rateLimit([own], 60))) return refuseVisitor("perMinute", perMinute, 60);
   }
   // These steps change no row. The write that follows them counts.
   if (RECOVERY_CHECKS.some((step) => path === `recovery/${step}`)) return route();
-  const id = site.caller.principalId as string;
-  const full = await data.signedInDayFull(MAX_SIGNED_IN_WRITES_PER_DAY, {
-    id,
-    max: MAX_SIGNED_IN_WRITES_PER_PERSON,
-  });
-  if (full !== false) {
-    const now = Date.now();
-    return json(
-      {
-        error: {
-          code: "rate-limited",
-          message:
-            full === "person"
-              ? "You made all the changes that this site takes from one person in a day. Try again tomorrow (UTC)."
-              : "This site takes no more changes today from people who are not Members. Try again tomorrow (UTC).",
-        },
-      },
-      429,
-      { "retry-after": String(Math.ceil((86_400_000 - (now % 86_400_000)) / 1000)) },
-    );
+  if (perDay !== false || perVisitorPerDay !== false) {
+    const day = await data.visitorDay(visitor);
+    const nextDay = () => Math.ceil((86_400_000 - (Date.now() % 86_400_000)) / 1000);
+    if (perDay !== false && day.writes >= perDay) return refuseVisitor("perDay", perDay, nextDay());
+    if (perVisitorPerDay !== false && day.own >= perVisitorPerDay)
+      return refuseVisitor("perVisitorPerDay", perVisitorPerDay, nextDay());
   }
   const answer = await route();
+  // An upload takes its place before its bytes come, so one that breaks off wrote rows too.
+  const brokeOff = path === "recovery/upload" && [400, 409, 413, 502].includes(answer.status);
   // The write is saved by now. An error here would make the visitor send it again.
-  if (answer.ok)
+  if (answer.ok || brokeOff)
     await data
-      .countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY, id)
+      .countVisitorWrite(visitor)
       .catch((error: unknown) => console.error(`v3 write of a visitor on ${site.cardId} not counted`, error));
   return answer;
 }
@@ -1397,8 +1406,7 @@ async function opButton(
   runtime: SiteRuntime,
 ): Promise<Response> {
   const config = own(site.config.ops, name);
-  if (config === undefined)
-    return fail(404, "not-found", `This site has no op button ${name} (site.configure).`);
+  if (config === undefined) return hasNo(site, "button", name, "op button");
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   const refused = writeGuard(request, url, site);
   if (refused !== null) return refused;
@@ -1486,8 +1494,7 @@ async function inbound(
   runtime: SiteRuntime,
 ): Promise<Response> {
   const config = own(site.config.inbound, name);
-  if (config === undefined)
-    return fail(404, "not-found", `This site has no inbound webhook ${name} (site.configure).`);
+  if (config === undefined) return hasNo(site, "webhook", name, "inbound webhook");
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   if (crossSiteBrowser(request, url))
     return fail(403, "csrf", "An inbound webhook takes calls from servers, not from other sites.");
@@ -1606,9 +1613,12 @@ function sdk(request: Request): Response {
 const featureOff = (feature: ActiveFeature) =>
   fail(404, "not-found", `This site does not turn on ${feature} (site.configure).`);
 
-/** The host cookie of a passkey login, with the token and how many seconds it may live. */
-const passkeyCookie = (token: string, maxAge: number) =>
-  `${PASSKEY_STEP_COOKIE}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
+/** The host cookie of a login step, with the token and how many seconds it may live. */
+const hostCookie = (name: string, token: string, maxAge: number) =>
+  `${name}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
+/** The same for a login that the Worker verified. It lives no longer than its token. */
+const loginCookie = (name: string, { token, expiresAt }: ContentLogin) =>
+  hostCookie(name, token, Math.max(0, Math.floor(expiresAt - Date.now() / 1000)));
 
 /** Sends a person to the passkey login of the Site, and from there to `next`. */
 export const toPasskeyLogin = (next: string) =>
@@ -1626,13 +1636,24 @@ const passkeyNotReady = (request: Request, next: string, login: ContentLogin | n
     ),
     pages.passkeyNotReady(new URL(request.url), next, login?.email ?? null),
   );
-/** Back to `next` after a login. A verified passkey login goes along in the cookie of the host. */
+/**
+ * The login that Access just made on the plain path. `verified` can be an older passkey login of the same person, which
+ * has a cookie of its own already and can end sooner.
+ */
+function plainLogin(request: Request, verified: ContentLogin): ContentLogin {
+  const token = request.headers.get(ACCESS_JWT_HEADER);
+  if (!verified.passkey || token === null || token === verified.token) return verified;
+  return { ...verified, passkey: false, token, expiresAt: decodeJwt(token).exp ?? 0 };
+}
+
+/** Back to `next` after a login, which goes along in the cookie of the host. */
 function signedIn(next: string, verified: ContentLogin | null) {
   const headers = new Headers({ ...HEADERS, location: next });
-  if (verified?.passkey === true) {
-    const maxAge = Math.max(0, Math.floor(verified.expiresAt - Date.now() / 1000));
-    headers.append("set-cookie", passkeyCookie(verified.token, maxAge));
-  }
+  if (verified !== null)
+    headers.append(
+      "set-cookie",
+      loginCookie(verified.passkey ? PASSKEY_STEP_COOKIE : LOGIN_STEP_COOKIE, verified),
+    );
   return new Response(null, { status: 302, headers });
 }
 
@@ -1640,8 +1661,9 @@ function signedIn(next: string, verified: ContentLogin | null) {
  * `GET /_kitshn/login` and `/_kitshn/login/passkey` (K-415): Access guards each path for the Members of its app
  * (`siteLogins`) and lets them through once it has signed them in; the Worker then sends them back to `next`.
  * `/_kitshn/login` sends a caller on to the passkey path when only a passkey login helps them, so `kitshn.login()` works
- * on every site. The passkey app keeps its cookie on its own path, so the passkey path copies the passkey token that the
- * Worker verified to a host cookie that lives no longer than the token; the Worker checks it again on each request.
+ * on every site. Each path copies the token that the Worker verified to a host cookie that lives no longer than the token,
+ * and the Worker checks it again on each request. A public Site has no other proof: Access names nobody outside of these
+ * paths, and its own cookie is not bound to one host.
  */
 function login(request: Request, url: URL, site: Site, verified: ContentLogin | null): Response {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
@@ -1657,11 +1679,12 @@ function login(request: Request, url: URL, site: Site, verified: ContentLogin | 
     (passkeyRaises(site) || (!site.caller.signedIn && site.logins.passkey))
   )
     return passkeyNotReady(request, next, verified);
-  return signedIn(next, passkeyPath && site.caller.passkey ? verified : null);
+  if (passkeyPath) return signedIn(next, site.caller.passkey ? verified : null);
+  return signedIn(next, verified && plainLogin(request, verified));
 }
 
 /**
- * `GET /_kitshn/logout`: drops the passkey host cookie and the path-scoped `CF_Authorization` cookie of the passkey
+ * `GET /_kitshn/logout`: drops the host cookies of both logins and the path-scoped `CF_Authorization` cookie of the passkey
  * login app, then the Access logout ends the Access session of the host. A plain link works, and a forged one only
  * signs the visitor out. With `next`, Access comes back to that path of the Site, and so to its login.
  */
@@ -1673,7 +1696,8 @@ function logout(request: Request): Response {
   if (next === null) return fail(400, "invalid", "next is a path of this site.");
   const location = asked === null ? ACCESS_LOGOUT_PATH : accessLogout(url.origin, next);
   const headers = new Headers({ ...HEADERS, location });
-  headers.append("set-cookie", passkeyCookie("", 0));
+  for (const name of [PASSKEY_STEP_COOKIE, LOGIN_STEP_COOKIE])
+    headers.append("set-cookie", hostCookie(name, "", 0));
   if (browserContext(request))
     headers.append("set-cookie", `${RECOVERY_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
   headers.append(
@@ -1731,9 +1755,9 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
       ? me(site, url, runtime.behindKitshn === true || !("unavailable" in runtime))
       : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
-  // Everybody else goes on in this turn: an upload must register its cleanup before its client can go away.
-  if (site.caller.kind !== "visitor") return routeFeature(request, url, site, path, runtime);
-  const work = limitSignedIn(request, url, site, path, backend, () =>
+  // A Member goes on in this turn: an upload must register its cleanup before its client can go away.
+  if (!isVisitor(site)) return routeFeature(request, url, site, path, runtime);
+  const work = limitVisitor(request, url, site, path, backend, () =>
     routeFeature(request, url, site, path, runtime),
   );
   // A client that goes away after its write must not escape the count.

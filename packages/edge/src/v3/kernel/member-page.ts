@@ -3,7 +3,6 @@
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
-  LEADS_TO_EVERYTHING,
   atLeast,
   buildGraph,
   canUsePasskey,
@@ -15,7 +14,6 @@ import {
   childrenOf,
   isActive,
   leavesOf,
-  opPatternCovers,
   line,
   Said,
   said,
@@ -275,12 +273,8 @@ const loginText = ({
 export const withMembers = (members: Members, changed: readonly Member[]): Members =>
   new Map([...members, ...changed.map((member) => [member.id, member] as const)]);
 
-const EVERYTHING = Object.keys(LEADS_TO_EVERYTHING).filter((op) => LEADS_TO_EVERYTHING[op]);
-/** Also with a part of the operations, where one of them leads to the rest. */
-const controlsAll = (wire: Wire) =>
-  wire.targetId === KITSHN_ROOM_ID &&
-  wire.level === "control" &&
-  (wire.ops === null || wire.ops.some((ops) => EVERYTHING.some((op) => opPatternCovers(ops, op))));
+/** `*` is every operation, so the page says the same of it. */
+const controlsAll = (wire: Wire) => isRoot(wire) && (wire.ops === null || wire.ops.includes("*"));
 const wiresOf = (graph: Graph, ids: ReadonlySet<MemberId>, now: number) =>
   [...graph.wires.values()].filter((wire) => isActive(wire, now) && ids.has(wire.who));
 /** The shares for whose requests these Members give an approval. */

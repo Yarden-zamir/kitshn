@@ -333,6 +333,7 @@ export type EventPayloads = {
     readonly headSha: string;
     readonly fork: boolean;
     readonly author: string;
+    readonly sender?: string;
     readonly trusted: boolean;
   };
   readonly "github.tagged": {
@@ -518,6 +519,11 @@ type SiteConfig = {
     readonly [x: string]: { readonly schedule: string; readonly hook: string; readonly payload?: Json };
   };
   readonly contact?: string;
+  readonly visitorLimits?: {
+    readonly perMinute?: false | number;
+    readonly perDay?: false | number;
+    readonly perVisitorPerDay?: false | number;
+  };
 };
 
 export type RunOn = string | ReadonlyArray<string> | { readonly allOf: ReadonlyArray<string> };
@@ -553,6 +559,7 @@ const ACTIVE_KEYS = [
   "notify",
   "crons",
   "contact",
+  "visitorLimits",
 ] as const satisfies readonly (keyof ActiveSite)[];
 // END generated recipe contracts
 
@@ -649,6 +656,11 @@ export interface SubscriptionOptions<E extends EventType> {
     readonly mode: "queue" | "cancel-previous" | "drop";
     readonly limit?: number;
     readonly key?: PayloadField<E>;
+    /**
+     * At most this many runs of this subscription go on at once on one machine, whatever their `key`. The others wait,
+     * or go to another machine of `runOn`. Without it, a machine starts up to two runs at once, of all subscriptions.
+     */
+    readonly perMachine?: number;
   };
   /** A new event replaces a waiting one of the same key, and runs after `period` of quiet. */
   readonly debounce?: { readonly key?: PayloadField<E>; readonly period: Duration };
@@ -664,7 +676,7 @@ export interface SubscriptionOptions<E extends EventType> {
   /**
    * When every machine of `runOn` is offline: `true` keeps one run for later, of the newest event, else the event is
    * skipped. A `site.submitted` or `site.uploaded` always waits, each one, unless this is `false`. A build of a
-   * commit ends as failed instead, or goes to its `fallback`.
+   * commit ends without a result instead, or goes to its `fallback`.
    */
   readonly catchUp?: boolean;
   /** Drop a delivery that no machine started in this time. */

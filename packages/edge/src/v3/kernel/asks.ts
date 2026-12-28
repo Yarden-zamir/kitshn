@@ -5,6 +5,9 @@ import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
   type AskingApp,
+  type AskNames,
+  said,
+  Said,
   CommandShown,
   isInputLine,
   canonicalJson,
@@ -63,7 +66,9 @@ import {
   signedInLevel,
   canUsePasskey,
   callerLeaves,
+  cardPort,
   cardTarget,
+  machinePlace,
   covers,
   evaluateAnswer,
   evaluateRule,
@@ -91,6 +96,7 @@ import {
 import { oneForAll, quoted, rowsOf } from "./things.ts";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
+import type { Gift } from "./gives.ts";
 import type { Approval } from "./changes.ts";
 import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
@@ -245,6 +251,8 @@ const AskSpec = Schema.Struct({
   personPasskey: Schema.optionalKey(Schema.Boolean),
   /** The caller holds the level itself and asks only because a person decides (`personPasskey: "asks"`). */
   personAsks: Schema.optionalKey(Schema.Boolean),
+  /** The caller could do it alone, but gives more by it than they hold (`moreThanHeld`), so one owner decides. */
+  owner: Schema.optionalKey(Schema.Literal(true)),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
   /** When the login behind `callerPasskey` was made. */
@@ -1666,6 +1674,9 @@ function mapEffects(
       at === null ? "No machine" : label(after, cardTarget(at)),
     );
     add(`${from} → ${to}. Routing changes immediately. No release or data is copied.`);
+    // K-2006: whoever approves the move lends the right for this port there.
+    const opens = machinePlace(after.cards.get(id)!) === null ? null : cardPort(after.cards.get(id));
+    if (opens) add(`Port of the machine: ${opens.port} over ${opens.protocol.toUpperCase()}`);
   }
   for (const wire of written) {
     const was = before.wires.get(wire.id);
@@ -1676,6 +1687,36 @@ function mapEffects(
   }
   return { lines, gained };
 }
+
+/** Who gets what by a change, and that its caller does not hold it. That is why an owner is asked. */
+export function giftLines(
+  before: Graph,
+  after: Graph,
+  gifts: readonly Gift[],
+  caller: MemberId,
+  names: Pick<AskNames, "card" | "room" | "member">,
+): AskLine[] {
+  // Whoever approves somebody who comes back, or is new, may read the name.
+  const name = (id: MemberId) => (before.members.has(id) ? names.member(id) : said`${nameOf(after, id)}`);
+  const rows = gifts.flatMap(({ wire, on, to }) => {
+    const place = on.targetKind === "card" ? names.card(on.targetId) : names.room(on.targetId);
+    const group = after.members.get(wire.who);
+    const who = group?.kind === "leaf" || group === undefined ? to : [wire.who];
+    return who.map((id) => said`${name(id)} gets ${Said.of([permission(after, wire)], [])} on ${place}`.text);
+  });
+  const all = [...new Set(rows)];
+  return [
+    line.power(
+      said`An owner decides, because this gives access that ${names.member(caller)} does not have.`.text,
+    ),
+    ...all.slice(0, GIFTS_SHOWN).map(line.power),
+    ...(all.length > GIFTS_SHOWN
+      ? [line.power(`And ${all.length - GIFTS_SHOWN} more. The details name each one.`)]
+      : []),
+    ...all.slice(GIFTS_SHOWN).map(line.detail),
+  ];
+}
+const GIFTS_SHOWN = 6;
 
 /** What becomes of an app that turns into a Site on `place`. */
 export const moveLines = (

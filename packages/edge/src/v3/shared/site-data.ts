@@ -57,7 +57,7 @@ import {
 } from "@kitshn/core/active-site";
 import { compoundFilter, syncIndexes } from "./site-indexes.ts";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { VISITOR_ID, canonicalJson } from "@kitshn/core/client";
 import { utcDay } from "@kitshn/core/usage";
 import { RECEIPT_SCHEMAS, actorKey, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
@@ -166,7 +166,7 @@ export const DATA_SCHEMAS = [
     BEGIN SELECT RAISE(ABORT,'A row still references this upload'); END`,
   // `access/signed-in`: the one day counter. It must outlive the object, unlike the rate windows. The name keeps it from
   // the SQL of a named query, as the staging table. `people` (see `#open`) holds the writes of each caller in the same
-  // row, so the share of a person costs no row of its own.
+  // row, so the share of a person costs no row of its own. Whoever did not sign in stands there as `dayName`.
   "CREATE TABLE IF NOT EXISTS site_receipts_signed_in (id INTEGER PRIMARY KEY CHECK(id = 1), day TEXT NOT NULL, writes INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
   // The values that `flatten` looks for. Any other value has no entry, so a write costs nothing more.
@@ -213,6 +213,20 @@ const MAX_STAGED_PER_VISITOR = 4;
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 /** How far ahead of the clock a burst of new rows may date itself (`#createdAt`). */
 const MAX_CREATED_AHEAD_MS = 1000;
+/**
+ * The visitors of one day that a Site counts one by one. Each counted write reads and writes their row again, which this
+ * keeps below 300 KB (`v3-visitor-limits.test.ts`), whatever `perDay` is.
+ */
+export const MAX_DAY_VISITORS = 5_000;
+/**
+ * The name of a visitor in the counter of a day. The ID of a login names nobody already. An address becomes a hash, and
+ * the next day has another secret, so nobody can follow it from day to day.
+ */
+const dayName = (visitor: string, secret: string) =>
+  VISITOR_ID.test(visitor)
+    ? visitor
+    : `ip-${createHmac("sha256", secret).update(visitor).digest("base64url").slice(0, 16)}`;
+
 /** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
 const MAX_RATE_WINDOWS = 10_000;
 /** Abuse caps of the live sockets of one site: in all, per principal, and anonymous. */
@@ -345,6 +359,8 @@ export interface SiteVisitors {
   readonly blocked: readonly SiteVisitor[];
   /** There are more than `visitors` holds. */
   readonly more: boolean;
+  /** The writes of this UTC day by all of them, also by people without a login. */
+  readonly today: number;
 }
 
 export class SiteData {
@@ -389,6 +405,10 @@ export class SiteData {
       !this.sql.all("PRAGMA table_info(site_receipts_signed_in)").some((field) => field["name"] === "people")
     )
       this.sql.all("ALTER TABLE site_receipts_signed_in ADD COLUMN people TEXT NOT NULL DEFAULT '{}'");
+    if (
+      !this.sql.all("PRAGMA table_info(site_receipts_signed_in)").some((field) => field["name"] === "secret")
+    )
+      this.sql.all("ALTER TABLE site_receipts_signed_in ADD COLUMN secret TEXT");
     // K-414: a call queued before the body kind was kept has none, so it is sent as `raw`.
     if (!this.sql.all("PRAGMA table_info(hook_deliveries)").some((field) => field["name"] === "envelope"))
       this.sql.all("ALTER TABLE hook_deliveries ADD COLUMN envelope TEXT");
@@ -1415,36 +1435,37 @@ export class SiteData {
   }
 
   /** The writes of this UTC day by callers with no Member, in all and of each of them. */
-  #signedInDay() {
+  #visitorDay() {
     const day = utcDay(Date.now());
-    const [row] = this.sql.all<{ writes: number; people: string }>(
-      "SELECT writes, people FROM site_receipts_signed_in WHERE id = 1 AND day = ?",
+    const [row] = this.sql.all<{ writes: number; people: string; secret: string | null }>(
+      "SELECT writes, people, secret FROM site_receipts_signed_in WHERE id = 1 AND day = ?",
       day,
     );
-    // At most one entry for each write of the day.
     const people = JSON.parse(row?.people ?? "{}") as Record<string, number>;
-    return { day, writes: row?.writes ?? 0, people };
+    return { day, writes: row?.writes ?? 0, people, secret: row?.secret ?? null };
   }
 
-  signedInDayFull(max: number, person?: { readonly id: string; readonly max: number }): boolean | "person" {
-    const { writes, people } = this.#signedInDay();
-    if (writes >= max) return true;
-    return person !== undefined && (people[person.id] ?? 0) >= person.max ? "person" : false;
+  visitorDay(visitor: string): { writes: number; own: number } {
+    const { writes, people, secret } = this.#visitorDay();
+    return { writes, own: people[dayName(visitor, secret ?? "")] ?? 0 };
   }
 
-  /** Past the limit it changes no row. */
-  countSignedInWrite(max: number, person?: string): boolean {
-    const { day, writes, people } = this.#signedInDay();
-    if (writes >= max) return false;
-    if (person !== undefined) people[person] = (people[person] ?? 0) + 1;
+  countVisitorWrite(visitor: string): void {
+    const { day, writes, people, secret: known } = this.#visitorDay();
+    const secret = known ?? randomBytes(16).toString("base64url");
+    const name = dayName(visitor, secret);
+    // Past the limit a new visitor counts for the whole Site only, so the row stays small.
+    if (name in people || Object.keys(people).length < MAX_DAY_VISITORS)
+      people[name] = (people[name] ?? 0) + 1;
     this.sql.all(
-      `INSERT INTO site_receipts_signed_in (id, day, writes, people) VALUES (1, ?, ?, ?)
-        ON CONFLICT (id) DO UPDATE SET day = excluded.day, writes = excluded.writes, people = excluded.people`,
+      `INSERT INTO site_receipts_signed_in (id, day, writes, people, secret) VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET day = excluded.day, writes = excluded.writes, people = excluded.people,
+          secret = excluded.secret`,
       day,
       writes + 1,
       JSON.stringify(people),
+      secret,
     );
-    return true;
   }
 
   /**
@@ -1466,7 +1487,8 @@ export class SiteData {
         `SELECT created_by AS id, COUNT(*) AS n FROM ${table} WHERE created_by GLOB 'visitor-*' GROUP BY created_by`,
       ))
         of(id)[field] = n;
-    for (const [id, n] of Object.entries(this.#signedInDay().people)) of(id).today = n;
+    const day = this.#visitorDay();
+    for (const [id, n] of Object.entries(day.people)) if (VISITOR_ID.test(id)) of(id).today = n;
     const kept = blocked.map(of);
     const shut = new Set(blocked);
     const weight = (each: SiteVisitor) => each.rows + each.files + each.today;
@@ -1474,7 +1496,7 @@ export class SiteData {
       // An import can bring any author, also an address.
       .filter(({ id }) => VISITOR_ID.test(id) && !shut.has(id))
       .sort((a, b) => weight(b) - weight(a) || (a.id < b.id ? -1 : 1));
-    return { visitors: open.slice(0, limit), blocked: kept, more: open.length > limit };
+    return { visitors: open.slice(0, limit), blocked: kept, more: open.length > limit, today: day.writes };
   }
 
   #startWindow(key: string, now: number, ms: number): void {
@@ -1663,10 +1685,9 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   abstract readonly live: ActiveSiteBackend["live"];
   read = async (scope: string, key: string) => this.data.read(scope, key);
   write: ActiveSiteBackend["write"] = async (write) => this.data.write(write);
-  countSignedInWrite: ActiveSiteBackend["countSignedInWrite"] = async (max, person) =>
-    this.data.countSignedInWrite(max, person);
-  signedInDayFull: ActiveSiteBackend["signedInDayFull"] = async (max, person) =>
-    this.data.signedInDayFull(max, person);
+  visitorDay: ActiveSiteBackend["visitorDay"] = async (visitor) => this.data.visitorDay(visitor);
+  countVisitorWrite: ActiveSiteBackend["countVisitorWrite"] = async (visitor) =>
+    this.data.countVisitorWrite(visitor);
   rateLimit: ActiveSiteBackend["rateLimit"] = async (buckets, windowSec) =>
     this.data.rateLimit(buckets, windowSec);
   getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.data.getRow(collection, id);

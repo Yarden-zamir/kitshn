@@ -9,7 +9,7 @@ Have your Cloudflare token ready. The setup asks for it and does not show it.
 The token needs read access to Workers scripts, zones, the Access organization and identity providers.
 It needs **Access Apps and Policies Edit** to create and remove the test application and update login methods.
 
-Use the [shell installer](https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh) from the same release as your installation. Save it as `kitshn-install.sh`. Replace the address and email with your map and one installed owner. If your token can see several accounts, set `KITSHN_ACCOUNT_ID` to the account that owns the map.
+Use the [shell installer](https://kitshn.com/install.sh). Save it as `kitshn-install.sh`. Replace the address and email with your map and one installed owner. If your token can see several accounts, set `KITSHN_ACCOUNT_ID` to the account that owns the map.
 
 ```sh
 KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=owner@example.com \

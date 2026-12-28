@@ -19,7 +19,7 @@ import {
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import type { ActiveConfig } from "@kitshn/core/active-site";
-import { M, card, onCard, onRoom, room, wire, world } from "../../../../core/src/testkit.ts";
+import { M, card, leaf, onCard, onRoom, room, wire, world } from "../../../../core/src/testkit.ts";
 import { demoCallAsks } from "../../../../ui/src/ask/demo-calls.ts";
 import { demoChangeAsks } from "../../../../ui/src/ask/demo-changes.ts";
 import { demoDeployAsks } from "../../../../ui/src/ask/demo-deploy.ts";
@@ -28,7 +28,16 @@ import { demoReleaseAsks } from "../../../../ui/src/ask/demo-releases.ts";
 import { contracts } from "../../../scripts/operations.ts";
 import { configureNeeds } from "../plugins/site-config.ts";
 import { SERVES_NOTHING, releaseLines, releaseTitle, type ReleaseView } from "../plugins/release-shows.ts";
-import { accessOf, classified, decisionOf, proposedEffects, requirementsText, type AskSpec } from "./asks.ts";
+import { moreThanHeld } from "./gives.ts";
+import {
+  accessOf,
+  classified,
+  decisionOf,
+  giftLines,
+  proposedEffects,
+  requirementsText,
+  type AskSpec,
+} from "./asks.ts";
 import { changedLines } from "./version-lines.ts";
 
 interface Contract {
@@ -62,6 +71,8 @@ const names: AskNames = {
   hostnames: (id) => (id === "old-forum" ? ["forum.example.com"] : []),
   preview: () => false,
   proxies: () => [],
+  builds: () => [],
+  repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => "20261218091500-4f0c2ab",
   starts: () => [],
   machine: () => null,
@@ -418,6 +429,56 @@ it("the demo Undo says what the Worker says", () => {
   expect(ask!.decision).toEqual(
     decisionOf(classified(said, { undo: "history", access: accessOf(gained) }) as never),
   );
+});
+
+it("the demo move that an owner decides says what the Worker says", () => {
+  const mapWith = (roomId: string) =>
+    buildGraph(
+      world(
+        [
+          wire("owner", onRoom("kitshn"), "bob", { level: "control" }),
+          wire("family", onRoom("family"), "alice", { level: "control" }),
+          wire("agent", onRoom("kitshn"), "agent", { level: "control", ops: ["*"] }),
+        ],
+        {
+          rooms: [
+            { ...room("family"), name: "Family" },
+            { ...room("home-lab"), name: "Home lab" },
+          ],
+          cards: [{ ...card("photos", roomId), name: "Holiday photos" }],
+          members: [{ ...leaf("agent", "token"), name: "claude-laptop" }],
+        },
+      ),
+    );
+  const [, ask] = demoMapAsks(Date.UTC(2026, 11, 21, 12));
+  const [before, after] = [mapWith("home-lab"), mapWith("family")];
+  const caller = M("agent");
+  const gifts = moreThanHeld(before, after, [{ memberId: caller, passkey: false }], false, 1);
+  const says = {
+    ...names,
+    card: (id: string) => said`${after.cards.get(id as CardId)!.name}`,
+    member: (id: string) => said`${after.members.get(M(id))!.name}`,
+  };
+  const spec = {
+    op: "card.move",
+    requirements: [{ ...onCard("photos"), level: "control", op: "card.move" }],
+  } as unknown as AskSpec;
+  const { lines, headline, gained } = proposedEffects(
+    before,
+    spec,
+    1,
+    undefined,
+    after,
+    undefined,
+    false,
+    () => true,
+  );
+  const review = classified([...giftLines(before, after, gifts, caller, says), ...lines], {
+    undo: "history",
+    access: accessOf(gained),
+    headline,
+  });
+  expect(ask!.decision).toEqual(decisionOf(review as never));
 });
 
 const KEYS =

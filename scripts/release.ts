@@ -87,15 +87,6 @@ export const daemons = [
   ...(["linux", "darwin"] as const).flatMap((os) => ["x64", "arm64"].map((cpu) => releaseAsset(os, cpu))),
   releaseAsset("win32", "x64"),
 ].map((name) => name + ".gz");
-const releaseFiles = [
-  ...daemons,
-  "kitshn-edge.tar.gz",
-  "kitshn-install.sh",
-  "kitshn-install.ps1",
-  "kitshn.mjs",
-  "kitshn.tgz",
-  "release.json",
-];
 
 const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
 const tagRevision = (tag: string) =>
@@ -140,44 +131,29 @@ function fromMain(tag: string, revision: string, sums: string) {
   }
 }
 
+/** The files of a release are complete, because `gh` publishes it only after the last upload. */
 function previous() {
   try {
-    const download = (name: string, tag = "edge") => gh("release", "download", tag, "-p", name, "-O", "-");
-    const sums = download("SHA256SUMS");
-    const prior = verifiedRelease(download("release.json"), sums, tagRevision("edge"));
-    fromMain("edge", prior.revision, sums);
-    // A rolling upload can stop after moving the tag or replacing just some files.
-    const assets = (tag: string) =>
-      JSON.parse(
-        gh(
-          "api",
-          "repos/{owner}/{repo}/releases/tags/" + tag,
-          "--jq",
-          ".assets | map({key:.name,value:.digest}) | from_entries",
-        ),
-      ) as Record<string, string>;
-    const rolling = assets("edge");
-    const daemonTag = "edge-" + prior.daemonRevision.slice(0, 12);
-    if (tagRevision(daemonTag) !== prior.daemonRevision) throw new Error("Daemon tag moved");
-    const original = assets(daemonTag);
-    const originalSums = download("SHA256SUMS", daemonTag);
-    const native = verifiedRelease(download("release.json", daemonTag), originalSums, prior.daemonRevision);
-    fromMain(daemonTag, prior.daemonRevision, originalSums);
-    if (native.daemonRevision !== prior.daemonRevision || native.daemon !== prior.daemon)
-      throw new Error("Daemon release disagrees with edge");
-    for (const name of releaseFiles) {
-      const hash = rolling[name];
-      if (
-        !hash?.startsWith("sha256:") ||
-        !sums.split("\n").includes(hash.slice(7) + "  " + name) ||
-        (daemons.includes(name) &&
-          (original[name] !== hash || !originalSums.split("\n").includes(hash.slice(7) + "  " + name)))
-      )
-        throw new Error("Incomplete release: " + name);
-    }
+    const read = (tag: string) => {
+      const file = (name: string) => gh("release", "download", tag, "-p", name, "-O", "-");
+      const revision = tagRevision(tag);
+      const sums = file("SHA256SUMS");
+      const release = verifiedRelease(file("release.json"), sums, revision);
+      fromMain(tag, revision, sums);
+      return release;
+    };
+    const latest = gh("api", "repos/{owner}/{repo}/releases/latest", "--jq", ".tag_name").trim();
+    const prior = read(latest);
+    const native = read("edge-" + prior.daemonRevision.slice(0, 12));
+    if (
+      native.revision !== prior.daemonRevision ||
+      native.daemonRevision !== prior.daemonRevision ||
+      native.daemon !== prior.daemon
+    )
+      throw new Error("The release of the daemons disagrees with the latest one");
     return prior;
   } catch {
-    console.warn("No complete, verified edge release. Building all components.");
+    console.warn("The latest release is not complete and verified. Building all components.");
     return undefined;
   }
 }
@@ -213,7 +189,7 @@ if (import.meta.main) {
     ];
     if (retry && prior)
       summary.push(
-        `The live Worker (${live}) differs from edge (${prior.revision.slice(0, 12)}). Deploy again.`,
+        `The live Worker (${live}) differs from the latest release (${prior.revision.slice(0, 12)}). Deploy again.`,
       );
     else if (prior && !live)
       summary.push("Live Worker version unavailable. Compared with the published release only.");

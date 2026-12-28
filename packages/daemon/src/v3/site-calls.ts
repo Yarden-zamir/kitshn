@@ -1,7 +1,7 @@
 // What kitshn answers for a Site on this machine (`SITE_CALLS_PATH`): its hooks, op buttons, notifications and their
 // queue, and whether the secret of an inbound webhook is right. This machine proves itself with its own service token and
 // hands on the login of the visitor, which kitshn checks itself.
-import { stepCookie } from "@kitshn/edge/content-login";
+import { cookieParts, stepCookie } from "@kitshn/edge/content-login";
 import type { SiteSubmission, SubmissionReply } from "@kitshn/edge/site-submissions";
 import {
   ACTIVE_PREFIX,
@@ -46,7 +46,7 @@ const HEADERS = [
   TURNSTILE_HEADER,
   HOP_HEADER,
 ];
-const COOKIES = ["CF_Authorization", stepCookie("passkey"), stepCookie("login"), "__Host-kitshn-recovery"];
+const COOKIES = [stepCookie("passkey"), stepCookie("login"), "__Host-kitshn-recovery"];
 
 const away = (status: number, code: string, message: string) =>
   Response.json(
@@ -75,9 +75,7 @@ function headersOf(request: Request): Record<string, string> {
     const value = request.headers.get(name);
     if (value !== null) headers[name] = value;
   }
-  headers["cookie"] = (request.headers.get("cookie") ?? "")
-    .split(";")
-    .map((part) => part.trim())
+  headers["cookie"] = cookieParts(request.headers.get("cookie"))
     .filter((part) => COOKIES.includes(part.split("=")[0]!))
     .join("; ");
   return headers;

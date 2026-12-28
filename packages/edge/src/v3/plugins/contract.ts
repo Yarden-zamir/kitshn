@@ -19,6 +19,7 @@ import {
   type CardAlone,
   type CardId,
   type Level,
+  type Graph,
   type MemberId,
   type OpError,
   type Requirement,
@@ -91,6 +92,8 @@ export type VerifiedIdentity = Identity & {
   readonly oidcScopedRef?: string;
   /** K-110: `iat` of a person's Access token, in seconds; 0 when the token has none. */
   readonly issuedAt?: number;
+  /** The digest of a person's Access token: the name of this one login. A login that signed out acts as no one. */
+  readonly login?: string;
 };
 
 /** Returns null for a request that carries no valid credential of this verifier. */
@@ -204,6 +207,10 @@ export interface PluginCaller {
   readonly oidcRunId?: string | null;
   /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
   readonly oidcRunAttempt?: string | null;
+  /** `Caller.deploysFrom` */
+  readonly deploysFrom?: readonly string[];
+  /** `Caller.wrongRef` */
+  readonly wrongRef?: string;
   /** The delivery of an `op` handler that makes this call, for an event that the op publishes (K-2106). */
   readonly cause?: { readonly deliveryId: string; readonly depth: number };
   /** A subscription of a repository calls about its own card: the GitHub number of that repository (`ownRepoId`). */
@@ -448,6 +455,8 @@ interface OpBase<I extends Schema.Top> {
   joins?(input: I["Type"], memberId: MemberId): readonly MemberId[];
   /** Who gets more by the call. They cannot approve it themselves. */
   gains?(input: I["Type"], memberId: MemberId): readonly MemberId[];
+  /** The map as this call makes it later, such as with a login that a code lets in. Nobody gives more than they hold by it. */
+  makes?(input: I["Type"], memberId: MemberId): Graph | null;
   /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.

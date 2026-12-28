@@ -1,6 +1,14 @@
 // A yes for good to a service holds for one computer. After a new join code nobody knows whether its machine is still that
 // one, so the next deploy asks again, as builds do. Whoever says yes gives this one app its right there once more.
-import { askBinding, isRecord, line, machinePlace, said, type CardId } from "@kitshn/core";
+import {
+  DEFAULT_DEPLOY_REFS,
+  askBinding,
+  isRecord,
+  line,
+  machinePlace,
+  said,
+  type CardId,
+} from "@kitshn/core";
 import { putWire } from "../db/store.ts";
 import { isHttpAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { actionsOf } from "./exec.ts";
@@ -81,7 +89,9 @@ export async function askForComputer(
         ...(new Set(readers).size > 1 ? [severalSay(who)] : []),
         runsSay(run ? who : null, names.card(place)),
         buttonsSay(commands),
-        ...(run ? [pushersSay(who, said`change what runs there`)] : []),
+        ...(run
+          ? [pushersSay(who, said`change what runs there`, caller.deploysFrom ?? DEFAULT_DEPLOY_REFS)]
+          : []),
         forGood,
         onceSays("lets one deploy go live within a day"),
       ];

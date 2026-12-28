@@ -14,6 +14,7 @@ import {
   principalOf,
   roomTarget,
   targetKey,
+  type Card,
   type CardId,
   type Graph,
   PRIVATE_ROOM_ID,
@@ -24,6 +25,8 @@ import {
   type Wire,
   type WireId,
 } from "./model.ts";
+import { capabilityConfig, type JsonObject } from "./card.ts";
+
 import { lookRequires } from "./look.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
@@ -31,7 +34,7 @@ import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
-export { covers, coversScope, isApprover, mayAskThemselves } from "./rule-scope.ts";
+export { covers, coversScope, isApprover, loginAlone, mayAskThemselves } from "./rule-scope.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
@@ -106,6 +109,34 @@ function refuseWithoutHints(missing: readonly Requirement[]): Refuse {
     missing: missing.map((requirement) => ({ requirement, conferredBy: [] })),
   };
 }
+
+/** A port of a machine that a card opens. */
+export interface PortOfCard {
+  readonly port: number;
+  readonly protocol: string;
+}
+/** The port that these settings of a workload open. */
+export const portOf = (workload: JsonObject | null | undefined): PortOfCard | null => {
+  const { driver, port, protocol } = workload ?? {};
+  return (driver === "port" || driver === "local-port") && typeof port === "number"
+    ? { port, protocol: typeof protocol === "string" ? protocol : "tcp" }
+    : null;
+};
+/**
+ * K-2006: what a card needs on its machine to open this port there: what `kitshn forward` needs. A port that it has
+ * already needs nothing more.
+ */
+export function portRequires(
+  placeId: CardId,
+  next: PortOfCard | null,
+  has: readonly (PortOfCard | null)[],
+): Requirement[] {
+  return next === null || has.some((each) => each?.port === next.port && each.protocol === next.protocol)
+    ? []
+    : [{ ...cardTarget(placeId), level: "control", op: "exec.forward" }];
+}
+/** The port that the settings of this card open. */
+export const cardPort = (card: Card | undefined) => portOf(card && capabilityConfig(card, "workload"));
 
 /** Run, Ask or Refuse for one call. */
 export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
@@ -302,35 +333,6 @@ export type KernelCall = {
   [K in GraphGatedOp]: { readonly op: K; readonly input: OpInput<K> };
 }[GraphGatedOp];
 
-/**
- * What somebody can do who controls all of kitshn only for one of these operations: `true` where that leads to the
- * control of everything. Each operation that always needs the top Room stands here, and each that shares access. A test
- * goes through all operations, so a new one has to say it.
- */
-export const LEADS_TO_EVERYTHING: Readonly<Record<string, boolean>> = {
-  // They put somebody into any group, also the one of the owners.
-  "member.set": true,
-  "device.invite": true,
-  // It brings back any right that somebody had, also their own.
-  "change.undo": true,
-  "member.delete": false,
-  "device.revoke": false,
-  "wire.delete": false,
-  "machine.join": false,
-  "pause.set": false,
-  "room.create": false,
-  "room.turn_into_room": false,
-  "identity.set": false,
-  "diagnostics.set_plan": false,
-  // An app gets only what somebody gives it who holds that.
-  "oauth.set": false,
-  "github.link_repo": false,
-  // Nobody shares more than they hold themselves (`capWire`).
-  "wire.set": false,
-  "wire.share": false,
-  "organize.createRoomAndMove": false,
-};
-
 /** What creating a Member needs, in `member.set`, a first deploy and a share alike. */
 export const ENROLL_REQUIREMENT: Requirement = {
   ...roomTarget(KITSHN_ROOM_ID),
@@ -352,7 +354,11 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "card.create":
       return call.input.placeId === null
         ? [room(call.input.roomId)]
-        : [room(call.input.roomId), control(cardTarget(call.input.placeId))];
+        : [
+            room(call.input.roomId),
+            control(cardTarget(call.input.placeId)),
+            ...portRequires(call.input.placeId, portOf(call.input.capabilities["workload"]), []),
+          ];
     // The rights that it opens and no other, so whoever may only read the logs with approvals can ask for them.
     case "card.look":
       return lookRequires(call.input.cardId, call.input.ops, call.input.level);
@@ -370,10 +376,16 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       };
       if (call.input.capability !== "workload") return [base];
       const card = graph.cards.get(call.input.cardId);
-      if (card === undefined || card.capabilities["workload"] !== undefined) return [base];
+      const opens =
+        card === undefined || card.placeId === null
+          ? []
+          : portRequires(card.placeId, portOf(call.input.config), [cardPort(card)]);
+      if (card === undefined || card.capabilities["workload"] !== undefined) return [base, ...opens];
       // Attaching a workload to a card that had none matches card.create: control on its Room when placeless (so
       // defaulting to place-edge requires Room control), or control on its machine when already placed.
-      return card.placeId === null ? [base, room(card.roomId)] : [base, control(cardTarget(card.placeId))];
+      return card.placeId === null
+        ? [base, room(card.roomId)]
+        : [base, control(cardTarget(card.placeId)), ...opens];
     }
     case "card.remove_capability":
       return [
@@ -397,7 +409,11 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         op: null,
       }));
     case "card.set_place":
-      return [control(cardTarget(call.input.cardId)), control(cardTarget(call.input.placeId))];
+      return [
+        control(cardTarget(call.input.cardId)),
+        control(cardTarget(call.input.placeId)),
+        ...portRequires(call.input.placeId, cardPort(graph.cards.get(call.input.cardId)), []),
+      ];
     case "card.move":
       return call.input.toRoomId === PRIVATE_ROOM_ID
         ? [control(cardTarget(call.input.cardId))]

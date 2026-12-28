@@ -104,7 +104,7 @@ On Linux, `XDG_DATA_HOME` of the service moves the folder. Inside is one folder 
 1. Download the newest installer:
 
    ```sh
-   curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh
+   curl -fsSL https://kitshn.com/install.sh -o kitshn-install.sh
    ```
 
 2. Run it with the copy. Name only owners whom you trust to look through what comes back:

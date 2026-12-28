@@ -593,8 +593,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   );
 
   const until = opening(options.openingMs);
+  /** Another card of this machine that has the port. The record of a deleted card holds nothing. */
+  const portHolder = (port: number, cardId: CardId) =>
+    host.portHolder(port, (id) => id !== cardId && grants.has(id));
   const lanDoors = new LanDoors({
     allows: (id, port) => grants.get(id)?.lanPort === port,
+    holder: (port, id) => portHolder(port, id),
     localService: (cardId) => host.localService(cardId),
     log,
     until,
@@ -1124,6 +1128,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     hostAccess: (cardId) => grants.get(cardId)?.hostAccess ?? [],
     meshProxies: (cardId) => grants.get(cardId)?.meshProxies ?? [],
     bridge: (cardId) => cardMesh.bridgeInfo(cardId),
+    portHolder,
+    sees: (cardId, { verifier, externalId }) =>
+      (verifier === "person" || verifier === "token" || verifier === "place") &&
+      grants.check(cardId, { verifier, externalId, passkey: false }, "view").allowed,
     places: (cardId) => grants.has(cardId),
   });
   const gate = await tunnelGate(
@@ -1180,7 +1188,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       const wanted = wantedDoors(grants.all());
       void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
-      if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
+      // One that stays closed because its port belongs to another card is no failure of the policy.
+      if (lanDoors.list().some((door) => door.problem !== null && !door.held))
+        throw new Error("A LAN door did not open.");
       if (
         process.platform !== "win32" &&
         grants

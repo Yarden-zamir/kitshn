@@ -2,6 +2,8 @@
 // (standing.ts): approved once, checked again at each call, and each of them ends by itself.
 import {
   mayFold,
+  deployingRepo,
+  previewLink,
   addressText,
   CARD_OPERATIONS,
   OPERATION_LEVELS,
@@ -21,6 +23,7 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
+  type Said,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -163,6 +166,69 @@ export function siteEntries(active: ActiveConfig | null): ReadonlyMap<string, Si
   ]);
 }
 
+/** The number of the repository that deploys the app of this preview, or null where its app does not say it. */
+export const repoOfPreview = (graph: Graph, card: Card): string | null => {
+  const app = graph.cards.get(previewLink(card)?.toCardId as CardId);
+  return app ? deployingRepo(app) : null;
+};
+/** Whether this is the preview of that pull request. Two repositories can both have a pull request with its number. */
+export const isPreviewOf = (graph: Graph, card: Card, pr: unknown, repoId: string | null): boolean => {
+  const link = previewLink(card);
+  if (link === null || pr === undefined || link.config["pr"] !== pr) return false;
+  const own = repoOfPreview(graph, card);
+  return own === null || repoId === null || own === repoId;
+};
+
+/**
+ * The settings of a preview: without each hook, webhook and button that names a card outside its pull request. Another app
+ * of the recipe has a preview there too. The recipe keeps them all.
+ */
+export function forPreview(graph: Graph, cardId: CardId, active: ActiveConfig): ActiveConfig {
+  const leftOut: Record<string, { cardId: CardId; op: string }> = {};
+  const site = graph.cards.get(cardId);
+  const pr = site && previewLink(site)?.config["pr"];
+  const repoId = site ? repoOfPreview(graph, site) : null;
+  const outside = (id: string) => {
+    const card = graph.cards.get(id as CardId);
+    return id !== cardId && !(card && isPreviewOf(graph, card, pr, repoId));
+  };
+  for (const [key, { config, needs }] of siteEntries(active)) {
+    const all =
+      "op" in config
+        ? [config]
+        : (needs(graph) ?? []).map(({ targetId, op }) => ({ cardId: targetId, op: op! }));
+    const other = all.find((each) => outside(each.cardId));
+    if (other) leftOut[key] = { cardId: other.cardId as CardId, op: other.op };
+  }
+  if (Object.keys(leftOut).length === 0) return active;
+  const own = <E>(all: Readonly<Record<string, E>> = {}, nameOf: (name: string, each: E) => string) =>
+    Object.fromEntries(Object.entries(all).filter(([name, each]) => !(nameOf(name, each) in leftOut)));
+  return {
+    ...active,
+    ...(active.hooks && { hooks: own(active.hooks, hookName) }),
+    ...(active.inbound && { inbound: own(active.inbound, webhookName) }),
+    ...(active.ops && { ops: own(active.ops, buttonName) }),
+    ...(active.crons && { crons: own(active.crons, (_, { hook }) => hookName(hook)) }),
+    leftOut,
+  };
+}
+/** `the button send (starts an Action of mailer)` */
+export function leftOutText(leftOut: ActiveConfig["leftOut"], card: (id: string) => Said): Said[] {
+  return Object.entries(leftOut ?? {}).map(([key, { cardId, op }]) => {
+    const [kind, name = ""] = key.split(":");
+    const what = kind === "hook" ? said`hook` : kind === "webhook" ? said`webhook` : said`button`;
+    const does =
+      op === HOOK_TARGET_OP
+        ? said`calls`
+        : op.startsWith("action.")
+          ? said`starts an Action of`
+          : op.startsWith("secrets.read.")
+            ? said`reads a key of`
+            : said`runs ${op} on`;
+    return said`the ${what} ${name} (${does} ${card(cardId)})`;
+  });
+}
+
 /** The config as an older daemon reads it: one knows no approval of a button, and one before it none at all. */
 export function olderConfigs(active: ActiveConfig): readonly ActiveConfig[] {
   const strip = <E extends Config>(all: Readonly<Record<string, E>>) =>
@@ -173,7 +239,8 @@ export function olderConfigs(active: ActiveConfig): readonly ActiveConfig[] {
       }),
     ) as unknown as Record<string, E>;
   const plainButtons = { ...active, ...(active.ops && { ops: strip(active.ops) }) };
-  return [
+  const all = [
+    active,
     plainButtons,
     {
       ...plainButtons,
@@ -181,6 +248,10 @@ export function olderConfigs(active: ActiveConfig): readonly ActiveConfig[] {
       ...(active.inbound && { inbound: strip(active.inbound) }),
     },
   ];
+  // One from before `leftOut` drops it.
+  return active.leftOut === undefined
+    ? all.slice(1)
+    : [...all.slice(1), ...all.map(({ leftOut: _leftOut, ...older }) => older)];
 }
 
 const NONE: ReadonlySet<string> = new Set();
