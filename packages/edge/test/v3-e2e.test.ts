@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copiedRows } from "./copy.ts";
 import { beginStart, endOldStarts, startHandle, startOf } from "../src/v3/kernel/starts.ts";
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
@@ -822,6 +823,202 @@ describe("/connect", () => {
       });
       daemon.socket.close();
     }
+  });
+
+  it("asks for the right on the machine for a command, a folder and a new port of a port card (K-2006)", async () => {
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const key = await seedWithMachine();
+    const write = (work: (sql: SqlStorage) => unknown) =>
+      runInDurableObject(object, (_, { storage }) => void work(storage.sql));
+    const config = { driver: "port", port: 25565, protocol: "udp" };
+    const share = (id: string, targetId: string, level: "use" | "control", ops: string[] | null) =>
+      write((sql) =>
+        putWire(sql, {
+          id,
+          targetKind: "card",
+          targetId,
+          who: "partner",
+          level,
+          ops,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        }),
+      );
+    await write((sql) => {
+      const card = storeCard("mc", { placeId: "vps-1", capabilities: { workload: config } });
+      putCard(sql, card);
+      putCard(sql, {
+        ...card,
+        id: "dev",
+        capabilities: { workload: { ...card.capabilities.workload!, config: { driver: "local-port" } } },
+      });
+    });
+    await share("w-mc", "mc", "control", null);
+    await share("w-dev", "dev", "control", null);
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    const plugin = (name: string, workload: string, op: string) => ({
+      plugin: name,
+      version: "3.0.0",
+      external: false,
+      capability: { workload: [workload] },
+      ops: [{ name: op, mode: "call", level: "control" }],
+    });
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [plugin("ports", "port", "ports.set"), plugin("localhost", "local-port", "localhost.share")],
+    });
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type === "op") daemon.send({ type: "result", id: message["id"], ok: true, data: null });
+    });
+    await daemon.next("grants");
+    await waitDaemonStatus("vps-1", 2);
+    const none = { dump: null, quiesce: null, resume: null, stop: null, start: null };
+    const set = async (more: object = {}) =>
+      (
+        await op("partner", "ports.set", {
+          cardId: "mc",
+          hostname: "mc.example.com",
+          port: 25565,
+          protocol: "udp",
+          srv: null,
+          backup: null,
+          ...more,
+        })
+      ).status;
+    const local = async () =>
+      (await op("partner", "localhost.share", { cardId: "dev", hostname: "dev.example.com", port: 5173 }))
+        .status;
+    const configure = async (port: number) =>
+      (
+        await op("partner", "card.set_capability", {
+          cardId: "mc",
+          capability: "workload",
+          config: { ...config, port },
+        })
+      ).status;
+    const sent = () => daemon.messages.filter(({ type }) => type === "op").length;
+    try {
+      // The port that it has needs nothing more.
+      expect([await set(), await configure(25565)]).toEqual([200, 200]);
+      expect(sent()).toBe(1);
+      const world = { folder: "/srv/world", ...none };
+      expect([
+        await set({ backup: world }),
+        await set({ backup: { ...world, dump: ["save"] } }),
+        await set({ port: 25566 }),
+        await set({ protocol: "tcp" }),
+        // What the machine would not read.
+        await set({ backup: undefined }),
+        await configure(25566),
+        await local(),
+      ]).toEqual(Array.from({ length: 7 }, () => 403));
+      expect(sent()).toBe(1);
+
+      await share("w-forward", "vps-1", "control", ["exec.forward"]);
+      expect([await local(), await configure(25566), await set({ port: 25567 })]).toEqual([200, 200, 200]);
+      expect(await set({ port: 25567, backup: world })).toBe(403);
+      await share("w-run", "vps-1", "control", ["exec.run"]);
+      expect(await set({ port: 25567, backup: { ...world, dump: ["save"] } })).toBe(200);
+    } finally {
+      await write((sql) => {
+        sql.exec("DELETE FROM wires WHERE id IN ('w-mc','w-dev','w-forward','w-run')");
+        sql.exec("DELETE FROM cards WHERE id IN ('mc','dev')");
+      });
+      daemon.socket.close();
+    }
+  });
+
+  it("brings no port back to a machine through Undo without the right there (K-2006)", async () => {
+    const object = v3Env.KITSHN.getByName("kitshn");
+    await seedWithMachine();
+    const wire =
+      (id: string, targetKind: "room" | "card", targetId: string, ops: string[] | null) =>
+      (sql: SqlStorage) =>
+        putWire(sql, {
+          id,
+          targetKind,
+          targetId,
+          who: "partner",
+          level: "control",
+          ops,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        });
+    const write = (work: (sql: SqlStorage) => unknown) =>
+      runInDurableObject(object, (_, { storage }) => void work(storage.sql));
+    let roomId = "";
+    await write((sql) => {
+      const card = storeCard("mc", {
+        placeId: "vps-1",
+        capabilities: { workload: { driver: "port", port: 22, protocol: "tcp" } },
+      });
+      roomId = "undo-room";
+      putRoom(sql, { id: "undo-room", parentRoomId: null, name: "Undo" });
+      putCard(sql, { ...card, roomId });
+    });
+    await write(wire("w-room", "room", roomId, null));
+    // The owner takes the port away with its card.
+    const gone = await op("owner", "card.delete", { cardId: "mc" });
+    expect(gone.status, JSON.stringify(gone.body)).toBe(200);
+    const create = await op("partner", "card.create", {
+      name: "x",
+      roomId,
+      placeId: "vps-1",
+      capabilities: { workload: { driver: "port", port: 22, protocol: "tcp" } },
+    });
+    const undo = await op("partner", "change.undo", {
+      changeId: (gone.body.data as { changeId: string }).changeId,
+    });
+    // Undo of a move back to a machine where the caller may only place cards.
+    await write((sql) => {
+      const vps = getCard(sql, "vps-1")!;
+      putCard(sql, {
+        ...vps,
+        id: "vps-r",
+        capabilities: { place: { version: 1, config: {}, grantedBy: null } },
+      });
+      const card = storeCard("mv", {
+        placeId: "vps-1",
+        capabilities: { workload: { driver: "port", port: 25565, protocol: "tcp" } },
+      });
+      putCard(sql, { ...card, roomId });
+    });
+    await write(wire("w-place", "card", "vps-1", ["card.set_place", "change.undo"]));
+    await write(wire("w-there", "card", "vps-r", null));
+    const moved = await op("owner", "card.set_place", { cardId: "mv", placeId: "vps-r" });
+    const port = await op("partner", "card.set_capability", {
+      cardId: "mv",
+      capability: "workload",
+      config: { driver: "port", port: 22, protocol: "tcp" },
+    });
+    const back = await op("partner", "card.set_place", { cardId: "mv", placeId: "vps-1" });
+    const undone = await op("partner", "change.undo", {
+      changeId: (moved.body.data as { changeId: string }).changeId,
+    });
+    expect(create.status).toBe(403);
+    expect(undo.status).toBe(403);
+    expect(undone.status).toBe(403);
+    expect([port.status, back.status]).toEqual([200, 403]);
+    // With the right to open a port there it comes back.
+    await write(wire("w-place", "card", "vps-1", ["card.set_place", "change.undo", "exec.forward"]));
+    const again = await op("partner", "change.undo", {
+      changeId: (moved.body.data as { changeId: string }).changeId,
+    });
+    expect(again.status).toBe(200);
+    await write((sql) => {
+      sql.exec("DELETE FROM wires WHERE id IN ('w-room','w-place','w-there')");
+      sql.exec("DELETE FROM cards WHERE id IN ('mc','mv')");
+      sql.exec("DELETE FROM cards WHERE id='vps-r'");
+      sql.exec("DELETE FROM rooms WHERE id='undo-room'");
+      sql.exec("DELETE FROM changes");
+    });
   });
 
   it("deploys a service from one scoped production ref without a GitHub App or owner grant", async () => {
@@ -2105,7 +2302,17 @@ it("forgets the last report of a deleted machine, and exports none", async () =>
 });
 
 describe("/connect/backups: restic REST over R2 (K-1813, K-1814)", () => {
-  const ID = (char: string) => char.repeat(64);
+  const nameOf = (body: string) => createHash("sha256").update(body).digest("hex");
+  /** The names of the files here, each the SHA-256 of its content as with restic. Another one names no file. */
+  const NAMES: Readonly<Record<string, string>> = {
+    "0": nameOf(""),
+    a: nameOf("keys!"),
+    b: nameOf("data!"),
+    c: nameOf("index!"),
+    d: nameOf("snapshots!"),
+    e: nameOf("locks!"),
+  };
+  const ID = (char: string) => NAMES[char] ?? char.repeat(64);
   const repo = (path: string) => `/connect/backups/groceries${path}`;
   const restic = (who: Who, method: string, path: string, init: RequestInit = {}) =>
     send(who, repo(path), { method, ...init });
@@ -2198,6 +2405,15 @@ describe("/connect/backups: restic REST over R2 (K-1813, K-1814)", () => {
       expect((await restic("machine", "GET", `/index/${ID("f")}`)).status).toBe(404);
       // The files land below the repository's own prefix, in the key layout of kitshn 2.
       expect((await v3Env.BUCKET!.head(`backups/groceries/index/${ID("c")}`))?.size).toBe(6);
+
+      // No upload changes a file that is there. The same one again is fine, as after a lost answer.
+      expect((await upload("machine", `/data/${ID("b")}`, "other")).status).toBe(400);
+      expect((await upload("machine", `/data/${ID("f")}`, "other")).status).toBe(400);
+      expect((await upload("machine", `/data/${ID("b")}`, "data!")).status).toBe(200);
+      expect((await upload("machine", "/config", "other")).status).toBe(403);
+      expect(await bodyOf(await restic("machine", "GET", `/data/${ID("b")}`))).toBe("data!");
+      expect(await bodyOf(await restic("machine", "GET", "/config"))).toBe("config-bytes");
+      expect((await restic("machine", "GET", `/data/${ID("f")}`)).status).toBe(404);
 
       // Paths outside the protocol.
       for (const path of ["/data/not-hex", `/data/${ID("b")}/more`, "/config/x", "/other", "//config"])
@@ -4221,8 +4437,21 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await answer(two, key2, V3_PROTOCOL, "vps-2");
     const states = (daemon: typeof one) =>
       daemon.messages.filter((message) => message.type === "state" && message["plugin"] === "board");
+    const write = (work: (sql: SqlStorage) => void) =>
+      runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, { storage }) => work(storage.sql));
+    // Only a machine with a card of the plugin writes it.
+    one.send({ type: "state-set", requestId: "r0", plugin: "board", blob: { owners: 0 }, scope: "shared" });
+    expect((await one.next("request-answer"))["error"]).toContain("only a machine with a card of board");
+    await write((sql) => {
+      for (const [id, placeId] of [
+        ["board-1", "vps-1"],
+        ["board-2", "vps-2"],
+      ] as const)
+        putCard(sql, storeCard(id, { placeId, capabilities: { "external:board": {} } }));
+    });
+    const seen = one.messages.length;
     one.send({ type: "state-set", requestId: "r1", plugin: "board", blob: { owners: 1 }, scope: "shared" });
-    expect((await one.next("request-answer"))["error"]).toBeNull();
+    expect((await one.next("request-answer", seen))["error"]).toBeNull();
     const shared = { type: "state", plugin: "board", blob: { owners: 1 }, rev: "1", scope: "shared" };
     await until(() => states(one).length === 1 && states(two).length === 1, "the shared state on both");
     expect(states(one)).toEqual([shared]);
@@ -4266,6 +4495,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await answer(again, key1, V3_PROTOCOL);
     await again.next("state");
     expect(states(again)).toEqual([{ ...shared, blob: { owners: 2 }, rev: "2" }]);
+    await write((sql) => sql.exec("DELETE FROM cards WHERE id IN ('board-1', 'board-2')"));
     again.socket.close();
   });
 

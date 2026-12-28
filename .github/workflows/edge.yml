@@ -78,6 +78,8 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          # A build of a pull request, started by hand, writes to the same cache.
+          no-cache: true
       - &install
         run: pnpm install --frozen-lockfile
       # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell. And the program of the
@@ -120,6 +122,9 @@ jobs:
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
     steps:
       - *checkout
       - *pnpm
@@ -269,6 +274,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh "$PLATFORM" "$KITSHN_SHA"
       - uses: actions/upload-artifact@v7
@@ -305,7 +311,7 @@ jobs:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$KITSHN_SHA"
-      # The CLI of the release that the server runs, as kitshn-deploy.yml fetches it.
+      # The CLI of the release that the server runs, with the checksum that the server names for it.
       - id: cli
         name: kitshn CLI
         continue-on-error: true
@@ -314,11 +320,12 @@ jobs:
           SERVER: ${{ vars.KITSHN_SERVER }}
         run: |
           [[ "$SERVER" =~ ^https://[a-z0-9.-]+$ ]] || { echo "kitshn: KITSHN_SERVER is not an https origin."; exit 1; }
-          version=$(curl -fsSL "$SERVER/deploy/version")
+          release=$(curl -fsSL "$SERVER/deploy/version?sums")
+          version=$(head -n 1 <<< "$release")
           [[ "$version" =~ ^[0-9a-f]{12}$ ]] || { echo "kitshn: $SERVER names no release ($version)."; exit 1; }
           cd "$RUNNER_TEMP"
-          gh release download "edge-$version" -R "$GITHUB_REPOSITORY" -p kitshn.mjs -p SHA256SUMS --clobber
-          grep ' kitshn.mjs$' SHA256SUMS | sha256sum -c -
+          gh release download "edge-$version" -R "$GITHUB_REPOSITORY" -p kitshn.mjs --clobber
+          grep ' kitshn.mjs$' <<< "$release" | sha256sum -c -
       # `run --sync` sends the files that git shows, runs the build there and copies back only the one file. An Ask,
       # an offline builder or a failed build exits non-zero.
       - id: build
@@ -384,6 +391,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh windows-x64 "$KITSHN_SHA"
       - id: upload
@@ -407,6 +415,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      attestations: read
     env:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
     outputs:
@@ -425,6 +434,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - run: pnpm install --frozen-lockfile
       # The v3 CLI ships as kitshn.mjs: the deploy workflow downloads that name, and the package bin points to it.
       - name: Build the v3 kitshn CLI and pack the kitshn package (K-801, K-803)
@@ -442,7 +452,25 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # Who made a release, and which run of this workflow made its files. SHA256SUMS stands for all of them, so
+          # compare the others with it. Without an answer of GitHub nobody knows it, so that is a no too.
+          FROM_MAIN: &from-main |
+            from_main() {
+              local tag="$1" commit="$2" dir="$3" who try
+              who=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+                --jq '[.author.login, .assets[].uploader.login] | unique | join(" ")')
+              if [ "$who" = "github-actions[bot]" ]; then
+                for try in 1 2 3; do
+                  gh attestation verify "$dir/SHA256SUMS" -R "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+                    --cert-identity "https://github.com/$GITHUB_WORKFLOW_REF" --source-digest "$commit" && return 0
+                  [ "$try" = 3 ] || sleep 10
+                done
+              fi
+              echo "::error::GitHub does not confirm that this workflow made $tag on this branch, so nothing takes it. If GitHub is up, look at who made the release and its tag, delete both and start this workflow again."
+              return 1
+            }
         run: |
+          eval "$FROM_MAIN"
           cd "$RUNNER_TEMP/worker"
           revision=$(jq -er .daemonRevision release.json)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
@@ -450,6 +478,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$revision"
           gh release download "$tag" -R "$GITHUB_REPOSITORY" -D ../reused -p 'kitshn-*-*.gz' -p SHA256SUMS -p release.json
           cd ../reused
+          from_main "$tag" "$revision" .
           test "$(jq -er .revision release.json)" = "$revision"
           test "$(jq -er .daemon release.json)" = "$(jq -er .daemon ../worker/release.json)"
           for name in release.json kitshn-{linux,darwin}-{x64,arm64}.gz kitshn-windows-x64.exe.gz; do
@@ -553,6 +582,8 @@ jobs:
             actual+=("${file##*/}")
           done < <(find "$out" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
           test "${actual[*]}" = "${expected[*]}"
+          # The Worker names the checksums of what machines and deploys download, so it goes after them.
+          node scripts/release.ts sums "$out"
           (cd "$out" && sha256sum -- * > SHA256SUMS)
           # The package check below runs the published linux-x64 daemon, not a rebuild.
           mkdir -p packages/daemon/dist/v3
@@ -578,6 +609,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     outputs:
       worker: ${{ steps.worker.outputs.artifact-id }}
     steps:
@@ -586,6 +619,12 @@ jobs:
           artifact-ids: ${{ needs.build-release.outputs.release || 'missing' }}
           merge-multiple: true
           path: release
+      # GitHub signs that this run on this branch made these files. Not in build-release, which runs the code of the
+      # commit, and never for the files of a pull request.
+      - if: ${{ !inputs.pr }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*
       # K-617: keep versioned releases immutable. Join and update can still need an older daemon tag.
       - name: Publish edge-<version> or pr-<n>-<version>
         shell: bash
@@ -595,7 +634,9 @@ jobs:
           PR: ${{ inputs.pr }}
           KITSHN_SHA: ${{ needs.check.outputs.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FROM_MAIN: *from-main
         run: |
+          eval "$FROM_MAIN"
           # GitHub expressions compare refs without regard to case.
           [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
@@ -637,6 +678,7 @@ jobs:
             # A rebuild can differ. Deploy only the original bytes, with no fallback to local files.
             gh release download "$tag" --dir ../published -p 'kitshn*' -p release.json -p SHA256SUMS
             cd ../published
+            from_main "$tag" "$KITSHN_SHA" .
             sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
           fi
           verify_tag "$tag"
@@ -755,6 +797,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      attestations: read
     steps:
       - name: Move edge to this release
         shell: bash
@@ -763,7 +806,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           KITSHN_SHA: ${{ needs.check.outputs.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FROM_MAIN: *from-main
         run: |
+          eval "$FROM_MAIN"
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
           test "$KITSHN_SHA" = "$GITHUB_SHA"
           version="${KITSHN_SHA:0:12}"
@@ -776,6 +821,7 @@ jobs:
           gh release download "edge-$version" --dir published -p 'kitshn*' -p release.json -p SHA256SUMS
           cd published
           test -f kitshn-edge.tar.gz
+          from_main "edge-$version" "$KITSHN_SHA" .
           # Never follow paths from the checksum file with a write token.
           assets=(kitshn* release.json)
           sha256sum -- "${assets[@]}" | cmp - SHA256SUMS

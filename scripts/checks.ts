@@ -85,7 +85,8 @@ export function failedTests(log: string) {
       open.push({ test: vitest?.[1] ?? "An error outside of the tests", error: "" });
       failed.push(open.at(-1)!);
     } else if (open.length > 0) {
-      if (!/\w/.test(line)) continue;
+      // Bun shows the code around the error first.
+      if (!/\w/.test(line) || /^\d+ \|/.test(line)) continue;
       for (const each of open) each.error = line;
       open = [];
     } else if (header) [file, error] = [header[1]!, ""];

@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
@@ -19,6 +29,7 @@ import {
   MIGRATED_SECRETS,
   migratedRoutes,
 } from "./install.fixture.ts";
+import { stampSums } from "../../scripts/release.ts";
 import { buildRelease, releaseFolder } from "./local-cloudflare.fixture.ts";
 
 const installPath = join(import.meta.dirname, "../../public/install");
@@ -892,6 +903,10 @@ it("an installer that only binds the Worker version keeps a reused daemon curren
     const version = "bbbbbbbbbbbb";
     const daemon = "aaaaaaaaaaaa";
     buildRelease(release);
+    const files = ["kitshn-linux-x64.gz", "kitshn.mjs"].map((name) => join(dir, name));
+    for (const file of files) writeFileSync(file, file);
+    stampSums(tarball, files);
+    const [sum, cli] = files.map((file) => createHash("sha256").update(file).digest("hex"));
     const made = "00000000-0000-4000-8000-000000000001";
     const routes = {
       ...migratedRoutes,
@@ -961,9 +976,12 @@ it("an installer that only binds the Worker version keeps a reused daemon curren
       const get = (path: string) => mf.dispatchFetch("https://" + HOST + path);
       expect(await (await get("/deploy/version")).text()).toBe(version + "\n");
       expect(await (await get("/join/version")).text()).toBe(daemon + "\n");
+      // The one line stays for whoever reads the whole answer as the version, such as an older CLI.
+      expect(await (await get("/deploy/version?sums")).text()).toBe(`${version}\n${cli}  kitshn.mjs\n`);
+      expect(await (await get("/join/version?sums")).text()).toBe(`${daemon}\n${sum}  kitshn-linux-x64.gz\n`);
       expect(await (await get("/wake?version=" + daemon)).json()).toEqual([]);
       expect(await (await get("/wake?version=111111111111")).json()).toEqual([
-        { kind: "update", version: daemon },
+        { kind: "update", version: daemon, sums: { "kitshn-linux-x64.gz": sum } },
       ]);
     } finally {
       await mf.dispose();
@@ -1132,7 +1150,53 @@ describe("the bootstrap input check", () => {
 
 const joinPath = join(import.meta.dirname, "../../public/join");
 
+/** Joins with the real script. `named`: what kitshn says of the daemon; the release at GitHub holds `file`. */
+function joinWith(named: (digest: string) => string | null) {
+  const dir = mkdtempSync(join(tmpdir(), "kitshn-join-"));
+  try {
+    const cpu = process.arch === "arm64" ? "arm64" : "x64";
+    const name = `kitshn-${process.platform}-${cpu}.gz`;
+    const program = '#!/bin/sh\necho ran "$1"\n';
+    writeFileSync(join(dir, "daemon"), program);
+    const packed = spawnSync("gzip", ["-nc", join(dir, "daemon")]).stdout;
+    writeFileSync(join(dir, "file"), packed);
+    const line = named(createHash("sha256").update(packed).digest("hex"));
+    writeFileSync(join(dir, "version"), `aaaaaaaaaaaa\n${line === null ? "" : `${line}  ${name}\n`}`);
+    writeFileSync(
+      join(dir, "curl"),
+      `#!/bin/sh
+case "$*" in
+"-fsSL https://kit.example.com/join/version?sums") cat "${dir}/version" ;;
+"-fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge-aaaaaaaaaaaa/${name} -o "*) cp "${dir}/file" "$4" ;;
+*) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const run = spawnSync("sh", [joinPath, "code", "https://kit.example.com/"], {
+      encoding: "utf8",
+      env: { PATH: `${dir}:${process.env["PATH"]}`, HOME: dir },
+    });
+    return { ...run, installed: existsSync(join(dir, ".local/bin/kitshn")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe("the install and join scripts", () => {
+  it("joins with the daemon that kitshn names, and with no other", () => {
+    const good = joinWith((digest) => digest);
+    expect(good.status, good.stderr).toBe(0);
+    expect(good.stdout).toContain("ran join");
+    for (const named of ["0".repeat(64), null]) {
+      const bad = joinWith(() => named);
+      expect(bad.status).toBe(1);
+      expect(bad.stderr).toContain(`but https://kit.example.com names ${named ?? "none for it"}.`);
+      expect(bad.stdout).not.toContain("ran");
+      expect(bad.installed).toBe(false);
+    }
+  });
+
   it("asks for the same token permissions on the setup page and in the script (K-1202)", () => {
     const link = (file: string) =>
       /https:\/\/dash\.cloudflare\.com\/\?to=\/:account\/api-tokens[^"']+/
