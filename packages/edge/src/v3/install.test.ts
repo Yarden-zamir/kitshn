@@ -50,6 +50,7 @@ interface Binding {
  * makes the result of a new application, policy or login page from the request body as Cloudflare does.
  */
 const FAKE_CURL = `#!/bin/sh
+case "$*" in *Bearer*) echo "$*" >>"$FAKE_DIR/arguments" ;; esac
 out="" code="" url="" method=GET body=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -57,6 +58,7 @@ while [ $# -gt 0 ]; do
   -w) code=$2; shift ;;
   -X) method=$2; shift ;;
   -H) shift ;;
+  -K) cat "$2" >>"$FAKE_DIR/headers"; shift ;;
   -d) body=$2; shift ;;
   --data-binary) body=$(cat "\${2#@}"); shift ;;
   -F) case "$2" in
@@ -113,7 +115,7 @@ function bootstrap(
     writeFileSync(join(dir, "curl"), FAKE_CURL);
     chmodSync(join(dir, "curl"), 0o755);
     writeFileSync(join(dir, "routes.json"), JSON.stringify(routes));
-    writeFileSync(join(dir, "calls"), "");
+    for (const log of ["calls", "headers", "arguments"]) writeFileSync(join(dir, log), "");
     const bundle = join(dir, "bundle");
     mkdirSync(bundle);
     writeFileSync(join(bundle, "version"), "test-version");
@@ -166,8 +168,11 @@ function bootstrap(
       calls
         .filter((call) => call.method === method && call.path === path)
         .map(({ body }) => JSON.parse(body) as unknown);
+    const [headers, inArguments] = ["headers", "arguments"].map((log) =>
+      readFileSync(join(dir, log), "utf8"),
+    );
     const modes = terminal === undefined ? "" : readFileSync(join(dir, "modes"), "utf8");
-    return { run, calls, metadata, plain, secrets, bodies, modes };
+    return { run, calls, metadata, plain, secrets, bodies, modes, headers, inArguments };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -814,7 +819,7 @@ daily_wake /x || echo note; echo end; cat "$WORK/put" 2>/dev/null || true`,
 });
 
 describe("the bootstrap on a new account (K-1201)", () => {
-  const { run, calls, metadata, plain, secrets, bodies } = bootstrap(freshRoutes);
+  const { run, calls, metadata, plain, secrets, bodies, headers, inArguments } = bootstrap(freshRoutes);
   const created = bodies("POST", "/accounts/acc/access/apps") as Array<{
     domain: string;
     session_duration: string;
@@ -826,6 +831,14 @@ describe("the bootstrap on a new account (K-1201)", () => {
   it("finishes", () => {
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain(`Installed kitshn test-version at https://${HOST}`);
+  });
+
+  it("hands every credential to curl in a file, and none as an argument", () => {
+    expect(inArguments).toBe("");
+    const api = calls.filter(({ path }) => path.startsWith("/"));
+    const sent = headers!.split("\n").filter((line) => line === 'header = "Authorization: Bearer token"');
+    expect(sent.length).toBeGreaterThan(20);
+    expect(sent.length).toBeLessThanOrEqual(api.length);
   });
 
   it("lets the Owner circle and machine service tokens through the admin application", () => {
