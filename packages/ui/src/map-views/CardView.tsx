@@ -84,7 +84,6 @@ export function CardView({ of, state, ask, onOpenCard, onLeave }: CardViewProps)
           state={cutForView(state, reads)}
           ask={ask}
           onAgain={() => setAgain(again + 1)}
-          onLeave={onLeave}
         />
       )}
     </section>
@@ -97,12 +96,10 @@ function Page({
   state,
   ask,
   onAgain,
-  onLeave,
 }: ViewProps & {
   readonly url: string;
   readonly name: string;
   readonly onAgain: () => void;
-  readonly onLeave: () => void;
 }) {
   const wrapper = useRef<HTMLIFrameElement>(null);
   const line = useRef<ReturnType<typeof connect> | null>(null);
@@ -189,9 +186,6 @@ function Page({
           </Button>
           <Button size="sm" onClick={onAgain}>
             Try again
-          </Button>
-          <Button size="sm" onClick={onLeave}>
-            Leave
           </Button>
         </div>
       )}
