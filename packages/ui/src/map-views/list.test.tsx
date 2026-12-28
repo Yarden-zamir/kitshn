@@ -14,8 +14,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const renderApp = async () => {
-  const source = demoRoomsSource({ latencyMs: 0, live: false });
+const renderApp = async ({ moves = false } = {}) => {
+  const source = demoRoomsSource({ latencyMs: 0, live: false, moves });
   const call = vi.spyOn(source, "call");
   render(<App demo source={source} />);
   await room("Games");
@@ -63,7 +63,7 @@ describe("what a card says", () => {
   });
 
   it("shows a waiting move where the card is and where it goes, with the request behind both", async () => {
-    await renderApp();
+    await renderApp({ moves: true });
     const request = /^Moves to Sites.*: open the request$/;
     // The requests of the viewer load after the Rooms.
     const sticker = await within(await room("Games")).findByRole("button", { name: request });

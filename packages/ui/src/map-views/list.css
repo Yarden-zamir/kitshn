@@ -638,6 +638,7 @@ span.list-waits .pending-sticker {
     color: var(--muted);
   }
   & .btn {
+    min-width: 44px;
     min-height: 44px;
   }
 }
