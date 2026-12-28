@@ -539,6 +539,7 @@ it("says what strangers can start and fill once a Site moves to a public Room", 
       "Everyone gains use via Everyone on Yard",
       "Anyone on the internet can start sort-files on box, with a file that they upload to site (id).",
       "Anyone on the internet can upload files to site (id), with no limit on all of them together. Cloudflare charges for storage above 10 GB.",
+      "Anyone on the internet can write to site (id). One visitor: 30 writes a minute and 200 a day. All visitors together: 2,000 a day.",
     ]);
   } finally {
     daemon.socket.close();

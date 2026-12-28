@@ -20,7 +20,7 @@ import {
 } from "./client.ts";
 import { hasActiveFeatures, type ACTIVE_FEATURES } from "./active-features.ts";
 import { siteContactProblem } from "./signed-in.ts";
-import { MAX_VISITOR_LIMIT } from "./visitor-limits.ts";
+import { MAX_VISITOR_LIMIT, VISITORS_TOGETHER } from "./visitor-limits.ts";
 import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
 import { kernelOps } from "./ops.ts";
 import { Schema } from "effect";
@@ -150,7 +150,7 @@ export const MAX_MAX_ATTEMPTS = 50;
 /** The rate limit of a hook that sets none, on a site where `everyone` holds `use`. A private site has none. */
 export const DEFAULT_PUBLIC_RATE_LIMIT = { max: 30, windowSec: 60 } as const;
 /** All visitors together may call one hook this many times its per-visitor limit in a window. */
-export const HOOK_TOTAL_FACTOR = 10;
+export const HOOK_TOTAL_FACTOR = VISITORS_TOGETHER;
 /** The op names that the rule checks for the grant of a hook, so a Wire with an op list can leave hooks out. */
 export const HOOK_TARGET_OP = "site.hook";
 /** K-414: the Access service token of one hook target card; every name kitshn makes in Access starts with `kitshn `. */

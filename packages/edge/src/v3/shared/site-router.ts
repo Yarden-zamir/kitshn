@@ -91,7 +91,7 @@ import {
   depthProblem,
   nestsDeeper,
 } from "@kitshn/core/active-site";
-import { VISITORS_TOGETHER, visitorLimitsOf, visitorLimitText, type VisitorLimit } from "@kitshn/core/client";
+import { visitorLimitsOf, visitorLimitText, type VisitorLimit } from "@kitshn/core/client";
 import { accessLogout, forVisitor, pages } from "./visitor-page.ts";
 import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
 import { readLimited } from "./read-limited.ts";
@@ -1273,10 +1273,10 @@ async function uploads(
  * flood one route past `HOOK_TOTAL_FACTOR` times its limit. A 429 when either is full, else null. Hook keys are slugs;
  * other routes start with `!`, which no slug holds.
  */
-function rateBuckets(key: string, visitor: string, max: number, together = HOOK_TOTAL_FACTOR) {
+function rateBuckets(key: string, visitor: string, max: number) {
   return [
     { key: `${key}\n${visitor}`, max },
-    { key: `${key}\n*`, max: max * together },
+    { key: `${key}\n*`, max: max * HOOK_TOTAL_FACTOR },
   ];
 }
 async function limited(
@@ -1351,7 +1351,7 @@ async function limitVisitor(
   const { perMinute, perDay, perVisitorPerDay } = visitorLimitsOf(site.config);
   const visitor = visitorOf(request, site);
   if (perMinute !== false && !limitsItself(site, request.method, path)) {
-    const buckets = rateBuckets(`!visitor:${writeBucket(path)}`, visitor, perMinute, VISITORS_TOGETHER);
+    const buckets = rateBuckets(`!visitor:${writeBucket(path)}`, visitor, perMinute);
     if (!(await data.rateLimit(buckets, 60))) return refuseVisitor("perMinute", perMinute, 60);
   }
   // These steps change no row. The write that follows them counts.
