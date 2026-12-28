@@ -25,6 +25,23 @@ function held<T>() {
 }
 
 describe("useRooms", () => {
+  it("takes back all moves of one batch with one Undo, and names them on a phone", async () => {
+    const { hook } = await mountDemo();
+    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+    const store = () => hook.result.current;
+    const graph = buildGraph(store().snapshot!.graph);
+    const cards = ["pi", "studio"].map((id) => graph.cards.get(id as CardId)!);
+    const rooms = () =>
+      cards.map((card) => store().snapshot!.graph.cards.find((each) => each.id === card.id)!.roomId);
+    await act(async () => void (await moveCards(store(), graph, cards, "games" as RoomId)));
+    expect(rooms()).toEqual(["games", "games"]);
+    expect(store().notice).toBe("Moved 2 cards to Games. Undo brings them back.");
+    await act(async () => store().undoBatch());
+    await waitFor(() => expect(rooms()).toEqual(["machines", "machines"]));
+    expect(store().canUndo).toBe(false);
+    vi.restoreAllMocks();
+  });
+
   it("follows a winning refresh and distinguishes a same-origin Access redirect", async () => {
     const { source, hook } = await mountDemo();
     const first = held<RoomsSnapshot>();

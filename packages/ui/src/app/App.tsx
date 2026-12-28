@@ -59,6 +59,7 @@ import {
   promptPasskeyLogin,
   type PendingLogin,
 } from "../lib/op.ts";
+import { useBackCloses } from "../lib/back.ts";
 import { useLater } from "../lib/hooks.ts";
 import { statsRead } from "../lib/passive.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -235,6 +236,8 @@ const THEME_ICON: Record<Theme, IconName> = { system: "auto", light: "sun", dark
 const CLOCK_MS = 30_000;
 const NO_COLORS: ReadonlyMap<RoomId, string> = new Map();
 const NO_CARDS: ReadonlySet<CardId> = new Set();
+/** A message of the store that names its own way back gets an Undo button. */
+const UNDOABLE = /\bUndo (brings|reverts) /;
 
 /** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
 const PANELS = {
@@ -1120,6 +1123,11 @@ export function App({
   );
   const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
+
+  useBackCloses(openCard !== null || panel !== null || selected.length >= 2, () => {
+    closePanel();
+    closeCardPanel();
+  });
 
   /** What `+` of the topbar and the palette create. */
   const creates = [
@@ -2141,7 +2149,9 @@ export function App({
                           void store.reload();
                         },
                       }
-                    : undefined
+                    : typeof notice === "string" && UNDOABLE.test(notice) && store.canUndo
+                      ? { label: "Undo", onClick: store.undoBatch }
+                      : undefined
               }
               onDismiss={closeNotice}
             >
@@ -2438,6 +2448,8 @@ function CardPanel({
       .kind !== "deny";
   return (
     <OverlayPanel
+      // The map can have drawn its tiles anew, so the opener itself may be gone.
+      returnTo={() => document.querySelector<HTMLElement>(`.map-host [data-card="${CSS.escape(card.id)}"]`)}
       headingIcon={
         canRename ? (
           <Tooltip content="Change icon">
