@@ -224,8 +224,6 @@ export const KV_FATES = {
   opened: "never",
   /** The names of apps for History, which moves too. */
   "app-name": "moves",
-  /** The addresses of previews that a person said yes to, for an app without a stored recipe. */
-  "preview-address": "moves",
   /** The workflow runs that somebody allowed. Each ends by itself. */
   github: "never",
 } as const satisfies Record<string, Fate>;

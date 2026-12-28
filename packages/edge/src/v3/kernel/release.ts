@@ -101,6 +101,7 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
 import { type DeployRequests, lender, lends } from "./operation-requests.ts";
 import { askState, replacedBy } from "./ask-state.ts";
+import { keepsItsAddress } from "./preview-address.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
@@ -1092,6 +1093,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
     validateDestination(graph, card, placeId, hostnames, caller.memberId);
+    if (caller.preview) keepsItsAddress(card, hostnames);
     const askable = config.zoneRequirements?.({ cardId, hostnames }, OP) ?? [];
     const requirements: Requirement[] = [need, ...askable];
     /** The hooks, webhooks and buttons that rest on the approvals of this deploy, with what they need. */

@@ -2,6 +2,7 @@
 // says which ones, never the pull request itself. A person says yes to any other.
 import {
   type AskLine,
+  type Card,
   type CardId,
   cardHostnames,
   isRecord,
@@ -11,10 +12,10 @@ import {
   said,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
+import { PluginError } from "../plugins/contract.ts";
+import { cleanSlug } from "./placement.ts";
 import { recipeByCard, workflowOf } from "./recipes.ts";
 
-/** What a person said yes to, for an app without a stored recipe. */
-export const PREVIEW_ADDRESS_KIND = "preview-address";
 interface Wanted {
   readonly cardId: CardId;
   readonly pr: number;
@@ -32,18 +33,24 @@ function storedPattern(sql: SqlStorage, app: CardId): string | null | undefined 
   const pattern = isRecord(previews) ? previews["hostname"] : null;
   return typeof pattern === "string" ? pattern : null;
 }
-/** The pattern that a person said yes to, for an app without a stored recipe. */
-function keptPattern(sql: SqlStorage, app: CardId): string | null {
-  const blob = store.getPluginKv(sql, PREVIEW_ADDRESS_KIND, app);
-  return blob && new TextDecoder().decode(blob);
-}
-/** The number of the pull request stands at its last place: `v2-pr-2` belongs to `v2-pr-{pr}`. */
-const patternOf = ({ hostname, pr }: Wanted) =>
-  hostname.replace(new RegExp(`(?<!\\d)${pr}(?!\\d)(?!.*(?<!\\d)${pr}(?!\\d))`), "{pr}");
+/** The address that a recipe without one gets (`previews: true`): `<repository>[-<app>]-pr-<number>.<domain>`. */
+const usual = (sql: SqlStorage, app: CardId, repo: string | null, zone: string | null) => {
+  const { appKey } = workflowOf(sql, app);
+  if (repo === null || zone === null || appKey === null) return null;
+  const slug = cleanSlug(repo.split("/")[1] ?? repo);
+  return `${appKey === "app" ? slug : `${slug}-${appKey}`}-pr-{pr}.${zone}`.toLowerCase();
+};
 
-/** What the request says about an address that nobody chose for this app yet, or null for one that needs no question. */
-export function addressAsks(sql: SqlStorage, previewId: CardId, wanted: Wanted): readonly AskLine[] | null {
-  const { cardId, pr, hostname } = wanted;
+/**
+ * What the request says about an address that nobody chose for this app yet, or null for one that needs no question.
+ * `from`: the repository that asks, and the domain of kitshn.
+ */
+export function addressAsks(
+  sql: SqlStorage,
+  previewId: CardId,
+  { cardId, pr, hostname }: Wanted,
+  from: { readonly repo: string | null; readonly zone: string | null },
+): readonly AskLine[] | null {
   const preview = store.getCard(sql, previewId);
   if (
     preview &&
@@ -53,28 +60,36 @@ export function addressAsks(sql: SqlStorage, previewId: CardId, wanted: Wanted):
   )
     return null;
   const stored = storedPattern(sql, cardId);
-  const pattern = stored === undefined ? keptPattern(sql, cardId) : stored;
-  if (pattern !== null && addressOf(pattern, pr) === hostname) return null;
+  if (
+    [stored, usual(sql, cardId, from.repo, from.zone)].some(
+      (each) => each && addressOf(each, pr) === hostname,
+    )
+  )
+    return null;
   return [
     line.power(
-      (pattern !== null
-        ? said`The pull request chose this address. Previews of this app have the address ${pattern}.`
+      (stored
+        ? said`The pull request chose this address. Previews of this app have the address ${stored}.`
         : stored === null
           ? said`The pull request chose this address. The recipe on the default branch has no previews of this app.`
           : said`The pull request chose this address. kitshn has no recipe of this app from its default branch.`
       ).text,
     ),
-    line.power(
-      (stored === undefined
-        ? said`Later previews of this app can take ${patternOf(wanted)} without asking.`
-        : said`A yes is for all pushes of this pull request, and for no other.`
-      ).text,
-    ),
+    line.power("A yes covers each push until this pull request closes."),
   ];
 }
-/** Somebody said yes to this address. Only an app without a stored recipe remembers its pattern. */
-export function keepAddress(sql: SqlStorage, previewId: CardId, wanted: Wanted): void {
-  if (addressAsks(sql, previewId, wanted) === null || storedPattern(sql, wanted.cardId) !== undefined) return;
-  const pattern = new TextEncoder().encode(patternOf(wanted)).buffer as ArrayBuffer;
-  store.putPluginKv(sql, PREVIEW_ADDRESS_KIND, wanted.cardId, pattern);
+
+/** Throws where a later step of a pull request run gives a preview an address that `deploy.preview_ensure` did not, which asks for it. */
+export function keepsItsAddress(
+  card: (Pick<Card, "links" | "capabilities"> & { readonly id: string }) | null | undefined,
+  hostnames: readonly string[],
+): void {
+  if (!card || previewOf(card) === null) return;
+  const own = cardHostnames(card);
+  const other = hostnames.find((each) => !own.includes(each.toLowerCase()));
+  if (other !== undefined)
+    throw new PluginError(
+      "refused",
+      `The preview ${card.id} has the address ${own.join(", ") || "of nothing"}, not ${other}. Another one goes into previews.hostname of the recipe, and then deploy.preview_ensure asks for it.`,
+    );
 }

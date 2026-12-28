@@ -458,6 +458,14 @@ interface OpBase<I extends Schema.Top> {
   /** The map as this call makes it later, such as with a login that a code lets in. Nobody gives more than they hold by it. */
   makes?(input: I["Type"], memberId: MemberId): Graph | null;
   /**
+   * Somebody who needs no approval for this call asks the closest person who fully holds its target, and what `holds`
+   * names. The yes counts once, and `lines` say why. null: nobody is asked.
+   */
+  asksPerson?(
+    input: I["Type"],
+    caller: PluginCaller,
+  ): { readonly lines: readonly AskLine[]; readonly holds: readonly Requirement[] } | null;
+  /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.
    * `asks`: an agent whose Wires cover the call outright asks a person, instead of a refusal.

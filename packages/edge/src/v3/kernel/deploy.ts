@@ -183,9 +183,8 @@ import {
   approvedNote,
   deployWireId,
   previewWires,
-  previewsAlone,
 } from "./preview-access.ts";
-import { keepAddress } from "./preview-address.ts";
+import { addressAsks, keepsItsAddress } from "./preview-address.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -876,6 +875,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const { memberId, passkey = false } = caller;
     const claimant = app ? { memberId, passkey, op: START_OP, now, previewOf: app } : undefined;
     config.validateHostnames?.(input.cardId, input.hostnames, claimant, undefined, memberId);
+    if (caller.preview) keepsItsAddress(card, input.hostnames);
     const hostProblem = hostAccessProblem(card, input.hostAccess);
     if (hostProblem !== null) throw new PluginError("refused", hostProblem);
     for (const name of Array.isArray(input.bundle["envNames"]) ? input.bundle["envNames"] : []) {
@@ -2234,6 +2234,22 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
+        asksPerson(input, { memberId }) {
+          const { cardId, pr, hostname } = input;
+          const from = {
+            repo: callerRepo(loadGraph(sql), memberId),
+            zone: config.context?.().zone ?? null,
+          };
+          const lines = addressAsks(sql, previewCardId(cardId, pr), input, from);
+          // The app that has an address there already lends nothing.
+          const claim = { cardId: null, hostnames: [hostname] };
+          return (
+            lines && {
+              lines,
+              holds: config.zoneRequirements?.(claim, `${DEPLOY_PLUGIN}.preview_ensure`) ?? [],
+            }
+          );
+        },
         // Nobody is asked for an address that the preview cannot have.
         beforeAsk(input, memberId, asks) {
           if (asks) claimsAddress(input, { memberId }, Date.now());
@@ -2356,8 +2372,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               holds,
             );
             const note = before ?? approvedNote(graph, context.caller, input.cardId, context.now, once);
-            if (previewsAlone(graph, context.caller, input.cardId, context.now))
-              keepAddress(sql, previewId, input);
             store.putCard(sql, {
               id: previewId,
               placeId: parent.placeId,

@@ -54,7 +54,7 @@ import {
   reviewedFor,
 } from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
-import { addressAsks } from "./preview-address.ts";
+import { keepsItsAddress } from "./preview-address.ts";
 import type { RunsOn } from "./passes.ts";
 import {
   PREVIEW_OP,
@@ -2853,9 +2853,6 @@ const askablePorts = (
   const asked = rule.verdict === "ask" ? rule.pending.flatMap(({ approvers }) => approvers) : [];
   return asked.some((approver) => [...leavesOf(graph, approver)].some(holds)) ? { askable: ports } : {};
 };
-/** What somebody needs to give a preview its address by themselves. The app that has one there already lends nothing. */
-const domainOf = (sql: SqlStorage, graph: Graph, { hostname }: { readonly hostname: string }) =>
-  zoneRequirements(graph, claimedHostnames(sql, graph), { cardId: null, hostnames: [hostname] }, PREVIEW_OP);
 /** The gate names the zones apart (`askable`), and a request of several people says who lends them. */
 const pageOfSeveral = (
   several: Several | null,
@@ -3844,12 +3841,10 @@ async function runPrepared(
   if (already) return { result: { ok: true, data: already }, events: [] };
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const ports = portNeeds(call.requirements);
-  // Whoever needs no approval for a preview still asks a person for an address that nobody chose for the app.
   const alone = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
-  const wanted = call.input as Parameters<typeof addressAsks>[2];
-  const address =
-    name === PREVIEW_OP && !covered && evaluateRule(graph, alone, now).verdict === "run"
-      ? addressAsks(sql, previewCardId(wanted.cardId, wanted.pr), wanted)
+  const person =
+    call.op.asksPerson && !covered && evaluateRule(graph, alone, now).verdict === "run"
+      ? call.op.asksPerson(call.input, pluginCaller(caller))
       : null;
   const gated =
     unchecked || started || covered
@@ -3888,7 +3883,7 @@ async function runPrepared(
             ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
             ...(call.op.makes ? { makes: { map: () => call.op.makes!(call.input, caller.memberId) } } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
-            ...(address ? { asksPerson: domainOf(sql, graph, wanted), lines: address } : {}),
+            ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
@@ -7141,6 +7136,8 @@ function execute(
       return writeMetadata(sql, writer, call, done);
     case "card.set_capability": {
       const { cardId, capability, version } = call.input;
+      if (callerSession.preview)
+        keepsItsAddress(graph.cards.get(cardId), configsHostnames([call.input.config]));
       found(store.getCard(sql, cardId), "card", cardId);
       const card = graph.cards.get(cardId);
       if (version !== undefined && version !== (card?.capabilities[capability]?.version ?? 0))

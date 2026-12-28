@@ -65,10 +65,6 @@ function ruleOf(graph: Graph, { memberId, passkey = false }: Asking, app: CardId
     : null;
 }
 
-/** Whether the caller needs no approval for a preview of this app. */
-export const previewsAlone = (graph: Graph, caller: Asking, app: CardId, now: number) =>
-  ruleOf(graph, caller, app, now)?.verdict === "run";
-
 type Grant = ReturnType<typeof effectiveAudience>["grants"][number];
 /** Whether a share gives the caller all of this card without a question. */
 const holdsAll = (
