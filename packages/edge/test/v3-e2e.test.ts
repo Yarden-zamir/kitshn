@@ -471,7 +471,7 @@ describe("/connect", () => {
           files: [{ path: "index.html", contentType: "text/html", sha256: "a".repeat(64) }],
         },
       });
-      expect(JSON.stringify(result.body)).toContain("Hostname external.corp.internal is not allowed");
+      expect(JSON.stringify(result.body)).toContain("does not publish at the domain of external.corp.internal");
       await runInDurableObject(object, (_, state) => {
         expect(getCard(state.storage.sql, cardId)?.placeId).toBe("lan-source");
         expect(
@@ -7115,7 +7115,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             [`${other}.example.com`, `is already in use. The card ${other} (${other}) holds it.`],
             [HOST, "reserved host of kitshn"],
             ["kitshn-s-vps-1.example.com", "session host of a machine"],
-            ["app.elsewhere.test", "is not allowed"],
+            ["app.elsewhere.test", "does not publish at the domain of"],
             ["not a name", name === "service.apply" ? "such as app.example.com" : ""],
           ] as const) {
             const requestId = crypto.randomUUID();
