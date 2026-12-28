@@ -76,6 +76,9 @@ export const askable = (
       return approvers;
     });
 
+/** In `gains`: this login alone does not count, and another login of the same person still does. */
+export const loginAlone = (id: MemberId) => `login:${id}` as MemberId;
+
 /**
  * Whether `leaf` may give the approval of `approval`. For a request of their own, a person may only if `self` says so,
  * and from a login of theirs, never from a token. A guest can only confirm a request of their own (`access/guest`).
@@ -92,6 +95,7 @@ export function isApprover(
   const member = getLeaf(graph, leaf);
   const principal = (id: MemberId) => principalOf(graph, id).id;
   const own = principal(leaf) === principal(caller);
+  if (gains.includes(loginAlone(leaf))) return false;
   if (gains.some((id) => graph.members.has(id) && principal(id) === principal(leaf))) return false;
   if (own ? !self || member.verifier !== "person" : !mayHoldDuty(member)) return false;
   const members = leavesOf(graph, approval);

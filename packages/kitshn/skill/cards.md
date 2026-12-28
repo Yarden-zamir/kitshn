@@ -48,6 +48,24 @@ For a group, agent or scoped Wire, choose **+** beside a level. Search long list
 
 Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
 
+### You can give only what you have
+
+A share gives no more than you hold there yourself: not a higher level, not more operations, and no later end. If yours asks for a passkey or an approval, so does the one you give, unless you just confirmed with that passkey.
+
+The same holds for every other change that gives access:
+
+- **Move a Card or Room** to a Room that other people reach.
+- **Move an app to a machine** that other people control. Whoever may run commands or services there, open its ports or use SSH reaches all that the app keeps on it.
+- **Undo** a change that took access away.
+- **Change people:** add somebody to a group or an account, or give a Member another login.
+- **Let a device or a machine in,** which then gets what its group has.
+
+If you may make the change but do not hold what it gives, kitshn asks one owner. They read who gets what, and their yes counts for this one change. An Undo asks as a whole. An event, a Site button or a pull request run cannot ask, so kitshn refuses there. A deploy that moves an app to such a machine is refused too, before it sends any file. Whoever controls all of kitshn for good is never asked.
+
+kitshn knows only its own shares. Whoever has an account on the computer itself, and an agent that runs there, can read the files of its apps without any share. Keys that a deploy or a build brings to a machine that you share are not covered by this rule either.
+
+An agent with every operation (`*`) on all of kitshn holds operations and not the full level. So it asks when it moves a Card into a Room that is shared with a person. It asks nobody when it makes a new Card there.
+
 ### When a public page closes
 
 Public static Sites and files with their own address can stay online for up to 48 hours after Kitshn reaches its daily limit. Timed access still ends on time. Active Sites and pages that need a login require Kitshn to be available.
@@ -162,7 +180,7 @@ Open **+ Add capability**. Unavailable choices explain what the card needs. Choo
 | Group | What you can do |
 | --- | --- |
 | Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
-| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. |
+| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. Its card then shows [which branches and tags deploy](deploy-app.md#choose-which-branches-and-tags-deploy). |
 | Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
 | Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
 | Integrate | Check T3 Code registration in Machines, inspect installed plugins or [join a machine](machines.md). Plugins register their own capabilities. Joining creates a separate card. |
@@ -176,7 +194,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
+Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'

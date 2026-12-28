@@ -205,7 +205,9 @@ describe("a machine that was connected again", () => {
           expect(text).toContain(
             "runs on the machine box as the user of kitshn, and can do what that user can.",
           );
-          expect(text.includes("Everyone who can push to acme/shop can change what runs there.")).toBe(repo);
+          expect(
+            text.includes("Everyone who can push to main of acme/shop can change what runs there."),
+          ).toBe(repo);
           expect(text.includes("without asking any of you")).toBe(several);
           await yes(first.askId);
           await goes("b", false);

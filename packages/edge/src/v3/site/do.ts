@@ -529,12 +529,12 @@ export class SiteDO extends DurableObject {
     return this.open.importSite(snapshot);
   }
 
-  async signedInDayFull(max: number, person?: { readonly id: string; readonly max: number }) {
-    return this.data.signedInDayFull(max, person);
+  async visitorDay(visitor: string) {
+    return this.data.visitorDay(visitor);
   }
 
-  async countSignedInWrite(max: number, person?: string): Promise<boolean> {
-    return this.data.countSignedInWrite(max, person);
+  async countVisitorWrite(visitor: string): Promise<void> {
+    this.data.countVisitorWrite(visitor);
   }
 
   async visitors(blocked: readonly string[], limit: number): Promise<SiteVisitors> {
@@ -1202,9 +1202,9 @@ export function cloudflareSiteBackend(
     | "abandonUpload"
     | "attachment"
     | "bindOp"
-    | "countSignedInWrite"
+    | "countVisitorWrite"
     | "visitors"
-    | "signedInDayFull"
+    | "visitorDay"
     | "issueRequest"
     | "createdRow"
     | "runQuery"
@@ -1221,8 +1221,8 @@ export function cloudflareSiteBackend(
   return {
     read: (scope, key) => stub.read(scope, key),
     write: (write) => stub.write(write),
-    signedInDayFull: (max, person) => stub.signedInDayFull(max, person),
-    countSignedInWrite: (max, person) => stub.countSignedInWrite(max, person),
+    visitorDay: (visitor) => stub.visitorDay(visitor),
+    countVisitorWrite: (visitor) => stub.countVisitorWrite(visitor),
     visitors: (blocked, limit) => stub.visitors(blocked, limit),
     rateLimit: (buckets, windowSec) => stub.rateLimit(buckets, windowSec),
     delivery: (id) => stub.delivery(id),

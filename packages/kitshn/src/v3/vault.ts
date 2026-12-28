@@ -4,7 +4,7 @@
 // to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is unreachable; `set` and `delete`
 // drop that copy.
 import { isUnreachable } from "./client.ts";
-import { createSecretByteScrubber, secretValuesOf } from "@kitshn/core";
+import { createSecretByteScrubber, secretValuesOf, steeringKeyNote, steersPrograms } from "@kitshn/core";
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import type { Readable } from "node:stream";
@@ -185,6 +185,7 @@ async function runWith(
   cache: VaultCache | null,
   stores: string,
   argv: readonly string[],
+  allowed: readonly string[],
 ): Promise<number> {
   const { io } = remote;
   const names = stores.split(",").filter((name) => name !== "");
@@ -192,6 +193,11 @@ async function runWith(
   const [command, ...args] = argv;
   if (command === undefined) return usage("vault run needs a command after --.");
   const read = await injected(remote, cache, names);
+  const steering = Object.keys(read.values).filter((key) => steersPrograms(key) && !allowed.includes(key));
+  if (steering.length > 0)
+    return fail(
+      `${safeText(stores)} sets ${steering.join(" and ")}, which changes how programs start. Nothing ran. If you want that, run it with ${steering.map((key) => `--allow ${key}`).join(" ")} before the --. Else give the key another name.`,
+    );
   const env = { ...io.env, ...read.values };
   // Only the secrets (encrypted keys) are masked, so a plain value such as `8080` cuts nothing out of the output. A
   // terminal gets the output as it is, so a person keeps colors and prompts; a pipe, a file or a GitHub Actions log
@@ -293,7 +299,7 @@ export async function vault(
   remote: Remote,
   args: readonly string[],
   tail: readonly string[],
-  raw: boolean,
+  { raw, allow }: { readonly raw: boolean; readonly allow: readonly string[] },
 ): Promise<number> {
   const [sub, store, key, extra] = args;
   const needs = (what: string) => usage(`vault ${sub} needs ${what}.`);
@@ -302,7 +308,7 @@ export async function vault(
     case "list":
       return list(remote, store);
     case "run":
-      return runWith(remote, await cache(), store ?? needs("a store"), [...args.slice(2), ...tail]);
+      return runWith(remote, await cache(), store ?? needs("a store"), [...args.slice(2), ...tail], allow);
     case "get":
       return get(remote, await cache(), store ?? needs("a store"), key ?? needs("a key"));
     case "set": {
@@ -314,6 +320,7 @@ export async function vault(
       await (await cache())?.drop(cardId);
       await callData(remote.client, "secrets.set", { cardId, key: name, value, preview: false });
       remote.io.err(`kitshn: set ${name} in ${nameWithId(title, cardId)}.`);
+      if (steersPrograms(name)) remote.io.err(steeringKeyNote(name));
       return EXIT.ok;
     }
     case "delete": {

@@ -98,7 +98,7 @@ describe("the access of a machine to a Site ends", () => {
     const t = await ready("end-out");
     const ana = await person("end-out-ana@example.com");
     await wire(t.cardId, ana, "use");
-    const cookie = `CF_Authorization=${await accessToken(`aud-${t.host}`, { email: "end-out-ana@example.com" }, { issuedAt: Math.floor(Date.now() / 1000) - 60 })}`;
+    const cookie = `__Host-kitshn-login-token=${await accessToken(`aud-${t.host}`, { email: "end-out-ana@example.com" }, { issuedAt: Math.floor(Date.now() / 1000) - 60 })}`;
     const asAna = (path: string, init: RequestInit = {}) =>
       get(t.host, path, { ...Object.fromEntries(new Headers(init.headers)), cookie }, init);
     const oldToken = await jwt(t.host, `${t.box.id}.access`, {

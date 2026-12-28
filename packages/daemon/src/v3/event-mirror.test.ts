@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-import { type CheckoutOptions, type CheckoutRequest, checkouts } from "./event-checkout.ts";
+import { type CheckoutOptions, type CheckoutRequest, type Checkouts, checkouts } from "./event-checkout.ts";
 import { type Runner, bunRunner } from "./run.ts";
 import { SHIM, git, tempFolder, until } from "./testkit.ts";
 
@@ -55,14 +55,16 @@ function world(remote: string, runner: Runner = bunRunner) {
       },
     },
   };
-  const checkout = checkouts(options);
+  // One daemon has a data folder. The first sweep of a second one would delete what this one moves.
+  let checkout: Checkouts | undefined;
+  const start = () => (checkout ??= checkouts(options));
   const build = (
     revision: string,
     more: Partial<CheckoutRequest> = {},
     work: (folder: string) => string | Promise<string> = (folder) =>
       readFileSync(join(folder, "code"), "utf8"),
   ) =>
-    checkout(
+    start()(
       {
         cardId: "shop",
         repo: { fullName: "acme/shop", token: "fake", expiresAt: "x", defaultBranch: "main" },
@@ -89,7 +91,7 @@ function world(remote: string, runner: Runner = bunRunner) {
     mirror: join(repos, "shop.git"),
     logs,
     cleanups,
-    start: () => checkouts(options),
+    start,
     build,
     old,
     pass,
@@ -153,6 +155,18 @@ it.skipIf(process.platform === "win32")("removes only mirrors that the daemon ma
   ]);
   expect(readdirSync(outside)).toEqual(["notes"]);
   expect(logs).toEqual([]);
+});
+
+it("looks only after the sweep of old checkouts, which would delete a mirror that it moves", async () => {
+  const { data, old, start } = world("");
+  const mirror = old("aaa");
+  const left = join(data, "event-runs", "r-old");
+  mkdirSync(left, { recursive: true });
+  for (let n = 0; n < 200; n++) writeFileSync(join(left, String(n)), "");
+  start();
+  // At each turn, because a sweep that nobody waits for ends soon after.
+  while (existsSync(mirror)) await new Promise(setImmediate);
+  expect(existsSync(left)).toBe(false);
 });
 
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

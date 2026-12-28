@@ -300,7 +300,7 @@ export async function askForBuilds(
         for (const wire of app ? appWires(current, memberId, app, more, null) : [])
           writer.wire(wire.id, wire);
       }
-      commit(storage.sql, writer, memberId, `${OP} ${title}`, at, null);
+      commit(storage.sql, writer, { memberId, gives: "app.builds" }, `${OP} ${title}`, at, null);
     });
     return null;
   }

@@ -21,6 +21,7 @@ const kernelTests = [
   "test/v3-new-app.test.ts",
   "test/v3-hidden-repository.contract.test.ts",
   "test/v3-builds.test.ts",
+  "test/v3-repo-settings.test.ts",
   "test/v3-own-requests.test.ts",
   "test/v3-run-restarts.test.ts",
   "test/v3-http-actions.test.ts",
@@ -107,6 +108,8 @@ export default defineConfig({
                 ACCESS_AGENT_AUD: "agent-aud",
                 DEV_IDENTITY: "owner@example.com",
                 DEV_DEMO: "1",
+                // A longer run of v3-gives-what-it-holds.test.ts: how many maps, and the seed.
+                GIVES: process.env.GIVES ?? "",
                 // Only a request on the real host bootstraps owners; a localhost request seeds the demo first.
                 OWNER_EMAILS: "Owner@Example.com, second@example.com",
               },

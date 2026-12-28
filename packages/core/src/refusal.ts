@@ -307,6 +307,7 @@ const REASONS = {
     "You can't give more access than you have.",
     "Lower the level, or keep the conditions of your own share.",
   ),
+  "gives-more-than-held": says("You can't give more access than you have.", "An owner can make this change."),
   "approvers-hold-less": says(
     "The people who approve this do not have all of the access that you want to give, so nobody was asked.",
     "Ask for less, or ask an owner to share this.",

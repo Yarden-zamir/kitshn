@@ -93,7 +93,7 @@ export interface SubscriptionShape {
   readonly files?: readonly string[];
   readonly prerelease?: boolean;
   readonly timeout?: unknown;
-  readonly concurrency?: { readonly key?: string };
+  readonly concurrency?: { readonly key?: string; readonly perMachine?: number };
   readonly debounce?: { readonly key?: string };
   readonly throttle?: { readonly key?: string };
   readonly fallback?: string;
@@ -215,6 +215,11 @@ export function subscriptionShapeProblems(
           path: field,
           message: `An op handler runs in kitshn itself, with no machine: it takes no ${field}.`,
         });
+    if (spec.concurrency?.perMachine !== undefined)
+      problems.push({
+        path: "concurrency.perMachine",
+        message: "An op handler runs in kitshn itself, with no machine: it takes no concurrency.perMachine.",
+      });
     // The same ops as an Active Site button: nothing that grants access, edits the map, writes values or runs an event
     // op. The subscriber's Wires still decide each run.
     if (opButtonOpProblem(handler.op) !== null)

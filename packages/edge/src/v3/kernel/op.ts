@@ -2,13 +2,15 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { keepsSettings } from "./repo-settings.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import { lastsAnHour } from "@kitshn/core";
-import { siteEntries } from "./site-standing.ts";
+import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
-import { askPerson, isPerson } from "./person-gate.ts";
+import { type ChangedBy, type Gift, type Giver, approversOfGifts, moreThanHeld, OWN_RULES } from "./gives.ts";
+import { askOwner, askPerson, isPerson } from "./person-gate.ts";
 import { identitySwitchedOn, switchedOnAt } from "./identity-switch.ts";
 import { nameOldRequest } from "./old-requests.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
@@ -52,6 +54,7 @@ import {
   reviewedFor,
 } from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
+import { keepsItsAddress } from "./preview-address.ts";
 import type { RunsOn } from "./passes.ts";
 import {
   PREVIEW_OP,
@@ -156,7 +159,10 @@ import {
   kernelOps,
   kernelAskContext,
   getWire,
+  cardPort,
   kernelRequirements,
+  portOf,
+  portRequires,
   lookOps,
   lookLevel,
   isLook,
@@ -276,6 +282,7 @@ import {
   type Classified,
   proposedEffects,
   COMPARES_MAP,
+  giftLines,
   type Proposal,
   fingerprint,
   readsAsk,
@@ -342,7 +349,14 @@ import { keepApprovals } from "./ask-keep.ts";
 import { endOpen, TURNED_OFF } from "./pause-end.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
-import { approversOf as whoApproved, endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
+import {
+  approversOf as whoApproved,
+  endStanding,
+  giversOf,
+  holdsNeed,
+  standingBy,
+  type Approved,
+} from "./standing.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -454,6 +468,7 @@ import {
   endCodes,
   newJoinCode,
   storeJoin,
+  withMachine,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
 import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
@@ -515,6 +530,10 @@ export interface Caller {
   readonly oidcRunAttempt?: string | null;
   /** The commit that GitHub started the run for, from OIDC, when present. */
   readonly oidcSha?: string | null;
+  /** The refs of its repository that deploy (`DEPLOY_REFS`), for the page of a request. */
+  readonly deploysFrom?: readonly string[];
+  /** Why the ref of this run does not deploy (`refRefusal`). Such a run is a `preview` with no pull request. */
+  readonly wrongRef?: string;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
@@ -542,6 +561,8 @@ export interface Caller {
   readonly subscriber?: true;
   /** `PluginCaller.ownRepoId`. */
   readonly ownRepoId?: string;
+  /** What this call gives beyond what its caller holds, so an owner decides. `dispatch` found it at the first try. */
+  readonly over?: readonly Gift[];
 }
 
 /** What says that the call may do less than its Member, or that something else sends it. A new field has to decide it. */
@@ -566,6 +587,8 @@ const NARROWER = {
   oidcRunId: false,
   oidcRunAttempt: false,
   oidcSha: false,
+  deploysFrom: false,
+  wrongRef: false,
   ask: false,
   plugin: true,
   siteButton: true,
@@ -576,6 +599,7 @@ const NARROWER = {
   subscriber: true,
   ownRepoId: true,
   from: false,
+  over: false,
 } as const satisfies Record<keyof Caller, boolean>;
 /** Whether the Member itself calls, with all that its shares give. Only then can a share take the place of a request. */
 const asItself = (caller: Caller): { readonly asItself?: true } =>
@@ -895,6 +919,12 @@ export class OpFailure extends Error {
   ) {
     super(message);
     this.code = code;
+  }
+}
+/** Somebody gives more than they hold. `dispatch` then asks an owner, where the call can ask. */
+export class MoreThanHeld extends OpFailure {
+  constructor(readonly gifts: readonly Gift[]) {
+    super("refused", refusalSentence({ reason: "gives-more-than-held" }));
   }
 }
 type Verifying = SeveralCall | readonly Requirement[] | "in person";
@@ -1386,6 +1416,14 @@ async function dispatch(
     return await run(storage, caller, name, rawInput, now, plugins);
   } catch (error) {
     if (error instanceof AskPendingSignal) return error.outcome;
+    // Everything of the first try is taken back. An owner can say yes to it.
+    if (
+      error instanceof MoreThanHeld &&
+      !caller.over &&
+      !notInPerson(caller) &&
+      caller.memberId !== EVERYONE_MEMBER_ID
+    )
+      return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
     const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
     return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
   }
@@ -1874,11 +1912,13 @@ async function run(
         ? // The page says them in lines of its own (`memberLines`). A new name of somebody in it changes nothing.
           undefined
         : changeInputs(call, { shows: shows ?? {}, ask });
+  const ports = portNeeds(requirements);
   const request = {
     op: call.op,
     text,
     hash,
     requirements,
+    ...askablePorts(graph, caller, requirements, ports, now),
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
     ...(inputs ? { inputs } : {}),
     ...(moved ? { headline: moved.headline } : {}),
@@ -2025,7 +2065,13 @@ async function run(
     if (taken !== null) throw new OpFailure("refused", hostTakenText(graph, taken, caller.memberId, now));
   };
   /** Writes the change, in the transaction that uses its approvals up. */
-  const write = (used: store.Ask | null, request: string | null = null, run = call): OpOutcome => {
+  const write = (
+    used: store.Ask | null,
+    request: string | null = null,
+    run = call,
+    /** It is taken back again. Whoever gives too much by it is asked about, and not refused. */
+    trial = false,
+  ): OpOutcome => {
     if (call.op === "card.stage_icon") {
       if (image === null) throw new Error("Missing validated icon.");
       getCard(graph, call.input.cardId);
@@ -2054,6 +2100,7 @@ async function run(
       planned,
       { host: plugins.host ?? null, key: plugins.askKey },
       used?.id as AskId | undefined,
+      trial ? null : behind(sql, caller, used?.id ?? request),
     );
     if (save && "cardId" in data) save(data.cardId, used?.id ?? request);
     if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
@@ -2083,14 +2130,24 @@ async function run(
     !!pageShare?.requirements ||
     (isLocalCall(call) && !draft);
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
+  let left: Graph | null = null;
   const attempt =
     isLocalCall(call) && !draft
       ? () =>
-          tryOut(storage, () => {
+          (left ??= tryOut(storage, () => {
             check(true);
-            return write(null, null, untaken(graph, caller, call, now));
-          })
+            return write(null, null, untaken(graph, caller, call, now), true);
+          }))
       : undefined;
+  /** The map as this leaves it, or null where it cannot work. The call itself says why, once its caller may know. */
+  const tried = () => {
+    try {
+      return attempt?.() ?? null;
+    } catch (error) {
+      if (error instanceof OpFailure) return null;
+      throw error;
+    }
+  };
   const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
   /** The people whom an Undo puts back as they were. */
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
@@ -2098,19 +2155,20 @@ async function run(
     ...request,
     ...(oneOnly ? { oneOnly } : {}),
     ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
+    ...(attempt && givesAccess(call.op)
+      ? { makes: { map: tried, back: undoes !== null, written: true as const } }
+      : {}),
+    ...(call.op === "machine.join" && call.input.placeId === undefined
+      ? { makes: { map: () => withMachine(graph, call.input.name) } }
+      : {}),
     ...(undoes ? { undoes } : {}),
     ...(people.length > 0 && attempt
       ? {
           subjects: people.map(({ id }) => id),
           lines: tokensBack(sql, graph, people),
           gains: () => {
-            try {
-              return undoGains(graph, attempt(), now);
-            } catch (error) {
-              // The call itself says why it cannot work, once its caller may know.
-              if (error instanceof OpFailure) return [];
-              throw error;
-            }
+            const next = tried();
+            return next === null ? [] : undoGains(graph, next, now);
           },
         }
       : {}),
@@ -2132,7 +2190,13 @@ async function run(
           paused,
           now,
           plugins.command,
-          asks ? pageOfSeveral(severalOf(sql, call.op, graph, caller, plugins), pageShare) : null,
+          asks
+            ? pageOfSeveral(
+                severalOf(sql, call.op, graph, caller, plugins),
+                pageShare ??
+                  (ports.length > 0 ? lentToPage(graph, caller, requirements, ports, now, plugins) : null),
+              )
+            : null,
         );
   if (gated.kind === "ask") {
     const { result: asked } = gated.outcome;
@@ -2704,6 +2768,7 @@ export function severalOf(
                         callerRepo(graph, caller.memberId),
                         caller.oidcHeadRef,
                         previewGets(sql, graph, caller, call.typed, by[0]),
+                        call.asksOwner,
                       ),
                     ]) satisfies Inputs,
                   }),
@@ -2766,6 +2831,28 @@ function lentToPage(
   const requirements = [...page, ...askable.filter((need) => !lent.includes(need))];
   return { requirements: readers(requirements) ? requirements : null, lent };
 }
+/**
+ * K-2006: the right to open a port on a machine, where a card needs it. Whoever approves the port lends it, as for the
+ * zone of a page. Nobody lends the right to run a command there.
+ */
+const portNeeds = (requirements: readonly Requirement[]) =>
+  requirements.length > 1 ? requirements.filter(({ op }) => op === "exec.forward") : [];
+/** Those of `ports` that a request of one person may name: that person has to hold them. */
+const askablePorts = (
+  graph: Graph,
+  { memberId, passkey }: Pick<Caller, "memberId" | "passkey">,
+  requirements: readonly Requirement[],
+  ports: readonly Requirement[],
+  now: number,
+) => {
+  if (ports.length === 0) return {};
+  const rest = requirements.filter((need) => !ports.includes(need));
+  const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: rest }, now);
+  const holds = (caller: MemberId) =>
+    evaluateRule(graph, { caller, passkey: true, requirements: ports }, now).verdict === "run";
+  const asked = rule.verdict === "ask" ? rule.pending.flatMap(({ approvers }) => approvers) : [];
+  return asked.some((approver) => [...leavesOf(graph, approver)].some(holds)) ? { askable: ports } : {};
+};
 /** The gate names the zones apart (`askable`), and a request of several people says who lends them. */
 const pageOfSeveral = (
   several: Several | null,
@@ -2846,6 +2933,38 @@ const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller,
 };
 
 /**
+ * Why a run that is not of the default branch may not use one of these cards at level `use`, or null: one of a pull
+ * request uses only its own preview, and any other none. The card of a domain counts only for the address of that preview,
+ * and a repository card for reading its code. Level `view` stays as the shares of the repository say.
+ */
+function previewOnly(
+  graph: Graph,
+  caller: Caller,
+  { op, requirements }: { readonly op: string; readonly requirements: readonly Requirement[] },
+): OpFailure | null {
+  if (!caller.preview || op === "github.mint_token" || op === "deploy.preview_ensure") return null;
+  const pr = caller.oidcPr ?? null;
+  for (const { level, targetKind, targetId } of requirements) {
+    if (level !== "use") continue;
+    const card = targetKind === "card" ? graph.cards.get(targetId as CardId) : undefined;
+    if (
+      card &&
+      (isZoneCard(card) || (pr !== null && isPreviewOf(graph, card, pr, caller.oidcRepoId ?? null)))
+    )
+      continue;
+    const instead = op.includes(".logs") ? "Read the logs of its preview" : "Use its preview";
+    return new OpFailure(
+      "refused",
+      pr === null
+        ? (caller.wrongRef ??
+            `Only a run that may deploy production can use ${targetId}. A run that a comment or another workflow starts cannot.`)
+        : `A pull request run (#${pr}) can use only its own preview card, not ${targetId}. ${instead}, or run this step on the main branch.`,
+    );
+  }
+  return null;
+}
+
+/**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
  */
@@ -2890,11 +3009,21 @@ function decideCall(
     joins?: () => readonly MemberId[];
     /** Who gets more by it, so they do not approve it. */
     gains?: () => readonly MemberId[];
+    /**
+     * The map as this call leaves it, or makes it later. `written`: `commit` checks it too, so a call that runs at once
+     * tries nothing out before.
+     */
+    makes?: { readonly map: () => Graph | null; readonly back?: boolean; readonly written?: true };
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean | "asks";
+    /**
+     * An agent or a repository whose Wires cover the call asks the closest person who fully holds its target and this
+     * too. They need no passkey for it.
+     */
+    asksPerson?: readonly Requirement[];
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
     headline?: string | Headline;
@@ -2975,7 +3104,7 @@ function decideCall(
         )
           throw new OpFailure(
             "refused",
-            "A pull request run without a pull request number cannot control cards.",
+            caller.wrongRef ?? "A pull request run without a pull request number cannot control cards.",
           );
         for (const need of controlNeeds) {
           if (need.targetKind !== "card")
@@ -2993,7 +3122,8 @@ function decideCall(
           if (need.targetKind !== "card")
             throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
           const target = graph.cards.get(need.targetId);
-          const isOwnPreview = target !== undefined && previewLink(target)?.config["pr"] === caller.oidcPr;
+          const isOwnPreview =
+            target !== undefined && isPreviewOf(graph, target, caller.oidcPr, caller.oidcRepoId ?? null);
           if (!isOwnPreview)
             throw new OpFailure(
               "refused",
@@ -3003,19 +3133,52 @@ function decideCall(
       }
     }
   }
+  const other = previewOnly(graph, caller, call);
+  if (other) throw other;
   const asker = { caller: caller.memberId, passkey: caller.passkey };
   const gives = requestedGrant(call);
   const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives);
   // Nobody is asked for what runs at once.
-  const gains = bare.verdict === "run" ? [] : (call.gains?.() ?? []);
+  const { makes } = call;
+  const giver = { memberId: caller.memberId, passkey: caller.passkey };
+  const back = makes?.back === true;
+  if (makes && !caller.over && bare.verdict === "run" && (!makes.written || command?.asked)) {
+    const next = makes.map();
+    if (next) giveNoMore(graph, next, [giver], back, now);
+  }
+  // The same call again, while its request is open, tries nothing out here either (`createAsk`).
+  const open =
+    makes && !caller.over && bare.verdict === "ask"
+      ? standingAsk(storage.sql, graph, caller, call, bare, now)
+      : null;
+  const next = makes && !caller.over && !open && bare.verdict !== "run" ? makes.map() : null;
+  const approvers = next && approversOfGifts(graph, next, giver, back, now);
+  // One person gives all of it. Several people can hold it together, which `gateSeveral` looks at.
+  const less = approvers && bare.verdict === "ask" ? approvers.tooLittle : [];
+  const gains =
+    bare.verdict === "run"
+      ? []
+      : ((open?.gains as readonly MemberId[] | undefined) ?? [...(call.gains?.() ?? []), ...less]);
   const rule =
     gains.length === 0
       ? bare
       : askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives, gains);
-  const verifies = passkeyRuns(graph, asker.caller, rule, call, now);
+  if (next && less.length > 0 && bare.verdict === "ask" && rule.verdict === "refuse")
+    giveNoMore(graph, next, [giver], back, now);
+  /** The caller may do it, or ask for it, and gives too much by it. */
+  const owner =
+    (caller.over || open?.owner) && bare.verdict !== "refuse"
+      ? askOwner(graph, call.requirements, now)
+      : null;
+  if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
+  const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
-    call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
-  const asked = personAsks ? askPerson(graph, call.requirements, now) : rule;
+    (call.personPasskey === "asks" || call.asksPerson !== undefined) &&
+    rule.verdict === "run" &&
+    !isPerson(graph, caller.memberId);
+  const person = personAsks ? askPerson(graph, call.requirements, now, call.asksPerson) : null;
+  const asked = owner ?? person ?? rule;
+  const nearest = person && call.asksPerson ? pickApprover(person.pending) : null;
   const gated =
     asked.verdict === "run" || verifies
       ? null
@@ -3024,13 +3187,17 @@ function decideCall(
             ...call,
             personPasskey: false,
             gaining: gains,
-            ...(personAsks ? { asksOwner: true as const } : {}),
+            ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
+            ...(personAsks || owner ? { asksOwner: true as const } : {}),
+            ...(nearest ? { nearest } : {}),
+            ...(owner ? { owner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
           asked,
         );
   if (gated) return gated;
-  if (rule.verdict === "refuse" && bare.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
+  if (!owner && rule.verdict === "refuse" && bare.verdict === "ask")
+    throw new OpFailure("refused", ONLY_GAINERS);
   const noOne = verifies || rule.verdict === "run" ? null : asksNoOne(storage.sql, graph, caller, call, now);
   if (noOne) throw noOne;
   // Each read asks with `card.look` (`lookFirst`), so what comes here is not part of it.
@@ -3045,10 +3212,11 @@ function decideCall(
     !ordinaryWaits(storage.sql, caller, { op: call.op })
   )
     throw refused({ reason: caller.siteButton ? "look-by-button" : "nothing-to-look-at" });
-  if (rule.verdict === "refuse") {
+  const ruled = owner ?? rule;
+  if (ruled.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
-    if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);
-    const refused = refusal(storage.sql, graph, caller.memberId, rule, call.op, now, call.share);
+    if (ruled.reason === "missing" && ruled.passkeyHelps) call.beforeAsk?.(false);
+    const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share);
     const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
     throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
   }
@@ -3068,7 +3236,7 @@ function decideCall(
   const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
-  const verdict = personAsks ? askPerson(graph, call.requirements, now) : rule;
+  const verdict = person ?? ruled;
   if (verdict.verdict === "run") {
     if (needsPerson) throw personNeeded(call.op);
     command?.requireExactAsk(undefined);
@@ -3109,12 +3277,31 @@ function decideCall(
     storage,
     graph,
     caller,
-    { ...call, needsPerson, personAsks, review },
+    { ...call, gains: () => gains, needsPerson, personAsks, byOwner: owner !== null, review },
     verdict,
     paused,
     now,
     command,
   );
+}
+
+/** What the open request of exactly this call says, where an answer of it still leads to the call. */
+function standingAsk(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  call: { readonly op: string; readonly hash: string },
+  verdict: AskVerdict,
+  now: number,
+): AskSpec | null {
+  const target = targetKey(verdict.pending[0]!.requirement);
+  const found = store.findPendingAsk(
+    sql,
+    { caller: caller.memberId, shape: call.op, target, argsHash: call.hash },
+    now,
+  );
+  const spec = found && decodeSpec(found.spec);
+  return spec && endOf(sql, graph, found, spec, now, true) === null ? spec : null;
 }
 
 /** The Ask of one person, or the approval that the call can use. `ended`: the one whose page no longer fits. */
@@ -3125,6 +3312,7 @@ function askOne(
   call: Parameters<typeof gate>[3] & {
     readonly needsPerson: boolean;
     readonly personAsks: boolean;
+    readonly byOwner: boolean;
     readonly review: Reviewed | undefined;
   },
   verdict: AskVerdict,
@@ -3209,6 +3397,7 @@ function askOne(
         ...(call.gains ? { gaining: call.gains() } : {}),
         personPasskey: needsPerson,
         personAsks,
+        ...(call.byOwner ? { owner: true as const, oneUse: true } : {}),
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
         ...(sources === undefined ? {} : { sources }),
@@ -3377,6 +3566,8 @@ const pluginCaller = (
   ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
   ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
   ...(caller.oidcRunAttempt === undefined ? {} : { oidcRunAttempt: caller.oidcRunAttempt }),
+  ...(caller.deploysFrom === undefined ? {} : { deploysFrom: caller.deploysFrom }),
+  ...(caller.wrongRef === undefined ? {} : { wrongRef: caller.wrongRef }),
   ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
   ...(caller.cause === undefined ? {} : { cause: caller.cause }),
   ...(caller.ownRepoId === undefined ? {} : { ownRepoId: caller.ownRepoId }),
@@ -3649,6 +3840,12 @@ async function runPrepared(
   const already = call.op.already?.(call.input, caller.memberId);
   if (already) return { result: { ok: true, data: already }, events: [] };
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
+  const ports = portNeeds(call.requirements);
+  const alone = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+  const person =
+    call.op.asksPerson && !covered && evaluateRule(graph, alone, now).verdict === "run"
+      ? call.op.asksPerson(call.input, pluginCaller(caller))
+      : null;
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -3664,6 +3861,7 @@ async function runPrepared(
             ...(reviewText === text ? { named } : {}),
             hash,
             requirements: call.requirements,
+            ...askablePorts(graph, caller, call.requirements, ports, now),
             after,
             inputs,
             ...(sameCall ? { sameCall } : {}),
@@ -3683,7 +3881,9 @@ async function runPrepared(
               : {}),
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
+            ...(call.op.makes ? { makes: { map: () => call.op.makes!(call.input, caller.memberId) } } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
+            ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
@@ -3705,7 +3905,12 @@ async function runPrepared(
                   : signsWithKey(caller, rawInput, plugins)
             : !call.op.starts || deploy?.plan
               ? withPage(
-                  severalOf(sql, name, graph, caller, plugins),
+                  pageOfSeveral(
+                    severalOf(sql, name, graph, caller, plugins),
+                    ports.length > 0
+                      ? lentToPage(graph, caller, call.requirements, ports, now, plugins)
+                      : null,
+                  ),
                   combined?.page ?? forCaller,
                   graph,
                   caller,
@@ -4200,6 +4405,8 @@ export interface Describing {
   lasting?: true;
   personPasskey?: boolean;
   personAsks?: boolean;
+  asksPerson?: readonly Requirement[] | undefined;
+  owner?: true;
   after: Aftermath;
   /** Only redacted, server-computed effects. Never forward caller-provided text here. */
   lines?: readonly AskLine[];
@@ -4347,6 +4554,8 @@ export function describeAsk(
     ...(ask.lasting ? { lasting: true } : {}),
     ...(ask.personPasskey ? { personPasskey: true } : {}),
     ...(ask.personAsks ? { personAsks: true } : {}),
+    ...(ask.asksPerson ? { approverHolds: [...ask.asksPerson] } : {}),
+    ...(ask.owner ? { owner: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
     ...(release ? { release } : {}),
@@ -4410,7 +4619,7 @@ export function describeAsk(
               : shownGraph(next, readers, now)),
           allSee(graph, readers, now),
           approver === null,
-          next && op === "change.undo" ? saysInRed(graph, next, now) : undefined,
+          saidBefore(caller.over, next && op === "change.undo" ? saysInRed(graph, next, now) : undefined),
         ));
   // Whoever does not read History keeps the plain title.
   const undoes =
@@ -4421,6 +4630,7 @@ export function describeAsk(
       : null;
   const lines = [
     ...(ask.lead ?? []),
+    ...(caller.over ? giftLines(graph, finished ?? graph, caller.over, caller.memberId, names) : []),
     ...(words !== null && words.text.length > 60 ? [line.detail(said`The change: ${words}`.text)] : []),
     ...(undoes
       ? [line.change(said`${nameOf(shown, undoes.member)} made this change: ${timeText(undoes.at)}`.text)]
@@ -4479,6 +4689,13 @@ export function describeAsk(
       : {}),
   };
 }
+/** Whether the lines about what the caller does not hold name this already. What opens to Everyone always has its own. */
+const saidBefore =
+  (over: readonly Gift[] = [], red: (grant: Grant) => boolean = () => false) =>
+  (grant: Grant): boolean =>
+    red(grant) ||
+    (grant.leafId !== EVERYONE_MEMBER_ID &&
+      over.some(({ wire, to }) => wire.id === grant.source.wireId && to.includes(grant.leafId)));
 /** What Undo sets back besides places and shares, in the words of the calls that would set it. */
 function settingsBack(before: Graph, after: Graph, names: AskNames): readonly AskLine[] {
   const same = (one: unknown, other: unknown) => canonicalJson(one ?? null) === canonicalJson(other ?? null);
@@ -5211,9 +5428,16 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
     requestedGrant(spec),
     spec.gains as readonly MemberId[] | undefined,
   );
-  const verdict =
-    spec.personAsks && rule.verdict === "run"
-      ? askPerson(graph, spec.requirements, now)
+  const asker = { caller: ask.caller as MemberId, passkey: spec.callerPasskey ?? false };
+  /** They may still do it, whoever of their approvers gives too little. */
+  const may = () =>
+    askableVerdict(graph, asker, spec.requirements, spec.askable ?? [], now).verdict !== "refuse";
+  const verdict = spec.owner
+    ? may()
+      ? askOwner(graph, spec.requirements, now)
+      : rule
+    : spec.personAsks && rule.verdict === "run"
+      ? askPerson(graph, spec.requirements, now, spec.approverHolds as readonly Requirement[] | undefined)
       : spec.newApp && rule.verdict === "refuse"
         ? askNewApp(graph, ask.caller as MemberId, spec, spec.newApp, now)
         : rule;
@@ -5806,7 +6030,7 @@ async function answer(
       commit(
         sql,
         writer,
-        caller.memberId,
+        { memberId: caller.memberId, gives: "ask.answer" },
         `ask.answer ${askId} ${input.duration}`,
         now,
         null,
@@ -6210,6 +6434,16 @@ function undoRequirements(
         // A link that comes back with another config (its `grantedBy`) counts as restored too.
         if (entry.before !== null) {
           const currentCard = graph.cards.get(entry.id as CardId);
+          // K-2006: a port that comes back to a machine needs there what a new one needs.
+          const placeId = entry.before.placeId as CardId | null;
+          if (placeId !== null && currentCard?.placeId !== placeId && graph.cards.has(placeId)) {
+            const kept = change.patch.find(
+              (row) =>
+                row.table === "card_capabilities" && row.cardId === entry.id && row.capability === "workload",
+            );
+            const back = kept?.table === "card_capabilities" ? kept.before?.config : undefined;
+            again.push(...portRequires(placeId, currentCard ? cardPort(currentCard) : portOf(back), []));
+          }
           if (
             currentCard !== undefined &&
             entry.before.placeId !== null &&
@@ -6271,6 +6505,15 @@ function undoRequirements(
   ];
 }
 
+/** A card goes with the settings of its repository only by somebody who may change them (`github.link_repo`). */
+function checkKeepsSettings(graph: Graph, caller: MemberId, cardId: CardId, now: number) {
+  if (keepsSettings(graph.cards.values(), cardId) && !holdsTopRoom(graph, caller, "github.link_repo", now))
+    throw new OpFailure(
+      "refused",
+      `Card ${cardId} keeps the settings of its GitHub repository, such as which branches and tags deploy. Ask an owner to remove the repository from it first.`,
+    );
+}
+
 function undo(
   sql: SqlStorage,
   graph: Graph,
@@ -6278,6 +6521,7 @@ function undo(
   changeId: ChangeId,
   now: number,
   rulesFor: (key: CapabilityKey) => CapabilityRules,
+  givers: readonly Giver[] | null,
 ) {
   const caller = callerSession.memberId;
   const change = readChange(sql, changeNumber(changeId));
@@ -6325,6 +6569,8 @@ function undo(
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
     if (entry.before === null && hasDependents(sql, loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
+    if (entry.before === null && entry.table === "cards")
+      checkKeepsSettings(loadGraph(sql), caller, entry.id as CardId, now);
     const conflict = restoreConflict(sql, entry);
     if (conflict !== null) throw cannot(conflict);
     writer.restore(entry);
@@ -6339,8 +6585,35 @@ function undo(
     throw cannot(
       `nobody could give every approval of the Wires ${lost.join(", ")}. Change their approvers or the Members of those approvers first.`,
     );
-  return { changeId: commit(sql, writer, caller, `change.undo ${changeId}`, now, change.id) };
+  const by = { memberId: caller, gives: givers };
+  return { changeId: commit(sql, writer, by, `change.undo ${changeId}`, now, change.id) };
 }
+
+/**
+ * Who stands behind a call, or a code that lets somebody in later: its caller, and whoever approved the request that it
+ * runs on, with the passkeys that they proved for it.
+ */
+export const behindCode = (sql: SqlStorage, caller: Giver, request: string | undefined): readonly Giver[] => {
+  if (request === undefined) return [caller];
+  const ask = store.getAsk(sql, request);
+  const answer = ask && decodeSpec(ask.spec).answer;
+  if (!ask) return giversOf(sql, request, caller);
+  return answer ? [caller, { memberId: answer.by as MemberId, passkey: answer.passkey === true }] : [caller];
+};
+const behind = (sql: SqlStorage, { memberId, passkey }: Caller, request: string | null) =>
+  behindCode(sql, { memberId, passkey }, request ?? undefined);
+/** Throws where a change gives more than anybody behind it holds. */
+function giveNoMore(before: Graph, after: Graph, givers: readonly Giver[], back: boolean, now: number): void {
+  const gifts = moreThanHeld(before, after, givers, back, now);
+  if (gifts.length === 0) return;
+  const proved = givers.map((giver) => ({ ...giver, passkey: true }));
+  if (moreThanHeld(before, after, proved, back, now).length === 0)
+    throw new OpFailure("passkey", "Confirm with your passkey.");
+  throw new MoreThanHeld(gifts);
+}
+/** The changes that can give somebody access. `commit` checks every change, so this only finds the right approver sooner. */
+const givesAccess = (op: string) =>
+  (COMPARES_MAP.has(op) || op === "member.set") && !Object.hasOwn(OWN_RULES, op);
 
 // ── The ops ─────────────────────────────────────────────────────────────────
 
@@ -6351,7 +6624,8 @@ function undo(
 export function commit(
   sql: SqlStorage,
   writer: Writer,
-  caller: MemberId,
+  /** A Member alone stands behind it with what they hold and no passkey. Only what `OWN_RULES` names has another rule. */
+  by: MemberId | ChangedBy,
   summary: string,
   now: number,
   undoes: number | null,
@@ -6359,6 +6633,8 @@ export function commit(
   /** The app whose connection this change makes (`checkOAuthChanges`). */
   connects?: MemberId,
 ): ChangeId {
+  const { memberId: caller, gives } =
+    typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
@@ -6366,6 +6642,8 @@ export function commit(
     const k105 = checkK105(each, now);
     if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
   }
+  if (writer.before && gives !== null && typeof gives !== "string")
+    giveNoMore(writer.before, graph, gives, undoes !== null, now);
   endAppsOfMovedLogins(sql, writer, caller, now);
   const oauth = checkOAuthChanges(graph, writer.patch, connects);
   if (oauth === "invalid") throw invalid(oauthRefusal);
@@ -6705,13 +6983,16 @@ function execute(
   /** What `writeShare` needs of the installation. */
   installation: { readonly host: string | null; readonly key: Uint8Array },
   approvalId?: AskId,
+  /** Who stands behind what it gives. null: a trial. */
+  givers: readonly Giver[] | null = [callerSession],
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
   const done = (summary: string) => {
     if (!writer.patch.length) return NO_CHANGE;
     if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
-    return commit(sql, writer, caller, summary, now, null);
+    const gives = call.op === "wire.set" || call.op === "wire.share" ? call.op : givers;
+    return commit(sql, writer, { memberId: caller, gives }, summary, now, null);
   };
   switch (call.op) {
     case "organize.createRoomAndMove": {
@@ -6827,6 +7108,7 @@ function execute(
       if ([...graph.cards.values()].some((each) => each.placeId === cardId))
         throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
       if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
+      checkKeepsSettings(graph, caller, cardId, now);
       const linked = store.linksTo(sql, cardId);
       if (linked.length > 0) {
         const seen = linked.filter((link) =>
@@ -6854,6 +7136,8 @@ function execute(
       return writeMetadata(sql, writer, call, done);
     case "card.set_capability": {
       const { cardId, capability, version } = call.input;
+      if (callerSession.preview)
+        keepsItsAddress(graph.cards.get(cardId), configsHostnames([call.input.config]));
       found(store.getCard(sql, cardId), "card", cardId);
       const card = graph.cards.get(cardId);
       if (version !== undefined && version !== (card?.capabilities[capability]?.version ?? 0))
@@ -7067,7 +7351,7 @@ function execute(
       return { paused };
     }
     case "change.undo":
-      return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor);
+      return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor, givers);
     case "client.propose":
     case "client.status":
     case "client.disconnect":
@@ -7209,6 +7493,17 @@ const managedSetRefusal = (set: SetMember) =>
         : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
   );
 
+const REMOVED_AGENT = "removed-agent";
+/**
+ * An attested subject of a machine, such as an agent, gets a Member at its first call, in the set of its group. Its
+ * machine can go on signing for it, so a deleted one gets a new Member later, but no place in the group: whoever deleted
+ * it took that away. An owner can put it back.
+ */
+const rememberRemovedAgent = (sql: SqlStorage, externalId: string) =>
+  store.putPluginKv(sql, REMOVED_AGENT, externalId, new ArrayBuffer(0));
+export const isRemovedAgent = (sql: SqlStorage, externalId: string): boolean =>
+  store.getPluginKv(sql, REMOVED_AGENT, externalId) !== null;
+
 /**
  * Deletes a Member with its Wires and its edges in identities and Member sets, all through the Writer so Undo brings those rows back.
  * A machine's place leaf goes with its place card, a token goes through `device.revoke`, and a Member that approves a
@@ -7260,6 +7555,7 @@ export function deleteMemberRows(
     });
   }
   writer.member(memberId, null);
+  if (member.kind === "leaf" && member.verifier === "place") rememberRemovedAgent(sql, member.externalId);
   const lost = lostApprovals(sql, graph, wholeGraph(sql), now);
   if (lost.length > 0)
     throw invalid(

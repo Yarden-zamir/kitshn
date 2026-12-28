@@ -5,6 +5,8 @@ import { evaluateRule, type CardId, type JsonObject, type MemberId } from "@kits
 import { getCard, putCard, putValue, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { usualPreviews } from "./kernel.ts";
 import { type Answer, type Fixture, REPO, TWO, approval, scenario } from "./two-approvals.ts";
 
 const HOUR = 3_600_000;
@@ -230,6 +232,243 @@ const may = (f: Fixture, op: string) => {
   const call = { caller: "shop" as MemberId, passkey: false, requirements: [need] };
   return evaluateRule(loadGraph(f.sql), call, Date.now()).verdict === "run";
 };
+/** What the last deploy of the default branch stored for the app. */
+const recipe = (f: Fixture, previews: object | null) =>
+  saveRecipe(f.storage, "777", "acme/shop", {
+    source: { commit: "a", sha256: "f".repeat(64) },
+    inputs: {
+      zone: "example.com",
+      zones: ["example.com"],
+      repo: { owner: "acme", name: "shop", slug: "shop" },
+    },
+    at: 1,
+    apps: { site: { site: { output: "dist" }, ...(previews && { previews }) } },
+    cards: { site: "site" },
+  } as never);
+const USUAL = { hostname: "site-pr-{pr}.example.com" };
+describe("the address of a preview whose repository needs no approval", () => {
+  const at = (pr: number, hostname: string) => ({ pr, hostname });
+  const lines = async (f: Fixture, askId: string) =>
+    (await f.view("owner", askId))!.decision!.lines.map(({ text }) => text).join("\n");
+  scenario("asks nobody for the one of the stored recipe, and a person for any other", async (f) => {
+    start(f);
+    only(f, null);
+    recipe(f, USUAL);
+    expect(await ensure(f)).toMatchObject({ ok: true });
+    const other = at(6, "login.example.com");
+    const asked = await ensure(f, push(2, 6), other);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    const page = await lines(f, asked.askId!);
+    expect(page).toContain('Previews of this app have the address "site-pr-{pr}.example.com".');
+    expect(page).toContain("A yes covers each push until this pull request closes.");
+    expect(page).not.toMatch(/Approve once|asks for itself/);
+    await f.approve("owner", asked.askId);
+    expect(await ensure(f, push(2, 6), other)).toMatchObject({ ok: true });
+    // The next push of it has that address already, and another pull request does not.
+    expect(await ensure(f, push(3, 6), other)).toMatchObject({ ok: true });
+    expect(await ensure(f, push(4, 7), at(7, "login7.example.com"))).toMatchObject({ ok: false });
+    expect(await ensure(f, push(5, 7), at(7, "site-pr-7.example.com"))).toMatchObject({ ok: true });
+  });
+  scenario("asks when the default branch has no previews yet, for each pull request", async (f) => {
+    start(f);
+    only(f, null);
+    recipe(f, null);
+    const asked = await ensure(f);
+    expect(await lines(f, asked.askId!)).toContain(
+      "The recipe on the default branch has no previews of this app.",
+    );
+    await f.approve("owner", asked.askId);
+    expect(await ensure(f)).toMatchObject({ ok: true });
+    const six = at(6, "site-pr-6.example.com");
+    expect(await ensure(f, push(2, 6), six)).toMatchObject({ ok: false });
+    recipe(f, USUAL);
+    expect(await ensure(f, push(3, 6), six)).toMatchObject({ ok: true });
+  });
+  scenario("asks for each pull request while no recipe is stored, and remembers nothing", async (f) => {
+    start(f);
+    only(f, null);
+    const asked = await ensure(f);
+    expect(await lines(f, asked.askId!)).toContain(
+      "kitshn has no recipe of this app from its default branch.",
+    );
+    // A no keeps nothing.
+    await f.op("owner", "ask.answer", { askId: asked.askId, answer: "deny" });
+    const again = await ensure(f, push(2));
+    await f.approve("owner", again.askId);
+    expect(await ensure(f, push(2))).toMatchObject({ ok: true });
+    expect(await ensure(f, push(3))).toMatchObject({ ok: true });
+    const six = at(6, "site-pr-6.example.com");
+    expect(await ensure(f, push(4, 6), six)).toMatchObject({ ok: false });
+    // The yes ends with the pull request.
+    expect(await f.as(push(5), "deploy.preview_remove", { cardId: "site", pr: 5 })).toMatchObject({
+      ok: true,
+    });
+    expect(await ensure(f, push(6))).toMatchObject({ ok: false });
+    // What a deploy of the default branch says counts from then on.
+    recipe(f, { hostname: "p{pr}.example.com" });
+    expect(await ensure(f, push(7, 9), at(9, "site-pr-9.example.com"))).toMatchObject({ ok: false });
+    expect(await ensure(f, push(8, 9), at(9, "p9.example.com"))).toMatchObject({ ok: true });
+  });
+  scenario("asks nobody for the address that kitshn makes up, also without a recipe", async (f) => {
+    start(f);
+    only(f, null);
+    const site = getCard(f.sql, "site")!;
+    const { config } = site.capabilities["workload"]!;
+    const key = (appKey: string) => {
+      const workload = { ...site.capabilities["workload"]!, config: { ...config, appKey } };
+      putCard(f.sql, { ...site, capabilities: { ...site.capabilities, workload } } as never);
+      f.changed();
+    };
+    key("site");
+    for (const [pr, name, ok] of [
+      [5, "shop-site-pr-5", true],
+      [6, "shop-pr-6", false],
+      [7, "shop-site-pr-8", false],
+      [8, "shop-site", false],
+    ] as const)
+      expect((await ensure(f, push(pr, pr), at(pr, `${name}.example.com`))).ok, name).toBe(ok);
+    // The app `app` has the name of its repository alone. A recipe with an address of its own changes nothing.
+    key("app");
+    expect(await ensure(f, push(9, 9), at(9, "shop-pr-9.example.com"))).toMatchObject({ ok: true });
+    recipe(f, USUAL);
+    expect(await ensure(f, push(10, 10), at(10, "shop-pr-10.example.org"))).toMatchObject({ ok: false });
+  });
+  for (const on of [true, false])
+    scenario(
+      `asks whoever is closest to the app and may use the domain, with combined approvals ${on ? "on" : "off"}`,
+      async (f) => {
+        start(f);
+        only(f, null);
+        f.flags.enabled = on;
+        const once = { duration: "once", targetScope: "card", opScope: "op" };
+        const says = async (who: string, askId: string | undefined) =>
+          (await f.op(who, "ask.answer", { askId, answer: "approve", ...once })).ok;
+        // jo fully holds the Room of the app, and nothing of the domain.
+        const first = await ensure(f);
+        expect(await says("jo", first.askId)).toBe(false);
+        expect(await says("owner", first.askId)).toBe(true);
+        expect(await ensure(f)).toMatchObject({ ok: true });
+        // With the domain, jo decides, also about an address that no preview had yet.
+        f.grant("zone-example_com", "jo", { id: "jo-zone", targetKind: "card", level: "use" });
+        f.changed();
+        const other = at(6, "beta.example.com");
+        const second = await ensure(f, push(2, 6), other);
+        expect(second, JSON.stringify(second)).toMatchObject({ ok: false, askId: expect.any(String) });
+        expect(await says("jo", second.askId)).toBe(true);
+        expect(await ensure(f, push(2, 6), other)).toMatchObject({ ok: true });
+        // An answer that comes after the right is gone counts no more.
+        const last = at(7, "gamma.example.com");
+        const third = await ensure(f, push(3, 7), last);
+        f.sql.exec("DELETE FROM wires WHERE id='jo-zone'");
+        f.changed();
+        await says("jo", third.askId);
+        expect(await ensure(f, push(3, 7), last)).toMatchObject({ ok: false });
+      },
+    );
+  scenario("asks nobody for an address that the preview cannot have", async (f) => {
+    start(f);
+    only(f, null);
+    recipe(f, USUAL);
+    expect(await ensure(f)).toMatchObject({ ok: true });
+    // Another preview has this one.
+    const taken = at(6, "site-pr-5.example.com");
+    const refused = await ensure(f, push(2, 6), taken);
+    expect(refused.error?.code, JSON.stringify(refused)).toBe("refused");
+    expect(refused.askId).toBeUndefined();
+    // A repository that asks for each preview still asks the same people, who read the address.
+    f.sql.exec("DELETE FROM wires WHERE who='shop'");
+    f.grant("site", "shop", { id: "asks", targetKind: "card", asks: "owner" });
+    f.changed();
+    const asked = await ensure(f, push(3, 6), taken);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(await lines(f, asked.askId!)).toContain("site-pr-5.example.com");
+  });
+  scenario("takes no other address in a later step either", async (f) => {
+    start(f);
+    only(f, null);
+    recipe(f, USUAL);
+    expect(await ensure(f)).toMatchObject({ ok: true });
+    const file = { path: "index.html", contentType: "text/html", sha256: "a".repeat(64) };
+    const to = (address: string) => ({
+      cardId: "site-pr-5",
+      manifest: { key: "site", move: false, hostnames: [address], files: [file] },
+    });
+    const other = await f.as(push(1), "release.deploy", to("login.example.com"));
+    expect(other.error?.message).toContain("has the address site-pr-5.example.com, not login.example.com.");
+    expect(await f.as(push(1), "release.deploy", to("site-pr-5.example.com"))).toMatchObject({ ok: true });
+    // Also a repository that controls all of the app.
+    f.grant("site", "shop", { id: "all", targetKind: "card", asks: null });
+    f.changed();
+    const { config } = getCard(f.sql, "site-pr-5" as CardId)!.capabilities.workload!;
+    const set = (hostnames: string[]) =>
+      f.as(push(2), "card.set_capability", {
+        cardId: "site-pr-5",
+        capability: "workload",
+        config: { ...config, hostnames },
+      });
+    expect((await set(["login.example.com"])).error?.message, "set").toContain("not login.example.com");
+  });
+
+  scenario("nor when a Compose app or a Worker starts", async (f) => {
+    start(f);
+    const starts = {
+      app: [
+        "deploy.start",
+        {
+          key: f.thumbprint,
+          bundle: { file: "compose.yaml", port: null, digest: "a", envNames: [], secretKeys: [] },
+        },
+      ],
+      api: ["cf-app.deploy", { module: "export default {}" }],
+    } as const;
+    for (const [app, [op, input]] of Object.entries(starts)) {
+      f.grant(app, "shop", { id: "ensures-" + app, targetKind: "card", ops: ["deploy.preview_ensure"] });
+      usualPreviews(f.sql, { [app]: app });
+      f.changed();
+      const own = `${app}-pr-5.example.com`;
+      expect(await ensure(f, push(1), { cardId: app, hostname: own }), app).toMatchObject({ ok: true });
+      const send = async (...hostnames: string[]) =>
+        (await f.as(push(1), op, { cardId: app + "-pr-5", ...input, hostnames })).error?.message ?? "";
+      const other = await send("login.example.com");
+      expect(other, op).toContain(`has the address ${own}, not login.example.com.`);
+      expect(await send(own, "login.example.com"), op).toContain("not login.example.com.");
+      // What it says about its own address, if anything, is something else.
+      expect(await send(own), op).not.toContain("has the address");
+    }
+  });
+
+  scenario("takes no answer that lasts, with combined approvals off", async (f) => {
+    start(f);
+    only(f, null);
+    recipe(f, USUAL);
+    f.flags.enabled = false;
+    const other = at(5, "login.example.com");
+    const { askId } = await ensure(f, push(1), other);
+    const answer = { askId, answer: "approve", duration: "forever", targetScope: "card", opScope: "op" };
+    expect((await f.op("owner", "ask.answer", answer)).error?.message).toBe(
+      "This request needs a one-time approval.",
+    );
+    expect(await f.op("owner", "ask.answer", { ...answer, duration: "once" })).toMatchObject({ ok: true });
+    expect(await ensure(f, push(1), other)).toMatchObject({ ok: true });
+  });
+  scenario("asks one owner also with combined approvals off", async (f) => {
+    start(f);
+    only(f, null);
+    f.flags.enabled = false;
+    const asked = await ensure(f);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    const answer = {
+      askId: asked.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+    expect(await ensure(f)).toMatchObject({ ok: true });
+    expect(await ensure(f, push(3, 6), at(6, "site-pr-6.example.com"))).toMatchObject({ ok: false });
+  });
+});
 describe("other terms, by a share for this one operation", () => {
   for (const [what, ends] of [
     ["for a while", true],
@@ -238,6 +477,7 @@ describe("other terms, by a share for this one operation", () => {
     scenario(`all pull requests, ${what}`, async (f) => {
       start(f);
       only(f, ends ? Date.now() + 24 * HOUR : null);
+      recipe(f, USUAL);
       expect(await ensure(f)).toMatchObject({ ok: true });
       expect(await ensure(f, push(2))).toMatchObject({ ok: true });
       const six = { pr: 6, hostname: "site-pr-6.example.com" };

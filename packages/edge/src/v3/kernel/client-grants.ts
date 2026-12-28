@@ -700,7 +700,7 @@ function connect(
   commit(
     sql,
     writer,
-    caller.memberId,
+    { memberId: caller.memberId, gives: "client.grant" },
     "client.grant " + idOf(c) + " " + op,
     now,
     null,

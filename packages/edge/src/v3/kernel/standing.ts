@@ -1,6 +1,7 @@
 // An Action or a subscription that runs by itself on the approvals of several people (`approval`). They approve it once,
 // and it runs while each of them, and the share that they rest on, is still there. It ends for good with a change of the
 // Action, with a Pause, with End, and when one of them loses that share. Its request keeps all of this.
+import type { Giver } from "./gives.ts";
 import { STANDING } from "../db/identity-migration.ts";
 import type { Part } from "../requests/authority.ts";
 import {
@@ -170,6 +171,21 @@ export const approversOf = (sql: SqlStorage, id: string): readonly MemberId[] =>
     )
     .toArray()
     .map((each) => each.id);
+/** Whoever approved it, as `Giver`. `caller`: they verified for it. */
+export function giversOf(sql: SqlStorage, id: string, { memberId, passkey }: Giver): readonly Giver[] {
+  const verified = sql
+    .exec(
+      `SELECT 1 FROM request_answers a JOIN request_rows r ON r.parent=a.parent AND r.id=a.row_id
+        WHERE a.parent=? AND json_extract(r.requirement,'$.kind')='verification' LIMIT 1`,
+      id,
+    )
+    .toArray();
+  return [
+    { memberId, passkey: passkey || verified.length > 0 },
+    // Nobody approves with a share of theirs that needs a passkey, unless they proved one.
+    ...approversOf(sql, id).map((who) => ({ memberId: who, passkey: true })),
+  ];
+}
 /** The same, and when it began. */
 export function standingBy(
   sql: SqlStorage,

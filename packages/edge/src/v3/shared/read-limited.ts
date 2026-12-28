@@ -32,3 +32,9 @@ export async function readLimited(
   }
   return bytes;
 }
+
+/** The same request with its body in memory, or null when that passes `max`. */
+export async function limitedRequest(request: Request, max: number): Promise<Request | null> {
+  const bytes = await readLimited(request.body, max);
+  return bytes && new Request(request, { method: request.method, body: bytes });
+}

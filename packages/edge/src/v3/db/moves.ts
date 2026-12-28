@@ -204,6 +204,8 @@ export const KV_FATES = {
   "machine-site-ids": "moves",
   /** Whom an owner blocked on which Site. The IDs hold because their key moves too. */
   "site-block": "moves",
+  /** The agents of machines that somebody deleted (`isRemovedAgent`). Such a one gets the access of its group no more. */
+  "removed-agent": "moves",
   "cf-kv": "account",
   /** Until when Cloudflare keeps the data of a Site that moved to a machine. Another account has none. */
   "moved-sites": "account",

@@ -1,3 +1,5 @@
+import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/client";
+import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
 import { planOf, planView } from "./cloudflare-plan.ts";
 import { publicName } from "./shown-members.ts";
@@ -150,6 +152,7 @@ import {
   isRecord,
   LOCAL_ROUTE_HEADER,
   atLeast,
+  DEFAULT_DEPLOY_REFS,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { NOT_REGISTERED } from "@kitshn/core/discovery";
@@ -214,9 +217,9 @@ import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } f
 import { isLibraryCard, singleFileKey } from "./library.ts";
 import { pullRequestTrusted, type AuthorTrust, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
-  DEFAULT_TRUSTED_REFS,
   evaluatePreviewTrust,
   repoPolicyFromBody,
+  refRefusal,
   runIsPreview,
   type RepoData,
   type PreviewTrustMode,
@@ -490,6 +493,7 @@ import {
   type LiveEvent,
 } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph, omittedWires, threadName, wholeGraph } from "./graph.ts";
+import { linkedRepos, settingsOf, type RepoDefaults, type WorkerEntry } from "./repo-settings.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { askingApp } from "../oauth/asking.ts";
@@ -559,6 +563,7 @@ import {
   startGoesOn,
   ownRepoOf,
   noAsk,
+  isRemovedAgent,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -752,6 +757,9 @@ const APPS_CLOSED: TokenAnswer = {
   body: { error: "temporarily_unavailable", error_description: "No app can connect to this kitshn now." },
 };
 
+/** A caller that `admit` let in. For a run of a repository also what its refs may do, by the card of the repository. */
+type AdmittedCaller = typeof ForwardedCaller.Type & Pick<Caller, "deploysFrom" | "wrongRef">;
+
 /**
  * Who calls `/op`, `/mcp` or an Ask read: the leaf, the labels of an attested subject, and the plugin of a bare
  * plugin call (`pluginCardRefusal` in op.ts checks what it may do).
@@ -828,13 +836,18 @@ const statusOf = (result: AnyOpResult) =>
 const nested = (value: unknown) => (nestsDeeper(value, MAX_INPUT_DEPTH) ? Option.none() : Option.some(value));
 const NO_JSON = `The body is not JSON, or it nests deeper than ${MAX_INPUT_DEPTH} levels.`;
 
-async function readJson(request: Request): Promise<Option.Option<unknown>> {
-  try {
-    return nested(await request.json());
-  } catch {
-    return Option.none();
-  }
+/** A call without a login goes to `/public/op` only. */
+const callLimit = (request: Request) =>
+  new URL(request.url).pathname.startsWith(PUBLIC_OP_PREFIX) ? MAX_PUBLIC_CALL_BYTES : MAX_CALL_BYTES;
+class CallTooLarge extends Error {}
+
+/** The body as text. It stops at the limit, so a large one never fills the memory of the map. */
+async function readText(request: Request): Promise<string> {
+  const bytes = await readLimited(request.body, callLimit(request));
+  if (bytes === null) throw new CallTooLarge();
+  return new TextDecoder().decode(bytes);
 }
+const readJson = async (request: Request) => parseJson(await readText(request));
 
 const parseJson = (text: string | null): Option.Option<unknown> => {
   if (text === null) return Option.none();
@@ -1551,7 +1564,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker: one GitHub webhook delivery that the Worker proved with its signature (K-2118). It publishes the
    * fact as a typed event about each card that the repo of the delivery deploys or that is linked to it: by the numeric
    * id only, so a rename, a transfer or a new repo with an old name reaches no card. A pull request says whether its
-   * author passes the trust rules of that card, else those of another card that is linked to the repo. The delivery id
+   * author and whoever pushed pass the trust rules of that card, else those of another card that is linked to the repo. The delivery id
    * of GitHub is the event id, so a redelivery reaches no subscriber twice. Returns the cards that it reached and the
    * deliveries that it wrote.
    */
@@ -1617,11 +1630,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   headSha: fact.headSha,
                   fork: fact.fork,
                   author: fact.author,
+                  ...(fact.sender && { sender: fact.sender.login }),
                   trusted: pullRequestTrusted(
                     fact,
                     this.authorTrust(),
-                    repoPolicyFromBody(capabilityConfig(card, "repo"), repo) ??
-                      this.repoPolicy(this.ctx.storage.sql, repo),
+                    this.repoPolicy(this.ctx.storage.sql, repo),
                   ),
                 },
                 null,
@@ -1633,7 +1646,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The trust rules of kitshn for the author of a pull request (K-2118): `DEPLOY_PREVIEW_TRUST` and
+   * The trust rules of kitshn for the people of a pull request (K-2118): `DEPLOY_PREVIEW_TRUST` and
    * `DEPLOY_TRUSTED_ACTORS` apply also on a kitshn with no `DEPLOY_OWNER_IDS`, where the preview gate is off.
    */
   protected authorTrust(): AuthorTrust | null {
@@ -2716,17 +2729,28 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** Whether this one login signed out. Its token stays valid for Cloudflare until it ends. */
+  loginEnded(login: string | undefined): boolean {
+    const { sql } = this.ctx.storage;
+    return (
+      login !== undefined &&
+      store.identityEnabled(sql) &&
+      sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", login).toArray().length > 0
+    );
+  }
+
   /**
    * The caller as the kernel trusts it, for every route and RPC that takes a verified caller. K-110: a person token
-   * from before the last "Sign out everywhere" acts as no one. H4: a GitHub run is a preview unless its event and ref
-   * are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_TRUSTED_REFS`). Then the PR preview actor gate.
+   * from before the last "Sign out everywhere" acts as no one, and so does a login that signed out. H4: a GitHub run is
+   * a preview unless its event and ref are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_DEPLOY_REFS`).
+   * Then the PR preview actor gate.
    */
   private admit(
     sql: SqlStorage,
     caller: typeof ForwardedCaller.Type,
     discovery = false,
   ):
-    | { readonly ok: true; readonly caller: typeof ForwardedCaller.Type }
+    | { readonly ok: true; readonly caller: AdmittedCaller }
     | { readonly ok: false; readonly status: 401 | 403; readonly message: string } {
     // Recognizing a stored connection or proxy token must never admit it to generic routes or RPCs.
     if (caller.verifier === "oauth" || caller.verifier === "proxy_token")
@@ -2741,23 +2765,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         status: 401,
         message: "This login is older than the last sign-out everywhere. Sign in again.",
       };
+    if (this.loginEnded(caller.login)) return { ok: false, status: 401, message: "Sign in again." };
     if (caller.verifier !== "repo") return { ok: true, caller };
     const moved = this.repoIdRefusal(sql, caller, discovery);
     if (moved !== null) return { ok: false, status: 403, message: moved };
     const policy = this.repoPolicy(sql, { repoId: caller.oidcRepoId ?? "", repo: caller.externalId });
-    const admitted =
-      caller.oidcEvent == null
+    const { oidcEvent: event, oidcRef: ref } = caller;
+    const deploysFrom =
+      policy?.trustedRefs ?? (caller.oidcScopedRef ? [caller.oidcScopedRef] : DEFAULT_DEPLOY_REFS);
+    const wrongRef =
+      event == null
+        ? null
+        : refRefusal(
+            { repo: caller.externalId, eventName: event, ref: ref ?? "" },
+            deploysFrom,
+            policy !== null,
+            caller.oidcScopedRef,
+          );
+    const admitted: AdmittedCaller =
+      event == null
         ? caller
         : {
             ...caller,
-            preview: runIsPreview(
-              caller.oidcEvent,
-              caller.oidcRef ?? "",
-              policy?.trustedRefs ?? (caller.oidcScopedRef ? [caller.oidcScopedRef] : DEFAULT_TRUSTED_REFS),
-            ),
+            preview: runIsPreview(event, ref ?? "", deploysFrom),
+            deploysFrom,
+            ...(wrongRef === null ? {} : { wrongRef }),
           };
     const blocked = this.checkPreviewGate(sql, admitted, policy);
-    return blocked === null ? { ok: true, caller: admitted } : { ok: false, status: 403, message: blocked };
+    return blocked === null
+      ? { ok: true, caller: admitted }
+      : { ok: false, status: 403, message: wrongRef ?? blocked };
   }
 
   /**
@@ -2834,11 +2871,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** The preview policy of the `repo` card of a GitHub repository (`repoPolicyFromBody`), or null with none. */
+  /** The settings of a GitHub repository from its cards (`settingsOf`), or null with no card. */
   private repoPolicy(
     sql: SqlStorage,
     repo: { readonly repoId: string; readonly repo: string },
   ): RepoPreviewPolicy | null {
+    const numbered: RepoPreviewPolicy[] = [];
+    let unnumbered: RepoPreviewPolicy | null = null;
     for (const row of sql.exec<{ config: string }>(
       "SELECT config FROM card_capabilities WHERE capability = 'repo'",
     )) {
@@ -2849,9 +2888,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         continue;
       }
       const found = repoPolicyFromBody(parsed, repo);
-      if (found !== null) return found;
+      if (found === null) continue;
+      if (isRecord(parsed) && parsed["repoId"] !== undefined) numbered.push(found);
+      else unnumbered = found;
     }
-    return null;
+    return numbered.length > 0 ? settingsOf(numbered).policy : unnumbered;
   }
 
   /** Enforces the PR preview actor gate for verified GitHub Actions OIDC preview callers. Returns refusal text or null. */
@@ -3891,6 +3932,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private introspectSource(): IntrospectSource {
     return {
+      repos: () => this.repoDefaults(),
       sql: this.ctx.storage.sql,
       registry: () => this.registry(),
       off: () => this.offOnce,
@@ -5393,7 +5435,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return changeId;
   }
 
-  /** `github.link_repo`: the `repo` capability of a card (null removes it), as a recorded change. */
+  /** What `DEPLOY_REPOSITORIES` names. */
+  protected workerEntries(): readonly WorkerEntry[] {
+    return [];
+  }
+  private repoDefaults(): RepoDefaults {
+    return { previewTrust: this.authorTrust()?.defaultTrust ?? "same-repo", entries: this.workerEntries() };
+  }
+
+  /**
+   * `github.link_repo`: the `repo` capability of a card (null removes it), as a recorded change. Its settings belong to
+   * the repository, so each other card of the repository gets them in the same change. Whoever may call this holds
+   * `control` of the top Room for it, and so of each card.
+   */
   protected async linkRepo(cardId: CardId, repo: RepoData | null, memberId: MemberId): Promise<string> {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() => {
@@ -5404,7 +5458,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (card.capabilities.repo === undefined)
           throw new PluginError("invalid", `Card ${cardId} has no repo.`);
         removeCapability(sql, writer, cardId, "repo");
-      } else setCapability(sql, writer, cardId, "repo", { config: repo as JsonObject, grantedBy: null });
+      } else {
+        const others = linkedRepos(loadGraph(sql).cards.values()).filter(
+          (each) => each.repoId === repo.repoId && each.cardId !== cardId,
+        );
+        for (const id of [cardId, ...others.map((each) => each.cardId)])
+          setCapability(sql, writer, id, "repo", { config: repo as JsonObject, grantedBy: null });
+      }
       if (!writer.patch.length) return NO_CHANGE;
       return commit(
         sql,
@@ -5694,13 +5754,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const leaf = await this.attestedLeaf(payload, false);
     if (leaf === "paused") return null;
     if (leaf !== null) return { graph, memberId: leaf };
-    if (payload.group === undefined) return null;
+    const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    if (payload.group === undefined || isRemovedAgent(this.ctx.storage.sql, externalId)) return null;
     const groupId = await attestedGroupId(payload.placeId, payload.plugin, payload.group);
-    return withVirtualLeaf(
-      graph,
-      groupId,
-      attestedExternalId(payload.placeId, payload.plugin, payload.subject),
-    );
+    return withVirtualLeaf(graph, groupId, externalId);
   }
 
   /**
@@ -6228,6 +6285,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now,
         (placeId) => bridge?.live(placeId) ?? null,
         map,
+        this.repoDefaults(),
       );
       return json({
         ...state,
@@ -6342,7 +6400,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (this.returns.shut) return error(503, "offline", "This kitshn waits for its copy.");
     const { pathname } = new URL(request.url);
     return this.usage.run(routeOp(pathname), null, async (tag) => {
-      const response = await this.serve(request, tag);
+      const response = await this.serve(request, tag).catch((cause: unknown) => {
+        if (!(cause instanceof CallTooLarge)) throw cause;
+        const most = memoryText(callLimit(request));
+        return error(
+          413,
+          "invalid",
+          `The input of this call has more than ${most}. That is the most for one call.`,
+        );
+      });
       // An open tab learns here that an owner turned identity on or off after its page loaded.
       if (response.status !== 101 && tellsIdentity(pathname))
         response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
@@ -6456,7 +6522,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         INTENT_HEADER,
         ASK_DURATION_HEADER,
       ].some((h) => request.headers.has(h))
-        ? await request.text().catch(() => "")
+        ? await readText(request)
         : undefined;
     const check = checkBody === undefined ? undefined : parseJson(checkBody);
     let remember: { key: string; changes: number; until: number } | undefined;
@@ -6484,14 +6550,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!store.identityEnabled(sql))
         remember = { key, changes, until: store.nextWireExpiry(sql) ?? Infinity };
     }
-    // A login handle is optional on legacy operations. A signed-out Access
-    // assertion stays signed out even when the client omits the handle.
-    const jwt = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
-    const signedOut = () =>
-      jwt !== null &&
-      store.identityEnabled(sql) &&
-      sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
-    if (signedOut()) return error(401, "refused", "Sign in again.");
+    // A login handle is optional on legacy operations. A signed-out Access assertion stays signed out even when the client
+    // omits the handle. `admit` says it too, but some answers below come before it.
+    // A Worker from before an update names no login yet, so the token says it.
+    const token = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
+    if (this.loginEnded(forwarded.value.login ?? (token === null ? undefined : digest(token))))
+      return error(401, "refused", "Sign in again.");
     if (url.pathname === STATE_PATH) {
       try {
         const gate = await control(this.releaseBucket() ?? undefined);
@@ -6532,7 +6596,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
     const olderPasskey = () => {
-      if (jwt === null || !forwarded.value.passkey) return false;
+      if (forwarded.value.login === undefined || !forwarded.value.passkey) return false;
       // Without combined approvals no login of kitshn is left to come with it.
       if (!store.identityEnabled(sql) || this.identityBindings()?.runtime?.enabled() !== true) return false;
       if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return false;
@@ -6703,7 +6767,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const caller: Caller = {
           memberId: member as MemberId,
           login: runtime.sessions.starter(actor.id),
-          ...(jwt === null ? {} : { signIn: digest(jwt) }),
+          ...(forwarded.value.login === undefined ? {} : { signIn: forwarded.value.login }),
           preview: false,
           passkey: false,
           plugin: null,
@@ -6883,7 +6947,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     let caller: Caller = {
       memberId,
       current: () =>
-        !signedOut() &&
         !olderPasskey() &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
@@ -6902,13 +6965,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ? {}
         : { oidcRunAttempt: forwardedCaller.oidcRunAttempt }),
       ...(forwardedCaller.oidcSha === undefined ? {} : { oidcSha: forwardedCaller.oidcSha }),
+      ...(forwardedCaller.deploysFrom === undefined ? {} : { deploysFrom: forwardedCaller.deploysFrom }),
+      ...(forwardedCaller.wrongRef === undefined ? {} : { wrongRef: forwardedCaller.wrongRef }),
       ask: { ...hint, labels, noAsk: passive || hint.noAsk },
       plugin,
     };
     const now = Date.now();
-    if (jwt !== null && !passive && (postOp || tool !== null)) {
+    const { login: signIn } = forwardedCaller;
+    if (signIn !== undefined && !passive && (postOp || tool !== null)) {
       const { sessions } = this.identityRuntime() ?? {};
-      const signIn = digest(jwt);
       const login = sessions?.sender(memberId, namedLogin(request.headers), signIn);
       // The passkey login has a sign-in of its own, so only the named login says which device this is.
       const unnamed =
@@ -7392,7 +7457,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       });
       return {
         memberId: leafId,
-        changeId: commit(sql, writer, leafId, `member.repo ${externalId}`, Date.now(), null),
+        changeId: commit(
+          sql,
+          writer,
+          { memberId: leafId, gives: "member.repo" },
+          `member.repo ${externalId}`,
+          Date.now(),
+          null,
+        ),
       };
     });
     if (created.changeId !== null) {
@@ -7410,9 +7482,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * The `place` leaf of an attested subject. Its first call makes it, with a History entry by the machine, so Asks and
    * the Who panel name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
    * of that group (`attestedGroupId`), which the first such leaf makes. Only the first call does this, so a leaf that
-   * an owner took out of the set stays out. A read (`create` false) makes no leaf and gets null; a pause makes none
-   * either (K-1504), as a new Member can raise access. Known limit: the leaf stays after its last token expires; an
-   * owner deletes it like any other Member.
+   * an owner took out of the set stays out, and so does one that somebody deleted (`isRemovedAgent`). A read (`create`
+   * false) makes no leaf and gets null; a pause makes none either (K-1504), as a new Member can raise access. Known
+   * limit: the leaf stays after its last token expires; an owner deletes it like any other Member.
    */
   private async attestedLeaf(payload: AttestPayload, create: boolean): Promise<MemberId | null | "paused"> {
     const sql = this.ctx.storage.sql;
@@ -7465,7 +7537,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         },
         memberIds: [],
       });
-      if (found === null && groupId !== null && group !== undefined) {
+      if (found === null && groupId !== null && group !== undefined && !isRemovedAgent(sql, externalId)) {
         const set = store.getMember(sql, groupId);
         if (set !== null && set.kind !== "set") throw new Error(`member ${groupId} of a group is no set`);
         writer.member(groupId, {
@@ -7479,7 +7551,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       const now = Date.now();
       const label = thread ? threadName(cardTitle(place), title) : name;
-      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${label}`, now, null) };
+      return {
+        memberId,
+        changeId: commit(
+          sql,
+          writer,
+          { memberId: machineLeaf, gives: "member.attest" },
+          `member.attest ${label}`,
+          now,
+          null,
+        ),
+      };
     });
     if (created.changeId !== null)
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);

@@ -101,10 +101,11 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
     }
   };
 
+  const signedIn = signedInLevel(graph, card.id, now) !== null;
   const sections: readonly { readonly value: Section; readonly label: string }[] = [
     { value: "overview", label: "Overview" },
     { value: "data", label: "Data" },
-    ...(signedInLevel(graph, card.id, now) !== null && gates.control.kind !== "deny"
+    ...((active || signedIn) && gates.control.kind !== "deny"
       ? [{ value: "visitors" as const, label: "Visitors" }]
       : []),
     ...(hooks > 0 && gates.control.kind !== "deny"
@@ -178,6 +179,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
           save={save}
           sites={sites}
           gates={gates}
+          signedIn={signedIn}
           onNotice={onNotice}
         />
       )}
@@ -358,11 +360,12 @@ function Overview({ card, graph, now, config, active, editable, save, sites, gat
                 size="sm"
                 variant="danger"
                 disabled={!editable}
-                // The contact is no feature: a plain Site closes to strangers too.
+                // These two are no features: a plain Site closes to strangers too, and the limits count again later.
                 onClick={() =>
-                  void save(config.contact === undefined ? {} : { contact: config.contact }).then(() =>
-                    setConfirmOff(false),
-                  )
+                  void save({
+                    ...(config.contact !== undefined && { contact: config.contact }),
+                    ...(config.visitorLimits !== undefined && { visitorLimits: config.visitorLimits }),
+                  }).then(() => setConfirmOff(false))
                 }
               >
                 Turn off

@@ -1,7 +1,7 @@
 name: kitshn v3
 
 # On main, publish changed inputs as edge-<sha12> and deploy that Worker through packages/edge/public/install in the
-# kitshn-edge environment. Only then move the rolling release "edge", which every other installation takes (K-1203).
+# kitshn-edge environment. Only then mark that release as the latest, which every other installation takes (K-1203).
 on:
   pull_request:
   push:
@@ -38,7 +38,7 @@ jobs:
         run: '[[ -z "$PR" || "$PR" =~ ^[1-9][0-9]*$ ]]'
       # Resolve a provider PR only here. For merge groups github.sha is the combined revision.
       - id: source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
           persist-credentials: false
@@ -63,21 +63,23 @@ jobs:
     timeout-minutes: 10
     steps:
       - &checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - &pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - &node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
       - &bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+          # A build of a pull request, started by hand, writes to the same cache.
+          no-cache: true
       - &install
         run: pnpm install --frozen-lockfile
       # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell. And the program of the
@@ -117,9 +119,14 @@ jobs:
       worker: ${{ steps.worker.outputs.artifact-id }}
       release: ${{ steps.plan.outputs.release }}
       rebuild: ${{ steps.plan.outputs.rebuild }}
+      site: ${{ steps.site.outputs.changed }}
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
     steps:
       - *checkout
       - *pnpm
@@ -135,8 +142,28 @@ jobs:
           FORCE: ${{ inputs.force }}
           COMPARE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.force && !inputs.pr }}
         run: node scripts/release.ts plan
+      # Each deploy of the site is a new version of it, so it needs a change since the last run that passed. Not only since
+      # the last push: that run can have stopped, or never have started. Without an answer it counts as changed.
+      - name: Look for a change of the site
+        id: site
+        if: github.event_name != 'pull_request' && !inputs.pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KITSHN_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          changed() {
+            local last files
+            last=$(gh api "repos/$GH_REPO/actions/workflows/edge.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty') && [ -n "$last" ] || return 0
+            files=$(gh api "repos/$GH_REPO/compare/$last...$KITSHN_SHA" --jq '.files[].filename') || return 0
+            # GitHub names at most 300 files.
+            [ "$(wc -l <<< "$files")" -ge 300 ] ||
+              grep -Eq '^(site/|packages/edge/public/install|kitshn\.recipe\.ts$)' <<< "$files"
+          }
+          if changed; then echo "changed=true"; else echo "changed=false"; fi >> "$GITHUB_OUTPUT"
       - id: worker
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-edge-${{ github.run_attempt }}
           path: |
@@ -257,21 +284,22 @@ jobs:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
       PLATFORM: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh "$PLATFORM" "$KITSHN_SHA"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-daemon-${{ env.PLATFORM }}-${{ github.run_attempt }}
           path: packages/daemon/dist/release/
@@ -300,12 +328,12 @@ jobs:
     env:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$KITSHN_SHA"
-      # The CLI of the release that the server runs, as kitshn-deploy.yml fetches it.
+      # The CLI of the release that the server runs, with the checksum that the server names for it.
       - id: cli
         name: kitshn CLI
         continue-on-error: true
@@ -314,11 +342,12 @@ jobs:
           SERVER: ${{ vars.KITSHN_SERVER }}
         run: |
           [[ "$SERVER" =~ ^https://[a-z0-9.-]+$ ]] || { echo "kitshn: KITSHN_SERVER is not an https origin."; exit 1; }
-          version=$(curl -fsSL "$SERVER/deploy/version")
+          release=$(curl -fsSL "$SERVER/deploy/version?sums")
+          version=$(head -n 1 <<< "$release")
           [[ "$version" =~ ^[0-9a-f]{12}$ ]] || { echo "kitshn: $SERVER names no release ($version)."; exit 1; }
           cd "$RUNNER_TEMP"
-          gh release download "edge-$version" -R "$GITHUB_REPOSITORY" -p kitshn.mjs -p SHA256SUMS --clobber
-          grep ' kitshn.mjs$' SHA256SUMS | sha256sum -c -
+          gh release download "edge-$version" -R "$GITHUB_REPOSITORY" -p kitshn.mjs --clobber
+          grep ' kitshn.mjs$' <<< "$release" | sha256sum -c -
       # `run --sync` sends the files that git shows, runs the build there and copies back only the one file. An Ask,
       # an offline builder or a failed build exits non-zero.
       - id: build
@@ -340,7 +369,7 @@ jobs:
           gzip -t "$out"
       - id: upload
         if: steps.build.outcome == 'success'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-windows-kitshn-${{ github.run_attempt }}
           path: packages/daemon/dist/release/
@@ -367,7 +396,7 @@ jobs:
     env:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Keep LF endings for the shared shell script and .bun-version on Git for Windows.
         env:
           GIT_CONFIG_COUNT: "1"
@@ -376,18 +405,19 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh windows-x64 "$KITSHN_SHA"
       - id: upload
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-windows-actions-${{ github.run_attempt }}
           path: packages/daemon/dist/release/
@@ -407,24 +437,26 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      attestations: read
     env:
       KITSHN_SHA: ${{ needs.source.outputs.sha }}
     outputs:
       release: ${{ steps.assets.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$KITSHN_SHA"
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - run: pnpm install --frozen-lockfile
       # The v3 CLI ships as kitshn.mjs: the deploy workflow downloads that name, and the package bin points to it.
       - name: Build the v3 kitshn CLI and pack the kitshn package (K-801, K-803)
@@ -432,7 +464,7 @@ jobs:
         run: |
           pnpm run build
           pnpm pack --out dist/kitshn.tgz
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.plan.outputs.worker || 'missing' }}
           merge-multiple: true
@@ -442,7 +474,25 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # Who made a release, and which run of this workflow made its files. SHA256SUMS stands for all of them, so
+          # compare the others with it. Without an answer of GitHub nobody knows it, so that is a no too.
+          FROM_MAIN: &from-main |
+            from_main() {
+              local tag="$1" commit="$2" dir="$3" who try
+              who=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+                --jq '[.author.login, .assets[].uploader.login] | unique | join(" ")')
+              if [ "$who" = "github-actions[bot]" ]; then
+                for try in 1 2 3; do
+                  gh attestation verify "$dir/SHA256SUMS" -R "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+                    --cert-identity "https://github.com/$GITHUB_WORKFLOW_REF" --source-digest "$commit" && return 0
+                  [ "$try" = 3 ] || sleep 10
+                done
+              fi
+              echo "::error::GitHub does not confirm that this workflow made $tag on this branch, so nothing takes it. If GitHub is up, look at who made the release and its tag, delete both and start this workflow again."
+              return 1
+            }
         run: |
+          eval "$FROM_MAIN"
           cd "$RUNNER_TEMP/worker"
           revision=$(jq -er .daemonRevision release.json)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
@@ -450,6 +500,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$revision"
           gh release download "$tag" -R "$GITHUB_REPOSITORY" -D ../reused -p 'kitshn-*-*.gz' -p SHA256SUMS -p release.json
           cd ../reused
+          from_main "$tag" "$revision" .
           test "$(jq -er .revision release.json)" = "$revision"
           test "$(jq -er .daemon release.json)" = "$(jq -er .daemon ../worker/release.json)"
           for name in release.json kitshn-{linux,darwin}-{x64,arm64}.gz kitshn-windows-x64.exe.gz; do
@@ -457,14 +508,14 @@ jobs:
             grep -Fxq "$sum" SHA256SUMS
           done
       # Download the winning Windows daemon by exact artifact ID so a partial upload never conflicts and reruns stay pinned.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan.outputs.rebuild == 'true'
         with:
           artifact-ids: ${{ needs.windows-kitshn.outputs.daemon || needs.windows-actions.outputs.daemon || 'missing' }}
           merge-multiple: true
           path: ${{ runner.temp }}/windows
       # Each matrix platform keeps its attempt in its name so a rerun of failed jobs picks the newest build of each platform.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan.outputs.rebuild == 'true'
         with:
           pattern: kitshn-daemon-*
@@ -553,6 +604,8 @@ jobs:
             actual+=("${file##*/}")
           done < <(find "$out" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
           test "${actual[*]}" = "${expected[*]}"
+          # The Worker names the checksums of what machines and deploys download, so it goes after them.
+          node scripts/release.ts sums "$out"
           (cd "$out" && sha256sum -- * > SHA256SUMS)
           # The package check below runs the published linux-x64 daemon, not a rebuild.
           mkdir -p packages/daemon/dist/v3
@@ -560,7 +613,7 @@ jobs:
           chmod +x packages/daemon/dist/v3/kitshn-linux-x64
       - run: node scripts/check-app-skill-package.ts
       - id: assets
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-release-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release/
@@ -578,14 +631,22 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     outputs:
       worker: ${{ steps.worker.outputs.artifact-id }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build-release.outputs.release || 'missing' }}
           merge-multiple: true
           path: release
+      # GitHub signs that this run on this branch made these files. Not in build-release, which runs the code of the
+      # commit, and never for the files of a pull request.
+      - if: ${{ !inputs.pr }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*
       # K-617: keep versioned releases immutable. Join and update can still need an older daemon tag.
       - name: Publish edge-<version> or pr-<n>-<version>
         shell: bash
@@ -595,7 +656,9 @@ jobs:
           PR: ${{ inputs.pr }}
           KITSHN_SHA: ${{ needs.check.outputs.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FROM_MAIN: *from-main
         run: |
+          eval "$FROM_MAIN"
           # GitHub expressions compare refs without regard to case.
           [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
@@ -629,6 +692,10 @@ jobs:
             actual=$(gh api "repos/$GH_REPO/git/ref/tags/$1" --jq .object.sha)
             test "$actual" = "$KITSHN_SHA"
           }
+          # `gh` uploads into a draft and publishes last. A job that somebody or GitHub stopped meanwhile leaves the draft.
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$tag" --yes
+          fi
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
               --title "$title" --notes "$notes"
@@ -637,6 +704,7 @@ jobs:
             # A rebuild can differ. Deploy only the original bytes, with no fallback to local files.
             gh release download "$tag" --dir ../published -p 'kitshn*' -p release.json -p SHA256SUMS
             cd ../published
+            from_main "$tag" "$KITSHN_SHA" .
             sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
           fi
           verify_tag "$tag"
@@ -647,7 +715,7 @@ jobs:
           cp kitshn-edge.tar.gz ../kitshn-edge.tar.gz
       - id: worker
         if: ${{ !inputs.pr }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kitshn-published-worker-${{ github.run_attempt }}
           path: kitshn-edge.tar.gz
@@ -665,11 +733,11 @@ jobs:
       name: kitshn-edge
       url: ${{ vars.KITSHN_HOST && format('https://{0}', vars.KITSHN_HOST) || '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.publish.outputs.worker || 'missing' }}
           merge-multiple: true
@@ -690,7 +758,7 @@ jobs:
             echo "The kitshn-edge environment holds nothing, so this repository deploys nothing."
             exit 0
           fi
-          # One that is lost must not let edge move without a check.
+          # One that is lost must not let a release become the latest without a check.
           for name in CLOUDFLARE_API_TOKEN KITSHN_HOST KITSHN_OWNER_EMAILS; do
             if [ -z "${!name}" ]; then echo "The kitshn-edge environment has no $name."; exit 1; fi
           done
@@ -699,7 +767,7 @@ jobs:
           expected="${KITSHN_SHA:0:12}"
           # Pass credentials only to the command that needs them.
           export -n GH_TOKEN CLOUDFLARE_API_TOKEN KITSHN_OWNER_EMAILS
-          # A second run of an old release must not replace a newer one, which `edge` may not name yet.
+          # A second run of an old release must not replace a newer one, which may not be the latest yet.
           newest() {
             local actual newer tags
             actual=$(GH_TOKEN="$GH_TOKEN" gh api "repos/$GH_REPO/git/ref/tags/edge-$expected" --jq .object.sha)
@@ -728,7 +796,7 @@ jobs:
           done
           exit "$code"
       # A step of its own: edge-retry.yml starts "Deploy v3 Worker" again, and never this.
-      - name: The new version failed its check, so edge stays
+      - name: The new version failed its check, so the latest release stays
         if: steps.install.outputs.check
         shell: bash
         env:
@@ -738,12 +806,12 @@ jobs:
             3) what="kitshn went back. The previous version runs again." ;;
             *) what="kitshn did not go back, so look at the version that runs." ;;
           esac
-          echo "$what The step before this one says what failed. \`edge\` stays, so no other installation gets this version." |
+          echo "$what The step before this one says what failed. The latest release stays, so no other installation gets this version." |
             tee -a "$GITHUB_STEP_SUMMARY"
           exit 1
 
-  # Every other installation takes `edge`, so it moves only after this version works in ours. A repository
-  # without any deployment setting, such as a fork, deploys nothing and moves `edge` at once.
+  # Every other installation takes the latest release, so this one becomes it only after it works in ours. A repository
+  # without any deployment setting, such as a fork, deploys nothing and marks its release at once.
   promote:
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.publish.result == 'success' &&
@@ -755,15 +823,18 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      attestations: read
     steps:
-      - name: Move edge to this release
+      - name: Mark this release as the latest
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KITSHN_SHA: ${{ needs.check.outputs.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FROM_MAIN: *from-main
         run: |
+          eval "$FROM_MAIN"
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
           test "$KITSHN_SHA" = "$GITHUB_SHA"
           version="${KITSHN_SHA:0:12}"
@@ -776,21 +847,37 @@ jobs:
           gh release download "edge-$version" --dir published -p 'kitshn*' -p release.json -p SHA256SUMS
           cd published
           test -f kitshn-edge.tar.gz
+          from_main "edge-$version" "$KITSHN_SHA" .
           # Never follow paths from the checksum file with a write token.
           assets=(kitshn* release.json)
           sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
-          files=("${assets[@]}" SHA256SUMS)
           bundled=$(tar -xOf kitshn-edge.tar.gz ./version)
           test "$bundled" = "$version"
           verify_tag "edge-$version"
-          notes="kitshn v3 release manifest, Worker bundle, daemons and CLI for $KITSHN_SHA."
-          if gh release view edge >/dev/null 2>&1; then
-            # Editing release metadata leaves the Git tag in place. Refuse a stale rerun before it replaces assets.
-            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$KITSHN_SHA" -F force=false --silent
-            gh release upload edge "${files[@]}" --clobber
-            gh release edit edge --target "$KITSHN_SHA" --notes "$notes"
+          # Never back to an older release. A repository without any latest release has nothing to compare with.
+          if latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>refused); then
+            order=$(gh api "repos/$GH_REPO/compare/$latest...$KITSHN_SHA" --jq .status)
+            if [[ "$order" != ahead && "$order" != identical ]]; then
+              echo "::error::The latest release $latest is not older than this one, so it stays."
+              exit 1
+            fi
           else
-            gh release create edge "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
-              --title "kitshn v3 edge" --notes "$notes"
+            grep -q 'HTTP 404' refused
           fi
-          verify_tag edge
+          gh release edit "edge-$version" --prerelease=false --latest
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "edge-$version"
+
+  # The site serves the installer of this commit, which has to fit the latest release. So it goes out after that release,
+  # or at once if this commit needs none.
+  site:
+    if: >-
+      !cancelled() && vars.KITSHN_SERVER != '' && needs.plan.outputs.site == 'true' && needs.check.result == 'success' &&
+      (needs.promote.result == 'success' || needs.plan.outputs.release == 'false') &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [check, plan, promote]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/kitshn-deploy.yml
+    secrets: inherit

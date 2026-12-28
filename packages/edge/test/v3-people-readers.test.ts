@@ -131,49 +131,39 @@ describe("who gets power", () => {
     expect(lines).toContain("change: Crew (1 person) gets: Garden (control)");
     expect(lines).toContain("detail: In Crew: Evil (evil@example.com)");
   });
-  scenario("the right to pair devices leads to everything, so it stands apart", async (f) => {
+  /** sam holds one operation on all of kitshn. An owner says yes to what gives more than that. */
+  const byAnOwner = async (f: Fixture, op: string, input: object) => {
+    const asked = await f.op("sam", op, input);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(await answer(f, "kim", asked.askId)).not.toMatchObject({ ok: true });
+    expect(await answer(f, "owner", asked.askId)).toMatchObject({ ok: true });
+    expect(await f.op("sam", op, input)).toMatchObject({ ok: true });
+  };
+  scenario(
+    "the right to pair devices gives no other right, so an owner pairs one for the owners",
+    async (f) => {
+      setUp(f);
+      group(f, "helpers", "Helpers");
+      f.unshare();
+      f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
+      f.grant("kitshn", "helpers", { ops: ["device.*"] });
+      f.grant("kitshn", "sam", { ops: ["device.*"] });
+      f.sites.cloudflare = (async (method: string) =>
+        method === "GET" ? [] : { id: "cf", client_id: "pixel.access", client_secret: "SECRET" }) as never;
+      (f.site() as unknown as { deviceApp(): boolean }).deviceApp = () => true;
+      f.changed();
+      expect(power((await page(f, "member.set", set("helpers", "Helpers", ["kim"]))).lines)).toBe("");
+      await byAnOwner(f, "device.invite", { name: "Pixel", memberSetId: "owners" });
+    },
+  );
+  scenario("so does the right to undo: an owner brings back a place among the owners", async (f) => {
     setUp(f);
-    group(f, "helpers", "Helpers");
-    f.grant("kitshn", "helpers", { ops: ["device.*"] });
-    f.changed();
-    expect(power((await page(f, "member.set", set("helpers", "Helpers", ["sam"]))).lines)).not.toBe("");
-  });
-  scenario("and it does: whoever may pair devices becomes an owner without asking", async (f) => {
-    setUp(f);
-    f.grant("kitshn", "sam", { ops: ["device.*"] });
-    f.sites.cloudflare = (async (method: string) =>
-      method === "GET" ? [] : { id: "cf", client_id: "pixel.access", client_secret: "SECRET" }) as never;
-    const site = f.site() as unknown as {
-      deviceApp(): boolean;
-      publicJoin(request: Request): Promise<Response>;
-    };
-    site.deviceApp = () => true;
-    f.changed();
-    const got = await f.op("sam", "device.invite", { name: "Pixel", memberSetId: "owners" });
-    expect(got.ok, JSON.stringify(got)).toBe(true);
-    const joined = await site.publicJoin(
-      new Request("https://home.example.com/join/device", {
-        method: "POST",
-        body: JSON.stringify({ code: got.data.code }),
-      }),
-    );
-    expect(joined.status).toBe(200);
-    const pixel = { verifier: "token", externalId: "pixel.access" };
-    // The device then makes Sam an owner.
-    expect(await f.as(pixel, "member.set", ownersPlus("sam"))).toMatchObject({ ok: true });
-  });
-  scenario("so does the right to undo: somebody brings back their own place among the owners", async (f) => {
-    setUp(f);
+    f.unshare();
     addMemberEdge(f.sql, "owners", "sam");
     f.grant("kitshn", "sam", { ops: ["change.undo"] });
-    group(f, "helpers", "Helpers");
-    f.grant("kitshn", "helpers", { ops: ["change.*"] });
     f.changed();
     const gone = await f.op("jo", "member.set", ownersPlus());
-    expect(await f.op("sam", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
-    expect(power((await page(f, "member.set", set("helpers", "Helpers", ["kim"]))).lines)).toContain(
-      "everything",
-    );
+    await byAnOwner(f, "change.undo", { changeId: gone.data.changeId });
   });
   scenario("two harmless requests: an empty right, then the people", async (f) => {
     setUp(f);

@@ -1,6 +1,8 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
 // "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
+import { MAX_SMALL_BODY_BYTES } from "@kitshn/core/client";
+import { readLimited } from "../shared/read-limited.ts";
 import {
   BUILT_IN_ISSUE_KINDS,
   ISSUE_KIND_PATTERN,
@@ -41,6 +43,7 @@ import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec, typedFor } from "./asks.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import { answerableAsks } from "./ask-state.ts";
+import { notChecked } from "./commit-checks.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
@@ -88,9 +91,16 @@ export interface ParityContext {
 /** Reads answer bare JSON, like `/api/state`; actions answer `{ ok, data }`, like `PUT /api/layout`. */
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
 
-export async function readBody<S extends Schema.Decoder<unknown>>(request: Request, schema: S) {
+/** A small JSON body. None: it does not fit `schema` or passes `max`. */
+export async function readBody<S extends Schema.Decoder<unknown>>(
+  request: Request,
+  schema: S,
+  max = MAX_SMALL_BODY_BYTES,
+) {
   try {
-    return Schema.decodeUnknownOption(schema)(await request.json());
+    const bytes = await readLimited(request.body, max);
+    if (bytes === null) return Option.none();
+    return Schema.decodeUnknownOption(schema)(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
     return Option.none();
   }
@@ -890,7 +900,7 @@ function repoPush(
   );
   if (targets.length === 0) return null;
   const id = `delivery:${deliveryId}`;
-  const title = `${name} of ${cardTitle(card)} ${state === "succeeded" ? "passed" : "failed"}`;
+  const title = `${name} of ${cardTitle(card)} ${state === "succeeded" ? "passed" : notChecked(sql, deliveryId) ? "was not checked" : "failed"}`;
   return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" } };
 }
 
@@ -917,7 +927,8 @@ export function deliveryPush(
   const card = graph.cards.get(ended.subject);
   const on = card !== undefined && seesCard(graph, owner, card.id, now) ? ` on ${cardTitle(card)}` : "";
   const id = `delivery:${ended.deliveryId}`;
-  const how = ended.state === "succeeded" ? "ran" : "failed";
+  const how =
+    ended.state === "succeeded" ? "ran" : notChecked(sql, ended.deliveryId) ? "did not run" : "failed";
   return {
     targets,
     message: {

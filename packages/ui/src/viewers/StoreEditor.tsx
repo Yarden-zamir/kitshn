@@ -5,7 +5,7 @@
 // `stores.consumers` shows which app reads each key with what rules, which keys apps want here, and checks an edit or
 // a delete against every app that reads the key before it is saved.
 import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/client";
-import { capabilityConfig, previewOf } from "@kitshn/core/client";
+import { capabilityConfig, previewOf, steeringKeyNote, steersPrograms } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PluginOpRefused, resultNotice } from "../lib/plugin-op.ts";
@@ -807,6 +807,11 @@ export function StoreEditor({
         >
           {saving !== null && saving === newKey ? "Adding…" : "Add key"}
         </Button>
+        {steersPrograms(newKey) && (
+          <p className="muted" role="note">
+            {steeringKeyNote(newKey)}
+          </p>
+        )}
         {isTaken && (
           <Button size="sm" onClick={() => editTaken(newKey)}>
             Edit {newKey}

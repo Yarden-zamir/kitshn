@@ -1,3 +1,4 @@
+import { cookieParts } from "../shared/content-login.ts";
 import { MAX_INPUT_DEPTH, nestsDeeper } from "@kitshn/core/active-site";
 import { dailyLimit } from "../plan-limit.ts";
 import { offer } from "./offer.ts";
@@ -56,10 +57,7 @@ async function payload(request: Request): Promise<Body> {
   return body as Body;
 }
 function loginCookies(h: Headers) {
-  return (h.get("cookie") ?? "")
-    .split(";")
-    .map((x) => x.trim())
-    .filter((x) => x.startsWith(cookie + "="));
+  return cookieParts(h.get("cookie")).filter((x) => x.startsWith(cookie + "="));
 }
 export function hasLoginCookie(h: Headers) {
   return loginCookies(h).length !== 0;
@@ -406,7 +404,8 @@ export async function identityHttp(
     if (path === "logout") {
       // Revoking the signed assertion must work even after the handle expired.
       await s.signOut(token, passkey ? "passkey" : "admin", client.handle);
-      changed();
+      // It ends nothing of the other logins. The open maps of this person connect again, and this one cannot.
+      changed(NOTHING_ENDED);
       return client.native || passkey ? json(accepted) : setCookie(json(accepted), "");
     }
     allow(client.handle, { reason: "signed-out" });

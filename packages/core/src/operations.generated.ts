@@ -231,6 +231,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -517,6 +518,7 @@ export type AdapterOperations = {
           readonly mode: "queue" | "cancel-previous" | "drop";
           readonly limit?: number;
           readonly key?: string;
+          readonly perMachine?: number;
         };
         readonly debounce?: { readonly key?: string; readonly period: number };
         readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -567,6 +569,7 @@ export type AdapterOperations = {
           readonly mode: "queue" | "cancel-previous" | "drop";
           readonly limit?: number;
           readonly key?: string;
+          readonly perMachine?: number;
         };
         readonly debounce?: { readonly key?: string; readonly period: number };
         readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -597,6 +600,11 @@ export type AdapterOperations = {
       readonly buttons?: boolean;
       readonly commands?: globalThis.ReadonlyArray<string>;
       readonly unlimitedUploads?: boolean;
+      readonly visitorLimits?: {
+        readonly perMinute: false | number;
+        readonly perDay: false | number;
+        readonly perVisitorPerDay: false | number;
+      };
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
       readonly existingPlace?: string;
@@ -782,6 +790,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -1804,6 +1813,11 @@ export type AdapterOperations = {
             };
           };
           readonly contact?: string;
+          readonly visitorLimits?: {
+            readonly perMinute?: false | number;
+            readonly perDay?: false | number;
+            readonly perVisitorPerDay?: false | number;
+          };
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -1942,6 +1956,11 @@ export type AdapterOperations = {
             };
           };
           readonly contact?: string;
+          readonly visitorLimits?: {
+            readonly perMinute?: false | number;
+            readonly perDay?: false | number;
+            readonly perVisitorPerDay?: false | number;
+          };
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -2080,6 +2099,11 @@ export type AdapterOperations = {
             };
           };
           readonly contact?: string;
+          readonly visitorLimits?: {
+            readonly perMinute?: false | number;
+            readonly perDay?: false | number;
+            readonly perVisitorPerDay?: false | number;
+          };
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -2128,6 +2152,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -2470,6 +2495,11 @@ export type AdapterOperations = {
           };
         };
         readonly contact?: string;
+        readonly visitorLimits?: {
+          readonly perMinute?: false | number;
+          readonly perDay?: false | number;
+          readonly perVisitorPerDay?: false | number;
+        };
       };
       readonly again?: string;
     };
@@ -2794,6 +2824,7 @@ export type AdapterOperations = {
         readonly at: number;
       }>;
       readonly more: boolean;
+      readonly today: number | null;
     };
   };
   readonly "ssh-agent.identities": {
