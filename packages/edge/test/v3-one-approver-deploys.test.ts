@@ -254,11 +254,18 @@ describe("a request from before, and a newer push", () => {
           const second = await next(f);
           const late = await yes(f, "owner", first.askId);
           await f.settle();
-          expect(second.askId).toBeDefined();
-          // As before #1132, the old system keeps an older request for a Site or a Worker.
-          if (what !== "a new app") return;
+          expect(second.askId, JSON.stringify(second)).toBeDefined();
+          // Without the start in between, the old system keeps an older request for a Site or a Worker.
+          if (!start && what !== "a new app") return;
           expect(late.ok).toBe(false);
           expect(f.github.started).toEqual([]);
+          if (!start) return;
+          expect(second).toMatchObject({ identityRequest: true });
+          const page = await (await f.page("owner", first.askId!)).json<{ state: string; newer: string }>();
+          expect(page).toMatchObject({ state: "expired", newer: second.askId });
+          expect(await yes(f, "owner", second.askId)).toMatchObject({ ok: true });
+          await f.settle();
+          expect(f.github.started).toEqual(["2"]);
         },
       );
   for (const what of Object.keys(KINDS))

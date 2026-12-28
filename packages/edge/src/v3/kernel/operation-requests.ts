@@ -110,10 +110,13 @@ import {
   pauseModeOf,
   NO_ASK_HINT,
   describeAsk,
+  endOlder,
+  olderOf,
   type Describing,
   type Caller,
   type Gated,
   PAUSED_ASK_MESSAGE,
+  PROVERS_SAY,
   pageOf,
   peopleOf,
   pickApprover,
@@ -445,7 +448,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
             : {}),
         completion: "retry",
         ...(projection.window ? { alone: true } : {}),
-        ...(time ? { approversProve: PROVES } : {}),
+        ...(time || spec.provers ? { approversProve: PROVES } : {}),
+        ...(!time && spec.provers ? { provers: spec.provers as readonly MemberId[] } : {}),
         revision: "one-description",
         lent,
         readers,
@@ -513,6 +517,8 @@ export type SeveralCall = Describing & {
   readonly nearest?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
   readonly approvers?: Approvers | undefined;
+  /** Whose yes counts only with a passkey. */
+  readonly proves?: Approvers["provers"] | undefined;
   /** What a repository asked for, so that a no to it holds for its next push. */
   readonly asked?: AskedApp | undefined;
   /** Several people cannot approve it. */
@@ -546,6 +552,19 @@ export function severalWaits(hooks: OperationRequest, caller: Asking, call: Seve
     op: call.op,
     argsHash: call.hash,
   });
+}
+
+/** The new request that took the place of an older one, for whoever may read it. */
+export function newRequestFor(
+  sql: SqlStorage,
+  { spec }: { readonly spec: Parameters<typeof decodeSpec>[0] },
+  viewer: MemberId,
+): AskId | null {
+  const { newer } = decodeSpec(spec);
+  const next = newer ? operationReference(sql, newer) : null;
+  return next && (next.identity.memberId === viewer || next.review.readers.includes(viewer))
+    ? (newer as AskId)
+    : null;
 }
 
 /** The one thing that a call or its request is about: the app of a deploy, else its first target. */
@@ -763,8 +782,10 @@ export function gateSeveral(
     }
   };
   const facts = found();
+  const provers = instead ? [] : (call.proves?.(readers, call.requirements) ?? []);
   const said = {
     ...call,
+    provers,
     ...(facts ? { found: facts } : {}),
     ...(reads ? { sources: reads.sources } : {}),
     lines: [
@@ -773,6 +794,7 @@ export function gateSeveral(
         readsOf(sql, graph, { op, readers, caller: caller.memberId }, s.now()),
       ),
       ...recipeLine(op, asks),
+      ...(provers.length > 0 ? [PROVERS_SAY] : []),
     ],
     ...(call.share ? { subjects: peopleOf(call.share) } : {}),
     ...(call.wireChange
@@ -928,6 +950,11 @@ export function gateSeveral(
   if (!same) return again();
   // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
   for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
+  // So does one from before combined approvals.
+  if (isDeploy(op)) {
+    const older = { op, hash: call.hash, app: newApp?.key, on: call.requirements[0]! };
+    endOlder(sql, olderOf(sql, caller.memberId, older, s.now()), id);
+  }
   if (state === "pending")
     return {
       kind: "ask",

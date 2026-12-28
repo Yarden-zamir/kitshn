@@ -246,6 +246,36 @@ const recipe = (f: Fixture, previews: object | null) =>
     cards: { site: "site" },
   } as never);
 const USUAL = { hostname: "site-pr-{pr}.example.com" };
+describe("a read of a run of a pull request", () => {
+  const read = (f: Fixture, who: object) => f.as(who, "jobs.list", { cardId: "site" });
+  const main = { ...REPO, oidcRunId: "9" };
+  scenario("asks nobody where the share needs two people", async (f) => {
+    start(f);
+    expect(await read(f, push(1))).toMatchObject({ ok: false, error: { code: "refused" } });
+  });
+  scenario("asks one person, for that pull request alone", async (f) => {
+    start(f);
+    f.sql.exec("DELETE FROM wires WHERE id='shops'");
+    f.grant("garden", "shop", { id: "asks", asks: "owner" });
+    f.changed();
+    const asked = await read(f, push(1));
+    expect(asked, JSON.stringify(asked)).toMatchObject({
+      identityRequest: true,
+      askId: expect.any(String),
+    });
+    const lines = (await f.view("owner", asked.askId!))!.decision!.lines.map(({ text }) => text);
+    expect(lines).toContain("The code of pull request 5 gets the answer.");
+    // Another pull request and the main branch ask for themselves.
+    const others = [await read(f, push(2, 6)), await read(f, main)];
+    expect(new Set([asked, ...others].map(({ askId }) => askId)).size).toBe(3);
+    await f.approve("owner", asked.askId);
+    expect((await read(f, push(2, 6))).ok).toBe(false);
+    expect((await read(f, main)).ok).toBe(false);
+    expect(await read(f, push(1))).toMatchObject({ ok: true });
+    expect((await read(f, push(1))).ok).toBe(false);
+    expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
+  });
+});
 describe("the address of a preview whose repository needs no approval", () => {
   const at = (pr: number, hostname: string) => ({ pr, hostname });
   const lines = async (f: Fixture, askId: string) =>

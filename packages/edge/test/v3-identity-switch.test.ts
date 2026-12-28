@@ -2793,6 +2793,63 @@ describe("around the move", () => {
         expect(await push(3)).toMatchObject({ ok: true });
         expect(await push(4, 6)).toMatchObject({ ok: false, askId: expect.any(String) });
       });
+    scenario(
+      "an owner whose control needs a passkey proves it with the yes, and then the change runs",
+      async (f) => {
+        crew(f);
+        await moves(f);
+        putWire(f.sql, { ...admin, needsPasskey: true });
+        const asked = await joins(f);
+        const answer = (passkey: boolean) => f.op("ask.answer", approve(asked), { person: "owner", passkey });
+        expect(await answer(false)).toMatchObject({ ok: false });
+        expect(await answer(true)).toMatchObject({ ok: true });
+        expect(await joins(f)).toMatchObject({ ok: true });
+        expect(inCrew(f)).toBe(true);
+      },
+    );
+    scenario("an approver proves a passkey where only their own access needs one", async (f) => {
+      crew(f);
+      await moves(f);
+      person(f, "lee");
+      putWire(f.sql, { ...admin, id: "manages", who: "sam", ops: ["member.set"], asks: "lee" } as never);
+      putWire(f.sql, { ...admin, id: "lee", who: "lee", ops: ["member.set"] } as never);
+      putWire(f.sql, { ...admin, id: "lees", who: "lee", targetId: "garden", needsPasskey: true } as never);
+      const asked = await joins(f);
+      const answer = (passkey: boolean) => f.op("ask.answer", approve(asked), { person: "lee", passkey });
+      expect(await answer(false)).toMatchObject({ ok: false });
+      expect(await joins(f)).toMatchObject({ ok: false, askId: approve(asked).askId });
+      expect(await answer(true)).toMatchObject({ ok: true });
+      expect(await joins(f)).toMatchObject({ ok: true });
+      expect(inCrew(f)).toBe(true);
+    });
+    /** Crew gets more than the request says, so nobody approves that by it. */
+    const more = (f: F) => {
+      putWire(f.sql, { ...admin, id: "more", who: "crew", targetId: "garden" } as never);
+    };
+    for (const when of ["said yes before it", "had not answered yet"])
+      scenario(`an owner ${when}, and what it gives changed: the next request is a new one`, async (f) => {
+        crew(f);
+        await almost(f);
+        const old = approve(await joins(f)).askId;
+        if (when === "said yes before it")
+          expect(await f.op("ask.answer", approve({ ok: false, askId: old }))).toMatchObject({ ok: true });
+        await goesOver(f);
+        more(f);
+        const next = await joins(f);
+        const { askId } = approve(next);
+        expect(askId).not.toBe(old);
+        expect(getAsk(f.sql, askId as AskId)).toBeNull();
+        expect(inCrew(f)).toBe(false);
+        // The page of the old one leads to the new one, and nobody can approve the old one any more.
+        const page = await (
+          await f.fetchAs("owner", "/api/asks/" + old)
+        ).json<{ state: string; newer: string }>();
+        expect(page).toMatchObject({ state: "expired", newer: askId });
+        expect(await joins(f)).toMatchObject({ ok: false, askId });
+        expect(await f.op("ask.answer", approve(next))).toMatchObject({ ok: true });
+        expect(await joins(f)).toMatchObject({ ok: true });
+        expect(inCrew(f)).toBe(true);
+      });
     scenario("an off after it ends a request to an owner", async (f) => {
       crew(f);
       await moves(f);

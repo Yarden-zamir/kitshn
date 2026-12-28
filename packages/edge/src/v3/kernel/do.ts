@@ -40,6 +40,7 @@ import {
   inTime,
   type OperationRequest,
   type DeployRequests,
+  newRequestFor,
 } from "./operation-requests.ts";
 import {
   hasLoginCookie,
@@ -7185,7 +7186,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           newer:
             newer !== null && (newer.caller === memberId || readsAsk(graph, newer, memberId, now))
               ? newer.id
-              : null,
+              : newRequestFor(sql, ask, memberId),
         }),
       );
     }

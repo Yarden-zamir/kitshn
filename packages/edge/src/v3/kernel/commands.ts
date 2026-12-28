@@ -230,6 +230,14 @@ export class Command {
     this.linkedAsk = undefined;
   }
 
+  /** Nothing ran: the call only ended an older request, and `dispatch` sends it once more. */
+  sendAgain() {
+    if (this.dispatched)
+      this.sql.exec("DELETE FROM command_receipts WHERE scope=? AND id=?", this.scope, this.id);
+    this.dispatched = false;
+    this.startAnew();
+  }
+
   /** Whether an earlier try of this request made an Ask, which decides it. */
   get asked() {
     return this.linkedAsk !== undefined;
