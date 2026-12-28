@@ -36,7 +36,7 @@ import {
 } from "@kitshn/core";
 import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
 import { signedOutSince } from "./content.ts";
-import { isPerson } from "./person-gate.ts";
+import { askPerson, isPerson, loginsOf } from "./person-gate.ts";
 import { policyMap } from "../sharing/map.ts";
 import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
@@ -419,6 +419,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       } else if (!started && instead?.only) {
         // An owner says yes to what the caller could do alone. Without that, this caller may not ask an owner.
         if (!spec.requirements.every((need) => runs(graph, caller, false, need, s.now()))) return null;
+        // The closest person has to be able to decide it still.
+        const also = spec.approverHolds as readonly Requirement[] | undefined;
+        const { pending } = askPerson(graph, spec.requirements, s.now(), also);
+        if (instead.needs && !pending.every(({ approvers }) => approvers.includes(instead.who))) return null;
       } else if (!started && instead) {
         const { requirements, share, gains } = spec;
         const call = { requirements, share, gaining: gains as readonly MemberId[] | undefined };
@@ -505,6 +509,8 @@ export type SeveralCall = Describing & {
   readonly recipe?: RecipePart | undefined;
   /** The caller could do it alone, and a person has to say yes: one owner. */
   readonly asksOwner?: true | undefined;
+  /** In place of an owner: the closest person who may decide (`askPerson`). */
+  readonly nearest?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
   readonly approvers?: Approvers | undefined;
   /** What a repository asked for, so that a no to it holds for its next push. */
@@ -673,13 +679,16 @@ export function gateSeveral(
       !ask(caller.memberId, call.requirements, s.now())?.length
     )
       throw refused({ reason: "approvals-missing" });
-    instead = maintenance
-      .owners(s.now())
-      .map((who) => ({ who, only: true as const }))
-      .find(
-        (owner) =>
-          ask(caller.memberId, call.requirements, s.now(), undefined, undefined, owner)?.length === 1,
-      );
+    const { nearest } = call;
+    const owners = maintenance.owners(s.now());
+    // Whoever asks may not know who the owners are, so an owner is asked as one.
+    const able: readonly Instead[] =
+      nearest && !loginsOf(graph, nearest).every((id) => owners.includes(id))
+        ? [{ who: nearest, needs: call.requirements, only: true }]
+        : owners.map((who) => ({ who, only: true }));
+    instead = able.find(
+      (owner) => ask(caller.memberId, call.requirements, s.now(), undefined, undefined, owner)?.length === 1,
+    );
     if (!instead) throw refused({ reason: "approvals-missing" });
     readers = [instead.who];
     // One owner is enough, where no single person of the shares can give it.

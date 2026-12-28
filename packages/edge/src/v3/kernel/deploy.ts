@@ -184,6 +184,7 @@ import {
   deployWireId,
   previewWires,
 } from "./preview-access.ts";
+import { addressAsks, keepsItsAddress } from "./preview-address.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -676,6 +677,24 @@ const ONLY_A_RUN = "Only a GitHub Actions deploy of a repo stores its recipe.";
 export function deployPlugin(config: DeployPluginConfig): Plugin {
   const { sql, storage, bridge, publish } = config;
 
+  /** Throws where the preview of this app may not have this address. */
+  function claimsAddress(
+    { cardId, pr, hostname }: { readonly cardId: CardId; readonly pr: number; readonly hostname: string },
+    { memberId, passkey = false }: Pick<PluginCaller, "memberId" | "passkey">,
+    now: number,
+  ) {
+    const parent = store.getCard(sql, cardId);
+    if (parent === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    const claimant = {
+      memberId,
+      passkey,
+      op: `${DEPLOY_PLUGIN}.preview_ensure`,
+      now,
+      previewOf: cardId,
+    };
+    const edge = workloadDriver(parent) === "site" && (parent.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
+    config.validateHostnames?.(previewCardId(cardId, pr), [hostname], claimant, undefined, memberId, edge);
+  }
   function checkPrMatch(pr: number, caller: { readonly preview: boolean; readonly oidcPr?: number | null }) {
     if (!caller.preview) return;
     const tokenPr = caller.oidcPr ?? null;
@@ -856,6 +875,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const { memberId, passkey = false } = caller;
     const claimant = app ? { memberId, passkey, op: START_OP, now, previewOf: app } : undefined;
     config.validateHostnames?.(input.cardId, input.hostnames, claimant, undefined, memberId);
+    if (caller.preview) keepsItsAddress(card, input.hostnames);
     const hostProblem = hostAccessProblem(card, input.hostAccess);
     if (hostProblem !== null) throw new PluginError("refused", hostProblem);
     for (const name of Array.isArray(input.bundle["envNames"]) ? input.bundle["envNames"] : []) {
@@ -2214,6 +2234,21 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
+        asksPerson(input, caller) {
+          const { cardId, pr, hostname } = input;
+          const from = {
+            repo: callerRepo(loadGraph(sql), caller.memberId),
+            zone: config.context?.().zone ?? null,
+          };
+          const lines = addressAsks(sql, previewCardId(cardId, pr), input, from);
+          if (lines === null) return null;
+          // Nobody is asked for an address that the preview cannot have.
+          claimsAddress(input, caller, Date.now());
+          // The app that has an address there already lends nothing.
+          const claim = { cardId: null, hostnames: [hostname] };
+          const holds = config.zoneRequirements?.(claim, `${DEPLOY_PLUGIN}.preview_ensure`) ?? [];
+          return { lines, holds };
+        },
         async run(context, input) {
           checkPrMatch(input.pr, context.caller);
           const parent = store.getCard(sql, input.cardId);
@@ -2233,16 +2268,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (existingParent !== input.cardId)
               throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           }
-          const claimant = {
-            memberId: context.caller.memberId,
-            passkey: context.caller.passkey ?? false,
-            op: `${DEPLOY_PLUGIN}.preview_ensure`,
-            now: context.now,
-            previewOf: input.cardId,
-          };
-          const edge = driver === "site" && (parent.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
-          const { memberId } = claimant;
-          config.validateHostnames?.(previewId, [input.hostname], claimant, undefined, memberId, edge);
+          claimsAddress(input, context.caller, context.now);
           if (existing && existing.placeId !== parent.placeId) {
             const problem = moveProblem(sql, existing, parent.placeId);
             if (problem) throw new PluginError("refused", problem);

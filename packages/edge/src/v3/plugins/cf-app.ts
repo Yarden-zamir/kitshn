@@ -2,6 +2,7 @@
 // for its hostnames and the ops `deploy`, `assets_upload`, `teardown`, `logs` and `logs_live`.
 // `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
 import { onApprovals } from "../kernel/things.ts";
+import { keepsItsAddress } from "../kernel/preview-address.ts";
 import { eachEnds, RUNS_STAY } from "../kernel/standing-page.ts";
 import { withEvents, type Brought, type BroughtEvent } from "../kernel/brought-events.ts";
 import {
@@ -567,6 +568,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           const { vars, secrets, subscriptions, ...rest } = input;
           const { script, hostnames } = scriptOf(input.cardId);
           const next = input.hostnames ?? hostnames;
+          if (caller.preview) keepsItsAddress(config.cards.get(input.cardId), next);
           if (next.length > 0)
             config.validateHostnames?.(input.cardId, next, {
               memberId: caller.memberId,

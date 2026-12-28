@@ -1,6 +1,6 @@
 import { copiedRows } from "./copy.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
-import { publishSeed } from "./kernel.ts";
+import { publishSeed, usualPreviews } from "./kernel.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { currentProjection, expiredForReconcile } from "../src/v3/kernel/external-projection.ts";
 import { freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
@@ -198,6 +198,7 @@ async function seed() {
   const name = crypto.randomUUID();
   await runInDurableObject(testEnv.KITSHN_V3.getByName(name), (_, state) => {
     const sql = state.storage.sql;
+    usualPreviews(sql, { app: "app", docs: "docs", parent: "parent", worker: "worker" });
     for (const id of ["owner", "team", "lab"]) putRoom(sql, { id, parentRoomId: null, name: id });
     const file = (id: string, roomId: string, hostname: string | null) =>
       putCard(

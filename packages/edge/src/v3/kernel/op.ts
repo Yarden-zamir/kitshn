@@ -54,6 +54,7 @@ import {
   reviewedFor,
 } from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
+import { keepsItsAddress } from "./preview-address.ts";
 import type { RunsOn } from "./passes.ts";
 import {
   PREVIEW_OP,
@@ -2767,6 +2768,7 @@ export function severalOf(
                         callerRepo(graph, caller.memberId),
                         caller.oidcHeadRef,
                         previewGets(sql, graph, caller, call.typed, by[0]),
+                        call.asksOwner,
                       ),
                     ]) satisfies Inputs,
                   }),
@@ -3017,6 +3019,11 @@ function decideCall(
     oneUse?: boolean;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean | "asks";
+    /**
+     * An agent or a repository whose Wires cover the call asks the closest person who fully holds its target and this
+     * too. They need no passkey for it.
+     */
+    asksPerson?: readonly Requirement[];
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
     headline?: string | Headline;
@@ -3166,8 +3173,12 @@ function decideCall(
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
   const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
-    call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
-  const asked = owner ?? (personAsks ? askPerson(graph, call.requirements, now) : rule);
+    (call.personPasskey === "asks" || call.asksPerson !== undefined) &&
+    rule.verdict === "run" &&
+    !isPerson(graph, caller.memberId);
+  const person = personAsks ? askPerson(graph, call.requirements, now, call.asksPerson) : null;
+  const asked = owner ?? person ?? rule;
+  const nearest = person && call.asksPerson ? pickApprover(person.pending) : null;
   const gated =
     asked.verdict === "run" || verifies
       ? null
@@ -3178,6 +3189,7 @@ function decideCall(
             gaining: gains,
             ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
             ...(personAsks || owner ? { asksOwner: true as const } : {}),
+            ...(nearest ? { nearest } : {}),
             ...(owner ? { owner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
@@ -3224,7 +3236,7 @@ function decideCall(
   const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
-  const verdict = personAsks ? askPerson(graph, call.requirements, now) : ruled;
+  const verdict = person ?? ruled;
   if (verdict.verdict === "run") {
     if (needsPerson) throw personNeeded(call.op);
     command?.requireExactAsk(undefined);
@@ -3829,6 +3841,11 @@ async function runPrepared(
   if (already) return { result: { ok: true, data: already }, events: [] };
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const ports = portNeeds(call.requirements);
+  const alone = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
+  const person =
+    call.op.asksPerson && !covered && evaluateRule(graph, alone, now).verdict === "run"
+      ? call.op.asksPerson(call.input, pluginCaller(caller))
+      : null;
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -3866,6 +3883,7 @@ async function runPrepared(
             ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
             ...(call.op.makes ? { makes: { map: () => call.op.makes!(call.input, caller.memberId) } } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
+            ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
@@ -4387,6 +4405,7 @@ export interface Describing {
   lasting?: true;
   personPasskey?: boolean;
   personAsks?: boolean;
+  asksPerson?: readonly Requirement[] | undefined;
   owner?: true;
   after: Aftermath;
   /** Only redacted, server-computed effects. Never forward caller-provided text here. */
@@ -4535,6 +4554,7 @@ export function describeAsk(
     ...(ask.lasting ? { lasting: true } : {}),
     ...(ask.personPasskey ? { personPasskey: true } : {}),
     ...(ask.personAsks ? { personAsks: true } : {}),
+    ...(ask.asksPerson ? { approverHolds: [...ask.asksPerson] } : {}),
     ...(ask.owner ? { owner: true } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
@@ -5417,7 +5437,7 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
       ? askOwner(graph, spec.requirements, now)
       : rule
     : spec.personAsks && rule.verdict === "run"
-      ? askPerson(graph, spec.requirements, now)
+      ? askPerson(graph, spec.requirements, now, spec.approverHolds as readonly Requirement[] | undefined)
       : spec.newApp && rule.verdict === "refuse"
         ? askNewApp(graph, ask.caller as MemberId, spec, spec.newApp, now)
         : rule;
@@ -7116,6 +7136,8 @@ function execute(
       return writeMetadata(sql, writer, call, done);
     case "card.set_capability": {
       const { cardId, capability, version } = call.input;
+      if (callerSession.preview)
+        keepsItsAddress(graph.cards.get(cardId), configsHostnames([call.input.config]));
       found(store.getCard(sql, cardId), "card", cardId);
       const card = graph.cards.get(cardId);
       if (version !== undefined && version !== (card?.capabilities[capability]?.version ?? 0))

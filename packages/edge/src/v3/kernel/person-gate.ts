@@ -6,13 +6,16 @@ import {
   effectiveAudience,
   effectiveWires,
   evaluateAnswer,
-  type evaluateRule,
+  evaluateRule,
   EVERYONE_MEMBER_ID,
   getLeaf,
   isStandardVerifier,
   isActive,
   KITSHN_ROOM_ID,
+  inheritanceChain,
   leavesOf,
+  asTarget,
+  targetKey,
   roomTarget,
   type AnswerRequest,
   type Graph,
@@ -46,16 +49,41 @@ function peopleWhoHold(graph: Graph, requirement: Requirement, now: number): Mem
   return [...holders].sort((a, b) => rank(b) - rank(a) || (a < b ? -1 : 1));
 }
 
-/** The Ask of an agent whose Wires cover the call, for a call that a person decides. */
+/**
+ * The same for a call where the person closest to its target decides: whoever fully holds that by a share of it, then of
+ * its Room, and so on up to all of kitshn. Each login that can answer for them also runs what `also` names.
+ */
+function nearestWhoHold(graph: Graph, requirement: Requirement, also: readonly Requirement[], now: number) {
+  const full = { ...requirement, op: null };
+  const chain = inheritanceChain(graph, asTarget(requirement)).map(targetKey);
+  const distance = (id: MemberId) =>
+    Math.min(
+      ...effectiveAudience(graph, full, now).grants.flatMap(({ source }) => {
+        const wire = source.who === id ? graph.wires.get(source.wireId) : undefined;
+        return wire ? [chain.indexOf(targetKey(asTarget(wire)))] : [];
+      }),
+    );
+  const runs = (caller: MemberId) =>
+    evaluateRule(graph, { caller, passkey: true, requirements: also }, now).verdict === "run";
+  return peopleWhoHold(graph, full, now)
+    .filter((id) => also.length === 0 || loginsOf(graph, id).every(runs))
+    .sort((a, b) => distance(a) - distance(b));
+}
+
+/**
+ * The Ask of an agent whose Wires cover the call, for a call that a person decides. `also`: what that person needs
+ * besides, and then the closest one is asked.
+ */
 export const askPerson = (
   graph: Graph,
   requirements: readonly Requirement[],
   now: number,
+  also?: readonly Requirement[],
 ): Extract<ReturnType<typeof evaluateRule>, { verdict: "ask" }> => ({
   verdict: "ask",
   pending: requirements.map((requirement) => ({
     requirement,
-    approvers: peopleWhoHold(graph, requirement, now),
+    approvers: also ? nearestWhoHold(graph, requirement, also, now) : peopleWhoHold(graph, requirement, now),
   })),
 });
 
