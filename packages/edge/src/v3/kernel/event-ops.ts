@@ -259,7 +259,7 @@ export async function runEventOp(
   if (needsPeople) await inTime(combined?.prepare());
   const hash = sets ? await askBinding(plugins.askKey, name, rawInput) : "";
   const holds: Holds = (on, at) => combined?.holds(on, at) === true;
-  const graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
+  let graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && eventOps[name].read === undefined && eventOps[name].lowersAccess === undefined) {
     // A Pause halts dispatch: a machine claims nothing, and pending deliveries stay for after Resume.
@@ -315,8 +315,10 @@ export async function runEventOp(
         caller,
         { ...recipe, specs: aloneOf(sql, engine, caller, recipe, approved) },
         now,
-        plugins.askKey,
+        plugins,
       ));
+    // An approval gave them their machines just now.
+    if (recipe) graph = loadGraph(sql);
     /** Several people let this caller stop what somebody else set up. */
     let stops: Allowed | null = null;
     if (name === "subscriptions.end" || name === "subscriptions.delete" || name === "deliveries.cancel") {

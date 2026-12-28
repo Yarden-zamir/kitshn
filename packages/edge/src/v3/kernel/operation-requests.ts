@@ -139,6 +139,7 @@ export interface OperationRequest extends OperationHooks {
 }
 
 const MAKES_APP = "deploy.ensure_card";
+const MAKES_BUILDS = "subscriptions.replace";
 type Wanted = {
   readonly needs: readonly Requirement[];
   readonly who: MemberId | null;
@@ -386,7 +387,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (!started && instead?.only && op === MAKES_APP) {
+      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS)) {
         // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
         if (spec.requirements.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
       } else if (!started && instead && op === MAKES_APP) {
@@ -495,6 +496,8 @@ export type SeveralCall = Describing & {
   readonly recipe?: RecipePart | undefined;
   /** The caller could do it alone, and a person has to say yes: one owner. */
   readonly asksOwner?: true | undefined;
+  /** What a repository asked for, so that a no to it holds for its next push. */
+  readonly asked?: AskedApp | undefined;
   /** Several people cannot approve it. */
   readonly oneOnly?: boolean | undefined;
   /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
@@ -747,6 +750,7 @@ export function gateSeveral(
   // `oneTimeReview` said already why it cannot run. Without this, nobody would have to verify for the request.
   if (change && rests === null) throw refused({ reason: "interrupted" });
   const starts = call.run ?? call.starts;
+  const newApp = deploys?.newApp ?? call.asked;
   const lent = deploys?.lent ?? call.lent;
   const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller),
@@ -762,7 +766,7 @@ export function gateSeveral(
       ...(change && rests ? { time: { change, rests } } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
-    ...(deploys?.newApp ? { newApp: deploys.newApp } : {}),
+    ...(newApp ? { newApp } : {}),
     ...(starts
       ? {
           start: {

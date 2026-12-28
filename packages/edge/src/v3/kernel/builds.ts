@@ -1,5 +1,6 @@
 // The one request for the builds of a repository (`events/builds-ask-once`). A deploy brings the subscriptions of its
 // recipe. What they need besides the repository itself, a person gives once: machines that may run them, and keys.
+import { buildLines } from "../plugins/deploy-shows.ts";
 import {
   EVENTS_RUN,
   askBinding,
@@ -13,26 +14,40 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
+  type Said,
   type SubscriptionSpec,
 } from "@kitshn/core";
 import { readAllNeed } from "../plugins/stores.ts";
 import { repoRunOf } from "./asks.ts";
-import { appOf, newAppRefusal, newAppVerdict, severalDecide } from "./first-deploy.ts";
+import { appOfBuild, appWires, buildReads } from "./app-rights.ts";
+import { Writer } from "./changes.ts";
+import type { RecipeSubscription } from "../../../../kitshn/src/v3/recipe.ts";
+import {
+  appOf,
+  newAppRefusal,
+  newAppVerdict,
+  ownerSaidNo,
+  severalDecide,
+  type RepoApp,
+} from "./first-deploy.ts";
 import { loadGraph } from "./graph.ts";
 import {
   AskPendingSignal,
   OpFailure,
+  commit,
+  waitsForApp,
   gateDeployEnsure,
   type Caller,
   type OpOutcome,
   type PluginRun,
 } from "./op.ts";
 import { validate } from "./event-ops.ts";
-import { ownRepoId, resolveRunOn, runOnText } from "./placement.ts";
+import { knownRepo, resolveRunOn, runOnText } from "./placement.ts";
 import {
   NOT_APPROVED,
   authorizedPlaces,
   eventProblem,
+  runNeed,
   subscriberProblem,
   type Subscription,
 } from "./pubsub.ts";
@@ -56,12 +71,35 @@ function startOf({ on, where: { subject, match } }: SubscriptionSpec, repo: stri
 }
 
 /** A command or a function of the repository itself, that an event of its own app starts. */
-const isBuild = (graph: Graph, owner: MemberId, { handler, where: { subject } }: SubscriptionSpec) =>
-  handler.kind !== "op" &&
-  [subject, handler.kind === "recipe" ? handler.repo : subject].every(
-    (cardId) => typeof cardId === "string" && ownRepoId(graph, owner, cardId) !== null,
-  );
+const isBuild = (graph: Graph, owner: MemberId, spec: SubscriptionSpec) =>
+  appOfBuild(graph, owner, spec) !== null;
 
+/** What the builds of a new app need on machines and of other cards, before the app is there. */
+export function newAppBuilds(
+  graph: Graph,
+  caller: MemberId,
+  builds: readonly RecipeSubscription[],
+  may: (need: Requirement) => boolean,
+  now: number,
+): {
+  readonly machines: readonly CardId[];
+  readonly keys: readonly CardId[];
+  readonly left: readonly CardId[];
+} {
+  const found = { machines: new Set<CardId>(), keys: new Set<CardId>(), left: new Set<CardId>() };
+  const add = (to: "machines" | "keys", on: CardId, need: Requirement) => {
+    if (holdsNeed(graph, caller, need, NOT_APPROVED, now)) return;
+    found[may(need) ? to : "left"].add(on);
+  };
+  for (const { handler, runOn, secrets = [] } of builds) {
+    if (handler.kind === "op") continue;
+    const places = resolveRunOn(graph, runOn, null, "without");
+    for (const place of "places" in places ? places.places : []) add("machines", place, runNeed(place));
+    for (const id of secrets === true ? [] : secrets)
+      if (graph.cards.has(id as CardId)) add("keys", id as CardId, readAllNeed(id as CardId));
+  }
+  return { machines: [...found.machines], keys: [...found.keys], left: [...found.left] };
+}
 /** What a build needs and does not have. `has`: the machines that may run it already. */
 function gapsOf(graph: Graph, owner: MemberId, spec: SubscriptionSpec, now: number) {
   const lacks = (need: Requirement) => !holdsNeed(graph, owner, need, NOT_APPROVED, now);
@@ -70,7 +108,10 @@ function gapsOf(graph: Graph, owner: MemberId, spec: SubscriptionSpec, now: numb
   const authorized = authorizedPlaces(graph, owner, spec, now, NOT_APPROVED);
   const has = "places" in authorized ? authorized.places : [];
   return {
-    keys: (spec.secrets ?? []).filter((cardId) => graph.cards.has(cardId) && lacks(readAllNeed(cardId))),
+    keys: (spec.secrets ?? []).filter(
+      (cardId) =>
+        graph.cards.has(cardId) && lacks(readAllNeed(cardId)) && !buildReads(graph, owner, spec, cardId, now),
+    ),
     has,
     places: "places" in found ? found.places.filter((place) => !has.includes(place)) : [],
   };
@@ -87,6 +128,24 @@ export const buildsThatLack = (graph: Graph, subs: readonly Subscription[], now:
     })
     .map(({ id }) => id);
 
+/** What a build does at GitHub. */
+const releaseLines = (
+  builds: readonly Pick<SubscriptionSpec, "files" | "prerelease" | "fallback">[],
+): AskLine[] =>
+  [
+    ...builds.flatMap(({ files }) =>
+      files === undefined
+        ? []
+        : [said`Puts these files into the GitHub release of the tag: ${files.join(", ")}`],
+    ),
+    ...[...new Set(builds.flatMap(({ prerelease }) => prerelease ?? []))].map(
+      (pre) => RELEASE_SAYS[pre ? "pre" : "normal"],
+    ),
+    ...[...new Set(builds.flatMap(({ fallback }) => fallback ?? []))].map(
+      (file) => said`GitHub runs the workflow ${file} when no machine can.`,
+    ),
+  ].map(({ text }) => line.decides(text));
+
 /**
  * Asks somebody who can say yes to all of it, when the subscriptions of this deploy need a machine or a key that the
  * repository does not have. A changed command is nothing new: the approval covers the code of the repository, and so
@@ -98,7 +157,7 @@ export async function askForBuilds(
   caller: Caller,
   { source, specs }: { readonly source: string; readonly specs: readonly SubscriptionSpec[] },
   now: number,
-  askKey: PluginRun["askKey"],
+  { askKey, combined: several }: Pick<PluginRun, "askKey" | "combined">,
 ): Promise<(() => Promise<{ readonly askId: string; readonly events: OpOutcome["events"] } | null>) | null> {
   const graph = loadGraph(storage.sql);
   const run = repoRunOf(graph, caller);
@@ -163,7 +222,6 @@ export async function askForBuilds(
         ids.map((id) => names.card(id)),
         between,
       );
-    const workflows = [...new Set(builds.flatMap(({ fallback }) => fallback ?? []))];
     return [
       ...builds.map((spec) => said`Starts when ${startOf(spec, run.repo, names)}.`),
       ...(machines.length === 0
@@ -173,17 +231,73 @@ export async function askForBuilds(
             said`The code of ${run.repo} runs there as the user of kitshn, and can do what that user can. New code and other commands do not ask again.`,
           ]),
       ...(keys.length === 0 ? [] : [said`Gets all keys of: ${cards(keys, " and ")}`]),
-      ...builds.flatMap(({ files }) =>
-        files === undefined
-          ? []
-          : [said`Puts these files into the GitHub release of the tag: ${files.join(", ")}`],
-      ),
-      ...[...new Set(builds.flatMap(({ prerelease }) => prerelease ?? []))].map(
-        (pre) => RELEASE_SAYS[pre ? "pre" : "normal"],
-      ),
-      ...workflows.map((file) => said`GitHub runs the workflow ${file} when no machine can.`),
-    ].map(({ text }) => line.decides(text));
+    ]
+      .map(({ text }) => line.decides(text))
+      .concat(releaseLines(builds));
   };
+  const key = appOf(run.repoId, `builds of ${source}`);
+  // A no holds for the same builds and needs, whatever command they run.
+  const askedFor = await askBinding(askKey, `${OP} asked`, {
+    needs,
+    builds: builds.map(({ handler: _handler, recipe: _recipe, ...spec }) => spec),
+  });
+  const combined = several?.();
+  if (combined && !waitsForApp(storage.sql, memberId, OP, key)) {
+    const app: RepoApp = {
+      key,
+      run,
+      dispatched: caller.oidcEvent === "workflow_dispatch",
+      asked: askedFor,
+      creates: title,
+      text: title,
+    };
+    const held = ownerSaidNo(storage.sql, memberId, app);
+    if (held !== null) {
+      if (required) throw new OpFailure("refused", held);
+      return null;
+    }
+    const verdict = newAppVerdict(graph, memberId, needs, undefined, now);
+    const known = knownRepo(graph, run);
+    const gated = combined.gate(caller, {
+      op: OP,
+      hash: await askBinding(askKey, `${OP} builds`, { asked: askedFor, known: known.text }),
+      requirements: needs,
+      text: `${title}: ${[...machines, ...keys].join(", ")}`,
+      headline: title,
+      after: { undo: "call", access: "forever" },
+      restartsRun: true,
+      ...("owner" in verdict && verdict.owner ? { asksOwner: true as const } : {}),
+      asked: { key, asked: askedFor, runId: run.runId, attempt: run.attempt ?? 1 },
+      inputs: (names) => [
+        known,
+        ...builds.map((spec) => line.decides(said`Starts when ${startOf(spec, run.repo, names)}.`.text)),
+        ...buildLines(run.repo, { machines, keys }, names).map(({ text }) => line.change(text)),
+        ...releaseLines(builds),
+        line.change("Take it back on the card of the app, under Who has access. What runs already goes on."),
+      ],
+    });
+    if (!gated) throw new OpFailure("refused", newAppRefusal("nobody", { what: title }));
+    if (gated.kind === "ask") {
+      const { outcome } = gated;
+      if ("askId" in outcome.result) combined.askedAgain(outcome.result.askId, run.attempt ?? 1);
+      if (required) throw new AskPendingSignal(outcome);
+      return async () =>
+        "askId" in outcome.result ? { askId: outcome.result.askId, events: outcome.events } : null;
+    }
+    storage.transactionSync(() => {
+      const at = Date.now();
+      gated.use(at);
+      const current = loadGraph(storage.sql);
+      const writer = new Writer(storage.sql);
+      for (const gap of gaps) {
+        const app = appOfBuild(current, memberId, gap.spec);
+        const more = { machines: gap.places.filter((place) => machines.includes(place)), keys: gap.keys };
+        for (const wire of app ? appWires(memberId, app, more, null) : []) writer.wire(wire.id, wire);
+      }
+      commit(storage.sql, writer, memberId, `${OP} ${title}`, at, null);
+    });
+    return null;
+  }
   const ask = async () =>
     gateDeployEnsure(storage, caller, {
       askKey,
@@ -197,14 +311,10 @@ export async function askForBuilds(
       lasting: true,
       repoRun: required ? run : { ...run, done: true },
       app: {
-        key: appOf(run.repoId, `builds of ${source}`),
+        key,
         run,
         dispatched: caller.oidcEvent === "workflow_dispatch",
-        // A no holds for the same builds and needs, whatever command they run.
-        asked: await askBinding(askKey, `${OP} asked`, {
-          needs,
-          builds: builds.map(({ handler: _handler, recipe: _recipe, ...spec }) => spec),
-        }),
+        asked: askedFor,
         creates: title,
         text: title,
       },

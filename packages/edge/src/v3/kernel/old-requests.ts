@@ -6,8 +6,6 @@ import type { Caller } from "./op.ts";
 type Made = { readonly op: string; readonly newApp?: unknown };
 type By = Pick<Caller, "plugin" | "preview" | "cause" | "passkey" | "login" | "siteButton">;
 const CASES: Readonly<Record<string, (made: Made, by: By) => boolean>> = {
-  "a new app or its builds from a repository without a share: may it keep control?": ({ newApp }) =>
-    newApp !== undefined,
   "turning combined approvals on or off: goes with the move": ({ op }) => op === "identity.set",
 };
 

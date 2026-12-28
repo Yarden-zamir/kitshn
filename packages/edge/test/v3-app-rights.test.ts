@@ -6,7 +6,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { startNeed } from "../src/v3/kernel/app-rights.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { endOnce } from "../src/v3/kernel/preview-access.ts";
-import { type Fixture, approval, scenario } from "./two-approvals.ts";
+import { type Fixture, REPO, approval, scenario } from "./two-approvals.ts";
 
 const DAY = 24 * 3_600_000;
 const start = (f: Fixture, several = false) => {
@@ -103,3 +103,107 @@ for (const several of [false, true])
       expect([starts(f), onMachine(f)]).toEqual([false, []]);
     });
   });
+
+describe("the builds of a repository", () => {
+  const run = (id: number) => ({ ...REPO, oidcRunId: String(id), oidcRunAttempt: "1", oidcEvent: "push" });
+  const build = (more: object = {}) => ({
+    on: "github.tagged",
+    where: {},
+    runOn: ["attic", "zoo"],
+    handler: { kind: "command", run: "make" },
+    secrets: ["signing"],
+    ...more,
+  });
+  const begin = (f: Fixture) => {
+    start(f);
+    f.sql.exec("DELETE FROM wires WHERE id LIKE 'asks%'");
+    putCard(f.sql, card("signing", { roomId: "shed", capabilities: { values_meta: {} } }));
+    f.changed();
+  };
+  const deploy = (f: Fixture, id = 1, builds: object[] | null = [build()]) =>
+    f.as(run(id), "deploy.ensure_card", {
+      key: "app",
+      driver: "cf-worker",
+      hostnames: [],
+      ...(builds ? { builds } : {}),
+    });
+  const ID = "SELECT id FROM cards WHERE id LIKE 'app-shop%'";
+  const sync = async (f: Fixture, id: number, more: object = {}) => {
+    const { id: cardId } = f.sql.exec<{ id: string }>(ID).one();
+    const spec = {
+      ...build(more),
+      where: { subject: cardId },
+      recipe: { source: "acme/shop", name: "mac" },
+    };
+    const { data } = await f.as(run(id), "subscriptions.list", {});
+    const expected = data.subscriptions.map(({ id, version }: any) => ({ id, version }));
+    return f.as(run(id), "subscriptions.replace", { source: "acme/shop", expected, keep: [], specs: [spec] });
+  };
+  /** What the repository may do on a machine and with the keys, outside of its app. */
+  const outside = (f: Fixture) =>
+    [
+      ["attic", "exec.run"],
+      ["attic", "events.run"],
+      ["signing", "secrets.read.*"],
+    ].filter(([id, op]) => {
+      const requirements = [{ ...cardTarget(id as CardId), level: "control", op: op! } as const];
+      const call = { caller: "shop" as MemberId, passkey: false, requirements };
+      return evaluateRule(loadGraph(f.sql), call, Date.now()).verdict === "run";
+    });
+  const text = async (f: Fixture, askId: string | undefined) =>
+    (await f.view("owner", askId!))!.effects.join("\n");
+
+  scenario("one yes to the new app covers them, and gives the repository nothing else there", async (f) => {
+    begin(f);
+    const { askId } = await deploy(f);
+    const page = await text(f, askId);
+    expect(page).toContain(
+      "the code of acme/shop also runs on one of these machines: attic, zoo, as the user of kitshn",
+    );
+    expect(page).toContain("Its builds get all keys of: signing");
+    await f.approve("owner", askId);
+    expect(await deploy(f)).toMatchObject({ ok: true });
+    expect(await sync(f, 1)).toMatchObject({ ok: true, data: { changed: 1 } });
+    // Another command of the same build is nothing new.
+    const other = { handler: { kind: "command", run: "make all" } };
+    expect(await sync(f, 2, other)).toMatchObject({ ok: true, data: { changed: 1 } });
+    expect(f.requests()).toEqual(["consumed"]);
+    expect(outside(f)).toEqual([]);
+    expect(onMachine(f)).toHaveLength(3);
+    // Whoever takes the app back ends the builds too.
+    const { id } = f.sql.exec<{ id: string }>(ID).one();
+    expect(await f.op("owner", "wire.delete", { wireId: `w:${id}:deploy:shop` })).toMatchObject({ ok: true });
+    await f.settle();
+    expect(onMachine(f)).toEqual([]);
+    expect((await sync(f, 3)).ok).toBe(false);
+  });
+  scenario("once: they do not start by themselves", async (f) => {
+    begin(f);
+    const { askId } = await deploy(f);
+    expect(await text(f, askId)).toContain("and builds do not start by themselves");
+    await f.approveOnce("owner", askId!);
+    expect(await deploy(f)).toMatchObject({ ok: true });
+    expect(onMachine(f)).toEqual([]);
+  });
+  scenario("from an older command line they ask on a page of their own, and a no holds", async (f) => {
+    begin(f);
+    const first = await deploy(f, 1, null);
+    await f.approve("owner", first.askId);
+    expect(await deploy(f, 1, null)).toMatchObject({ ok: true });
+    const asked = await sync(f, 1);
+    expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+    expect(await text(f, asked.askId)).toContain("Its builds get all keys of: signing");
+    await f.op("owner", "ask.answer", { askId: asked.askId, answer: "deny" });
+    expect((await sync(f, 2)).error?.message).toContain("the owner said no to this");
+    // Something else is another question.
+    const other = await sync(f, 3, { secrets: undefined });
+    expect(other.askId).toEqual(expect.any(String));
+    await f.approve("owner", other.askId);
+    expect(await sync(f, 3, { secrets: undefined })).toMatchObject({ ok: true });
+    expect([onMachine(f).length, outside(f)]).toEqual([2, []]);
+    expect(await sync(f, 4, { secrets: undefined, handler: { kind: "command", run: "x" } })).toMatchObject({
+      ok: true,
+    });
+  });
+});

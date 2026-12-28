@@ -1055,6 +1055,12 @@ async function ensureCard(
       Object.keys(collections).some((name) => collection === undefined || collection === name)
     );
   });
+  // One yes to a new app covers what its builds need too, so its page names them.
+  const builds = inActions
+    ? Object.values(app.subscriptions ?? {}).filter(
+        ({ handler, where }) => handler.kind !== "op" && where.subject === undefined,
+      )
+    : [];
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
@@ -1065,6 +1071,7 @@ async function ensureCard(
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
     ...(uploads.length > 0 ? { uploads } : {}),
+    ...(builds.length > 0 ? { builds } : {}),
     ...(takes?.enabled && takes.create !== "control" && takes.maxTotalBytes === undefined
       ? { unlimitedUploads: true }
       : {}),

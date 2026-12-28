@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
+import { newAppBuilds } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
@@ -1149,6 +1150,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           uploads: Schema.optionalKey(
             Schema.Array(RecipeSubscription).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
           ),
+          /** The builds of its repository. Only the page of a first deploy reads them, so that one yes covers them too. */
+          builds: Schema.optionalKey(
+            Schema.Array(RecipeSubscription).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
+          ),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
@@ -1406,7 +1411,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
           // Only an app that kitshn finds itself, for a run whose token the Worker verified as a production run.
-          const { releaseDigest: _release, ...recipe } = input;
+          const { releaseDigest: _release, builds: sent, ...rest } = input;
+          // Another command of a build is nothing new: whoever says yes says it to the code of the repository.
+          const recipe = sent
+            ? { ...rest, builds: sent.map(({ handler, ...build }) => ({ ...build, kind: handler.kind })) }
+            : rest;
           const app: RepoApp | undefined =
             repoRun === undefined || input.cardId != null || caller.preview || caller.cause !== undefined
               ? undefined
@@ -1677,6 +1686,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               key,
               approvalId,
               controls,
+              builds = null,
             }: {
               readonly placeId: CardId | null;
               readonly room: ApprovedRoom | null;
@@ -1686,6 +1696,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               readonly approvalId?: AskId | undefined;
               /** Whether the deployer controls the new app for good, or may bring one deploy of it live. */
               readonly controls: "always" | "once" | "never";
+              readonly builds?: Omit<ReturnType<typeof newAppBuilds>, "left"> | null;
             },
             writeTime: number,
           ): RoomId => {
@@ -1744,10 +1755,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
             });
             if (input.driver === "site") reserveSite(sql, cardId);
-            /** The code of a service runs on its machine, so the app needs that right there too. */
-            const starts = (endsAt: number | null) => {
-              const machines = input.driver === "service" && placeId !== null ? [placeId] : [];
-              for (const wire of appWires(caller.memberId, cardId, { machines, keys: [] }, endsAt))
+            /** The code of a service runs on its machine, and that of a build on its own, so the app needs that there too. */
+            const starts = (endsAt: number | null, more?: typeof builds) => {
+              const machines = [
+                ...(input.driver === "service" && placeId !== null ? [placeId] : []),
+                ...(more?.machines ?? []),
+              ];
+              const keys = more?.keys ?? [];
+              for (const wire of appWires(
+                caller.memberId,
+                cardId,
+                { machines: [...new Set(machines)], keys },
+                endsAt,
+              ))
                 writer.wire(wire.id, wire);
             };
             // The deployer controls its new card, so later deploys pass the one rule with no Ask.
@@ -1756,7 +1776,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               writer.wire(wire.id, wire);
               starts(wire.endsAt);
             } else if (controls === "always") {
-              if (combined) starts(null);
+              if (combined) starts(null, builds);
               const deployerWire = deployWireId(cardId, caller.memberId);
               writer.wire(deployerWire, {
                 id: deployerWire,
@@ -1871,6 +1891,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   givers
                     .flatMap((id) => [...leavesOf(graph, id)])
                     .every((id) => holdsGrant(graph, id, true, { ...grant, asks: null, endsAt: null }, now));
+            const gives = (need: Requirement) =>
+              givers.every((id) =>
+                [...leavesOf(graph, id)].every(
+                  (leaf) => runs(graph, { memberId: leaf, passkey: true }, need, now).verdict === "run",
+                ),
+              );
+            const builds =
+              keeps === true && repoRun && sent
+                ? newAppBuilds(graph, caller.memberId, sent, gives, now)
+                : null;
             const key = await config.askKey();
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
             const skipped = [...unknown];
@@ -1893,6 +1923,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // What the page says about the repository, and what it gets.
               ...(known ? { known: known.text } : {}),
               keeps,
+              builds,
             });
             // The needs, the machine and the Wires come from this map.
             if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
@@ -1942,6 +1973,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     repo: repoRun !== undefined,
                     several: one === null,
                     service: input.driver === "service",
+                    builds,
                   },
                   names,
                 ),
@@ -1968,6 +2000,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   ...made,
                   ...(bare ? { wires: [] } : {}),
                   controls: keeps === "already" ? "never" : keeps && !bare ? "always" : "once",
+                  builds,
                 },
                 Date.now(),
               );

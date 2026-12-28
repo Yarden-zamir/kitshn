@@ -9,6 +9,7 @@ import {
   details,
   hostAccessText,
   inside,
+  joined,
   isRecord,
   line,
   newAppPage,
@@ -18,6 +19,7 @@ import {
   wireText,
   type AskLine,
   type AskNames,
+  type CardId,
   type ThingFacts,
   type InputLine,
   type NewApp,
@@ -176,11 +178,17 @@ export interface SettledApp extends NewApp {
   readonly lan: boolean;
   /** Whether the deployer can keep control of the new app. "already": they control its Room without an approval. */
   readonly keeps: boolean | "already";
-  readonly deployer: Parameters<typeof said>[1];
+  readonly deployer: Said;
   /** The deployer is a repository, so whoever can push to it decides what runs. */
   readonly repo: boolean;
   readonly several: boolean;
   readonly service: boolean;
+  /** What its builds get with it. `left`: nobody who says yes can give these, so the builds ask for them later. */
+  readonly builds: {
+    readonly machines: readonly CardId[];
+    readonly keys: readonly CardId[];
+    readonly left: readonly CardId[];
+  } | null;
 }
 export function settledAppLines(app: SettledApp, names: AskNames): readonly AskLine[] {
   const { opens, reaches, gets } = newAppPage(app, names);
@@ -206,14 +214,38 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
       : [
           ...(app.keeps ? keepsLines(app, names) : []),
           (app.keeps ? line.detail : line.change)(
-            `${app.keeps ? "Approve once: " : ""}kitshn makes the app and lets one deploy of it go live, within a day. No share comes from it${gets.length > 0 ? ", also none that the recipe suggests" : ""}. The next deploy asks again.`,
+            `${app.keeps ? "Approve once: " : ""}kitshn makes the app and lets one deploy of it go live, within a day. No share comes from it${gets.length > 0 ? ", also none that the recipe suggests" : ""}. The next deploy asks again${app.builds ? ", and builds do not start by themselves" : ""}.`,
           ),
         ]),
   ];
 }
 
+/** The code of an app on a machine, and the keys that its builds get, in the words of each page. */
+export function buildLines(
+  repo: Said | string,
+  { machines, keys }: { readonly machines: readonly CardId[]; readonly keys: readonly CardId[] },
+  names: AskNames,
+): readonly Said[] {
+  const cards = (ids: readonly CardId[], between: string) =>
+    joined(
+      ids.map((id) => names.card(id)),
+      between,
+    );
+  return [
+    ...(machines.length === 0
+      ? []
+      : [
+          said`Each new version of the code of ${repo} also runs on ${machines.length === 1 ? said`the machine` : said`one of these machines:`} ${cards(machines, ", ")}, as the user of kitshn, and can do what that user can. New code and other commands do not ask again.`,
+        ]),
+    ...(keys.length === 0 ? [] : [said`Its builds get all keys of: ${cards(keys, " and ")}`]),
+  ];
+}
+
 /** What a yes that lasts gives whoever deploys. */
-function keepsLines({ deployer, several, service, repo, placeId }: SettledApp, names: AskNames): AskLine[] {
+function keepsLines(
+  { deployer, several, service, repo, placeId, builds }: SettledApp,
+  names: AskNames,
+): AskLine[] {
   const machine = names.card(placeId);
   return [
     said`${deployer} gets control of this one app, for good. It deploys new versions, runs commands in it, reads its keys, shares it and removes it, without asking.`,
@@ -221,6 +253,15 @@ function keepsLines({ deployer, several, service, repo, placeId }: SettledApp, n
     ...(service
       ? [
           said`Each new version of ${repo ? said`the code of ${deployer}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`,
+        ]
+      : []),
+    ...(builds ? buildLines(deployer, builds, names) : []),
+    ...(builds && builds.left.length > 0
+      ? [
+          said`Its builds ask for these later, because whoever says yes here cannot give them: ${joined(
+            builds.left.map((id) => names.card(id)),
+            ", ",
+          )}`,
         ]
       : []),
     said`Take it back on the card of the app, under Who has access. What runs already goes on.`,
