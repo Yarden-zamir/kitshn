@@ -75,8 +75,9 @@ mkdir -p "$bin"
 if [ -n "${KITSHN_DAEMON:-}" ]; then
   cp "$KITSHN_DAEMON" "$bin/kitshn.new"
 else
-  # K-617: the release that this kitshn names, checked against its SHA256SUMS.
-  version=$(curl -fsSL "$server/join/version")
+  # K-617: the release that this kitshn names, and the checksum of each of its daemons.
+  release=$(curl -fsSL "$server/join/version?sums")
+  version=$(printf '%s\n' "$release" | head -n 1)
   case "$version" in
   [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
   *)
@@ -86,9 +87,9 @@ else
   esac
   base="https://github.com/Yarden-zamir/kitshn/releases/download/edge-$version"
   echo "Downloading the kitshn daemon of release $version"
-  # K-617: the daemon comes gzipped; SHA256SUMS names the .gz file, so the check comes before unpacking.
+  # K-617: the daemon comes gzipped, and the checksum is of the .gz file, so the check comes before unpacking.
   curl -fsSL "$base/kitshn-$os-$cpu.gz" -o "$bin/kitshn.new"
-  expected=$(curl -fsSL "$base/SHA256SUMS" | awk -v f="kitshn-$os-$cpu.gz" '$2 == f || $2 == "*" f { print $1 }')
+  expected=$(printf '%s\n' "$release" | awk -v f="kitshn-$os-$cpu.gz" '$2 == f { print $1 }')
   if command -v sha256sum >/dev/null 2>&1; then
     actual=$(sha256sum "$bin/kitshn.new" | awk '{ print $1 }')
   else
@@ -96,7 +97,7 @@ else
   fi
   if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
     rm -f "$bin/kitshn.new"
-    echo "kitshn: the daemon does not match the SHA256SUMS of release $version." >&2
+    echo "kitshn: kitshn-$os-$cpu.gz of release $version has the SHA-256 $actual, but $server names ${expected:-none for it}." >&2
     exit 1
   fi
   if ! gzip -dc "$bin/kitshn.new" > "$bin/kitshn.unpacked"; then

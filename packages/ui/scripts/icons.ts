@@ -1,5 +1,6 @@
 // Draws the icons of the installed app from `public/favicon.svg`: node scripts/icons.ts
 // `icon-*` is the favicon itself. A phone cuts `maskable` and `apple` to its own shape, so they fill the square.
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 
@@ -19,7 +20,7 @@ for (const [name, size, image] of [
   const page = await browser.newPage({ viewport: { width: size, height: size } });
   const src = `data:image/svg+xml;base64,${Buffer.from(image).toString("base64")}`;
   await page.setContent(`<body style="margin:0"><img src="${src}" width="${size}" height="${size}">`);
-  const path = new URL(`../icons/${name}.png`, import.meta.url).pathname;
+  const path = fileURLToPath(new URL(`../icons/${name}.png`, import.meta.url));
   await page.screenshot({ path, omitBackground: true });
 }
 await browser.close();
