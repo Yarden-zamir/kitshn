@@ -402,7 +402,7 @@ function wordsOf(delivery: Delivery | null, kept: Kept, wait: RunWait | null = n
   if (now.every(({ gaveBack: back }) => back === true))
     return ended(
       "cancelled",
-      "Not checked",
+      NOT_CHECKED,
       `${now.length === 0 && error !== null && saysNobody(error) ? error : gaveBack(now, "No machine was there for it.")} It has no fallback. Nothing ran, so this says nothing about the commit.`,
     );
   if (end?._tag !== "exited" || end.code === 75)
@@ -425,6 +425,10 @@ function wordsOf(delivery: Delivery | null, kept: Kept, wait: RunWait | null = n
     ? ended("failure", end.signal === null ? "Failed" : `Stopped by the signal ${end.signal}`)
     : ended("failure", `Failed with exit code ${end.code}`, end.why);
 }
+
+const NOT_CHECKED = "Not checked";
+/** Whether nothing ran for the commit, so the end of the run is no failure. */
+export const notChecked = (sql: SqlStorage, run: string) => checkView(sql, run)?.title === NOT_CHECKED;
 
 /** The same words for the Events of a card, or for the Job of one `attempt`. null: the run builds no commit. */
 export function checkView(

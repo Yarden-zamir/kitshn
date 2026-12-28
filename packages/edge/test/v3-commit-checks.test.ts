@@ -1219,10 +1219,11 @@ describe("the push of a build that ended", () => {
     expect((await pushes(object)).map(({ message }) => (message as { title: string }).title)).toEqual(says);
   });
 
-  it("comes also when no machine is there and nothing else builds it", async () => {
+  it("does not say failed when no machine is there and nothing else builds it", async () => {
     const object = await builds({ notify: "on-fail" }, false);
     await tag(object);
-    expect(await pushes(object)).toHaveLength(2);
+    const says = "release of shop was not checked";
+    expect(await pushes(object)).toMatchObject([{ message: { title: says } }, { message: { title: says } }]);
   });
 });
 

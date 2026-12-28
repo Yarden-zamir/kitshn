@@ -43,6 +43,7 @@ import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { askedAudience, askTarget, decodeSpec, typedFor } from "./asks.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import { answerableAsks } from "./ask-state.ts";
+import { notChecked } from "./commit-checks.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
@@ -892,7 +893,7 @@ function repoPush(
   );
   if (targets.length === 0) return null;
   const id = `delivery:${deliveryId}`;
-  const title = `${name} of ${cardTitle(card)} ${state === "succeeded" ? "passed" : "failed"}`;
+  const title = `${name} of ${cardTitle(card)} ${state === "succeeded" ? "passed" : notChecked(sql, deliveryId) ? "was not checked" : "failed"}`;
   return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" } };
 }
 
@@ -919,7 +920,8 @@ export function deliveryPush(
   const card = graph.cards.get(ended.subject);
   const on = card !== undefined && seesCard(graph, owner, card.id, now) ? ` on ${cardTitle(card)}` : "";
   const id = `delivery:${ended.deliveryId}`;
-  const how = ended.state === "succeeded" ? "ran" : "failed";
+  const how =
+    ended.state === "succeeded" ? "ran" : notChecked(sql, ended.deliveryId) ? "did not run" : "failed";
   return {
     targets,
     message: {
