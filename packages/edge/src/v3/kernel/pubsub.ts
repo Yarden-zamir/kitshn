@@ -1131,6 +1131,14 @@ export const visitorHandlers = (sql: SqlStorage) => [
   ...readSubscriptions(sql, "site.uploaded", "site.submitted"),
 ];
 
+/** What the code of a repository starts on machines: a command or a function, by a push, a tag or a pull request. */
+export const codeHandlers = (sql: SqlStorage) =>
+  [...readSubscriptions(sql, null)].filter(
+    ({ spec: { on, handler } }) =>
+      handler.kind !== "op" &&
+      (on === "github.pushed" || on === "github.tagged" || on === "github.pr_synced"),
+  );
+
 /** What to say of a card whose new files start nothing in its Room, or null. */
 export const missedIn = (sql: SqlStorage, graph: Graph, card: Card) =>
   uploadHandlers(sql).some((sub) => missed(graph, sub, card)) ? missedFilesText([card.id]) : null;

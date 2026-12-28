@@ -119,6 +119,7 @@ describe("webhookFact", () => {
       author: "eve",
       authorId: "99",
       headOwner: null,
+      sender: null,
     });
     expect(
       webhookFact("pull_request", pull({ repo: { id: 43, owner: { login: "mallory", id: 66 } } })),
@@ -147,6 +148,7 @@ describe("pullRequestTrusted", () => {
       author: "eve",
       authorId: "99",
       headOwner: { login: "eve", id: "99" },
+      sender: { login: overrides.author ?? "eve", id: overrides.authorId ?? "99" },
       ...overrides,
     }) as Extract<WebhookFact, { kind: "pr_synced" }>;
   const trust = { ownerIds: ["7"], defaultTrust: "same-repo" as const, trustedActors: () => [] };
@@ -187,6 +189,21 @@ describe("pullRequestTrusted", () => {
     ).toBe(true);
     // A branch of the repo itself has no other owner to ask.
     expect(pullRequestTrusted(fact({ fork: false, headOwner: null }), trust, null)).toBe(true);
+  });
+
+  it("needs whoever pushed to pass as well as the author", () => {
+    const strict = { previewTrust: "strict" as const, trustedActors: ["bob"] };
+    const ann = { fork: false, author: "ann", authorId: "1" };
+    const by = (login: string, policy: Parameters<typeof pullRequestTrusted>[2]) =>
+      pullRequestTrusted(fact({ ...ann, sender: { login, id: "5" } }), trust, policy);
+    expect(by("ann", strict)).toBe(true);
+    expect(by("bob", strict)).toBe(true);
+    expect(by("eve", strict)).toBe(false);
+    expect(by("shop-app[bot]", strict)).toBe(false);
+    // Everybody who can push to the repository passes by default, except whom the card blocks.
+    expect(by("eve", null)).toBe(true);
+    expect(by("eve", { blockedActors: ["eve"] })).toBe(false);
+    expect(pullRequestTrusted(fact({ ...ann, sender: null }), trust, null)).toBe(false);
   });
 
   it("applies DEPLOY_PREVIEW_TRUST=strict also with no owner ids", () => {

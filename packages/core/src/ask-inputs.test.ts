@@ -39,6 +39,7 @@ const names: AskNames = {
   proxies: () => [],
   machineOf: () => null,
   onMachine: () => false,
+  builds: () => [],
   repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => null,
   starts: () => [],

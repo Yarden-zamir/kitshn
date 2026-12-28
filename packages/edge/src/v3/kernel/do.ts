@@ -1541,7 +1541,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker: one GitHub webhook delivery that the Worker proved with its signature (K-2118). It publishes the
    * fact as a typed event about each card that the repo of the delivery deploys or that is linked to it: by the numeric
    * id only, so a rename, a transfer or a new repo with an old name reaches no card. A pull request says whether its
-   * author passes the trust rules of that card, else those of another card that is linked to the repo. The delivery id
+   * author and whoever pushed pass the trust rules of that card, else those of another card that is linked to the repo. The delivery id
    * of GitHub is the event id, so a redelivery reaches no subscriber twice. Returns the cards that it reached and the
    * deliveries that it wrote.
    */
@@ -1607,6 +1607,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   headSha: fact.headSha,
                   fork: fact.fork,
                   author: fact.author,
+                  ...(fact.sender && { sender: fact.sender.login }),
                   trusted: pullRequestTrusted(
                     fact,
                     this.authorTrust(),
@@ -1622,7 +1623,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The trust rules of kitshn for the author of a pull request (K-2118): `DEPLOY_PREVIEW_TRUST` and
+   * The trust rules of kitshn for the people of a pull request (K-2118): `DEPLOY_PREVIEW_TRUST` and
    * `DEPLOY_TRUSTED_ACTORS` apply also on a kitshn with no `DEPLOY_OWNER_IDS`, where the preview gate is off.
    */
   protected authorTrust(): AuthorTrust | null {

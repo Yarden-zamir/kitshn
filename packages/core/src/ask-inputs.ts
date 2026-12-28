@@ -163,6 +163,8 @@ export interface AskNames {
   hostnames(cardId: string): readonly string[];
   /** The addresses that the card holds outside of this capability. */
   hostnamesElsewhere(cardId: string, capability: string): readonly string[];
+  /** The machines where a push to the repository of the card starts a command or a function. */
+  builds(cardId: string): readonly Said[];
   /**
    * The settings of a repository (`owner/name` in lower case, or "" for the one that the card names), and the other cards
    * that have them. `settings`: null for one that no card names. `hidden`: how many of these cards not all readers see.
