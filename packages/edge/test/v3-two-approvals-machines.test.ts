@@ -1681,7 +1681,7 @@ describe("a new app under a share that needs two approvals", () => {
       expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
       // An owner alone is asked for the other machine.
       const page = (await f.view("owner", asked.askId!))!;
-      expect(page.effects.join("\n")).toContain("also runs on the machine attic");
+      expect(page.effects.join("\n")).toContain("is built on the machine attic, as the user of kitshn");
       expect(page.rows).toHaveLength(1);
       expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
       const several = await f.run("5", FILES, build(["box"]));

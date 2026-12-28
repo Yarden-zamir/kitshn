@@ -32,10 +32,12 @@ describe("a repository without a share", () => {
     const { askId } = await deploy(f);
     expect([old(f), f.requests()]).toEqual([0, [null]]);
     const page = (await f.view("owner", askId!))!;
+    expect(page.decision!.headline).toBe("New app from acme/shop");
     const text = page.effects.join("\n");
     expect(text).toContain("has no app here yet. Check that the name is yours.");
     expect(text).toContain("acme/shop gets control of this one app, for good. It deploys new versions");
-    expect(text).toContain("Take it back on the card of the app, under Who has access.");
+    expect(text).toContain("Everyone who can push to acme/shop can do all of this.");
+    expect(text).toContain("Approve: for good. Take it back on the card of the app, under Who has access.");
     expect((await f.view("jo", askId!))?.rows ?? []).toEqual([]);
     expect((await deploy(f)).askId).toBe(askId);
     expect(await f.approve("owner", askId)).toEqual({ accepted: true });
@@ -103,7 +105,9 @@ const steps = async (f: Fixture) => {
 scenario("once: one deploy goes live, no share stays, and the next deploy asks", async (f) => {
   start(f);
   const { askId } = await deploy(f);
-  expect((await f.view("owner", askId!))!.effects.join("\n")).toContain("Approve once: kitshn makes the app");
+  expect((await f.view("owner", askId!))!.effects.join("\n")).toContain(
+    "Approve once: makes the app and lets one",
+  );
   await f.approveOnce("owner", askId!);
   expect(await deploy(f)).toMatchObject({ ok: true });
   expect([made(f), await steps(f)]).toEqual([1, [true, true, false]]);

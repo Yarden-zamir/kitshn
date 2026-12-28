@@ -9,7 +9,7 @@ import { WebInbox } from "../ask/WebInbox.tsx";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { RequestInbox } from "../ask/RequestInbox.tsx";
 import { capital } from "../ask/consequences.ts";
-import { askedBy, namesOf, requestWords, waitsFor } from "../ask/RequestPrompt.tsx";
+import { askedBy, namesOf, titleOf, waitsFor } from "../ask/RequestPrompt.tsx";
 import { RequestText } from "../ask/RequestText.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
@@ -86,7 +86,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
       account: true,
       by: item.caller,
       name: namesOf(item).caller,
-      title: `${requestWords(item)} ${namesOf(item).target}`,
+      title: titleOf(item),
       until: item.expiresAt,
     })),
   ].sort((a, b) => b.until - a.until);
@@ -128,7 +128,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
                     onClick={() => pick({ id: item.id, account: true })}
                   >
                     <span>
-                      <RequestText value={`${requestWords(item)} ${namesOf(item).target}`} />
+                      <RequestText value={titleOf(item)} />
                       <small className="muted">
                         <RequestText value={waitsFor(item)} />
                       </small>

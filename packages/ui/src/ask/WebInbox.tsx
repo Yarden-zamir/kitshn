@@ -9,7 +9,7 @@ import { identityLogin, OpTransportError } from "../lib/op.ts";
 import { holdWhile } from "../lib/reload.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
-import { namesOf, requestWords, validThrough } from "./RequestPrompt.tsx";
+import { titleOf, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 import { takeBack } from "./TakeBack.tsx";
 import { Identity, check, passkeyLogin, type Device, reasonFor } from "./identity.ts";
@@ -217,7 +217,7 @@ function Connected({
           show({
             action: response.action,
             signal: active,
-            operation: `${requestWords(request)} ${namesOf(request).target}`,
+            operation: titleOf(request),
             resolve,
             reject: () => attempt.abort(),
             access,

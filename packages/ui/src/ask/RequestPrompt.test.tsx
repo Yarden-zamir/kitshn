@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
 import type { Proposal } from "./identity-sharing.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
-import { askedBy, RequestPrompt, requestWords, waitsFor } from "./RequestPrompt.tsx";
+import { askedBy, RequestPrompt, requestWords, titleOf, waitsFor } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
 
 const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
@@ -650,6 +650,35 @@ it("approves a new app once, or for good", async () => {
   expect(answered.mock.calls).toEqual([
     [{ requestId: request.id, rowId: "me", nonce: "n", action: "approve", without: "shares" }],
   ]);
+});
+it("says what each answer does below the warnings, until somebody approved it once", () => {
+  const made = newApp();
+  const lines = [
+    { text: "acme/shop gets control.", kind: "power" as const },
+    { text: "Approve: for good.", kind: "choice" as const },
+  ];
+  const decision = { ...made.decision!, headline: "New app from acme/shop", lines };
+  const boxes = (view: RequestView) => {
+    const { unmount } = render(<RequestPrompt request={view} onClose={() => {}} onRespond={vi.fn()} />);
+    const found = screen
+      .getAllByRole("region")
+      .map((each) => [each.getAttribute("aria-label"), each.querySelector("strong")?.textContent]);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("New app from acme/shop");
+    unmount();
+    return found.filter(([name]) => name === "More than it seems" || name === "Your choice");
+  };
+  expect(boxes({ ...made, decision })).toEqual([
+    ["More than it seems", undefined],
+    ["Your choice", "Approve:"],
+  ]);
+  const once = newApp({ answered: true, without: "shares" });
+  expect(boxes({ ...once, decision })).toEqual([["More than it seems", undefined]]);
+  expect(titleOf({ ...made, decision })).toBe("New app from acme/shop");
+});
+it("says how long the yes to a preview lasts", () => {
+  const view = { ...newApp({}, "none"), op: "deploy.preview_ensure" };
+  render(<RequestPrompt request={view} onClose={() => {}} onRespond={vi.fn()} />);
+  screen.getByText("Until the preview goes");
 });
 it("offers two ways to say yes only where one can last, and says who said once", () => {
   const only = (view: RequestView) => {

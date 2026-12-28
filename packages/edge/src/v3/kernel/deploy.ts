@@ -235,6 +235,13 @@ import {
   knownRepo,
 } from "./placement.ts";
 
+/** The name of a new card: the repository, and the key of the app where it has several. */
+function titleOf(repo: string | null, key: string): string {
+  if (repo === null) return key.slice(0, 120);
+  const name = repo.split("/")[1] ?? repo;
+  return (key === "app" ? name : `${name} ${key}`).slice(0, 120);
+}
+
 export const DEPLOY_PLUGIN = "deploy";
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Hostname = Schema.String.check(
@@ -1724,9 +1731,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge);
             const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
             if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
-            const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
-            const title =
-              repoName === null ? input.key : input.key === "app" ? repoName : `${repoName} ${input.key}`;
             const workload: JsonObject = {
               driver: input.driver,
               status: "online",
@@ -1747,7 +1751,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               id: cardId,
               placeId,
               roomId: placed,
-              name: title.slice(0, 120),
+              name: titleOf(repo, input.key),
               icon: null,
               notes: "",
               links: [],
@@ -1938,9 +1942,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ...(asks === null ? [] : [asks]),
               ]),
               after: { undo: "call", access: wires.length > 0 || keeps === true ? "forever" : "none" },
+              headline: ({ member }) =>
+                said`New app ${repoRun ? said`from ${member(caller.memberId)}` : input.key}`.text,
               text: (names) =>
                 `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
               inputs: (names) => [
+                line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
+                line.decides(said`Its Room: ${names.room(roomId)}`.text),
                 ...(known ? [known] : []),
                 ...settledAppLines(
                   {

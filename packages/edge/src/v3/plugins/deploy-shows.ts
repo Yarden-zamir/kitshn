@@ -213,16 +213,20 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
         ]
       : [
           ...(app.keeps ? keepsLines(app, names) : []),
-          (app.keeps ? line.power : line.change)(
-            `${app.keeps ? "Approve once: " : ""}kitshn makes the app and lets one deploy of it go live, within a day. No share comes from it${gets.length > 0 ? ", also none that the recipe suggests" : ""}. The next deploy asks again${app.builds ? ", and builds do not start by themselves" : ""}.`,
+          line.choice(
+            `Approve once: makes the app and lets one deploy go live within a day. It gives no shares${app.builds ? " and starts no builds" : ""}.`,
           ),
         ]),
   ];
 }
 
+/** How somebody takes a yes that lasts back. */
+export const FOR_GOOD = line.choice(
+  "Approve: for good. Take it back on the card of the app, under Who has access. What runs already goes on.",
+);
+
 /** The code of an app on a machine, and the keys that its builds get, in the words of each page. */
 export function buildLines(
-  repo: Said | string,
   { machines, keys }: { readonly machines: readonly CardId[]; readonly keys: readonly CardId[] },
   names: AskNames,
 ): readonly Said[] {
@@ -235,7 +239,7 @@ export function buildLines(
     ...(machines.length === 0
       ? []
       : [
-          said`Each new version of the code of ${repo} also runs on ${machines.length === 1 ? said`the machine` : said`one of these machines:`} ${cards(machines, ", ")}, as the user of kitshn, and can do what that user can. New code and other commands do not ask again.`,
+          said`Each new version is built on ${machines.length === 1 ? said`the machine` : said`one of these machines:`} ${cards(machines, ", ")}, as the user of kitshn. Its code can do there what that user can.`,
         ]),
     ...(keys.length === 0 ? [] : [said`Its builds get all keys of: ${cards(keys, " and ")}`]),
   ];
@@ -248,24 +252,27 @@ function keepsLines(
 ): AskLine[] {
   const machine = names.card(placeId);
   return [
-    said`${deployer} gets control of this one app, for good. It deploys new versions, runs commands in it, reads its keys, shares it and removes it, without asking.`,
-    ...(several ? [said`After this, ${deployer} deploys this app without asking any of you.`] : []),
-    ...(service
-      ? [
-          said`Each new version of ${repo ? said`the code of ${deployer}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`,
-        ]
-      : []),
-    ...(builds ? buildLines(deployer, builds, names) : []),
-    ...(builds && builds.left.length > 0
-      ? [
-          said`Its builds ask for these later, because whoever says yes here cannot give them: ${joined(
-            builds.left.map((id) => names.card(id)),
-            ", ",
-          )}`,
-        ]
-      : []),
-    said`Take it back on the card of the app, under Who has access. What runs already goes on.`,
-  ].map(({ text }) => line.power(text));
+    ...[
+      said`${deployer} gets control of this one app, for good. It deploys new versions, runs commands in it, reads its keys, shares it and removes it, without asking.`,
+      ...(repo ? [said`Everyone who can push to ${deployer} can do all of this.`] : []),
+      ...(several ? [said`After this, ${deployer} deploys this app without asking any of you.`] : []),
+      ...(service
+        ? [
+            said`Each new version of ${repo ? said`the code of ${deployer}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`,
+          ]
+        : []),
+      ...(builds ? buildLines(builds, names) : []),
+      ...(builds && builds.left.length > 0
+        ? [
+            said`Its builds ask for these later, because whoever says yes here cannot give them: ${joined(
+              builds.left.map((id) => names.card(id)),
+              ", ",
+            )}`,
+          ]
+        : []),
+    ].map(({ text }) => line.power(text)),
+    FOR_GOOD,
+  ];
 }
 
 interface BundleCall {

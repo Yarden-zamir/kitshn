@@ -17,6 +17,7 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
+  type Said,
 } from "@kitshn/core";
 import { getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
@@ -114,8 +115,17 @@ export const approvedNote = (
       : { approvedRun: runOf(caller), approvedFor: caller.memberId };
 /** In place of a run: the approval is for all runs of the pull request. */
 const WHOLE = "pull-request";
-/** What the page says about whose code runs, and about the next pushes. */
-export const previewSays = (repo: string | null, branch: string | null | undefined) => [
+/** What the page says about whose code runs, where, with which keys, and about the next pushes. */
+export const previewSays = (
+  repo: string | null,
+  branch: string | null | undefined,
+  gets: {
+    readonly machine: Said | null;
+    readonly containers: boolean;
+    readonly all: readonly Said[];
+    readonly some: readonly Said[];
+  },
+) => [
   ...(repo === null
     ? []
     : [
@@ -124,10 +134,23 @@ export const previewSays = (repo: string | null, branch: string | null | undefin
             .text,
         ),
       ]),
+  ...(gets.machine
+    ? [
+        line.power(
+          (gets.containers
+            ? said`Each push is built and runs on the machine ${gets.machine}, in containers.`
+            : said`Each push runs on the machine ${gets.machine}.`
+          ).text,
+        ),
+      ]
+    : []),
+  ...(gets.all.length > 0 ? [line.power(said`Its code can get all keys of: ${gets.all}`.text)] : []),
+  ...(gets.some.length > 0 ? [line.power(said`Its code can get some keys of: ${gets.some}`.text)] : []),
   line.power(
     "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
   ),
-  line.power("Approve once: only this push goes live. The next one asks again."),
+  line.choice("Approve: for this pull request, until its preview goes."),
+  line.choice("Approve once: only this push."),
 ];
 /** The name of this among what lasts on the approvals of a request (standing.ts). */
 const PREVIEW_PART = "preview";
@@ -185,6 +208,8 @@ export function approvedBefore(
     !byEvent(caller) &&
     wire !== undefined &&
     isActive(wire, now) &&
+    // The page named where it runs, and the app can be elsewhere now.
+    card.placeId === graph.cards.get(previewOf(card) as CardId)?.placeId &&
     // Another address is another preview for whoever said yes.
     cardHostnames(card).join() === hostname
     ? { approvedRun: WHOLE, approvedFor: caller.memberId, approvedBy }

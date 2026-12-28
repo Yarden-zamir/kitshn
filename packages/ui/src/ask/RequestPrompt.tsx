@@ -146,8 +146,15 @@ export function waitsFor({ rows, state, login, originDevice }: RequestView) {
     : "Everybody approved. Do the same again on the map.";
 }
 
+/** The same as text. A new app has no name on the map yet, so its sentence names it. */
+export const titleOf = (request: RequestView) =>
+  (request.op === NEW_APP && request.decision?.headline) ||
+  `${requestWords(request)} ${namesOf(request).target}`;
+const NEW_APP = "deploy.ensure_card";
+
 /** What the request does, in a few words. */
 export function RequestTitle({ request }: { readonly request: RequestView }) {
+  if (request.op === NEW_APP) return <RequestText value={titleOf(request)} />;
   return (
     <>
       {requestWords(request)} <RequestText value={namesOf(request).target} />
@@ -232,7 +239,10 @@ function Review(props: RequestPromptProps) {
     }
   }
 
-  const written = decisionOf(request);
+  const bare = request.rows.find((row) => row.without === "shares");
+  const all = decisionOf(request);
+  // Nobody can choose any more once one approver said once.
+  const written = bare ? { ...all, lines: all.lines.filter(({ kind }) => kind !== "choice") } : all;
   const local = (text: string) => endsIn(text, localTimeZone());
   const sent = {
     ...written,
@@ -257,13 +267,16 @@ function Review(props: RequestPromptProps) {
         }
       : {}),
   };
-  const bare = request.rows.find((row) => row.without === "shares");
   const leftOut = saidOnce(request, ended !== null);
+  /** A yes can last, or be for once. Once one approver said once, it is that for everybody. */
+  const lasts = canSayOnce(request) && !bare;
   // kitshn leaves it out for a caller who may not see all of the request. It warns only those who decide.
   const access =
     props.onTakeBack && decision.access === null
       ? null
-      : accessText(bare ? "none" : decision.access, request.op);
+      : request.op === "deploy.preview_ensure" && lasts
+        ? "Until the preview goes"
+        : accessText(bare ? "none" : decision.access, request.op);
   const more = detailsOf(decision);
   const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
@@ -279,8 +292,6 @@ function Review(props: RequestPromptProps) {
   const stands = hasRows(decision)
     ? decision.things!.some(({ group }) => group === "runs")
     : differsOf(decision).lines.length > 0;
-  /** A yes can last, or be for once. Once one approver said once, it is that for everybody. */
-  const lasts = canSayOnce(request) && !bare;
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
@@ -348,7 +359,7 @@ function Review(props: RequestPromptProps) {
       whyFrom={request.app ? plain(namesOf(request).caller) : null}
       pills={
         <>
-          {!whole && (
+          {!whole && request.op !== NEW_APP && (
             <Pill icon="card">
               <RequestText value={namesOf(request).target} />
             </Pill>
@@ -499,7 +510,7 @@ function Review(props: RequestPromptProps) {
       actions={rows.flatMap((row) => [
         ...row.choices.map((action) => ({
           label:
-            action === "approve" && (stands || lasts)
+            action === "approve" && (stands || lasts || request.op === "subscriptions.replace")
               ? "Approve"
               : action === "approve" && minutes !== null
                 ? `Approve for ${time}`

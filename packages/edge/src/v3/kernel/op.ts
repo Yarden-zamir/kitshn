@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { keysOfPreviews } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
@@ -212,6 +213,7 @@ import {
   type AskLine,
   type AskTemplate,
   UNSTATED,
+  workloadDriver,
   afterOf,
   line,
   isPlaceCard,
@@ -2623,6 +2625,20 @@ export const withPage = (
     }
   });
 
+/** Where the code of a pull request runs, unless that is Cloudflare, and the cards whose keys it can get. */
+function previewGets(sql: SqlStorage, graph: Graph, { memberId }: Caller, input: unknown, names: AskNames) {
+  const app = graph.cards.get((input as { readonly cardId: CardId }).cardId);
+  const placeId = app?.placeId;
+  const { all, some } = keysOfPreviews(sql, graph, memberId, Date.now());
+  const called = (ids: readonly CardId[]) => ids.map((id) => names.card(id));
+  return {
+    machine: placeId && placeId !== PLACE_EDGE_ID ? names.card(placeId) : null,
+    containers: app !== undefined && workloadDriver(app) === "compose",
+    all: called(all),
+    some: called(some),
+  };
+}
+
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(
   sql: SqlStorage,
@@ -2675,7 +2691,11 @@ export function severalOf(
                   ...(op === PREVIEW_OP && {
                     inputs: ((...by) => [
                       ...(call.inputs?.(...by) ?? []),
-                      ...previewSays(callerRepo(graph, caller.memberId), caller.oidcHeadRef),
+                      ...previewSays(
+                        callerRepo(graph, caller.memberId),
+                        caller.oidcHeadRef,
+                        previewGets(sql, graph, caller, call.typed, by[0]),
+                      ),
                     ]) satisfies Inputs,
                   }),
                   restartsRun: true,
@@ -3433,6 +3453,9 @@ async function runPrepared(
       : rule.verdict === "ask" && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;
+  const { cardId: app, pr } = isRecord(call.input) ? call.input : {};
+  // The page of a preview names the machine.
+  const place = combined && name === PREVIEW_OP ? store.getCard(storage.sql, app as CardId)?.placeId : null;
   const hash = await askBinding(
     plugins.askKey,
     text,
@@ -3440,10 +3463,9 @@ async function runPrepared(
       ? { plan: deploy.plan, live: deploy.live }
       : name === PREVIEW_OP
         ? // Each push sends the same input.
-          { input: rawInput, run: runOf(caller) }
+          { input: rawInput, run: runOf(caller), ...(place ? { place } : {}) }
         : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
   );
-  const { cardId: app, pr } = isRecord(call.input) ? call.input : {};
   const sameCall = deploy?.plan
     ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
     : name === PREVIEW_OP

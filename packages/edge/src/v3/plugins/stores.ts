@@ -4,6 +4,7 @@
 // the typed env of an app from the cards that hold its keys (K-808). A pull request preview (section 2.4) gets a key
 // only when the card allows previews (`values_meta`), or its preview override value.
 import {
+  previewOf,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   SECRET_KEY_PATTERN,
@@ -58,7 +59,7 @@ import {
   storeConsumers,
   type StoreView,
 } from "../shared/store-env.ts";
-import type { StoreValue } from "../db/store.ts";
+import { keyKindsOfAll, type StoreValue } from "../db/store.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -282,6 +283,29 @@ const runsFor =
         previewProblem(graph, { ...caller, memberId }, "stores.env", target.targetId, now) === null)
     );
   };
+
+/**
+ * The cards whose keys the code of a pull request can get now, without a question: by the shares of its repository, and
+ * by what each card allows previews. `all`: each key of the card.
+ */
+export function keysOfPreviews(sql: SqlStorage, graph: Graph, memberId: MemberId, now: number) {
+  const runs = runsFor(graph, { memberId, preview: true }, now);
+  const found = { all: [] as CardId[], some: [] as CardId[] };
+  for (const [cardId, rows] of Map.groupBy(keyKindsOfAll(sql), (row) => row.cardId as CardId)) {
+    const card = graph.cards.get(cardId);
+    if (!card || previewOf(card) !== null) continue;
+    const own = rows.filter(({ key }) => !key.startsWith(PREVIEW_PREFIX));
+    const config = capabilityConfig(card, "values_meta");
+    const meta = config === null ? {} : Schema.decodeUnknownSync(ValuesMetaConfig)(config);
+    const got = own.filter(
+      ({ key, encrypted }) =>
+        runs(cardTarget(card.id), "control", readOp(encrypted, key)) &&
+        (allowsPreview(meta, key) || rows.some((row) => row.key === overrideKey(key))),
+    );
+    if (got.length > 0) found[got.length === own.length ? "all" : "some"].push(card.id);
+  }
+  return found;
+}
 
 /** A copy without its recovery key keeps the name of a secret and an empty text in place of its value (kernel/return.ts). */
 const lostValue = (row: StoreValue | null) => row !== null && row.encrypted && row.value === "";

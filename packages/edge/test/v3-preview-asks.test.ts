@@ -1,8 +1,9 @@
 // The preview of a pull request whose app needs approvals, with combined approvals on. One yes covers the pull request, and
 // "once" covers one push.
 import { describe, expect } from "vitest";
-import { evaluateRule, type CardId, type MemberId } from "@kitshn/core";
-import { putWire } from "../src/v3/db/store.ts";
+import { evaluateRule, type CardId, type JsonObject, type MemberId } from "@kitshn/core";
+import { getCard, putCard, putValue, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { type Answer, type Fixture, REPO, TWO, approval, scenario } from "./two-approvals.ts";
 
@@ -43,6 +44,78 @@ const start = (f: Fixture, requirements = TWO) => {
   });
   f.changed();
 };
+scenario("the page names the machine, and the cards whose keys the pull request can get", async (f) => {
+  start(f);
+  const vault = (id: string, more: JsonObject = {}) => {
+    putCard(f.sql, {
+      ...card(id, { roomId: "shed", capabilities: { values_meta: more } }),
+      name: `${id} keys`,
+    });
+    for (const key of ["A", "B"]) putValue(f.sql, { cardId: id, key, value: "x", encrypted: true });
+    f.grant(id, "shop", { id: `reads-${id}`, targetKind: "card", ops: ["secrets.read.*"] });
+  };
+  vault("open");
+  vault("half", { keys: { B: { allowInPreviews: false } } });
+  vault("closed", { allowInPreviews: false });
+  vault("private");
+  f.sql.exec("DELETE FROM wires WHERE id='reads-private'");
+  putCard(f.sql, card("studio", { roomId: "shed", capabilities: { place: { name: "studio" } } }));
+  const page = async (pr: number) => {
+    f.changed();
+    const { askId } = await ensure(f, push(pr, pr), { pr, hostname: `site-pr-${pr}.example.com` });
+    return (await f.view("owner", askId!))!.decision!;
+  };
+  const texts = ({ lines }: Awaited<ReturnType<typeof page>>, kind: string) =>
+    lines.filter((each) => each.kind === kind).map(({ text }) => text);
+  const power = texts(await page(5), "power");
+  expect(power).toContain("Its code can get all keys of: open");
+  expect(power).toContain("Its code can get some keys of: half");
+  expect(power.join()).not.toMatch(/closed|private|machine/);
+  f.sql.exec("UPDATE cards SET place_id='studio' WHERE id='site'");
+  const moved = await page(6);
+  expect(texts(moved, "power")).toContain("Each push runs on the machine studio.");
+  putCard(f.sql, {
+    ...card("site", {
+      roomId: "garden",
+      capabilities: { workload: { driver: "compose", status: "online", hostnames: [] } },
+    }),
+    placeId: "studio",
+  });
+  expect(texts(await page(7), "power")).toContain(
+    "Each push is built and runs on the machine studio, in containers.",
+  );
+  expect(texts(moved, "choice")).toEqual([
+    "Approve: for this pull request, until its preview goes.",
+    "Approve once: only this push.",
+  ]);
+});
+scenario("an app that goes to a machine takes no preview there without a new yes", async (f) => {
+  start(f);
+  putCard(f.sql, card("studio", { roomId: "shed", capabilities: { place: { name: "studio" } } }));
+  const { askId } = await ensure(f);
+  const move = (to: string | null) => {
+    putCard(f.sql, { ...getCard(f.sql, "site")!, placeId: to });
+    f.changed();
+  };
+  const from = getCard(f.sql, "site")!.placeId;
+  await f.approve("owner", askId);
+  await f.approve("jo", askId);
+  // Before the push that they approved, and after it.
+  move("studio");
+  expect((await ensure(f)).ok).toBe(false);
+  move(from);
+  const again = await ensure(f);
+  if (!again.ok) {
+    await f.approve("owner", again.askId);
+    await f.approve("jo", again.askId);
+    expect(await ensure(f)).toMatchObject({ ok: true });
+  }
+  expect(await ensure(f, push(2))).toMatchObject({ ok: true });
+  move("studio");
+  const asks = await ensure(f, push(3));
+  expect(asks.ok).toBe(false);
+  expect((await f.view("owner", asks.askId!))!.effects).toContain("Each push runs on the machine studio.");
+});
 const old = (f: Fixture) => f.sql.exec("SELECT 1 FROM asks").toArray().length;
 
 for (const requirements of [TWO, [approval("jo")]])

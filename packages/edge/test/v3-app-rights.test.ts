@@ -159,9 +159,7 @@ describe("the builds of a repository", () => {
     begin(f);
     const { askId } = await deploy(f);
     const page = await text(f, askId);
-    expect(page).toContain(
-      "the code of acme/shop also runs on one of these machines: attic, zoo, as the user of kitshn",
-    );
+    expect(page).toContain("is built on one of these machines: attic, zoo, as the user of kitshn");
     expect(page).toContain("Its builds get all keys of: signing");
     await f.approve("owner", askId);
     expect(await deploy(f)).toMatchObject({ ok: true });
@@ -239,7 +237,7 @@ describe("the builds of a repository", () => {
   scenario("once: they do not start by themselves", async (f) => {
     begin(f);
     const { askId } = await deploy(f);
-    expect(await text(f, askId)).toContain("and builds do not start by themselves");
+    expect(await text(f, askId)).toContain("It gives no shares and starts no builds.");
     await f.approveOnce("owner", askId!);
     expect(await deploy(f)).toMatchObject({ ok: true });
     expect(onMachine(f)).toEqual([]);
