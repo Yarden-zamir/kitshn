@@ -583,7 +583,9 @@ const rowResponse = (row: SiteRow, status = 200) => json(row, status, { etag: et
 
 const RECOVERY_COOKIE = "__Host-kitshn-recovery";
 function browserContext(request: Request) {
-  return request.headers.get("cookie")?.match(/(?:^|;\s*)__Host-kitshn-recovery=([a-f0-9]{32})(?:;|$)/)?.[1];
+  return request.headers
+    .get("cookie")
+    ?.match(/(?:^|;[ \t]*)__Host-kitshn-recovery=([a-f0-9]{32})(?:;|$)/)?.[1];
 }
 function recoveryScope(site: Site, url: URL, collection: string, context?: string) {
   const actor = site.caller.signedIn

@@ -24,11 +24,16 @@ export interface ContentLogin {
 
 export const ACCESS_JWT_HEADER = "cf-access-jwt-assertion";
 
+/**
+ * The parts of a `Cookie` header, each `name=value`. Only a plain space or tab around one goes away. Any other white space
+ * belongs to the name, and such a name has no `__Host-` in front.
+ */
+export const cookieParts = (header: string | null): string[] =>
+  (header ?? "").split(";").map((part) => part.replace(/^[ \t]+|[ \t]+$/g, ""));
+
 /** Every value of a cookie: a browser can send two with the same name (another path or a parent domain). */
 const cookieValues = (header: string | null, name: string) =>
-  (header ?? "")
-    .split(";")
-    .map((part) => part.trim())
+  cookieParts(header)
     .filter((part) => part.startsWith(`${name}=`))
     .map((part) => part.slice(name.length + 1));
 

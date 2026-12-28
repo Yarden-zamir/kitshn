@@ -3880,6 +3880,24 @@ describe("the passkey login of an Active Site (K-415)", () => {
     ]);
   });
 
+  it("takes no cookie whose name only looks like the one of the host", async () => {
+    const { host, dana, erin } = await passkeySite("pk-look", { plainOwner: true });
+    const now = Math.floor(Date.now() / 1000);
+    const own = await cookie(await hostAud(host), erin, "__Host-kitshn-login-token", now);
+    const mine = (await meOf(host, own))["principalId"];
+    const seen: Record<string, unknown> = {};
+    for (const space of ["\u2000", "\u00a0", "\u0085", "\ufeff", "\u3000"]) {
+      const other = (await cookie(await hostAud(host), dana, space + "__Host-kitshn-login-token", now + 30))
+        .cookie;
+      const got = (await call(host, "/_kitshn/me", { cookie: own.cookie + "; " + other }).then(
+        (r) => r.json(),
+        (e: Error) => ({ principalId: "refused: " + e.message }),
+      )) as { principalId: unknown };
+      seen[space.codePointAt(0)!.toString(16)] = got.principalId === mine ? "mine" : got.principalId;
+    }
+    expect(seen).toEqual({ "2000": "mine", a0: "mine", "85": "mine", feff: "mine", "3000": "mine" });
+  });
+
   it("is the person whom Access names in the header, whatever cookie comes along", async () => {
     const { host, dana, erin, aud } = await passkeySite("pk-header", { plainOwner: true });
     const now = Math.floor(Date.now() / 1000);

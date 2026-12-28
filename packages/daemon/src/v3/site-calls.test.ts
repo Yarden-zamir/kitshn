@@ -167,6 +167,13 @@ describe("a Site on a machine and its kitshn", () => {
     expect(await name()).toBe("laptop");
   });
 
+  it("passes on no cookie whose name only looks like the one of a login", async () => {
+    const site = await board(() => answered({ status: "delivered" }));
+    const cookie = `\u00a0__Host-kitshn-login-token=${await token("laptop@x.io")}; \t__Host-kitshn-passkey-token=mine`;
+    await site.post("hook/go", null, { a: 1 }, { cookie });
+    expect(callOf(site.sent.at(-1)!.request).headers["cookie"]).toBe("__Host-kitshn-passkey-token=mine");
+  });
+
   it("passes on a hook with the login alone, and keeps rows, keys and cookies here", async () => {
     const site = await board(() =>
       answered({ status: "delivered" }, 200, {
