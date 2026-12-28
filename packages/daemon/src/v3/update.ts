@@ -275,7 +275,7 @@ export function selfUpdater(
       return failed(
         named === undefined
           ? `${name} of edge-${version} does not match its SHA256SUMS.`
-          : `${name} of edge-${version} at GitHub is not the file that kitshn names (SHA-256 ${named}), so nothing was installed.`,
+          : `${name} of edge-${version} at GitHub is not the file that kitshn names (SHA-256 ${named}), so nothing was installed. This machine goes on with edge-${target.version}. Look who changed that release, then release kitshn again.`,
       );
     // A long answer, such as the one of a language model, gets time to end. New requests still go through.
     await io.rest?.();

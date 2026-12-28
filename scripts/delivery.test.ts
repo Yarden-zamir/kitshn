@@ -745,6 +745,18 @@ test("the checks fit into the processors that are free when they start", async (
   }
 });
 
+test("checks and releases take no tool and no package from a cache", () => {
+  for (const name of ["edge", "checks", "mac-updates"])
+    for (const { steps = [] } of Object.values(workflow(name).jobs))
+      for (const step of steps) {
+        const action = step.uses?.split("@")[0];
+        expect(action, name).not.toBe("actions/cache");
+        if (action === "oven-sh/setup-bun") expect(step.with?.["no-cache"], name).toBe(true);
+        if (action === "actions/setup-node") expect(step.with?.["package-manager-cache"], name).toBe(false);
+        if (action === "pnpm/action-setup") expect(step.with?.["cache"], name).toBeUndefined();
+      }
+});
+
 test("checks and releases use the Bun version that supplies the test and daemon types", () => {
   const version = readFileSync(join(root, ".bun-version"), "utf8").trim();
   const dependencies = (dir: string) =>

@@ -78,6 +78,8 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          # A build of a pull request, started by hand, writes to the same cache.
+          no-cache: true
       - &install
         run: pnpm install --frozen-lockfile
       # The shells that `kitshn completion` writes for. The runner brings bash and PowerShell. And the program of the
@@ -272,6 +274,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh "$PLATFORM" "$KITSHN_SHA"
       - uses: actions/upload-artifact@v7
@@ -388,6 +391,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh windows-x64 "$KITSHN_SHA"
       - id: upload
@@ -430,6 +434,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+          no-cache: true
       - run: pnpm install --frozen-lockfile
       # The v3 CLI ships as kitshn.mjs: the deploy workflow downloads that name, and the package bin points to it.
       - name: Build the v3 kitshn CLI and pack the kitshn package (K-801, K-803)
@@ -461,7 +466,7 @@ jobs:
                   [ "$try" = 3 ] || sleep 10
                 done
               fi
-              echo "::error::GitHub does not confirm that this workflow made $tag on this branch, so nothing takes it."
+              echo "::error::GitHub does not confirm that this workflow made $tag on this branch, so nothing takes it. If GitHub is up, look at who made the release and its tag, delete both and start this workflow again."
               return 1
             }
         run: |

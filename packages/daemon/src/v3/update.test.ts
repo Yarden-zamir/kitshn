@@ -99,7 +99,7 @@ describe("the update job of daemon v3 (K-612, K-617, K-629)", () => {
     const other = "0".repeat(64);
     expect(await update(TO, undefined, { [ASSET]: other })).toEqual({
       ok: false,
-      output: `${ASSET} of edge-${TO} at GitHub is not the file that kitshn names (SHA-256 ${other}), so nothing was installed.`,
+      output: `${ASSET} of edge-${TO} at GitHub is not the file that kitshn names (SHA-256 ${other}), so nothing was installed. This machine goes on with edge-${FROM}. Look who changed that release, then release kitshn again.`,
     });
     expect(await update(TO, undefined, { "kitshn-darwin-arm64.gz": m.digest })).toEqual({
       ok: false,
