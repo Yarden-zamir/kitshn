@@ -685,6 +685,30 @@ it("says how long the yes to a preview lasts", () => {
   render(<RequestPrompt request={view} onClose={() => {}} onRespond={vi.fn()} />);
   screen.getByText("Until the preview goes");
 });
+it("says once only for one call, and names no yes less than it gives", () => {
+  const button = (op: string, access: object | string | null, row: object = {}) => {
+    const view = {
+      ...request,
+      op,
+      decision: { ...request.decision!, access },
+      rows: [{ ...approval, ...row }],
+    };
+    const { unmount } = render(
+      <RequestPrompt request={view as RequestView} onClose={() => {}} onRespond={vi.fn()} />,
+    );
+    const names = screen.getAllByRole("button").map((each) => each.textContent);
+    unmount();
+    return names.filter((name) => name?.startsWith("Approve"));
+  };
+  const until = Date.now() + 86_400_000;
+  expect(button("exec.run", "none")).toEqual(["Approve once"]);
+  expect(button("wire.set", "forever")).toEqual(["Approve"]);
+  expect(button("wire.set", { until })).toEqual(["Approve"]);
+  // Nobody knows how long it lasts.
+  expect(button("plugin.op", null)).toEqual(["Approve"]);
+  expect(button("card.look", { ms: 3_600_000 })).toEqual(["Approve for an hour"]);
+  expect(button("deploy.preview_ensure", "none")).toEqual(["Approve", "Approve once"]);
+});
 it("offers two ways to say yes only where one can last, and says who said once", () => {
   const only = (view: RequestView) => {
     const { unmount } = render(
@@ -701,7 +725,7 @@ it("offers two ways to say yes only where one can last, and says who said once",
   expect(only(newApp())).toEqual([true, true, false]);
   expect(only({ ...newApp({}, "none"), op: "deploy.preview_ensure" })).toEqual([true, true, false]);
   expect(only(newApp({}, "none"))).toEqual([false, true, false]);
-  expect(only({ ...newApp(), op: "card.move" })).toEqual([false, true, false]);
+  expect(only({ ...newApp(), op: "card.move" })).toEqual([true, false, false]);
   expect(only(newApp({ answered: true, without: "shares" }))).toEqual([false, true, true]);
 });
 it.each([
