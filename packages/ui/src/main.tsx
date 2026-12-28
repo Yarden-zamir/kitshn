@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app/App.tsx";
 import { applyTheme, readTheme } from "./app/theme.ts";
 import { httpRoomsSource } from "./rooms/source.ts";
+import { watchInstall } from "./lib/install.ts";
 import { animatePresses } from "./lib/press.ts";
 import "./styles/tokens.css";
 import "./styles/primitives.css";
@@ -17,6 +18,7 @@ const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root");
 applyTheme(readTheme());
 animatePresses();
+watchInstall();
 
 const demoMap = new URLSearchParams(window.location.search).get("demo");
 const demo = demoMap === "1" || demoMap === "large";

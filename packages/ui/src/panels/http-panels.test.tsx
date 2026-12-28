@@ -598,6 +598,7 @@ describe("over the Worker", () => {
     );
 
     const subscribe = await screen.findByRole("button", { name: "Subscribe this browser" });
+    expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
     await userEvent.click(subscribe);
     await userEvent.click(subscribe);
     expect(subscribeBrowser.mock.calls).toEqual([["BKey"]]);

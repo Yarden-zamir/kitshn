@@ -24,6 +24,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
 import { forgetDrafts } from "../lib/drafts.ts";
+import { needsHomeScreen, useInstall } from "../lib/install.ts";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import {
   NOTIFICATION_KINDS,
@@ -135,6 +136,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <MapIdentitySettings />
         <DisplaySection theme={theme} onTheme={onTheme} />
         {(admin || props.owner) && <Installation {...props} onInfrastructure={() => setInfra(true)} />}
+        <InstallSection />
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
         {props.canSwitchIdentity && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
@@ -289,6 +291,22 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
   );
 }
 
+function InstallSection() {
+  const install = useInstall();
+  if (!install) return null;
+  return (
+    <section className="ops-group" aria-label="App">
+      <h3>App</h3>
+      <div className="settings-row">
+        <span>Open kitshn in its own window.</span>
+        <Button size="sm" variant="primary" onClick={install}>
+          Install app
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 function PushSection({
   source,
   subscribeBrowser,
@@ -317,6 +335,11 @@ function PushSection({
           <>
             {vapidPublicKey === null ? (
               <p className="muted">This kitshn has no push key, so no browser can subscribe.</p>
+            ) : needsHomeScreen() ? (
+              <p>
+                Notifications work here once kitshn is on your Home Screen. Tap <strong>Share</strong>, then{" "}
+                <strong>Add to Home Screen</strong>. Open kitshn from there and come back to this page.
+              </p>
             ) : (
               <div className="ops-row">
                 <Button

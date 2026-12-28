@@ -4,7 +4,7 @@ This file holds the rules of notifications and Web Push (K-19xx).
 
 - **K-1904** The kernel keeps the notification sources. It pushes each new Ask to the devices of its approvers, a failed job, a machine that stays offline (K-1910), and a newly active plugin-reported card issue (`card-issue` / `card-issue-sync`) to the people who see that event in the bell or card and did not mute or snooze its kind (globally or per card in `notify_mutes`).
 - **identity/request-prompts** A lock screen can be visible to anyone. A combined request sends only a generic message and a link that requires authentication. The kernel checks current eligibility before claiming each delivery. An uncertain send stays in the inbox without a second push. Connected clients refresh after a decision. A delivered system notification can remain visible until opened. See the [delivery tests](../../packages/edge/test/v3-request-notifications.test.ts).
-- **K-1907** Web Push, because it needs no third party, costs nothing, and works on Android once the map is installed. Rules:
+- **K-1907** Web Push, because it needs no third party, costs nothing, and works on Android in the browser and in the installed app. An iPhone or iPad has it only in the app on the Home Screen. The [manifest](../../packages/ui/web-manifest.ts) and the page hold their icons, because a phone loads an icon without the login. Rules:
   - The Durable Object makes the VAPID key on first use and keeps it in `meta` under `push_vapid_jwk`.
   - One person has at most 20 push devices.
   - A device that the push service no longer takes goes. Any other failure keeps it.
