@@ -3,19 +3,24 @@
 import {
   actionOp,
   cardTarget,
+  evaluateRule,
   keyRefsOf,
   line,
+  machinePlace,
   said,
   type AskLine,
   type AskNames,
   type Card,
   type CardId,
   type Graph,
+  type MemberId,
   type Requirement,
 } from "@kitshn/core";
 import { isHttpAction, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { getsKeys } from "./things.ts";
+import { buttonNeed, lostComputer } from "./app-rights.ts";
+import { cardTitle } from "./graph.ts";
 import { valueKeys } from "../db/store.ts";
 import { httpActionGrants } from "./http-action.ts";
 import { PluginError } from "../plugins/contract.ts";
@@ -37,6 +42,21 @@ export function actionRunNeeds(graph: Graph, card: Card, name: string, action: R
   return isHttpAction(action)
     ? [own, ...httpActionGrants(card.id, action)]
     : [own, ...storeRequirements(graph, (action.secrets ?? []) as CardId[])];
+}
+
+/** Why such a button does not run any more, for whoever presses it. null: it does. */
+export function buttonStopped(graph: Graph, card: Card, action: RecipeAction, now: number): string | null {
+  if (action.ofApp === undefined) return null;
+  const place = machinePlace(card);
+  const who = (action.grantedBy ?? null) as MemberId | null;
+  if (place === null || who === null || !graph.members.has(who))
+    return `Nobody who may run it deploys ${cardTitle(card)} any more.`;
+  const need = buttonNeed(graph, who, place, card, now);
+  if (evaluateRule(graph, { caller: who, passkey: false, requirements: [need] }, now).verdict === "run")
+    return null;
+  return lostComputer(graph, who, place, card.id, now) === null
+    ? `Whoever deployed ${cardTitle(card)} may not run its code there any more. A deploy by somebody who may brings the button back.`
+    : `The machine of ${cardTitle(card)} was connected again. The next deploy asks for it, and then the button works again.`;
 }
 
 /** What a store gives at each run, whatever it holds by then. */

@@ -4,7 +4,7 @@
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
-import { storeRequirements } from "./action-needs.ts";
+import { buttonStopped, storeRequirements } from "./action-needs.ts";
 import {
   type AskNames,
   askText,
@@ -1392,7 +1392,14 @@ function actionPlan(
     runtime,
     publish,
   });
-  return { ...plan, runsAt, stores: input.secrets };
+  // It rests on the right of its service, so each press looks at that again.
+  const check: typeof plan.check = (asks) => {
+    const fresh = loadGraph(sql);
+    const why = buttonStopped(fresh, fresh.cards.get(card.id) ?? card, action, Date.now());
+    if (why !== null) throw new OpFailure("refused", `The button ${action.title} does not run. ${why}`);
+    plan.check(asks);
+  };
+  return { ...plan, check, runsAt, stores: input.secrets };
 }
 
 /**
@@ -1721,7 +1728,9 @@ function dispatchAllowed(
   const name = input.name ?? input.actionName;
   if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
     return false;
-  const approval = name === undefined ? undefined : actionsOf(fresh)[name]?.approval;
+  const action = name === undefined ? undefined : actionsOf(fresh)[name];
+  if (action && buttonStopped(graph, fresh, action, Date.now()) !== null) return false;
+  const approval = action?.approval;
   // Somebody can press End while kitshn prepares a run that no person started.
   if (name !== undefined && approval !== undefined && input.origin && !approvalStands(sql, approval, name))
     return false;

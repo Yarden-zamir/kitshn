@@ -5,6 +5,8 @@
 import {
   cardTarget,
   evaluateRule,
+  workloadDriver,
+  type Card,
   type CardId,
   type Graph,
   type MemberId,
@@ -82,6 +84,26 @@ export function startNeed(graph: Graph, who: MemberId, place: CardId, app: CardI
     ? need(graph, RUN, place, app)
     : any;
 }
+
+/**
+ * What a button that runs a command on the machine of its card needs of whoever set it up: to run any command there, or
+ * the right of its own service. The code of that service can do there all that such a command can.
+ */
+export const buttonNeed = (
+  graph: Graph,
+  who: MemberId,
+  place: CardId,
+  app: Pick<Card, "id">,
+  now: number,
+) => {
+  const card = graph.cards.get(app.id);
+  return card && workloadDriver(card) === "service"
+    ? startNeed(graph, who, place, card.id, now)
+    : ({ ...cardTarget(place), level: "control", op: "exec.run" } as const);
+};
+/** Whether such a button rests on the right of its service. Where whoever sets it up has no such right, it never does. */
+export const isOfApp = (graph: Graph, who: MemberId, place: CardId, app: Pick<Card, "id">, now: number) =>
+  buttonNeed(graph, who, place, app, now).op !== "exec.run";
 
 /** The app that a build belongs to: a command or a function of a repository, which an event of its own app starts. */
 export function appOfBuild(

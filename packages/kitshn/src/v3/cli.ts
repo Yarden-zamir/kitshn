@@ -1065,6 +1065,11 @@ async function ensureCard(
         ({ handler, where }) => handler.kind !== "op" && where.subject === undefined,
       )
     : [];
+  // The buttons of a service run on its machine too, so its page names them.
+  const commands =
+    field === "service"
+      ? Object.values(app.actions ?? {}).flatMap(({ kind, title }) => (kind === "http" ? [] : [title]))
+      : [];
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
@@ -1077,6 +1082,7 @@ async function ensureCard(
     ...(uploads.length > 0 ? { uploads } : {}),
     ...(builds.length > 0 ? { builds } : {}),
     ...(Object.keys(app.actions ?? {}).length > 0 ? { buttons: true } : {}),
+    ...(commands.length > 0 ? { commands } : {}),
     ...(takes?.enabled && takes.create !== "control" && takes.maxTotalBytes === undefined
       ? { unlimitedUploads: true }
       : {}),

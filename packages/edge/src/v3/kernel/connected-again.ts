@@ -2,7 +2,9 @@
 // one, so the next deploy asks again, as builds do. Whoever says yes gives this one app its right there once more.
 import { askBinding, isRecord, line, machinePlace, said, type CardId } from "@kitshn/core";
 import { putWire } from "../db/store.ts";
-import { forGood, onceSays, pushersSay, runsSay, severalSay } from "../plugins/deploy-shows.ts";
+import { isHttpAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { actionsOf } from "./exec.ts";
+import { buttonsSay, forGood, onceSays, pushersSay, runsSay, severalSay } from "../plugins/deploy-shows.ts";
 import { appWires, lostComputer } from "./app-rights.ts";
 import { repoRunOf } from "./asks.ts";
 import { appOf, ownerSaidNo } from "./first-deploy.ts";
@@ -55,6 +57,9 @@ export async function askForComputer(
     if (held !== null) throw new OpFailure("refused", held);
   }
   const readers = combined.readers(memberId, [need]);
+  const commands = Object.values(actionsOf(card)).flatMap((action) =>
+    isHttpAction(action) || action.service !== undefined ? [] : [action.title],
+  );
   const gated = combined.gate(caller, {
     op: "service.publish",
     hash: asked,
@@ -75,6 +80,7 @@ export async function askForComputer(
         ),
         ...(new Set(readers).size > 1 ? [severalSay(who)] : []),
         runsSay(run ? who : null, names.card(place)),
+        buttonsSay(commands),
         ...(run ? [pushersSay(who, said`change what runs there`)] : []),
         forGood,
         onceSays("lets one deploy go live within a day"),

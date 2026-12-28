@@ -14,6 +14,7 @@ import {
   type MemberId,
   type Requirement,
   type SessionGrant,
+  capabilityConfig,
   isRecord,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
@@ -31,6 +32,8 @@ import { endAppsOpenedBy } from "../oauth/connections.ts";
 import { endCodes } from "./join.ts";
 import { opened, outsideOf, type Opener, type SignedOut } from "./openers.ts";
 import { stillCovered } from "./command-page.ts";
+import { buttonStopped } from "./action-needs.ts";
+import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   PASS_TTL_MS,
   jobSpecHash,
@@ -385,6 +388,16 @@ export async function redeemPass(
     const job = store.getJob(sql, pass.jobId);
     if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
       return "The Job of this Pass is not running.";
+    if (spec.kind === "action") {
+      // The right that the button rests on can go between the press and this start.
+      const card = graph.cards.get(spec.cardId as CardId);
+      const name = isRecord(job.progress) ? job.progress["action"] : undefined;
+      const all = card && capabilityConfig(card, "actions");
+      const action = all && typeof name === "string" && Object.hasOwn(all, name) ? all[name] : undefined;
+      const why =
+        card && isRecord(action) ? buttonStopped(graph, card, action as unknown as RecipeAction, at) : null;
+      if (why !== null) return why;
+    }
     return job;
   };
   const early = check(loadGraph(sql), now);
