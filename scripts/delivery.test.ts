@@ -1,6 +1,14 @@
 import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -106,6 +114,16 @@ function workflow(name: string) {
     >;
   };
 }
+test("each action is one commit, with its version beside it for Dependabot", () => {
+  const folder = join(root, ".github/workflows");
+  for (const file of readdirSync(folder)) {
+    const uses = readFileSync(join(folder, file), "utf8")
+      .split("\n")
+      .flatMap((line) => /^\s*(?:- )?uses: (?!\.\/)(.+)$/.exec(line)?.[1] ?? []);
+    for (const action of uses) expect(action, file).toMatch(/^[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
+  }
+});
+
 test("the reusable workflow forwards one app as one argument and rejects invalid selectors", () => {
   const reusable = workflow("kitshn-deploy");
   expect(reusable.on.workflow_call).toMatchObject({ inputs: { app: { type: "string", default: "*" } } });
@@ -137,7 +155,7 @@ test("the reusable workflow caches npm only on request, with a root lockfile, ou
   expect(reusable.on.workflow_call).toMatchObject({
     inputs: { "npm-cache": { type: "boolean", default: false } },
   });
-  const setup = reusable.jobs.deploy!.steps.find((step) => step.uses === "actions/setup-node@v7")!;
+  const setup = reusable.jobs.deploy!.steps.find((step) => step.uses?.startsWith("actions/setup-node@"))!;
   expect(setup.with?.["node-version"]).toBe(24);
   expect(setup.with?.["package-manager-cache"]).toBeUndefined();
   const condition =
