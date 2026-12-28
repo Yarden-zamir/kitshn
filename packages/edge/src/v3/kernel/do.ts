@@ -259,6 +259,7 @@ import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
 import { standsFor, closedAt, endLostStanding } from "./standing.ts";
+import { dropAppRights } from "./app-rights.ts";
 import { approvedPreviews, endOnce, endPreviews } from "./preview-access.ts";
 import { askReason, requestEnds } from "./same-computer.ts";
 import {
@@ -8023,8 +8024,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
     });
     const previews = endPreviews(sql);
+    const rights = dropAppRights(sql, now);
     if (on) this.events().dropEnded(now);
-    return over.length > 0 || stopped || previews;
+    return over.length > 0 || stopped || previews || rights;
   }
 
   /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */

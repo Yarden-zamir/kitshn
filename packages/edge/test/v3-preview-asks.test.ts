@@ -42,17 +42,6 @@ const start = (f: Fixture, requirements = TWO) => {
   f.changed();
 };
 const old = (f: Fixture) => f.sql.exec("SELECT 1 FROM asks").toArray().length;
-const once = async (f: Fixture, who: string, askId: string) => {
-  const row = (await f.view(who, askId))!.rows.find(({ actions }) => actions.includes("approve"))!;
-  const response = {
-    requestId: askId,
-    rowId: row.id,
-    nonce: row.nonce,
-    action: "approve",
-    without: "shares",
-  };
-  expect(await f.identity(who, "respond", { response })).toEqual({ accepted: true });
-};
 
 for (const requirements of [TWO, [approval("jo")]])
   describe(`${requirements.length} approvers`, () => {
@@ -89,7 +78,7 @@ for (const requirements of [TWO, [approval("jo")]])
       start(f, requirements);
       const asked = await ensure(f);
       if (requirements.length === 2) await f.approve("owner", asked.askId);
-      await once(f, "jo", asked.askId!);
+      await f.approveOnce("jo", asked.askId!);
       expect(await ensure(f)).toMatchObject({ ok: true });
       expect((await inspects(f, push(1))).ok).toBe(true);
       const next = await ensure(f, push(2));

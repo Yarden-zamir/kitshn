@@ -26,17 +26,6 @@ const controls = (f: Fixture) =>
 const old = (f: Fixture) => f.sql.exec("SELECT 1 FROM asks").toArray().length;
 const NO = "the owner said no to this";
 
-const once = async (f: Fixture, who: string, askId: string) => {
-  const row = (await f.view(who, askId))!.rows.find(({ actions }) => actions.includes("approve"))!;
-  const response = {
-    requestId: askId,
-    rowId: row.id,
-    nonce: row.nonce,
-    action: "approve",
-    without: "shares",
-  };
-  expect(await f.identity(who, "respond", { response })).toEqual({ accepted: true });
-};
 describe("a repository without a share", () => {
   scenario("asks one owner once, and nobody else", async (f) => {
     start(f);
@@ -115,7 +104,7 @@ scenario("once: one deploy goes live, no share stays, and the next deploy asks",
   start(f);
   const { askId } = await deploy(f);
   expect((await f.view("owner", askId!))!.effects.join("\n")).toContain("Approve once: kitshn makes the app");
-  await once(f, "owner", askId!);
+  await f.approveOnce("owner", askId!);
   expect(await deploy(f)).toMatchObject({ ok: true });
   expect([made(f), await steps(f)]).toEqual([1, [true, true, false]]);
   const { id } = f.sql.exec<{ id: CardId }>("SELECT id FROM cards WHERE id LIKE 'app-shop%'").one();
@@ -129,7 +118,7 @@ scenario("once: one deploy goes live, no share stays, and the next deploy asks",
 scenario("once lasts a day at most", async (f) => {
   start(f);
   const { askId } = await deploy(f);
-  await once(f, "owner", askId!);
+  await f.approveOnce("owner", askId!);
   expect(await deploy(f)).toMatchObject({ ok: true });
   f.advance(25 * 3_600_000);
   expect(await steps(f)).toEqual([false, false, false]);

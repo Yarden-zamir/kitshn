@@ -168,6 +168,7 @@ import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
 import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { keepApprovals } from "./ask-keep.ts";
+import { appWires } from "./app-rights.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import type { RunsOn } from "./passes.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
@@ -1743,11 +1744,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
             });
             if (input.driver === "site") reserveSite(sql, cardId);
+            /** The code of a service runs on its machine, so the app needs that right there too. */
+            const starts = (endsAt: number | null) => {
+              const machines = input.driver === "service" && placeId !== null ? [placeId] : [];
+              for (const wire of appWires(caller.memberId, cardId, { machines, keys: [] }, endsAt))
+                writer.wire(wire.id, wire);
+            };
             // The deployer controls its new card, so later deploys pass the one rule with no Ask.
             if (controls === "once") {
               const wire = onceWire(cardId, caller.memberId, writeTime);
               writer.wire(wire.id, wire);
+              starts(wire.endsAt);
             } else if (controls === "always") {
+              if (combined) starts(null);
               const deployerWire = deployWireId(cardId, caller.memberId);
               writer.wire(deployerWire, {
                 id: deployerWire,
@@ -1849,12 +1858,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ops: null,
               needsPasskey: false,
             } as const;
-            /** It keeps control only where each of those who can say yes could give it. They verify for their yes. */
+            const givers =
+              one?.leaves ?? combined.readers(caller.memberId, requirements, caller.session) ?? [];
+            /**
+             * It keeps control only where each of those who can say yes could give it. They verify for their yes. Whoever
+             * controls the Room already has it, but not the right that a service needs on its machine.
+             */
             const keeps =
-              !controlsRoom &&
-              (one?.leaves ?? combined.readers(caller.memberId, requirements, caller.session) ?? [])
-                .flatMap((id) => [...leavesOf(graph, id)])
-                .every((id) => holdsGrant(graph, id, true, { ...grant, asks: null, endsAt: null }, now));
+              controlsRoom && input.driver !== "service"
+                ? "already"
+                : controlsRoom ||
+                  givers
+                    .flatMap((id) => [...leavesOf(graph, id)])
+                    .every((id) => holdsGrant(graph, id, true, { ...grant, asks: null, endsAt: null }, now));
             const key = await config.askKey();
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
             const skipped = [...unknown];
@@ -1890,7 +1906,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ...("memberId" in who ? [who.memberId] : []),
                 ...(asks === null ? [] : [asks]),
               ]),
-              after: { undo: "call", access: wires.length > 0 || keeps ? "forever" : "none" },
+              after: { undo: "call", access: wires.length > 0 || keeps === true ? "forever" : "none" },
               text: (names) =>
                 `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
               inputs: (names) => [
@@ -1921,7 +1937,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                       })),
                     skipped,
                     lan,
-                    keeps: controlsRoom ? "already" : keeps,
+                    keeps,
                     deployer: names.member(caller.memberId),
                     repo: repoRun !== undefined,
                     several: one === null,
@@ -1951,7 +1967,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 {
                   ...made,
                   ...(bare ? { wires: [] } : {}),
-                  controls: controlsRoom ? "never" : keeps && !bare ? "always" : "once",
+                  controls: keeps === "already" ? "never" : keeps && !bare ? "always" : "once",
                 },
                 Date.now(),
               );

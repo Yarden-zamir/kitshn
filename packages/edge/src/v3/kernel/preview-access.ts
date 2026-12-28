@@ -20,6 +20,7 @@ import {
 } from "@kitshn/core";
 import { getWire, putWire, type Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
+import { appRunOp } from "./app-rights.ts";
 import { loadGraph } from "./graph.ts";
 import { operationReference } from "./operation-references.ts";
 import type { Basis, RunsOn } from "./passes.ts";
@@ -270,13 +271,15 @@ export const onceWire = (cardId: CardId, memberId: MemberId, now: number): Wire 
   targetId: cardId,
   who: memberId,
   level: "control",
-  ops: [...DEPLOYS, "service.publish", "service.apply", "service.logs", "service.status"],
+  ops: ["app.deploy", ...DEPLOYS, "service.publish", "service.apply", "service.logs", "service.status"],
   needsPasskey: false,
   asks: null,
   endsAt: now + APPROVED_MS,
 });
 /** A deploy of this app went live, so "once" is used up. */
 export function endOnce(sql: SqlStorage, cardId: CardId, now: number): void {
+  // What it had for one deploy on its machine too.
+  sql.exec("DELETE FROM wires WHERE ends_at IS NOT NULL AND ops=?", JSON.stringify([appRunOp(cardId)]));
   for (const { id } of sql
     .exec<{ id: string }>("SELECT id FROM wires WHERE target_kind='card' AND target_id=?", cardId)
     .toArray()) {

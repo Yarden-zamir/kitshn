@@ -85,6 +85,7 @@ import { sampleSql } from "../db/cost.ts";
 import { NEWEST_FIRST, sqlList } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
+import { buildRuns } from "./app-rights.ts";
 import { planOf } from "./cloudflare-plan.ts";
 import {
   commitOf,
@@ -686,7 +687,7 @@ export function authorizedPlaces(
   let passkeyProblem: string | null = null;
   for (const place of home === null ? resolved.places : [home]) {
     const problem = ruleProblem(graph, owner, [runNeed(place)], now, approved);
-    if (problem === null) places.push(place);
+    if (problem === null || buildRuns(graph, owner, spec, place, now)) places.push(place);
     else if (passkeyProblem === null && problem.includes("needs a passkey")) passkeyProblem = problem;
   }
   return places.length > 0

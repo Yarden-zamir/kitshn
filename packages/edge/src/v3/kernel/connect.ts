@@ -224,6 +224,7 @@ import {
   type DaemonTunnel,
 } from "./hosts.ts";
 import { claimRequirements, type Claimer } from "./zones.ts";
+import { startNeed } from "./app-rights.ts";
 import { pluginServesCard } from "./plugin-capabilities.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
 import { syncPlaceSets } from "./place-sets.ts";
@@ -2990,7 +2991,7 @@ export class ConnectBridge {
       requires: (): Need[] => [
         { ...cardTarget(cardId), level: spec.level },
         ...(HOST_COMMAND_OPS.has(name)
-          ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
+          ? [startNeed(graph, caller.memberId, placeId, cardId, Date.now())]
           : []),
         ...zoneNeeds.map((need) => {
           const { op: _, ...target } = need;
@@ -3002,7 +3003,7 @@ export class ConnectBridge {
         // Else the service would go live without them. `actions.configure` knows the passkey of the caller.
         if (actions) checkActions(graph, { memberId, passkey: true }, card, actions, Date.now(), reserved());
       },
-      ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
+      ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run", "app.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
       ...(job === undefined ? {} : { job }),
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
@@ -3199,7 +3200,7 @@ export class ConnectBridge {
                     requirements: [
                       { ...cardTarget(cardId), level: spec.level, op: name },
                       ...(HOST_COMMAND_OPS.has(name)
-                        ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
+                        ? [startNeed(graph, context.caller.memberId, placeId, cardId, Date.now())]
                         : []),
                       ...zoneNeeds,
                     ],

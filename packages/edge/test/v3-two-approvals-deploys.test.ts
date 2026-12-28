@@ -4374,7 +4374,7 @@ describe("the preview of a pull request, whose app asks one person", () => {
   });
   const hostname = "pr-12.example.com";
   const NOBODY = "Nobody approved this run for the preview";
-  /** The preview of this app that the owner approved for run 1. */
+  /** The preview of this app that the owner approved once, for run 1. */
   const approved = async (f: Fixture, cardId: string) => {
     f.unshare();
     f.grant("garden", "shop", { asks: "owner" });
@@ -4382,8 +4382,7 @@ describe("the preview of a pull request, whose app asks one person", () => {
     f.changed();
     const ensure = () => f.as(push("1"), "deploy.preview_ensure", { cardId, pr: 12, hostname });
     const { askId } = await ensure();
-    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+    await f.approveOnce("owner", askId!);
     expect(await ensure()).toMatchObject({ ok: true });
   };
 

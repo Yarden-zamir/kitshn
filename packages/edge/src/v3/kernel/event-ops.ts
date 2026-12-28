@@ -1,5 +1,6 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
+import { buildReads } from "./app-rights.ts";
 import { publicName } from "./shown-members.ts";
 import type { Holds } from "./passes.ts";
 import { runsOn } from "./pubsub.ts";
@@ -600,7 +601,10 @@ async function credentials(
   const secretKeys = new Set<string>();
   // In order: a later card wins a key that two give, and with it whether the key is a secret.
   for (const cardId of lease.release === true ? [] : (spec.secrets ?? [])) {
-    const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
+    // `mayRun` below looks at the map again, once the keys are read.
+    const reads =
+      held.sub.request === undefined && buildReads(graph, owner, spec, cardId, now) ? runCovered : runAs;
+    const data = (await asSubscriber(reads ?? runAs, owner, "secrets.inject", { cardId, keys: null })) as {
       readonly values: Readonly<Record<string, string>>;
       readonly secretKeys: readonly string[];
     };
