@@ -1,5 +1,6 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
+import { buildReads } from "./app-rights.ts";
 import { publicName } from "./shown-members.ts";
 import type { Holds } from "./passes.ts";
 import { runsOn } from "./pubsub.ts";
@@ -258,7 +259,7 @@ export async function runEventOp(
   if (needsPeople) await inTime(combined?.prepare());
   const hash = sets ? await askBinding(plugins.askKey, name, rawInput) : "";
   const holds: Holds = (on, at) => combined?.holds(on, at) === true;
-  const graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
+  let graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && eventOps[name].read === undefined && eventOps[name].lowersAccess === undefined) {
     // A Pause halts dispatch: a machine claims nothing, and pending deliveries stay for after Resume.
@@ -314,8 +315,10 @@ export async function runEventOp(
         caller,
         { ...recipe, specs: aloneOf(sql, engine, caller, recipe, approved) },
         now,
-        plugins.askKey,
+        plugins,
       ));
+    // An approval gave them their machines just now.
+    if (recipe) graph = loadGraph(sql);
     /** Several people let this caller stop what somebody else set up. */
     let stops: Allowed | null = null;
     if (name === "subscriptions.end" || name === "subscriptions.delete" || name === "deliveries.cancel") {
@@ -600,7 +603,10 @@ async function credentials(
   const secretKeys = new Set<string>();
   // In order: a later card wins a key that two give, and with it whether the key is a secret.
   for (const cardId of lease.release === true ? [] : (spec.secrets ?? [])) {
-    const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
+    // `mayRun` below looks at the map again, once the keys are read.
+    const reads =
+      held.sub.request === undefined && buildReads(graph, owner, spec, cardId, now) ? runCovered : runAs;
+    const data = (await asSubscriber(reads ?? runAs, owner, "secrets.inject", { cardId, keys: null })) as {
       readonly values: Readonly<Record<string, string>>;
       readonly secretKeys: readonly string[];
     };

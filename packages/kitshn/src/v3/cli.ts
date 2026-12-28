@@ -582,8 +582,12 @@ type PreviewLimitsField = { readonly previewLimits?: NonNullable<NonNullable<App
  * over it (one JSON line with the env, then the tar.gz), and prints the output of the machine. The bundle holds the
  * source, or only the Compose file of an app that builds nothing. No copy rests in kitshn.
  */
+/** Somebody approved this new app once, and that gives no buttons. */
+const isOnce = (answer: unknown) => isRecord(answer) && answer["leftOut"] === "once";
 /** Says which Actions of the recipe do not run by themselves any more. A deploy never starts one again. */
 function saysStopped(io: Pick<CliIo, "err">, cardId: string, answer: unknown) {
+  if (isOnce(answer))
+    io.err(`kitshn: the buttons of ${cardId} were left out, because the app was approved once.`);
   const stopped = isRecord(answer) && Array.isArray(answer["stopped"]) ? answer["stopped"] : [];
   for (const name of stopped)
     io.err(
@@ -915,7 +919,7 @@ async function deployService(
     const { cardId } = input;
     const call = { cardId, actions: app.actions };
     // An ordinary approval of the start does not cover them, so they ask by themselves.
-    if (!isRecord(answer) || answer["bringsActions"] !== true)
+    if (!isOnce(answer) && (!isRecord(answer) || answer["bringsActions"] !== true))
       answer = await callData(client, "actions.configure", call).catch((error: unknown) => {
         target.io.err(
           `kitshn: ${cardId} is live, but its Actions are not set up yet. To finish: kitshn op actions.configure '${JSON.stringify(call)}'`,
@@ -1055,6 +1059,12 @@ async function ensureCard(
       Object.keys(collections).some((name) => collection === undefined || collection === name)
     );
   });
+  // One yes to a new app covers what its builds need too, so its page names them.
+  const builds = inActions
+    ? Object.values(app.subscriptions ?? {}).filter(
+        ({ handler, where }) => handler.kind !== "op" && where.subject === undefined,
+      )
+    : [];
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
@@ -1065,6 +1075,8 @@ async function ensureCard(
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
     ...(uploads.length > 0 ? { uploads } : {}),
+    ...(builds.length > 0 ? { builds } : {}),
+    ...(Object.keys(app.actions ?? {}).length > 0 ? { buttons: true } : {}),
     ...(takes?.enabled && takes.create !== "control" && takes.maxTotalBytes === undefined
       ? { unlimitedUploads: true }
       : {}),

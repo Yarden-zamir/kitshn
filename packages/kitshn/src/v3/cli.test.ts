@@ -1109,6 +1109,13 @@ describe("kitshn deploy", () => {
       expect(err.join("\n")).toContain("sync does not run by itself");
     });
 
+    it("leaves the buttons out where the app was approved once, and ends well", async () => {
+      recipe(withAction);
+      expect(await cli(["deploy"], () => run({ leftOut: "once" }))).toBe(EXIT.ok);
+      expect(op("actions.configure")).toBeUndefined();
+      expect(err.join("\n")).toContain("the buttons of web were left out, because the app was approved once");
+    });
+
     it("sends its subscriptions with the start, and compares them afterwards", async () => {
       const event = 'subscriptions: { boot: subscribe({ on: "place.boot", runOn: "box", run: "make" }) }';
       files({

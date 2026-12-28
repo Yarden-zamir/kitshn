@@ -2647,20 +2647,13 @@ describe("the builds of a repository, for several people and for one", () => {
         specs,
       },
     });
-  const one = (f: Fixture, askId: string) =>
-    f.op("owner", "ask.answer", {
-      askId,
-      answer: "approve",
-      duration: "forever",
-      targetScope: "card",
-      opScope: "op",
-    });
+  const one = (f: Fixture, askId: string) => f.approve("owner", askId);
 
-  scenario("no share at all: one person is asked once, as before", async (f) => {
+  scenario("no share at all: one person is asked once", async (f) => {
     setup(f, false);
     const asked = await send(f, "1", [build("a", ["box"]), build("b", ["attic"])]);
     expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect(f.requests()).toEqual([]);
+    expect(f.requests()).toEqual([null]);
     await one(f, asked.askId!);
     expect(await send(f, "1", [build("a", ["box"]), build("b", ["attic"])])).toMatchObject({ ok: true });
     expect(await send(f, "2", [build("a", ["box"], "make new"), build("b", ["attic"])])).toMatchObject({
@@ -2682,7 +2675,6 @@ describe("the builds of a repository, for several people and for one", () => {
     expect(await send(f, "1", [build("a", ["box"])])).toMatchObject({ ok: true });
     const second = await send(f, "2", [build("a", ["box"]), build("b", ["attic"])]);
     expect(second.askId).toBeDefined();
-    expect(second.identityRequest).toBeUndefined();
     await one(f, second.askId!);
     const done = await send(f, "2", [build("a", ["box"]), build("b", ["attic"])]);
     expect(done).toMatchObject({ ok: true, data: { changed: 1 } });

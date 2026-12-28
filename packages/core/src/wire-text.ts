@@ -144,8 +144,10 @@ export function describeRequirements(
 
 /** What a Wire's scope covers. It never says "all" when the requirements limit the Wire: `wireLimit` says to what. */
 export const describeOperations = (wire: WireConditions & Pick<Wire, "ops">, defaultAgeMs: number) =>
-  // `events.run` is a right and no operation, so nothing else says what it gives.
-  wire.ops?.map((op) => (op === EVENTS_RUN ? `${op} (${opWords(op)[0]} it)` : op)).join(", ") ||
+  // These are rights and no operations, so nothing else says what they give.
+  wire.ops
+    ?.map((op) => (op === EVENTS_RUN || /^app\.(run|keys)\./.test(op) ? `${op} (${opWords(op)[0]} it)` : op))
+    .join(", ") ||
   (ordinaryConditions(wire, defaultAgeMs) === null
     ? "Operations limited by its requirements"
     : "All operations at this level");

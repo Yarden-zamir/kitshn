@@ -1,3 +1,5 @@
+import type { AskedApp } from "./first-deploy.ts";
+import { PREVIEW_OP } from "./preview-access.ts";
 import type { PastPage } from "../requests/past.ts";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
@@ -137,6 +139,10 @@ export interface OperationRequest extends OperationHooks {
 }
 
 const MAKES_APP = "deploy.ensure_card";
+const MAKES_BUILDS = "subscriptions.replace";
+/** It gives one app its right on a machine again (`connected-again.ts`), and starts no version of it. */
+const ofApp = ({ requirements }: { readonly requirements: readonly Requirement[] }) =>
+  requirements.some(({ op }) => op?.startsWith("app.run."));
 type Wanted = {
   readonly needs: readonly Requirement[];
   readonly who: MemberId | null;
@@ -384,7 +390,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (!started && instead && op === MAKES_APP) {
+      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS || ofApp(spec))) {
+        // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
+        if (spec.requirements.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
+      } else if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
         /** As the call looked for them (`readers` of `deployRequests`). */
@@ -421,7 +430,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
         ...(app
           ? { replaces: deployOperations }
-          : SERVICE_STARTS.includes(op)
+          : SERVICE_STARTS.includes(op) && !ofApp(spec)
             ? { replaces: SERVICE_STARTS }
             : {}),
         completion: "retry",
@@ -490,13 +499,19 @@ export type SeveralCall = Describing & {
   readonly recipe?: RecipePart | undefined;
   /** The caller could do it alone, and a person has to say yes: one owner. */
   readonly asksOwner?: true | undefined;
+  /** What a repository asked for, so that a no to it holds for its next push. */
+  readonly asked?: AskedApp | undefined;
   /** Several people cannot approve it. */
   readonly oneOnly?: boolean | undefined;
   /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
   readonly ownerInstead?: boolean | undefined;
   /** The app of a deploy. */
   readonly deploys?:
-    (Pick<Described, "lent" | "place" | "instead"> & { readonly cardId: CardId }) | undefined;
+    | (Pick<Described, "lent" | "place" | "instead"> & {
+        readonly cardId: CardId;
+        readonly newApp?: AskedApp | undefined;
+      })
+    | undefined;
 };
 type Asking = Asker &
   Partial<Pick<Caller, "ask" | "login" | "onlyOn" | "pressed" | "siteButton">> & {
@@ -689,7 +704,8 @@ export function gateSeveral(
   call.beforeAsk?.(true);
   // A command starts by itself. For anything else, the run that asked goes on after the approval.
   const asks = call.run ? undefined : repoRunOf(graph, caller);
-  const deployed = app?.cardId ?? (SERVICE_STARTS.includes(op) ? call.requirements[0]!.targetId : undefined);
+  const deployed =
+    app?.cardId ?? (SERVICE_STARTS.includes(op) && !ofApp(call) ? call.requirements[0]!.targetId : undefined);
   if (asks && deployed && newerAsks(sql, deployed, asks))
     throw new OpFailure(
       "refused",
@@ -698,7 +714,7 @@ export function gateSeveral(
   if (asks && call.recipe && newerAsks(sql, null, asks, call.recipe))
     throw new OpFailure(
       "refused",
-      "Refused: a newer run of this repository already asks about the same functions or commands.",
+      `Refused: a newer run of this repository already asks ${op === PREVIEW_OP ? "for this preview" : "about the same functions or commands"}.`,
     );
   // Another attempt of the run is the same request.
   const { attempt: _attempt, ...run } = asks ?? {};
@@ -738,6 +754,7 @@ export function gateSeveral(
   // `oneTimeReview` said already why it cannot run. Without this, nobody would have to verify for the request.
   if (change && rests === null) throw refused({ reason: "interrupted" });
   const starts = call.run ?? call.starts;
+  const newApp = deploys?.newApp ?? call.asked;
   const lent = deploys?.lent ?? call.lent;
   const project = (finished?: Graph): Projection => ({
     identity: projectIdentity(caller),
@@ -753,6 +770,7 @@ export function gateSeveral(
       ...(change && rests ? { time: { change, rests } } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
+    ...(newApp ? { newApp } : {}),
     ...(starts
       ? {
           start: {
@@ -1093,6 +1111,21 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         }
       return null;
     },
+    /** The first owner who can give all of an option, for a caller whom no share serves. The first option wins. */
+    ownerFor<Option extends Wanted>(caller: MemberId, options: readonly Option[]) {
+      const now = sessions.now();
+      const { givers, owners } = requests();
+      for (const who of options.length > 0 ? owners(now) : [])
+        for (const option of options) {
+          const instead: Instead = { who, only: true };
+          const leaves = givers(caller, option.needs, instead, now, true);
+          if (leaves.length > 0) return { ...option, instead, leaves };
+        }
+      return null;
+    },
+    /** Another attempt of the run asks the same: the one that somebody started by hand counts. */
+    askedAgain: (id: string, attempt: number) =>
+      changeReference(sessions.sql, id, "json_set(projection,'$.newApp.attempt',?)", attempt),
     verifies: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().verifies(caller, requirements, sessions.now()),
     /**
@@ -1129,8 +1162,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       policyMap(identitySnapshot(sessions.sql), caller, sessions.now()).visible.cards.some(
         ({ id }) => id === cardId,
       ),
-    /** Whether one of the people who approved this new app left out its shares. */
-    leftShares: (id: string | null) =>
+    /** Whether one of the people who approved it said once: nothing of it lasts. */
+    once: (id: string | null) =>
       sessions.sql
         .exec(
           "SELECT 1 FROM request_answers WHERE parent=? AND json_extract(decision,'$.without')='shares'",

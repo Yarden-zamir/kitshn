@@ -1,3 +1,4 @@
+import { lostRights } from "../kernel/app-rights.ts";
 import {
   ACCESS_WINDOW_MS,
   ageLabel,
@@ -6,6 +7,7 @@ import {
   type Graph,
   buildWirePolicy,
   canonicalJson,
+  cardTarget,
   cardHostnames,
   checkK105,
   COMBINED_LIMIT,
@@ -421,7 +423,9 @@ export function prepare(
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
           lines.push(line.final("Revoke the remaining " + holder.verifier + " credential for " + old.who));
       }
-      if (!wire) say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
+      if (!wire) {
+        say(`${name(old.who)} loses this share: ${share(old, " on " + on(old), false)}`);
+      }
     }
     if (wire) {
       allow(wire.endsAt === null || wire.endsAt > now, { reason: "end-passed" });
@@ -484,7 +488,24 @@ export function prepare(
   const owners = after.checkK105(now);
   allow(owners.ok, { reason: "last-owner" });
   // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
-  allow(checkK105(ordinaryGraph(after.snapshot, trust.defaultAgeMs), now).ok, { reason: "last-plain-owner" });
+  const left = ordinaryGraph(after.snapshot, trust.defaultAgeMs);
+  allow(checkK105(left, now).ok, { reason: "last-plain-owner" });
+  if (old) {
+    // What a yes to an app gave it on other cards counts only while they control it, by this share or another one.
+    const lost = lostRights(ordinaryGraph(snapshot, snapshot.trust.defaultAgeMs), left, input.wires, now);
+    for (const [app, rights] of Map.groupBy(lost, (each) => each.app)) {
+      const whose =
+        old.targetKind === "card" && old.targetId === app
+          ? "Its"
+          : `For ${targetText(names, targetKey(cardTarget(app)))}: its`;
+      const of = (right: "runs" | "keys") =>
+        rights.flatMap((each) => (each.right === right ? [on(each.wire)] : []));
+      const [runs, keys] = [of("runs"), of("keys")];
+      if (runs.length > 0) say(`${whose} code starts no more on ${runs.join(", ")}.`);
+      if (keys.length > 0) say(`${whose} builds get no more keys of ${keys.join(", ")}.`);
+      if (runs.length > 0) say("What runs already goes on until somebody stops it.");
+    }
+  }
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
   const impact = effects(map, proposed, [...targets.values()], affected, now, names);

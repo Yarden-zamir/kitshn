@@ -2,6 +2,8 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { askForComputer } from "./connected-again.ts";
+import { keysOfPreviews } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
@@ -50,8 +52,12 @@ import {
   reviewedFor,
 } from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
+import type { RunsOn } from "./passes.ts";
 import {
   PREVIEW_OP,
+  PREVIEW_OPS,
+  previewSays,
+  approvedBefore,
   PREVIEW_REMOVALS,
   checkPreviews,
   previewProblem,
@@ -208,6 +214,7 @@ import {
   type AskLine,
   type AskTemplate,
   UNSTATED,
+  workloadDriver,
   afterOf,
   line,
   isPlaceCard,
@@ -395,7 +402,7 @@ import {
   setCapability,
 } from "./capability-hooks.ts";
 import { allOf, OWN_SHARES, type Basis } from "./passes.ts";
-import { computerForAnHour, connectedAgain, keepAskReasons } from "./same-computer.ts";
+import { computerForAnHour, computerOf, connectedAgain, keepAskReasons } from "./same-computer.ts";
 import { actionRunNeeds } from "./action-needs.ts";
 import { ANOTHER_SHARE, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { decodeOr } from "./decode.ts";
@@ -2619,6 +2626,27 @@ export const withPage = (
     }
   });
 
+/** An open request for a preview ends when another computer takes over the machine that its page names. */
+function previewComputer(graph: Graph, input: unknown) {
+  const { placeId } = graph.cards.get((input as { readonly cardId: CardId }).cardId) ?? {};
+  const computer = placeId ? computerOf(graph, placeId as CardId) : undefined;
+  return computer ? { computer } : {};
+}
+
+/** Where the code of a pull request runs, unless that is Cloudflare, and the cards whose keys it can get. */
+function previewGets(sql: SqlStorage, graph: Graph, { memberId }: Caller, input: unknown, names: AskNames) {
+  const app = graph.cards.get((input as { readonly cardId: CardId }).cardId);
+  const placeId = app?.placeId;
+  const { all, some } = keysOfPreviews(sql, graph, memberId, Date.now());
+  const called = (ids: readonly CardId[]) => ids.map((id) => names.card(id));
+  return {
+    machine: placeId && placeId !== PLACE_EDGE_ID ? names.card(placeId) : null,
+    containers: app !== undefined && workloadDriver(app) === "compose",
+    all: called(all),
+    some: called(some),
+  };
+}
+
 /** Combined approvals, for a call that the ordinary rule does not simply run. null: they do not serve this caller. */
 export function severalOf(
   sql: SqlStorage,
@@ -2658,7 +2686,35 @@ export function severalOf(
       asks(call, rule) || command?.asked || severalWaits(login, caller, call)
         ? gateSeveral(login, asker, orOwner(call, rule), command)
         : null;
-  if (caller.plugin !== null || caller.preview || caller.cause) return null;
+  if (caller.plugin !== null || caller.cause) return null;
+  // Its run checks the number of the pull request itself, and nobody else sends exactly this call.
+  if (caller.preview)
+    return PREVIEW_OPS.includes(op)
+      ? (call: SeveralCall, rule: Rule) =>
+          asks(call, rule)
+            ? (combined?.()?.gate(
+                { ...asker, preview: false },
+                {
+                  ...orOwner(call, rule),
+                  ...(op === PREVIEW_OP && {
+                    inputs: ((...by) => [
+                      ...(call.inputs?.(...by) ?? []),
+                      ...previewSays(
+                        callerRepo(graph, caller.memberId),
+                        caller.oidcHeadRef,
+                        previewGets(sql, graph, caller, call.typed, by[0]),
+                      ),
+                    ]) satisfies Inputs,
+                  }),
+                  ...previewComputer(graph, call.typed),
+                  restartsRun: true,
+                  // A newer push of the same pull request takes its place.
+                  recipe: { key: previewKey(call.typed), names: ["preview"] },
+                },
+                command,
+              ) ?? null)
+            : null
+      : null;
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
   const gate = (call: SeveralCall, rule: Rule) =>
     asks(call, rule) ? (combined?.()?.gate(asker, orOwner(call, rule), command) ?? null) : null;
@@ -3190,6 +3246,7 @@ async function runPlugin(
   now: number,
   plugins: PluginRun,
 ): Promise<OpOutcome> {
+  await askForComputer(storage, caller, name, rawInput, now, plugins);
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
   const repoId = caller.subscriber ? ownRepoOf(storage.sql, caller.memberId, call) : null;
@@ -3341,6 +3398,25 @@ const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
 const NOT_OF_COPY =
   "The approvals of this copy do not cover the file, or no longer. Nobody was asked. Send the call without copy to ask for this one file.";
 
+const previewKey = (input: unknown) => {
+  const { cardId, pr } = input as { readonly cardId: CardId; readonly pr: number };
+  return "preview:" + previewCardId(cardId, pr);
+};
+/** People approved the previews of this pull request, and this is another push of it. */
+function previewGoesOn(
+  graph: Graph,
+  caller: Caller,
+  input: unknown,
+  now: number,
+  { combined }: Pick<PluginRun, "combined">,
+): boolean {
+  if (!caller.preview || !isRecord(input)) return false;
+  const { cardId, pr, hostname } = input as { cardId: CardId; pr: number; hostname: string };
+  const holds = (on: RunsOn) => combined?.()?.holds(on) === true;
+  const id = previewCardId(cardId, pr);
+  return caller.oidcPr === pr && approvedBefore(graph, caller, id, hostname, now, holds) !== null;
+}
+
 const removesPreview = (graph: Graph, caller: Caller, input: unknown, now: number) => {
   const { cardId, pr } = input as { readonly cardId: CardId; readonly pr: number };
   return removesOwnPreview(graph, caller, cardId, previewCardId(cardId, pr), now);
@@ -3387,6 +3463,10 @@ async function runPrepared(
       : rule.verdict === "ask" && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;
+  const { cardId: app, pr } = isRecord(call.input) ? call.input : {};
+  // The page of a preview names the machine.
+  const place = combined && name === PREVIEW_OP ? store.getCard(storage.sql, app as CardId)?.placeId : null;
+  const computer = place ? (computerOf(loadGraph(storage.sql), place as CardId)?.client ?? null) : null;
   const hash = await askBinding(
     plugins.askKey,
     text,
@@ -3394,10 +3474,9 @@ async function runPrepared(
       ? { plan: deploy.plan, live: deploy.live }
       : name === PREVIEW_OP
         ? // Each push sends the same input.
-          { input: rawInput, run: runOf(caller) }
+          { input: rawInput, run: runOf(caller), ...(place ? { place, computer } : {}) }
         : withoutFields(rawInput, [...(call.op.unbound ?? []), ...(combined?.together ?? [])]),
   );
-  const { cardId: app, pr } = isRecord(call.input) ? call.input : {};
   const sameCall = deploy?.plan
     ? await askBinding(plugins.askKey, name + ".same", { plan: deploy.plan })
     : name === PREVIEW_OP
@@ -3522,6 +3601,7 @@ async function runPrepared(
   const covered =
     copied !== null ||
     (name === "deploy.preview_remove" && removesPreview(graph, caller, call.input, now)) ||
+    (name === PREVIEW_OP && previewGoesOn(graph, caller, call.input, now, plugins)) ||
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
   if (call.op.withDeploy && !covered && !caller.preview && repoRunOf(graph, caller)) {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };

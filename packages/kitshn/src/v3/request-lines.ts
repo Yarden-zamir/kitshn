@@ -3,7 +3,7 @@
 import {
   commandPage,
   lastsAnHour,
-  leftOutShares,
+  saidOnce,
   mayFold,
   requestEnd,
   type AskDecision,
@@ -68,7 +68,7 @@ export function requestLines(view: Read, now = Date.now()): readonly string[] {
   const caller = view.names?.caller ?? view.caller;
   const page = command && commandPage(command, caller);
   const end = requestEnd(view, now);
-  const leftOut = leftOutShares(view, end !== null);
+  const leftOut = saidOnce(view, end !== null);
   const [first = "", ...rest] = view.text.split("\n");
   // The lines that never fold come first, as on the page.
   const lines = decision

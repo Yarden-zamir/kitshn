@@ -48,9 +48,19 @@ export const lost = (what: string) => ({ undo: { lost: what }, access: "none" })
  * What one effect line of an Ask tells the approver. `final`: something goes or happens for good. `public`: something
  * opens to people who did not sign in. `decides`: an input of the call that the decision depends on, such as a command.
  * `detail`: any other input, which only Details show. `differs`: what nobody can know yet of something that runs later.
- * `power`: somebody gets more than the change seems to give, such as the right to approve. `change`: anything else.
+ * `power`: somebody gets more than the change seems to give, such as the right to approve. `choice`: what each
+ * way to say yes does. `change`: anything else.
  */
-export const LINE_KINDS = ["change", "public", "final", "decides", "detail", "differs", "power"] as const;
+export const LINE_KINDS = [
+  "change",
+  "public",
+  "final",
+  "decides",
+  "detail",
+  "differs",
+  "power",
+  "choice",
+] as const;
 /** Whether a line says what the call sends. Any other line says what kitshn found about the change. */
 export const isInputLine = (kind: LineKind | undefined) => kind === "decides" || kind === "detail";
 export type LineKind = (typeof LINE_KINDS)[number];
@@ -129,6 +139,7 @@ export const line = {
   detail: (text: string): AskLine => ({ text, kind: "detail" }),
   differs: (text: string): AskLine => ({ text, kind: "differs" }),
   power: (text: string): AskLine => ({ text, kind: "power" }),
+  choice: (text: string): AskLine => ({ text, kind: "choice" }),
 };
 
 /** What the decision screen shows. null: the Worker does not know, so the screen must not look harmless. */
@@ -486,8 +497,11 @@ export function approvalDecision(data: unknown, askId: string, op: string, now =
     : "verify";
 }
 
-/** Whether an approver can leave out the shares: of a new app that brings some. */
-export const canLeaveShares = (request: {
+/** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, of a service on a machine that
+ * was connected again, or of a preview. */
+export const canSayOnce = (request: {
   readonly op: string;
   readonly decision?: { readonly access: unknown } | undefined;
-}): boolean => request.op === "deploy.ensure_card" && request.decision?.access === "forever";
+}): boolean =>
+  request.op === "deploy.preview_ensure" ||
+  (["deploy.ensure_card", "service.publish"].includes(request.op) && request.decision?.access === "forever");

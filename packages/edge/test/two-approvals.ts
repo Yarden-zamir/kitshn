@@ -488,7 +488,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       state.storage,
       {
         revision: identitySnapshot(sql).revision,
-        wires: wires.map((wire) => ({ ...full, who: "bot", ...wire }) as never),
+        wires: wires.map((wire) => ("delete" in wire ? wire : { ...full, who: "bot", ...wire }) as never),
       },
       { extendedWrites: true, supported: () => true, authorize: () => true },
     );
@@ -723,6 +723,18 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       (machine.sessions as unknown as { holds: Holds }).holds(typeof on === "string" ? allOf(on) : on, at),
     awake,
     unguarded,
+    /** "Approve once", where a yes could last. */
+    approveOnce: async (who: string, askId: string) => {
+      const row = (await view(who, askId))!.rows.find(({ actions }) => actions.includes("approve"))!;
+      const response = {
+        requestId: askId,
+        rowId: row.id,
+        nonce: row.nonce,
+        action: "approve",
+        without: "shares",
+      };
+      expect(await identity(who, "respond", { response })).toEqual({ accepted: true });
+    },
     shareAll,
     trust,
     identity,

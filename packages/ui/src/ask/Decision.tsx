@@ -113,8 +113,10 @@ export interface DecisionProps {
 /** A line in pieces that fit on any screen, also a small one at 200 % zoom, so nothing counts as read at its first word. */
 /** Only in a line of kitshn. A command is whatever the caller sends. */
 const linkOf = ({ mono }: Must, line: string) => (mono ? null : compareLink(line));
-const piecesOf = (must: Must, line: string) => {
+const piecesOf = (must: Must, line: string): string[] => {
   if (must.render) return [line];
+  const button = must.buttons ? /^[^:]{1,20}:/.exec(line)?.[0] : undefined;
+  if (button) return [button, ...piecesOf({ ...must, buttons: false }, line.slice(button.length))];
   const link = linkOf(must, line);
   return [...((link?.words ?? line).match(/[^\n]{1,20}\n?|\n/gu) ?? []), ...(link ? [link.url] : [])];
 };
@@ -133,6 +135,8 @@ function MustLine({ must, index }: { readonly must: Must; readonly index: number
         <a href={url} target="_blank" rel="noreferrer">
           Compare on GitHub
         </a>
+      ) : must.buttons && at === 0 ? (
+        <strong>{piece}</strong>
       ) : (
         piece
       )}

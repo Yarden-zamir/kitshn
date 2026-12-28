@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
+import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
@@ -137,6 +138,7 @@ import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
 import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
+import { computerOf as clientOf } from "./same-computer.ts";
 import { withEvents, type Brought, type BroughtEvent } from "./brought-events.ts";
 import { standingName } from "./pubsub.ts";
 import { startOf, type Landing, type StartRow } from "./starts.ts";
@@ -168,9 +170,19 @@ import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
 import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { keepApprovals } from "./ask-keep.ts";
+import { appWires } from "./app-rights.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
+import type { RunsOn } from "./passes.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
-import { approvedNote, deployWireId, previewWires } from "./preview-access.ts";
+import {
+  withoutButtons as leavesButtons,
+  keepPreview,
+  onceWire,
+  approvedBefore,
+  approvedNote,
+  deployWireId,
+  previewWires,
+} from "./preview-access.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -194,7 +206,14 @@ import { onApprovals } from "./things.ts";
 import { aloneIn, eachEnds, RUNS_STAY, standingLines } from "./standing-page.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
-import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
+import {
+  appOf,
+  endRequests,
+  firstDeployText,
+  newAppVerdict,
+  ownerSaidNo,
+  type RepoApp,
+} from "./first-deploy.ts";
 import { giveTogether, lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
 import {
   AskPendingSignal,
@@ -215,7 +234,15 @@ import {
   runOnText,
   type PlaceCandidate,
   type PlaceRuntimeInfo,
+  knownRepo,
 } from "./placement.ts";
+
+/** The name of a new card: the repository, and the key of the app where it has several. */
+function titleOf(repo: string | null, key: string): string {
+  if (repo === null) return key.slice(0, 120);
+  const name = repo.split("/")[1] ?? repo;
+  return (key === "app" ? name : `${name} ${key}`).slice(0, 120);
+}
 
 export const DEPLOY_PLUGIN = "deploy";
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
@@ -742,6 +769,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     }
   }
 
+  /** "Once" gives no buttons, so such a deploy leaves the Actions of its recipe out. */
+  const withoutButtons = (input: StartInput, { memberId }: PluginCaller): StartInput => {
+    if (!input.actions || !leavesButtons(loadGraph(sql), memberId, input.cardId, Date.now())) return input;
+    const { actions: _actions, ...rest } = input;
+    return rest;
+  };
+
   /** The Actions that a deploy changes, and what they need besides the deploy: what the caller lacks, and to set them up. */
   function actionsOfStart(input: StartInput, { memberId, passkey = false, preview }: PluginCaller) {
     const graph = loadGraph(sql);
@@ -785,7 +819,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   }
 
   /** The app of a Compose deploy, or why nobody can deploy it like this. No approval changes any of these. */
-  async function startable(input: StartInput, caller: PluginCaller) {
+  async function startable(sent: StartInput, caller: PluginCaller) {
+    const input = withoutButtons(sent, caller);
     const now = Date.now();
     const card = store.getCard(sql, input.cardId);
     if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
@@ -1132,6 +1167,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           uploads: Schema.optionalKey(
             Schema.Array(RecipeSubscription).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
           ),
+          /** The builds of its repository. Only the page of a first deploy reads them, so that one yes covers them too. */
+          builds: Schema.optionalKey(
+            Schema.Array(RecipeSubscription).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
+          ),
+          /** Its recipe has Actions. Only the page of a first deploy reads it, because "once" gives none. */
+          buttons: Schema.optionalKey(Schema.Boolean),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
@@ -1389,7 +1430,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
           // Only an app that kitshn finds itself, for a run whose token the Worker verified as a production run.
-          const { releaseDigest: _release, ...recipe } = input;
+          const { releaseDigest: _release, builds: sent, ...rest } = input;
+          // Another command of a build is nothing new: whoever says yes says it to the code of the repository.
+          const recipe = sent
+            ? { ...rest, builds: sent.map(({ handler, ...build }) => ({ ...build, kind: handler.kind })) }
+            : rest;
           const app: RepoApp | undefined =
             repoRun === undefined || input.cardId != null || caller.preview || caller.cause !== undefined
               ? undefined
@@ -1598,7 +1643,46 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (options.length === 0 && !together && stuck) throw lacks(runsThere(stuck));
             return requests.asksOne(caller.memberId, options, !together, session);
           };
-          const one = several && (await asksOne()) ? sole(several) : null;
+          /** A repository that no share serves asks one owner for all of it. */
+          const byOwner = async (requests: DeployRequests) => {
+            if (!app) return null;
+            const { memberId } = caller;
+            if (waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
+            const picks = onEdge || direct !== null || askedPlace !== null;
+            const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
+            if ("refused" in verdict || !verdict.owner) return null;
+            // Several people decide about a part of it, and an owner is not in their place.
+            if (requirements.some((need) => requests.readers(memberId, [need]) !== null)) return null;
+            const held = ownerSaidNo(sql, memberId, app);
+            if (held !== null) throw new PluginError("refused", held);
+            const kept = requests.askedPlace(memberId, cardId);
+            const rank = ({ id, online }: PlaceCandidate) =>
+              id === kept ? 0 : id === direct?.id ? 1 : online ? 2 : 3;
+            const places = onEdge
+              ? [PLACE_EDGE_ID]
+              : candidates.toSorted((a, b) => rank(a) - rank(b)).map(({ id }) => id);
+            return requests.ownerFor(
+              memberId,
+              places.map((placeId) => ({
+                placeId,
+                needs: [
+                  roomNeed,
+                  ...zoneNeeds,
+                  ...(onEdge ? [] : [placeNeed(placeId)]),
+                  ...runsThere(placeId),
+                ],
+                who: null,
+                gaps: [],
+              })),
+            );
+          };
+          const shareAsks = several && (await asksOne()) ? sole(several) : null;
+          const ownerAsks = several && !shareAsks && !together ? await byOwner(several) : null;
+          const one = shareAsks ?? ownerAsks;
+          const newApp =
+            ownerAsks && app
+              ? { key: app.key, asked: app.asked, runId: app.run.runId, attempt: app.run.attempt ?? 1 }
+              : undefined;
           const combined =
             one || together
               ? several
@@ -1620,6 +1704,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               skipped,
               key,
               approvalId,
+              controls,
+              builds = null,
             }: {
               readonly placeId: CardId | null;
               readonly room: ApprovedRoom | null;
@@ -1627,6 +1713,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               readonly skipped: string[];
               readonly key: Uint8Array<ArrayBuffer>;
               readonly approvalId?: AskId | undefined;
+              /** Whether the deployer controls the new app for good, or may bring one deploy of it live. */
+              readonly controls: "always" | "once" | "never";
+              readonly builds?: Omit<ReturnType<typeof newAppBuilds>, "left"> | null;
             },
             writeTime: number,
           ): RoomId => {
@@ -1654,9 +1743,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge);
             const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
             if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
-            const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
-            const title =
-              repoName === null ? input.key : input.key === "app" ? repoName : `${repoName} ${input.key}`;
             const workload: JsonObject = {
               driver: input.driver,
               status: "online",
@@ -1677,7 +1763,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               id: cardId,
               placeId,
               roomId: placed,
-              name: title.slice(0, 120),
+              name: titleOf(repo, input.key),
               icon: null,
               notes: "",
               links: [],
@@ -1685,9 +1771,29 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
             });
             if (input.driver === "site") reserveSite(sql, cardId);
-            // The deployer controls its new card, so later deploys pass the one rule with no Ask. Several people who
-            // approve one request do not lift that rule for all later ones: there the shares of the Room cover the card.
-            if (!combined) {
+            /** The code of a service runs on its machine, and that of a build on its own, so the app needs that there too. */
+            const starts = (endsAt: number | null, more?: typeof builds) => {
+              const machines = [
+                ...(input.driver === "service" && placeId !== null ? [placeId] : []),
+                ...(more?.machines ?? []),
+              ];
+              const keys = more?.keys ?? [];
+              for (const wire of appWires(
+                current,
+                caller.memberId,
+                cardId,
+                { machines: [...new Set(machines)], keys },
+                endsAt,
+              ))
+                writer.wire(wire.id, wire);
+            };
+            // The deployer controls its new card, so later deploys pass the one rule with no Ask.
+            if (controls === "once") {
+              const wire = onceWire(cardId, caller.memberId, writeTime);
+              writer.wire(wire.id, wire);
+              starts(wire.endsAt);
+            } else if (controls === "always") {
+              if (combined) starts(null, builds);
               const deployerWire = deployWireId(cardId, caller.memberId);
               writer.wire(deployerWire, {
                 id: deployerWire,
@@ -1781,6 +1887,37 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   instead: one.instead,
                 }
               : shared();
+            /** With control of the Room by the ordinary rule, the deployer also controls the new app. */
+            const controlsRoom = runs(graph, caller, { ...roomNeed, op: deployOp }, now).verdict === "run";
+            const grant = {
+              ...roomTarget(roomId),
+              level: "control",
+              ops: null,
+              needsPasskey: false,
+            } as const;
+            const givers =
+              one?.leaves ?? combined.readers(caller.memberId, requirements, caller.session) ?? [];
+            /**
+             * It keeps control only where each of those who can say yes could give it. They verify for their yes. Whoever
+             * controls the Room already has it, but not the right that a service needs on its machine.
+             */
+            const keeps =
+              controlsRoom && input.driver !== "service"
+                ? "already"
+                : controlsRoom ||
+                  givers
+                    .flatMap((id) => [...leavesOf(graph, id)])
+                    .every((id) => holdsGrant(graph, id, true, { ...grant, asks: null, endsAt: null }, now));
+            const gives = (need: Requirement) =>
+              givers.every((id) =>
+                [...leavesOf(graph, id)].every(
+                  (leaf) => runs(graph, { memberId: leaf, passkey: true }, need, now).verdict === "run",
+                ),
+              );
+            const builds =
+              keeps === true && repoRun && sent
+                ? newAppBuilds(graph, caller.memberId, sent, gives, now)
+                : null;
             const key = await config.askKey();
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
             const skipped = [...unknown];
@@ -1796,23 +1933,39 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const given = new Set(wires.map(({ index }) => index));
             const made = { placeId, room: null, wires: wires.map(({ wire }) => wire), skipped, key };
             const place = candidates.find(({ id }) => id === placeId);
-            const hash = await askBinding(key, ENSURE_OP, { recipe, wires: made.wires });
+            const known = ownerAsks && repoRun ? knownRepo(graph, repoRun) : null;
+            const hash = await askBinding(key, ENSURE_OP, {
+              recipe,
+              wires: made.wires,
+              // What the page says about the repository, and what it gets.
+              ...(known ? { known: known.text } : {}),
+              keeps,
+              builds,
+              computers: [placeId, ...(builds?.machines ?? [])].map((id) => clientOf(graph, id) ?? null),
+            });
+            const computer = input.driver === "service" ? clientOf(graph, placeId) : undefined;
             // The needs, the machine and the Wires come from this map.
             if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
             const gated = combined.gate(caller, {
               op: ENSURE_OP,
               hash,
               requirements,
-              deploys: { cardId, lent, place: placeId, instead },
+              deploys: { cardId, lent, place: placeId, instead, newApp },
+              ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
                 ...("memberId" in who ? [who.memberId] : []),
                 ...(asks === null ? [] : [asks]),
               ]),
-              after: { undo: "call", access: wires.length > 0 ? "forever" : "none" },
+              after: { undo: "call", access: wires.length > 0 || keeps === true ? "forever" : "none" },
+              headline: (names) =>
+                said`New app ${repoRun ? said`from ${names.member(caller.memberId)}` : input.key}`.text,
               text: (names) =>
                 `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
               inputs: (names) => [
+                line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
+                line.decides(said`Its Room: ${names.room(roomId)}`.text),
+                ...(known ? [known] : []),
                 ...settledAppLines(
                   {
                     placeId,
@@ -1839,11 +1992,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                       })),
                     skipped,
                     lan,
-                    // With control of the Room by the ordinary rule, the deployer also controls the new app.
-                    asksAgain: runs(graph, caller, { ...roomNeed, op: deployOp }, now).verdict !== "run",
+                    keeps,
+                    deployer: names.member(caller.memberId),
+                    repo: repoRun !== undefined,
+                    several: one === null,
+                    service: input.driver === "service",
+                    buttons: input.buttons === true,
+                    builds,
                   },
                   names,
                 ),
+                // Nobody asks about these again.
+                ...(builds && sent ? releaseLines(sent.filter(({ handler }) => handler.kind !== "op")) : []),
                 ...(suggestsSignedIn(suggestion.wires.filter(({ index }) => given.has(index)))
                   ? [SIGNED_IN_LINE]
                   : []),
@@ -1852,12 +2012,25 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ],
             });
             if (!gated) throw changed();
-            if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
+            if (gated.kind === "ask") {
+              const { result } = gated.outcome;
+              if (newApp && "askId" in result) combined.askedAgain(result.askId, newApp.attempt);
+              throw new AskPendingSignal(gated.outcome);
+            }
             const placed = storage.transactionSync(() => {
               gated.use(Date.now());
-              const bare = combined.leftShares(gated.id);
-              if (bare) skipped.push("the shares: an approver left them out");
-              return create(graph, bare ? { ...made, wires: [] } : made, Date.now());
+              const bare = combined.once(gated.id);
+              if (bare && made.wires.length > 0) skipped.push("the shares: an approver approved this once");
+              return create(
+                graph,
+                {
+                  ...made,
+                  ...(bare ? { wires: [] } : {}),
+                  controls: keeps === "already" ? "never" : keeps && !bare ? "always" : "once",
+                  builds,
+                },
+                Date.now(),
+              );
             });
             return await done(placed, placeId, skipped);
           }
@@ -1979,7 +2152,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           }
           const finalRoomId = storage.transactionSync(() => {
             if (approvalId) spendApproval(sql, approvalId, writeTime);
-            return create(current, { placeId, room, wires, skipped, key, approvalId }, writeTime);
+            return create(
+              current,
+              { placeId, room, wires, skipped, key, approvalId, controls: "always" },
+              writeTime,
+            );
           });
           return await done(finalRoomId, placeId, skipped);
         },
@@ -2037,6 +2214,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const problem = moveProblem(sql, existing, parent.placeId);
             if (problem) throw new PluginError("refused", problem);
           }
+          const once = (id: string) => config.combined?.()?.once(id) === true;
+          const holds = (on: RunsOn) => config.combined?.()?.holds(on) === true;
           const skipped: string[] = [];
           // One transaction on a graph read inside it: the preview guard checks the graph that the writes land on.
           storage.transactionSync(() => {
@@ -2119,7 +2298,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             };
             // The app config of the preview stays apart from its app: release state and drift are its own.
             const { deploy: _deploy, configDrift: _drift, ...fresh } = config;
-            const note = approvedNote(graph, context.caller, input.cardId, context.now);
+            // Another push keeps what people said yes to.
+            const before = approvedBefore(
+              graph,
+              context.caller,
+              previewId,
+              input.hostname,
+              context.now,
+              holds,
+            );
+            const note = before ?? approvedNote(graph, context.caller, input.cardId, context.now, once);
             store.putCard(sql, {
               id: previewId,
               placeId: parent.placeId,
@@ -2150,6 +2338,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               },
             });
             if (driver === "site" && existing === null) reserveSite(sql, previewId);
+            if (before === null) keepPreview(sql, note);
             // The deploy and the removal of the preview pass the one rule with these.
             for (const wire of previewWires(loadGraph(sql), context.caller, previewId, note, context.now))
               store.putWire(sql, wire);
@@ -2263,6 +2452,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             machine: Schema.String,
             /** As for `actions.configure`. */
             stopped: Schema.optionalKey(Schema.Array(Schema.String)),
+            /** The app was approved once, so its Actions were left out. */
+            leftOut: Schema.optionalKey(Schema.Literal("once")),
           }),
           /** The machine works on a deploy of the app now, so nothing started. `jobId`: it is this same deploy. */
           Schema.Struct({
@@ -2331,9 +2522,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
-        async run(context, input) {
+        async run(context, sent) {
           if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
           const { caller } = context;
+          const input = withoutButtons(sent, caller);
           const start = context.start!;
           const { card, placeId } = await startable(input, caller);
           const requirements = startNeeds(input);
@@ -2429,6 +2621,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...grant,
             machine: placeCard ? cardTitle(placeCard) : placeId,
             ...(stopped.length === 0 ? {} : { stopped }),
+            ...(input === sent ? {} : { leftOut: "once" as const }),
           };
         },
       }),
