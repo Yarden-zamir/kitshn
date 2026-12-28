@@ -203,8 +203,10 @@ beforeEach(({ onTestFailed }) => {
   onTestFailed(() => console.log(`What GitHub heard in this test:\n${github.story.join("\n")}`));
   github = new GitHub();
   vi.stubGlobal("fetch", github.fetch);
-  offset = 0;
   const clock = Date.now.bind(Date);
+  // Each test starts at 08:00 UTC. A test that lets hours pass must not cross midnight only because it ran late in the day.
+  const day = 24 * 60 * MINUTE;
+  offset = day - (clock() % day) + 8 * 60 * MINUTE;
   vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
