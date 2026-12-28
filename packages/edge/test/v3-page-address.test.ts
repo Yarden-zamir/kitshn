@@ -348,7 +348,7 @@ describe("a page without an own domain", () => {
         KITSHN_ZONE: "example.com",
         CLOUDFLARE_ZONE_ID: "zone",
       });
-      expect(() => later.validate([HOST], cardId, true)).toThrow(/not inside/);
+      expect(() => later.validate([HOST], cardId, true)).toThrow(/does not publish at the domain of/);
     }));
 });
 

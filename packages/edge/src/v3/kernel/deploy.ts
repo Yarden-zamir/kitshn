@@ -157,7 +157,7 @@ import {
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
-import { domainNeed, newDomainLines, type InfrastructureManager } from "./infrastructure.ts";
+import { domainNeed, newDomainLines, type InfrastructureManager, within } from "./infrastructure.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -1488,7 +1488,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...(config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? []),
             ...(adds.length > 0 ? [domainNeed] : []),
           ];
-          const domainLines = adds.flatMap(newDomainLines);
+          const domainLines = adds.flatMap((name) =>
+            newDomainLines(
+              name,
+              hostnames.filter((host) => within(host, name)),
+            ),
+          );
           // Only an app that kitshn finds itself, for a run whose token the Worker verified as a production run.
           const { releaseDigest: _release, builds: sent, ...rest } = input;
           // Another command of a build is nothing new: whoever says yes says it to the code of the repository.
@@ -1595,9 +1600,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             runs(graph, caller, roomNeed, now).verdict === "run" &&
             (onEdge || direct !== null)
           )
-            throw config.unknownDomain!(
-              hostnames.find((host) => adds.some((name) => host === name || host.endsWith("." + name)))!,
-            );
+            throw config.unknownDomain!(hostnames.find((host) => adds.some((name) => within(host, name)))!);
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
           const ruleWith = (passkey: boolean) =>
             askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);

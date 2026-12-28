@@ -173,9 +173,14 @@ const TOP = {
 const COSTS =
   "Cloudflare R2 can cost money. Free each month: 10 GB of storage, 1 million writes and 10 million reads. Prices: https://developers.cloudflare.com/r2/pricing/";
 
-/** What the page of a request says about a new domain, alone or as a part of a new app. */
-export const newDomainLines = (name: string): AskLine[] => [
-  line.power(said`Adds the domain ${name} to this kitshn. Until now, nothing here publishes at it.`.text),
+/** What the page of a request says about a new domain. `app`: the addresses of the new app that brings it. */
+export const newDomainLines = (name: string, app?: readonly string[]): AskLine[] => [
+  app
+    ? line.power(
+        said`Adds the new domain ${name} to this kitshn, for ${app}. Until now, nothing here publishes at it.`
+          .text,
+      )
+    : line.change(said`Until now, nothing here publishes at ${name}.`.text),
   line.change(
     said`Adding it changes nothing at Cloudflare. Later, kitshn makes records there only for the addresses in ${name} that apps get. A record that kitshn did not make stays as it is.`
       .text,
@@ -252,6 +257,7 @@ export class InfrastructureManager {
   private async look(wanted: Wanted): Promise<Zone> {
     const installation = this.installation();
     const name = (wanted.name ?? wanted.hostname!).toLowerCase();
+    let domain = name;
     try {
       if (!installation.enabled) throw new Problem("unsupported");
       const { zones, partial } = await this.zones(installation);
@@ -265,6 +271,7 @@ export class InfrastructureManager {
         const step = ADD_DOMAIN(name, false);
         throw new PluginError("not-found", step.what, undefined, step);
       }
+      domain = zone.name;
       if (!zone.active) {
         const step = ADD_DOMAIN(zone.name, true);
         throw new PluginError("refused", step.what, undefined, step);
@@ -277,7 +284,7 @@ export class InfrastructureManager {
       await this.validate(installation, zone);
       return { name: zone.name, id: zone.id };
     } catch (error) {
-      throw this.stopped(error, name);
+      throw this.stopped(error, domain);
     }
   }
 
@@ -456,8 +463,8 @@ export class InfrastructureManager {
             if (this.found.size > 50) this.found.clear();
             this.found.set(this.key(input), zone);
           },
-          headline: ({ name, hostname }) =>
-            `Add ${name ? `the domain ${name}` : `the domain of ${hostname}`}`,
+          headline: (input) =>
+            `Add the domain ${this.found.get(this.key(input))?.name ?? input.name ?? `of ${input.hostname}`}`,
           ask: { text: "add a domain to this kitshn" },
           shows: {
             name: leftOut("A line of its own names the domain that kitshn found."),

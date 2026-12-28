@@ -3186,7 +3186,16 @@ function decideCall(
     !bare.passkeyHelps &&
     caller.memberId !== EVERYONE_MEMBER_ID &&
     !notInPerson(caller) &&
-    !caller.wrongRef;
+    !caller.wrongRef &&
+    // A share that asks several people decides, also while nobody can ask them.
+    limitedShare(
+      storage.sql,
+      graph,
+      caller.memberId,
+      bare.missing.map(({ requirement }) => requirement),
+      now,
+      call.op,
+    ) === null;
   const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
     (call.personPasskey === "asks" || call.asksPerson !== undefined) &&

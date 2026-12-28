@@ -69,7 +69,7 @@ describe.each([
       const asked = await f.op("bot", "domains.add", input);
       expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
       const text = await lines(f, combined, asked.askId!);
-      for (const part of ["Adds the domain garden.example", HOST, "one day after the domain is added"])
+      for (const part of ["Add the domain garden.example", HOST, "one day after the domain is added"])
         expect(text).toContain(part);
       // Whoever only controls a Room does not decide about the domains of all of kitshn.
       if (combined) expect(await f.view("jo", asked.askId!)).toBeUndefined();
@@ -87,7 +87,7 @@ describe.each([
       const asked = await run();
       expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
       const text = await lines(f, combined, asked.askId!);
-      expect(text).toContain("Adds the domain garden.example to this kitshn");
+      expect(text).toContain(`Adds the new domain garden.example to this kitshn, for ${HOST}.`);
       expect(text).toContain(HOST);
       expect(text).not.toContain("one day after");
       expect(runtimeZones(f.sql)).toEqual([]);

@@ -44,7 +44,15 @@ it("names everything that writes access without the rule", () => {
 
 it("uses each rule of its own that it names", () => {
   const root = import.meta.dirname;
-  const code = ["builds.ts", "client-grants.ts", "deploy.ts", "do.ts", "op.ts", "../oauth/connections.ts"]
+  const code = [
+    "builds.ts",
+    "client-grants.ts",
+    "deploy.ts",
+    "do.ts",
+    "infrastructure.ts",
+    "op.ts",
+    "../oauth/connections.ts",
+  ]
     .map((file) => readFileSync(join(root, file), "utf8"))
     .join("\n");
   const shares = ["wire.set", "wire.share"];

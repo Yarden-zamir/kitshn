@@ -209,7 +209,8 @@ it("asks one owner for an agent with no share, and the agent then has the addres
     const page = await ctx.page("owner", asked.askId!);
     for (const text of [
       "no share lets whoever asks do this",
-      "Adds the domain garden.example to this kitshn",
+      "Add the domain garden.example",
+      "Until now, nothing here publishes at garden.example",
       "changes nothing at Cloudflare",
       "app.garden.example",
       "any address in garden.example",
