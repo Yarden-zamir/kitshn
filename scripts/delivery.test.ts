@@ -531,6 +531,19 @@ test("the checks name each failed test with the first line of its error", () => 
     { test: "An error outside of the tests", error: "Error: Cannot perform I/O" },
   ]);
   expect(failedTests("src/a.test.ts:\n 3 pass\nerror: a line of a test that passed\n")).toEqual([]);
+  const outside = `# Unhandled error between tests
+-------------------------------
+275 |   });
+276 | });
+                   ^
+error: ENOENT: no such file or directory, scandir '/x%20y/src/'
+`;
+  expect(failedTests(outside)).toEqual([
+    {
+      test: "An error outside of the tests",
+      error: "error: ENOENT: no such file or directory, scandir '/x%20y/src/'",
+    },
+  ]);
 });
 
 // As the check on a Mac prints them. An agent gets the plainer form above.
