@@ -1,3 +1,5 @@
+import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/client";
+import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
 import { planOf, planView } from "./cloudflare-plan.ts";
 import { publicName } from "./shown-members.ts";
@@ -826,13 +828,18 @@ const statusOf = (result: AnyOpResult) =>
 const nested = (value: unknown) => (nestsDeeper(value, MAX_INPUT_DEPTH) ? Option.none() : Option.some(value));
 const NO_JSON = `The body is not JSON, or it nests deeper than ${MAX_INPUT_DEPTH} levels.`;
 
-async function readJson(request: Request): Promise<Option.Option<unknown>> {
-  try {
-    return nested(await request.json());
-  } catch {
-    return Option.none();
-  }
+/** A call without a login goes to `/public/op` only. */
+const callLimit = (request: Request) =>
+  new URL(request.url).pathname.startsWith(PUBLIC_OP_PREFIX) ? MAX_PUBLIC_CALL_BYTES : MAX_CALL_BYTES;
+class CallTooLarge extends Error {}
+
+/** The body as text. It stops at the limit, so a large one never fills the memory of the map. */
+async function readText(request: Request): Promise<string> {
+  const bytes = await readLimited(request.body, callLimit(request));
+  if (bytes === null) throw new CallTooLarge();
+  return new TextDecoder().decode(bytes);
 }
+const readJson = async (request: Request) => parseJson(await readText(request));
 
 const parseJson = (text: string | null): Option.Option<unknown> => {
   if (text === null) return Option.none();
@@ -6290,7 +6297,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (this.returns.shut) return error(503, "offline", "This kitshn waits for its copy.");
     const { pathname } = new URL(request.url);
     return this.usage.run(routeOp(pathname), null, async (tag) => {
-      const response = await this.serve(request, tag);
+      const response = await this.serve(request, tag).catch((cause: unknown) => {
+        if (!(cause instanceof CallTooLarge)) throw cause;
+        const most = memoryText(callLimit(request));
+        return error(
+          413,
+          "invalid",
+          `The input of this call has more than ${most}. That is the most for one call.`,
+        );
+      });
       // An open tab learns here that an owner turned identity on or off after its page loaded.
       if (response.status !== 101 && tellsIdentity(pathname))
         response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
@@ -6404,7 +6419,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         INTENT_HEADER,
         ASK_DURATION_HEADER,
       ].some((h) => request.headers.has(h))
-        ? await request.text().catch(() => "")
+        ? await readText(request)
         : undefined;
     const check = checkBody === undefined ? undefined : parseJson(checkBody);
     let remember: { key: string; changes: number; until: number } | undefined;

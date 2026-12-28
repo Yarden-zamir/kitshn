@@ -1,6 +1,8 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
 // "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
+import { MAX_SMALL_BODY_BYTES } from "@kitshn/core/client";
+import { readLimited } from "../shared/read-limited.ts";
 import {
   BUILT_IN_ISSUE_KINDS,
   ISSUE_KIND_PATTERN,
@@ -81,9 +83,16 @@ export interface ParityContext {
 /** Reads answer bare JSON, like `/api/state`; actions answer `{ ok, data }`, like `PUT /api/layout`. */
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
 
-export async function readBody<S extends Schema.Decoder<unknown>>(request: Request, schema: S) {
+/** A small JSON body. None: it does not fit `schema` or passes `max`. */
+export async function readBody<S extends Schema.Decoder<unknown>>(
+  request: Request,
+  schema: S,
+  max = MAX_SMALL_BODY_BYTES,
+) {
   try {
-    return Schema.decodeUnknownOption(schema)(await request.json());
+    const bytes = await readLimited(request.body, max);
+    if (bytes === null) return Option.none();
+    return Schema.decodeUnknownOption(schema)(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
     return Option.none();
   }
