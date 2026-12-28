@@ -7033,6 +7033,8 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "clipboard",
       "actions",
       "copies",
+      "domains",
+      "storage",
       "backup",
     ]);
     expect(byName.get("identity")?.ops).toEqual([

@@ -471,7 +471,9 @@ describe("/connect", () => {
           files: [{ path: "index.html", contentType: "text/html", sha256: "a".repeat(64) }],
         },
       });
-      expect(JSON.stringify(result.body)).toContain("does not publish at the domain of external.corp.internal");
+      expect(JSON.stringify(result.body)).toContain(
+        "does not publish at the domain of external.corp.internal",
+      );
       await runInDurableObject(object, (_, state) => {
         expect(getCard(state.storage.sql, cardId)?.placeId).toBe("lan-source");
         expect(

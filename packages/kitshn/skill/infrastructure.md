@@ -50,7 +50,7 @@ Adding a domain creates its Zone Card in Private and changes nothing at Cloudfla
 
 **Who can use the new domain.** A Member needs Use on the Zone Card for a new address. Whoever added the domain for an address, or asked for it, gets that for one day. It is an ordinary share on the Zone Card, so you can remove it or make another one. They can take any address in the domain on that day, and what they took stays.
 
-**You rarely need to add a domain first.** `kitshn deploy`, `publish`, `address` and `share` ask for a missing domain by themselves and go on after the yes. If a new app needs an approval anyway, its page names the new domain too. Then one yes covers the app, its addresses and the domain, and no share is made for the domain. A preview gets no new domain.
+**You rarely need to add a domain first.** `kitshn deploy`, `address` and `share` ask for a missing domain by themselves and go on after the yes. For a page, run `kitshn publish` first and then `kitshn address <page> <hostname>`. If a new app needs an approval anyway, its page names the new domain too. Then one yes covers the app, its addresses and the domain, and no share is made for the domain. A preview gets no new domain.
 
 **Remove a domain** with **Remove** or `kitshn domains remove example.com`. It works only while nothing uses the domain, so no app loses an address. First give its apps another address, wait until their old routes are gone, and take the shares of the Zone Card away. The domain stays at Cloudflare. A domain of the installer stays too. The map lists up to 50 domains of the account. Type the name of any other one.
 
