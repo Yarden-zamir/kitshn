@@ -6,7 +6,6 @@ import {
   LEVELS,
   LINK_RELATIONS,
   LOCAL_ROUTE_STATES,
-  NextStepSchema,
   OPEN_WORK,
   PAUSE_MODES,
   PROBLEM_EFFECTS,
@@ -17,6 +16,7 @@ import {
   type CopiesProblem,
   type RoomId,
 } from "@kitshn/core/client";
+import { NextStepSchema } from "@kitshn/core";
 import { Schema } from "effect";
 import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
 import { TunnelSample, DropAccept, IntegrationPresentation } from "../../../../daemon/src/v3/protocol.ts";
