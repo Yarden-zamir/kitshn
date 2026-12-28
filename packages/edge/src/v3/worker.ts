@@ -392,7 +392,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             : {
                 code: "passkey-policy",
                 message:
-                  "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again to repair it.",
+                  "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
               };
         } catch {
           return {

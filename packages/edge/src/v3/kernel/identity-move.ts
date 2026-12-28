@@ -93,14 +93,15 @@ export function dueOfMove(sql: SqlStorage): number | null {
   return move === null || "never" in move ? null : move.due;
 }
 
-const INSTALLER = "Run the kitshn installer again. It repairs the passkey login.";
+const INSTALLER = "Run the kitshn installer again. It completes the settings.";
 /** One thing to do for each, where the words of the button say only what is wrong. */
 const TO_DO: Partial<Record<Missing["code"], string>> = {
   owner: "Give one person control of all of kitshn for good, with no approval.",
   "admin-host": "Remove the old address of kitshn, once nobody uses it any more.",
   setup: INSTALLER,
   cloudflare: INSTALLER,
-  "passkey-policy": INSTALLER,
+  "passkey-policy":
+    "Somebody changed the passkey login in Cloudflare. Run the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
   "passkey-policy-unknown":
     "Cloudflare has not answered for days about the passkey login. Look at the API token under Settings, Infrastructure.",
 };

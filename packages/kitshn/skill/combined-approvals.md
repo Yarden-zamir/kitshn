@@ -149,7 +149,7 @@ If you delete a Room, a Card or a person that has access through combined approv
 
 After the first start, kitshn takes a passkey login only from the last ten minutes, and only if the passkey app in Cloudflare Access has the settings that kitshn gave it. This holds even while the feature is off.
 
-- If someone changed that app, run the kitshn installer again to repair it.
+- If someone changed or deleted that app, run the kitshn installer again. It makes the app again, or says what to set back in Cloudflare.
 - If kitshn cannot reach Cloudflare, try again in a minute.
 
 You can still pause kitshn, lock it down and turn combined approvals off meanwhile. Resuming needs a confirmed passkey if your access asks for one. Do that in the map.
