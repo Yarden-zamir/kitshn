@@ -144,7 +144,7 @@ describe("a Site on a machine", () => {
   });
 
   it("answers a machine that was not updated yet and names the call in the old way", async () => {
-    const board = await site("ms-old", { state: true });
+    const board = await site("ms-header", { state: true });
     const login = await board.token(board.laptop);
     for (const header of [SITE_CALL_HEADER, OLD_SITE_CALL_HEADER])
       expect((await board.call("hook/none", login, {}, { header })).answered, header).toBe(true);
