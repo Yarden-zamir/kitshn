@@ -3,9 +3,9 @@
 // and outlives it, so the check of a run whose card went still ends. Its `due` is set by a trigger in the transaction that
 // changes the delivery. One call at a time tells GitHub the state of that moment, so an older state never follows a newer
 // one. The note of a check comes before its call, so an object that stops in between looks at GitHub first.
-import type { EventEnvelope, EventPayload, Printed, RunEnd } from "@kitshn/core";
+import { type EventEnvelope, type EventPayload, type Printed, type RunEnd, utcTime } from "@kitshn/core";
 import type { CheckRunRequest, StartedRun, WorkflowJob, WorkflowRun } from "../plugins/github-app.ts";
-import { APPROVALS_ENDED, EDITED, EDIT_ENDS, SUBSCRIPTION_GONE } from "./pubsub.ts";
+import { APPROVALS_ENDED, EDITED, EDIT_ENDS, saysNobody, SUBSCRIPTION_GONE } from "./pubsub.ts";
 import type { RunWait } from "./run-waits.ts";
 import { GitHubError, NotInstalled } from "../plugins/github-app.ts";
 
@@ -64,6 +64,7 @@ type Delivery = {
   receipt: string | null;
   attempts: string;
   error: string | null;
+  start_by: number | null;
 };
 
 /** The longest time between two looks at a workflow run, and at a GitHub that does not answer. */
@@ -242,7 +243,7 @@ const rowOf = (sql: SqlStorage, run: string): Row | null =>
 const deliveryOf = (sql: SqlStorage, run: string): Delivery | null =>
   sql
     .exec<Delivery>(
-      "SELECT state, target, attempt, attempt_base, receipt, attempts, error FROM deliveries WHERE id = ?",
+      "SELECT state, target, attempt, attempt_base, receipt, attempts, error, start_by FROM deliveries WHERE id = ?",
       run,
     )
     .toArray()[0] ?? null;
@@ -297,6 +298,7 @@ interface Tried {
   readonly attempt: number;
   readonly why?: string;
   readonly gettingCode?: true;
+  readonly gaveBack?: true;
 }
 /** What the machines said that had it, or `none`. */
 function gaveBack(attempts: readonly Tried[], none: string, more = ""): string {
@@ -307,6 +309,7 @@ function gaveBack(attempts: readonly Tried[], none: string, more = ""): string {
 const WAIT_WORDS: Readonly<Record<RunWait, string>> = {
   nobody: ": none is there",
   silent: ": the first one does not answer",
+  full: ": others of this check go first",
   busy: ": all of them build something else",
 };
 
@@ -314,7 +317,7 @@ const WAIT_WORDS: Readonly<Record<RunWait, string>> = {
 function wordsOf(delivery: Delivery | null, kept: Kept, wait: RunWait | null = null): Words {
   if (delivery === null) return ended("cancelled", "Cancelled");
   const { workflow, edited } = kept;
-  const { state, target, attempt } = delivery;
+  const { state, target, attempt, error } = delivery;
   const attempts = JSON.parse(delivery.attempts) as Tried[];
   const round = roundOf(kept);
   const which = round > 1 ? ` (${round} of ${ROUNDS})` : "";
@@ -328,6 +331,14 @@ function wordsOf(delivery: Delivery | null, kept: Kept, wait: RunWait | null = n
   const nobody = [edited ? before : "", gaveBack(now, "No machine could run it.")].filter(Boolean).join(" ");
   const onGitHub = target === "edge-fallback";
   const why = wait === null ? "" : WAIT_WORDS[wait];
+  const held =
+    wait === "full"
+      ? `Each machine already runs as many of these at once as it may (\`concurrency.perMachine\`).${
+          delivery.start_by === null
+            ? ""
+            : ` It waits until ${utcTime(delivery.start_by)} at the latest (\`startTimeout\`).`
+        }`
+      : "";
   const end = delivery.receipt === null ? null : (JSON.parse(delivery.receipt) as RunEnd);
   const release = end?._tag === "exited" ? end.release : undefined;
   switch (state) {
@@ -337,7 +348,7 @@ function wordsOf(delivery: Delivery | null, kept: Kept, wait: RunWait | null = n
         : edited && round === 1 && attempt === delivery.attempt_base
           ? goesOn(`${EDITED}, so it starts again`, `It waits for a machine${why}.`)
           : attempt === 0
-            ? waits(`Waits for a machine${why}`)
+            ? waits(`Waits for a machine${why}`, held)
             : round > 1 && attempt === delivery.attempt_base
               ? goesOn(`GitHub had no machine free. Trying again${which}`, "Our own machines come first.")
               : goesOn(`Waits for the next machine${which}${why}`, gaveBack(now, before));
@@ -387,6 +398,13 @@ function wordsOf(delivery: Delivery | null, kept: Kept, wait: RunWait | null = n
       : workflowWords(workflow, round);
   if (state === "dead")
     return ended("failure", "It did not start", "Whoever controls the app on kitshn reads the reason there.");
+  // Nothing ran, so it says nothing about the commit. A machine that got lost or could not start it is a fault.
+  if (now.every(({ gaveBack: back }) => back === true))
+    return ended(
+      "cancelled",
+      "Not checked",
+      `${now.length === 0 && error !== null && saysNobody(error) ? error : gaveBack(now, "No machine was there for it.")} It has no fallback. Nothing ran, so this says nothing about the commit.`,
+    );
   if (end?._tag !== "exited" || end.code === 75)
     return ended(
       "failure",

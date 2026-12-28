@@ -2606,7 +2606,7 @@ describe("a run that no machine takes", () => {
       world.publish(tagged());
       const row = only(world);
       expect(row).toMatchObject({ state: "failed", error: "No machine is online that can run it." });
-      expect(told(world, row.id)).toBe("No machine could run it");
+      expect(told(world, row.id)).toBe("Not checked");
       expect(world.engine.takeEnded()).toMatchObject([{ deliveryId: row.id, state: "failed" }]);
     }));
 
@@ -2780,7 +2780,7 @@ describe("a run that no machine takes", () => {
       world.online.clear();
       const third = again(world, second, NOW + 3);
       expect(world.row(third)).toMatchObject({ state: "failed" });
-      expect(told(world, third)).toBe("No machine could run it");
+      expect(told(world, third)).toBe("Not checked");
       build(world, FALLBACK);
       expect(world.row(again(world, third, NOW + 3))["target"]).toBe("edge-fallback");
       build(world, { where: { subject: "app", match: { tag: "w*" } } });

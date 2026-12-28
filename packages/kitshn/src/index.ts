@@ -655,6 +655,11 @@ export interface SubscriptionOptions<E extends EventType> {
     readonly mode: "queue" | "cancel-previous" | "drop";
     readonly limit?: number;
     readonly key?: PayloadField<E>;
+    /**
+     * At most this many runs of this subscription go on at once on one machine, whatever their `key`. The others wait,
+     * or go to another machine of `runOn`. Without it, a machine starts up to two runs at once, of all subscriptions.
+     */
+    readonly perMachine?: number;
   };
   /** A new event replaces a waiting one of the same key, and runs after `period` of quiet. */
   readonly debounce?: { readonly key?: PayloadField<E>; readonly period: Duration };
