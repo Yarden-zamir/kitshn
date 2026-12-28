@@ -142,7 +142,7 @@ function askScope(name: string, severalApprove: boolean): string | null {
     case "deploy.start":
       return "It covers the whole deploy, and nothing is uploaded yet.";
     case "deploy.ensure_card":
-      return severalApprove ? "It only makes the app. The deploy can ask again, for the files." : null;
+      return severalApprove ? "Whoever approves it chooses if it covers later deploys too." : null;
     default:
       return null;
   }

@@ -3,7 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { askForComputer } from "./connected-again.ts";
-import { keysOfPreviews } from "../plugins/stores.ts";
+import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import { lastsAnHour } from "@kitshn/core";
 import { siteEntries } from "./site-standing.ts";
@@ -216,6 +216,7 @@ import {
   UNSTATED,
   workloadDriver,
   afterOf,
+  buildGraph,
   line,
   isPlaceCard,
   defaultPlaceOf,
@@ -2637,7 +2638,7 @@ function previewComputer(graph: Graph, input: unknown) {
 function previewGets(sql: SqlStorage, graph: Graph, { memberId }: Caller, input: unknown, names: AskNames) {
   const app = graph.cards.get((input as { readonly cardId: CardId }).cardId);
   const placeId = app?.placeId;
-  const { all, some } = keysOfPreviews(sql, graph, memberId, Date.now());
+  const { all, some } = keysOfPreviews(graph, memberId, Date.now(), store.keyKindsOfAll(sql));
   const called = (ids: readonly CardId[]) => ids.map((id) => names.card(id));
   return {
     machine: placeId && placeId !== PLACE_EDGE_ID ? names.card(placeId) : null,
@@ -4270,6 +4271,28 @@ function approvalMakesIt(
 const readsHistory = (graph: Graph, id: MemberId, now: number) =>
   [...leavesOf(graph, id)].every((leaf) => holdsTopRoom(graph, leaf, "change.read", now));
 
+/** The map with this share in it, for those who are in it already. */
+function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undefined): Graph | undefined {
+  if (!share) return undefined;
+  const who =
+    typeof share.who === "string"
+      ? [share.who]
+      : share.who.flatMap((each) => ("memberId" in each ? [each.memberId] : []));
+  const { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } = share;
+  const grant = { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } as Omit<Wire, "id" | "who">;
+  if (!(targetKind === "card" ? graph.cards : graph.rooms).has(targetId as never)) return undefined;
+  const added = who
+    .filter((id) => graph.members.has(id as MemberId))
+    .map((id, at) => ({ ...grant, id: `new:${at}`, who: id }) as Wire);
+  const old = "wireId" in share ? share.wireId : null;
+  return buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    members: [...graph.members.values()],
+    wires: [...[...graph.wires.values()].filter(({ id }) => id !== old), ...added],
+  });
+}
+
 /** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
 export function describeAsk(
   sql: SqlStorage,
@@ -4368,6 +4391,7 @@ export function describeAsk(
     answer: null,
   };
   const next = COMPARES_MAP.has(op) ? finished : undefined;
+  const shared = next ?? graphWithShare(graph, ask.wireChange ?? ask.requestedWire ?? ask.share);
   const proposal: Proposal =
     (member && {
       lines: memberLines(sql, graph, caller.memberId, ask.memberChange!, reads(), now),
@@ -4410,6 +4434,18 @@ export function describeAsk(
         ]
       : []),
     ...(next ? startsOnceFinished(sql, graph, next, readers, now, caller.memberId) : []),
+    ...(shared
+      ? previewKeyLines(
+          sql,
+          [graph, shared],
+          {
+            card: (id) =>
+              graph.cards.has(id) && !allSee(graph, readers, now)(cardTarget(id)) ? null : names.card(id),
+            member: (id) => names.member(id),
+          },
+          now,
+        )
+      : []),
     ...(ask.lines ?? []),
     ...reviewedFor(ask.review, reads),
     // An ordinary Ask shows its text, as before.

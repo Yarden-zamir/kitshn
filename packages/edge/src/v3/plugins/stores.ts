@@ -30,6 +30,8 @@ import {
   READS,
   lost,
   type AskNames,
+  type AskLine,
+  line,
   type Said,
   TARGET,
   always,
@@ -284,19 +286,74 @@ const runsFor =
     );
   };
 
+/** What this card says about previews. Without a word they may have its keys. */
+const previewRules = (card: Parameters<typeof capabilityConfig>[0]): ValuesMetaConfig => {
+  const config = capabilityConfig(card, "values_meta");
+  return config === null ? {} : Schema.decodeUnknownSync(ValuesMetaConfig)(config);
+};
+
+/**
+ * Says whose pull requests can read the keys of a card after a change of shares, and could not before. A card that holds
+ * no key yet counts too. `card`: null for one that the reader does not see.
+ */
+export function previewKeyLines(
+  sql: SqlStorage,
+  [before, after]: readonly [Graph, Graph],
+  { card, member }: { readonly card: (id: CardId) => Said | null; readonly member: (id: MemberId) => Said },
+  now: number,
+): readonly AskLine[] {
+  const values = keyKindsOfAll(sql);
+  const empty = [...after.cards.values()].filter(
+    (each) =>
+      capabilityConfig(each, "values_meta") !== null &&
+      previewRules(each).allowInPreviews !== false &&
+      !values.some(({ cardId }) => cardId === each.id),
+  );
+  const reads = (graph: Graph, who: MemberId) => {
+    const { all, some } = keysOfPreviews(graph, who, now, values);
+    const runs = runsFor(graph, { memberId: who, preview: true }, now);
+    return [
+      ...all,
+      ...some,
+      ...empty.map(({ id }) => id).filter((id) => runs(cardTarget(id), "control", SECRETS_READ_ALL)),
+    ];
+  };
+  return [...after.members.values()].flatMap((each) => {
+    if (each.kind !== "leaf" || each.verifier !== "repo") return [];
+    const then = reads(after, each.id);
+    const had = new Set(then.length > 0 && before.members.has(each.id) ? reads(before, each.id) : []);
+    const news = then.filter((id) => !had.has(id));
+    const seen = news.flatMap((id) => card(id) ?? []);
+    const hidden = news.length - seen.length;
+    const cards = [...seen, ...(hidden > 0 ? [said`${hidden} that you do not see`] : [])];
+    return cards.length === 0
+      ? []
+      : [
+          line.power(
+            said`The code of pull requests of ${member(each.id)} can also read keys of: ${cards}. A card can keep its keys out of previews.`
+              .text,
+          ),
+        ];
+  });
+}
+
 /**
  * The cards whose keys the code of a pull request can get now, without a question: by the shares of its repository, and
  * by what each card allows previews. `all`: each key of the card.
  */
-export function keysOfPreviews(sql: SqlStorage, graph: Graph, memberId: MemberId, now: number) {
+export function keysOfPreviews(
+  graph: Graph,
+  memberId: MemberId,
+  now: number,
+  values: ReturnType<typeof keyKindsOfAll>,
+) {
   const runs = runsFor(graph, { memberId, preview: true }, now);
   const found = { all: [] as CardId[], some: [] as CardId[] };
-  for (const [cardId, rows] of Map.groupBy(keyKindsOfAll(sql), (row) => row.cardId as CardId)) {
+  for (const [cardId, rows] of Map.groupBy(values, (row) => row.cardId as CardId)) {
     const card = graph.cards.get(cardId);
     if (!card || previewOf(card) !== null) continue;
     const own = rows.filter(({ key }) => !key.startsWith(PREVIEW_PREFIX));
-    const config = capabilityConfig(card, "values_meta");
-    const meta = config === null ? {} : Schema.decodeUnknownSync(ValuesMetaConfig)(config);
+    const meta = previewRules(card);
     const got = own.filter(
       ({ key, encrypted }) =>
         runs(cardTarget(card.id), "control", readOp(encrypted, key)) &&
