@@ -18,7 +18,7 @@ import {
   type MemberId,
   type Requirement,
 } from "@kitshn/core";
-import { getWire, putWire, type Wire } from "../db/store.ts";
+import { getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { appRunOp } from "./app-rights.ts";
 import { loadGraph } from "./graph.ts";
@@ -141,19 +141,14 @@ export const approvedPreviews = (graph: Graph) =>
   [...graph.cards.values()].flatMap((card) => {
     const { approvedRun, approvedBy } = previewLink(card)?.config ?? {};
     return approvedRun === WHOLE && typeof approvedBy === "string"
-      ? [{ request: approvedBy, name: PREVIEW_PART, covers: () => true }]
+      ? [{ id: card.id, request: approvedBy, name: PREVIEW_PART, covers: () => true }]
       : [];
   });
 /** Ends those whom nobody stands by any more. `all`: a Pause and an end of combined approvals end each of them. */
 export function endPreviews(sql: SqlStorage, all = false): boolean {
+  if (!identityEnabled(sql)) return false;
   let ended = false;
-  for (const { id, request } of sql
-    .exec<{ id: string; request: string }>(
-      `SELECT from_card_id AS id, json_extract(config,'$.approvedBy') AS request FROM card_links
-        WHERE relation='preview_of' AND json_extract(config,'$.approvedRun')=?`,
-      WHOLE,
-    )
-    .toArray()) {
+  for (const { id, request } of approvedPreviews(loadGraph(sql))) {
     if (!all && approvalStands(sql, request, PREVIEW_PART)) continue;
     sql.exec(
       "UPDATE card_links SET config=json_set(config,'$.approvedRun','ended') WHERE from_card_id=? AND relation='preview_of'",

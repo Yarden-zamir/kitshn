@@ -520,10 +520,7 @@ describe("running apps under a share that needs two approvals", () => {
 describe("a Worker under a share that needs two approvals", () => {
   scenario("asks nobody for what the list of refused kinds names", async (f) => {
     const cardId = "api";
-    for (const [op, input] of [
-      ["deploy.preview_remove", { cardId, pr: 7 }],
-      ["site.deliveries", { cardId }],
-    ] as const) {
+    for (const [op, input] of [["site.deliveries", { cardId }]] as const) {
       const { what, why } = notAsked(op)!;
       const { error } = await f.op("bot", op, input);
       expect(error?.message, op).toContain(`kitshn refuses ${what}: ${why}.`);
@@ -747,7 +744,7 @@ describe("a new app under a share that needs two approvals", () => {
     ],
     ["compose", (f: Fixture) => f.deployApp("a", {}, { cardId: "web", hostnames: ["web.example.com"] })],
   ] as const)
-    scenario(`asks both once to make it (${driver}), and again for its files`, async (f) => {
+    scenario(`asks both once (${driver}), and then its files go live without them`, async (f) => {
       machines(f, "box");
       const hostnames = driver === "site" ? [] : ["web.example.com"];
       const make = () => ensure(f, driver, { hostnames });
@@ -756,7 +753,7 @@ describe("a new app under a share that needs two approvals", () => {
       expect((await make()).askId).toBe(asked.askId);
       const page = await effects(f, asked);
       expect(page).toContain(driver === "compose" ? "It runs on the machine box." : "It runs on Cloudflare.");
-      expect(page).toContain("Its first deploy asks again, for the files.");
+      expect(page).toContain("After this, bot deploys this app without asking any of you.");
       expect(page).not.toMatch(/containers|outside APIs/);
       await f.approve("owner", asked.askId);
       expect((await make()).askId).toBe(asked.askId);
@@ -767,13 +764,11 @@ describe("a new app under a share that needs two approvals", () => {
         data: { created: true, roomId: "garden", placeId: driver === "compose" ? "box" : "place-edge" },
       });
       expect(outcomes(f)).toEqual(["confirmed"]);
-      // Two people said yes to this app. They did not say that its next deploy needs nobody.
-      expect(wires(f)).toEqual([]);
+      expect(wires(f)).toEqual([{ who: "bot", level: "control" }]);
       expect(await make()).toMatchObject({ ok: true, data: { created: false } });
       const next = await deploy(f);
-      expect(next.error).toBeUndefined();
-      expect(next.askId).not.toBe(asked.askId);
-      expect(f.requests()).toEqual(["consumed", null]);
+      expect([next.error, next.askId]).toEqual([undefined, undefined]);
+      expect(f.requests()).toEqual(["consumed"]);
     });
 
   scenario("asks for a new service only with a machine that its deployer may run commands on", async (f) => {
@@ -964,7 +959,10 @@ describe("a new app under a share that needs two approvals", () => {
       ok: true,
       data: { created: true, skipped: [expect.stringContaining("Nobody"), expect.any(String)] },
     });
-    expect(wires(f)).toEqual([{ who: "everyone", level: "view" }]);
+    expect(wires(f)).toEqual([
+      { who: "bot", level: "control" },
+      { who: "everyone", level: "view" },
+    ]);
 
     // The owner can add a person.
     f.share(TWO);
@@ -972,7 +970,7 @@ describe("a new app under a share that needs two approvals", () => {
     const next = await ensure(f, "site", more);
     await both(f, next.askId);
     expect((await ensure(f, "site", more)).data.skipped).toEqual([expect.stringContaining("Nobody")]);
-    expect(f.sql.exec("SELECT 1 FROM wires WHERE target_id='blog'").toArray()).toHaveLength(2);
+    expect(f.sql.exec("SELECT 1 FROM wires WHERE target_id='blog'").toArray()).toHaveLength(3);
   });
 
   /** Approves as the page does, and gives the row and the answer of kitshn. */
@@ -982,46 +980,43 @@ describe("a new app under a share that needs two approvals", () => {
     return f.identity<{ accepted?: boolean }>(who, "respond", { response });
   };
   const everyone = { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] };
+  /** One deploy, within a day (`v3-new-app-owner.test.ts`). */
+  const ONCE = [{ who: "bot", level: "control" }];
   for (const [which, first] of [
     ["first", true],
     ["last", false],
   ] as const)
-    scenario(
-      `makes a new app without its shares when the ${which} of two approvers leaves them out`,
-      async (f) => {
-        const input = { suggest: everyone };
-        const { askId } = await ensure(f, "site", input);
-        const bare = () => f.view("owner", askId!).then((seen) => seen!.rows.map(({ without }) => without));
-        if (first) {
-          expect(await approveWithout(f, "jo", askId!)).toMatchObject({ accepted: true });
-          // The other one reads it before the own answer, and cannot put the shares back.
-          expect((await bare()).filter(Boolean)).toEqual(["shares"]);
-          await f.approve("owner", askId);
-        } else {
-          await f.approve("jo", askId);
-          expect((await bare()).filter(Boolean)).toEqual([]);
-          expect(await approveWithout(f, "owner", askId!)).toMatchObject({ accepted: true });
-        }
-        expect(wires(f)).toEqual([]);
-        expect(await ensure(f, "site", input)).toMatchObject({
-          ok: true,
-          data: { created: true, skipped: ["the shares: an approver left them out"] },
-        });
-        expect(wires(f)).toEqual([]);
-        expect(outcomes(f)).toEqual(["confirmed"]);
-        // The next deploy finds its app, and brings no share either.
-        expect(await ensure(f, "site", input)).toMatchObject({ ok: true, data: { created: false } });
-        expect(wires(f)).toEqual([]);
-      },
-    );
-  scenario("leaves shares out only with a yes, and only where a new app brings some", async (f) => {
+    scenario(`makes a new app once when the ${which} of two approvers says once`, async (f) => {
+      const input = { suggest: everyone };
+      const { askId } = await ensure(f, "site", input);
+      const bare = () => f.view("owner", askId!).then((seen) => seen!.rows.map(({ without }) => without));
+      if (first) {
+        expect(await approveWithout(f, "jo", askId!)).toMatchObject({ accepted: true });
+        // The other one reads it before the own answer, and cannot put the shares back.
+        expect((await bare()).filter(Boolean)).toEqual(["shares"]);
+        await f.approve("owner", askId);
+      } else {
+        await f.approve("jo", askId);
+        expect((await bare()).filter(Boolean)).toEqual([]);
+        expect(await approveWithout(f, "owner", askId!)).toMatchObject({ accepted: true });
+      }
+      expect(wires(f)).toEqual([]);
+      expect(await ensure(f, "site", input)).toMatchObject({
+        ok: true,
+        data: { created: true, skipped: ["the shares: an approver approved this once"] },
+      });
+      expect(wires(f)).toEqual(ONCE);
+      expect(outcomes(f)).toEqual(["confirmed"]);
+      // The next deploy finds its app, and brings no share either.
+      expect(await ensure(f, "site", input)).toMatchObject({ ok: true, data: { created: false } });
+      expect(wires(f)).toEqual(ONCE);
+    });
+  scenario("takes once only with a yes, and only where a yes can last", async (f) => {
     const { askId } = await ensure(f, "site", { suggest: everyone });
     expect((await approveWithout(f, "jo", askId!, "deny")).accepted).toBeUndefined();
-    const none = await ensure(f, "site", { cardId: "blog", suggest: { room: "Garden" } });
-    expect((await approveWithout(f, "jo", none.askId!)).accepted).toBeUndefined();
     const other = await f.op("bot", "card.set_data", { cardId: "app", name: "New" });
     expect((await approveWithout(f, "jo", other.askId!)).accepted).toBeUndefined();
-    for (const id of [askId, none.askId, other.askId])
+    for (const id of [askId, other.askId])
       expect((await f.view("jo", id!))!.rows.every(({ answered }) => !answered)).toBe(true);
   });
 
@@ -1042,7 +1037,7 @@ describe("a new app under a share that needs two approvals", () => {
     ],
   };
   for (const without of [false, true])
-    scenario(`every kind of share, ${without ? "left out" : "given"}`, async (f) => {
+    scenario(`every kind of share, ${without ? "once" : "for good"}`, async (f) => {
       machines(f, "attic");
       putMember(f.sql, { kind: "set", id: "team", body: { name: "Team" } });
       addMemberEdge(f.sql, "team", "kim");
@@ -1057,13 +1052,13 @@ describe("a new app under a share that needs two approvals", () => {
       const { data } = await ensure(f, "site", input);
       const added = members(f).filter((id) => !before.includes(id));
       if (without) {
-        expect(wires(f)).toEqual([]);
+        expect(wires(f)).toEqual(ONCE);
         expect(added).toEqual([]);
       } else {
-        expect(wires(f)).toHaveLength(5);
+        expect(wires(f)).toHaveLength(6);
         expect(added).toHaveLength(1);
       }
-      expect(data.skipped).toEqual(without ? ["the shares: an approver left them out"] : []);
+      expect(data.skipped).toEqual(without ? ["the shares: an approver approved this once"] : []);
     });
   scenario("a new app: two last answers at once, a second answer and a retry", async (f) => {
     const input = { suggest: everyone };
@@ -1080,7 +1075,7 @@ describe("a new app under a share that needs two approvals", () => {
     // Two calls of the deployer at once make it once.
     const made = await Promise.all([ensure(f, "site", input), ensure(f, "site", input)]);
     expect(made.filter(({ data }) => data?.created === true)).toHaveLength(1);
-    expect(wires(f)).toEqual([]);
+    expect(wires(f)).toEqual(ONCE);
   });
   scenario("a new app: both leave them out, each on a page from before the other answer", async (f) => {
     const input = { suggest: everyone };
@@ -1088,7 +1083,7 @@ describe("a new app under a share that needs two approvals", () => {
     const [a, b] = await Promise.all([approveWithout(f, "jo", askId!), approveWithout(f, "owner", askId!)]);
     expect([a, b]).toEqual([{ accepted: true }, { accepted: true }]);
     expect(await ensure(f, "site", input)).toMatchObject({ ok: true });
-    expect(wires(f)).toEqual([]);
+    expect(wires(f)).toEqual(ONCE);
   });
   scenario("a new app: a push with another recipe after one left the shares out", async (f) => {
     const { askId } = await ensure(f, "site", { suggest: everyone });
@@ -1369,7 +1364,7 @@ describe("a new app under a share that needs two approvals", () => {
     const open = (f: Fixture) =>
       Object.fromEntries(openUploads(loadGraph(f.sql), Date.now(), undefined, true));
 
-    scenario("says it to one person, who makes the app and then says yes to its files", async (f) => {
+    scenario("says it to one person, who makes the app, and its files go live", async (f) => {
       askOne(f);
       const asked = await make(f, signedIn);
       expect(await fills(f, asked)).toEqual(says("Anyone who signs in"));
@@ -1377,7 +1372,6 @@ describe("a new app under a share that needs two approvals", () => {
       expect(await make(f, signedIn)).toMatchObject({ ok: true, data: { created: true } });
       expect(wires(f)).toContainEqual({ who: KERNEL_SETS.signedIn.id, level: "use" });
       const release = f.releaseOf("web", { active: { uploads: { enabled: true } } });
-      await f.everybody((await release.deploy()).askId);
       const { data } = await release.deploy();
       await release.upload(data.revision);
       expect((await release.activate(data.revision)).ok).toBe(true);
@@ -1637,7 +1631,7 @@ describe("a new app under a share that needs two approvals", () => {
     expect(await effects(f, second)).toContain("on the machine attic");
   });
 
-  byRun("starts its workflow run again for each of its two requests", async (f) => {
+  byRun("starts its workflow run again, and its files need no second yes", async (f) => {
     const { cardId: _, ...input } = recipe("site");
     const make = () => f.run("9", FILES, { name: "deploy.ensure_card", input });
     const asked = await make();
@@ -1653,11 +1647,6 @@ describe("a new app under a share that needs two approvals", () => {
         name: "release.deploy",
         input: { cardId, manifest: await manifestOf(FILES, { hostnames: [] }) },
       });
-    const files = await deploy();
-    expect(files).toMatchObject(asks);
-    await both(f, files.askId);
-    await f.settle();
-    expect(f.github.started).toEqual(["9", "9"]);
     expect(await deploy()).toMatchObject({ ok: true });
   });
 
@@ -1690,10 +1679,11 @@ describe("a new app under a share that needs two approvals", () => {
       });
       const asked = await f.run("6", FILES, build(["box", "attic"]));
       expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-      const [ask] = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", asked.askId!).toArray();
-      expect(JSON.parse(ask!.spec).requirements).toEqual([
-        { targetKind: "card", targetId: "attic", level: "control", op: "events.run" },
-      ]);
+      // An owner alone is asked for the other machine.
+      const page = (await f.view("owner", asked.askId!))!;
+      expect(page.effects.join("\n")).toContain("also runs on the machine attic");
+      expect(page.rows).toHaveLength(1);
+      expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
       const several = await f.run("5", FILES, build(["box"]));
       expect(several, JSON.stringify(several)).toMatchObject(asks);
       // The run starts again by itself after the last approval, and the same call goes through.

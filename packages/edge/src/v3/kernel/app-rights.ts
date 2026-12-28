@@ -11,7 +11,7 @@ import {
   type Requirement,
   type SubscriptionSpec,
 } from "@kitshn/core";
-import { deleteWire, type Wire } from "../db/store.ts";
+import { deleteWire, identityEnabled, type Wire } from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { ownRepoId } from "./placement.ts";
 
@@ -86,21 +86,16 @@ export const appWires = (
 
 /** Removes what no longer counts, so that no later app with this ID finds it. Whether it removed something. */
 export function dropAppRights(sql: SqlStorage, now: number): boolean {
-  const rows = sql
-    .exec<{ id: string; who: string; op: string }>(
-      `SELECT id, who, json_extract(ops,'$[0]') AS op FROM wires
-        WHERE id LIKE 'w:%:app.%' AND json_array_length(ops)=1`,
-    )
-    .toArray();
-  if (rows.length === 0) return false;
+  if (!identityEnabled(sql)) return false;
   const graph = loadGraph(sql);
   let dropped = false;
-  for (const { id, who, op } of rows) {
-    const right = [RUN, KEYS].find((each) => op.startsWith(each));
+  for (const { id, who, ops } of graph.wires.values()) {
+    const [op = ""] = ops ?? [];
+    const right = ops?.length === 1 && [RUN, KEYS].find((each) => op.startsWith(each));
     if (!right) continue;
     const app = op.slice(right.length) as CardId;
     const deploys = { ...cardTarget(app), level: "control", op: "app.deploy" } as const;
-    if (graph.cards.has(app) && runs(graph, who as MemberId, [deploys], now)) continue;
+    if (graph.cards.has(app) && runs(graph, who, [deploys], now)) continue;
     deleteWire(sql, id);
     dropped = true;
   }
