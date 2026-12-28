@@ -4,6 +4,7 @@ import {
   visibleText,
   DATA_WORDS,
   endsIn,
+  givesAccess,
   lastsAnHour,
   saidOnce,
   localTimeZone,
@@ -510,7 +511,8 @@ function Review(props: RequestPromptProps) {
       actions={rows.flatMap((row) => [
         ...row.choices.map((action) => ({
           label:
-            action === "approve" && (stands || lasts || request.op === "subscriptions.replace")
+            action === "approve" &&
+            (stands || lasts || (minutes === null && !bare && givesAccess(all.access)))
               ? "Approve"
               : action === "approve" && minutes !== null
                 ? `Approve for ${time}`

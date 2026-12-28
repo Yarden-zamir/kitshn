@@ -122,7 +122,7 @@ it("reads nothing in a hidden tab, and catches up when it returns", async () => 
   const { result } = renderHook(() => useIdentity(true, "sam"));
   await waitFor(() => expect(result.current?.count).toBe(1));
   render(<MobileInbox opened="one" />);
-  await screen.findByText("Approve once");
+  await screen.findByText("Approve");
   // The open request also asks for its share for a while, a moment after it is on screen.
   await waitFor(() => expect(calls.mock.calls.map(([path]) => path)).toContain("/api/identity/offer"));
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
@@ -159,7 +159,7 @@ it("rejects a different map viewer and duplicate request IDs", async () => {
   expect(calls).toHaveBeenCalledOnce();
   render(<MobileInbox opened="one" />);
   await screen.findByText("Could not refresh requests.");
-  expect(screen.queryByText("Approve once")).toBeNull();
+  expect(screen.queryByText("Approve")).toBeNull();
 });
 
 it("requires a fresh approval gesture after Access proof and never retries a lost answer", async () => {
@@ -183,7 +183,7 @@ it("requires a fresh approval gesture after Access proof and never retries a los
     },
   });
   render(<MobileInbox opened="one" />);
-  await press("Approve once");
+  await press("Approve");
   await screen.findByText(/^Verified/);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
@@ -198,13 +198,13 @@ it("requires a fresh approval gesture after Access proof and never retries a los
       response: { action: "approve", requestId: "one", rowId: "review", nonce: "private" },
     },
   ]);
-  await waitFor(() => expect(screen.getByText("Approve once")).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByText("Approve once"));
+  await waitFor(() => expect(screen.getByText("Approve")).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByText("Approve"));
   await screen.findByText(/Response unconfirmed/);
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
   });
-  await screen.findByText("Approve once");
+  await screen.findByText("Approve");
   expect(sent("/api/identity/respond")).toHaveLength(1);
 });
 

@@ -497,6 +497,10 @@ export function approvalDecision(data: unknown, askId: string, op: string, now =
     : "verify";
 }
 
+/** Whether a yes gives something that stays after the call. When nobody knows, the button must not promise less. */
+export const givesAccess = (access: Access | null | undefined): boolean =>
+  access !== "none" && access !== undefined;
+
 /** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, of a service on a machine that
  * was connected again, or of a preview. */
 export const canSayOnce = (request: {
