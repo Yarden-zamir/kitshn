@@ -213,8 +213,10 @@ export interface CardFacts {
   /** The GitHub repository that the card names, and the refs that deploy. null: it names none. */
   readonly repository: {
     readonly name: string;
-    readonly deploysFrom: readonly string[];
-    /** Its cards say different things. */ readonly differ: boolean;
+    /** null: the link has no number of the repository, so nothing on the card counts. */
+    readonly deploysFrom: readonly string[] | null;
+    /** Its cards say different things. */
+    readonly differ: boolean;
   } | null;
   /** null: kitshn did not say it, or `hidden` names it. */
   readonly access: AccessFacts | null;
@@ -279,7 +281,11 @@ export function cardFacts(state: State, card: CardRef, said: AccessFacts | NoAcc
     addresses: hostsOf(card).map((host) => names + host),
     repository:
       isRecord(repo) && typeof repo["repo"] === "string"
-        ? { name: repo["repo"], deploysFrom: deployRefs(repo as JsonObject), differ: repo["differ"] === true }
+        ? {
+            name: repo["repo"],
+            deploysFrom: typeof repo["repoId"] === "string" ? deployRefs(repo as JsonObject) : null,
+            differ: repo["differ"] === true,
+          }
         : null,
     access,
     hidden: [
@@ -331,7 +337,9 @@ export function cardLines(state: State, card: CardRef, facts: CardFacts): string
     lines.push([
       "Repository",
       repository.name,
-      `${DEPLOY_REFS}: ${refNames(repository.deploysFrom)}`,
+      ...(repository.deploysFrom === null
+        ? ["This link has no number of the repository, so nothing here counts. Link it again"]
+        : [`${DEPLOY_REFS}: ${refNames(repository.deploysFrom)}`]),
       ...(repository.differ
         ? ["Its cards differ, so only what all of them allow counts until somebody sets it once"]
         : []),

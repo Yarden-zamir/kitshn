@@ -418,7 +418,17 @@ describe("github ops", () => {
     },
   };
 
-  async function plugin(card = repoCard) {
+  async function plugin(
+    card = repoCard,
+    /** GitHub: the number of each name, and the name of each number. */
+    {
+      names = { "ann/site": "42", "ann/old-name": "42" },
+      now = { "42": "Ann/Site" },
+    }: {
+      names?: Record<string, string>;
+      now?: Record<string, string>;
+    } = {},
+  ) {
     const links: { cardId: string; repo: unknown }[] = [];
     const calls: string[] = [];
     const checkRuns: { repoId: string; request: CheckRunRequest }[] = [];
@@ -437,9 +447,16 @@ describe("github ops", () => {
         rerun: async (repo, runId) => void calls.push(`rerun ${repo.repoId} ${runId}`),
         resolveRepo: async (repo) => {
           calls.push(`resolve ${repo}`);
-          if (repo === "ann/missing")
-            throw new NotInstalled("The kitshn GitHub App is not installed on ann/missing.");
-          return { repo: "Ann/Site", repoId: "42", private: true, defaultBranch: "trunk" };
+          const repoId = names[repo.toLowerCase()];
+          if (repoId === undefined)
+            throw new NotInstalled(`The kitshn GitHub App is not installed on ${repo}.`);
+          return { repo: now[repoId] ?? repo, repoId, private: true, defaultBranch: "trunk" };
+        },
+        repoOfId: async (repoId) => {
+          calls.push(`number ${repoId}`);
+          const repo = now[repoId];
+          if (repo === undefined) throw new NotInstalled("No installation holds it.");
+          return { repo, repoId, defaultBranch: "trunk" };
         },
         setCheckRun: async (repoId, request) => {
           checkRuns.push({ repoId, request });
@@ -457,7 +474,8 @@ describe("github ops", () => {
         },
       },
       runs: { allow: (repo, runId) => void allowed.push(`${repo} ${runId}`) },
-      linked: () => linkedRepos([cardsOf(card).get(card.id as CardId)!]),
+      linked: () =>
+        linkedRepos([cardsOf(card).get(card.id as CardId)!]).map((each) => ({ ...each, seen: true })),
       linkRepo: async (cardId, repo) => {
         links.push({ cardId, repo });
         return "change-1";
@@ -521,6 +539,7 @@ describe("github ops", () => {
         { shows: github.ops!["link_repo"]!.shows! },
         { cardId: "repo1", ...input },
         {
+          config: () => null,
           repository: (_: string, repo: string) => ({
             settings: repo === "ann/site" ? config : null,
             also: [],
@@ -535,24 +554,56 @@ describe("github ops", () => {
     expect(says({ repo: "Ann/Site" }, card)).toContain(strict);
     await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "Ann/Site" });
     expect(links.at(-1)?.repo).toMatchObject({ previewTrust: "strict" });
-    // GitHub answers the same ID for an old name, but the page could not know that.
+    // The page cannot know the older name of a repository, so it says what happens then.
     expect(says({ repo: "ann/old-name" }, card)).not.toContain(strict);
     const refs = "Branches and tags that deploy: ";
     expect(says({ repo: "ann/site" }, card)).toContain(refs + "main");
-    expect(says({ repo: "ann/old-name" }, card)).toContain(
-      refs + "the default branch that the repository has at GitHub",
+    const unknown = says({ repo: "ann/old-name" }, card);
+    expect(unknown).toContain(refs + "the default branch that the repository has at GitHub");
+    const stays = "If kitshn knows this repository under an older name, the settings that it has there stay.";
+    expect(unknown).toContain(stays);
+    expect(says({ repo: "ann/site" }, card)).not.toContain(stays);
+    await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/old-name" });
+    expect(links.at(-1)?.repo).toEqual({ ...card, trustedRefs: ["refs/heads/main"] });
+  });
+
+  it("knows a repository by its number after a rename, and never takes another one with its old name", async () => {
+    const link = (github: Awaited<ReturnType<typeof plugin>>["github"], input: object) =>
+      callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/site", ...input });
+    const settings = { previewTrust: "strict", trustedRefs: ["refs/heads/main"] };
+    // Renamed: the old name of the card, which the map sends, and the new one do the same.
+    const renamed = { names: { "ann/site": "42", "ann/new": "42" }, now: { "42": "Ann/New" } };
+    for (const repo of ["ann/site", "ann/new"]) {
+      const { github, links } = await plugin(repoCard, renamed);
+      await link(github, { repo });
+      expect(links.at(-1)?.repo).toEqual({ repo: "ann/new", repoId: "42", ...settings });
+    }
+    // GitHub forgets the old name at some time, and the number still leads there.
+    const forgotten = await plugin(repoCard, { names: {}, now: { "42": "Ann/New" } });
+    await link(forgotten.github, {});
+    expect(forgotten.links.at(-1)?.repo).toMatchObject({ repo: "ann/new", ...settings });
+
+    // Somebody else has the old name now. Only the number says which one the map means.
+    const taken = await plugin(repoCard, {
+      names: { "ann/site": "77" },
+      now: { "42": "Ann/New", "77": "ann/site" },
+    });
+    await expect(link(taken.github, {})).rejects.toThrow(
+      "GitHub has another repository under the name ann/site now.",
     );
-    // So it must not run on what the page did not say.
-    await expect(
-      callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/old-name" }),
-    ).rejects.toThrow("kitshn knows this repository as ann/site. Send that name, and its settings stay.");
-    expect(links).toHaveLength(1);
-    // The page says that the settings stay, so the call must not carry them over to another repository.
-    const moved = await plugin({ ...repoCard, capabilities: { repo: { ...card, repoId: "41" } } });
-    await expect(
-      callPlugin(moved.github, "github.link_repo", { cardId: "repo1", repo: "ann/site" }),
-    ).rejects.toThrow("That name now points to a different GitHub repository. Review it again.");
-    expect(moved.links).toEqual([]);
+    expect(taken.links).toEqual([]);
+    await link(taken.github, { expectedRepoId: "42" });
+    expect(taken.links.at(-1)?.repo).toMatchObject({ repo: "ann/new", repoId: "42", ...settings });
+
+    // Deleted and made again: the new one gets nothing of the old one.
+    const again = await plugin(repoCard, { names: { "ann/site": "77" }, now: { "77": "ann/site" } });
+    for (const input of [{}, { cardId: "other" }, { cardId: "other", expectedRepoId: "77" }])
+      await expect(link(again.github, input)).rejects.toThrow(
+        "Remove the old one from these cards first: repo1. Then link the new one.",
+      );
+    expect(again.links).toEqual([]);
+    const gone = await plugin(repoCard, { names: {}, now: {} });
+    await expect(link(gone.github, {})).rejects.toMatchObject({ code: "not-found" });
   });
 
   it("link_repo takes the repo id from GitHub, needs control on the top Room and the card, and never runs for a preview", async () => {
@@ -564,7 +615,7 @@ describe("github ops", () => {
         trustedActors: ["bob"],
       }),
     ).toEqual({ changeId: "change-1", repoId: "42" });
-    expect(calls).toEqual(["resolve ann/site"]);
+    expect(calls).toEqual(["number 42"]);
     // A link again of the same repo keeps the settings that the call leaves out.
     expect(links).toEqual([
       {

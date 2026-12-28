@@ -33,6 +33,7 @@ export function DeployRefs({ card, graph, viewer, now, setup }: CardCapabilities
   const worker = isJsonObject(config["worker"]) ? config["worker"] : {};
   const { ref: workerRef, environment } = worker;
   const repo = typeof config["repo"] === "string" ? config["repo"] : "";
+  const repoId = typeof config["repoId"] === "string" ? config["repoId"] : null;
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,13 +48,11 @@ export function DeployRefs({ card, graph, viewer, now, setup }: CardCapabilities
     now,
   );
   const close = () => setText(null);
-  const save = async () => {
-    const next = refsOf(text ?? "");
-    if (typeof next === "string") return setError(next);
+  const link = async (next?: readonly string[]) => {
     setBusy(true);
     setError("");
     try {
-      await setup.source.linkRepo(card.id, repo, next);
+      await setup.source.linkRepo(card.id, repo, next, repoId ?? undefined);
       void setup.reload();
       close();
     } catch (cause) {
@@ -61,6 +60,33 @@ export function DeployRefs({ card, graph, viewer, now, setup }: CardCapabilities
     }
     setBusy(false);
   };
+  const save = async () => {
+    const next = refsOf(text ?? "");
+    if (typeof next === "string") return setError(next);
+    await link(next);
+  };
+  // kitshn knows a repository by its number, so without one no setting of the card counts.
+  if (repoId === null)
+    return (
+      <>
+        <div className="capability-head">
+          <span className="capability-sum">
+            This link is from before kitshn kept the number of the repository.
+          </span>
+          <span className="grow" />
+          {repo !== "" && gate.kind !== "deny" && (
+            <Button size="sm" disabled={busy} onClick={() => void link()}>
+              Link it again
+            </Button>
+          )}
+        </div>
+        {error !== "" && (
+          <p role="alert" className="field-error">
+            {error}
+          </p>
+        )}
+      </>
+    );
   return (
     <>
       <div className="capability-head">

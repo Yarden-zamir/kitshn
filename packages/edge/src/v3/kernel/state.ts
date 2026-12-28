@@ -48,7 +48,7 @@ import { READ_MAP, holdsTopRoom } from "./top-room.ts";
 import { shownMembers } from "./shown-members.ts";
 import { pageStatus } from "./public-pages.ts";
 import { pauseModeOf } from "./op.ts";
-import { showsRepos, type RepoDefaults } from "./repo-settings.ts";
+import { linkedRepos, showsRepos, type RepoDefaults } from "./repo-settings.ts";
 import { digest } from "../identity/session.ts";
 import { passiveEnvInputs } from "../plugins/stores.ts";
 import { envStoreIds } from "../shared/store-env.ts";
@@ -141,6 +141,13 @@ export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: 
   const leaves = callerLeaves(graph, viewer);
   return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
+
+/** The cards that name a repository (`linkedRepos`), with whether this Member sees the card, for a text that names cards. */
+export const linkedFor = (graph: Graph, viewer: MemberId, now: number) =>
+  linkedRepos(graph.cards.values()).map((each) => ({
+    ...each,
+    seen: seesTarget(graph, viewer, cardTarget(each.cardId), now),
+  }));
 
 /** Whom this Member sees on the map. */
 export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>

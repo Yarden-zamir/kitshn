@@ -496,6 +496,8 @@ export interface GitHubAppClient {
   rerun(repo: RepoData, runId: string): Promise<void>;
   /** The repo `owner/name` as GitHub names it now. Throws `NotInstalled` when the App does not hold it. */
   resolveRepo(repo: string): Promise<ResolvedRepo>;
+  /** The same for the number of a repository, whatever its name is now. */
+  repoOfId(repoId: string): Promise<Pick<ResolvedRepo, "repo" | "repoId" | "defaultBranch">>;
   /** Creates or changes a Check Run, with a token of Checks: write only. */
   setCheckRun(repoId: string, request: CheckRunRequest): Promise<{ checkRunId: number; url: string }>;
   /** Starts a workflow with a `workflow_dispatch` trigger, with a token of Actions: write only. */
@@ -520,6 +522,10 @@ export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
     await rerunWorkflowRun(app, repo.repoId, runId);
   },
   resolveRepo: (repo) => resolveRepo(app, repo),
+  async repoOfId(repoId) {
+    const { name: repo, defaultBranch } = await repoIdToken(app, repoId, { metadata: "read" });
+    return { repo, repoId, defaultBranch };
+  },
   setCheckRun: (repoId, request) => writeCheckRun(app, repoId, request),
   async dispatch(repoId, workflow, ref, inputs) {
     const { run: _, ...started } = await dispatchWorkflow(app, repoId, ref, workflow, inputs);
@@ -543,7 +549,7 @@ export interface GithubConfig {
    * Returns the change id.
    */
   /** The cards that name a repository, with its settings. */
-  readonly linked: () => readonly LinkedRepo[];
+  readonly linked: (viewer: MemberId) => readonly (LinkedRepo & { readonly seen: boolean })[];
   readonly linkRepo: (cardId: CardId, repo: RepoData | null, memberId: MemberId) => Promise<string>;
   /** The verifier of a leaf Member (null for no leaf), so an op can refuse a `repo` caller. */
   readonly verifierOf: (memberId: MemberId) => Verifier | null;
@@ -619,6 +625,54 @@ function runLogsError(error: unknown, repo: string, runId: number): unknown {
 
 const moved = () =>
   new PluginError("refused", "That name now points to a different GitHub repository. Review it again.");
+type Named = readonly Pick<LinkedRepo & { readonly seen: boolean }, "cardId" | "repoId" | "seen">[];
+/** GitHub has another repository under a name that cards still use for an older one. */
+function madeAgain(name: string, cards: Named) {
+  const seen = cards.filter((each) => each.seen).map(({ cardId }) => cardId);
+  const hidden = cards.length - seen.length;
+  const which = [...seen, ...(hidden > 0 ? [`${hidden} that you do not see`] : [])].join(", ");
+  return new PluginError(
+    "refused",
+    `GitHub has another repository under the name ${name} now. Remove the old one from these cards first: ${which}. Then link the new one.`,
+  );
+}
+/**
+ * The repository that `name` means. One that cards name already is looked up by its number, so a rename at GitHub changes
+ * only its name. `cards`: those that use this name. `expected`: the number that the caller means.
+ */
+async function repositoryOf(
+  app: GitHubAppClient,
+  name: string,
+  expected: string | undefined,
+  cards: Named,
+): Promise<Pick<ResolvedRepo, "repo" | "repoId" | "defaultBranch">> {
+  const found = async <T>(lookup: Promise<T>) => {
+    try {
+      return await lookup;
+    } catch (error) {
+      if (error instanceof NotInstalled) return error;
+      throw error;
+    }
+  };
+  const [card] = cards;
+  const known = expected ?? card?.repoId;
+  const old =
+    known !== undefined && cards.some(({ repoId }) => repoId === known)
+      ? await found(app.repoOfId(known))
+      : null;
+  if (old !== null && !(old instanceof NotInstalled) && (expected !== undefined || sameName(old.repo, name)))
+    return old;
+  // It has another name now, or it is gone. Somebody else can have the old name.
+  const now = await found(app.resolveRepo(name));
+  if (now instanceof NotInstalled) {
+    if (old !== null && !(old instanceof NotInstalled)) return old;
+    throw new PluginError("not-found", now.message);
+  }
+  if (expected !== undefined && now.repoId !== expected) throw moved();
+  if (cards.length > 0 && !cards.some(({ repoId }) => repoId === now.repoId)) throw madeAgain(name, cards);
+  return now;
+}
+
 type LinkInput = {
   readonly repo: string | null;
   readonly cardId: string;
@@ -675,6 +729,9 @@ function linkShows({ previewTrust: fallback = "same-repo", repositories = [] }: 
     repo: decides.line((repo: string | null, { cardId }: LinkInput, names) => {
       const { settings, also, hidden } = names.repository(cardId, repo?.trim().toLowerCase() ?? "");
       const others = [...also, ...(hidden > 0 ? [said`${hidden} that you do not see`] : [])];
+      const now = names.config(cardId, "repo")?.["repo"];
+      const own = names.repository(cardId, "");
+      const leaves = typeof now === "string" && repo !== null && !sameName(now, repo) ? now : null;
       return repo === null
         ? [
             said`Removes the repository. Its workflows can no longer deploy the app.`,
@@ -686,6 +743,16 @@ function linkShows({ previewTrust: fallback = "same-repo", repositories = [] }: 
           ]
         : [
             said`Workflows of this repository can deploy the app: ${repo.trim()}`,
+            ...(leaves !== null && own.settings !== null && own.also.length + own.hidden === 0
+              ? [
+                  said`No other card has ${leaves}, so the settings of that repository go. Then only ${refNames(DEFAULT_DEPLOY_REFS)} of it deploys, and its previews deploy without a question for ${everyone(fallback)}.`,
+                ]
+              : []),
+            ...(settings === null
+              ? [
+                  said`If kitshn knows this repository under an older name, the settings that it has there stay.`,
+                ]
+              : []),
             ...(others.length > 0
               ? [said`These settings belong to the repository, so they change also on: ${others}`]
               : []),
@@ -827,25 +894,15 @@ export function githubPlugin(config: GithubConfig): Plugin {
               repoId: null,
             };
           const name = nameOfRepo(input.repo);
-          let resolved: ResolvedRepo;
-          try {
-            resolved = await config.app.resolveRepo(name);
-          } catch (error) {
-            if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
-            throw error;
-          }
+          const cardsNow = () => config.linked(context.caller.memberId);
+          const named = () => cardsNow().filter(({ repo }) => sameName(repo, name));
+          const resolved = await repositoryOf(config.app, name, input.expectedRepoId, named());
           stillAllowed(context);
-          if (input.expectedRepoId !== undefined && input.expectedRepoId !== resolved.repoId) throw moved();
-          const linked = config.linked();
-          if (linked.some(({ repo, repoId }) => sameName(repo, name) && repoId !== resolved.repoId))
-            throw moved();
-          const cards = linked.filter(({ repoId }) => repoId === resolved.repoId);
-          // The page of the request knows the repository only by its name, and it says which settings hold.
-          if (cards.length > 0 && !cards.some(({ repo }) => sameName(repo, name)))
-            throw new PluginError(
-              "invalid",
-              `kitshn knows this repository as ${cards[0]!.repo}. Send that name, and its settings stay.`,
-            );
+          // Somebody can have linked a card meanwhile.
+          const same = named();
+          if (same.length > 0 && !same.some(({ repoId }) => repoId === resolved.repoId))
+            throw madeAgain(name, same);
+          const cards = cardsNow().filter(({ repoId }) => repoId === resolved.repoId);
           const kept = settingsOf(cards.map(({ policy }) => policy)).policy;
           const setting = <K extends "previewTrust" | "trustedActors" | "blockedActors">(key: K) => {
             const value = input[key] ?? kept[key];

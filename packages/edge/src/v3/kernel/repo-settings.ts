@@ -49,8 +49,8 @@ const lower = (logins: readonly string[] = []) => logins.map((login) => login.to
 
 /**
  * The one setting of a repository, from those of its cards. Cards that somebody linked before the setting belonged to
- * the repository can differ, and then only what all of them allow counts. Every write makes them equal, and Undo
- * never restores one, so they cannot differ again. The part for cards that differ can go once no kitshn has such cards.
+ * the repository can differ, and then only what all of them allow counts. Every write makes them equal, and
+ * only an Undo that brings a deleted card back can make them differ again, which never allows more.
  */
 export function settingsOf(policies: readonly RepoPreviewPolicy[]): {
   readonly policy: RepoPreviewPolicy;
@@ -82,6 +82,21 @@ export function settingsOf(policies: readonly RepoPreviewPolicy[]): {
     },
     differ: true,
   };
+}
+
+/** Whether the setting of its repository becomes another one without this card. Then only `github.link_repo` may take it. */
+export function keepsSettings(cards: Iterable<Card>, cardId: CardId): boolean {
+  const linked = linkedRepos(cards);
+  const own = linked.find((each) => each.cardId === cardId);
+  if (own === undefined) return false;
+  const all = linked.filter((each) => each.repoId === own.repoId);
+  const rest = all.filter((each) => each !== own);
+  const [now, then] = [all, rest].map((each) => {
+    const { previewTrust, ...policy } = settingsOf(each.map((one) => one.policy)).policy;
+    // Without a word the Worker decides, and it never asks less than `same-repo`.
+    return previewTrust === "strict" ? { ...policy, previewTrust } : policy;
+  });
+  return settingsOf([now!, then!]).differ;
 }
 
 /**

@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { keepsSettings } from "./repo-settings.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
@@ -6279,6 +6280,15 @@ function undoRequirements(
   ];
 }
 
+/** A card goes with the settings of its repository only by somebody who may change them (`github.link_repo`). */
+function checkKeepsSettings(graph: Graph, caller: MemberId, cardId: CardId, now: number) {
+  if (keepsSettings(graph.cards.values(), cardId) && !holdsTopRoom(graph, caller, "github.link_repo", now))
+    throw new OpFailure(
+      "refused",
+      `Card ${cardId} keeps the settings of its GitHub repository, such as which branches and tags deploy. Ask an owner to remove the repository from it first.`,
+    );
+}
+
 function undo(
   sql: SqlStorage,
   graph: Graph,
@@ -6333,6 +6343,8 @@ function undo(
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
     if (entry.before === null && hasDependents(sql, loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
+    if (entry.before === null && entry.table === "cards")
+      checkKeepsSettings(loadGraph(sql), caller, entry.id as CardId, now);
     const conflict = restoreConflict(sql, entry);
     if (conflict !== null) throw cannot(conflict);
     writer.restore(entry);
@@ -6835,6 +6847,7 @@ function execute(
       if ([...graph.cards.values()].some((each) => each.placeId === cardId))
         throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
       if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
+      checkKeepsSettings(graph, caller, cardId, now);
       const linked = store.linksTo(sql, cardId);
       if (linked.length > 0) {
         const seen = linked.filter((link) =>

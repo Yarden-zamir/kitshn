@@ -1628,7 +1628,7 @@ export function demoRoomsSource({
                 ...each.capabilities,
                 repo: {
                   version: 1,
-                  config: { repo, trustedRefs: [...trustedRefs], previewTrust: "same-repo" },
+                  config: { repo, repoId: "101", trustedRefs: [...trustedRefs], previewTrust: "same-repo" },
                   grantedBy: null,
                 },
               },

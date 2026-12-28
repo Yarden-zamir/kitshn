@@ -59,6 +59,16 @@ const CARDS = [
     capabilities: { repo: { version: 1, config: { repo: "acme/shop", repoId: "7" }, grantedBy: null } },
   },
   {
+    id: "old-shop",
+    name: "Old shop",
+    look: "repo",
+    roomId: "home",
+    placeId: null,
+    capabilities: {
+      repo: { version: 1, config: { repo: "acme/old", trustedRefs: ["refs/heads/x"] }, grantedBy: null },
+    },
+  },
+  {
     id: "keys",
     name: "Keys",
     look: "vault",
@@ -168,6 +178,9 @@ describe("kitshn show <card>", () => {
     expect(JSON.parse((await show("shop", "--json"))[0]!)).toMatchObject({
       repository: { name: "acme/shop", deploysFrom: ["refs/heads/main"] },
     });
+    const old = (await show("old-shop")).join("\n");
+    expect(old).toContain("nothing here counts. Link it again");
+    expect(old).not.toContain("that deploy");
   });
 
   it("answers the everyday questions in one look", async () => {
