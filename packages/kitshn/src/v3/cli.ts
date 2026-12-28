@@ -41,6 +41,7 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   DRIVERS,
+  steersPrograms,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -479,6 +480,11 @@ async function storeValues(
     for (const secretKey of Array.isArray(named) ? named : Object.keys(data["values"]))
       secretKeys.add(String(secretKey));
     for (const [key, value] of Object.entries(data["values"])) {
+      // A service starts on the machine itself, so only its recipe says how.
+      if (app.service !== undefined && steersPrograms(key) && !Object.hasOwn(app.env ?? {}, key))
+        return fail(
+          `The store ${cardId} gives ${key}, which changes how programs start. If the service needs it, name it in its env. Else give the key another name.`,
+        );
       // Two stores with one key would leave the app with whichever came last.
       if (from.has(key)) return fail(`The stores ${from.get(key)} and ${cardId} both give ${key}.`);
       from.set(key, cardId);
