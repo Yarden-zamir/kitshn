@@ -1427,12 +1427,11 @@ test("a release that stopped in the middle of its upload is made anew, and a pub
         "release view "*) [[ ! -e "$WORK/deleted" ]] ;;
         "release delete "*) touch "$WORK/deleted" ;;
         "release download "*) mkdir "$5"; cp "$WORK"/release/* "$5/" ;;
-        "api "*"/releases/tags/"*) echo "github-actions[bot]" ;;
-        "attestation verify "*) ;;
         "api "*) echo "$TAG_SHA" ;;
       esac`,
       (dir) => {
         bundle(join(dir, "release"), "fixture");
+        attest(dir, join(dir, "release"));
         const result = shell(dir, ["-c", publishStep.run!], { ...deliveryEnv, WORK: dir, TAG_SHA: sha });
         expect(result.status, result.output).toBe(0);
         const tag = "edge-" + sha.slice(0, 12);
