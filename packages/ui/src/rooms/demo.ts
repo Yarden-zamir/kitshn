@@ -5,10 +5,6 @@ import {
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   KERNEL_SETS,
-  VIEW_MEMBER_PREFIX,
-  cardView,
-  viewMemberId,
-  viewReads,
   PLACE_SETS,
   GraphError,
   buildGraph,
@@ -369,14 +365,6 @@ export function demoGraph(now: number): GraphInput {
           data: DEMO_ACTIVE as unknown as JsonObject,
         },
       }),
-      // A page that shows the machines as a table, as a view of kitshn (examples/views/machines).
-      card("machine-table", "office", {
-        placeId: PLACE_EDGE_ID,
-        capabilities: {
-          workload: { driver: "site", status: "online", address: "machines.example.com" },
-          view: { name: "Machine table" },
-        },
-      }),
       // Somebody made the card, and its file never came.
       card("field-app", PRIVATE_ROOM_ID, {
         placeId: PLACE_EDGE_ID,
@@ -479,13 +467,6 @@ export function demoGraph(now: number): GraphInput {
         ...auto,
         memberIds: ["t3-studio" as MemberId],
       })),
-      {
-        kind: "set",
-        id: viewMemberId("machine-table" as CardId),
-        name: `${VIEW_MEMBER_PREFIX}Machine table`,
-        memberIds: [],
-        managedBy: { plugin: "kernel", key: "view:machine-table" },
-      },
       // The sets that the kernel keeps from the verifier of each leaf.
       ...(
         [
@@ -514,8 +495,6 @@ export function demoGraph(now: number): GraphInput {
       wire("w-media-dana", "room:media", "dana", "control"),
       wire("w-sites-you", "room:sites", "you", "control"),
       wire("w-office-you", "room:office", "you", "control"),
-      wire("w-table-machines", "room:machines", viewMemberId("machine-table" as CardId), "view"),
-      wire("w-table-home", "room:home-lab", viewMemberId("machine-table" as CardId), "view"),
       wire("w-sites-dana", "room:sites", "dana", "view"),
       wire("w-previews-repo", "room:previews", "riffle-repo", "use"),
       wire("w-games-family", "room:games", "family", "use", { endsAt: now + 3 * 60 * MINUTE }),
@@ -881,14 +860,6 @@ export interface DemoOptions {
   readonly map?: Pick<RoomsSnapshot, "graph" | "layout"> & Partial<RoomsSnapshot>;
   /** kitshn came back from a copy. Default: `?returned=` of the address. */
   readonly returned?: ReturnState;
-}
-
-/** What the Worker answers: which cards bring a view, and what each may read. You see the whole demo map. */
-function demoViews(input: GraphInput): NonNullable<RoomsSnapshot["views"]> {
-  const graph = buildGraph(input);
-  return Object.fromEntries(
-    input.cards.flatMap((each) => (cardView(each) ? [[each.id, viewReads(graph, each.id, Date.now())]] : [])),
-  );
 }
 
 export function demoRoomsSource({
@@ -1526,12 +1497,7 @@ export function demoRoomsSource({
 
   return {
     checkRoute: async () => ({ outcome: "unavailable" }),
-    load: async () => ({
-      ...snapshot,
-      layout,
-      recipeNeeds: demoRecipeNeeds(snapshot.graph),
-      views: demoViews(snapshot.graph),
-    }),
+    load: async () => ({ ...snapshot, layout, recipeNeeds: demoRecipeNeeds(snapshot.graph) }),
     async saveLayout(next) {
       layout = next;
       try {

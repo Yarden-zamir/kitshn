@@ -21,14 +21,16 @@ animatePresses();
 watchInstall();
 
 const demoMap = new URLSearchParams(window.location.search).get("demo");
-const demo = demoMap === "1" || demoMap === "large";
+const demo = demoMap === "1" || demoMap === "large" || demoMap === "view";
 const start = async () => {
   // The demo graph loads only in demo mode, so the attached app does not ship it.
   const source = !demo
     ? httpRoomsSource
     : demoMap === "large"
       ? (await import("./rooms/demo-large.ts")).largeDemoSource()
-      : (await import("./rooms/demo.ts")).demoRoomsSource();
+      : demoMap === "view"
+        ? (await import("./rooms/demo-view.ts")).viewDemoSource()
+        : (await import("./rooms/demo.ts")).demoRoomsSource();
   createRoot(root).render(
     <PlanBoundary>
       <App demo={demo} source={source} />

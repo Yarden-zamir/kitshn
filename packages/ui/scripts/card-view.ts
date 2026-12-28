@@ -99,13 +99,13 @@ async function withView(browser: Browser, html: string, test: (page: Page) => Pr
     const response = await route.fetch();
     const body = await response.text();
     const made = body.replace(
-      /\(await import\([^)]*\)\)\.demoRoomsSource\(\)/,
+      /\(await import\([^)]*\)\)\.viewDemoSource\(\)/,
       (call) => `(window.demoMap = ${call})`,
     );
     assert.notEqual(made, body, "main.tsx makes the demo map");
     await route.fulfill({ response, body: made });
   });
-  await page.goto(server.url + "?demo=1");
+  await page.goto(server.url + "?demo=view");
   await test(page);
   await context.close();
 }
