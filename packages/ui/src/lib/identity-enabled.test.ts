@@ -64,6 +64,30 @@ it("reloads a page at once that shows nothing yet, and asks when that did not he
   sessionStorage.clear();
 });
 
+it("takes a page for blank until the map or its request is there, not after any other answer", async () => {
+  const reload = vi.fn();
+  const reads = async (path: string) => {
+    page(false);
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { querySelector: () => null }));
+    sessionStorage.clear();
+    const stop = watchPage(reload);
+    vi.stubGlobal("fetch", async () => new Response("{}"));
+    await readJson(path);
+    noteServerIdentity("on");
+    stop();
+    return reloadView().reason;
+  };
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { reload } }));
+  expect(await reads("/api/asks/one")).toBe("rules");
+  expect(await reads("/api/state")).toBe("rules");
+  expect(reload).not.toHaveBeenCalled();
+  expect(await reads("/api/asks/pending")).toBeNull();
+  expect(await reads("/api/asks/mine")).toBeNull();
+  expect(await reads("/api/plugins")).toBeNull();
+  expect(reload).toHaveBeenCalledTimes(3);
+  sessionStorage.clear();
+});
+
 it("knows a login without a Member by its mark, and keeps the words of any other refusal", async () => {
   page(false);
   const read = async (body: string, headers: Record<string, string> = {}) => {

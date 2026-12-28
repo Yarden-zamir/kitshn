@@ -102,6 +102,9 @@ export class KernelReadError extends Error {
   }
 }
 
+/** The map, or the request of an approval page. The other reads can answer before anything is on the screen. */
+const FILLS_PAGE = /^\/api\/(state$|asks\/(?!(pending|mine)$))/;
+
 export async function readJson(path: string, init: RequestInit = {}): Promise<unknown> {
   const headers = new Headers(init.headers);
   if ((path === "/api/state" || path === "/api/stores/checks") && identityEnabled())
@@ -116,7 +119,7 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
   if (isRedirectResponse(response)) {
     throw new KernelReadError(path, 401);
   }
-  noteServerIdentity(response.headers.get("Kitshn-Identity"), response.ok);
+  noteServerIdentity(response.headers.get("Kitshn-Identity"), response.ok && FILLS_PAGE.test(path));
   if (!response.ok) {
     // Cloudflare can answer too, with a page.
     const body: unknown = await response.json().catch(() => null);
