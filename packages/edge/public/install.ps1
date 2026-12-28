@@ -74,20 +74,9 @@ curl() {
     printf '%s' "$config" | curl.exe -q -K - --max-time 60 "${args[@]}"
 }
 
-# Native jq writes CRLF unless given -b. Keep secrets out of its process arguments.
+# Native jq writes CRLF unless given -b. The script gives it every secret in a file or on stdin.
 jq() {
-    local -a args=()
-    while (($#)); do
-        case "$1:${2-}" in
-        --arg:token|--arg:jwt|--arg:secret)
-            printf '%s' "$3" > "$WORK/$2" || return 1
-            args+=(--rawfile "$2" "$WORK/$2")
-            shift 2 ;;
-        *) args+=("$1") ;;
-        esac
-        shift
-    done
-    ./jq.exe -b "${args[@]}"
+    ./jq.exe -b "$@"
 }
 
 if [[ ${KITSHN_GH-} ]]; then gh() { "$KITSHN_GH" "$@"; }; fi

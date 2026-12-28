@@ -287,6 +287,50 @@ for (const on of [false, true])
       expect(await f.op("kim", ...join)).toMatchObject({ ok: true });
     });
 
+    test("an app that goes to a machine where somebody else runs code in another way", async (f) => {
+      const app = { roomId: "shed", placeId: "box", capabilities: { workload: { driver: "compose" } } };
+      putCard(f.sql, card("plain", app));
+      const move = ["card.set_place"];
+      const tries: readonly (readonly [string, string, readonly string[], boolean])[] = [
+        ["ssh", "exec.ssh", move, true],
+        ["key", "exec.ssh_key", move, true],
+        ["port", "exec.forward", move, true],
+        ["builds", "events.run", move, true],
+        ["service", "app.run.other", move, true],
+        // A share of one operation is less than what a command reaches.
+        ["same", "exec.run", ["card.set_place", "exec.run"], true],
+        ["all", "exec.run", ["*"], false],
+        ["reads", "jobs.output", move, false],
+      ];
+      for (const [id, theirs, mine, asks] of tries) {
+        putCard(f.sql, card(id, { roomId: "shed", capabilities: { place: { name: id } } }));
+        f.sql.exec("DELETE FROM wires WHERE who IN ('bot','kim')");
+        gives(f, "bot", { ops: mine });
+        gives(f, "kim", { targetKind: "card", targetId: id, ops: [theirs] });
+        const moved = await f.op("bot", "card.set_place", { cardId: "plain", placeId: id });
+        expect(moved, theirs).toMatchObject(asks ? { askId: expect.any(String) } : { ok: true });
+      }
+    });
+
+    test("an app that goes to a machine of somebody else", async (f) => {
+      const place = (name: string) => ({ roomId: "shed", capabilities: { place: { name } } });
+      for (const id of ["attic", "cellar"]) putCard(f.sql, card(id, place(id)));
+      const app = { roomId: "shed", placeId: "box", capabilities: { workload: { driver: "compose" } } };
+      putCard(f.sql, card("plain", app));
+      gives(f, "bot", { ops: ["*"] });
+      gives(f, "kim", { targetKind: "card", targetId: "attic" });
+      const to = (placeId: string) => ["card.set_place", { cardId: "plain", placeId }] as const;
+      // Nobody but owners controls that one.
+      expect(await f.op("bot", ...to("cellar"))).toMatchObject({ ok: true });
+      await asked(
+        f,
+        "bot",
+        to("attic"),
+        ["An owner decides, because this gives access that bot does not have.", "kim gets control on plain"],
+        () => getCard(f.sql, "plain")?.placeId === "attic",
+      );
+    });
+
     test("an Undo that opens a Site again to anyone who signs in", async (f) => {
       const capabilities = { workload: { driver: "site" }, data: { collections: {} } };
       putCard(f.sql, card("site", { roomId: "shed", placeId: "place-edge", capabilities } as never));

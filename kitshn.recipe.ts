@@ -18,8 +18,11 @@ export default defineApps({
         on: "github.pr_synced",
         runOn: "place:os-macos",
         run: "scripts/checks.sh",
-        timeout: "30m",
-        concurrency: { mode: "cancel-previous", key: "pr" },
+        // 20 minutes of it are for a Mac that is busy with something else (scripts/checks.sh).
+        timeout: "50m",
+        concurrency: { mode: "cancel-previous", key: "pr", perMachine: 1 },
+        // After this long in line it ends as "Not checked".
+        startTimeout: "2h",
       }),
     },
   }),

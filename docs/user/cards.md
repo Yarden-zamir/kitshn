@@ -55,11 +55,14 @@ A share gives no more than you hold there yourself: not a higher level, not more
 The same holds for every other change that gives access:
 
 - **Move a Card or Room** to a Room that other people reach.
+- **Move an app to a machine** that other people control. Whoever may run commands or services there, open its ports or use SSH reaches all that the app keeps on it.
 - **Undo** a change that took access away.
 - **Change people:** add somebody to a group or an account, or give a Member another login.
 - **Let a device or a machine in,** which then gets what its group has.
 
-If you may make the change but do not hold what it gives, kitshn asks one owner. They read who gets what, and their yes counts for this one change. An Undo asks as a whole. An event, a Site button or a pull request run cannot ask, so kitshn refuses there. Whoever controls all of kitshn for good is never asked.
+If you may make the change but do not hold what it gives, kitshn asks one owner. They read who gets what, and their yes counts for this one change. An Undo asks as a whole. An event, a Site button or a pull request run cannot ask, so kitshn refuses there. A deploy that moves an app to such a machine is refused too, before it sends any file. Whoever controls all of kitshn for good is never asked.
+
+kitshn knows only its own shares. Whoever has an account on the computer itself, and an agent that runs there, can read the files of its apps without any share. Keys that a deploy or a build brings to a machine that you share are not covered by this rule either.
 
 An agent with every operation (`*`) on all of kitshn holds operations and not the full level. So it asks when it moves a Card into a Room that is shared with a person. It asks nobody when it makes a new Card there.
 
