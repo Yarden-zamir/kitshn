@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import * as service from "../service.ts";
-import { CloudflaredRenewal, installCloudflared } from "./cloudflared.ts";
+import { CloudflaredRenewal, PATIENCE_MS, installCloudflared } from "./cloudflared.ts";
 import { fakeRunner, tempFolder } from "./testkit.ts";
 
+const CALM = { ready: true, open: false };
+const DOWN = { ready: false, open: false };
 const NEW = "the new cloudflared";
 const sha256 = createHash("sha256").update(NEW).digest("hex");
 
@@ -45,13 +47,13 @@ function machine(platform: service.Platform, works: (content: string) => boolean
 it("takes the version that kitshn names once, while the tunnel works, and never without its SHA-256", async () => {
   const { data, daemon, content, steps } = machine("linux", () => true);
   const renewal = daemon();
-  expect(renewal.due(false)).toBe(false);
-  expect(renewal.due(true)).toBe(true);
+  expect(renewal.due(DOWN)).toBe(false);
+  expect(renewal.due(CALM)).toBe(true);
   await renewal.run();
   expect([content(), steps]).toEqual([NEW, ["restart"]]);
   expect(readdirSync(data).toSorted()).toEqual(["cloudflared", "cloudflared.json"]);
   // Also after a restart of the daemon.
-  expect(daemon().due(true)).toBe(false);
+  expect(daemon().due(CALM)).toBe(false);
 
   const other = machine("linux", () => true, "something else");
   const waits = other.daemon();
@@ -59,7 +61,7 @@ it("takes the version that kitshn names once, while the tunnel works, and never 
   expect([other.content(), other.steps]).toEqual(["the old one", []]);
   expect(other.logs.join()).toContain("is not the file that kitshn expects");
   // It tries again later, and not at each look.
-  expect([waits.due(true, 60_000), waits.due(true, 2 * 60 * 60_000)]).toEqual([false, true]);
+  expect([waits.due(CALM, 60_000), waits.due(CALM, 2 * 60 * 60_000)]).toEqual([false, true]);
   await expect(
     installCloudflared("linux", "x64", tempFolder(), fakeRunner().runner, async () => new Response("other")),
   ).rejects.toThrow("not the file");
@@ -72,7 +74,7 @@ it("brings the one before back when the tunnel does not come up, and does not tr
   expect(steps).toEqual(["stop", "restart", "stop", "restart"]);
   expect(logs.join()).toContain("the one before is back");
   expect(existsSync(`${join(data, service.WINDOWS_CLOUDFLARED)}.old`)).toBe(false);
-  expect(daemon().due(true)).toBe(false);
+  expect(daemon().due(CALM)).toBe(false);
 });
 
 it.each([
@@ -85,9 +87,43 @@ it.each([
   writeFileSync(join(data, "cloudflared.json"), JSON.stringify({ sha256, state: "trying" }));
   const renewal = daemon();
   // The tunnel can be down because of it.
-  expect(renewal.due(false)).toBe(true);
-  if (!good) await vi.waitFor(() => expect(renewal.due(false)).toBe(true));
+  expect(renewal.due(DOWN)).toBe(true);
+  if (!good) await vi.waitFor(() => expect(renewal.due(DOWN)).toBe(true));
   await renewal.run();
   expect(content()).toBe(stays);
-  expect(daemon().due(true)).toBe(false);
+  expect(daemon().due(CALM)).toBe(false);
+});
+
+it("starts the tunnel again when the file could not take the place, and tries later", async () => {
+  const { data, daemon, content, steps } = machine("win32", () => true);
+  const renewal = daemon();
+  // Something takes the download away at the moment of the exchange, as a virus scanner can.
+  (renewal as unknown as { deps: { stop: () => Promise<unknown> } }).deps.stop = async () => {
+    steps.push("stop");
+    rmSync(`${join(data, service.WINDOWS_CLOUDFLARED)}.new`, { force: true });
+  };
+  await renewal.run(0);
+  expect(content()).toBe("the old one");
+  expect(steps).toEqual(["stop", "restart"]);
+  expect(renewal.due(CALM, 2 * 60 * 60_000)).toBe(true);
+});
+
+it("does not blame the new version when the one before does not come up either", async () => {
+  const { daemon, content, logs } = machine("linux", () => false);
+  await daemon().run(0);
+  expect(content()).toBe("the old one");
+  expect(logs.join()).not.toContain("until the next one");
+  // Its network was away, so it tries that version again.
+  expect(daemon().due(CALM)).toBe(true);
+});
+
+it("waits until no Session is open, and for a day at most", () => {
+  const renewal = machine("linux", () => true).daemon();
+  const BUSY = { ready: true, open: true };
+  expect([renewal.due(BUSY, 1), renewal.due(CALM, 2)]).toEqual([false, true]);
+  expect(renewal.due(BUSY, 1000)).toBe(false);
+  // A tunnel that is down for a moment does not start the day again.
+  expect(renewal.due({ ...BUSY, ready: false }, 2000)).toBe(false);
+  expect(renewal.due(BUSY, 999 + PATIENCE_MS)).toBe(false);
+  expect(renewal.due(BUSY, 1000 + PATIENCE_MS)).toBe(true);
 });

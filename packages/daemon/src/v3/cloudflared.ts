@@ -22,6 +22,8 @@ const DOWNLOAD_MS = 5 * 60_000;
 /** A tunnel that has no connection this long after the start of a new cloudflared gets the one before back. */
 const READY_MS = 2 * 60_000;
 const AGAIN_MS = 60 * 60_000;
+/** A new version waits this long for the open Sessions. Then they end for a moment, or a machine could stay old for good. */
+export const PATIENCE_MS = 24 * 60 * 60_000;
 
 /** `trying`: it took the place of `cloudflared.old`, and nobody saw its tunnel yet. `failed`: the one before is back. */
 interface Mark {
@@ -94,18 +96,26 @@ export interface RenewDeps {
 /** Takes the pinned cloudflared once, while the tunnel works. */
 export class CloudflaredRenewal {
   #next = 0;
+  /** Since when another version waits for the open Sessions. */
+  #waits: number | null = null;
   constructor(private readonly deps: RenewDeps) {}
 
   /**
    * Whether something is to do now. Another version only while the tunnel works, so that its restart shows whether the new
-   * one is right. A version that failed here is not tried again.
+   * one is right. That restart ends each Session, so it waits until none is open, for `PATIENCE_MS` at most. A version
+   * that failed here is not tried again.
    */
-  due(ready: boolean, now = Date.now()): boolean {
+  due({ ready, open }: { readonly ready: boolean; readonly open: boolean }, now = Date.now()): boolean {
     const { data } = this.deps.paths;
     if (now < this.#next || !existsSync(cloudflaredFile(this.deps.platform, data))) return false;
     const mark = this.#mark();
+    // The tunnel can be down because of it.
     if (mark?.state === "trying") return true;
-    return ready && mark?.sha256 !== cloudflaredUrl(this.deps.platform, this.deps.arch).sha256;
+    if (!ready || mark?.sha256 === cloudflaredUrl(this.deps.platform, this.deps.arch).sha256) return false;
+    this.#waits ??= now;
+    if (open && now - this.#waits < PATIENCE_MS) return false;
+    this.#waits = null;
+    return true;
   }
 
   async run(now = Date.now()): Promise<void> {
@@ -139,9 +149,12 @@ export class CloudflaredRenewal {
         log("the tunnel runs the cloudflared of this kitshn now");
       } else {
         await this.#swap(`${file}.old`, file);
-        keep({ sha256: next.sha256, state: "failed" });
+        // Without a network neither comes up, and that says nothing of the new one.
+        const blamed = await this.#comesUp();
+        if (blamed) keep({ sha256: next.sha256, state: "failed" });
+        else rmSync(markFile(paths.data), { force: true });
         log(
-          "the tunnel did not come up with the new cloudflared, so the one before is back until the next one",
+          `the tunnel did not come up with the new cloudflared, so the one before is back ${blamed ? "until the next version" : "for now"}`,
         );
       }
       rmSync(`${file}.old`, { force: true });
@@ -152,9 +165,13 @@ export class CloudflaredRenewal {
 
   async #swap(from: string, to: string) {
     if (this.deps.platform === "win32") await this.deps.stop();
-    renameSync(from, to);
-    const { ok, output } = await this.deps.restart();
-    if (!ok) this.deps.log(`the restart of the tunnel service failed: ${output}`);
+    try {
+      renameSync(from, to);
+    } finally {
+      // Also when the file could not take the place: the tunnel is stopped on Windows.
+      const { ok, output } = await this.deps.restart();
+      if (!ok) this.deps.log(`the restart of the tunnel service failed: ${output}`);
+    }
   }
 
   async #comesUp() {

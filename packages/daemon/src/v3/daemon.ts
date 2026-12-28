@@ -876,8 +876,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         };
         const step = watchTunnel(watchState, facts, tunnelWatch.policy);
         watchState = step.state;
-        if (facts.installed && !facts.removed && cloudflared?.due(tunnel === "ready"))
-          void renewCloudflared();
+        // The restart of the tunnel ends each Session, so a new version waits for them, as an update of kitshn does.
+        const now = { ready: tunnel === "ready", open: sessions.size > 0 };
+        if (facts.installed && !facts.removed && cloudflared?.due(now)) void renewCloudflared();
         else if (step.restart && (tunnel === "down" || tunnel === "stopped"))
           void restartTunnel(tunnelWatch, step.state.restarts, tunnel);
         else void large?.look(tunnelStatus(factsForSession) === "ready" && connection?.accepted === true);
