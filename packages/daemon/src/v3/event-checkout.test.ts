@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -358,6 +359,29 @@ describe.skipIf(process.platform === "win32")("the code of a private repo", () =
         expect(readFileSync(outside, "utf8"), name).toBe("mine");
         expect(lstatSync(join(mirror, name)).isSymbolicLink(), name).toBe(false);
       }
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "packs the refs again only after a fetch that brought one, and each build has all of them",
+    async () => {
+      const { build, commit, dir, mirror } = shop();
+      const one = commit({ code: "one" });
+      // Git writes a new file each time.
+      const packed = () => statSync(join(mirror, "packed-refs")).ino;
+      const refs = async () => (await build(one, "git for-each-ref --format='%(refname)'")).out.split("\n");
+      const main = await refs();
+      const first = packed();
+      expect(await refs()).toEqual(main);
+      expect(packed()).toBe(first);
+      git(dir, "branch", "a/b");
+      git(dir, "tag", "v1");
+      expect(await refs()).toEqual(["refs/heads/a/b", "refs/heads/main", "refs/tags/v1", ""]);
+      expect(packed()).not.toBe(first);
+      git(dir, "branch", "-D", "a/b");
+      git(dir, "tag", "-d", "v1");
+      expect(await refs()).toEqual(main);
     },
     SHIM.timeout,
   );
