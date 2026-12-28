@@ -1336,6 +1336,9 @@ describe("what readers tried with addresses", () => {
     await inDb(object, (sql) => {
       putMember(sql, { id: "carl", kind: "leaf", ...carl, body: { name: "carl" } });
       putWire(sql, wire("w-carl", { who: "carl", ops: ["change.*"] }));
+      // They hold what the Undo gives, or an owner would be asked.
+      const menu = { targetKind: "card", targetId: "menu", level: "view" } as const;
+      putWire(sql, wire("w-carl-menu", { who: "carl", ...menu }));
       putMember(sql, {
         id: "bot",
         kind: "leaf",

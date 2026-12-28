@@ -43,6 +43,7 @@ import {
   nameOf,
   serviceTokenIdOf,
   wholeGraph,
+  withLogin,
 } from "./graph.ts";
 import { publicName } from "./shown-members.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
@@ -56,7 +57,8 @@ import {
   tradeOnce,
 } from "./join.ts";
 import { gainersOf, joinRows, memberLines, nameIn, withMembers, type Reads } from "./member-page.ts";
-import { commit, pauseModeOf } from "./op.ts";
+import { type Giver, moreThanHeld } from "./gives.ts";
+import { behindCode, commit, pauseModeOf } from "./op.ts";
 import { hex, readBody } from "./parity.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import { DEVICE_MACHINES_PATH } from "./router.ts";
@@ -332,6 +334,21 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           }
           return inviteGains(graph, memberId, home, Date.now());
         },
+        makes(input, memberId) {
+          const graph = loadGraph(sql);
+          try {
+            const { identity, set } = deviceHome(graph, memberId, input);
+            return invited(
+              graph,
+              input.name,
+              [identity, set].filter((home) => home !== null),
+            );
+          } catch (error) {
+            // The call itself says what is wrong, once its caller may know.
+            if (error instanceof PluginError) return null;
+            throw error;
+          }
+        },
         shows: {
           name: leftOut("The title names the device."),
           memberSetId: leftOut("A line of its own says what the device joins."),
@@ -478,9 +495,27 @@ export interface DeviceExchangeContext {
   readonly prepare: () => Promise<unknown>;
 }
 
+/** The map with a device in this home, under an ID that nobody has. */
+const invited = (graph: Graph, name: string, homes: readonly Member[]): Graph =>
+  withLogin(
+    graph,
+    { kind: "leaf", id: NEW_DEVICE, name, verifier: "token", externalId: NEW_DEVICE },
+    homes.map(({ id }) => id),
+  );
+/** Whoever made the invite, and whoever approved it. An invite needed a passkey only where the share of its maker did. */
+const inviters = (sql: SqlStorage, { createdBy, request }: InviteRecord): readonly Giver[] =>
+  behindCode(sql, { memberId: createdBy as MemberId, passkey: true }, request);
+
 /** Why this code lets no device in now, or null. It ends when its approval or the right of its maker does. */
-function inviteRefusal(graph: Graph, record: InviteRecord, now: number, holds: Holds): Response | null {
+function inviteRefusal(sql: SqlStorage, record: InviteRecord, now: number, holds: Holds): Response | null {
   const gone = refuse(410, "This invite ended. Ask for a new one.");
+  const graph = loadGraph(sql);
+  const homes = homesNow(graph, record);
+  // The group can have more access since.
+  if (homes !== null) {
+    const then = invited(graph, record.name, homes);
+    if (moreThanHeld(graph, then, inviters(sql, record), false, now).length > 0) return gone;
+  }
   if (record.request !== undefined) return holds(record.request, now) ? null : gone;
   if (!graph.members.has(record.createdBy as MemberId)) return gone;
   const requirements = [{ ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "device.invite" } as const];
@@ -500,7 +535,7 @@ function readInvite(sql: SqlStorage, hash: string, now: number, holds: Holds): I
   if (pauseModeOf(sql) !== "off") return refuse(423, "kitshn is paused. Try the invite again after Resume.");
   let refusal: Response | null;
   try {
-    refusal = inviteRefusal(loadGraph(sql), record, now, holds);
+    refusal = inviteRefusal(sql, record, now, holds);
   } catch (error) {
     // An error is no answer, so it ends no code.
     console.error("v3 approvals of an invite not checked", error);
@@ -612,7 +647,8 @@ async function pair(
       // `said` comes from the anonymous caller, so History marks it as the app's own words.
       const where = homes.map((home) => home.name).join(" and ");
       const summary = `device.join ${record.name} in ${where}${said === "" ? "" : ` (the app says: ${said})`}`;
-      return { actor, changeId: commit(sql, writer, record.createdBy as MemberId, summary, now, null) };
+      const by = { memberId: record.createdBy as MemberId, gives: inviters(sql, record) };
+      return { actor, changeId: commit(sql, writer, by, summary, now, null) };
     });
   } catch (writeError) {
     await drop();

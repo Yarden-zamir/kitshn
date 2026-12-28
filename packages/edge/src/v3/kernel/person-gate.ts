@@ -59,6 +59,20 @@ export const askPerson = (
   })),
 });
 
+/** The Ask of a call that gives more than its caller holds: one owner, who holds everything for good. */
+export const askOwner = (
+  graph: Graph,
+  requirements: readonly Requirement[],
+  now: number,
+): ReturnType<typeof askPerson> => {
+  const top = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null } as const;
+  const owners = checkK105(graph, now);
+  const approvers = peopleWhoHold(graph, top, now).filter(
+    (id) => owners.ok && owners.owners.some((owner) => leavesOf(graph, id).has(owner)),
+  );
+  return { verdict: "ask", pending: requirements.map((requirement) => ({ requirement, approvers })) };
+};
+
 /** The leaves that may answer for a Member. Everyone stands for each login. */
 export function loginsOf(graph: Graph, approverId: MemberId): MemberId[] {
   const leaves = leavesOf(graph, approverId);

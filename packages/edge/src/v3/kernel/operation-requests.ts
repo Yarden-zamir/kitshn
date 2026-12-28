@@ -1,3 +1,4 @@
+import type { Approvers } from "./gives.ts";
 import type { AskedApp } from "./first-deploy.ts";
 import { PREVIEW_OP } from "./preview-access.ts";
 import type { PastPage } from "../requests/past.ts";
@@ -410,6 +411,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
         const ask = (needs: readonly Requirement[]) => (find(needs) ?? []).filter((id) => id !== caller);
         if (instead.passes && giveTogether(ask, graph, caller, spec.requirements, s.now())) return null;
+      } else if (!started && instead?.only && spec.owner) {
+        // They gave more than they hold. Without the right to do it, or to ask one person for it, they ask no owner.
+        const { requirements } = spec;
+        if (evaluateRule(graph, { caller, passkey: true, requirements }, s.now()).verdict === "refuse")
+          return null;
       } else if (!started && instead?.only) {
         // An owner says yes to what the caller could do alone. Without that, this caller may not ask an owner.
         if (!spec.requirements.every((need) => runs(graph, caller, false, need, s.now()))) return null;
@@ -499,6 +505,8 @@ export type SeveralCall = Describing & {
   readonly recipe?: RecipePart | undefined;
   /** The caller could do it alone, and a person has to say yes: one owner. */
   readonly asksOwner?: true | undefined;
+  /** It gives more than its caller holds, so the people who approve it have to hold it. */
+  readonly approvers?: Approvers | undefined;
   /** What a repository asked for, so that a no to it holds for its next push. */
   readonly asked?: AskedApp | undefined;
   /** Several people cannot approve it. */
@@ -646,10 +654,25 @@ export function gateSeveral(
   /** A call without a login cannot verify, so it looks first at the shares that need no passkey. */
   const ask: typeof maintenance.readers = (who, needs, at, gains, given, owner) =>
     maintenance.readers(who, needs, at, gains, given, owner, !hooks.login, change ? PROVES : undefined);
-  const people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
+  let people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
+  const weak =
+    !!people.readers?.length && call.approvers?.enough(people.readers, call.requirements) === false;
+  if (weak && call.approvers) {
+    // Whoever of a group says yes has to hold it, so only those who do are asked.
+    call = { ...call, gaining: [...(call.gaining ?? []), ...call.approvers.tooLittle] };
+    people = peopleFor(ask, graph, caller.memberId, { ...call, gives }, s.now());
+  }
   let { readers } = people;
   let instead: Instead | undefined = deploys?.instead;
   if (call.asksOwner) {
+    // The owner takes the place of whoever could say yes, and helps nobody whose own share leads nowhere.
+    const alone = { caller: caller.memberId, passkey: false, requirements: call.requirements };
+    if (
+      call.owner &&
+      evaluateRule(graph, alone, s.now()).verdict === "ask" &&
+      !ask(caller.memberId, call.requirements, s.now())?.length
+    )
+      throw refused({ reason: "approvals-missing" });
     instead = maintenance
       .owners(s.now())
       .map((who) => ({ who, only: true as const }))
@@ -695,7 +718,7 @@ export function gateSeveral(
     !readers?.length &&
     maintenance.readers(caller.memberId, call.requirements, s.now())?.length
   )
-    throw new OpFailure("refused", ONLY_GAINERS);
+    throw weak ? refused({ reason: "approvers-hold-less" }) : new OpFailure("refused", ONLY_GAINERS);
   // The one approver holds nothing of it any more, so nobody could say yes.
   if (call.oneOnly && readers?.length === 0)
     throw new OpFailure("refused", refusalSentence({ reason: "approvers-hold-less" }));
