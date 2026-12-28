@@ -45,7 +45,7 @@ import { CHANGES_TIME, siteTimeOps, type SiteTime } from "./site-time.ts";
 import { siteVisitorOps, type SiteBlocks } from "./site-visitors.ts";
 import type { UploadBucket } from "../shared/site-router.ts";
 import {
-  ActiveConfigSchema,
+  RECIPE_ACTIVE_FIELDS,
   DEFAULT_LIST_LIMIT,
   FIELD_PATTERN,
   HOOK_NAME_PATTERN,
@@ -392,7 +392,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and secrets.read of each secret that it reads; an op button needs use on its card.",
         input: Schema.Struct({
           cardId: CardIdSchema,
-          active: Schema.optionalKey(ActiveConfigSchema),
+          active: Schema.optionalKey(Schema.Struct(RECIPE_ACTIVE_FIELDS)),
           again: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
         }).check(
           Schema.makeFilter(({ active, again }) =>

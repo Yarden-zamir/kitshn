@@ -1101,6 +1101,10 @@ export const ActiveConfigSchema = Schema.Struct({
   ),
   /** `access/signed-in`: an email address or an https link for a person who finds sign-in closed. It turns nothing on. */
   contact: Schema.optionalKey(SiteContact),
+  /** What a preview has not, because it names another card: `hook:contact`, with that card and what it does there. kitshn writes it. */
+  leftOut: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Struct({ cardId: CardIdSchema, op: Schema.String })),
+  ),
   /** How much people who are no Members can write. A missing value is that of `DEFAULT_VISITOR_LIMITS`. */
   visitorLimits: Schema.optionalKey(
     Schema.Struct({
@@ -1111,6 +1115,9 @@ export const ActiveConfigSchema = Schema.Struct({
   ),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
+const { leftOut: _leftOut, ...recipeFields } = ActiveConfigSchema.fields;
+/** What a recipe and a call can say. */
+export const RECIPE_ACTIVE_FIELDS = recipeFields;
 export function siteIndexes(active: ActiveConfig): SiteIndex[] {
   return Object.entries(active.collections ?? {}).flatMap(([collection, config]) =>
     (config.compoundIndexes ?? []).map((index) => ({ ...index, collection })),

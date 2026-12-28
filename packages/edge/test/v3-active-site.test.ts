@@ -997,6 +997,40 @@ describe("an Active Site hook", () => {
     expect(seen).toHaveLength(2);
   });
 
+  it("says what a preview leaves out, and not that it does not exist", async () => {
+    const leftOut = {
+      "hook:contact": { cardId: "mailer", op: "site.hook" },
+      "webhook:paid": { cardId: "mailer", op: "secrets.read.PAY" },
+      "button:send": { cardId: "mailer", op: "action.run" },
+    };
+    const { host, cardId, emails } = await board("left-out", { kv: true, leftOut } as never);
+    const stored = (change?: object) =>
+      runInDurableObject(kernel(), (_, { storage }) => {
+        const card = getCard(storage.sql, cardId)!;
+        const data = card.capabilities["data"]!;
+        if (change)
+          putCard(storage.sql, {
+            ...card,
+            capabilities: { ...card.capabilities, data: { ...data, config: { ...data.config, ...change } } },
+          } as never);
+        return data.config;
+      });
+    // Only kitshn writes it, whatever a call says.
+    expect(await stored({ leftOut })).toEqual({ kv: true });
+    for (const [path, what] of [
+      ["hook/contact", "hook contact"],
+      ["in/paid", "webhook paid"],
+      ["op/send", "button send"],
+    ]) {
+      const answer = await json(await write(host, `/_kitshn/${path}`, emails.ana, "POST", {}));
+      expect(answer.status, path).toBe(403);
+      expect(JSON.stringify(answer.body), path).toContain(
+        `This preview has no ${what}, because it belongs to another card.`,
+      );
+    }
+    expect((await write(host, "/_kitshn/hook/other", emails.ana, "POST", {})).status).toBe(404);
+  });
+
   it("guards a hook call: unknown hook, method, CSRF, sign-in, level, hop loop, body cap and Pause", async () => {
     await appCard("app-guard");
     await hookToken("app-guard");

@@ -1527,6 +1527,7 @@ async function deployApp(
         return fail(
           `${key} asks for LAN ingress, but release.deploy plans ${targetCardId} on place-edge. kitshn sent no files.`,
         );
+      if (plan.leftOut) io.err(`kitshn: ${label}Left out in previews: ${plan.leftOut.join(", ")}.`);
       const ref = { cardId: targetCardId, revision: plan.revision };
       if (plan.state === "staging") {
         if (plan.placeId === PLACE_EDGE_ID) {

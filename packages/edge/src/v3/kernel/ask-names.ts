@@ -15,7 +15,9 @@ import {
   leavesOf,
   line,
   machineNames,
+  deployingRepo,
   machinePlace,
+  repoIdOf,
   previewOf,
   roomTarget,
   said,
@@ -55,7 +57,16 @@ import { iconProblem } from "./card-icons.ts";
 import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
 import { linkedRepos, settingsOf, type LinkedRepo } from "./repo-settings.ts";
 import { actionsOf } from "./exec.ts";
-import { approvedOf, manages, readsCommand, visitorHandlers, type Subscription } from "./pubsub.ts";
+import {
+  approvedOf,
+  authorizedPlaces,
+  codeHandlers,
+  isSubject,
+  manages,
+  readsCommand,
+  visitorHandlers,
+  type Subscription,
+} from "./pubsub.ts";
 import { definerHolds, stampActions } from "./schedules.ts";
 import { keptHostnames } from "../plugins/cf-app.ts";
 import { workflowOf } from "./recipes.ts";
@@ -432,6 +443,25 @@ function plainNames(
         : proxyLinks(graph, card)
             .map((link) => link.toCardId)
             .sort();
+    },
+    builds(cardId) {
+      const from = graph.cards.get(cardId as CardId);
+      const repoId = from ? repoIdOf(from) : null;
+      if (repoId === null) return [];
+      const cards = [...graph.cards.values()].filter((each) =>
+        [repoIdOf(each), deployingRepo(each)].includes(repoId),
+      );
+      const places = new Set<CardId>();
+      for (const sub of codeHandlers(sql)) {
+        if (!cards.some(({ id }) => isSubject(graph, sub.spec, id))) continue;
+        const found = authorizedPlaces(graph, sub.owner, sub.spec, now, approvedOf(sql, sub));
+        for (const place of "places" in found ? found.places : []) places.add(place);
+      }
+      const seen = [...places].flatMap((id) => card(id) ?? []);
+      const hidden = places.size - seen.length;
+      return hidden === 0
+        ? seen
+        : [...seen, said`${hidden} ${hidden === 1 ? "machine" : "machines"} that you do not see`];
     },
     repository(cardId, repo) {
       const linked = linkedRepos(graph.cards.values());
