@@ -111,6 +111,10 @@ import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.
 import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
+import { ViewFrame, usePhone } from "../map-views/Frame.tsx";
+import { ListView } from "../map-views/ListView.tsx";
+import type { ViewEntry } from "@kitshn/core/client";
+import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { StartDialog, startHeading, type Start } from "../rooms/StartDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
@@ -384,6 +388,12 @@ interface DueReads {
   readonly system: boolean;
 }
 const NOTHING_DUE: DueReads = { inbox: false, announce: null, live: false, system: false };
+
+/** The views of the Rooms that are part of kitshn. A card brings its own later. */
+const ROOM_VIEWS = [
+  { id: "map", name: "Map", icon: { symbol: "fit", tint: null, text: null, image: null } },
+  { id: "list", name: "List", icon: { symbol: "stack", tint: null, text: null, image: null } },
+] as const satisfies readonly ViewEntry[];
 
 export function App({
   demo,
@@ -786,6 +796,9 @@ export function App({
   const inputGraph = snapshot?.graph;
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
+  const phone = usePhone();
+  const { roomsView: chosenView } = useUiPrefs();
+  const roomsView = ROOM_VIEWS.find(({ id }) => id === chosenView) ?? (phone ? ROOM_VIEWS[1] : ROOM_VIEWS[0]);
   const selectView = (view: ViewId) => {
     if (view === "inbox") {
       if (inboxOpen) toMap();
@@ -1358,6 +1371,11 @@ export function App({
             </button>
           </Tooltip>
           <ViewNav
+            rooms={{
+              views: ROOM_VIEWS,
+              current: roomsView,
+              choose: (id) => writeUiPrefs({ roomsView: id }),
+            }}
             current={route.view}
             onSelect={selectView}
             inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
@@ -1529,47 +1547,70 @@ export function App({
                     </span>
                   </div>
                 )}
-              <RoomsMap
-                graph={ready}
-                snapshot={snapshot}
-                layout={layout}
-                onLayout={setLayout}
-                search={deferredSearch}
-                passiveLink={linkedId !== null}
-                spotlight={spotlight}
-                now={now}
-                store={store}
-                actions={store.actions}
-                activity={cardActivity}
-                selection={selection}
-                onSelect={selectCards}
-                onOpenCard={openCardPanel}
-                onChangeIcon={setIconTarget}
-                checkMany={source.stores.checkMany}
-                removedApps={removedApps}
-                onDrop={(roomId, taken) => void dropOn(roomId, taken)}
-                asksToAnswer={asks}
-                myAsks={myAsks}
-                requested={
-                  identity
-                    ? {
-                        mine: identity.mine,
-                        toAnswer: identity.requests,
-                        open: (id) => openAsk(id, true),
-                      }
-                    : undefined
-                }
-                askSource={source.asks}
-                onAsksChanged={() => void loadInbox(null)}
-                onNewRoom={() => setNewRoom(true)}
-                onArranged={setLastArrange}
-                onOpenHistory={openHistory}
-                onHighlightChange={setMapWho}
-                onInspectMember={inspectMember}
-                onNewMember={newMemberFor}
-                ref={map}
-                lensHost={lensHost}
-              />
+              {roomsView.id === "list" ? (
+                <ViewFrame
+                  view={ListView}
+                  graph={ready}
+                  snapshot={snapshot}
+                  now={now}
+                  store={store}
+                  selection={selection}
+                  openCard={openCard}
+                  search={deferredSearch}
+                  spotlight={spotlight ?? linkedId}
+                  activity={cardActivity}
+                  asksToAnswer={asks}
+                  myAsks={myAsks}
+                  onOpenCard={openCardPanel}
+                  onSelect={selectCards}
+                  onSearch={setSearch}
+                  onHistory={openHistory}
+                  onRequest={(id) => openAsk(id, false)}
+                  onNew={(what) => (what === "room" ? setNewRoom(true) : setStarting("card"))}
+                />
+              ) : (
+                <RoomsMap
+                  graph={ready}
+                  snapshot={snapshot}
+                  layout={layout}
+                  onLayout={setLayout}
+                  search={deferredSearch}
+                  passiveLink={linkedId !== null}
+                  spotlight={spotlight}
+                  now={now}
+                  store={store}
+                  actions={store.actions}
+                  activity={cardActivity}
+                  selection={selection}
+                  onSelect={selectCards}
+                  onOpenCard={openCardPanel}
+                  onChangeIcon={setIconTarget}
+                  checkMany={source.stores.checkMany}
+                  removedApps={removedApps}
+                  onDrop={(roomId, taken) => void dropOn(roomId, taken)}
+                  asksToAnswer={asks}
+                  myAsks={myAsks}
+                  requested={
+                    identity
+                      ? {
+                          mine: identity.mine,
+                          toAnswer: identity.requests,
+                          open: (id) => openAsk(id, true),
+                        }
+                      : undefined
+                  }
+                  askSource={source.asks}
+                  onAsksChanged={() => void loadInbox(null)}
+                  onNewRoom={() => setNewRoom(true)}
+                  onArranged={setLastArrange}
+                  onOpenHistory={openHistory}
+                  onHighlightChange={setMapWho}
+                  onInspectMember={inspectMember}
+                  onNewMember={newMemberFor}
+                  ref={map}
+                  lensHost={lensHost}
+                />
+              )}
             </div>
             {route.view === "activity" && (
               <ActivityView

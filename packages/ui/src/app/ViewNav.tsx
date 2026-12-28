@@ -1,10 +1,19 @@
 // The switch between the four views. On a wide screen it sits in the topbar; on a phone it takes its own row at the
 // bottom of the topbar, so every view stays one thumb tap away. The Inbox opens over the map; its count rides on it.
-import { Icon } from "../primitives/Icons.tsx";
+import { useRef, useState } from "react";
+import type { ViewEntry } from "@kitshn/core/client";
+import { Icon, type IconName } from "../primitives/Icons.tsx";
+import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { cx } from "../primitives/cx.ts";
 import { VIEWS, VIEW_IDS, type ViewId } from "./views.ts";
 
 interface ViewNavProps {
+  /** The views of the Rooms, and the one that shows: the first tab has its name, and opens the choice when it is open. */
+  readonly rooms: {
+    readonly views: readonly ViewEntry[];
+    readonly current: ViewEntry;
+    readonly choose: (id: string) => void;
+  };
   readonly current: ViewId;
   readonly onSelect: (view: ViewId) => void;
   /** Asks that wait for the viewer. */
@@ -14,7 +23,9 @@ interface ViewNavProps {
   readonly disabled: boolean;
 }
 
-export function ViewNav({ current, onSelect, inbox, health, disabled }: ViewNavProps) {
+export function ViewNav({ rooms, current, onSelect, inbox, health, disabled }: ViewNavProps) {
+  const home = useRef<HTMLButtonElement>(null);
+  const [choice, setChoice] = useState<MenuAnchor | null>(null);
   return (
     <nav className="view-nav" aria-label="Views">
       {VIEW_IDS.map((id) => {
@@ -25,6 +36,32 @@ export function ViewNav({ current, onSelect, inbox, health, disabled }: ViewNavP
             : id === "health" && count > 0
               ? `Health, ${count} need attention`
               : VIEWS[id].label;
+        if (id === "map")
+          return (
+            <button
+              key={id}
+              ref={home}
+              type="button"
+              className="view-tab view-home"
+              aria-current={current === "map" ? "page" : undefined}
+              aria-haspopup={current === "map" ? "menu" : undefined}
+              aria-expanded={current === "map" ? choice !== null : undefined}
+              aria-label={current === "map" ? `${rooms.current.name}, choose a view` : rooms.current.name}
+              onClick={() => {
+                const box = home.current!.getBoundingClientRect();
+                if (current !== "map") onSelect(id);
+                else setChoice(choice ? null : { x: box.left, y: box.bottom + 6 });
+              }}
+            >
+              <span className="view-tab-mark">
+                <Icon name={rooms.current.icon.symbol as IconName} />
+              </span>
+              <span className="view-tab-label">
+                {rooms.current.name}
+                {current === "map" && <Icon name="down" />}
+              </span>
+            </button>
+          );
         return (
           <button
             key={id}
@@ -32,7 +69,7 @@ export function ViewNav({ current, onSelect, inbox, health, disabled }: ViewNavP
             className="view-tab"
             aria-current={id === current ? "page" : undefined}
             aria-label={name}
-            disabled={disabled && id !== "map" && id !== "inbox"}
+            disabled={disabled && id !== "inbox"}
             onClick={() => onSelect(id)}
           >
             <span className="view-tab-mark">
@@ -47,6 +84,27 @@ export function ViewNav({ current, onSelect, inbox, health, disabled }: ViewNavP
           </button>
         );
       })}
+      {choice && (
+        <MenuPopover
+          label="Show the Rooms as"
+          className="app-menu view-menu"
+          anchor={choice}
+          opener={home}
+          header={<p className="label">Show the Rooms as</p>}
+          items={rooms.views.map((view) => ({
+            id: view.id,
+            label: (
+              <span className="create-item">
+                <Icon name={view.icon.symbol as IconName} />
+                {view.name}
+                {view.id === rooms.current.id && <Icon name="check" />}
+              </span>
+            ),
+            onSelect: () => rooms.choose(view.id),
+          }))}
+          onClose={() => setChoice(null)}
+        />
+      )}
     </nav>
   );
 }
