@@ -111,7 +111,7 @@ import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.
 import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
-import { ViewFrame, usePhone } from "../map-views/Frame.tsx";
+import { ViewFrame, usePhone, type FrameFacts } from "../map-views/frame.tsx";
 import { ListView } from "../map-views/ListView.tsx";
 import type { ViewEntry } from "@kitshn/core/client";
 import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
@@ -466,6 +466,30 @@ export function App({
   /** Jobs and uploads by id, the last changed last. */
   const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
   const map = useRef<RoomsMapHandle>(null);
+  /** What waits for the Map, while another view shows: a lens, a highlight or Fit asks for the Map. */
+  const forMap = useRef<((map: RoomsMapHandle) => void) | null>(null);
+  const mapRef = useCallback((handle: RoomsMapHandle | null) => {
+    map.current = handle;
+    const run = forMap.current;
+    if (handle === null || run === null) return;
+    forMap.current = null;
+    run(handle);
+  }, []);
+  /** Does `run` on the Map, and shows the Map first when another view is open. */
+  const onMap = useCallback((run: (map: RoomsMapHandle) => void) => {
+    if (map.current) return run(map.current);
+    forMap.current = run;
+    writeUiPrefs({ roomsView: "map" });
+  }, []);
+  /** The Room that the page wants in view, for every view but the Map, which glides there itself. */
+  const [shownRoom, setShownRoom] = useState<{ readonly roomId: RoomId | null; readonly turn: number }>({
+    roomId: null,
+    turn: 0,
+  });
+  const focusRoom = useCallback((roomId: RoomId) => {
+    if (map.current) map.current.focusRoom(roomId);
+    else setShownRoom(({ turn }) => ({ roomId, turn: turn + 1 }));
+  }, []);
   const now = useNow(CLOCK_MS);
   /** The view that covers the map, from the address hash (`#activity/riffle`), so a link or a reload lands on it. */
   const [route, setRoute] = useState<ViewRoute>(() => routeOfHash(window.location.hash));
@@ -736,6 +760,9 @@ export function App({
     },
     [toMap],
   );
+  /** Where a Member reaches: on the Map as its highlight, in another view as the Who panel. */
+  const showMember = (memberId: MemberId) =>
+    map.current ? map.current.highlight(memberId) : inspectMember(memberId);
   /** `+ Someone new…` of a Wire editor: the wizard takes over what somebody chose there. */
   const newMemberFor = useCallback((initialShare: NewShare) => setWizard({ initialShare }), []);
   const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
@@ -873,7 +900,7 @@ export function App({
   const selection = useMemo(() => (linked ? new Set([linked.id]) : picked), [linked, picked]);
   const linkedRoom = linked?.roomId;
   useEffect(() => {
-    if (linkedRoom) map.current?.focusRoom(linkedRoom);
+    if (linkedRoom) focusRoom(linkedRoom);
   }, [linkedId, linkedRoom]);
   /** The keys that the link of a deploy asks for, while the panel of their card is open. */
   const [toAdd, setToAdd] = useState<{
@@ -1236,7 +1263,7 @@ export function App({
       group: "Action",
       label: "Fit map",
       icon: <Icon name="fit" />,
-      run: () => map.current?.fit(),
+      run: () => onMap((shown) => shown.fit()),
     },
     {
       id: "arrange",
@@ -1244,7 +1271,7 @@ export function App({
       label: "Arrange Rooms",
       icon: <Icon name="fit" />,
       keywords: "tidy layout order columns",
-      run: () => map.current?.arrange(),
+      run: () => onMap((shown) => shown.arrange()),
     },
     ...BASE_LENS_IDS.map((id, index): PaletteEntry => ({
       id: `lens:${id}`,
@@ -1253,7 +1280,7 @@ export function App({
       icon: <Icon name="eye" />,
       hint: String(index + 1),
       keywords: "lens view overlay links access placement",
-      run: () => map.current?.setLens(baseLens(id)),
+      run: () => onMap((shown) => shown.setLens(baseLens(id))),
     })),
     {
       id: "theme",
@@ -1271,6 +1298,17 @@ export function App({
       keywords: VIEWS[view].question,
       run: () => selectView(view),
     })),
+    ...ROOM_VIEWS.map((view): PaletteEntry => ({
+      id: `rooms:${view.id}`,
+      group: "View",
+      label: `Show the Rooms as ${view.name}`,
+      icon: <Icon name={view.icon.symbol} />,
+      keywords: "switch view map list columns board",
+      run: () => {
+        toMap();
+        writeUiPrefs({ roomsView: view.id });
+      },
+    })),
     ...shownPanels.map((name): PaletteEntry => ({
       id: `panel:${name}`,
       group: "Panel",
@@ -1285,7 +1323,7 @@ export function App({
       label: roomLabel(graph, room),
       hint: room.id,
       icon: <RoomSwatch room={room} />,
-      run: () => map.current?.focusRoom(room.id),
+      run: () => focusRoom(room.id),
     })),
     ...[...graph.cards.values()].map((each): PaletteEntry => {
       const face = cardFace(each);
@@ -1300,7 +1338,7 @@ export function App({
           .join(" · "),
         keywords: [lookOf(each), ...hostsOf(each)].join(" "),
         run: () => {
-          map.current?.focusRoom(each.roomId);
+          focusRoom(each.roomId);
           openCardPanel(each.id);
         },
       };
@@ -1313,7 +1351,7 @@ export function App({
       icon: <Icon name={memberIcon(member)} />,
       ...(member.name === member.id ? {} : { detail: member.id }),
       hint: member.kind === "leaf" ? member.verifier : member.kind === "identity" ? "account" : "set",
-      run: () => map.current?.highlight(member.id),
+      run: () => showMember(member.id),
     })),
   ];
 
@@ -1329,14 +1367,14 @@ export function App({
   const entityNav: EntityNav = {
     onOpenCard(cardId) {
       const target = ready?.cards.get(cardId);
-      if (target) map.current?.focusRoom(target.roomId);
+      if (target) focusRoom(target.roomId);
       openCardPanel(cardId);
     },
     onFocusRoom(roomId) {
-      map.current?.focusRoom(roomId);
+      focusRoom(roomId);
     },
     onHighlightMember(memberId) {
-      map.current?.highlight(memberId);
+      showMember(memberId);
     },
     onInspectMember: inspectMember,
   };
@@ -1346,10 +1384,46 @@ export function App({
     onOpenCard: (cardId) => entityNav.onOpenCard?.(cardId),
     onOpenRoom(roomId) {
       toMap();
-      map.current?.focusRoom(roomId);
+      focusRoom(roomId);
     },
   };
 
+  /** What every view of the Rooms gets from the page, through its frame (map-views/frame.tsx). */
+  const frameFacts: FrameFacts | null =
+    ready === null || snapshot === null
+      ? null
+      : {
+          graph: ready,
+          snapshot,
+          search: deferredSearch,
+          spotlight,
+          now,
+          store,
+          actions: store.actions,
+          activity: cardActivity,
+          selection,
+          onSelect: selectCards,
+          openCard,
+          onOpenCard: openCardPanel,
+          onChangeIcon: setIconTarget,
+          onRunAction: (card, action) =>
+            setActionSelection(selectAction(card, snapshot.viewer as MemberId, action)),
+          removedApps,
+          onDrop: (roomId, taken) => void dropOn(roomId, taken),
+          asksToAnswer: asks,
+          myAsks,
+          requested: identity
+            ? { mine: identity.mine, toAnswer: identity.requests, open: (id) => openAsk(id, true) }
+            : undefined,
+          askSource: source.asks,
+          onAsksChanged: () => void loadInbox(null),
+          onNewRoom: () => setNewRoom(true),
+          onNewCard: () => setStarting("card"),
+          onClearSearch: () => setSearch(""),
+          onOpenHistory: openHistory,
+          onInspectMember: inspectMember,
+          onNewMember: newMemberFor,
+        };
   const shell = (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
@@ -1512,7 +1586,7 @@ export function App({
           <main className="map dots map-message">
             <p>The map data is broken: {graph.message}</p>
           </main>
-        ) : snapshot === null || ready === null ? (
+        ) : snapshot === null || ready === null || frameFacts === null ? (
           <main className="map dots map-message">
             <p className="label">Loading the map…</p>
           </main>
@@ -1549,65 +1623,21 @@ export function App({
                 )}
               {roomsView.id === "list" ? (
                 <ViewFrame
+                  {...frameFacts}
                   view={ListView}
-                  graph={ready}
-                  snapshot={snapshot}
-                  now={now}
-                  store={store}
-                  selection={selection}
-                  openCard={openCard}
-                  search={deferredSearch}
+                  shown={shownRoom}
                   spotlight={spotlight ?? linkedId}
-                  activity={cardActivity}
-                  asksToAnswer={asks}
-                  myAsks={myAsks}
-                  onOpenCard={openCardPanel}
-                  onSelect={selectCards}
-                  onSearch={setSearch}
-                  onHistory={openHistory}
-                  onRequest={(id) => openAsk(id, false)}
-                  onNew={(what) => (what === "room" ? setNewRoom(true) : setStarting("card"))}
                 />
               ) : (
                 <RoomsMap
-                  graph={ready}
-                  snapshot={snapshot}
+                  {...frameFacts}
                   layout={layout}
                   onLayout={setLayout}
-                  search={deferredSearch}
                   passiveLink={linkedId !== null}
-                  spotlight={spotlight}
-                  now={now}
-                  store={store}
-                  actions={store.actions}
-                  activity={cardActivity}
-                  selection={selection}
-                  onSelect={selectCards}
-                  onOpenCard={openCardPanel}
-                  onChangeIcon={setIconTarget}
                   checkMany={source.stores.checkMany}
-                  removedApps={removedApps}
-                  onDrop={(roomId, taken) => void dropOn(roomId, taken)}
-                  asksToAnswer={asks}
-                  myAsks={myAsks}
-                  requested={
-                    identity
-                      ? {
-                          mine: identity.mine,
-                          toAnswer: identity.requests,
-                          open: (id) => openAsk(id, true),
-                        }
-                      : undefined
-                  }
-                  askSource={source.asks}
-                  onAsksChanged={() => void loadInbox(null)}
-                  onNewRoom={() => setNewRoom(true)}
                   onArranged={setLastArrange}
-                  onOpenHistory={openHistory}
                   onHighlightChange={setMapWho}
-                  onInspectMember={inspectMember}
-                  onNewMember={newMemberFor}
-                  ref={map}
+                  ref={mapRef}
                   lensHost={lensHost}
                 />
               )}
@@ -1662,7 +1692,7 @@ export function App({
                 onConnectAgain={connectAgain}
                 onOpenRoom={(roomId) => {
                   toMap();
-                  map.current?.focusRoom(roomId);
+                  focusRoom(roomId);
                 }}
                 nav={entityNav}
               />
@@ -1679,12 +1709,16 @@ export function App({
                 initialMemberId={whoInit.memberId}
                 initialNonce={whoInit.nonce}
                 focused={mapWho}
-                onFocusMember={(memberId) => map.current?.highlight(memberId)}
+                onFocusMember={(memberId) =>
+                  memberId === null
+                    ? map.current?.highlight(null)
+                    : onMap((shown) => shown.highlight(memberId))
+                }
                 onDragMember={(memberId, event) => map.current?.startMemberDrag(memberId, event)}
                 onOpenNewMember={setWizard}
                 onEditMember={setMemberEdit}
                 onOpenInbox={openInbox}
-                onJumpRoom={(roomId) => map.current?.focusRoom(roomId)}
+                onJumpRoom={(roomId) => focusRoom(roomId)}
                 nav={entityNav}
                 onClose={closePanel}
               />
@@ -1707,7 +1741,7 @@ export function App({
                 undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
                 onShowCard={(cardId) => {
                   const target = ready.cards.get(cardId);
-                  if (target) map.current?.focusRoom(target.roomId);
+                  if (target) focusRoom(target.roomId);
                   setSpotlight(cardId);
                 }}
                 nav={entityNav}
@@ -1764,6 +1798,7 @@ export function App({
             {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
             {panel === "settings" && (
               <SettingsPanel
+                roomViews={ROOM_VIEWS}
                 key={snapshot.viewer}
                 demo={demo}
                 source={source.panels}
@@ -1904,7 +1939,7 @@ export function App({
             now={now}
             run={store.run}
             onCreated={(cardId, roomId) => {
-              map.current?.focusRoom(roomId);
+              focusRoom(roomId);
               openCardPanel(cardId);
             }}
             onPick={(file, roomId, title, onError) =>
@@ -1928,7 +1963,7 @@ export function App({
             onOpenMachine={(placeId) => {
               setJoining(null);
               const room = ready.cards.get(placeId)?.roomId;
-              if (room !== undefined) map.current?.focusRoom(room);
+              if (room !== undefined) focusRoom(room);
               openCardPanel(placeId);
             }}
             onClose={() => setJoining(null)}

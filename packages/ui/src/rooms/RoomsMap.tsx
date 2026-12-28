@@ -17,7 +17,7 @@ import {
   type RoomId,
   type Target,
   isMachineCard,
-  workloadDriver,
+  type ViewProps,
 } from "@kitshn/core/client";
 import type { MovingRequest } from "../ask/use-identity.ts";
 import {
@@ -78,6 +78,7 @@ import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid, type WorldRect } from "./batch.ts";
 import {
   commitGroupSlots,
+  isRoomDrop,
   cardDrop,
   commitSlots,
   parseDrop,
@@ -91,6 +92,13 @@ import {
   type Lifted,
   type SlotIntent,
 } from "./drop.ts";
+import {
+  usePhone,
+  useViewFrame,
+  type FrameFacts,
+  type MapMenuExtras,
+  type MapOnlyInput,
+} from "../map-views/frame.tsx";
 import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
@@ -405,14 +413,6 @@ const takesSpace = (target: EventTarget | null) =>
   target instanceof Element &&
   target.closest("input, textarea, button, a, [contenteditable='true']") !== null;
 
-const PHONE = `(max-width: ${MOBILE_BREAKPOINT}px)`;
-const subscribePhone = (onChange: () => void) => {
-  const query = window.matchMedia(PHONE);
-  query.addEventListener("change", onChange);
-  return () => query.removeEventListener("change", onChange);
-};
-const usePhone = () => useSyncExternalStore(subscribePhone, () => window.matchMedia(PHONE).matches);
-
 /** The topmost `data-drop` (or card) under the pointer that `accept` takes. */
 function dropAt(point: Point, accept: (value: string) => boolean): string | null {
   for (const element of document.elementsFromPoint(point.x, point.y)) {
@@ -423,7 +423,7 @@ function dropAt(point: Point, accept: (value: string) => boolean): string | null
   }
   return null;
 }
-const isRoomDrop = (value: string) => value.startsWith("room|");
+
 /** The room or Folder window under the pointer. */
 function roomAt(point: Point): RoomId | null {
   const value = dropAt(point, isRoomDrop);
@@ -431,34 +431,6 @@ function roomAt(point: Point): RoomId | null {
   const spot = parseDrop(value);
   return spot.kind === "room" ? spot.roomId : null;
 }
-
-/** The Folder tile, Folder window or Room under the pointer, for a drop from outside the page. */
-function outsideDropAt(point: Point): RoomId | null {
-  for (const element of document.elementsFromPoint(point.x, point.y)) {
-    if (!(element instanceof HTMLElement)) continue;
-    if (element.dataset.folder) return element.dataset.folder as RoomId;
-    const value = element.dataset.drop;
-    if (value === undefined || !isRoomDrop(value)) continue;
-    const spot = parseDrop(value);
-    if (spot.kind === "room") return spot.roomId;
-  }
-  return null;
-}
-
-/** A drag from outside the page over the map (files, a folder, links or text), as its pill shows it. */
-interface OutsideDrag {
-  /** The Room or Folder that takes the drop; null when none does. */
-  readonly roomId: RoomId | null;
-  readonly text: string;
-  /** The drop makes nothing (a pause, no Room, no right to add cards): the pill says why, and a drop says it again. */
-  readonly blocked: boolean;
-  /** Where the pill starts; later moves of the same verdict move it through its ref, with no render. */
-  readonly at: Point;
-}
-
-const PAUSED_DROP = "kitshn is paused: resume it to drop";
-const sameOutside = (a: OutsideDrag | null, b: OutsideDrag) =>
-  a !== null && a.roomId === b.roomId && a.text === b.text && a.blocked === b.blocked;
 
 /** The rows that a room needs to show its tiles at the cells that a preview pushes them to, and every slot. */
 function previewRows(
@@ -577,77 +549,50 @@ export interface Arranged {
   readonly rooms: Layout["rooms"];
 }
 
-export interface RoomsMapProps {
-  readonly graph: Graph;
-  readonly snapshot: RoomsSnapshot;
+export interface RoomsMapProps extends FrameFacts {
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
-  readonly search: string;
   /** Focusing the Room from a card link must not launch app frames as the map zooms in. */
   readonly passiveLink?: boolean;
-  /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
-  readonly spotlight?: CardId | null;
-  readonly now: number;
-  readonly store: { readonly access?: ReturnType<typeof useRooms>["access"] } & Pick<
-    ReturnType<typeof useRooms>,
-    "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta" | "trackAction"
-  >;
-  /**
-   * The changes of this tab under way (`useRooms().actions`): a move draws as a pending move, a new card, Folder or
-   * Room as a ghost, and a delete, rename or access change as a mark on its tile, until it ends.
-   */
-  readonly actions?: readonly PendingAction[];
-  /** The job or upload that runs on each card. */
-  readonly activity: ReadonlyMap<CardId, Activity>;
-  /** The selected cards: a click selects one and opens it, Shift, ⌘ or Ctrl and a click or a marquee select several. */
-  readonly selection: ReadonlySet<CardId>;
-  readonly onSelect: (cards: ReadonlySet<CardId>) => void;
-  /** A click on a card (no drag, no modifier) or Enter: select it alone and open its panel. */
-  readonly onOpenCard: (cardId: CardId) => void;
-  readonly onChangeIcon?: (cardId: CardId) => void;
-  /** The app cards whose app this tab removed: their delete needs no warning. */
-  readonly removedApps: ReadonlySet<CardId>;
-  /**
-   * Files, a folder, links or text from outside the page. An explicit drop picks its Room or Folder.
-   * The open canvas only takes drops for Private. Pause and the card creation gate apply to both.
-   */
-  readonly onDrop: (roomId: RoomId, taken: TakenDrop) => void;
-  /** The pending Asks that the viewer answers: a move among them draws on the map. */
-  readonly asksToAnswer?: readonly AskView[];
-  /** The pending Asks that the viewer made: a move among them draws on the map, and the viewer can cancel it. */
-  readonly myAsks?: readonly AskView[];
-  /** The same moves among the requests of combined approvals. A tap opens one in the Inbox. */
-  readonly requested?:
-    | {
-        readonly mine: readonly MovingRequest[];
-        readonly toAnswer: readonly MovingRequest[];
-        readonly open: (id: AskId) => void;
-      }
-    | undefined;
-  /** Answers an Ask from the map. Without it, the move dialog offers no Approve or Deny. */
-  readonly askSource?: AskSource;
-  /** An Ask was answered or cancelled from the map: re-read the Asks. */
-  readonly onAsksChanged?: () => void;
-  /** Opens the New Room dialog, for the canvas menu. */
-  readonly onNewRoom?: () => void;
   /** Arrange moved every Room: the layout before it, for its Undo, and the new places. */
   readonly onArranged?: (arranged: Arranged) => void;
   /** One passive read for store connectors and env badges. */
   readonly checkMany?: StoresSource["checkMany"];
-  /** Opens the History on one card or Room ("View history" in their menus). */
-  readonly onOpenHistory?: (init: { readonly cardId?: CardId; readonly roomId?: RoomId }) => void;
   /** Hears each change of the highlighted Member, so the Who panel shows its lens. */
   readonly onHighlightChange?: (who: MemberId | null) => void;
-  /** Opens the Who panel on a Member: the highlight pill, the canvas menu and Member chips of the matrix. */
-  readonly onInspectMember?: (memberId: MemberId | null) => void;
-  /** Opens the New Member wizard from the Wire editor of the Access Matrix, with its target and level. */
-  readonly onNewMember?: (share: NewShare) => void;
   readonly ref?: Ref<RoomsMapHandle>;
   /** The topbar slot of the lens menu (its Eye button); the map renders the menu there through a portal. */
   readonly lensHost?: HTMLElement | null;
 }
 
-const NO_ASKS: readonly AskView[] = [];
+type Given<T, K extends keyof T> = {
+  readonly [Key in K]: T[Key] | undefined extends T[Key] ? T[Key] | undefined : T[Key];
+};
+
+/** The Map as a view: the contract, and what only the Map of kitshn gets besides it. */
+type MapViewProps = ViewProps & {
+  readonly mapOnly: MapOnlyInput;
+} & Given<
+    RoomsMapProps,
+    | "graph"
+    | "snapshot"
+    | "layout"
+    | "onLayout"
+    | "passiveLink"
+    | "now"
+    | "store"
+    | "actions"
+    | "activity"
+    | "onArranged"
+    | "checkMany"
+    | "onNewRoom"
+    | "onHighlightChange"
+    | "onInspectMember"
+    | "onNewMember"
+    | "ref"
+    | "lensHost"
+  >;
+
 const NO_ACTIONS: readonly PendingAction[] = [];
 
 /** What the command palette asks of the map. */
@@ -682,38 +627,83 @@ interface LensSlot {
 const KEEPS_KEYS = "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']";
 
 export function RoomsMap(props: RoomsMapProps) {
+  // The Access Matrix that was open before a reload. A card link opens its Room with nothing over it.
+  const [initialShare] = useState(() => (props.passiveLink ? null : readMapPlace().matrix));
+  const { state, ask, mapOnly, overlays } = useViewFrame(props, { initialShare });
+  return (
+    <>
+      <MapView
+        state={state}
+        ask={ask}
+        mapOnly={mapOnly}
+        graph={props.graph}
+        snapshot={props.snapshot}
+        layout={props.layout}
+        onLayout={props.onLayout}
+        passiveLink={props.passiveLink}
+        now={props.now}
+        store={props.store}
+        actions={props.actions}
+        activity={props.activity}
+        onArranged={props.onArranged}
+        checkMany={props.checkMany}
+        onNewRoom={props.onNewRoom}
+        onHighlightChange={props.onHighlightChange}
+        onInspectMember={props.onInspectMember}
+        onNewMember={props.onNewMember}
+        ref={props.ref}
+        lensHost={props.lensHost}
+      />
+      {overlays}
+    </>
+  );
+}
+
+function MapView(props: MapViewProps) {
   const {
+    state,
+    ask,
+    mapOnly,
     graph,
     snapshot,
     layout,
     onLayout,
-    search,
-    spotlight,
     now,
     store,
     actions: actionsGiven,
     activity,
-    selection,
-    onSelect,
-    onOpenCard,
-    onChangeIcon,
-    removedApps,
-    onDrop,
-    asksToAnswer: asksGiven,
-    myAsks: myAsksGiven,
-    requested,
-    askSource,
-    onAsksChanged,
-    onNewRoom,
     onArranged,
     checkMany,
-    onOpenHistory,
+    onNewRoom,
     onHighlightChange,
     onInspectMember,
     onNewMember,
     ref,
     lensHost,
   } = props;
+  const {
+    pending: everyPending,
+    showMove,
+    moveAll,
+    renaming,
+    setRenaming,
+    startRename,
+    commitRename,
+  } = mapOnly;
+  const { cardItems, roomItems, folderItems, openMenu: setMapMenu, dropRoom } = mapOnly;
+  const { target: matrix, turn: shareTurn } = mapOnly.share;
+  const setMatrix = mapOnly.setShare;
+  const selection: ReadonlySet<CardId> = useMemo(() => new Set(state.selected), [state.selected]);
+  /** Memoized tiles call these, so they stay the same while the frame renders anew. */
+  const frame = useRef({ ask, openCardMenu: mapOnly.openCardMenu });
+  useLayoutEffect(() => {
+    frame.current = { ask, openCardMenu: mapOnly.openCardMenu };
+  });
+  const onOpenCard = useCallback(
+    (cardId: CardId) => void frame.current.ask({ ask: "open-card", cardId }),
+    [],
+  );
+  const onSelect = (cards: ReadonlySet<CardId>) => void ask({ ask: "select", cardIds: [...cards] });
   const viewport = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLSpanElement>(null);
@@ -774,66 +764,6 @@ export function RoomsMap(props: RoomsMapProps) {
   /** Where the viewer left the map. A card link opens its Room instead, with nothing over it. */
   const [left] = useState(readMapPlace);
   const [openFolder, setOpenFolder] = useState<RoomId | null>(props.passiveLink ? null : left.folder);
-  /** The target of the floating Access Matrix: a Room, a Folder, or a card from its menu. */
-  /** Share in a menu always starts at the list of who has access, and not in an editor that was left open. */
-  const [shareTurn, setShareTurn] = useState(0);
-  const [matrix, setMatrix] = useState<Target | null>(props.passiveLink ? null : left.matrix);
-  const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
-    null,
-  );
-  /** The right-click menu of a Room, a Folder or the empty canvas, with its items as they were at the click. */
-  const [mapMenu, setMapMenu] = useState<{
-    readonly label: string;
-    readonly items: readonly MenuItem[];
-    readonly anchor: MenuAnchor;
-  } | null>(null);
-  const [moving, setMoving] = useState<CardId | null>(null);
-  /** The app card whose delete waits for the warning dialog. */
-  const [deleting, setDeleting] = useState<CardId | null>(null);
-  const [outsideDrag, setOutsideDrag] = useState<OutsideDrag | null>(null);
-  const outsidePillRef = useRef<HTMLDivElement>(null);
-  /** The `dragenter`s minus the `dragleave`s of an outside drag, so moving over the children of a Room never clears it. */
-  const outsideDepth = useRef(0);
-  /** A native drag started inside the page (a link or an image of a tile): no drop from outside. */
-  const insideDrag = useRef(false);
-  useEffect(() => {
-    const start = () => (insideDrag.current = true);
-    const end = () => {
-      insideDrag.current = false;
-      outsideDepth.current = 0;
-      setOutsideDrag(null);
-    };
-    const onPointerDown = () => (insideDrag.current = false);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") end();
-    };
-    document.addEventListener("dragstart", start);
-    document.addEventListener("dragend", end);
-    document.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("blur", end);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("dragstart", start);
-      document.removeEventListener("dragend", end);
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("blur", end);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, []);
-  /** Moves the pill of an outside drag to `point`, kept inside the viewport horizontally and vertically. */
-  const placeOutsidePill = (point: Point) => {
-    const pill = outsidePillRef.current;
-    if (pill === null) return;
-    // 24: the 14px offset of `.ghost` from the pointer and a 10px gutter.
-    const x = Math.max(0, Math.min(point.x, window.innerWidth - pill.offsetWidth - 24));
-    const y = Math.max(0, Math.min(point.y, window.innerHeight - pill.offsetHeight - 24));
-    pill.style.translate = `${x}px ${y}px`;
-  };
-  useLayoutEffect(() => {
-    if (outsideDrag !== null) placeOutsidePill(outsideDrag.at);
-  }, [outsideDrag]);
-  /** The Room or Folder that an outside drop frames, while the drop can make cards there. */
-  const dropRoom = outsideDrag !== null && !outsideDrag.blocked ? outsideDrag.roomId : null;
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** When the last touch hold lifted a tile (`performance.now()`), so Android's `contextmenu` of that press opens nothing. */
   const longPressAt = useRef(Number.NEGATIVE_INFINITY);
@@ -870,13 +800,6 @@ export function RoomsMap(props: RoomsMapProps) {
   );
   useEffect(() => onHighlightChange?.(who), [who]);
   const nameClick = useNameClick();
-  const [renaming, setRenaming] = useState<{
-    readonly target: Target;
-    readonly original: string;
-    readonly value: string;
-    readonly inline: boolean;
-  } | null>(null);
-  useHold(renaming !== null);
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
   const [landedRooms, setLandedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
@@ -927,18 +850,9 @@ export function RoomsMap(props: RoomsMapProps) {
     setDragState(next);
   };
 
-  const asksToAnswer = asksGiven ?? NO_ASKS;
-  const myAsks = myAsksGiven ?? NO_ASKS;
   /** The Pending overlay (a switch of the lens menu, or `⇧P`) hides the moves on the map; the Inbox keeps them. */
   const { pendingOnMap, envAlerts } = uiPrefs;
   const overlays = useMemo(() => ({ pendingMoves: pendingOnMap, envAlerts }), [pendingOnMap, envAlerts]);
-  const everyPending = useMemo(
-    () => [
-      ...pendingMoves(graph, asksToAnswer, myAsks, now),
-      ...requestedMoves(graph, requested?.toAnswer ?? NO_REQUESTS, requested?.mine ?? NO_REQUESTS, now),
-    ],
-    [graph, asksToAnswer, myAsks, now, requested?.mine, requested?.toAnswer],
-  );
   const moves = pendingOnMap ? everyPending : NO_MOVES;
   const actions = actionsGiven ?? NO_ACTIONS;
   // The changes under way show even with the pending moves hidden: they end by themselves in a moment.
@@ -1006,11 +920,6 @@ export function RoomsMap(props: RoomsMapProps) {
     }
     return byTarget;
   }, [allMoves]);
-  /** The Ask of the pending move whose dialog is open. */
-  const [openMoveId, setOpenMoveId] = useState<AskView["id"] | null>(null);
-  const showMove = (id: AskView["id"]) =>
-    moves.some((move) => move.ask.id === id && move.view === null) ? requested?.open(id) : setOpenMoveId(id);
-  const openMove = moves.find((move) => move.ask.id === openMoveId);
   /** The accent of each Room (model.ts). Private takes none: its lit cards bloom in the app accent. */
   const accents = roomColors(graph);
   /** The `--rc` style of a room, a Folder (its parent's accent) or a card's room. */
@@ -1030,18 +939,23 @@ export function RoomsMap(props: RoomsMapProps) {
   );
   const bloomed = useArrivals(litIds, BLOOM_MS);
   /** A spotlight wins over the search, and both win over the lens. */
+  const spotlight = state.show?.cardId ?? null;
   const override = useMemo<Highlight | null>(
     () =>
-      spotlight != null && graph.cards.has(spotlight)
+      spotlight !== null
         ? {
             label: cardTitle(graph, spotlight),
             cards: new Map([[spotlight, null]]),
             rooms: new Set<RoomId>(),
           }
-        : search.trim() !== ""
-          ? searchReach(graph, search)
+        : state.search !== null
+          ? {
+              label: state.search.text ?? "",
+              cards: new Map(state.search.cards.map((id) => [id, null])),
+              rooms: new Set<RoomId>(),
+            }
           : null,
-    [graph, spotlight, search],
+    [graph, spotlight, state.search],
   );
   // The server revision covers stored recipes, value edits and the viewer's grants on the sources.
   // Partial snapshots and the demo can also change the app set or bindings locally.
@@ -1609,20 +1523,15 @@ export function RoomsMap(props: RoomsMapProps) {
   const canSum = (from: RoomId, to: RoomId) =>
     from !== to && from !== PRIVATE_ROOM_ID && to !== PRIVATE_ROOM_ID;
 
-  /**
-   * Moves cards; a Folder that they leave empty goes, and its window closes. When the rule preview already says the
-   * move needs a passkey, the store sends the first call through the passkey app, so it never shows `Moving…` first.
-   */
-  const moveAll = async (
-    cards: readonly Card[],
-    toRoomId: RoomId,
-    intent?: string,
-    options: Omit<MoveOptions, "intent"> = {},
-  ) => {
-    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, { ...options, intent });
-    if (dismantled.length > 0) setOpenFolder((id) => (id !== null && dismantled.includes(id) ? null : id));
-    return ok;
-  };
+  useLayoutEffect(() => {
+    mapOnly.hears.current = {
+      moved: (card) => land(cardTarget(card.id)),
+      dismantled: (folders) => setOpenFolder((id) => (id !== null && folders.includes(id) ? null : id)),
+    };
+    return () => {
+      mapOnly.hears.current = {};
+    };
+  });
 
   /** ⌘+Drag creates an independent Room with the union of both Rooms' Wires. */
   const sum = (card: Card, to: RoomId) => {
@@ -2728,7 +2637,7 @@ export function RoomsMap(props: RoomsMapProps) {
       setSpace(event.type === "keydown");
       return;
     }
-    if (event.type !== "keydown" || renaming || moving !== null) return;
+    if (event.type !== "keydown" || mapOnly.busy) return;
     const free =
       !event.defaultPrevented &&
       !(event.target instanceof Element && event.target.closest(KEEPS_KEYS) !== null) &&
@@ -2858,7 +2767,10 @@ export function RoomsMap(props: RoomsMapProps) {
     (card: Card, event: ReactPointerEvent<HTMLElement>) => tileActionsRef.current.folderCardDown(card, event),
     [],
   );
-  const onCardMenu = useCallback((cardId: CardId, anchor: MenuAnchor) => setCardMenu({ cardId, anchor }), []);
+  const onCardMenu = useCallback(
+    (cardId: CardId, anchor: MenuAnchor) => frame.current.openCardMenu(cardId, anchor),
+    [],
+  );
   const onFolderPointerDown = useCallback(
     (item: FolderItem, event: ReactPointerEvent<HTMLElement>) =>
       tileActionsRef.current.folderDown(item, event),
@@ -2868,11 +2780,8 @@ export function RoomsMap(props: RoomsMapProps) {
     (roomId: RoomId) => setOpenFolder((current) => (current === roomId ? null : roomId)),
     [],
   );
-  const closeMatrix = useCallback(() => setMatrix(null), []);
   const focusRoomByIdRef = useRef((_roomId: RoomId) => {});
-  const onOpenCardRef = useRef(onOpenCard);
   useLayoutEffect(() => {
-    onOpenCardRef.current = onOpenCard;
     focusRoomByIdRef.current = (roomId: RoomId) => {
       const room = graph.rooms.get(roomId);
       if (!room) return;
@@ -2884,7 +2793,7 @@ export function RoomsMap(props: RoomsMapProps) {
   });
   const matrixNav = useMemo(
     () => ({
-      onOpenCard: (cardId: CardId) => onOpenCardRef.current(cardId),
+      onOpenCard,
       onFocusRoom: (roomId: RoomId) => focusRoomByIdRef.current(roomId),
       onHighlightMember: (memberId: MemberId) => setWho(memberId),
       ...(onInspectMember ? { onInspectMember } : {}),
@@ -3019,228 +2928,14 @@ export function RoomsMap(props: RoomsMapProps) {
     drag.intent.roomId === roomId &&
     canSum(drag.card.roomId, roomId);
 
-  const answerMove = async (move: PendingMove, input: AskAnswer) => {
-    if (!askSource) return;
-    store.setNotice(await answerMoveAsk(askSource, move, input));
-    onAsksChanged?.();
-  };
-  const cancelMove = async (move: PendingMove) => {
-    const result = await store.run("ask.cancel", { askId: move.ask.id });
-    if (result.ok) store.setNotice(`Cancelled the move of ${subjectName(move.subject)}.`);
-    onAsksChanged?.();
-  };
-
-  const currentName = (target: Target) => {
-    if (target.targetKind === "card") {
-      const card = graph.cards.get(target.targetId);
-      return card && cardFace(card).title;
-    }
-    return graph.rooms.get(target.targetId)?.name;
-  };
-  const checkedRename = (target: Target, name: string): Call | null => {
-    const call: Call =
-      target.targetKind === "card"
-        ? { name: "card.set_data", input: { cardId: target.targetId, name } }
-        : { name: "room.rename", input: { roomId: target.targetId, name } };
-    const gate = kernelGate(graph, snapshot.viewer, kernelCall(call), now, gateOpts);
-    if (gate.kind !== "deny") return call;
-    store.setNotice(gate.reason);
-    return null;
-  };
-  const startRename = (target: Target, inline = false) => {
-    if (target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID) return;
-    const original = currentName(target);
-    if (original === undefined || !checkedRename(target, original)) return;
-    setRenaming({ target, original, value: original, inline });
-  };
-  const deleteRoom = async (room: Room) => {
-    const deleted = await store.run("room.delete", { roomId: room.id });
-    if (deleted.ok) store.setNotice(`Deleted ${room.name}. Undo brings it back.`);
-  };
-  const deleteCard = async (card: Card) => {
-    setDeleting(null);
-    const deleted = await store.run("card.delete", { cardId: card.id });
-    if (deleted.ok) store.setNotice(`Deleted ${cardFace(card).title}. Undo brings it back.`);
-  };
-
-  const commitRename = () => {
-    if (!renaming) return;
-    const { target, original } = renaming;
-    const name = renaming.value.trim();
-    setRenaming(null);
-    if (name === "" || name === original) return;
-    if (currentName(target) !== original) {
-      store.setNotice("The name changed or disappeared. Check the map and try again.");
-      return;
-    }
-    const call = checkedRename(target, name);
-    if (call) void store.runCall(call);
-  };
-
   const dropTier = (target: Target): Level | null => {
     if (drag?.kind !== "who" || drag.over === null) return null;
     const spot = parseDrop(drag.over);
     return spot.kind === "tier" && targetKey(spot.target) === targetKey(target) ? spot.level : null;
   };
 
-  const copy = (text: string) => {
-    if (!navigator.clipboard) {
-      store.setNotice("This browser gives no clipboard to the page.");
-      return;
-    }
-    navigator.clipboard.writeText(text).then(
-      () => store.setNotice(`Copied ${text}.`),
-      (error: unknown) => store.setNotice(`Could not copy ${text}: ${String(error)}`),
-    );
-  };
-  /** A drag from outside the page directly over the map (not a portaled menu or dialog): no kitshn drag runs. */
-  const fromOutside = (event: ReactDragEvent) =>
-    !insideDrag.current &&
-    dragRef.current === null &&
-    event.target instanceof Node &&
-    event.currentTarget.contains(event.target) &&
-    carriesDrop([...event.dataTransfer.types]);
-  const endOutside = () => {
-    outsideDepth.current = 0;
-    setOutsideDrag(null);
-  };
-  /** An open canvas drop never chooses a shared Room. Even Private can inherit Everyone from kitshn. */
-  const outsideAt = (at: Point): OutsideDrag => {
-    if (snapshot.pauseMode !== "off") return { roomId: null, text: PAUSED_DROP, blocked: true, at };
-    const target = outsideDropAt(at);
-    const roomId = target ?? PRIVATE_ROOM_ID;
-    if (target === null && (!graph.rooms.has(roomId) || publicRooms.has(roomId))) {
-      return {
-        roomId: null,
-        text: publicRooms.has(roomId)
-          ? "Everyone can view Private. Drop directly on the Room you want"
-          : "Private is unavailable. Drop directly on a Room you control",
-        blocked: true,
-        at,
-      };
-    }
-    const gate = kernelGate(
-      graph,
-      snapshot.viewer,
-      { op: "card.create", input: { name: "New card", roomId, placeId: null, capabilities: {} } },
-      now,
-      // A partial map can defer an explicit choice to the Worker. Require a visible grant for an implicit one.
-      target === null ? undefined : gateOpts,
-    );
-    if (gate.kind === "deny")
-      return {
-        roomId,
-        text:
-          target === null
-            ? `${gate.reason} Drop directly on a Room you control`
-            : `${roomName(roomId)}: ${gate.reason}`,
-        blocked: true,
-        at,
-      };
-    if (target === null && !snapshot.admin)
-      return {
-        roomId: null,
-        text: "Cannot verify who can see Private. Drop directly on the Room you want",
-        blocked: true,
-        at,
-      };
-    return { roomId, text: `Drop into ${roomName(roomId)}`, blocked: false, at };
-  };
-  const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>
-    onOpenHistory ? [{ id: "history", label: "View history", onSelect: () => onOpenHistory(init) }] : [];
-  const shareItem = (target: Target): MenuItem => ({
-    id: "access",
-    label: store.access ? "Share" : "Access Matrix",
-    onSelect: () => {
-      setMatrix(target);
-      setShareTurn((turn) => turn + 1);
-    },
-  });
-  const cardItems = (card: Card): MenuItem[] => {
-    const address = checksAddress(snapshot.siteReleases[card.id]) ? null : cardFace(card).address;
-    return [
-      { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
-      // The card panel holds the name and notes (`CardAbout`).
-      { id: "rename", label: "Rename or edit notes", onSelect: () => onOpenCard(card.id) },
-      ...(onChangeIcon &&
-      kernelGate(graph, snapshot.viewer, { op: "card.set_data", input: { cardId: card.id } }, now, gateOpts)
-        .kind !== "deny"
-        ? [{ id: "icon", label: "Change icon…", onSelect: () => onChangeIcon(card.id) }]
-        : []),
-      shareItem(cardTarget(card.id)),
-      { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
-      ...historyItem({ cardId: card.id }),
-      { id: "copy-id", label: "Copy card ID", onSelect: () => copy(card.id) },
-      {
-        id: "copy",
-        label: "Copy address",
-        disabled: address === null,
-        onSelect: () => {
-          if (address !== null) copy(addressUrl(address) ?? address);
-        },
-      },
-      {
-        id: "delete",
-        label: "Delete card",
-        danger: true,
-        ...cardDeleteBlock(graph, card),
-        onSelect: () => {
-          // `card.delete` alone leaves an app running, so an app card asks first.
-          const known = appKindOf(card) !== null && !removedApps.has(card.id);
-          if (known || workloadDriver(card) === "unknown") setDeleting(card.id);
-          else void deleteCard(card);
-        },
-      },
-    ];
-  };
-  const deleteItem = (room: Room, label: string, isPrivate: boolean, empty: boolean): MenuItem => ({
-    id: "delete",
-    label,
-    danger: true,
-    disabled: isPrivate || !empty,
-    ...(isPrivate || !empty
-      ? { hint: isPrivate ? "The Private room stays." : "Move its cards and folders out first." }
-      : {}),
-    onSelect: () => void deleteRoom(room),
-  });
-  /** The actions of a top-level Room: its `⋯` menu and its right-click menu. */
-  const roomItems = (box: RoomBox): MenuItem[] => [
-    ...(box.isPrivate && store.access ? [shareItem(roomTarget(box.room.id))] : []),
-    // The kernel never wires or renames Private.
-    ...(box.isPrivate
-      ? []
-      : [
-          shareItem(roomTarget(box.room.id)),
-          { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(box.room.id), true) },
-        ]),
-    { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
-    ...historyItem({ roomId: box.room.id }),
-    { id: "copy-id", label: "Copy Room ID", onSelect: () => copy(box.room.id) },
-    {
-      id: "folder",
-      label: "New folder",
-      onSelect: () => void store.run("room.create", { name: "New folder", parentRoomId: box.room.id }),
-    },
-    deleteItem(box.room, "Delete room", box.isPrivate, box.items.length === 0),
-  ];
-  /** The Rooms that a Folder can move into, with the gate of each move under its name. */
-  const folderMoveItems = (folder: Room): MenuItem[] =>
-    boxes
-      .filter((box) => !box.isPrivate && box.room.id !== folder.parentRoomId)
-      .map((box) => {
-        const call: KernelCall = {
-          op: "room.move",
-          input: { roomId: folder.id, toParentRoomId: box.room.id },
-        };
-        const gate = kernelGate(graph, snapshot.viewer, call, now, gateOpts);
-        return {
-          id: `move-${box.room.id}`,
-          label: gate.kind === "allow" ? box.room.name : `${box.room.name} ${GATE_GLYPH[gate.kind]}`,
-          disabled: gate.kind === "deny",
-          ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
-          onSelect: () => void store.run("room.move", { roomId: folder.id, toParentRoomId: box.room.id }),
-        };
-      });
+  /** What only the Map adds to the menu of a Room. */
+  const roomExtras = (box: RoomBox): MapMenuExtras => ({ focus: () => focusRoom(box), renameInline: true });
   /** The tile sizes of a Folder in its parent Room, like the sizes that the card panel offers for a card. */
   const folderSizeItems = (folder: Room): MenuItem[] => {
     const tile = { kind: "folder", folder } as const;
@@ -3252,42 +2947,15 @@ export function RoomsMap(props: RoomsMapProps) {
       onSelect: () => onLayout((current) => resizeTile(graph, current, tile, span)),
     }));
   };
-  /** The actions of a Folder: on its tile and on its open window. */
-  const folderItems = (folder: Room, anchor: MenuAnchor): MenuItem[] => {
-    const empty = ![...graph.cards.values()].some((card) => card.roomId === folder.id);
-    return [
-      {
-        id: "open",
-        label: openFolder === folder.id ? "Close" : "Open",
-        onSelect: () => setOpenFolder(openFolder === folder.id ? null : folder.id),
-      },
-      shareItem(roomTarget(folder.id)),
-      { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(folder.id)) },
-      ...historyItem({ roomId: folder.id }),
-      { id: "copy-id", label: "Copy Folder ID", onSelect: () => copy(folder.id) },
-      {
-        id: "move",
-        label: "Move to…",
-        onSelect: () =>
-          setMapMenu({ label: `Move ${folder.name} to`, items: folderMoveItems(folder), anchor }),
-      },
-      {
-        id: "size",
-        label: "Tile size…",
-        onSelect: () =>
-          setMapMenu({ label: `Tile size of ${folder.name}`, items: folderSizeItems(folder), anchor }),
-      },
-      {
-        id: "room",
-        label: "Turn into Room",
-        onSelect: () => {
-          if (openFolder === folder.id) setOpenFolder(null);
-          void store.run("room.turn_into_room", { roomId: folder.id });
-        },
-      },
-      deleteItem(folder, "Delete folder", false, empty),
-    ];
-  };
+  /** What only the Map adds to the menu of a Folder: its window and the size of its tile. */
+  const folderExtras = (folder: Room): MapMenuExtras => ({
+    window: {
+      open: openFolder === folder.id,
+      toggle: () => setOpenFolder(openFolder === folder.id ? null : folder.id),
+      close: () => setOpenFolder((id) => (id === folder.id ? null : id)),
+    },
+    sizes: () => folderSizeItems(folder),
+  });
   const canvasItems: MenuItem[] = [
     ...(onNewRoom ? [{ id: "room", label: "New Room", onSelect: onNewRoom }] : []),
     { id: "fit", label: "Fit to screen", onSelect: fit },
@@ -3313,23 +2981,26 @@ export function RoomsMap(props: RoomsMapProps) {
     const roomId = folderId ?? (spot?.kind === "room" ? spot.roomId : undefined);
     const room = roomId === undefined ? undefined : graph.rooms.get(roomId as RoomId);
     if (room?.parentRoomId != null) {
-      setMapMenu({ label: `Folder ${room.name} actions`, items: folderItems(room, anchor), anchor });
+      setMapMenu({
+        label: `Folder ${room.name} actions`,
+        items: folderItems(room, anchor, folderExtras(room)),
+        anchor,
+      });
       return;
     }
     const box = room && boxes.find((each) => each.room.id === room.id);
     if (box) {
-      setMapMenu({ label: `Room ${box.room.name} actions`, items: roomItems(box), anchor });
+      setMapMenu({
+        label: `Room ${box.room.name} actions`,
+        items: roomItems(box.room, roomExtras(box)),
+        anchor,
+      });
       return;
     }
     setMapMenu({ label: "Map actions", items: canvasItems, anchor });
   };
   /** The one card of a touch selection: its menu is also in the bar, away from the small `⋯` of the tile. */
   const pickedCard = picking?.size === 1 ? graph.cards.get([...picking][0]!) : undefined;
-  const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
-  const movingCard = moving === null ? undefined : graph.cards.get(moving);
-  const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
-  const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard);
-
   /** What a drop of several cards does, in words, for the pill under the drag ghost. */
   const groupGhostText = (cards: readonly Card[], intent: DropIntent | null) => {
     const count = cards.length;
@@ -3574,47 +3245,7 @@ export function RoomsMap(props: RoomsMapProps) {
             ...held,
           });
         }}
-        onDragEnter={(event) => {
-          if (fromOutside(event)) outsideDepth.current += 1;
-        }}
-        onDragOver={(event) => {
-          if (!fromOutside(event)) return;
-          // The map takes every outside drop, so the browser never opens a dropped file in place of the map. A drop
-          // that makes nothing says why in a notice.
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "copy";
-          const point = { x: event.clientX, y: event.clientY };
-          placeOutsidePill(point);
-          const next = outsideAt(point);
-          setOutsideDrag((current) => (sameOutside(current, next) ? current : next));
-        }}
-        onDragLeave={(event) => {
-          if (outsideDrag === null) return;
-          outsideDepth.current -= 1;
-          const related = event.relatedTarget;
-          // Safari gives no relatedTarget, so the count decides there.
-          const left =
-            related instanceof Node ? !event.currentTarget.contains(related) : outsideDepth.current <= 0;
-          if (left) endOutside();
-        }}
-        onDrop={(event) => {
-          if (!fromOutside(event)) return;
-          event.preventDefault();
-          const verdict = outsideAt({ x: event.clientX, y: event.clientY });
-          endOutside();
-          if (verdict.roomId === null || verdict.blocked) {
-            store.setNotice(
-              snapshot.pauseMode !== "off"
-                ? "kitshn is paused, so a drop makes nothing. Resume it, then drop again."
-                : verdict.text.endsWith(".")
-                  ? verdict.text
-                  : `${verdict.text}.`,
-            );
-            return;
-          }
-          // The DataTransfer is empty once this handler returns: take it now, before any await.
-          onDrop(verdict.roomId, takeDataTransfer(event.dataTransfer));
-        }}
+        {...mapOnly.dropHandlers}
         onContextMenuCapture={(event) => {
           nameClick.cancel();
           // A touch hold lifts a tile and selects a card (`press`): the menu that Android opens for the same press opens
@@ -3665,7 +3296,7 @@ export function RoomsMap(props: RoomsMapProps) {
             const isPublic = publicRooms.has(box.room.id);
             const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
             const isRenaming = renaming?.inline && renaming.target.targetId === box.room.id;
-            const items = roomItems(box);
+            const items = roomItems(box.room, roomExtras(box));
             const mark: PendingMark | undefined = marks.get(targetKey(roomTarget(box.room.id)));
             return (
               <section
@@ -3894,7 +3525,7 @@ export function RoomsMap(props: RoomsMapProps) {
               onOpenMenu={(anchor) =>
                 setMapMenu({
                   label: `Folder ${folder.name} actions`,
-                  items: folderItems(folder, anchor),
+                  items: folderItems(folder, anchor, folderExtras(folder)),
                   anchor,
                 })
               }
@@ -3906,17 +3537,6 @@ export function RoomsMap(props: RoomsMapProps) {
           )}
         </div>
         <div className="map-shield" aria-hidden="true" />
-        {outsideDrag !== null && (
-          <div
-            ref={outsidePillRef}
-            className={cx("ghost", "outside-drop", outsideDrag.blocked && "blocked")}
-            style={{ translate: `${outsideDrag.at.x}px ${outsideDrag.at.y}px` }}
-            aria-hidden="true"
-          >
-            <span className="ghost-pill">{outsideDrag.text}</span>
-          </div>
-        )}
-
         {activeMember && picking === null && (
           <div className="who-dock" onPointerDown={(event) => event.stopPropagation()}>
             <span className="who-pill">
@@ -3955,7 +3575,7 @@ export function RoomsMap(props: RoomsMapProps) {
             highlight={who}
             nav={matrixNav}
             onNewMember={onNewMember}
-            onClose={closeMatrix}
+            onClose={() => setMatrix(null)}
           />
         )}
 
@@ -3977,9 +3597,9 @@ export function RoomsMap(props: RoomsMapProps) {
         <p className="lens-sr" aria-live="polite">
           {resolved.announce}
         </p>
-        {spotlight == null && override?.cards.size === 0 && graph.cards.size > 0 && (
+        {state.search?.cards.length === 0 && graph.cards.size > 0 && (
           <p className="map-empty" role="status">
-            No card matches “{search.trim()}”.
+            No card matches “{state.search.text}”.
           </p>
         )}
         {drag?.kind === "marquee" && drag.moved && (
@@ -4109,105 +3729,6 @@ export function RoomsMap(props: RoomsMapProps) {
               );
             })()}
           </div>
-        )}
-        {cardMenu && menuCard && (
-          <MenuPopover
-            label={`${cardFace(menuCard).title} actions`}
-            items={cardItems(menuCard)}
-            anchor={cardMenu.anchor}
-            onClose={(refocus) => {
-              setCardMenu(null);
-              if (refocus)
-                viewport.current
-                  ?.querySelector<HTMLElement>(`[data-card="${CSS.escape(menuCard.id)}"]`)
-                  ?.focus();
-            }}
-          />
-        )}
-        {renaming && !renaming.inline && (
-          <Dialog
-            open
-            onClose={() => setRenaming(null)}
-            className="rename-dialog"
-            heading={`Rename ${renaming.original}`}
-            footer={
-              <>
-                <Button onClick={() => setRenaming(null)}>Cancel</Button>
-                <Button variant="primary" disabled={renaming.value.trim() === ""} onClick={commitRename}>
-                  Rename
-                </Button>
-              </>
-            }
-          >
-            <form
-              className="form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                commitRename();
-              }}
-            >
-              <Field
-                label="Name"
-                value={renaming.value}
-                maxLength={renaming.target.targetKind === "card" ? 120 : 80}
-                autoFocus
-                onFocus={(event) => event.currentTarget.select()}
-                onChange={(event) => setRenaming({ ...renaming, value: event.target.value })}
-              />
-            </form>
-          </Dialog>
-        )}
-        {mapMenu && (
-          <MenuPopover
-            label={mapMenu.label}
-            items={mapMenu.items}
-            anchor={mapMenu.anchor}
-            onClose={() => setMapMenu(null)}
-          />
-        )}
-        {openMove && (
-          <PendingMoveDialog
-            move={openMove}
-            graph={graph}
-            complete={snapshot.admin}
-            viewer={snapshot.viewer}
-            now={now}
-            onAnswer={answerMove}
-            onCancel={cancelMove}
-            canAnswer={askSource !== undefined}
-            onClose={() => setOpenMoveId(null)}
-          />
-        )}
-        {movingCard && (
-          <Dialog open onClose={() => setMoving(null)} heading={`Move ${cardFace(movingCard).title} to…`}>
-            <MoveTo
-              graph={graph}
-              cards={[movingCard]}
-              viewer={snapshot.viewer}
-              now={now}
-              admin={snapshot.admin}
-              pauseMode={snapshot.pauseMode}
-              always
-              foot="Read only here. Open the card to edit Wires."
-              onMove={(toRoomId, intent) => {
-                setMoving(null);
-                land(cardTarget(movingCard.id));
-                void moveAll([movingCard], toRoomId, intent);
-              }}
-            />
-          </Dialog>
-        )}
-        {deletingCard && (
-          <AppDeleteDialog
-            card={deletingCard}
-            app={deletingApp}
-            onOpenCard={() => {
-              setDeleting(null);
-              onOpenCard(deletingCard.id);
-            }}
-            onDelete={() => void deleteCard(deletingCard)}
-            onClose={() => setDeleting(null)}
-          />
         )}
       </div>
       {/* Outside the map element, so no event of the menu (in the topbar or its popover) bubbles to the map handlers. */}

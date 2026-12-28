@@ -280,13 +280,13 @@ export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number 
 const topOrder = (a: Room, b: Room) =>
   Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b);
 
-const topRooms = (graph: Graph): Room[] =>
+export const topRooms = (graph: Graph): Room[] =>
   mapRooms(graph)
     .filter((room) => room.parentRoomId === null)
     .sort(topOrder);
 
 /** The accent of each top-level Room, in turn. Private has none: it stays flush. */
-const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
+export const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 
 const colorCache = new WeakMap<Graph, ReadonlyMap<RoomId, string>>();
 

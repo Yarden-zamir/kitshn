@@ -7,7 +7,14 @@ import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
-import { QUIET_HOURS, type CardId, type MemberId, type PauseMode, unbase64url } from "@kitshn/core/client";
+import {
+  QUIET_HOURS,
+  type CardId,
+  type MemberId,
+  type PauseMode,
+  type ViewEntry,
+  unbase64url,
+} from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
@@ -77,6 +84,8 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
 }
 
 export interface SettingsPanelProps {
+  /** The views of the Rooms that the switch offers. */
+  readonly roomViews?: readonly Pick<ViewEntry, "id" | "name">[];
   readonly demo?: boolean;
   readonly source: PanelsSource;
   /** Only an admin may sign everyone out and read the state of the installation. */
@@ -134,7 +143,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
           </div>
         )}
         <MapIdentitySettings />
-        <DisplaySection theme={theme} onTheme={onTheme} />
+        <DisplaySection theme={theme} onTheme={onTheme} roomViews={props.roomViews ?? []} />
         {(admin || props.owner) && <Installation {...props} onInfrastructure={() => setInfra(true)} />}
         <InstallSection />
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
@@ -211,7 +220,11 @@ const LIVE_ZOOM_OPTIONS = LIVE_PREVIEW_ZOOM_OPTIONS.map((zoom) => ({
 
 const PREF_KEYS = Object.keys(DEFAULT_UI_PREFS) as readonly (keyof UiPrefs)[];
 
-function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "onTheme">) {
+function DisplaySection({
+  theme,
+  onTheme,
+  roomViews = [],
+}: Pick<SettingsPanelProps, "theme" | "onTheme" | "roomViews">) {
   const prefs = useUiPrefs();
   const change = (patch: Partial<UiPrefs>) => writeUiPrefs(patch);
   const hasCustom = PREF_KEYS.some((key) => prefs[key] !== DEFAULT_UI_PREFS[key]);
@@ -219,6 +232,18 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
     <section className="ops-group" aria-label="Map and display">
       <h3>Map & display</h3>
       <p className="muted">These stay in this browser only.</p>
+      <div className="settings-row">
+        <span>Show the Rooms as</span>
+        <Segmented
+          label="Show the Rooms as"
+          options={[
+            { value: "", label: "Automatic" },
+            ...roomViews.map((view) => ({ value: view.id, label: view.name })),
+          ]}
+          value={roomViews.some(({ id }) => id === prefs.roomsView) ? prefs.roomsView! : ""}
+          onChange={(id) => change({ roomsView: id === "" ? null : id })}
+        />
+      </div>
       <Switch
         label="Show favicons for automatic icons"
         checked={prefs.favicons}
