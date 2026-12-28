@@ -62,6 +62,14 @@
   overflow-wrap: anywhere;
 }
 
+.deploy-refs {
+  display: grid;
+  gap: 8px;
+}
+.deploy-refs p {
+  margin: 0;
+}
+
 /* The name and notes of a card (CardAbout.tsx). */
 .card-about {
   display: grid;

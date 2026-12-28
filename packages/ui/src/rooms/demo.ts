@@ -33,6 +33,7 @@ import {
   invitationText,
   normalAddress,
   type MachineConnection,
+  DEFAULT_DEPLOY_REFS,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
@@ -383,7 +384,7 @@ export function demoGraph(now: number): GraphInput {
       card("config", "sites", { capabilities: { values_meta: {} } }),
       card("riffle-gh", "sites", {
         name: "example/riffle",
-        capabilities: { repo: { repo: "example/riffle", repoId: "101" } },
+        capabilities: { repo: { repo: "example/riffle", repoId: "101", trustedRefs: ["refs/heads/main"] } },
       }),
       card("pr-412", "previews", {
         placeId: PLACE_EDGE_ID,
@@ -1608,7 +1609,7 @@ export function demoRoomsSource({
       record: (cardId, summary) =>
         void record({ ...snapshot }, { summary, memberName: "you", cards: [cardId] }, null),
     }),
-    async linkRepo(cardId, repo) {
+    async linkRepo(cardId, repo, trustedRefs = DEFAULT_DEPLOY_REFS) {
       await wait();
       if (paused()) throw new Error("Kitshn is paused.");
       const cards = snapshot.graph.cards.map((each) =>
@@ -1616,7 +1617,10 @@ export function demoRoomsSource({
           ? each
           : {
               ...each,
-              capabilities: { ...each.capabilities, repo: { version: 1, config: { repo }, grantedBy: null } },
+              capabilities: {
+                ...each.capabilities,
+                repo: { version: 1, config: { repo, trustedRefs: [...trustedRefs] }, grantedBy: null },
+              },
             },
       );
       record(

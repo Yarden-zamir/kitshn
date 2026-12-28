@@ -97,7 +97,6 @@ describe("a production run of a trusted repository asks", () => {
   it.each([
     ["a push", "push-app", {}],
     ["a start by hand", "hand-app-1", { event_name: "workflow_dispatch" }],
-    ["a tag", "tag-app-22", { ref: "refs/tags/v1", event_name: "release" }],
   ])("%s of a trusted owner", async (_, name, claims) => {
     const { status, body } = await deploy(name, claims);
     expect([status, body]).toEqual([202, { ok: false, askId: expect.any(String) }]);
@@ -153,6 +152,20 @@ describe("nobody else asks", () => {
     ["another workflow that ended", { event_name: "workflow_run" }],
   ])("%s", async (_, claims) => {
     await refused(403, deploy("preview-app", claims));
+  });
+
+  it("a tag, until somebody says that tags deploy", async () => {
+    const tag = { ref: "refs/tags/v1", event_name: "release" };
+    const why = await refused(403, deploy("tag-app-22", tag));
+    expect(why).toContain("“Branches and tags that deploy” of acme/tag-app-22 is: main.");
+    const repo = {
+      repo: "acme/tag-app-22",
+      repoId: "1010",
+      trustedRefs: ["refs/heads/main", "refs/tags/v*"],
+    };
+    await inKernel((sql) => putCard(sql, card("tags", { roomId: "private", capabilities: { repo } })));
+    expect((await deploy("tag-app-22", tag)).status).toBe(202);
+    await refused(403, deploy("tag-app-22", { ...tag, ref: "refs/tags/nightly" }));
   });
 
   it("a trusted run for a card that its recipe names", async () => {

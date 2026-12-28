@@ -51,6 +51,14 @@ const CARDS = [
     capabilities: workload({ driver: "site" }),
   },
   {
+    id: "shop",
+    name: "Shop",
+    look: "repo",
+    roomId: "home",
+    placeId: null,
+    capabilities: { repo: { version: 1, config: { repo: "acme/shop", repoId: "7" }, grantedBy: null } },
+  },
+  {
     id: "keys",
     name: "Keys",
     look: "vault",
@@ -153,6 +161,15 @@ const show = async (...argv: string[]) => {
 };
 
 describe("kitshn show <card>", () => {
+  it("names the repository of a card and what deploys, also when nobody set it", async () => {
+    expect((await show("shop")).join("\n")).toContain(
+      "  Repository    acme/shop\n                Branches and tags that deploy: main\n",
+    );
+    expect(JSON.parse((await show("shop", "--json"))[0]!)).toMatchObject({
+      repository: { name: "acme/shop", deploysFrom: ["refs/heads/main"] },
+    });
+  });
+
   it("answers the everyday questions in one look", async () => {
     expect((await show("photos")).slice(1)).toEqual([
       "  Status        online",

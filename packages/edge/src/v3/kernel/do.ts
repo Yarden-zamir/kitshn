@@ -150,6 +150,7 @@ import {
   isRecord,
   LOCAL_ROUTE_HEADER,
   atLeast,
+  DEFAULT_DEPLOY_REFS,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { NOT_REGISTERED } from "@kitshn/core/discovery";
@@ -214,9 +215,9 @@ import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } f
 import { isLibraryCard, singleFileKey } from "./library.ts";
 import { pullRequestTrusted, type AuthorTrust, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
-  DEFAULT_TRUSTED_REFS,
   evaluatePreviewTrust,
   repoPolicyFromBody,
+  refRefusal,
   runIsPreview,
   type RepoData,
   type PreviewTrustMode,
@@ -751,6 +752,9 @@ const APPS_CLOSED: TokenAnswer = {
   status: 503,
   body: { error: "temporarily_unavailable", error_description: "No app can connect to this kitshn now." },
 };
+
+/** A caller that `admit` let in. For a run of a repository also what its refs may do, by the card of the repository. */
+type AdmittedCaller = typeof ForwardedCaller.Type & Pick<Caller, "deploysFrom" | "wrongRef">;
 
 /**
  * Who calls `/op`, `/mcp` or an Ask read: the leaf, the labels of an attested subject, and the plugin of a bare
@@ -2703,14 +2707,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * The caller as the kernel trusts it, for every route and RPC that takes a verified caller. K-110: a person token
    * from before the last "Sign out everywhere" acts as no one. H4: a GitHub run is a preview unless its event and ref
-   * are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_TRUSTED_REFS`). Then the PR preview actor gate.
+   * are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_DEPLOY_REFS`). Then the PR preview actor gate.
    */
   private admit(
     sql: SqlStorage,
     caller: typeof ForwardedCaller.Type,
     discovery = false,
   ):
-    | { readonly ok: true; readonly caller: typeof ForwardedCaller.Type }
+    | { readonly ok: true; readonly caller: AdmittedCaller }
     | { readonly ok: false; readonly status: 401 | 403; readonly message: string } {
     // Recognizing a stored connection or proxy token must never admit it to generic routes or RPCs.
     if (caller.verifier === "oauth" || caller.verifier === "proxy_token")
@@ -2729,19 +2733,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const moved = this.repoIdRefusal(sql, caller, discovery);
     if (moved !== null) return { ok: false, status: 403, message: moved };
     const policy = this.repoPolicy(sql, { repoId: caller.oidcRepoId ?? "", repo: caller.externalId });
-    const admitted =
-      caller.oidcEvent == null
+    const { oidcEvent: event, oidcRef: ref } = caller;
+    const deploysFrom =
+      policy?.trustedRefs ?? (caller.oidcScopedRef ? [caller.oidcScopedRef] : DEFAULT_DEPLOY_REFS);
+    const wrongRef =
+      event == null
+        ? null
+        : refRefusal(
+            { repo: caller.externalId, eventName: event, ref: ref ?? "" },
+            deploysFrom,
+            policy !== null,
+          );
+    const admitted: AdmittedCaller =
+      event == null
         ? caller
         : {
             ...caller,
-            preview: runIsPreview(
-              caller.oidcEvent,
-              caller.oidcRef ?? "",
-              policy?.trustedRefs ?? (caller.oidcScopedRef ? [caller.oidcScopedRef] : DEFAULT_TRUSTED_REFS),
-            ),
+            preview: runIsPreview(event, ref ?? "", deploysFrom),
+            deploysFrom,
+            ...(wrongRef === null ? {} : { wrongRef }),
           };
     const blocked = this.checkPreviewGate(sql, admitted, policy);
-    return blocked === null ? { ok: true, caller: admitted } : { ok: false, status: 403, message: blocked };
+    return blocked === null
+      ? { ok: true, caller: admitted }
+      : { ok: false, status: 403, message: wrongRef ?? blocked };
   }
 
   /**
@@ -6864,6 +6879,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ? {}
         : { oidcRunAttempt: forwardedCaller.oidcRunAttempt }),
       ...(forwardedCaller.oidcSha === undefined ? {} : { oidcSha: forwardedCaller.oidcSha }),
+      ...(forwardedCaller.deploysFrom === undefined ? {} : { deploysFrom: forwardedCaller.deploysFrom }),
+      ...(forwardedCaller.wrongRef === undefined ? {} : { wrongRef: forwardedCaller.wrongRef }),
       ask: { ...hint, labels, noAsk: passive || hint.noAsk },
       plugin,
     };

@@ -306,8 +306,12 @@ describe("github OIDC verifier", () => {
     expect(refTrusted("refs/heads/main", ["refs/heads/main"])).toBe(true);
     expect(refTrusted("refs/heads/main-x", ["refs/heads/main"])).toBe(false);
     expect(refTrusted("", ["*"])).toBe(false);
-    for (const ref of ["refs/heads/main", "refs/heads/master", "refs/tags/v1"])
-      expect(runIsPreview("push", ref), ref).toBe(false);
+    expect(runIsPreview("push", "refs/heads/main")).toBe(false);
+    // Only `main` deploys until the card of the repository says something else.
+    for (const ref of ["refs/heads/master", "refs/tags/v1"]) {
+      expect(runIsPreview("push", ref), ref).toBe(true);
+      expect(runIsPreview("push", ref, [ref])).toBe(false);
+    }
     expect(runIsPreview("workflow_dispatch", "refs/heads/main")).toBe(false);
     expect(runIsPreview("push", "refs/heads/feature")).toBe(true);
     expect(runIsPreview("workflow_dispatch", "refs/heads/feature")).toBe(true);
@@ -394,7 +398,7 @@ describe("github ops", () => {
           calls.push(`resolve ${repo}`);
           if (repo === "ann/missing")
             throw new NotInstalled("The kitshn GitHub App is not installed on ann/missing.");
-          return { repo: "Ann/Site", repoId: "42", private: true, defaultBranch: "main" };
+          return { repo: "Ann/Site", repoId: "42", private: true, defaultBranch: "trunk" };
         },
         setCheckRun: async (repoId, request) => {
           checkRuns.push({ repoId, request });
@@ -453,7 +457,7 @@ describe("github ops", () => {
       repo: "Ann/Site",
       repoId: "42",
       private: true,
-      defaultBranch: "main",
+      defaultBranch: "trunk",
     });
     expect(calls).toEqual(["resolve ann/site"]);
     expect(github.ops?.["resolve_repo"]?.requires({ repo: "ann/site" })).toEqual([
@@ -485,8 +489,13 @@ describe("github ops", () => {
     expect(links.at(-1)?.repo).toMatchObject({ previewTrust: "strict" });
     // GitHub answers the same ID for an old name, but the page could not know that.
     expect(says({ repo: "ann/old-name" }, card)).not.toContain(strict);
+    const refs = "Branches and tags that deploy: ";
+    expect(says({ repo: "ann/site" }, card)).toContain(refs + "main");
+    expect(says({ repo: "ann/old-name" }, card)).toContain(
+      refs + "the default branch that the repository has at GitHub",
+    );
     await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/old-name" });
-    expect(links.at(-1)?.repo).toEqual({ repo: "ann/site", repoId: "42" });
+    expect(links.at(-1)?.repo).toEqual({ repo: "ann/site", repoId: "42", trustedRefs: ["refs/heads/trunk"] });
     // The page says that the settings stay, so the call must not carry them over to another repository.
     const moved = await plugin({ ...repoCard, capabilities: { repo: { ...card, repoId: "41" } } });
     await expect(
@@ -527,6 +536,9 @@ describe("github ops", () => {
     await expect(
       callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/site", trustedRefs: ["main"] }),
     ).rejects.toThrow();
+    // A card that names no refs yet gets the default branch of the repository, as a value that people see.
+    await callPlugin(github, "github.link_repo", { cardId: "plain", repo: "ann/site" });
+    expect(links.at(-1)?.repo).toMatchObject({ trustedRefs: ["refs/heads/trunk"] });
     expect(github.ops?.["link_repo"]?.requires({ cardId: "repo1", repo: "ann/site" })).toEqual([
       { ...roomTarget(KITSHN_ROOM_ID), level: "control" },
       { targetKind: "card", targetId: "repo1", level: "control" },

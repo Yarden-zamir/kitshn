@@ -23,6 +23,10 @@ import {
   leftOut,
   pairsOf,
   said,
+  DEFAULT_DEPLOY_REFS,
+  DEPLOY_REFS,
+  refName,
+  refNames,
 } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
@@ -75,12 +79,6 @@ const PRODUCTION_EVENTS: ReadonlySet<string> = new Set([
 /** The events that only a person with write access to the repo can start, so `same-repo` trusts their actor. */
 const WRITE_ACCESS_EVENTS: ReadonlySet<string> = new Set(["pull_request", "push", "workflow_dispatch"]);
 
-/**
- * H4: the refs whose runs act as the repo itself (production) when the `repo` card sets no `trustedRefs`. A run of any
- * other ref, such as a push to a feature branch, is a preview.
- */
-export const DEFAULT_TRUSTED_REFS = ["refs/heads/main", "refs/heads/master", "refs/tags/*"] as const;
-
 /** Whether `ref` matches one of `trustedRefs`: an exact ref, or a prefix that ends in `*`. */
 export function refTrusted(ref: string, trustedRefs: readonly string[]): boolean {
   if (ref === "") return false;
@@ -93,8 +91,27 @@ export function refTrusted(ref: string, trustedRefs: readonly string[]): boolean
 export const runIsPreview = (
   eventName: string,
   ref: string,
-  trustedRefs: readonly string[] = DEFAULT_TRUSTED_REFS,
+  trustedRefs: readonly string[] = DEFAULT_DEPLOY_REFS,
 ): boolean => !PRODUCTION_EVENTS.has(eventName) || pullNumber(ref) !== null || !refTrusted(ref, trustedRefs);
+
+/**
+ * Why this run deploys nothing although its event could, or null. It names the setting and its value, so that whoever
+ * reads the log knows what to change.
+ */
+export function refRefusal(
+  run: { readonly repo: string; readonly eventName: string; readonly ref: string },
+  refs: readonly string[],
+  linked: boolean,
+): string | null {
+  if (!PRODUCTION_EVENTS.has(run.eventName) || pullNumber(run.ref) !== null || refTrusted(run.ref, refs))
+    return null;
+  const from = run.ref === "" ? "no branch" : refName(run.ref);
+  return `This run is on ${from}, and “${DEPLOY_REFS}” of ${run.repo} is: ${refNames(refs)}. ${
+    linked
+      ? "Change it on the card of the repository"
+      : "That is the value until the repository has a card. Link it to one, then change it there"
+  }, on the map or with github.link_repo.`;
+}
 
 /**
  * How PR preview runs pass the actor gate:
@@ -110,7 +127,7 @@ export type PreviewTrustMode = (typeof PREVIEW_TRUST_MODES)[number];
 /** Per-repo preview policy stored optionally in the `repo` capability of a card. */
 export interface RepoPreviewPolicy {
   readonly previewTrust?: PreviewTrustMode;
-  /** H4: the refs whose runs act as the repo itself; default `DEFAULT_TRUSTED_REFS`. Any other ref runs as a preview. */
+  /** H4: the refs whose runs act as the repo itself; default `DEFAULT_DEPLOY_REFS`. Any other ref runs as a preview. */
   readonly trustedRefs?: readonly string[];
   readonly trustedActors?: readonly string[];
   readonly blockedActors?: readonly string[];
@@ -663,8 +680,14 @@ function linkShows(fallback: PreviewTrustMode = "same-repo") {
     trustedActors: decides("Previews also deploy without a question for", setting("trustedActors", list)),
     blockedActors: decides("Accounts whose previews always need a question", setting("blockedActors", list)),
     trustedRefs: decides(
-      "The app itself is deployed only from",
-      setting("trustedRefs", (refs) => said`${refs ?? DEFAULT_TRUSTED_REFS}`),
+      DEPLOY_REFS,
+      setting("trustedRefs", (refs) =>
+        refs === undefined
+          ? said`the default branch that the repository has at GitHub`
+          : refs.length === 0
+            ? said`none`
+            : said`${refs.map(refName)}`,
+      ),
     ),
     expectedRepoId: details("Only when the repository has the ID"),
   };
@@ -794,9 +817,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
           const current = keptPolicy(card === null ? null : capabilityConfig(card, "repo"), name);
           if (current?.repoId !== undefined && current.repoId !== resolved.repoId) throw moved();
           const kept = current ?? {};
-          const setting = <K extends "previewTrust" | "trustedActors" | "blockedActors" | "trustedRefs">(
-            key: K,
-          ) => {
+          const setting = <K extends "previewTrust" | "trustedActors" | "blockedActors">(key: K) => {
             const value = input[key] ?? kept[key];
             return value === undefined ? {} : { [key]: value };
           };
@@ -806,7 +827,11 @@ export function githubPlugin(config: GithubConfig): Plugin {
             ...setting("previewTrust"),
             ...setting("trustedActors"),
             ...setting("blockedActors"),
-            ...setting("trustedRefs"),
+            trustedRefs: input.trustedRefs ??
+              kept.trustedRefs ?? [
+                config.verify.repositories?.find(({ repoId }) => repoId === resolved.repoId)?.ref ??
+                  `refs/heads/${resolved.defaultBranch}`,
+              ],
           };
           return {
             changeId: await config.linkRepo(input.cardId, data, context.caller.memberId),
