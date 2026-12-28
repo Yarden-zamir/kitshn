@@ -6,7 +6,7 @@
 // - a Unix socket app: `<sockets>/default.sock` (the tunnel target) becomes a symlink to `<slot>/default.sock`, moved
 //   into place with one rename;
 // - a loopback port app: the daemon listens on the recipe port and forwards to the port of the active slot.
-// Each deploy that succeeds keeps a release: its images tagged `kitshn-rel/<cardId>:<release>-<service>` and its Compose
+// Each deploy that succeeds keeps a release: its images tagged `kitshn-rel/<cardId>:<key>-<release>-<service>` and its Compose
 // settings with `${VAR}` lines left as they are, except in the mounts, which hold only paths (`keepMounts`). So no
 // secret lands on disk. A rollback starts a kept release again.
 //
@@ -84,6 +84,44 @@ import {
 /** The socket file that a Compose app serves in `$KITSHN_SOCKET_DIR` (`$KITSHN_DEFAULT_SOCKET`). */
 /** The image repository of the kept releases of a card. */
 export const releaseRepo = (cardId: CardId) => `kitshn-rel/${cardId}`;
+/**
+ * K-825: every image that kitshn builds or keeps for an app has a part that only this machine knows, so no other app can
+ * name it.
+ */
+function imageKey(data: string, cardId: CardId): string {
+  const file = join(appFolderOf(data, cardId), "image-key.json");
+  const kept = readJson<string | null>(file, null);
+  if (kept !== null) return kept;
+  const made = randomBytes(16).toString("hex");
+  writeJson(file, made);
+  return made;
+}
+const imageOf = (data: string, cardId: CardId, name: string) =>
+  `${releaseRepo(cardId)}:${imageKey(data, cardId)}-${name}`;
+
+/**
+ * The settings of `up` with a name of the app for each image that it builds, whatever its Compose file calls it. A
+ * service that uses the image of another one by that name gets the new one too.
+ */
+export function withOwnImages(settings: string, project: string, named: (service: string) => string) {
+  type Built = { image?: unknown; build?: unknown };
+  const config = JSON.parse(settings) as { services?: Record<string, Built> };
+  const services = Object.entries(config.services ?? {});
+  const latest = (image: string) => (/:[^/]*$/.test(image) ? image : `${image}:latest`);
+  const names = new Map<string, string>();
+  for (const [service, { build, image }] of services)
+    if (build !== undefined)
+      for (const each of [image, `${project}-${service}`])
+        if (typeof each === "string") names.set(latest(each), named(service));
+  const images: string[] = [];
+  for (const [service, settings] of services)
+    if (settings.build !== undefined) {
+      images.push((settings.image = named(service)) as string);
+      if (typeof settings.build === "object") delete (settings.build as { tags?: unknown }).tags;
+    } else if (typeof settings.image === "string")
+      settings.image = names.get(latest(settings.image)) ?? settings.image;
+  return { settings: JSON.stringify(config), images };
+}
 
 /** What `apps/<cardId>/kitshn.json` holds. The fields after `dump` came with #384, so an old record has none. */
 export interface AppRecord {
@@ -811,9 +849,8 @@ export function pinVolumes(config: unknown, cardId: CardId, project: string): un
  */
 export function releaseSettings(
   raw: unknown,
-  cardId: CardId,
-  tag: string,
-  tagged: ReadonlySet<string>,
+  /** The image of each service that has one. */
+  tagged: ReadonlyMap<string, string>,
 ): unknown {
   if (typeof raw !== "object" || raw === null) throw new Error("docker compose config gave no settings.");
   const services = (raw as { services?: unknown }).services;
@@ -824,12 +861,10 @@ export function releaseSettings(
     ...rest,
     services: Object.fromEntries(
       Object.entries(services as Record<string, Record<string, unknown>>).map(([service, settings]) => {
-        if (!tagged.has(service)) return [service, settings];
+        const image = tagged.get(service);
+        if (image === undefined) return [service, settings];
         const { build: _build, ...kept } = settings;
-        return [
-          service,
-          { ...kept, image: `${releaseRepo(cardId)}:${tag}-${service}`, pull_policy: "never" },
-        ];
+        return [service, { ...kept, image, pull_policy: "never" }];
       }),
     ),
   };
@@ -1244,7 +1279,24 @@ async function rolloutIn(
     emit(
       `kitshn: warning: the proxies of ${cardId} have no bridge on this machine yet; deploy again once it serves.\n`,
     );
-  const config = meshFolder === null ? bridged : withMeshMount(bridged, meshFolder);
+  const own = withOwnImages(
+    meshFolder === null ? bridged : withMeshMount(bridged, meshFolder),
+    project,
+    (service) => imageOf(data, cardId, `build-${slot ?? "app"}-${service}`),
+  );
+  // Without a build, the image of the last one has to be there. An app from before has it under the name of Compose.
+  const built = source.build
+    ? own.images
+    : own.images.length > 0 &&
+        (await runner.run(["docker", "image", "inspect", "--format", "{{.Id}}", ...own.images])).code === 0
+      ? own.images
+      : [];
+  const config =
+    built.length === own.images.length
+      ? own.settings
+      : meshFolder === null
+        ? bridged
+        : withMeshMount(bridged, meshFolder);
   const pendingFile = pendingFileOf(data, cardId);
   if (blueGreen) writeJson(pendingFile, { slot: slot!, fromSlot, release, port: slotPort } satisfies Pending);
   const clearPending = () => rmSync(pendingFile, { force: true });
@@ -1296,12 +1348,15 @@ async function rolloutIn(
   if (tail) emit(tail);
   flush();
 
-  /** Compose calls what it built `<project>-<service>:latest`. Docker keeps one that runs, or that has a release tag. */
-  const dropBuilt = async () => {
-    if (!source.build) return;
+  /** Before K-825, Compose called what it built `<project>-<service>:latest`. Docker keeps an image that runs. */
+  const dropOldNames = async () => {
     for (const image of await madeFor(runner, [project], "image"))
       if (image.startsWith(`${project}-`) && /^[^/]+:latest$/.test(image))
         await runner.run(["docker", "image", "rm", image]);
+  };
+  const dropBuilt = async () => {
+    if (!source.build) return;
+    for (const image of built) await runner.run(["docker", "image", "rm", image]);
     await dropNameless(runner, project);
   };
   const fail = async (why: string): Promise<never> => {
@@ -1347,7 +1402,7 @@ async function rolloutIn(
         "docker",
         "tag",
         images.get(service)!,
-        `${releaseRepo(cardId)}:${release}-${service}`,
+        imageOf(data, cardId, `${release}-${service}`),
       ]);
     imageDigest = services.length === 0 ? null : (images.get(services[0]!) ?? null);
     if (imageDigest !== null && !/^sha256:[0-9a-f]{64}$/.test(imageDigest)) imageDigest = null;
@@ -1355,7 +1410,14 @@ async function rolloutIn(
     mkdirSync(folder, { recursive: true });
     writeFileSync(
       join(folder, "compose.yaml"),
-      JSON.stringify(releaseSettings(kept, cardId, release, new Set(services)), null, 2)
+      JSON.stringify(
+        releaseSettings(
+          kept,
+          new Map(services.map((each) => [each, imageOf(data, cardId, `${release}-${each}`)])),
+        ),
+        null,
+        2,
+      )
         .replace(/\u0085/g, "\\u0085")
         .replace(/\u2028/g, "\\u2028")
         .replace(/\u2029/g, "\\u2029"),
@@ -1419,7 +1481,10 @@ async function rolloutIn(
     for (const tag of pruned) await dropRelease(runner, data, cardId, tag);
     await dropSources(runner, data, cardId, source.cwd);
     // A failed deploy without blue/green still ran its image, and this build took over the name.
-    if (source.build) await dropNameless(runner, project);
+    if (source.build) {
+      await dropOldNames();
+      await dropNameless(runner, project);
+    }
   } catch (error) {
     emit(`kitshn: warning: ${cardId} runs, but the clean-up after its deploy failed: ${errorText(error)}\n`);
   }
@@ -1485,7 +1550,12 @@ async function dropRelease(runner: Runner, data: string, cardId: CardId, tag: st
   const folder = join(releasesFolderOf(data, cardId), tag);
   const meta = readJson<ReleaseMeta | null>(join(folder, "meta.json"), null);
   for (const service of meta?.services ?? [])
-    await runner.run(["docker", "image", "rm", `${releaseRepo(cardId)}:${tag}-${service}`]);
+    // One from before K-825 has only the release in its name.
+    for (const image of [
+      `${releaseRepo(cardId)}:${tag}-${service}`,
+      imageOf(data, cardId, `${tag}-${service}`),
+    ])
+      await runner.run(["docker", "image", "rm", image]);
   rmSync(folder, { recursive: true, force: true });
 }
 

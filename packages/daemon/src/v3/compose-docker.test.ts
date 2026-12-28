@@ -26,10 +26,10 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     await sh(`for wait in 0 2 5 10; do sleep $wait; docker pull -q ${HELPER_IMAGE} && exit; done; exit 1`);
   }, 60_000);
 
-  it("starts nothing from the image of another app without an approval (K-824)", async () => {
+  it("builds and starts nothing from the image of another app (K-824, K-825)", async () => {
     const data = tempFolder();
     const host = new PluginHost([composePlugin({ data, runner: bunRunner })]);
-    const deploy = async (name: string, service: string) => {
+    const deploy = async (name: string, service: string, from = IMAGE) => {
       const at = (input: unknown) => ({ cardId: C(name), caller: owner, input });
       onTestFinished(
         async () => void (await host.call("compose.remove", at({ volumes: true })).catch(() => {})),
@@ -38,7 +38,7 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
         host,
         at({
           compose: `services: { web: { ${service}, init: true, command: [/busybox, sleep, "600"] } }`,
-          files: { Dockerfile: `FROM ${IMAGE}\n` },
+          files: { Dockerfile: `FROM ${from}\n` },
           env: {},
           build: true,
           hostname: `${name}.example.com`,
@@ -49,10 +49,18 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
       );
     };
     await deploy("kitshn-test-maker", "build: .");
-    await expect(deploy("kitshn-test-other", "image: kitshn-test-maker-web")).rejects.toThrow(
+    // The name that Compose gives a build is not on the machine, so each of these asks the registry, which has none.
+    expect(await sh("docker image ls --format '{{.Repository}}'")).not.toContain("kitshn-test-maker-web");
+    await expect(deploy("kitshn-test-other", "image: kitshn-test-maker-web")).rejects.toThrow();
+    await expect(deploy("kitshn-test-from", "build: .", "kitshn-test-maker-web")).rejects.toThrow();
+    // An image of before still has that name. Docker says whose it is.
+    const made = (await sh("docker image ls -q kitshn-rel/kitshn-test-maker")).trim().split("\n")[0]!;
+    await sh(`docker tag ${made} kitshn-test-maker-web`);
+    onTestFinished(async () => void (await sh("docker image rm kitshn-test-maker-web").catch(() => {})));
+    await expect(deploy("kitshn-test-old", "image: kitshn-test-maker-web")).rejects.toThrow(
       "image:kitshn-test-maker-web",
     );
-  }, 60_000);
+  }, 120_000);
 
   it("a paused app that a lost marker of a backup leaves is found and woken as Health says", async () => {
     const data = tempFolder();

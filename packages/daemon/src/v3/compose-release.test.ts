@@ -69,6 +69,10 @@ const deployInput = {
   commit: "abcdef1234567",
 };
 
+/** The name of an image of `shop`, which has a part that only this machine knows. */
+const ownImage = (data: string, name: string) =>
+  `kitshn-rel/shop:${JSON.parse(readFileSync(join(data, "apps", "shop", "image-key.json"), "utf8"))}-${name}`;
+
 const servers: Server[] = [];
 const containments: Array<() => void> = [];
 afterEach(() => {
@@ -240,6 +244,30 @@ describe("what belongs to another app on the machine (K-824)", () => {
     );
   });
 
+  it("gives what it builds a name that no other app can know, whatever the Compose file says (K-825)", async () => {
+    const settings = {
+      services: {
+        web: { build: { context: ".", tags: ["shop-web:old"] }, image: "shop-web" },
+        api: { build: { context: "./api" } },
+        worker: { image: "shop-web:latest" },
+        job: { image: "shop-api" },
+        db: { image: "postgres:17" },
+      },
+    };
+    const { said, calls } = await deploys(settings);
+    expect(said).toBe("runs");
+    const { services } = JSON.parse(upOf(calls)[0]!.options!.stdin!);
+    const { image } = services.web;
+    expect(image).toMatch(/^kitshn-rel\/shop:[0-9a-f]{32}-build-app-web$/);
+    expect(services.worker.image).toBe(image);
+    expect(services.api.image).toBe(image.replace(/web$/, "api"));
+    expect(services.job.image).toBe(services.api.image);
+    expect(services.db.image).toBe("postgres:17");
+    expect(services.web.build).toEqual({ context: "." });
+    const other = JSON.parse(upOf((await deploys(settings)).calls)[0]!.options!.stdin!).services.web.image;
+    expect(other).not.toBe(image);
+  });
+
   it("gives a proxy or a certificate of the app to its containers, and not to the Docker program", async () => {
     const env = { HTTPS_PROXY: "http://proxy:$1", SSL_CERT_FILE: "/ca.pem", TOKEN: "s3cret" };
     const settings = web({
@@ -268,12 +296,12 @@ describe("compose releases", () => {
     const tag = result.deploy.releaseTag;
     expect(tag).toMatch(/^\d{14}-abcdef1-[0-9a-f]{4}$/);
     expect(result.deploy).toMatchObject({ strategy: "recreate", slot: null, retainedReleases: [tag] });
-    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} kitshn-rel/shop:${tag}-web`);
+    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} ${ownImage(data, `${tag}-web`)}`);
     const kept = readFileSync(join(data, "apps", "shop", "releases", tag, "compose.yaml"), "utf8");
     expect(kept).not.toContain("s3cret");
     const settings = JSON.parse(kept) as { services: { web: Record<string, unknown> }; volumes: object };
     expect(settings.services.web).toMatchObject({
-      image: `kitshn-rel/shop:${tag}-web`,
+      image: ownImage(data, `${tag}-web`),
       pull_policy: "never",
       environment: { TOKEN: "${TOKEN}" },
     });
@@ -302,13 +330,11 @@ describe("compose releases", () => {
     const result = await deployApp(host, at("shop", deployInput));
     const tag = result.deploy.releaseTag;
     expect(commandsOf(calls)).toContain("docker compose -p shop ps -a -q");
-    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} kitshn-rel/shop:${tag}-migrate`);
+    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} ${ownImage(data, `${tag}-migrate`)}`);
     expect(
       releaseSettings(
         { services: { web: { build: "." }, debug: { build: "./debug", profiles: ["debug"] } } },
-        C("shop"),
-        "t1",
-        new Set(["web"]),
+        new Map([["web", "kitshn-rel/shop:t1-web"]]),
       ),
     ).toEqual({
       services: {
@@ -465,7 +491,7 @@ describe("compose releases", () => {
       const removed = (kind: string) =>
         commandsOf(fake.calls).filter((command) => command.startsWith(`docker ${kind} rm`));
       expect(removed("volume")).toEqual([`docker volume rm --force shop-b_db shop-b_old ${nameless}`]);
-      expect(removed("image")).toEqual(["docker image rm shop-b-web:latest"]);
+      expect([...new Set(removed("image"))]).toEqual(["docker image rm shop-b-web:latest"]);
     });
 
     it("removes only the link of a folder that a person moved to another disk", async () => {
@@ -725,7 +751,7 @@ describe("compose releases", () => {
       const images = commandsOf(fake.calls).filter((command) => /docker image (rm|prune)/.test(command));
       // Never by force: Docker keeps an image that a container uses.
       expect(images).toEqual([
-        `docker image rm ${project}-web:latest`,
+        `docker image rm ${ownImage(data, `build-${strategy === "recreate" ? "app" : "b"}-web`)}`,
         `docker image prune --force --filter label=com.docker.compose.project=${project}`,
       ]);
     },
@@ -868,7 +894,7 @@ describe("compose releases", () => {
         tags.push((await deployApp(host, at("shop", deployInput))).deploy.releaseTag);
       expect(readRecord(data, C("shop"))?.releases).toEqual([tags[2], tags[1]]);
       expect(existsSync(join(data, "apps", "shop", "releases", tags[0]!))).toBe(false);
-      expect(commandsOf(calls)).toContain(`docker image rm kitshn-rel/shop:${tags[0]}-web`);
+      expect(commandsOf(calls)).toContain(`docker image rm ${ownImage(data, `${tags[0]}-web`)}`);
     } finally {
       delete process.env["KITSHN_KEEP_RELEASES"];
     }
@@ -1355,9 +1381,7 @@ describe("compose settings", () => {
     expect(
       releaseSettings(
         { name: "shop-b", services: { web: { build: ".", image: "x" } } },
-        C("shop"),
-        "t1",
-        new Set(["web"]),
+        new Map([["web", "kitshn-rel/shop:t1-web"]]),
       ),
     ).toEqual({
       services: { web: { image: "kitshn-rel/shop:t1-web", pull_policy: "never" } },
