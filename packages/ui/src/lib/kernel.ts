@@ -116,7 +116,7 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
   if (isRedirectResponse(response)) {
     throw new KernelReadError(path, 401);
   }
-  noteServerIdentity(response.headers.get("Kitshn-Identity"));
+  noteServerIdentity(response.headers.get("Kitshn-Identity"), response.ok);
   if (!response.ok) {
     // Cloudflare can answer too, with a page.
     const body: unknown = await response.json().catch(() => null);
