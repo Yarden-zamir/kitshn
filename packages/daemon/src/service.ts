@@ -1,3 +1,4 @@
+import { CLOUDFLARED } from "./cloudflared-pin.ts";
 import { copyFileSync, existsSync, statSync, truncateSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
@@ -524,14 +525,23 @@ export function serviceLogs(
 }
 
 /** The cloudflared download for this platform (K-603). The daemon never uses another program's copy. */
-export function cloudflaredUrl(platform: Platform, arch: string): { url: string; archive: boolean } {
+export function cloudflaredUrl(
+  platform: Platform,
+  arch: string,
+): { url: string; archive: boolean; sha256: string } {
   const cpu = arch === "arm64" ? "arm64" : arch === "x64" ? "amd64" : null;
   if (!cpu) throw new Error(`kitshn has no cloudflared for the CPU ${arch}.`);
-  const base = "https://github.com/cloudflare/cloudflared/releases/latest/download";
-  if (platform === "win32") return { url: `${base}/cloudflared-windows-${cpu}.exe`, archive: false };
-  return platform === "darwin"
-    ? { url: `${base}/cloudflared-darwin-${cpu}.tgz`, archive: true }
-    : { url: `${base}/cloudflared-linux-${cpu}`, archive: false };
+  const archive = platform === "darwin";
+  const os = platform === "win32" ? "windows" : platform;
+  const name = `cloudflared-${os}-${cpu}${archive ? ".tgz" : platform === "win32" ? ".exe" : ""}`;
+  const { version, sha256 } = CLOUDFLARED;
+  if (!Object.hasOwn(sha256, name))
+    throw new Error(`kitshn has no cloudflared for ${os} on the CPU ${arch}.`);
+  return {
+    url: `https://github.com/cloudflare/cloudflared/releases/download/${version}/${name}`,
+    archive,
+    sha256: sha256[name as keyof typeof sha256],
+  };
 }
 
 /** K-617: where kitshn releases live. Each release edge-<version> holds the daemons and SHA256SUMS. */

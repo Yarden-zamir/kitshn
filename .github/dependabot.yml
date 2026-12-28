@@ -46,6 +46,17 @@ updates:
       - dependency-name: "@types/bun"
       - dependency-name: "bun-types"
 
+  # The cloudflared of the machines. Its pull request needs `node scripts/pin-cloudflared.ts` once.
+  - package-ecosystem: docker
+    directory: /packages/daemon/cloudflared
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 2
+    commit-message:
+      prefix: chore
+      include: scope
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
