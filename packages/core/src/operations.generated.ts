@@ -231,6 +231,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -517,6 +518,7 @@ export type AdapterOperations = {
           readonly mode: "queue" | "cancel-previous" | "drop";
           readonly limit?: number;
           readonly key?: string;
+          readonly perMachine?: number;
         };
         readonly debounce?: { readonly key?: string; readonly period: number };
         readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -567,6 +569,7 @@ export type AdapterOperations = {
           readonly mode: "queue" | "cancel-previous" | "drop";
           readonly limit?: number;
           readonly key?: string;
+          readonly perMachine?: number;
         };
         readonly debounce?: { readonly key?: string; readonly period: number };
         readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -787,6 +790,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -2144,6 +2148,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };

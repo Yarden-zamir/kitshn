@@ -24,7 +24,7 @@ export default defineApp(
 - **Older files:** `git log`, `git describe` and tags work. For an older version of a file, as in `git diff v1`, Git asks GitHub at that moment. For a private repo that works only if the machine itself has a login.
 - **Keys go only to a commit on the default branch,** because whoever writes the commit can read them. With `secrets`, a push to another branch or a tag on another branch fails and says why. Add `match: { branch: "main" }` to `where` to skip those pushes. `*` stands for any text in `branch`, `tag`, `baseRef` and `headRef`, such as `release/*`. A subscription to pull requests takes no `secrets`.
 - **One result for each commit.** Exit 0 passed. Any exit except 0 and 75 is a failed run, and kitshn does not try it again. A build takes no `retry` and no `onLost`.
-- **One chance for each machine.** A machine that exits with 75, that cannot start the command, or that does not answer for 2 minutes loses the run to the next one. When no machine is left, the run fails and says what each of them said. With `catchUp: true` it waits for a machine that is offline.
+- **One chance for each machine.** A machine that exits with 75, that cannot start the command, or that does not answer for 2 minutes loses the run to the next one. When no machine is left, the run ends without a result and says what each of them said. With `catchUp: true` it waits for a machine that is offline.
 - **Say why** in the file that `$KITSHN_WHY` names: `echo "on battery" > "$KITSHN_WHY"; exit 75`. A build that fails can use it too. kitshn takes the first 300 characters and masks your keys. The check on the commit shows it without the machine.
 - **Up to 6 hours** with `timeout: "6h"`. The default is 15 minutes.
 - You need `use` on the repo card, because kitshn reads the code for you.
@@ -74,6 +74,8 @@ Each run shows on GitHub as one check of the commit, `kitshn / build` for a subs
 
 - **Everybody who sees the commit reads the check.** Keys show as `[secret]`, paths start at the checkout, and your home folder is `~`. Whatever else the command prints near its end is public in a public repo.
 - **Notes on lines of the diff:** print them as in GitHub Actions, at most 50: `echo "::error file=src/a.ts,line=3::no such name"`. `warning` and `notice` work too.
+- **`Not checked`** means that nothing ran: every machine was offline or gave the build back, or none had room for it within `startTimeout`. GitHub shows it as cancelled, so it never counts as passed. If a machine got lost or could not start the build, the check is red.
+- **While it waits,** the check says for what. With [`perMachine`](events.md#one-run-at-a-time-on-a-machine) it also names the time when the wait ends.
 - **Run it again** with **Re-run** on GitHub, or with **Run again** in the Events section if you control the repo card. Every machine gets its chance again. For `concurrency` it is the newest run, so `cancel-previous` stops the run that goes on.
 - **After you edit the build,** each open run starts again with the new settings, in the same check. If you change only the time limit or `notify`, or deploy new code of the function, a run goes on as it started. A build that changes its own settings starts again at most three times.
 - It needs **Checks (write)** of the GitHub App. If you subscribe yourself and not through a deploy of the repo, it also needs `control` on the card. Without them the run goes on, and nothing shows on the commit.
@@ -91,7 +93,7 @@ build: subscribe({
 }),
 ```
 
-It starts when every machine of `runOn` is offline, when none starts the run within five minutes (`startTimeout`), or when each one gave it back or was lost. A machine that says nothing for 75 seconds counts as offline. Time in a `queue` does not count. It never starts after the build itself failed. The same check takes over its result, and **Stop** stops the workflow too.
+It starts when every machine of `runOn` is offline, when none starts the run within five minutes (`startTimeout`), or when each one gave it back or was lost. A machine that says nothing for 75 seconds counts as offline. Time in a `queue` does not count, and time in the line of `perMachine` does. It never starts after the build itself failed. The same check takes over its result, and **Stop** stops the workflow too.
 
 This `.github/workflows/build.yml` is the fallback, and it also checks the pull requests of strangers:
 

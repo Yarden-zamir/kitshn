@@ -34,6 +34,7 @@ import {
   type Card,
   namesUpload,
   roomTarget,
+  spanText,
   secretReadOp,
   valueReadOp,
   type CardId,
@@ -268,6 +269,14 @@ const startBy = (spec: SubscriptionSpec, from: number): number | null => {
   const wait = spec.startTimeout ?? (spec.fallback === undefined ? undefined : FALLBACK_AFTER_MS);
   return wait === undefined ? null : from + wait;
 };
+
+/** What a run says that no machine took. The check of its commit shows it, so it names no machine. */
+const NOBODY_ONLINE = "No machine is online that can run it.";
+const tookTooLong = (spec: SubscriptionSpec | undefined) =>
+  `No machine took it${spec?.startTimeout === undefined ? " in time" : ` within ${spanText(spec.startTimeout).text}`}, the longest time that it may wait (startTimeout).`;
+/** Whether this is one of those words. */
+export const saysNobody = (error: string) =>
+  error === NOBODY_ONLINE || /^No machine took it .*\(startTimeout\)\.$/.test(error);
 
 const targetOf = (row: DeliveryRow, sub: Subscription) =>
   row.subscription_version === sub.version
@@ -879,10 +888,12 @@ type Attempt = Pick<
   readonly why?: string;
   /** The machine still gets the code, and that takes long. */
   readonly gettingCode?: true;
+  /** The build said itself that this machine cannot run it (`NOT_HERE_EXIT`). So this attempt says nothing about the commit. */
+  readonly gaveBack?: true;
 };
 const attemptsOf = (row: DeliveryRow): Attempt[] => JSON.parse(row.attempts) as Attempt[];
 const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => {
-  const { publishes: _publishes, why: _why, gettingCode: _code, ...shown } = attempt;
+  const { publishes: _publishes, why: _why, gettingCode: _code, gaveBack: _back, ...shown } = attempt;
   return {
     id: deliveryExecutionId(row.id, attempt.attempt),
     origin: "event",
@@ -894,7 +905,7 @@ const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => {
   };
 };
 // Keep the complete automatic retry window (20 attempts and 50 snoozes), even with repeated manual replays.
-const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number, why?: string) => {
+const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number, { code, why }: JobEnd) => {
   const attempts = attemptsOf(row);
   const last = attempts.at(-1);
   if (last && last.endedAt === null)
@@ -903,6 +914,7 @@ const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number,
       state,
       endedAt: state === "stopping" ? null : now,
       ...(why && { why }),
+      ...(code === NOT_HERE_EXIT && { gaveBack: true as const }),
     };
   return JSON.stringify(attempts);
 };
@@ -1227,7 +1239,7 @@ export class EventEngine {
             ).rows,
       );
     }
-    return finishAttempt(row, state, now, how.why);
+    return finishAttempt(row, state, now, how);
   }
 
   /** Notes the end of a delivery when its subscription's `notify` (default `on-fail`) pushes it. */
@@ -1875,9 +1887,7 @@ export class EventEngine {
       );
       nextAt = now + debounce.period;
     }
-    return nobody
-      ? insert("failed", null, "No machine is online that can run it.")
-      : insert("pending", nextAt, null);
+    return nobody ? insert("failed", null, NOBODY_ONLINE) : insert("pending", nextAt, null);
   }
 
   /** Whether `drop` lets one more run in. `cancel-previous` makes room for it. `queue` counts only leases, at the claim. */
@@ -1964,6 +1974,7 @@ export class EventEngine {
       if (!onEdge) {
         const resolved = resolveRunOn(graph, sub.spec.runOn, null, "without");
         if (!("places" in resolved) || !resolved.places.includes(placeId)) continue;
+        if (this.isFull(sub, placeId)) continue;
       }
       const approved = this.#approved(sub);
       // `dropEnded` ends what waits.
@@ -2029,7 +2040,7 @@ export class EventEngine {
       if (row.place_id === null) {
         const eligible = needsRuntime(sub.spec) ? canRunRecipes : isOnline;
         const online = machines.places.filter(
-          (place) => place === placeId || (eligible(place) && takesRuns(place)),
+          (place) => place === placeId || (eligible(place) && takesRuns(place) && !this.isFull(sub, place)),
         );
         const once = oneChance(sub.spec);
         const had = once ? hadIt(row) : new Set([row.last_place_id]);
@@ -2146,6 +2157,26 @@ export class EventEngine {
           keyOf((JSON.parse(event) as EventEnvelope).data, spec.concurrency?.key) === row.concurrency_key,
       ).length;
     return stops + runs("state = 'leased'") + (waitsForStarted(row, spec) ? runs(STARTED_AND_WAITS) : 0);
+  }
+
+  /**
+   * Whether this machine has as many runs of this subscription as `concurrency.perMachine` allows. One that somebody
+   * stopped counts until its machine says that it is gone.
+   */
+  isFull({ id, spec }: Subscription, placeId: CardId): boolean {
+    const most = spec.concurrency?.perMachine;
+    if (most === undefined) return false;
+    const [row] = this.#sql
+      .exec<{ runs: number }>(
+        `SELECT (SELECT count(*) FROM deliveries INDEXED BY deliveries_queue
+             WHERE subscription_id = ?1 AND state = 'leased' AND target = 'machine' AND place_id = ?2)
+           + (SELECT count(*) FROM deliveries INDEXED BY deliveries_stopping
+             WHERE ${STILL_STOPPING} AND subscription_id = ?1 AND target = 'machine' AND place_id = ?2) AS runs`,
+        id,
+        placeId,
+      )
+      .toArray();
+    return row!.runs >= most;
   }
 
   /** Whether an older run still has the room of this one: its `queue` is full, or the release of its tag is taken. */
@@ -2927,11 +2958,11 @@ export class EventEngine {
         else if (spec?.fallback !== undefined) this.#toGitHub(exec, row, now);
         else
           exec(
-            `UPDATE deliveries SET state = ?, next_at = NULL, error = 'No machine took it before startTimeout.',
-               updated_at = ?
+            `UPDATE deliveries SET state = ?, next_at = NULL, error = ?, updated_at = ?
              WHERE id = ? AND state = 'pending' AND attempt = ?`,
             // A commit without its build is no success, also not by silence.
             spec !== undefined && oneChance(spec) ? "failed" : "dropped",
+            tookTooLong(spec),
             now,
             row.id,
             row.attempt,

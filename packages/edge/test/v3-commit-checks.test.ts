@@ -300,8 +300,8 @@ const claim = async (object: string) => {
   await settle(object);
   return answer.data?.["delivery"] as Lease | null;
 };
-async function complete(object: string, lease: Lease, end: object | number, printed?: Printed) {
-  const { data, error } = await op(object, mac, "deliveries.complete", {
+async function complete(object: string, lease: Lease, end: object | number, printed?: Printed, by = mac) {
+  const { data, error } = await op(object, by, "deliveries.complete", {
     deliveryId: lease.deliveryId,
     attempt: lease.attempt,
     outcome: typeof end === "number" ? { _tag: "exited", code: end, signal: null } : end,
@@ -416,7 +416,7 @@ describe("the check of a commit", () => {
       { _tag: "exited", code: null, signal: "SEGV" },
       "failure: Stopped by the signal SEGV",
     ],
-    ["finds no machine", 75, "failure: No machine could run it"],
+    ["finds no machine", 75, "cancelled: Not checked"],
   ])("tells a run that %s", async (_, end, says) => {
     const object = await seed();
     await tag(object);
@@ -474,7 +474,7 @@ describe("the check of a commit", () => {
     await tag(object);
     const lease = (await claim(object))!;
     await complete(object, lease, { _tag: "exited", code: 75, signal: null, why: "on battery." });
-    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+    expect(github.said.at(-1)).toBe("cancelled: Not checked");
     expect(github.checks.at(-1)!.output.summary).toContain(
       "Our machines gave it back: on battery. It has no fallback.",
     );
@@ -727,15 +727,15 @@ describe("the check of a commit", () => {
     expect(await comes()).toBe(0);
   });
 
-  it("is red when no machine is there for the run that a person starts on GitHub", async () => {
+  it("is not checked when no machine is there for the run that a person starts on GitHub", async () => {
     const object = await seed();
     await tag(object);
     await complete(object, (await claim(object))!, 0);
     await restart(object, false);
     const rerun = { action: "rerequested", check_suite: { head_sha: SHA } };
     expect(await sends(object, "check_suite", rerun)).toBe(1);
-    expect(github.checks.map(({ conclusion }) => conclusion)).toEqual(["success", "failure"]);
-    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+    expect(github.checks.map(({ conclusion }) => conclusion)).toEqual(["success", "cancelled"]);
+    expect(github.said.at(-1)).toBe("cancelled: Not checked");
   });
 
   it("starts with Re-run all only the runs that showed a check", async () => {
@@ -945,6 +945,198 @@ it("tells whoever waits for a failed build which one it was, and the commit only
   expect((await deliveries(object)).map(({ error }) => error)).toContainEqual(
     expect.stringContaining(`x-${SHA}-v1-`),
   );
+});
+
+describe("a build that runs once at a time on each machine", () => {
+  const HOUR = 60 * MINUTE;
+  const ONCE = {
+    on: "github.pr_synced",
+    concurrency: { mode: "cancel-previous", key: "pr", perMachine: 1 },
+    startTimeout: 2 * HOUR,
+  };
+  const pi = { verifier: "place", externalId: "pi" };
+  const shaOf = (pr: number, commit: number) => `${pr}${commit}`.padStart(40, "0");
+  const pr = (object: string, number: number, commit = 1) =>
+    sends(object, "pull_request", {
+      action: commit === 1 ? "opened" : "synchronize",
+      number,
+      pull_request: {
+        number,
+        title: "Change",
+        draft: false,
+        user: { login: "ann" },
+        base: { ref: "main" },
+        head: { ref: `b${number}`, sha: shaOf(number, commit), repo: { id: 777 } },
+      },
+    });
+  const claims = async (object: string, by = mac) => {
+    const answer = await op(object, by, "deliveries.claim", { pinnedRecipes: true });
+    await settle(object);
+    const delivery = answer.data?.["delivery"] as (Lease & { event: { data: { headSha: string } } }) | null;
+    return delivery;
+  };
+  const checkOf = (sha: string) => github.checks.findLast((check) => check.head_sha === sha)!;
+  const both = async (object: string, spec: object = ONCE) => {
+    await addMachine(object, "pi");
+    await runInDurableObject(stub(object), (instance) => instance.online.add("pi"));
+    const { data } = await op(object, ana, "subscriptions.list", {});
+    const [{ id: subscriptionId }] = data!["subscriptions"] as [{ id: string }];
+    const next = { subscriptionId, spec: { ...release, ...spec, runOn: ["mac", "pi"] } };
+    expect(await op(object, ana, "subscriptions.update", next)).toMatchObject({ ok: true });
+  };
+
+  it("runs the next pull request after this one, and says meanwhile what it waits for", async () => {
+    const object = await seed(ONCE);
+    await pr(object, 1);
+    const first = (await claims(object))!;
+    await pr(object, 2);
+    expect(await claims(object)).toBeNull();
+    const { status, output } = checkOf(shaOf(2, 1));
+    expect([status, output.title]).toEqual(["queued", "Waits for a machine: others of this check go first"]);
+    expect(output.summary).toMatch(
+      /^Each machine already runs as many .*`concurrency\.perMachine`\)\. It waits until .* UTC at the latest \(`startTimeout`\)\./,
+    );
+    await complete(object, first, 0);
+    const second = (await claims(object))!;
+    expect(second.event.data.headSha).toBe(shaOf(2, 1));
+    await complete(object, second, 1);
+    expect(checkOf(shaOf(1, 1)).conclusion).toBe("success");
+    expect(checkOf(shaOf(2, 1)).conclusion).toBe("failure");
+  });
+
+  it("starts two at once without the setting", async () => {
+    const object = await seed({ ...ONCE, concurrency: { mode: "cancel-previous", key: "pr" } });
+    await pr(object, 1);
+    await pr(object, 2);
+    expect([await claims(object), await claims(object)]).not.toContain(null);
+  });
+
+  it("builds only the newest commit of a pull request that waits", async () => {
+    const object = await seed(ONCE);
+    await pr(object, 1);
+    const first = (await claims(object))!;
+    await pr(object, 2);
+    await pr(object, 2, 2);
+    expect(checkOf(shaOf(2, 1)).conclusion).toBe("cancelled");
+    expect(checkOf(shaOf(1, 1)).status).toBe("in_progress");
+    await complete(object, first, 0);
+    expect((await claims(object))!.event.data.headSha).toBe(shaOf(2, 2));
+    expect(await claims(object)).toBeNull();
+  });
+
+  it("waits until the machine says that a stopped run is gone, or its lease would have ended", async () => {
+    for (const says of [true, false]) {
+      const object = await seed(ONCE);
+      await pr(object, 1);
+      const { deliveryId, attempt } = (await claims(object))!;
+      await pr(object, 1, 2);
+      expect(await claims(object)).toBeNull();
+      if (says) await op(object, mac, "deliveries.stopped", { deliveryId, attempt });
+      else await passes(object, 3 * MINUTE);
+      expect((await claims(object))!.event.data.headSha).toBe(shaOf(1, 2));
+    }
+  });
+
+  it("goes to another machine that has room, whichever comes first", async () => {
+    const object = await seed(ONCE);
+    await both(object);
+    await pr(object, 1);
+    expect(await claims(object, pi)).toBeNull();
+    const first = (await claims(object))!;
+    await pr(object, 2);
+    await pr(object, 3);
+    expect(await claims(object)).toBeNull();
+    expect((await claims(object, pi))!.event.data.headSha).toBe(shaOf(2, 1));
+    expect(await claims(object, pi)).toBeNull();
+    await complete(object, first, 0);
+    expect((await claims(object))!.event.data.headSha).toBe(shaOf(3, 1));
+  });
+
+  it("waits for a machine that has no room after another one gave it back", async () => {
+    const object = await seed(ONCE);
+    await both(object);
+    await pr(object, 1);
+    const first = (await claims(object))!;
+    await pr(object, 2);
+    expect(await complete(object, (await claims(object, pi))!, 75, undefined, pi)).toBe("ok");
+    await passes(object, MINUTE);
+    expect(checkOf(shaOf(2, 1)).output.title).toMatch(/^Waits for the next machine: others/);
+    await op(object, mac, "deliveries.heartbeat", { deliveryId: first.deliveryId, attempt: first.attempt });
+    expect(await claims(object)).toBeNull();
+    expect(await complete(object, first, 0)).toBe("ok");
+    expect((await claims(object))!.event.data.headSha).toBe(shaOf(2, 1));
+  });
+
+  it("ends as not checked after the longest time, says how long that was, and costs few rows until then", async () => {
+    const written = (object: string) =>
+      inDb(object, (sql) =>
+        Number(
+          sql
+            .exec<{ v: number }>("SELECT sum(value) AS v FROM meta WHERE key LIKE 'event_rows:%'")
+            .toArray()[0]!.v,
+        ),
+      );
+    /** What two hours cost while the first run goes on. */
+    const twoHours = async (waits: boolean) => {
+      const object = await seed(ONCE);
+      await pr(object, 1);
+      const { deliveryId, attempt } = (await claims(object))!;
+      if (waits) await pr(object, 2);
+      const beat = async () => {
+        await op(object, mac, "deliveries.heartbeat", { deliveryId, attempt });
+        await passes(object, MINUTE);
+      };
+      const before = await written(object);
+      for (let minute = 1; minute < 120; minute++) await beat();
+      const rows = (await written(object)) - before;
+      if (waits) expect(checkOf(shaOf(2, 1)).status).toBe("queued");
+      for (let minute = 0; minute < 3; minute++) await beat();
+      return rows;
+    };
+    const alone = await twoHours(false);
+    const rows = (await twoHours(true)) - alone;
+    // A lease costs three rows each minute.
+    expect(alone).toBeGreaterThan(300);
+    expect(rows).toBeLessThanOrEqual(20);
+    const { conclusion, output } = checkOf(shaOf(2, 1));
+    expect([conclusion, output.title]).toEqual(["cancelled", "Not checked"]);
+    expect(output.summary).toContain(
+      "No machine took it within 2 hours, the longest time that it may wait (startTimeout). It has no fallback. Nothing ran",
+    );
+    expect(checkOf(shaOf(1, 1)).status).toBe("in_progress");
+  });
+
+  it("goes to GitHub Actions after the longest time", async () => {
+    const object = await seed({ ...ONCE, fallback: "build.yml", startTimeout: 10 * MINUTE });
+    await pr(object, 1);
+    await claims(object);
+    await pr(object, 2);
+    const built = () => github.runs.map(({ inputs }) => inputs["sha"]);
+    await passes(object, 9 * MINUTE);
+    expect(built()).not.toContain(shaOf(2, 1));
+    await passes(object, 2 * MINUTE);
+    expect(built()).toContain(shaOf(2, 1));
+  });
+
+  it("stays red when the machine disappears during the run", async () => {
+    const object = await seed(ONCE);
+    await pr(object, 1);
+    await claims(object);
+    await passes(object, 5 * MINUTE);
+    expect(github.said.at(-1)).toBe("failure: No machine could run it");
+  });
+
+  it("is only for what runs on a machine", async () => {
+    const object = await seed();
+    const spec = {
+      on: "github.tagged",
+      where: { subject: "shop" },
+      handler: { kind: "op", op: "action.run", input: { cardId: "shop", action: "x" } },
+      concurrency: { mode: "queue", perMachine: 1 },
+    };
+    const { error } = await op(object, ana, "subscriptions.create", spec);
+    expect(error?.message).toContain("takes no concurrency.perMachine");
+  });
 });
 
 describe("the push of a build that ended", () => {

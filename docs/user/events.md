@@ -83,21 +83,32 @@ The first three can take a `key`, a field of the event: each value then counts f
 
 | Setting | What it does |
 | --- | --- |
-| `concurrency` | What a new event does while `limit` runs (default 1) go on: `queue`, `cancel-previous` or `drop`. A `queue` looks past at most 100 waiting runs whose key is busy. |
+| `concurrency` | What a new event does while `limit` runs (default 1) go on: `queue`, `cancel-previous` or `drop`. A `queue` looks past at most 100 waiting runs whose key is busy. `perMachine` says how many runs go on at once [on one machine](#one-run-at-a-time-on-a-machine). |
 | `debounce: { period }` | A new event replaces the one that waits, and runs after this time of quiet. |
 | `throttle: { limit, period }` | At most `limit` runs start in this time. The rest drop. |
 | `retry: { maxAttempts }` | How often it tries. The default is 4. |
 | `onLost` | What happens when a machine drops its run: `wait-for-place` (default), `retry-elsewhere` or `fail`. |
-| `startTimeout` | A run that no machine started in this time drops. |
+| `startTimeout` | A run that no machine started in this time drops. Without it, a run waits as long as it takes, or 5 minutes if a build has a `fallback`. |
 | `timeout` | How long one run may take before the machine stops it: `15m` by default, at most `6h`. |
 | `catchUp` | What happens while every machine of `runOn` is offline. |
 | `notify` | `on-fail`, `always` or `never`. |
 
 **`notify` sends a push when a run ended for good.** If you subscribed yourself, it goes to your devices, and `on-fail` is the default. A subscription that a deploy from GitHub makes stays silent unless the recipe sets `notify`. Then everybody who controls the card gets the push, except whoever muted Jobs. It names the function or command and the card, and never the reason or the log.
 
-**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`. A build of a commit ends as failed, or [goes to GitHub Actions](commit-builds.md#when-no-machine-can).
+**While every machine of `runOn` is offline,** each `site.submitted` and `site.uploaded` waits for a machine, because each one names a row or a file of its own. They run oldest first once a machine is back. `catchUp: false` skips them instead. Every other event is skipped, or keeps one run of the newest event with `catchUp: true`. A build of a commit ends as [not checked](commit-builds.md#the-check-on-the-commit), or [goes to GitHub Actions](commit-builds.md#when-no-machine-can).
 
 **An edit or a deploy loses no event that waits.** It runs with the new settings if they still take it. A run that goes on finishes with its old code after a deploy, and after an edit of `timeout`, `retry` or `notify`. Any other edit ends it, and the Events section says so.
+
+### One run at a time on a machine
+
+A machine runs up to two runs at once, of all your subscriptions together. If a run needs the machine for itself, set `perMachine`:
+
+```ts
+concurrency: { mode: "cancel-previous", key: "pr", perMachine: 1 },
+startTimeout: "2h",
+```
+
+The others wait, or go to another machine of `runOn` that has room. `perMachine` counts all runs of this subscription, whatever their `key`. A run that somebody stopped counts until its machine says that it is gone. The time in this line counts for `startTimeout`.
 
 ## New rows and uploads of a Site
 
