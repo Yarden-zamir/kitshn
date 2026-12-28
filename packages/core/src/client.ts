@@ -39,6 +39,7 @@ export * from "./deploys.ts";
 export * from "./base64.ts";
 export * from "./session.ts";
 export * from "./size.ts";
+export * from "./env-names.ts";
 export * from "./json-schema.ts";
 export * from "./health.ts";
 export * from "./machine-copies.ts";

@@ -2036,6 +2036,7 @@ export const OPTIONS = {
   intent: { type: "string" },
   port: { type: "string" },
   env: { type: "string", multiple: true },
+  allow: { type: "string", multiple: true },
   check: { type: "boolean" },
   upstream: { type: "string" },
   sites: { type: "boolean" },
@@ -2519,7 +2520,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         });
       }
       case "vault":
-        return await vault(target, rest, tail, values.raw ?? false);
+        return await vault(target, rest, tail, { raw: values.raw ?? false, allow: values.allow ?? [] });
       case "clip":
       case "paste": {
         if (rest.length > 0)

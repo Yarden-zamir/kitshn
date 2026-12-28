@@ -268,6 +268,8 @@ kitshn vault run shared,personal -- npm run dev
 
 `vault run` injects every key into the command’s environment. Later stores win. It forwards Ctrl-C and exits with the command, even if a child still holds stdout. Pipes, files and CI logs mask secrets, including URL, base64 and JSON forms. Terminals, plain values and secrets under four non-space characters get no mask.
 
+`vault run` stops before the command when a store sets a variable that changes how programs start, such as `PATH`, `BASH_ENV`, `NODE_OPTIONS`, `LD_*` or `GIT_SSH_COMMAND`. It names the key. Credentials such as `GIT_TOKEN`, `SSH_PRIVATE_KEY` or `DOCKER_PASSWORD` pass. If you want such a key, name it: `kitshn vault run personal --allow NODE_OPTIONS -- npm test`.
+
 ### Protect GitHub Actions logs
 
 In GitHub Actions, kitshn registers secrets with `::add-mask::` on stderr. If a tool prefixes or redirects stderr, set `KITSHN_NO_GH_MASK=1` to prevent those lines from exposing credentials. `vault run` still masks piped output.

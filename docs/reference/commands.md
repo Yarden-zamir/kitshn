@@ -594,13 +594,13 @@ kitshn jobs logs my-box j-123 --follow
 
 ~~~text
 kitshn vault list [<store>]
-kitshn vault run <store>[,<store>...] -- <command...>
+kitshn vault run <store>[,<store>...] [--allow <KEY>] -- <command...>
 kitshn vault get <store> <KEY>
 kitshn vault set <store> <KEY> [--raw]   (the value comes from stdin)
 kitshn vault delete <store> <KEY>
 ~~~
 
-**Flags**  `--raw` (set only), `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--raw` (set only), `--allow <KEY>...` (run only), `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 

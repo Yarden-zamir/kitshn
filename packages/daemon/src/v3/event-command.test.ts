@@ -185,6 +185,9 @@ describe.skipIf(process.platform === "win32")("the command of an event", () => {
       });
       await other.end;
       expect(other.log()).toBe(`${process.env["HOME"]}\nsha=\n`);
+      // A key of a card never says how the shell starts.
+      const steered = start("job.ended", {}, "echo hello", { secrets: { BASH_ENV: "x", API_KEY: "y" } });
+      await expect(steered.end).rejects.toThrow("The key BASH_ENV changes how programs start");
     },
     SHIM.timeout,
   );

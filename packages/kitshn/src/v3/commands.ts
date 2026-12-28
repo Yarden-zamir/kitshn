@@ -1034,7 +1034,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     usage: [
       "vault list [<store>]",
-      "vault run <store>[,<store>...] -- <command...>",
+      "vault run <store>[,<store>...] [--allow <KEY>] -- <command...>",
       "vault get <store> <KEY>",
       "vault set <store> <KEY> [--raw]   (the value comes from stdin)",
       "vault delete <store> <KEY>",
@@ -1057,7 +1057,17 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "set", arity: 2, about: "set a key from stdin", args: ["store", "store-key"] },
       { name: "delete", arity: 2, about: "delete a key", args: ["store", "store-key"] },
     ],
-    flags: [{ name: "raw", only: ["set"], about: "with set: keep the trailing newline" }],
+    flags: [
+      { name: "raw", only: ["set"], about: "with set: keep the trailing newline" },
+      {
+        name: "allow",
+        value: "KEY",
+        only: ["run"],
+        multiple: true,
+        completes: "text",
+        about: "with run: take this key although it changes how programs start, such as NODE_OPTIONS",
+      },
+    ],
     examples: [
       "kitshn vault list personal",
       "kitshn vault run personal,work -- npm test",
@@ -1065,6 +1075,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     notes: [
       "A later store wins a key that two give.",
+      "run stops before the command when a store sets a variable such as PATH, BASH_ENV or NODE_OPTIONS. --allow takes one such key.",
       "run shows each secret (never a plain value) as [secret] in output to a pipe, a file or a CI log; in GitHub Actions it also writes ::add-mask:: lines on stderr, which KITSHN_NO_GH_MASK=1 turns off.",
       "A store whose card keeps an offline cache is also kept, encrypted under a key in the keychain of this computer; get and run read that copy only while kitshn cannot be reached, and set or delete drop it.",
     ],

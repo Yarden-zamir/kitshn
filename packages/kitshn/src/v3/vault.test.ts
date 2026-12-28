@@ -210,6 +210,24 @@ describe("kitshn vault run", () => {
     expect(readdirSync(dir)).toEqual(["env.json"]);
   });
 
+  it("runs nothing with a key that changes how programs start, unless the person names it", async () => {
+    const answer = () => run({ values: { A: "one", NODE_OPTIONS: "--no-warnings", BASH_ENV: "x" } });
+    const command = [process.execPath, "-e", dumpEnv];
+    expect(await cli(["vault", "run", "personal", "--", ...command], answer)).toBe(EXIT.failed);
+    expect(err.join()).toContain("NODE_OPTIONS and BASH_ENV");
+    expect(err.join()).toContain("--allow NODE_OPTIONS --allow BASH_ENV");
+    expect(readdirSync(dir)).toEqual([]);
+    await server?.close();
+    expect(await cli(["vault", "run", "personal", "--allow", "NODE_OPTIONS", "--", ...command], answer)).toBe(
+      EXIT.failed,
+    );
+    expect(readdirSync(dir)).toEqual([]);
+    await server?.close();
+    const allowed = ["--allow", "NODE_OPTIONS", "--allow=BASH_ENV"];
+    expect(await cli(["vault", "run", "personal", ...allowed, "--", ...command], answer)).toBe(EXIT.ok);
+    expect(JSON.parse(readFileSync(join(dir, "env.json"), "utf8"))).toMatchObject({ A: "one" });
+  });
+
   it("exits with the exit code of the command, and with 128 + the signal that it forwards", async () => {
     const values = () => run({ values: {} });
     expect(
