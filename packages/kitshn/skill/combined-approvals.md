@@ -31,8 +31,8 @@ To check it, share a Room with control and two approvals. Ask the recipient to r
 Select **Turn off…** in the same section. It takes effect at once and also works while kitshn is paused. Before you confirm, the section names what ends, and `identity.status` lists the same as `offEnds`:
 
 - Shares that only combined approvals can enforce give no access until you turn it on again. Other shares keep working.
-- Every open request ends. Whoever asked can ask again.
-- What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves. It does not come back when you turn combined approvals on again.
+- Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.
+- What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves. It does not come back when you turn combined approvals on again.
 - A deploy that runs on several approvals stops. It goes on if you turn combined approvals on again within a day.
 
 ## Use the CLI

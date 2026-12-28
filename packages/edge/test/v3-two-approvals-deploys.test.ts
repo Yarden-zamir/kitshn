@@ -59,6 +59,7 @@ import {
   scenario,
   send,
   settings,
+  origin,
 } from "./two-approvals.ts";
 
 const CHANGED = { ok: false, error: { code: "refused", message: RELEASE_CHANGED } };
@@ -3984,6 +3985,18 @@ describe("settings and Site data under a share that needs two approvals", () => 
     },
     "an approver who lost their access": (f, { read }) => {
       f.sql.exec("DELETE FROM wires WHERE id='jo'");
+      return read("one");
+    },
+    "a Pause that is over": async (f, { read }) => {
+      for (const paused of [true, false])
+        expect(await f.op("owner", "pause.set", { paused })).toMatchObject({ ok: true });
+      return read("one");
+    },
+    "combined approvals that went off and on": async (f, { read }) => {
+      const headers = { origin };
+      const off = await f.post("owner", "/op/identity.set", JSON.stringify({ enabled: false }), headers);
+      expect(await off.json()).toMatchObject({ ok: true });
+      f.flags.enabled = true;
       return read("one");
     },
     "a request that nobody approved yet": async (f, { files, read, take }) => {

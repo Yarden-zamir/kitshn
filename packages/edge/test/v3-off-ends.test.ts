@@ -131,12 +131,71 @@ describe("off", () => {
     shared(f);
     const { data } = await f.op("owner", "identity.status", {});
     expect(data.offEnds[0]).toMatch(/^These shares give no access until this is on again: .+ in .+\.$/);
-    expect(data.offEnds.join(" ")).toContain("Every open request ends.");
+    expect(data.offEnds.join(" ")).toContain("Every open request ends");
     await off(f);
     expect((await f.op("owner", "identity.status", {})).data).toMatchObject({
       offEnds: [],
       suspendedWires: 1,
     });
+  });
+  scenario(
+    "a request that ran or was denied before keeps its end, and nobody hears to send it again",
+    async (f) => {
+      shared(f);
+      const ran = await rename(f);
+      await both(f, ran.askId);
+      expect(await rename(f)).toMatchObject({ ok: true });
+      const denied = await rename(f, "Other");
+      await f.op("jo", "ask.answer", { askId: denied.askId, answer: "deny" });
+      const open = await rename(f, "Third");
+      await off(f);
+      const read = async ({ askId }: Answer) => (await f.op("bot", "ask.read", { askId })).error?.message;
+      expect(await read(ran)).toBe("This request already ran.");
+      expect(await read(denied)).toBe("Somebody denied this request.");
+      expect(await read(open)).toContain(OVER);
+    },
+  );
+  for (const [what, end] of [
+    ["off and on", async (f: Fixture) => off(f).then(() => on(f))],
+    [
+      "a Pause",
+      async (f: Fixture) => {
+        for (const paused of [true, false]) await f.op("owner", "pause.set", { paused });
+      },
+    ],
+  ] as const)
+    scenario(`a stored value is asked for again after ${what}`, async (f) => {
+      shared(f);
+      await f.op("owner", "secrets.set", { cardId: "api", key: "TOKEN", value: "v1", preview: false });
+      const read = () => f.op("bot", "secrets.read", { cardId: "api", key: "TOKEN" });
+      const { askId } = await read();
+      await both(f, askId);
+      expect(await read()).toMatchObject({ ok: true });
+      expect(await read()).toMatchObject({ ok: true });
+      await end(f);
+      const again = await read();
+      expect(again.ok).toBe(false);
+      expect(again.askId).not.toBe(askId);
+    });
+  scenario("the list shows no address to somebody who may not read it", async (f) => {
+    shared(f);
+    f.grant("kitshn", "jo", { id: "sees", level: "view" });
+    f.changed();
+    // `f.post` throws where an address shows.
+    const { data } = await f.op("jo", "identity.status", {});
+    expect(data.offEnds[0]).toContain("bot in Garden");
+  });
+  scenario("the list does not say that a request from before ends", async (f) => {
+    f.unshare();
+    f.grant("garden", "bot", { id: "one", asks: "jo" });
+    f.flags.enabled = false;
+    f.changed();
+    const { askId } = await rename(f);
+    await on(f);
+    const { data } = await f.op("owner", "identity.status", {});
+    expect(data.offEnds).not.toContain("Every open request ends. Whoever asked can ask again.");
+    await off(f);
+    expect((await f.op("bot", "ask.read", { askId })).data.state).toBe("pending");
   });
   scenario("stops a deploy that runs on several approvals, until it is on again", async (f) => {
     f.share(TWO);

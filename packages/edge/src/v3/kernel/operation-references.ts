@@ -66,7 +66,7 @@ export type Projection = {
   until?: number;
   /** `ports.open_door`: the IP address that the port is open for. */
   from?: string;
-  /** kitshn closed what ran on that look. */
+  /** kitshn closed what ran on that look, or the files of a copy (`COPY_OP`) need approvals again. */
   ended?: true;
   /** The Actions and subscriptions that run by themselves on its approvals, and how one of them ended (standing.ts). */
   stands?: readonly {
@@ -91,6 +91,8 @@ export type Projection = {
 };
 /** A call that shares, by an agent or a program. Its last approval makes the share. */
 export const isShareCall = (name: string) => ["wire.share", "wire.set", "wire.delete"].includes(name);
+/** Its files stay readable on its approvals for a day (`copied`). */
+export const COPY_OP = "site.export";
 /** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
 export interface RecipePart {
   readonly key: string;

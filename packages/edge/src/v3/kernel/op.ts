@@ -331,7 +331,7 @@ import {
 import { keyUse } from "./terminal-page.ts";
 import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
 import { keepApprovals } from "./ask-keep.ts";
-import { endOpen } from "./pause-end.ts";
+import { endOpen, TURNED_OFF } from "./pause-end.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
 import { approversOf as whoApproved, endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
@@ -4696,20 +4696,26 @@ const takeBackRefused = (refusal: Refusal, askId: AskId) =>
 
 /** While combined approvals are off, their requests are over. Whoever asked or was asked hears that. */
 export function noAsk(sql: SqlStorage, askId: AskId, memberId: MemberId): OpFailure {
-  const over =
-    store.identityEnabled(sql) &&
-    !identitySwitchedOn(sql) &&
-    memberId !== EVERYONE_MEMBER_ID &&
-    sql
-      .exec(
-        `SELECT 1 FROM request_parents p WHERE id=?1 AND (caller=?2 OR EXISTS
-          (SELECT 1 FROM request_operation_refs r, json_each(r.projection,'$.review.readers') e WHERE r.parent=p.id AND e.value=?2))`,
-        askId,
-        memberId,
-      )
-      .toArray().length > 0;
+  const [over] =
+    store.identityEnabled(sql) && !identitySwitchedOn(sql) && memberId !== EVERYONE_MEMBER_ID
+      ? sql
+          .exec<{ closed: "denied" | "cancelled" | "expired" | "stale" | "consumed" | null; off: number }>(
+            `SELECT closed, coalesce(json_extract(r.projection,'$.why')=?3, 0) AS off
+              FROM request_parents p LEFT JOIN request_operation_refs r ON r.parent=p.id
+              WHERE id=?1 AND (caller=?2 OR EXISTS
+                (SELECT 1 FROM json_each(r.projection,'$.review.readers') e WHERE e.value=?2))`,
+            askId,
+            memberId,
+            TURNED_OFF,
+          )
+          .toArray()
+      : [];
+  // One that ran or ended before keeps its own end, or somebody would do the same again.
   return over
-    ? refused({ reason: "request-closed", state: "off" }, "invalid")
+    ? refused(
+        { reason: "request-closed", state: over.closed === null || over.off === 1 ? "off" : over.closed },
+        "invalid",
+      )
     : new OpFailure("not-found", `No Ask ${askId}.`);
 }
 

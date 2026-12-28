@@ -6,9 +6,10 @@ import { LOOK_MS } from "@kitshn/core";
 import { STANDING } from "../db/identity-migration.ts";
 import { getAsk, identityEnabled } from "../db/store.ts";
 import { endCodes } from "./join.ts";
+import { COPY_OP } from "./operation-references.ts";
 import type { StandingEnd } from "./standing.ts";
 
-const TURNED_OFF = "Somebody turned combined approvals off.";
+export const TURNED_OFF = "Somebody turned combined approvals off.";
 
 /**
  * Runs in the transaction of Resume, while the mode still says that kitshn is paused. Whole tables at once, because a
@@ -62,6 +63,14 @@ export function endRequests(sql: SqlStorage, now: number, why: "pause" | "off"):
   );
   sql.exec(
     "DELETE FROM request_prompts WHERE parent IN (SELECT id FROM request_parents WHERE closed IS NULL)",
+  );
+  // Whoever read a stored value or a copy of a Site on approvals asks again before they read more.
+  sql.exec(
+    "UPDATE request_operation_refs SET projection=json_remove(projection,'$.values') WHERE json_type(projection,'$.values') IS NOT NULL",
+  );
+  sql.exec(
+    "UPDATE request_operation_refs SET projection=json_set(projection,'$.ended',json('true')) WHERE json_extract(projection,'$.review.op')=?",
+    COPY_OP,
   );
   if (why === "off")
     sql.exec(

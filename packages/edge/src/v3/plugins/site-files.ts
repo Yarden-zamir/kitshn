@@ -1,5 +1,6 @@
 // The files of an Active Site without a browser: `site.upload_add` stores one and `site.upload_read` gives its bytes.
 // Both reach any upload under any name, so they need `control`, as `site.import` and `site.export` do.
+import { COPY_OP } from "../kernel/operation-references.ts";
 import {
   READS,
   TARGET,
@@ -289,7 +290,7 @@ export function siteFileOps(config: SiteFilesConfig) {
           copy === undefined
             ? null
             : {
-                op: "site.export",
+                op: COPY_OP,
                 ticket: copy,
                 of: async () => (await config.backendOf(cardId, beforeMove).getUpload(id))?.r2Key ?? null,
               },
