@@ -227,24 +227,40 @@ function end(sql: SqlStorage, member: MemberId, summary: string, now: number) {
   record(sql, member, summary, now);
 }
 
+function stopNow(sql: SqlStorage, member: MemberId, now: number): boolean {
+  const { state } = stored(sql);
+  if (state === "off") return false;
+  // Else they would come back with their approvals when somebody turns it on again.
+  if (state === "on") endRequests(sql, now, "off");
+  const summary =
+    state === "on"
+      ? "Turned off combined approvals and trusted devices"
+      : "Cancelled turning on combined approvals and trusted devices";
+  end(sql, member, summary, now);
+  return true;
+}
 async function stop(source: IdentitySwitchSource, member: MemberId, now: number) {
   const { storage } = source;
-  const stopped = storage.transactionSync(() => {
-    const { state } = stored(storage.sql);
-    if (state === "off") return false;
-    // Else they would come back with their approvals when somebody turns it on again.
-    if (state === "on") endRequests(storage.sql, now, "off");
-    end(
-      storage.sql,
-      member,
-      state === "on"
-        ? "Turned off combined approvals and trusted devices"
-        : "Cancelled turning on combined approvals and trusted devices",
-      now,
-    );
-    return true;
+  if (storage.transactionSync(() => stopNow(storage.sql, member, now))) await source.changed();
+}
+
+/** The last value of `KITSHN_APPROVALS_OFF` that this kitshn followed. */
+export const OFF_ASKED_KEY = "identity-off-asked";
+/**
+ * The installer turns it off, for an owner whose map does not open. It cannot write the database, so it sets a value on
+ * the Worker, and the next start follows it once. Whether anything changed.
+ */
+export function offByInstaller(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  asked: string | undefined,
+  now: number,
+): boolean {
+  const { sql } = storage;
+  if (!asked || getMeta(sql, OFF_ASKED_KEY) === asked) return false;
+  return storage.transactionSync(() => {
+    putMeta(sql, OFF_ASKED_KEY, asked);
+    return stopNow(sql, "installer" as MemberId, now);
   });
-  if (stopped) await source.changed();
 }
 
 const ONE_WAY =

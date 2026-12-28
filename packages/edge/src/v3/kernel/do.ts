@@ -53,6 +53,7 @@ import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./wor
 import { severalState, SiteAction } from "./site-actions.ts";
 import {
   completeIdentitySwitch,
+  offByInstaller,
   identityPlugin,
   identitySwitchDue,
   type IdentitySwitchSource,
@@ -1239,6 +1240,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected importSetting(): string | undefined {
     return undefined;
   }
+  /** The installer turns combined approvals off, `KITSHN_APPROVALS_OFF`: another value for each time. */
+  protected offSetting(): string | undefined {
+    return undefined;
+  }
   /** The recovery key of the kitshn that made that copy, `KITSHN_IMPORT_KEY`. */
   protected copyKey(): string | null {
     return null;
@@ -1365,14 +1370,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.returned = returned?.resumedAt === null ? returned : null;
           this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
+          this.turnedOff = this.offAsked();
         }),
       0,
     );
     return before;
   }
 
+  private turnedOff = false;
+  /** A failure here must not keep kitshn from starting. The next start tries again. */
+  private offAsked(): boolean {
+    try {
+      return offByInstaller(this.ctx.storage, this.offSetting(), Date.now());
+    } catch (offError) {
+      console.error("v3 combined approvals not turned off for the installer", offError);
+      return false;
+    }
+  }
+
   private async arm(before: number): Promise<void> {
     this.tellTabs();
+    // Machines and open tabs hear of it as after the button.
+    if (this.turnedOff)
+      await this.identitySwitch()
+        .changed()
+        .catch(() => this.planInBackground(Date.now()));
     try {
       await this.usage.run("alarm.start", null, () => this.repairAlarm(before), 0);
     } catch (alarmError) {

@@ -167,6 +167,7 @@ export const META_FATES = {
   "site-hook-client:*": "never",
   /** Turning identity on checks the live passkey login, so an owner does it again. */
   "identity-switch": "never",
+  "identity-off-asked": "never",
   "identity-projection-drain": "never",
   "identity-sharing-sync": "never",
   "gateway-review:*": "never",

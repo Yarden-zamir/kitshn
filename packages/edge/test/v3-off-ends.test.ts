@@ -152,6 +152,54 @@ describe("off", () => {
   });
 });
 
+describe("the installer turns it off, for an owner whose map does not open", () => {
+  const state = (f: Fixture) => JSON.parse(getMeta(f.sql, KEY)!).state;
+  const installs = async (f: Fixture, value: string) => {
+    f.restart({ KITSHN_APPROVALS_OFF: value });
+    await f.settle();
+  };
+  const history = (f: Fixture) =>
+    f.sql.exec("SELECT member, summary FROM changes WHERE summary LIKE '%combined approvals%'").toArray();
+  scenario("at the next start, once for each value, with the same end for everything", async (f) => {
+    shared(f);
+    const { askId } = await rename(f);
+    await both(f, askId);
+    await installs(f, "first");
+    expect(state(f)).toBe("off");
+    expect(f.requests()).toEqual(["stale"]);
+    expect(history(f)).toEqual([
+      { member: "installer", summary: "Turned off combined approvals and trusted devices" },
+    ]);
+    // The value stays on the Worker, and an owner turns it on again.
+    await on(f);
+    await installs(f, "first");
+    expect(state(f)).toBe("on");
+    await installs(f, "second");
+    expect(state(f)).toBe("off");
+  });
+  scenario("not without a value, and also during a Pause", async (f) => {
+    f.restart();
+    await f.settle();
+    expect(state(f)).toBe("on");
+    f.pause(true);
+    await installs(f, "first");
+    expect(state(f)).toBe("off");
+  });
+  scenario(
+    "a write that fails does not keep kitshn from starting, and the next start tries again",
+    async (f) => {
+      f.sql.exec(
+        "CREATE TRIGGER full BEFORE UPDATE ON meta WHEN NEW.key='identity-switch' BEGIN SELECT RAISE(ABORT, 'full'); END",
+      );
+      await installs(f, "first");
+      expect(state(f)).toBe("on");
+      f.sql.exec("DROP TRIGGER full");
+      await installs(f, "first");
+      expect(state(f)).toBe("off");
+    },
+  );
+});
+
 /** What somebody has open at the moment when combined approvals come on. */
 describe("from before the start", () => {
   const before = async (f: Fixture) => {
