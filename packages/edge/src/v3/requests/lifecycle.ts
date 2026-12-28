@@ -19,7 +19,7 @@ import type {
   Review,
   Row,
 } from "./authority.ts";
-import { canLeaveShares } from "@kitshn/core/client";
+import { canSayOnce } from "@kitshn/core/client";
 import type { RequestAction, RequestResponse, RequestState, RequestView } from "@kitshn/core/client";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
@@ -532,7 +532,7 @@ export class Requests {
       if (row && complete(row)) return no("already-answered");
       if (!row || row.nonce !== response.nonce) return no("request-changed");
       if (verifies(row) && response.action === "verify" && !canVerify(review)) return no("approvals-first");
-      if (response.without && (response.action !== "approve" || !canLeaveShares(review)))
+      if (response.without && (response.action !== "approve" || !canSayOnce(review)))
         return no("request-changed");
       if (!this.allowed(review, row, actor, response.action)) return no("not-an-approver");
       return { value: visit(review, row) };

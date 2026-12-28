@@ -486,8 +486,10 @@ export function approvalDecision(data: unknown, askId: string, op: string, now =
     : "verify";
 }
 
-/** Whether an approver can leave out the shares: of a new app that brings some. */
-export const canLeaveShares = (request: {
+/** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, or a preview. */
+export const canSayOnce = (request: {
   readonly op: string;
   readonly decision?: { readonly access: unknown } | undefined;
-}): boolean => request.op === "deploy.ensure_card" && request.decision?.access === "forever";
+}): boolean =>
+  request.op === "deploy.preview_ensure" ||
+  (request.op === "deploy.ensure_card" && request.decision?.access === "forever");

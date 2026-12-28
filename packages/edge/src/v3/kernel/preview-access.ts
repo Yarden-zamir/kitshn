@@ -10,6 +10,7 @@ import {
   cardHostnames,
   isRecord,
   line,
+  said,
   previewLink,
   previewOf,
   type CardId,
@@ -20,16 +21,12 @@ import {
 import type { Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
-import type { Basis } from "./passes.ts";
+import { operationReference } from "./operation-references.ts";
+import type { Basis, RunsOn } from "./passes.ts";
+import { approvalStands, standsFor } from "./standing.ts";
 
 export const PREVIEW_OP = "deploy.preview_ensure";
-/**
- * How often a pull request asks for its preview with combined approvals on. "once": later pushes run on that approval,
- * until the preview goes. "push": each run asks. "never": it is refused. null: nobody decided that yet, so it asks in the
- * old way.
- */
-export const previews: { asks: "once" | "push" | "never" | null } = { asks: null };
-export const previewsAsk = () => previews.asks === "once" || previews.asks === "push";
+export const PREVIEW_OPS: readonly string[] = [PREVIEW_OP, "deploy.preview_remove"];
 /** How long the share of an approved run lasts. A deploy that started ends within the same time. */
 const APPROVED_MS = 24 * 60 * 60 * 1000;
 /** They only take the preview away. */
@@ -98,51 +95,104 @@ const madeBy = (graph: Graph, { memberId }: Asking, id: CardId) =>
 /** A run of the pull request, whose number or branch the gate checks, or a caller that is no run at all. */
 const mayRemove = (caller: Asking) => !byEvent(caller) && (runOf(caller) === null || caller.preview === true);
 
-/** What the link of a preview notes unless its app is free: for which run and which Member it is. */
+/**
+ * What the link of a preview notes unless its app is free: for which Member it is, and for which run. People who approve it
+ * say yes to all pushes of the pull request, unless one of them says once.
+ */
 export const approvedNote = (
   graph: Graph,
   caller: Asking & { readonly basis?: Basis },
   app: CardId,
   now: number,
+  once: (request: string) => boolean,
 ) =>
   isFree(graph, caller, app, now)
     ? {}
-    : {
-        approvedRun: previews.asks === "once" && caller.basis?.kind === "request" ? WHOLE : runOf(caller),
-        approvedFor: caller.memberId,
-      };
+    : caller.basis?.kind === "request" && !once(caller.basis.id)
+      ? { approvedRun: WHOLE, approvedFor: caller.memberId, approvedBy: caller.basis.id }
+      : { approvedRun: runOf(caller), approvedFor: caller.memberId };
 /** In place of a run: the approval is for all runs of the pull request. */
 const WHOLE = "pull-request";
-export const approvedAll = ({ memberId }: Asking) => ({ approvedRun: WHOLE, approvedFor: memberId });
-/** What the page says about the next pushes. */
-export const previewSays = () =>
-  previews.asks === "once"
-    ? [
+/** What the page says about whose code runs, and about the next pushes. */
+export const previewSays = (repo: string | null, branch: string | null | undefined) => [
+  ...(repo === null
+    ? []
+    : [
         line.change(
-          "Later pushes to this pull request go live here without asking, until the preview goes. Whoever can push to its branch decides what runs.",
+          said`The code comes from ${branch ? said`the branch ${branch}` : said`a branch`} of ${repo}. Everyone who can push to ${repo} can change what runs here.`
+            .text,
         ),
-      ]
-    : previews.asks === "push"
-      ? [line.detail("This is for this one run. The next push asks again.")]
+      ]),
+  line.change(
+    "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
+  ),
+  line.detail("Approve once: only this push goes live. The next one asks again."),
+];
+/** The name of this among what lasts on the approvals of a request (standing.ts). */
+const PREVIEW_PART = "preview";
+/** From now on the people who approved it stand by it: it ends with a Pause, with their share, or when one of them goes. */
+export const keepPreview = (sql: SqlStorage, { approvedBy }: ReturnType<typeof approvedNote>) => {
+  const needs = approvedBy && operationReference(sql, approvedBy)?.review.spec.requirements;
+  if (needs) standsFor(sql, approvedBy, [{ name: PREVIEW_PART, needs }]);
+};
+/** The previews that last on approvals, for `endLostStanding`. */
+export const approvedPreviews = (graph: Graph) =>
+  [...graph.cards.values()].flatMap((card) => {
+    const { approvedRun, approvedBy } = previewLink(card)?.config ?? {};
+    return approvedRun === WHOLE && typeof approvedBy === "string"
+      ? [{ request: approvedBy, name: PREVIEW_PART, covers: () => true }]
       : [];
+  });
+/** Ends those whom nobody stands by any more. `all`: a Pause and an end of combined approvals end each of them. */
+export function endPreviews(sql: SqlStorage, all = false): boolean {
+  let ended = false;
+  for (const { id, request } of sql
+    .exec<{ id: string; request: string }>(
+      `SELECT from_card_id AS id, json_extract(config,'$.approvedBy') AS request FROM card_links
+        WHERE relation='preview_of' AND json_extract(config,'$.approvedRun')=?`,
+      WHOLE,
+    )
+    .toArray()) {
+    if (!all && approvalStands(sql, request, PREVIEW_PART)) continue;
+    sql.exec(
+      "UPDATE card_links SET config=json_set(config,'$.approvedRun','ended') WHERE from_card_id=? AND relation='preview_of'",
+      id,
+    );
+    ended = true;
+  }
+  return ended;
+}
 const covers = ({ approvedRun, pr }: { readonly [field: string]: unknown }, caller: Asking) =>
   approvedRun === WHOLE ? caller.preview === true && caller.oidcPr === pr : approvedRun === runOf(caller);
-/** Whether people approved this preview for the whole pull request, so another push of it asks nobody. */
-export function approvedBefore(graph: Graph, caller: Asking, id: CardId, hostname: string, now: number) {
+/**
+ * What people approved for the whole pull request, so another push of it asks nobody. `holds`: whether they and their
+ * share still stand by it at this moment.
+ */
+export function approvedBefore(
+  graph: Graph,
+  caller: Asking,
+  id: CardId,
+  hostname: string,
+  now: number,
+  holds: (on: RunsOn) => boolean,
+): ReturnType<typeof approvedNote> | null {
   const card = graph.cards.get(id);
   const config = (card && previewLink(card)?.config) ?? {};
   const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
-  return (
-    card !== undefined &&
+  const { approvedBy } = config;
+  return card !== undefined &&
     config["approvedRun"] === WHOLE &&
+    typeof approvedBy === "string" &&
     config["approvedFor"] === caller.memberId &&
     covers(config, caller) &&
+    holds({ request: approvedBy, part: PREVIEW_PART }) &&
     !byEvent(caller) &&
     wire !== undefined &&
     isActive(wire, now) &&
     // Another address is another preview for whoever said yes.
     cardHostnames(card).join() === hostname
-  );
+    ? { approvedRun: WHOLE, approvedFor: caller.memberId, approvedBy }
+    : null;
 }
 
 /** What the caller gets on the preview card that it just made or updated. */

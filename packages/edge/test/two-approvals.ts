@@ -488,7 +488,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       state.storage,
       {
         revision: identitySnapshot(sql).revision,
-        wires: wires.map((wire) => ({ ...full, who: "bot", ...wire }) as never),
+        wires: wires.map((wire) => ("delete" in wire ? wire : { ...full, who: "bot", ...wire }) as never),
       },
       { extendedWrites: true, supported: () => true, authorize: () => true },
     );

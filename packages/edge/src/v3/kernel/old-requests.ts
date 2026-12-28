@@ -8,8 +8,6 @@ type By = Pick<Caller, "plugin" | "preview" | "cause" | "passkey" | "login" | "s
 const CASES: Readonly<Record<string, (made: Made, by: By) => boolean>> = {
   "a new app or its builds from a repository without a share: may it keep control?": ({ newApp }) =>
     newApp !== undefined,
-  "a preview of a pull request: how often may it ask?": ({ op }, { preview }) =>
-    preview || op.startsWith("deploy.preview_"),
   "turning combined approvals on or off: goes with the move": ({ op }) => op === "identity.set",
 };
 

@@ -169,15 +169,9 @@ import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
+import type { RunsOn } from "./passes.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
-import {
-  approvedAll,
-  approvedBefore,
-  approvedNote,
-  deployWireId,
-  previewSays,
-  previewWires,
-} from "./preview-access.ts";
+import { keepPreview, approvedBefore, approvedNote, deployWireId, previewWires } from "./preview-access.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -1926,7 +1920,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             const placed = storage.transactionSync(() => {
               gated.use(Date.now());
-              const bare = combined.leftShares(gated.id);
+              const bare = combined.once(gated.id);
               if (bare) skipped.push("the shares: an approver left them out");
               return create(
                 graph,
@@ -2078,10 +2072,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           cardId: TARGET,
           pr: decides("Pull request"),
           hostname: addresses,
-          suggest: parts((suggest: Suggest | null | undefined, _input: unknown, names) => [
-            ...inside(null, previewShows, suggest ?? {}, names),
-            ...(config.combined?.() ? previewSays() : []),
-          ]),
+          suggest: parts((suggest: Suggest | null | undefined, _input: unknown, names) =>
+            inside(null, previewShows, suggest ?? {}, names),
+          ),
         },
         after: BY_CALL,
         async run(context, input) {
@@ -2117,6 +2110,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const problem = moveProblem(sql, existing, parent.placeId);
             if (problem) throw new PluginError("refused", problem);
           }
+          const once = (id: string) => config.combined?.()?.once(id) === true;
+          const holds = (on: RunsOn) => config.combined?.()?.holds(on) === true;
           const skipped: string[] = [];
           // One transaction on a graph read inside it: the preview guard checks the graph that the writes land on.
           storage.transactionSync(() => {
@@ -2200,9 +2195,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // The app config of the preview stays apart from its app: release state and drift are its own.
             const { deploy: _deploy, configDrift: _drift, ...fresh } = config;
             // Another push keeps what people said yes to.
-            const note = approvedBefore(graph, context.caller, previewId, input.hostname, context.now)
-              ? approvedAll(context.caller)
-              : approvedNote(graph, context.caller, input.cardId, context.now);
+            const before = approvedBefore(
+              graph,
+              context.caller,
+              previewId,
+              input.hostname,
+              context.now,
+              holds,
+            );
+            const note = before ?? approvedNote(graph, context.caller, input.cardId, context.now, once);
             store.putCard(sql, {
               id: previewId,
               placeId: parent.placeId,
@@ -2233,6 +2234,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               },
             });
             if (driver === "site" && existing === null) reserveSite(sql, previewId);
+            if (before === null) keepPreview(sql, note);
             // The deploy and the removal of the preview pass the one rule with these.
             for (const wire of previewWires(loadGraph(sql), context.caller, previewId, note, context.now))
               store.putWire(sql, wire);

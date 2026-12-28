@@ -50,11 +50,12 @@ import {
   reviewedFor,
 } from "./member-page.ts";
 import { previewCardId } from "./deploy.ts";
+import type { RunsOn } from "./passes.ts";
 import {
   PREVIEW_OP,
+  PREVIEW_OPS,
+  previewSays,
   approvedBefore,
-  previews,
-  previewsAsk,
   PREVIEW_REMOVALS,
   checkPreviews,
   previewProblem,
@@ -2563,9 +2564,7 @@ function signsWithKey(caller: Caller, input: unknown, { combined }: PluginRun): 
 type Rule = ReturnType<typeof askableVerdict>;
 /** Whether combined approvals ask nobody for this call. A look asks for the reads that it covers (`lookFirst`). */
 export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
-  notAsked(op) !== undefined &&
-  !(isLook(op) && caller.oidcRunId !== undefined) &&
-  !(op === PREVIEW_OP && previewsAsk());
+  notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
 type Several = NonNullable<ReturnType<typeof severalOf>>;
 /** `events.run on the machine studio`. A label can bring a machine that the caller does not see, so nothing names it. */
 export function needText(
@@ -2666,13 +2665,19 @@ export function severalOf(
   if (caller.plugin !== null || caller.cause) return null;
   // Its run checks the number of the pull request itself, and nobody else sends exactly this call.
   if (caller.preview)
-    return op === PREVIEW_OP && previewsAsk()
+    return PREVIEW_OPS.includes(op)
       ? (call: SeveralCall, rule: Rule) =>
           asks(call, rule)
             ? (combined?.()?.gate(
                 { ...asker, preview: false },
                 {
                   ...orOwner(call, rule),
+                  ...(op === PREVIEW_OP && {
+                    inputs: ((...by) => [
+                      ...(call.inputs?.(...by) ?? []),
+                      ...previewSays(callerRepo(graph, caller.memberId), caller.oidcHeadRef),
+                    ]) satisfies Inputs,
+                  }),
                   restartsRun: true,
                   // A newer push of the same pull request takes its place.
                   recipe: { key: previewKey(call.typed), names: ["preview"] },
@@ -2774,7 +2779,6 @@ function asksNoOne(
       from: caller.siteButton ? "button" : (caller.from ?? "program"),
     });
   }
-  if (call.op === PREVIEW_OP && previews.asks === "never") return refused({ reason: "no-previews" });
   return call.op === "cf-app.logs_live" ? refused({ reason: "no-live-logs" }) : null;
 }
 
@@ -3369,10 +3373,18 @@ const previewKey = (input: unknown) => {
   return "preview:" + previewCardId(cardId, pr);
 };
 /** People approved the previews of this pull request, and this is another push of it. */
-function previewGoesOn(graph: Graph, caller: Caller, input: unknown, now: number): boolean {
+function previewGoesOn(
+  graph: Graph,
+  caller: Caller,
+  input: unknown,
+  now: number,
+  { combined }: Pick<PluginRun, "combined">,
+): boolean {
   if (!caller.preview || !isRecord(input)) return false;
   const { cardId, pr, hostname } = input as { cardId: CardId; pr: number; hostname: string };
-  return caller.oidcPr === pr && approvedBefore(graph, caller, previewCardId(cardId, pr), hostname, now);
+  const holds = (on: RunsOn) => combined?.()?.holds(on) === true;
+  const id = previewCardId(cardId, pr);
+  return caller.oidcPr === pr && approvedBefore(graph, caller, id, hostname, now, holds) !== null;
 }
 
 const removesPreview = (graph: Graph, caller: Caller, input: unknown, now: number) => {
@@ -3556,7 +3568,7 @@ async function runPrepared(
   const covered =
     copied !== null ||
     (name === "deploy.preview_remove" && removesPreview(graph, caller, call.input, now)) ||
-    (name === PREVIEW_OP && previewGoesOn(graph, caller, call.input, now)) ||
+    (name === PREVIEW_OP && previewGoesOn(graph, caller, call.input, now, plugins)) ||
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
   if (call.op.withDeploy && !covered && !caller.preview && repoRunOf(graph, caller)) {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };

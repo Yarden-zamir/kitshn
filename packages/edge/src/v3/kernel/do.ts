@@ -259,6 +259,7 @@ import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
 import { standsFor, closedAt, endLostStanding } from "./standing.ts";
+import { approvedPreviews, endPreviews } from "./preview-access.ts";
 import { askReason, requestEnds } from "./same-computer.ts";
 import {
   approvedEntries,
@@ -8009,6 +8010,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const named = Map.groupBy(
           [
             ...approvedActions(sql, loadGraph(sql), now),
+            ...approvedPreviews(loadGraph(sql)),
             ...this.events().approved(() => unattendedGraph(sql), now),
             ...approvedEntries(sql, loadGraph(sql), () => unattendedGraph(sql), now),
           ],
@@ -8019,8 +8021,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return named;
       },
     });
+    const previews = endPreviews(sql);
     if (on) this.events().dropEnded(now);
-    return over.length > 0 || stopped;
+    return over.length > 0 || stopped || previews;
   }
 
   /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */

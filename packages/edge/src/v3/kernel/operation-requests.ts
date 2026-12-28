@@ -1154,8 +1154,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       policyMap(identitySnapshot(sessions.sql), caller, sessions.now()).visible.cards.some(
         ({ id }) => id === cardId,
       ),
-    /** Whether one of the people who approved this new app left out its shares. */
-    leftShares: (id: string | null) =>
+    /** Whether one of the people who approved it said once: nothing of it lasts. */
+    once: (id: string | null) =>
       sessions.sql
         .exec(
           "SELECT 1 FROM request_answers WHERE parent=? AND json_extract(decision,'$.without')='shares'",

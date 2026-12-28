@@ -1,5 +1,5 @@
 import {
-  canLeaveShares,
+  canSayOnce,
   commandLines,
   visibleText,
   DATA_WORDS,
@@ -507,7 +507,7 @@ function Review(props: RequestPromptProps) {
           disabled: disowning,
           run: () => void respond({ requestId: request.id, rowId: row.id, nonce: row.nonce!, action }),
         })),
-        ...(row.choices.includes("approve") && canLeaveShares(request) && !bare
+        ...(row.choices.includes("approve") && canSayOnce(request) && !bare
           ? [
               {
                 label: "Make it, without the shares",
