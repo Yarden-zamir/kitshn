@@ -9555,11 +9555,11 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
         caller: string,
         state: Job["state"] = "failed",
         progress: Job["progress"] = null,
+        at = Date.now(),
       ) => {
         const id = crypto.randomUUID();
         await runInDurableObject(stub(object), (instance, durable) => {
           const job = { id, placeId: "vps", cardId: "worker", kind: "backup", caller, state } as const;
-          const at = Date.now();
           putJob(durable.storage.sql, { ...job, progress, summary: null, createdAt: at, endedAt: at });
           const event = { type: "job.updated", jobId: id, state, cardId: "worker", kind: "backup" } as const;
           instance.publish([{ event: { ...event, progress: null }, to: "all" }]);
@@ -9575,10 +9575,16 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       expect(await remind(object, Date.now() + 6 * HOUR)).toEqual([
         "backup of worker still fails | 3 times in 6 hours",
       ]);
-      // The next one goes well, so there is nothing to remind of.
-      expect(await fails("ci")).toEqual([]);
-      expect(await fails("ci", "succeeded")).toEqual([]);
+      // The next one goes well in the same millisecond, so there is nothing to remind of.
+      const same = Date.now();
+      expect(await fails("ci", "failed", null, same)).toEqual([]);
+      expect(await fails("ci", "succeeded", null, same)).toEqual([]);
       expect(await remind(object, Date.now() + 20 * HOUR)).toEqual([]);
+      // The other way round, the failure is the newest.
+      const later = Date.now() + 1;
+      expect(await fails("ci", "succeeded", null, later)).toEqual([]);
+      expect(await fails("ci", "failed", null, later)).toEqual(["backup of worker failed"]);
+      expect(await remind(object, Date.now() + 6 * HOUR)).toEqual(["backup of worker still fails"]);
     });
 
     it("is a setting of each person, with 6 hours until they say something else", async () => {
