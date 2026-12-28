@@ -301,7 +301,7 @@ const inside = (name: string, test: (storage: DurableObjectStorage) => Promise<v
     ),
   );
 /** The refusal of every operation for the holder of the share. */
-async function everyRefusal(storage: DurableObjectStorage) {
+async function everyRefusal(storage: DurableObjectStorage, plugins: Partial<PluginRun> = {}) {
   // Undo needs a change that exists.
   const { result } = await call(storage, "room.rename", { roomId: "r2", name: "Shed" }, "owner");
   if (!result.ok) throw new Error(JSON.stringify(result));
@@ -309,7 +309,19 @@ async function everyRefusal(storage: DurableObjectStorage) {
   const all = { ...inputs, "change.undo": { changeId } };
   const refusals = new Map<string, string>();
   for (const name of Object.keys(contracts(storage).all))
-    refusals.set(name, reason(await call(storage, name, all[name as keyof typeof all] ?? { cardId: "c1" })));
+    refusals.set(
+      name,
+      reason(
+        await call(
+          storage,
+          name,
+          all[name as keyof typeof all] ?? { cardId: "c1" },
+          "sam",
+          NO_ASK_HINT,
+          plugins,
+        ),
+      ),
+    );
   return refusals;
 }
 
@@ -384,6 +396,12 @@ async function signedIn(storage: DurableObjectStorage) {
     plugins: { identityRequest: { ...hooks, login }, combined: () => deployRequests(hooks, login) },
   };
 }
+
+/** As a kitshn with combined approvals serves a call that no login names. */
+const withRequests = async (storage: DurableObjectStorage) => {
+  const { login: _, ...hooks } = (await signedIn(storage)).plugins.identityRequest;
+  return { combined: () => deployRequests(hooks) };
+};
 
 inside("each request that the login of a person starts names that login", async (storage) => {
   const { sql } = storage;
@@ -478,7 +496,8 @@ inside(
 inside("a page that only looks asks nobody, whatever it calls", async (storage) => {
   const { share } = setup(storage);
   share([approval("owner")]);
-  const asks = () => storage.sql.exec("SELECT id FROM asks").toArray().length;
+  const asks = () =>
+    storage.sql.exec("SELECT id FROM asks UNION ALL SELECT id FROM request_parents").toArray().length;
   const look = { ...NO_ASK_HINT, noAsk: true };
   let needs = 0;
   for (const name of Object.keys(contracts(storage).all)) {
@@ -489,7 +508,7 @@ inside("a page that only looks asks nobody, whatever it calls", async (storage) 
   }
   expect(needs).toBeGreaterThan(20);
   expect(asks()).toBe(0);
-  await call(storage, "backup.list", { cardId: "c1" });
+  await call(storage, "backup.list", { cardId: "c1" }, "sam", NO_ASK_HINT, await withRequests(storage));
   expect(asks()).toBe(1);
 });
 
@@ -502,7 +521,8 @@ inside("an ordinary share, no share and the share of somebody else never name th
     [TWO, "everyone"],
   ] as const) {
     share(requirements, { who });
-    const named = [...(await everyRefusal(storage))].filter(([, message]) => message.includes(HOLDS));
+    const all = await everyRefusal(storage, who === "sam" ? await withRequests(storage) : {});
+    const named = [...all].filter(([, message]) => message.includes(HOLDS));
     expect(named, `${who} ${JSON.stringify(requirements)}`).toEqual([]);
     unshare();
   }
@@ -764,11 +784,7 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
       };
       const { login, plugins } = await signedIn(storage);
       const registry = plainRegistry(storage);
-      const how = !on
-        ? {}
-        : by === "a person"
-          ? { ...plugins, login }
-          : { combined: () => deployRequests({ ...plugins.identityRequest, login: undefined } as never) };
+      const how = !on ? {} : by === "a person" ? { ...plugins, login } : await withRequests(storage);
       for (const name of Object.keys(contracts(storage).all)) {
         const own = { compose: "compose", service: "service", site: "site", "cf-app": "worker", place: "m1" };
         const of = own[name.split(".")[0] as keyof typeof own];
@@ -793,7 +809,6 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
 
 /** What still asks one approver in the old way. It has to be empty before the old way goes. */
 const OLD_WAY: Record<string, string> = {
-  "cf-app.logs_live": "nobody could close them for hours",
   "site.go_back": "each approver would have to verify",
   "site.undo_go_back": "each approver would have to verify",
   "deploy.preview_ensure": "how often a preview asks is not decided",
@@ -810,6 +825,7 @@ const NOT_REACHED = [
   "exec.ssh",
   "exec.ssh_key",
   "ssh-agent.sign",
+  "cf-app.logs_live",
   "action.run",
   "ports.connect",
   "jobs.attach",
@@ -852,8 +868,13 @@ for (const by of ["an agent", "a person"] as const)
       Object.keys(after).filter((name) => Object.hasOwn(OLD_WAY, name)),
     );
     expect(Object.keys(OLD_WAY).filter((name) => after[name] !== "old: owner")).toEqual([]);
-    // The key is asked for once (`exec.ssh_key`), and no signature by itself.
-    expect(Object.keys(before).filter((name) => !Object.hasOwn(after, name))).toEqual(["ssh-agent.sign"]);
+    // The key is asked for once (`exec.ssh_key`), and no signature by itself. Nobody could close live logs for hours.
+    expect(
+      Object.keys(before)
+        .filter((name) => !Object.hasOwn(after, name))
+        .sort(),
+    ).toEqual(["cf-app.logs_live", "ssh-agent.sign"]);
+    expect(on.silent.get("cf-app.logs_live")).toContain("Ask for a look at it instead.");
     expect(
       Object.keys(after)
         .filter((name) => !Object.hasOwn(before, name))

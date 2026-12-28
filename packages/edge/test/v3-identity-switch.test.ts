@@ -690,37 +690,33 @@ scenario("an approver's passkey counts for ten minutes on a combined Wire", asyn
   expect(await approvedAfter("Hut", 11 * MINUTE)).toMatchObject({ ok: false, askId: expect.any(String) });
 });
 
-scenario("a caller's passkey counts for ten minutes, and a later one renews it", async (f) => {
-  await f.turnOn();
-  putCard(f.sql, place("place-a"));
-  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
-  const wire = { who: "sam", level: "control" as const };
-  f.share(
-    combined(["owner"], { ...wire, id: "room" }, true),
-    combined(["owner"], { ...wire, id: "machine", targetKind: "card", targetId: "place-a" }, true),
-  );
-  vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
-  const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockRejectedValue(new Error("stub"));
+scenario(
+  "a request from before, of somebody with a passkey and no login of kitshn, still runs",
+  async (f) => {
+    putCard(f.sql, place("place-a"));
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    const wire = { ...admin, who: "sam", asks: "owner", needsPasskey: true } as const;
+    putWire(f.sql, { ...wire, id: "room", targetId: "garden" } as never);
+    putWire(f.sql, { ...wire, id: "machine", targetKind: "card", targetId: "place-a" } as never);
+    const online = vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
+    const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockRejectedValue(new Error("stub"));
 
-  const create = () => f.op("room.create", { name: "Pond", parentRoomId: "garden" }, { person: "sam" });
-  const asked = await create();
-  f.advance(11 * MINUTE);
-  expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
-  expect(await create()).toMatchObject({ ok: true });
-
-  // An approval that starts a Job has no later login, so an old one starts nothing.
-  const run = (command: string) =>
-    f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
-  const late = await run("late");
-  f.advance(11 * MINUTE);
-  expect(await f.op("ask.answer", approve(late))).toMatchObject({
-    ok: false,
-    error: { message: expect.stringMatching(/Send it again/) },
-  });
-  expect(start).not.toHaveBeenCalled();
-  await f.op("ask.answer", approve(await run("soon")));
-  expect(start).toHaveBeenCalledTimes(1);
-});
+    const create = () => f.op("room.create", { name: "Pond", parentRoomId: "garden" }, { person: "sam" });
+    const run = (command: string) =>
+      f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
+    const [asked, soon] = [await create(), await run("soon")];
+    online.mockReturnValue(false);
+    expect(await f.set(true, { acceptOffline: ["place-a"] })).toMatchObject({ ok: true });
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    online.mockReturnValue(true);
+    await f.op("ask.answer", approve(soon));
+    expect(start).toHaveBeenCalledTimes(1);
+    f.advance(11 * MINUTE);
+    expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+    expect(await create()).toMatchObject({ ok: true });
+  },
+);
 
 scenario("a command runs with a passkey login", async (f) => {
   await f.turnOn();
@@ -1507,7 +1503,19 @@ scenario("shares with a new person the same way, and never on combined control",
   expect(await f.op("wire.share", share("dana"), { passkey: false })).toMatchObject({ ok: true });
   const before = dana()!;
   await f.op("member.delete", { memberId: before });
+  // A request from before, whose caller needs a passkey login of the last minutes too: they send the call again. The
+  // page never promises more.
+  putWire(f.sql, { ...admin, id: "sam-keyed", who: "sam", asks: "owner", needsPasskey: true } as never);
+  const sam = () => f.op("wire.share", share("eli"), { person: "sam" });
+  const keyed = await sam();
+  if (!("askId" in keyed)) throw new Error(JSON.stringify(keyed));
   await f.turnOn();
+  const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("ask.answer", { askId: keyed.askId, ...once })).toMatchObject({ ok: true });
+  expect(leafIdOf(f.sql, "person", "eli@example.com")).toBeNull();
+  expect(await sam()).toMatchObject({ ok: true });
+  expect(leafIdOf(f.sql, "person", "eli@example.com")).not.toBeNull();
+  f.sql.exec("DELETE FROM wires WHERE id='sam-keyed'");
 
   // The bot controls everything, but only with two approvals on each use. One approval must not be enough for a share.
   const bot = () => f.op("wire.share", share("dana"), { person: "bot", passkey: false });
@@ -1518,18 +1526,6 @@ scenario("shares with a new person the same way, and never on combined control",
   f.share(combined(["owner"], all));
   expect(await bot()).toMatchObject({ ok: false, askId: expect.any(String) });
   expect(dana()).toBeNull();
-
-  // A caller whose right takes a passkey login of the last minutes sends the call again. The page never promises more.
-  f.share(combined(["owner"], { ...all, id: "sam-keyed", who: "sam" as MemberId }, true));
-  const sam = () => f.op("wire.share", share("eli"), { person: "sam" });
-  const keyed = await sam();
-  if (!("askId" in keyed)) throw new Error(JSON.stringify(keyed));
-  const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(await f.op("ask.answer", { askId: keyed.askId, ...once })).toMatchObject({ ok: true });
-  expect(leafIdOf(f.sql, "person", "eli@example.com")).toBeNull();
-  expect(await sam()).toMatchObject({ ok: true });
-  expect(leafIdOf(f.sql, "person", "eli@example.com")).not.toBeNull();
-  f.share({ id: "sam-keyed", delete: true });
 
   const shared = await f.op("wire.share", share("dana"), { passkey: false });
   expect(shared).toMatchObject({ ok: true });

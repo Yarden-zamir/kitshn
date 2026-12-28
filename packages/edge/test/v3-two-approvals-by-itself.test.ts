@@ -4012,6 +4012,29 @@ describe("what the buttons of a Site keep to", () => {
     // The token of an agent with a share of its own.
     expect(f.requests()).toHaveLength(1);
   });
+  for (const more of [
+    { asks: "jo" },
+    {
+      requirements: [
+        approval("jo"),
+        { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 } as const,
+      ],
+    },
+  ])
+    scenario(`a visitor whose share needs a passkey and an approval: ${Object.keys(more)[0]}`, async (f) => {
+      await ready(f);
+      await passed(f, () => set(f));
+      const share = { targetKind: "card", level: "use" } as const;
+      if ("asks" in more) f.grant("panel", "kim", { ...share, ...more, needsPasskey: true });
+      else f.shareAll([{ id: "panel", who: "kim", targetId: "panel", ...share, ...more }]);
+      f.changed();
+      const pressed = await press(f, "kim");
+      expect(pressed, JSON.stringify(pressed)).toMatchObject({ status: "error" });
+      if ("asks" in more)
+        expect(JSON.stringify(pressed)).toContain("Nobody was asked. Do the same on the map of kitshn.");
+      expect(f.requests().filter((state) => state !== "consumed")).toEqual([]);
+      expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+    });
   scenario("a visitor whose share asks one person, or needs a passkey", async (f) => {
     await ready(f);
     await passed(f, () => set(f));
@@ -4540,7 +4563,6 @@ describe("what the buttons of a Site keep to", () => {
   const shares: Record<string, object> = {
     "one approver": { asks: "jo" },
     "a passkey": { needsPasskey: true },
-    "a passkey and an approver": { asks: "jo", needsPasskey: true },
     "a limit in time": { endsAt: Date.now() + 40 * 60 * 60 * 1000 },
     "one approver and a limit in time": { asks: "jo", endsAt: Date.now() + 40 * 60 * 60 * 1000 },
     "only use": { level: "use" },
@@ -4584,6 +4606,17 @@ describe("what the buttons of a Site keep to", () => {
     for (const [key, value] of Object.entries({ CI: "x", URL: "https://hooks.example.org/x" }))
       await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false });
   };
+  scenario(
+    "a passkey and an approver: with the feature on, the deploy needs a login of kitshn",
+    async (f) => {
+      await ready(f);
+      await keys(f);
+      f.grant("garden", "kim", { asks: "jo", needsPasskey: true });
+      f.changed();
+      expect(await deploys(f, recipes["button"]!, "one")).toContain("has no login of kitshn");
+      expect(f.requests()).toEqual([]);
+    },
+  );
   for (const [share, more] of Object.entries(shares))
     scenario(`${share}: the same with the feature on and off, twice, and from before`, async (f) => {
       await ready(f);

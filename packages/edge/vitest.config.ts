@@ -83,7 +83,7 @@ export default defineConfig({
         ],
         test: {
           name: "v3-kernel",
-          setupFiles: ["./test/no-samples.ts"],
+          setupFiles: ["./test/no-samples.ts", "./test/old-requests.ts"],
           include: kernelTests,
           testTimeout,
         },
@@ -115,7 +115,7 @@ export default defineConfig({
         ],
         test: {
           name: "v3-e2e",
-          setupFiles: ["./test/no-samples.ts"],
+          setupFiles: ["./test/no-samples.ts", "./test/old-requests.ts"],
           include: ["test/**/*.test.ts"],
           exclude: [...dbTests, ...kernelTests],
           testTimeout,

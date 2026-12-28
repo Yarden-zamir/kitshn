@@ -129,6 +129,8 @@ export interface OperationHooks {
 export interface OperationRequest extends OperationHooks {
   login: Authenticated["login"];
   parentId?: string;
+  /** A call of the map. Its page confirms a passkey by itself, so only an approval that is missing makes a request. */
+  page?: true;
 }
 
 const MAKES_APP = "deploy.ensure_card";
@@ -648,6 +650,9 @@ export function gateSeveral(
     maintenance.readers(caller.memberId, call.requirements, s.now())?.length
   )
     throw new OpFailure("refused", ONLY_GAINERS);
+  // The one approver holds nothing of it any more, so nobody could say yes.
+  if (call.oneOnly && readers?.length === 0)
+    throw new OpFailure("refused", refusalSentence({ reason: "approvers-hold-less" }));
   if (!readers || (call.oneOnly && new Set(readers).size !== 1)) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);

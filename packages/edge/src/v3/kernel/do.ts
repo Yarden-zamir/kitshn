@@ -44,6 +44,7 @@ import {
   identityHttp,
   namedLogin,
   operationSession,
+  pageSession,
   readingSession,
 } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
@@ -988,6 +989,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       try {
         return work();
       } finally {
+        // It empties the list, so nobody after it knows that a request has a new due time.
+        if (this.changedRequests.size > 0) this.planInBackground(null);
         this.announceRequests(runtime);
       }
     };
@@ -6812,6 +6815,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         store.leafIdOf(sql, verifier, externalId) === leaf,
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
       passkey: forwardedCaller.passkey,
+      ...(request.headers.has("origin") ? { from: "browser" as const } : {}),
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,
@@ -6849,7 +6853,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // The route of the map and the CLI for the op `machine.join`: the same rule, Asks and Pause.
       if (Option.isNone(input))
         return error(400, "invalid", "Send { name?, roomId? } or { placeId, cutOff? } as JSON.");
-      const outcome = await this.op(caller, "machine.join", input.value);
+      const outcome = await this.personOp(request, caller, "machine.join", input.value);
       return outcome.result.ok ? Response.json(outcome.result, { status: 201 }) : answer(outcome);
     }
     if (isSignOutPath(path) && request.method === "POST")
@@ -6931,7 +6935,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           await this.scheduleAlarm(null);
         }
       }
-      const outcome = await this.op(
+      const outcome = await this.personOp(
+        request,
         caller,
         opName,
         input.value,
@@ -7631,6 +7636,50 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     requestId?: string,
   ): Promise<OpOutcome> {
     return this.runOperation(caller, name, input, body, requestId);
+  }
+
+  /**
+   * The login of the browser that makes this call, from its cookie, so a change on the map can ask for an approval and a
+   * passkey together. Where the passkey alone is missing, the page asks for it as ever (`OperationRequest.page`).
+   */
+  private async pageLogin(
+    request: Request,
+    caller: Caller,
+    name: string,
+    input: unknown,
+  ): Promise<OperationRequest | undefined> {
+    // It asks nobody, so it needs no login.
+    if (requestsPassive(input, name)) return undefined;
+    const { headers } = request;
+    const machine = [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => headers.has(h));
+    if (machine || caller.plugin || caller.preview || !hasLoginCookie(headers)) return undefined;
+    const runtime = this.identityRuntime();
+    const policy = runtime?.bindings.runtime;
+    if (!runtime || !policy?.enabled()) return undefined;
+    const { sessions } = runtime;
+    const session = pageSession(request, sessions, caller.memberId);
+    if (session === null) return undefined;
+    if (name !== "pause.set") await inTime(sessions.preparePlanning());
+    return { ...operationRequest(sessions, policy, session), page: true };
+  }
+
+  /** Every call that comes over HTTP without `Kitshn-Identity`, so also every change on the map (`pageLogin`). */
+  private async personOp(
+    request: Request,
+    caller: Caller,
+    name: string,
+    input: unknown,
+    body: ReadableStream<Uint8Array> | null = null,
+    requestId?: string,
+  ): Promise<OpOutcome> {
+    const page = await this.pageLogin(request, caller, name, input);
+    const outcome = await this.runOperation(caller, name, input, body, requestId, page);
+    // Most changes on the map open no request and change none.
+    if (page && this.changedRequests.size > 0) {
+      this.announceRequests(this.identityRuntime()!);
+      await this.scheduleAlarm(null);
+    }
+    return outcome;
   }
 
   private async runOperation(

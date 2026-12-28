@@ -88,14 +88,20 @@ for (const on of [false, true])
       expect(await f.run("5", undefined, call)).toMatchObject({ ok: true });
     });
     scenario(
-      "a person with a passkey login, and no login of kitshn, reads the Jobs after the approval",
+      `a person with a passkey login, and no login of kitshn, ${on ? "hears that they need one" : "reads the Jobs after the approval"}`,
       async (f) => {
         start(f, on);
         f.grant("garden", "kim", { asks: "jo", needsPasskey: true });
         f.changed();
         const read = () =>
           f.as({ memberId: "kim", passkey: true, passkeyAt: Date.now() }, "jobs.list", { cardId: "app" });
-        expect(await yes(f, (await read()).askId)).toMatchObject({ ok: true });
+        const first = await read();
+        // On, no request can hold a passkey that no login names.
+        if (on) {
+          expect(first.error!.message).toContain("This program has no login of kitshn");
+          return expect(f.requests()).toEqual([]);
+        }
+        expect(await yes(f, first.askId)).toMatchObject({ ok: true });
         expect(await read()).toMatchObject({ ok: true });
       },
     );
@@ -196,3 +202,58 @@ for (const [way, requirements] of [
       expect(await says()).toEqual(over);
     },
   );
+
+scenario("a button of a page asks for no look, and one from before still answers it", async (f) => {
+  f.unshare();
+  f.grant("garden", "kim", { id: "asks", asks: "jo" });
+  f.changed();
+  const press = () =>
+    f.as({ memberId: "kim", siteButton: { cardId: "app", grantedBy: "owner" } }, "jobs.list", {
+      cardId: "app",
+    });
+  expect(await press()).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("Do the same on the map of kitshn.") },
+  });
+  expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+  expect(f.requests()).toEqual([]);
+  f.flags.enabled = false;
+  f.changed();
+  const { askId } = await press();
+  expect(askId).toBeTruthy();
+  f.flags.enabled = true;
+  f.changed();
+  expect((await press()).askId).toBe(askId);
+});
+scenario(
+  "a plugin of a machine never asks: its own cards need no share, and nothing else is open to it",
+  async (f) => {
+    machineOf(f);
+    f.unshare();
+    // The machine itself may ask jo for everything here.
+    f.grant("garden", "studio", { id: "asks", asks: "jo" });
+    f.changed();
+    const plugin = (op: string, input: object) =>
+      f.as({ memberId: "studio", plugin: { name: "notes", placeId: "box" } }, op, input);
+    const calls: [string, object][] = [
+      ["room.rename", { roomId: "garden", name: "Yard" }],
+      ["card.set_tags", { cardId: "app", tags: ["x"] }],
+      ["card.set_data", { cardId: "app", name: "x" }],
+      ["card.delete", { cardId: "app" }],
+      ["exec.run", { cardId: "box", argv: ["ls"], detach: true }],
+      ["jobs.list", { cardId: "app" }],
+    ];
+    for (const [op, input] of calls) {
+      const answer = await plugin(op, input);
+      expect(answer.ok, op).toBe(false);
+      expect(answer.askId, op).toBeUndefined();
+    }
+    expect(f.requests()).toEqual([]);
+    expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+    // The same machine without the plugin asks.
+    const itself = { memberId: "studio" };
+    expect(await f.as(itself, "room.rename", { roomId: "garden", name: "Yard" })).toMatchObject({
+      identityRequest: true,
+    });
+  },
+);

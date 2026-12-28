@@ -177,6 +177,8 @@ export interface PluginCaller {
   readonly session?: import("../requests/adapter.ts").Authenticated["login"];
   /** `Caller.signIn` */
   readonly signIn?: string;
+  /** `Caller.from` */
+  readonly from?: "browser" | "button";
   /** `Caller.unnamed` */
   readonly unnamed?: string;
   readonly preview: boolean;

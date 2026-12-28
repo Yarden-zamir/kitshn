@@ -4,7 +4,8 @@
 import { describe, expect, it } from "vitest";
 import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { type Answer, type Fixture, FILES, approval, scenario } from "./two-approvals.ts";
+import { accessToken } from "./access.ts";
+import { type Answer, type Fixture, FILES, approval, origin, scenario } from "./two-approvals.ts";
 import { manifestOf } from "./site.ts";
 
 const rng = (seed: number) => () => {
@@ -62,10 +63,28 @@ const CONDITIONS = [
 const PLACES: Record<string, readonly string[]> = {
   "a new app": ["garden", "garden", "garden", "zone-example_com", "attic", "zoo", "kitshn"],
   "a share": ["garden", "garden", "app", "kitshn"],
+  "one Wire": ["garden", "garden", "app", "kitshn"],
   "a new version of a page": ["garden", "site", "kitshn"],
   "a move": ["garden", "shed", "kitshn", "kitshn"],
 };
-type Call = (f: Fixture, r: () => number) => Promise<() => Promise<Answer>>;
+type Send = (name: string, input: unknown) => Promise<Answer>;
+/** The ways in which a person comes with a login: their own client, and the map with the cookie of its browser. */
+const WAYS: Record<string, (f: Fixture) => Promise<Send>> = {
+  "a client": async (f) => (name, input) => f.own("kim", name, input),
+  "the map": async (f) => {
+    const at = Math.floor(Date.now() / 1000);
+    const time = { issuedAt: at, expiresAt: at + 300 };
+    const token = await accessToken("admin", { email: "kim@example.com" }, time);
+    const login = { origin, "cf-access-jwt-assertion": token };
+    const path = "/api/identity/capabilities";
+    const answer = await f.post("kim", path, JSON.stringify({ version: 1 }), login);
+    const cookie = answer.headers.get("set-cookie")!.split(";")[0]!;
+    const headers = { ...login, "sec-fetch-site": "same-origin", cookie };
+    return async (name, input) =>
+      (await f.post("kim", "/op/" + name, JSON.stringify(input), headers)).json<Answer>();
+  },
+};
+type Call = (f: Fixture, r: () => number, send: Send) => Promise<() => Promise<Answer>>;
 const share = {
   targetKind: "card",
   targetId: "app",
@@ -76,7 +95,7 @@ const share = {
   endsAt: null,
 };
 const CALLS: Record<string, Call> = {
-  "a new app": async (f, r) => {
+  "a new app": async (_f, r, send) => {
     const [a, b] = [r(), r()];
     const input = {
       cardId: "web",
@@ -85,19 +104,20 @@ const CALLS: Record<string, Call> = {
       hostnames: a >= 0.8 || b < 0.3 ? [] : ["web.example.com"],
       suggest: { room: "Garden" },
     };
-    return () => f.own("kim", "deploy.ensure_card", input);
+    return () => send("deploy.ensure_card", input);
   },
-  "a share": async (f, r) => {
+  "a share": async (_f, r, send) => {
     const who =
       r() < 0.6 ? { memberId: "shop" } : { create: { verifier: "person", externalId: "new@else.example" } };
     const more = r() < 0.5 ? share : { ...share, targetKind: "room", targetId: "garden" };
-    return () => f.own("kim", "wire.share", { ...more, who: [who] });
+    return () => send("wire.share", { ...more, who: [who] });
   },
-  "a new version of a page": async (f) => {
+  "a new version of a page": async (_f, _r, send) => {
     const manifest = await manifestOf(FILES, { hostnames: [] });
-    return () => f.own("kim", "release.deploy", { cardId: "site", manifest });
+    return () => send("release.deploy", { cardId: "site", manifest });
   },
-  "a move": async (f) => () => f.own("kim", "card.move", { cardId: "app", toRoomId: "shed" }),
+  "one Wire": async (_f, _r, send) => () => send("wire.set", { ...share, wireId: null, who: "shop" }),
+  "a move": async (_f, _r, send) => () => send("card.move", { cardId: "app", toRoomId: "shed" }),
 };
 const rowsOf = (f: Fixture, id: string) =>
   f.sql
@@ -111,7 +131,13 @@ const N = 60;
 const asked: Record<string, number> = {};
 const verified: Record<string, number> = {};
 const refused: string[] = [];
-describe.each(Object.entries(CALLS))("%s", (what, prepare) => {
+// The client of a login has another way to change one Wire.
+const RUNS = Object.keys(WAYS).flatMap((way) =>
+  Object.keys(CALLS).flatMap((what) =>
+    way === "a client" && what === "one Wire" ? [] : [[what, way] as const],
+  ),
+);
+describe.each(RUNS)("%s, by %s", (what, way) => {
   for (let part = 0; part < N; part++)
     scenario(`set ${part}`, async (f) => {
       const r = rng(part * 7919 + what.length * 131 + 17);
@@ -141,16 +167,16 @@ describe.each(Object.entries(CALLS))("%s", (what, prepare) => {
           f.grant(targetId, who, { id: `h-${who}-${i}`, targetKind: kindOf(targetId), ops });
         }
       f.changed();
-      const call = await prepare(f, r);
+      const call = await CALLS[what]!(f, r, await WAYS[way]!(f));
       const first = await call();
       if (!first.askId) {
         refused.push(first.ok ? "runs" : first.error!.message);
         return;
       }
       const rows = rowsOf(f, first.askId);
-      asked[what] = (asked[what] ?? 0) + 1;
+      asked[what + way] = (asked[what + way] ?? 0) + 1;
       if (rows.some(({ kind }) => kind === "verification")) {
-        verified[what] = (verified[what] ?? 0) + 1;
+        verified[what + way] = (verified[what + way] ?? 0) + 1;
         return;
       }
       await f.own("kim", "ask.cancel", { askId: first.askId });
@@ -163,7 +189,7 @@ describe.each(Object.entries(CALLS))("%s", (what, prepare) => {
       ).toBe(true);
     });
   it("asked somebody often enough to say something, with a passkey and without", () => {
-    const [all, both] = [asked[what] ?? 0, verified[what] ?? 0];
+    const [all, both] = [asked[what + way] ?? 0, verified[what + way] ?? 0];
     expect(
       [both, all - both].every((times) => times > 0),
       `${both} of ${all} ${JSON.stringify(refused.splice(0))}`,

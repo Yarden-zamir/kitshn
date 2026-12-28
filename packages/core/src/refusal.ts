@@ -249,6 +249,31 @@ const REASONS = {
     message: `You hold a share here, but with its requirements kitshn refuses ${what}: ${why}. Nobody was asked.`,
     next: "Ask an owner for a share that needs one approval or none.",
   })),
+  "nothing-to-look-at": says(
+    "A look at this card does not open that, so nobody was asked.",
+    "Ask an owner for a share that needs no approval.",
+  ),
+  "look-by-button": says(
+    "A button of a page cannot ask for a look at this, so nobody was asked.",
+    "Do the same on the map of kitshn.",
+  ),
+  "no-live-logs": says(
+    "Nobody can be asked for the live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.",
+    "Ask for a look at it instead. That opens its older lines for an hour.",
+  ),
+  "no-login-to-verify": own<{ readonly from: "browser" | "button" | "program" }>(({ from }) => ({
+    message: {
+      browser:
+        "This browser has no login of kitshn yet, and this needs an approval and your passkey together.",
+      button: "This needs an approval and your passkey together, and a button of a page cannot ask for both.",
+      program: "This program has no login of kitshn, and this needs an approval and your passkey together.",
+    }[from].concat(" Nobody was asked."),
+    next: {
+      browser: "Open the Inbox on the map, then try again.",
+      button: "Do the same on the map of kitshn.",
+      program: "Update kitshn on this computer, then run kitshn login.",
+    }[from],
+  })),
   "share-asks-to-verify": says(
     "Your share here asks for a passkey, which only a person can give.",
     "Ask an owner for a share that needs only approvals, or none.",
