@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { releaseAsset } from "../packages/daemon/src/service.ts";
 import { compileDaemon, releaseDefines } from "../packages/daemon/scripts/compile.ts";
-import { filesIn, stampRelease } from "../packages/edge/scripts/release.ts";
+import { filesIn, stampRelease, stampSums } from "../packages/edge/scripts/release.ts";
 
 const digest = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
@@ -117,11 +117,35 @@ export function verifiedRelease(json: string, sums: string, revision: string): R
   return prior;
 }
 
+/** Whether this workflow made the release on this branch from `revision`, as `FROM_MAIN` of edge.yml asks it. */
+function fromMain(tag: string, revision: string, sums: string) {
+  const makers = gh(
+    "api",
+    "repos/{owner}/{repo}/releases/tags/" + tag,
+    "--jq",
+    '[.author.login, .assets[].uploader.login] | unique | join(" ")',
+  );
+  if (makers.trim() !== "github-actions[bot]") throw new Error("Somebody else made " + tag);
+  const dir = mkdtempSync(join(tmpdir(), "kitshn-sums-"));
+  try {
+    const file = join(dir, "SHA256SUMS");
+    writeFileSync(file, sums);
+    gh(
+      ...["attestation", "verify", file, "-R", process.env.GITHUB_REPOSITORY!, "--deny-self-hosted-runners"],
+      ...["--cert-identity", "https://github.com/" + process.env.GITHUB_WORKFLOW_REF],
+      ...["--source-digest", revision],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function previous() {
   try {
     const download = (name: string, tag = "edge") => gh("release", "download", tag, "-p", name, "-O", "-");
     const sums = download("SHA256SUMS");
     const prior = verifiedRelease(download("release.json"), sums, tagRevision("edge"));
+    fromMain("edge", prior.revision, sums);
     // A rolling upload can stop after moving the tag or replacing just some files.
     const assets = (tag: string) =>
       JSON.parse(
@@ -138,6 +162,7 @@ function previous() {
     const original = assets(daemonTag);
     const originalSums = download("SHA256SUMS", daemonTag);
     const native = verifiedRelease(download("release.json", daemonTag), originalSums, prior.daemonRevision);
+    fromMain(daemonTag, prior.daemonRevision, originalSums);
     if (native.daemonRevision !== prior.daemonRevision || native.daemon !== prior.daemon)
       throw new Error("Daemon release disagrees with edge");
     for (const name of releaseFiles) {
@@ -196,5 +221,11 @@ if (import.meta.main) {
     else if (compare && !prior) summary.push("No verified release available. Build all components.");
     else if (process.env.FORCE === "true") summary.push("Full rebuild requested.");
     appendFileSync(process.env.GITHUB_STEP_SUMMARY!, summary.join("\n") + "\n");
-  } else throw new Error("Expected fingerprint or plan");
+  } else if (process.argv[2] === "sums") {
+    const dir = process.argv[3]!;
+    stampSums(
+      join(dir, "kitshn-edge.tar.gz"),
+      [...daemons, "kitshn.mjs"].map((name) => join(dir, name)),
+    );
+  } else throw new Error("Expected fingerprint, plan or sums");
 }
