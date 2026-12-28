@@ -389,12 +389,14 @@ export function demoKindAsks(now: number): AskView[] {
         headline: "Take the data of an app back to 20 Dec 2026, 10:05:00 UTC",
         lines: [
           line.change("Everything written in the app after 20 Dec 2026, 10:05:00 UTC leaves it."),
+          line.change("That is also what people write in it from now on, until this runs."),
           line.change("Undo brings that back for 30 days, with the calls that wait now."),
           line.change(
             "The app closes for up to half a minute. Access, address, release and settings stay as they are now.",
           ),
           line.change("What went out stays out. No mail or webhook goes out a second time."),
           line.change("Uploaded files are not part of it. A file that was deleted since then stays deleted."),
+          line.detail("Each approver confirms with a passkey."),
           line.final("After 30 days, what leaves the app now is gone for good."),
         ],
         undo: "call",
