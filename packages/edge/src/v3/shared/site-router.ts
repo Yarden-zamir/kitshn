@@ -7,6 +7,7 @@ import { dailyLimit } from "../plan-limit.ts";
 import { isSiteClosed } from "./site-closed.ts";
 import { atLeast, type CardId, type Level, type MemberId } from "@kitshn/core/client";
 import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
+import { decodeJwt } from "jose";
 import { createHash, type Hash } from "node:crypto";
 import { removePlace, type PlaceRemover } from "@kitshn/core/photo-place";
 import {
@@ -94,7 +95,12 @@ import {
   nestsDeeper,
 } from "@kitshn/core/active-site";
 import { accessLogout, forVisitor, pages } from "./visitor-page.ts";
-import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
+import {
+  ACCESS_JWT_HEADER,
+  LOGIN_STEP_COOKIE,
+  PASSKEY_STEP_COOKIE,
+  type ContentLogin,
+} from "./content-login.ts";
 import { readLimited } from "./read-limited.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./site-hooks.ts";
 import { SDK_SOURCE } from "./site-sdk.ts";
@@ -1606,9 +1612,12 @@ function sdk(request: Request): Response {
 const featureOff = (feature: ActiveFeature) =>
   fail(404, "not-found", `This site does not turn on ${feature} (site.configure).`);
 
-/** The host cookie of a passkey login, with the token and how many seconds it may live. */
-const passkeyCookie = (token: string, maxAge: number) =>
-  `${PASSKEY_STEP_COOKIE}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
+/** The host cookie of a login step, with the token and how many seconds it may live. */
+const hostCookie = (name: string, token: string, maxAge: number) =>
+  `${name}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
+/** The same for a login that the Worker verified. It lives no longer than its token. */
+const loginCookie = (name: string, { token, expiresAt }: ContentLogin) =>
+  hostCookie(name, token, Math.max(0, Math.floor(expiresAt - Date.now() / 1000)));
 
 /** Sends a person to the passkey login of the Site, and from there to `next`. */
 export const toPasskeyLogin = (next: string) =>
@@ -1626,13 +1635,24 @@ const passkeyNotReady = (request: Request, next: string, login: ContentLogin | n
     ),
     pages.passkeyNotReady(new URL(request.url), next, login?.email ?? null),
   );
-/** Back to `next` after a login. A verified passkey login goes along in the cookie of the host. */
+/**
+ * The login that Access just made on the plain path. `verified` can be an older passkey login of the same person, which
+ * has a cookie of its own already and can end sooner.
+ */
+function plainLogin(request: Request, verified: ContentLogin): ContentLogin {
+  const token = request.headers.get(ACCESS_JWT_HEADER);
+  if (!verified.passkey || token === null || token === verified.token) return verified;
+  return { ...verified, passkey: false, token, expiresAt: decodeJwt(token).exp ?? 0 };
+}
+
+/** Back to `next` after a login, which goes along in the cookie of the host. */
 function signedIn(next: string, verified: ContentLogin | null) {
   const headers = new Headers({ ...HEADERS, location: next });
-  if (verified?.passkey === true) {
-    const maxAge = Math.max(0, Math.floor(verified.expiresAt - Date.now() / 1000));
-    headers.append("set-cookie", passkeyCookie(verified.token, maxAge));
-  }
+  if (verified !== null)
+    headers.append(
+      "set-cookie",
+      loginCookie(verified.passkey ? PASSKEY_STEP_COOKIE : LOGIN_STEP_COOKIE, verified),
+    );
   return new Response(null, { status: 302, headers });
 }
 
@@ -1640,8 +1660,9 @@ function signedIn(next: string, verified: ContentLogin | null) {
  * `GET /_kitshn/login` and `/_kitshn/login/passkey` (K-415): Access guards each path for the Members of its app
  * (`siteLogins`) and lets them through once it has signed them in; the Worker then sends them back to `next`.
  * `/_kitshn/login` sends a caller on to the passkey path when only a passkey login helps them, so `kitshn.login()` works
- * on every site. The passkey app keeps its cookie on its own path, so the passkey path copies the passkey token that the
- * Worker verified to a host cookie that lives no longer than the token; the Worker checks it again on each request.
+ * on every site. Each path copies the token that the Worker verified to a host cookie that lives no longer than the token,
+ * and the Worker checks it again on each request. A public Site has no other proof: Access names nobody outside of these
+ * paths, and its own cookie is not bound to one host.
  */
 function login(request: Request, url: URL, site: Site, verified: ContentLogin | null): Response {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
@@ -1657,11 +1678,12 @@ function login(request: Request, url: URL, site: Site, verified: ContentLogin | 
     (passkeyRaises(site) || (!site.caller.signedIn && site.logins.passkey))
   )
     return passkeyNotReady(request, next, verified);
-  return signedIn(next, passkeyPath && site.caller.passkey ? verified : null);
+  if (passkeyPath) return signedIn(next, site.caller.passkey ? verified : null);
+  return signedIn(next, verified && plainLogin(request, verified));
 }
 
 /**
- * `GET /_kitshn/logout`: drops the passkey host cookie and the path-scoped `CF_Authorization` cookie of the passkey
+ * `GET /_kitshn/logout`: drops the host cookies of both logins and the path-scoped `CF_Authorization` cookie of the passkey
  * login app, then the Access logout ends the Access session of the host. A plain link works, and a forged one only
  * signs the visitor out. With `next`, Access comes back to that path of the Site, and so to its login.
  */
@@ -1673,7 +1695,8 @@ function logout(request: Request): Response {
   if (next === null) return fail(400, "invalid", "next is a path of this site.");
   const location = asked === null ? ACCESS_LOGOUT_PATH : accessLogout(url.origin, next);
   const headers = new Headers({ ...HEADERS, location });
-  headers.append("set-cookie", passkeyCookie("", 0));
+  for (const name of [PASSKEY_STEP_COOKIE, LOGIN_STEP_COOKIE])
+    headers.append("set-cookie", hostCookie(name, "", 0));
   if (browserContext(request))
     headers.append("set-cookie", `${RECOVERY_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
   headers.append(

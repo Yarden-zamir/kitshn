@@ -75,6 +75,7 @@ describe("cf-access", () => {
         teamDomain: TEAM,
         keys,
         audiences: { login: ["login-aud"], passkey: [] },
+        access: null,
         signedOutAt,
       });
     expect(await login(0)).toMatchObject({ email: "ann@example.com", passkey: false });

@@ -55,7 +55,9 @@ async function open(name: string, active: ActiveConfig = ACTIVE, everyone: "view
       new Request(`https://${host}${path}`, {
         method,
         headers: {
-          ...(who === null ? {} : { cookie: `CF_Authorization=${await accessToken(aud, { email: who })}` }),
+          ...(who === null
+            ? {}
+            : { cookie: `__Host-kitshn-login-token=${await accessToken(aud, { email: who })}` }),
           origin: `https://${host}`,
           "x-kitshn-requested": "1",
           "content-type": "application/json",

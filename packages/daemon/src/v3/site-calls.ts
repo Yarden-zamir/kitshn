@@ -46,7 +46,7 @@ const HEADERS = [
   TURNSTILE_HEADER,
   HOP_HEADER,
 ];
-const COOKIES = ["CF_Authorization", stepCookie("passkey"), stepCookie("login"), "__Host-kitshn-recovery"];
+const COOKIES = [stepCookie("passkey"), stepCookie("login"), "__Host-kitshn-recovery"];
 
 const away = (status: number, code: string, message: string) =>
   Response.json(

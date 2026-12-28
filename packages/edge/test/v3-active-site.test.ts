@@ -140,7 +140,10 @@ async function hostAud(host: string): Promise<string> {
 async function visit(host: string, path: string, who: Who, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   if (who !== null)
-    headers.set("cookie", `CF_Authorization=${await accessToken(await hostAud(host), { email: who })}`);
+    headers.set(
+      "cookie",
+      `__Host-kitshn-login-token=${await accessToken(await hostAud(host), { email: who })}`,
+    );
   return worker.fetch(new Request(`https://${host}${path}`, { ...init, headers }), v3Env);
 }
 
@@ -310,7 +313,7 @@ describe("a plain static site", () => {
     const other = await accessToken(aud, { email: "other@example.com" });
     const open = (token: string) =>
       worker.fetch(
-        new Request("https://" + host + "/", { headers: { cookie: "CF_Authorization=" + token } }),
+        new Request("https://" + host + "/", { headers: { cookie: "__Host-kitshn-login-token=" + token } }),
         v3Env,
       );
     const checked = async (name: string, input: object) => {
@@ -3241,7 +3244,7 @@ describe("an Active Site inbound webhook", () => {
     } as never);
     const { socket, messages } = await openLive(host, null);
     const cookie = async (email: string) => ({
-      cookie: `CF_Authorization=${await accessToken(await hostAud(host), { email })}`,
+      cookie: `__Host-kitshn-login-token=${await accessToken(await hostAud(host), { email })}`,
     });
     expect(await json(await inbound(host, "last", { sha: "abc" }, await cookie(emails.ana)))).toMatchObject({
       status: 200,
@@ -3653,7 +3656,12 @@ describe("the passkey login of an Active Site (K-415)", () => {
 
   const call = (host: string, path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
     worker.fetch(new Request(`https://${host}${path}`, { redirect: "manual", ...init, headers }), v3Env);
-  const cookie = async (aud: string, email: string, name = "CF_Authorization", issuedAt?: number) => ({
+  const cookie = async (
+    aud: string,
+    email: string,
+    name = "__Host-kitshn-login-token",
+    issuedAt?: number,
+  ) => ({
     cookie: `${name}=${await accessToken(aud, { email }, issuedAt === undefined ? {} : { issuedAt })}`,
   });
   const post = (
@@ -3771,7 +3779,7 @@ describe("the passkey login of an Active Site (K-415)", () => {
     // The audience decides, not the cookie name; and a passkey login wins over a newer plain one of the same person.
     expect(await meOf(host, await cookie(aud.passkey, dana))).toMatchObject({ level: "use" });
     const newerPlain = (
-      await cookie(await hostAud(host), dana, "CF_Authorization", Math.floor(Date.now() / 1000) + 30)
+      await cookie(await hostAud(host), dana, "__Host-kitshn-login-token", Math.floor(Date.now() / 1000) + 30)
     ).cookie;
     expect(await meOf(host, { cookie: `${step.cookie}; ${newerPlain}` })).toMatchObject({ level: "use" });
     // A signed-in passkey caller goes straight back from /_kitshn/login.
@@ -3813,7 +3821,7 @@ describe("the passkey login of an Active Site (K-415)", () => {
     const { host, dana, erin, aud } = await passkeySite("pk-switch");
     const now = Math.floor(Date.now() / 1000);
     const older = (await cookie(aud.passkey, dana, STEP, now - 60)).cookie;
-    const newer = (await cookie(await hostAud(host), erin, "CF_Authorization", now)).cookie;
+    const newer = (await cookie(await hostAud(host), erin, "__Host-kitshn-login-token", now)).cookie;
     expect(await meOf(host, { cookie: `${older}; ${newer}` })).toMatchObject({
       passkey: false,
       level: "view",
@@ -3821,8 +3829,8 @@ describe("the passkey login of an Active Site (K-415)", () => {
     expect((await meOf(host, { cookie: `${older}; ${newer}` }))["principalId"]).not.toBeNull();
     expect((await meOf(host, { cookie: older }))["passkey"]).toBe(true);
 
-    const danaFreshPlain = (await cookie(await hostAud(host), dana, "CF_Authorization", now)).cookie;
-    const erinMid = (await cookie(await hostAud(host), erin, "CF_Authorization", now - 30)).cookie;
+    const danaFreshPlain = (await cookie(await hostAud(host), dana, "__Host-kitshn-login-token", now)).cookie;
+    const erinMid = (await cookie(await hostAud(host), erin, "__Host-kitshn-login-token", now - 30)).cookie;
     // Order-independent: Dana's freshest token is newer than Erin's, so Dana keeps her passkey login regardless of order.
     for (const joined of [
       `${older}; ${erinMid}; ${danaFreshPlain}`,
@@ -3836,9 +3844,59 @@ describe("the passkey login of an Active Site (K-415)", () => {
     expect([out.status, out.headers.get("location")]).toEqual([302, "/cdn-cgi/access/logout"]);
     expect(out.headers.getSetCookie()).toEqual([
       `${STEP}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax`,
+      "__Host-kitshn-login-token=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax",
       "CF_Authorization=; Max-Age=0; Path=/_kitshn/login/passkey; Secure; HttpOnly; SameSite=Lax",
     ]);
     expect((await call(host, "/_kitshn/logout", {}, { method: "POST" })).status).toBe(405);
+  });
+
+  it("keeps a plain login in a host cookie, and takes it from there only", async () => {
+    const { host, dana, erin, aud } = await passkeySite("pk-plain", { plainOwner: true });
+    const now = Math.floor(Date.now() / 1000);
+    const token = await accessToken(await hostAud(host), { email: erin }, { issuedAt: now });
+    const back = await call(host, "/_kitshn/login?next=/room", { "cf-access-jwt-assertion": token });
+    expect([back.status, back.headers.get("location")]).toEqual([302, "/room"]);
+    const [set] = back.headers.getSetCookie();
+    expect(set).toMatch(
+      new RegExp(
+        `^__Host-kitshn-login-token=${token}; Max-Age=\\d+; Path=/; Secure; HttpOnly; SameSite=Lax$`,
+      ),
+    );
+    const own = set!.split(";")[0]!;
+    const mine = await meOf(host, { cookie: own });
+    expect(mine).toMatchObject({ signedIn: true, level: "view" });
+    // The cookie of Access itself counts for nobody on a public Site.
+    const other = await cookie(await hostAud(host), dana, "CF_Authorization", now + 30);
+    expect(await meOf(host, other)).toMatchObject({ signedIn: false });
+    const both = await meOf(host, { cookie: `${own}; ${other.cookie}` });
+    expect(both["principalId"]).toBe(mine["principalId"]);
+
+    // An older passkey login of the same person stays, and the new plain one gets a cookie of its own.
+    const passkey = await cookie(aud.passkey, dana, STEP, now - 60);
+    const plain = await accessToken(await hostAud(host), { email: dana }, { issuedAt: now });
+    const again = await call(host, "/_kitshn/login", { ...passkey, "cf-access-jwt-assertion": plain });
+    expect(again.headers.getSetCookie().map((each) => each.split(";")[0])).toEqual([
+      `__Host-kitshn-login-token=${plain}`,
+    ]);
+  });
+
+  it("is the person whom Access names in the header, whatever cookie comes along", async () => {
+    const { host, dana, erin, aud } = await passkeySite("pk-header", { plainOwner: true });
+    const now = Math.floor(Date.now() / 1000);
+    const header = {
+      "cf-access-jwt-assertion": await accessToken(await hostAud(host), { email: erin }, { issuedAt: now }),
+    };
+    const { principalId } = await meOf(host, header);
+    for (const name of [STEP, "__Host-kitshn-login-token", "CF_Authorization"]) {
+      const newer = await cookie(name === STEP ? aud.passkey : await hostAud(host), dana, name, now + 30);
+      expect((await meOf(host, { ...header, ...newer }))["principalId"], name).toBe(principalId);
+    }
+    // A passkey login of the same person still counts.
+    const plain = {
+      "cf-access-jwt-assertion": await accessToken(await hostAud(host), { email: dana }, { issuedAt: now }),
+    };
+    const passkey = await cookie(aud.passkey, dana, STEP, now - 60);
+    expect(await meOf(host, { ...plain, ...passkey })).toMatchObject({ passkey: true });
   });
 
   it("sends a plain login of a private site to the passkey path when only a passkey opens it", async () => {
@@ -4148,7 +4206,10 @@ describe("the SiteDO submission outbox", () => {
       host,
       "orders",
       { n: 2 },
-      { cookie: "CF_Authorization=" + (await accessToken(await hostAud(host), { email: emails.ana })) },
+      {
+        cookie:
+          "__Host-kitshn-login-token=" + (await accessToken(await hostAud(host), { email: emails.ana })),
+      },
     );
     expect(hook.status).toBe(201);
     const created = await op("site.rows_mutate", {
@@ -4566,7 +4627,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
       host,
       "last",
       { sha: "abc" },
-      { cookie: `CF_Authorization=${await accessToken(await hostAud(host), { email: eve! })}` },
+      { cookie: `__Host-kitshn-login-token=${await accessToken(await hostAud(host), { email: eve! })}` },
     );
     expect(await errorCode(call)).toEqual([403, "refused"]);
   });

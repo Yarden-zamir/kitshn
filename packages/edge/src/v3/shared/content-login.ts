@@ -3,11 +3,12 @@
 // them, and the daemon imports the routes, so this module needs no Worker runtime.
 
 /**
- * K-1004: the cookie where the v2 Worker kept the token of one login step of `pages.<zone>` or `files.<zone>`. An
- * Active Site keeps its passkey login token in the passkey one (`site-router.ts`).
+ * The cookie where a Site keeps the token of a login step (`site-router.ts`), as the v2 Worker did for `pages.<zone>` and
+ * `files.<zone>` (K-1004). Only the host itself can set a cookie with this prefix.
  */
 export const stepCookie = (step: "login" | "passkey") => `__Host-kitshn-${step}-token`;
 export const PASSKEY_STEP_COOKIE = stepCookie("passkey");
+export const LOGIN_STEP_COOKIE = stepCookie("login");
 
 /** A person that a content token proves. */
 export interface ContentLogin {
@@ -32,25 +33,29 @@ const cookieValues = (header: string | null, name: string) =>
     .map((part) => part.slice(name.length + 1));
 
 /**
- * The Access tokens of a site/content request: the header, the step cookies, then the session cookie. Content reads
- * (GET/HEAD) and CSRF-guarded Active Site writes (`shared/site-router.ts`) use these cookies.
+ * The Access tokens of a site/content request: the header, then the step cookies. Content reads (GET/HEAD) and
+ * CSRF-guarded Active Site writes (`shared/site-router.ts`) use these cookies. `library`: also the session cookie of
+ * Access. Only the two libraries read it, which take no writes. It is not bound to one host.
  */
-export function contentTokens(request: Request): string[] {
+export function contentTokens(request: Request, library = false): string[] {
   const header = request.headers.get(ACCESS_JWT_HEADER);
   const cookies = request.headers.get("cookie");
   return [
     ...(header ? [header] : []),
-    ...[stepCookie("passkey"), stepCookie("login"), "CF_Authorization"].flatMap((name) =>
+    ...[PASSKEY_STEP_COOKIE, LOGIN_STEP_COOKIE, ...(library ? ["CF_Authorization"] : [])].flatMap((name) =>
       cookieValues(cookies, name),
     ),
   ].filter((token) => token !== "");
 }
 
 /**
- * The login that counts, whatever the order of the tokens: the person with the newest token (so a stale passkey cookie of
- * one person never outranks a fresh login of another), and for that person a passkey login before a plain one (K-1004).
+ * The login that counts, whatever the order of the tokens: the person whom Access named in the header of this request
+ * (`access`), else the person with the newest token (so a stale passkey cookie of one person never outranks a fresh login
+ * of another), and for that person a passkey login before a plain one (K-1004).
  */
-export function bestLogin(logins: readonly ContentLogin[]): ContentLogin | null {
+export function bestLogin(all: readonly ContentLogin[], access: string | null): ContentLogin | null {
+  const named = all.find(({ token }) => token === access);
+  const logins = named ? all.filter(({ email }) => email === named.email) : all;
   const byEmail = new Map<string, { newest: number; best: ContentLogin }>();
   for (const visitor of logins) {
     const seen = byEmail.get(visitor.email);

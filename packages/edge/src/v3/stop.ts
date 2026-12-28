@@ -28,7 +28,9 @@ export async function stopRoute(
   if (prior === undefined)
     return new Response("Could not check public pages. Reload to try again.", { status: 503 });
   const value = prior?.value;
-  const viewer = await verifyContentLogin([request.headers.get(ACCESS_JWT_HEADER) ?? ""], {
+  const access = request.headers.get(ACCESS_JWT_HEADER) ?? "";
+  const viewer = await verifyContentLogin([access], {
+    access,
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     keys,
     audiences: { login, passkey: [] },
