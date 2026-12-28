@@ -28,3 +28,15 @@ export const MAX_BUNDLE_BYTES = 256 * 1024 * 1024;
  * memory while it uploads it. Cloudflare takes 64 MiB.
  */
 export const MAX_MODULE_CHARS = 10 * 1024 * 1024;
+
+/**
+ * The largest JSON input of one call by somebody who signed in. It fits an import of a Site (16 MiB) and the module of a
+ * Worker app with its list of files. A file goes as raw bytes and has limits of its own.
+ */
+export const MAX_CALL_BYTES = 32 * 1024 * 1024;
+/** The same for a call without a login (`/public/op`). It fits a row or a key of a Site of the largest size. */
+export const MAX_PUBLIC_CALL_BYTES = 1024 * 1024;
+/** A code and the public key of the computer that joins with it. */
+export const MAX_JOIN_BYTES = 8 * 1024;
+/** What a page or a program sends to one of the small routes of the map, such as muting a warning. */
+export const MAX_SMALL_BODY_BYTES = 64 * 1024;
