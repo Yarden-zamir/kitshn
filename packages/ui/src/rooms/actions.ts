@@ -314,9 +314,11 @@ export function approvalText(
   const why =
     ended.why === "pause"
       ? "kitshn was paused"
-      : ended.why === "end"
-        ? `${who ?? "somebody"} ended it`
-        : "a share that it rests on changed or ended";
+      : ended.why === "off"
+        ? "combined approvals were turned off"
+        : ended.why === "end"
+          ? `${who ?? "somebody"} ended it`
+          : "a share that it rests on changed or ended";
   return `On ${dayOf(ended.at)}, ${why}. ${words.over}`;
 }
 

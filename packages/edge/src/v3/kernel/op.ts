@@ -334,7 +334,7 @@ import {
 import { keyUse } from "./terminal-page.ts";
 import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
 import { keepApprovals } from "./ask-keep.ts";
-import { endOpen } from "./pause-end.ts";
+import { endOpen, TURNED_OFF } from "./pause-end.ts";
 import type { DeployRequests } from "./operation-requests.ts";
 import { lookEnds, openLooks } from "./looks.ts";
 import { approversOf as whoApproved, endStanding, holdsNeed, standingBy, type Approved } from "./standing.ts";
@@ -4729,6 +4729,31 @@ const takeBackRefused = (refusal: Refusal, askId: AskId) =>
     ? new OpFailure("not-found", `No Ask ${askId}.`)
     : refused(refusal, refusal.reason === "request-closed" ? "invalid" : "refused");
 
+/** While combined approvals are off, their requests are over. Whoever asked or was asked hears that. */
+export function noAsk(sql: SqlStorage, askId: AskId, memberId: MemberId): OpFailure {
+  const [over] =
+    store.identityEnabled(sql) && !identitySwitchedOn(sql) && memberId !== EVERYONE_MEMBER_ID
+      ? sql
+          .exec<{ closed: "denied" | "cancelled" | "expired" | "stale" | "consumed" | null; off: number }>(
+            `SELECT closed, coalesce(json_extract(r.projection,'$.why')=?3, 0) AS off
+              FROM request_parents p LEFT JOIN request_operation_refs r ON r.parent=p.id
+              WHERE id=?1 AND (caller=?2 OR EXISTS
+                (SELECT 1 FROM json_each(r.projection,'$.review.readers') e WHERE e.value=?2))`,
+            askId,
+            memberId,
+            TURNED_OFF,
+          )
+          .toArray()
+      : [];
+  // One that ran or ended before keeps its own end, or somebody would do the same again.
+  return over
+    ? refused(
+        { reason: "request-closed", state: over.closed === null || over.off === 1 ? "off" : over.closed },
+        "invalid",
+      )
+    : new OpFailure("not-found", `No Ask ${askId}.`);
+}
+
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
   const ask = store.getAsk(sql, askId);
   if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
@@ -5805,7 +5830,7 @@ const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
 function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
-  if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  if (ask === null) throw noAsk(sql, askId, caller.memberId);
   // Every visitor with no login is `everyone`, so none of them owns an Ask that `everyone` made.
   if (ask.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
     throw refused({ reason: "not-your-request" });
@@ -6019,7 +6044,7 @@ function readAsk(
     (ask.caller === caller.memberId ||
       readsAsk(graph, ask, caller.memberId, now) ||
       holdsTopRoom(graph, caller.memberId, "ask.read", now));
-  if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  if (!reads) throw noAsk(sql, askId, caller.memberId);
   const spec = decodeSpec(ask.spec);
   const decision = decisionDetails(graph, ask, spec, caller.memberId, now);
   const own = ownRequest(ask, spec, caller.memberId);

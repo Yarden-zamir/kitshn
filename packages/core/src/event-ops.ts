@@ -216,7 +216,7 @@ const SubscriptionView = Schema.Struct({
       ended: Schema.NullOr(
         Schema.Struct({
           at: Time,
-          why: Schema.Literals(["pause", "share", "end", "copy"]),
+          why: Schema.Literals(["pause", "off", "share", "end", "copy"]),
           by: Schema.optionalKey(Schema.String),
         }),
       ),

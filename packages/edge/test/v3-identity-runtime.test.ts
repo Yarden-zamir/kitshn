@@ -2536,9 +2536,10 @@ describe("a person whose share needs a passkey, at a command line", () => {
     const { sql, login } = f;
     putCard(sql, card("app", { roomId: "garden" }));
     putWire(sql, { ...owner, id: "sam", targetId: "garden", who: "sam", needsPasskey: true });
-    const terminal = await login("sam");
-    // Its own sign-in, so that signing the terminal out leaves the phone.
-    const phone = await login("sam", true, 5, Date.now() - 1000);
+    // Another sign-in than the terminal, so that signing that one out leaves the phone. A login counts in whole seconds.
+    const at = Date.now();
+    const terminal = await login("sam", false, 5, at);
+    const phone = await login("sam", true, 5, at - 1000);
     const call = async (name: string, body: object, parent?: string, from = terminal) =>
       (await from.op(name, body, parent, crypto.randomUUID())).json<Answer>();
     /** The passkey prompt on the phone. */

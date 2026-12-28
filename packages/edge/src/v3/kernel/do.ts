@@ -553,6 +553,7 @@ import {
   type PluginCaller,
   startGoesOn,
   ownRepoOf,
+  noAsk,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -926,6 +927,17 @@ const siteOpError = (httpStatus: number, code: string, message: string): SiteOpA
   code,
   message,
 });
+
+/**
+ * A heartbeat of a run that goes on. At most it moves the end of its lease to later, so nothing is due earlier than
+ * before. Each machine sends one every 30 seconds, and to plan the alarm reads about 35 rows.
+ */
+const keepsLease = (name: string, input: unknown, data: unknown) =>
+  name === "deliveries.heartbeat" &&
+  isRecord(data) &&
+  data["status"] === "ok" &&
+  // The check at GitHub says that the machine still gets the code, and the alarm sends that.
+  !(isRecord(input) && input["gettingCode"] !== undefined);
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
@@ -7023,8 +7035,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ask === null ||
         memberId === EVERYONE_MEMBER_ID ||
         (ask.caller !== memberId && !readsAsk(graph, ask, memberId, now))
-      )
-        return error(404, "not-found", "No such Ask.");
+      ) {
+        const missing = noAsk(sql, askId as AskId, memberId as MemberId);
+        return missing.code === "not-found"
+          ? error(404, "not-found", "No such Ask.")
+          : error(410, missing.code, missing.message);
+      }
       const newer = newerRequest(sql, ask);
       const why = askReason(sql, graph, ask, now);
       return Response.json(
@@ -7798,7 +7814,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (outcome.events.some(({ event }) => event.type !== "ask.used") ||
         (tracks(name, { registry }) && !unchanged(outcome.result.data)) ||
         (name.startsWith("release.") && name !== "release.upload" && !registry.ops.get(name)?.op.read) ||
-        (isEventOpName(name) && !eventOps[name].read))
+        (isEventOpName(name) && !eventOps[name].read && !keepsLease(name, input, outcome.result.data)))
     ) {
       if (startsDeliveries(name, outcome.result.data) || recipeCapabilityDropped) this.deliveriesDue();
       // End takes the address of a local port away as well.

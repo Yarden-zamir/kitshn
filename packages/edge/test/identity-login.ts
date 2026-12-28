@@ -139,8 +139,11 @@ export async function fixture(state: DurableObjectState) {
         "x-kitshn-request-id": request,
         ...(parent ? { "x-kitshn-request-parent": parent } : {}),
       });
-    const inbox = async (opened?: string) =>
-      (await (await post("inbox", { opened })).json<{ requests: RequestView[] }>()).requests;
+    const inbox = async (opened?: string) => {
+      const answer = await (await post("inbox", { opened })).json<{ requests?: RequestView[] }>();
+      if (!answer.requests) throw new Error(`The Inbox of ${id} answers ${JSON.stringify(answer)}`);
+      return answer.requests;
+    };
     async function action(requestId: string, action: "approve" | "deny" | "verify") {
       const view = (await inbox(requestId)).find((v) => v.id === requestId)!;
       const row = view.rows.find((r) => r.actions.includes(action))!;

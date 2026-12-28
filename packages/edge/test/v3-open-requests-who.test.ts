@@ -111,8 +111,14 @@ describe("the list", () => {
     f.changed();
     const { askId } = await rename(f, "Orchard");
     f.flags.enabled = false;
-    // Off: as if it had never been there.
-    expect((await f.page("bot", askId!)).status).toBe(404);
+    // Off: whoever asked hears why it is over. To anybody else it was never there.
+    const over = await f.page("bot", askId!);
+    expect([over.status, JSON.stringify(await over.json())]).toEqual([
+      410,
+      expect.stringContaining("Somebody turned combined approvals off"),
+    ]);
+    f.grant("shed", "kim", { id: "elsewhere", level: "view" });
+    expect((await f.page("kim", askId!)).status).toBe(404);
     expect(ids((await f.op("bot", "state.read", {})).data.myAsks)).toEqual([]);
     f.sql.exec("DELETE FROM wires WHERE who IN ('sam','bot')");
     await f.op("owner", "member.delete", { memberId: "sam" });

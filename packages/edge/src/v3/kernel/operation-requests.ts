@@ -1189,6 +1189,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       const copy = row && operationReference(sql, id);
       return (
         !!copy &&
+        !copy.ended &&
         currentIdentity(sql, projectIdentity(caller)) !== null &&
         row.closed === "consumed" &&
         row.at! > sessions.now() - COPY_READ_MS &&

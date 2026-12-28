@@ -4,9 +4,12 @@
 // it, because it has to work at the daily limit too.
 import { LOOK_MS } from "@kitshn/core";
 import { STANDING } from "../db/identity-migration.ts";
-import { identityEnabled } from "../db/store.ts";
+import { getAsk, identityEnabled } from "../db/store.ts";
 import { endCodes } from "./join.ts";
+import { COPY_OP } from "./operation-references.ts";
 import type { StandingEnd } from "./standing.ts";
+
+export const TURNED_OFF = "Somebody turned combined approvals off.";
 
 /**
  * Runs in the transaction of Resume, while the mode still says that kitshn is paused. Whole tables at once, because a
@@ -36,12 +39,18 @@ export function endOpen(sql: SqlStorage, now: number): void {
   // A code that needed no approval waited, and works again.
   endCodes(sql, now, ({ request }) => request !== undefined);
   // Also while combined approvals are off, or their requests would come back with them.
-  if (!identityEnabled(sql)) return;
+  if (identityEnabled(sql)) endRequests(sql, now, "pause");
+}
+
+/** Ends what one person approved or several, for good: requests, looks, terminals, codes and what runs by itself. */
+export function endRequests(sql: SqlStorage, now: number, why: "pause" | "off"): void {
+  // An ordinary request keeps its code.
+  if (why === "off") endCodes(sql, now, ({ request }) => request !== undefined && !getAsk(sql, request));
   // What runs by itself on approvals.
   sql.exec(
     `UPDATE request_operation_refs SET projection=json_set(projection,'$.standsUntil',json(?))
       WHERE ${STANDING} AND json_type(projection,'$.standsUntil') IS NULL`,
-    JSON.stringify({ at: now, why: "pause" } satisfies StandingEnd),
+    JSON.stringify({ at: now, why } satisfies StandingEnd),
   );
   // The time of each look is over. `endLooks` closes what it opened, right after this.
   sql.exec(
@@ -55,9 +64,24 @@ export function endOpen(sql: SqlStorage, now: number): void {
   sql.exec(
     "DELETE FROM request_prompts WHERE parent IN (SELECT id FROM request_parents WHERE closed IS NULL)",
   );
+  // Whoever read a stored value or a copy of a Site on approvals asks again before they read more.
+  sql.exec(
+    "UPDATE request_operation_refs SET projection=json_remove(projection,'$.values') WHERE json_type(projection,'$.values') IS NOT NULL",
+  );
+  sql.exec(
+    "UPDATE request_operation_refs SET projection=json_set(projection,'$.ended',json('true')) WHERE json_extract(projection,'$.review.op')=?",
+    COPY_OP,
+  );
+  if (why === "off")
+    sql.exec(
+      `UPDATE request_operation_refs SET projection=json_set(projection,'$.why',?)
+        WHERE parent IN (SELECT id FROM request_parents WHERE closed IS NULL)`,
+      TURNED_OFF,
+    );
   sql.exec(
     `UPDATE request_parents SET closed='stale', closed_at=?, attempt=NULL,
-      frozen=json_set(frozen,'$.endedByPause',json('true')) WHERE closed IS NULL`,
+      frozen=iif(?, json_set(frozen,'$.endedByPause',json('true')), frozen) WHERE closed IS NULL`,
     now,
+    why === "pause" ? 1 : 0,
   );
 }

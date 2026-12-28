@@ -35,7 +35,7 @@ export const whenOf = ({ schedule, trigger }: RecipeAction) =>
 export interface StandingEnd {
   readonly at: number;
   /** `copy`: kitshn came back from a copy, which holds no requests. */
-  readonly why: "pause" | "share" | "end" | "copy";
+  readonly why: "pause" | "off" | "share" | "end" | "copy";
   readonly by?: MemberId;
 }
 
