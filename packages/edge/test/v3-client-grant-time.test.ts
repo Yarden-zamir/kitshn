@@ -143,12 +143,15 @@ describe("the request", () => {
     const app = await begin(f);
     await app.grant((await app.preview()).review);
     const count = async () => {
-      // The first look of a login is counted elsewhere.
-      await app.askId();
+      const looks = async () => {
+        await app.askId();
+        await app.preview();
+        return (await app.status()).state;
+      };
+      // The first look of a login writes, and so does the first call of each operation in a day (UTC).
+      await looks();
       const before = totalChanges(f.sql);
-      const { state } = await app.status();
-      await app.askId();
-      await app.preview();
+      const state = await looks();
       return [state, totalChanges(f.sql) - before];
     };
     const seen = [await count()];
