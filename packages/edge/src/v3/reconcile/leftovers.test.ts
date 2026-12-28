@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { CfApiError } from "./engine.ts";
 import { closeLeftovers, LEFTOVERS_PER_RUN } from "./leftovers.ts";
 import type { AccessAppListing } from "./plan.ts";
 import { FakeCloudflare } from "./testkit.ts";
@@ -34,7 +35,13 @@ it("takes the policies and sessions of each application that nobody knows, and l
     app("pages.example.com/login"),
     app("corp.example.com", { name: "Corp" }),
   ];
-  expect(await run(cf)).toEqual({ closed: ["later.example.com", "open.example.com"], done: true });
+  expect(await run(cf)).toEqual({
+    closed: ["later.example.com", "open.example.com"],
+    failed: [],
+    done: true,
+    error: null,
+    open: [],
+  });
   expect(cf.take()).toEqual(["put access_app", "revoke", "put access_app", "revoke"]);
 });
 
@@ -53,21 +60,96 @@ it("goes on where a run stopped, and ends the sessions also when that failed the
   cf.accessApps = names.map((name) => app(name));
   cf.fail((call) => call.op === "revoke" && call.id === "id-a0.example.com", 500);
   const first = await run(cf);
-  expect(first).toEqual({ closed: names.slice(1, LEFTOVERS_PER_RUN), done: false });
+  // It closed others, so the next run comes soon. It begins with the one that nobody tried.
+  expect(first).toEqual({
+    closed: names.slice(1, LEFTOVERS_PER_RUN),
+    failed: ["a0.example.com"],
+    done: false,
+    error: null,
+    open: ["a0.example.com", "a4.example.com"],
+  });
   cf.heal();
   cf.take();
   // What Cloudflare holds since the first run.
   cf.accessApps = names.map((name, i) => app(name, i < LEFTOVERS_PER_RUN ? { policies: [] } : {}));
-  const second = await run(cf, { closed: first.closed });
+  const second = await run(cf, first);
   expect(second.done).toBe(true);
   expect([...second.closed].sort()).toEqual(names);
-  expect(cf.take()).toEqual(["revoke", "put access_app", "revoke"]);
+  expect(cf.take()).toEqual(["put access_app", "revoke", "revoke"]);
 });
 
 it("is not done while Cloudflare does not answer", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const cf = new FakeCloudflare();
-  const { CfApiError } = await import("./engine.ts");
   vi.spyOn(cf, "listAccessApps").mockRejectedValue(new CfApiError(500, "down"));
-  expect(await run(cf)).toEqual({ closed: [], done: false });
+  expect(await run(cf)).toEqual({
+    closed: [],
+    failed: [],
+    done: false,
+    error: expect.any(CfApiError),
+    open: null,
+  });
+});
+
+it("names the hosts of the ones that Cloudflare does not let it close, and does not go on for them alone", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const cf = new FakeCloudflare();
+  cf.accessApps = [
+    app("A.example.com/login", { self_hosted_domains: ["a.example.com/login", "b.example.com"] }),
+    app("c.example.com"),
+  ];
+  cf.fail((call) => call.op === "put" && call.id === "id-A.example.com/login", 403);
+  const refused = expect.objectContaining({ status: 403 }) as unknown;
+  expect(await run(cf)).toEqual({
+    closed: ["c.example.com"],
+    failed: ["a.example.com/login"],
+    done: false,
+    error: refused,
+    open: ["a.example.com", "b.example.com"],
+  });
+  // A `*` can stand for any host.
+  cf.accessApps = [app("c.example.com/path"), app("*.example.com")];
+  cf.fail((call) => call.op === "put", 403);
+  expect(await run(cf)).toMatchObject({ done: false, error: refused, open: null });
+});
+
+it("tries each of many before it waits, and then the one that failed longest ago first", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const cf = new FakeCloudflare();
+  const names = Array.from({ length: 2 * LEFTOVERS_PER_RUN + 1 }, (_, i) => `a${i}.example.com`);
+  cf.accessApps = names.map((name) => app(name));
+  cf.fail((call) => call.op === "put", 403);
+  const tried = () =>
+    cf.calls
+      .splice(0)
+      .flatMap((call) => ("id" in call && call.op === "put" ? [call.id!.replace("id-", "")] : []));
+  let last = await run(cf);
+  const waits = [last.error !== null];
+  const order = [tried()];
+  for (let more = 0; more < 3; more++) {
+    last = await run(cf, last);
+    waits.push(last.error !== null);
+    order.push(tried());
+    // Every host of them can still be open, and no other one.
+    expect([...last.open!].sort()).toEqual(names);
+  }
+  // Soon until each had its turn. From then on the failure counts, and the run after it takes others.
+  expect(waits).toEqual([false, false, true, true]);
+  expect(order).toEqual([
+    names.slice(0, 4),
+    names.slice(4, 8),
+    [names[8], ...names.slice(0, 3)],
+    names.slice(3, 7),
+  ]);
+  // Cloudflare takes them now: each run goes on soon, until all are closed.
+  cf.heal();
+  const runs: boolean[] = [];
+  while (!last.done) {
+    last = await run(cf, last);
+    runs.push(last.error === null);
+    expect(tried().length).toBeLessThanOrEqual(LEFTOVERS_PER_RUN);
+  }
+  expect(runs).toEqual([true, true, true]);
+  expect([...last.closed].sort()).toEqual(names);
+  expect(last.failed).toEqual([]);
 });

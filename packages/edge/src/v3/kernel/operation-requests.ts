@@ -373,7 +373,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
-        const asked = theirs.length > 0 ? scope.readers(caller, theirs, s.now()) : null;
+        /** As the call looked for them (`readers` of `deployRequests`). */
+        const find = (needs: readonly Requirement[]) =>
+          scope.readers(caller, needs, s.now(), undefined, undefined, undefined, !instead.verifies);
+        const asked = theirs.length > 0 ? find(theirs) : null;
         if (!asked) return null;
         // Whoever calls stands there if they have to verify.
         const people = [...new Set(asked)].filter((id) => id !== caller);
@@ -382,8 +385,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         if (who === null ? people.length === 1 : people.join() !== who) return null;
         const able = (they: Instead) => scope.givers(caller, spec.requirements, they, s.now()).length > 0;
         if (who !== null && instead.passes && able({ who, needs: gaps })) return null;
-        const ask = (needs: readonly Requirement[]) =>
-          (scope.readers(caller, needs, s.now()) ?? []).filter((id) => id !== caller);
+        const ask = (needs: readonly Requirement[]) => (find(needs) ?? []).filter((id) => id !== caller);
         if (instead.passes && giveTogether(ask, graph, caller, spec.requirements, s.now())) return null;
       } else if (!started && instead) {
         const { requirements, share, gains } = spec;
@@ -1039,7 +1041,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     ) {
       const now = sessions.now();
       const { givers, owners } = requests();
-      const able = (option: Option, instead: Instead) => {
+      const able = (option: Option, whom: Instead) => {
+        const instead = session ? { ...whom, verifies: true as const } : whom;
         const leaves = givers(caller, option.needs, instead, now, !session);
         return leaves.length > 0 ? { ...option, instead, leaves } : null;
       };

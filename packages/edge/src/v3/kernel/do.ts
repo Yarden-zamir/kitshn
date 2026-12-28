@@ -190,6 +190,7 @@ import {
   type UsageAnalyticsConfig,
   type UsageTag,
 } from "./usage.ts";
+import { hookClientKey, hookTokenSecret, pruneForgotten } from "./forgotten.ts";
 import * as store from "../db/store.ts";
 import type { GoBackReply, GoBackStep } from "../site/go-back.ts";
 import { CHANGES_TIME, type SiteTime } from "../plugins/site-time.ts";
@@ -350,11 +351,14 @@ import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../ki
 import {
   needsAccessRevocation,
   addressWaits,
+  leftoverWaits,
   reconcileCloudflare,
   RELAY_TOKEN_NAME,
   relayServiceToken,
   type AccountApi,
   type CloudflareConfig,
+  cfWaits,
+  endCfWaits,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
 import { projectionImpact } from "./projections.ts";
@@ -691,14 +695,6 @@ interface TabAttachment {
 const SSH_CA_SECRET = "ssh-ca";
 /** The name of the sealed Access service token of the session relay in the `secrets` table. */
 const RELAY_TOKEN_SECRET = "session-relay-token";
-/**
- * K-414: the name of the sealed hook token of one card in the `secrets` table. Sealed like the relay token, never in
- * `plugin_kv` or a copy of kitshn.
- */
-const hookTokenSecret = (cardId: string) => `site-hook-token:${cardId}`;
-/** The `meta` key of the client id of `hookTokenSecret`. */
-const hookClientKey = (cardId: string) => `site-hook-client:${cardId}` as const;
-
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
 type RelayToken = typeof RelayToken.Type;
@@ -6218,7 +6214,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     const address = addressWaits(sql, graph, this.cloudflare(), now);
     const sessions = this.sessionWaits(graph);
-    const releases = unconfirmedLive ? unconfirmedWaits(sql, graph, now, pauseModeOf(sql) !== "off") : null;
+    const failures = cfWaits(sql);
+    const { leftovers } = failures;
+    const old = leftoverWaits(graph, failures);
+    const releases = unconfirmedLive
+      ? unconfirmedWaits(
+          sql,
+          graph,
+          now,
+          pauseModeOf(sql) !== "off",
+          leftovers ? (leftovers.open ?? null) : [],
+        )
+      : null;
     const files = this.events().missedFiles(graph, viewer, now, cards);
     const settings = store.waitingSettings(sql).flatMap((row) => {
       const what = shown.has(row.cardId) ? saysNotTaken(row) : null;
@@ -6241,10 +6248,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ),
       ...(files.length > 0 && { files }),
       ...(settings.length > 0 && { settings: Object.fromEntries(settings) }),
-      ...((address || sessions.length > 0 || releases?.size) && {
+      ...((address || sessions.length > 0 || releases?.size || old.size > 0) && {
         // What Cloudflare refuses about the name of a page says more than that its address is not confirmed.
         address: Object.fromEntries(
-          [...(releases ?? []), ...(address ?? []), ...sessions].filter(([id]) => shown.has(id)),
+          [...old, ...(releases ?? []), ...(address ?? []), ...sessions].filter(([id]) => shown.has(id)),
         ),
       }),
     };
@@ -8207,6 +8214,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.alarmSettings = digest(
       JSON.stringify([
         this.deployment()?.version,
+        // Another secret, such as the token for Cloudflare, makes another deployment of the same version.
+        this.deployment()?.id,
         Object.keys(this.env ?? {}).sort(),
         this.backupKey() !== null,
         account,
@@ -8240,7 +8249,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
     }
     // A new version of kitshn can finish what the one before left, so it looks at once.
-    if (settings !== this.alarmSettings && unconfirmed(sql).length > 0) return this.scheduleAlarm(Date.now());
+    // So does one with another token for Cloudflare, which can end what Cloudflare refused.
+    if (settings !== this.alarmSettings && (endCfWaits(sql, Date.now()) || unconfirmed(sql).length > 0))
+      return this.scheduleAlarm(Date.now());
     // Only repair needs to rediscover provider waits. A full run supplies its
     // retries directly, and a normal wake already has their promised deadline.
     let repairBy = Number.isFinite(by) ? by : Infinity;
@@ -8251,6 +8262,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         )
         .toArray()[0];
       if (retry) repairBy = Math.min(repairBy, retry.retry_at);
+      for (const wait of Object.values(cfWaits(sql))) repairBy = Math.min(repairBy, wait.retryAt);
       if (account && (config.zoneId || config.extraZones?.length || this.addedZones().length))
         for (const wait of Object.values(this.tokenWaits())) repairBy = Math.min(repairBy, wait.retryAt);
     }
@@ -8456,8 +8468,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const hookTokenIds = publishing
       ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
       : new Map<CardId, string>();
-    const waits = () =>
-      JSON.stringify([...(addressWaits(sql, graph, config, now) ?? []), ...this.sessionWaits(graph)]);
+    const waits = () => {
+      const { leftovers } = cfWaits(sql);
+      return JSON.stringify([
+        ...(addressWaits(sql, graph, config, now) ?? []),
+        ...this.sessionWaits(graph),
+        // It can hold any card then.
+        leftovers && (leftovers.open ?? "any"),
+      ]);
+    };
     const waited = waits();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
@@ -8711,7 +8730,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       try {
         this.ctx.storage.transactionSync(() => {
           endOldStarts(this.ctx.storage.sql, now);
-          store.pruneHistory(this.ctx.storage.sql, now, () => prunePresses(this.ctx.storage.sql, now));
+          store.pruneHistory(this.ctx.storage.sql, now, () => {
+            prunePresses(this.ctx.storage.sql, now);
+            pruneForgotten(this.ctx.storage.sql, now);
+          });
         });
       } catch (error) {
         console.error("v3 History retention failed", error);

@@ -166,6 +166,30 @@ scenario("an approver whose own share needs a passkey verifies too", async (f) =
   await pending(f, send, id);
 });
 
+describe("somebody with a login, who has a share that asks jo beside one that needs a passkey", () => {
+  for (const [asks, passkey] of [
+    ["a", "b"],
+    ["b", "a"],
+  ] as const)
+    scenario(
+      `an owner is asked for a new app that jo cannot give whole, ${passkey} is the passkey`,
+      async (f) => {
+        f.unshare();
+        f.grant("garden", "kim", { id: asks, asks: "jo" });
+        f.grant("garden", "kim", { id: passkey, needsPasskey: true });
+        f.changed();
+        const input = { cardId: "web", key: "app", driver: "site", suggest: { room: "Garden" } };
+        const send = () => f.own("kim", "deploy.ensure_card", { ...input, hostnames: ["web.example.com"] });
+        const asked = await send();
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, identityRequest: true });
+        const labels = (await f.view("kim", asked.askId!))!.rows.map(({ label }) => label);
+        expect(labels).toContain("an owner");
+        expect((await send()).askId).toBe(asked.askId);
+        expect(f.requests()).toEqual([null]);
+      },
+    );
+});
+
 describe("somebody without a login", () => {
   for (const share of Object.keys(SHARES))
     byRun(`a repository, ${share}: hears at once that it does not go, and no request opens`, async (f) => {
