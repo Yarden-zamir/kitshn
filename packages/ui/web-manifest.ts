@@ -25,10 +25,21 @@ export const manifest = () => ({
   icons: [icon("icon-192", 192, "any"), icon("icon-512", 512, "any"), icon("maskable-512", 512, "maskable")],
 });
 
-/** The tags of `index.html`. A browser asks for a manifest without the login unless the link says otherwise. */
+/**
+ * The tags of `index.html`, at the end of the head: the charset has to stand in its first 1024 bytes. A browser asks for
+ * a manifest without the login unless the link says otherwise.
+ */
 export const installTags = () => [
-  { tag: "link", attrs: { rel: "manifest", href: PATH, crossorigin: "use-credentials" } },
-  { tag: "link", attrs: { rel: "apple-touch-icon", sizes: "180x180", href: png("apple-180") } },
+  {
+    tag: "link",
+    injectTo: "head" as const,
+    attrs: { rel: "manifest", href: PATH, crossorigin: "use-credentials" },
+  },
+  {
+    tag: "link",
+    injectTo: "head" as const,
+    attrs: { rel: "apple-touch-icon", sizes: "180x180", href: png("apple-180") },
+  },
 ];
 
 export function webManifest(): Plugin {

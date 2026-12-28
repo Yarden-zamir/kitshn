@@ -4,13 +4,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import { watchInstall } from "../lib/install.ts";
 import { demoPanelsSource } from "./demo.ts";
 import { SettingsPanel } from "./SettingsPanel.tsx";
+import type { PanelsSource } from "./source.ts";
 
 watchInstall();
+const source: PanelsSource = {
+  ...demoPanelsSource({ wait: async () => {}, graph: () => ({}) as never, changes: () => [] }),
+  push: async () => ({ vapidPublicKey: "BKey", devices: [] }),
+};
 const settings = () =>
   render(
     <SettingsPanel
       demo
-      source={demoPanelsSource({ now: 0 })}
+      source={source}
       admin={false}
       owner={false}
       canSwitchIdentity={false}

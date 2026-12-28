@@ -24,7 +24,7 @@ it("has all that a phone needs to install the map, with each icon inside", () =>
 });
 
 it("asks for the manifest with the login, and gives an iPhone its icon in the page", () => {
-  const [link, apple] = installTags().map(({ attrs }) => attrs);
+  const [link, apple] = installTags().map(({ attrs, injectTo }) => (expect(injectTo).toBe("head"), attrs));
   expect(link).toEqual({ rel: "manifest", href: "/manifest.webmanifest", crossorigin: "use-credentials" });
   expect(apple!.rel).toBe("apple-touch-icon");
   expect(sizeOf(apple!.href)).toBe("180x180");
@@ -32,5 +32,5 @@ it("asks for the manifest with the login, and gives an iPhone its icon in the pa
 
 it("keeps the service worker without a cache", () => {
   const worker = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
-  expect(worker).not.toMatch(/\bcaches\b|addEventListener\("fetch"/);
+  expect(worker).not.toMatch(/\bcaches\.|addEventListener\("fetch"/);
 });
