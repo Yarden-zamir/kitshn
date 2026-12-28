@@ -1617,7 +1617,7 @@ test("production guide waits for bootstrap publication while PR previews and cle
   const guide = readFileSync(join(root, "site/install/index.html"), "utf8");
   const build = readFileSync(join(root, ".github/workflows/edge.yml"), "utf8");
   for (const name of ["kitshn-install.sh", "kitshn-install.ps1"]) {
-    expect(guide).toContain(release + "/" + name);
+    expect(guide).toContain("https://kitshn.com/" + name.replace("kitshn-", ""));
     expect(build).toContain("$out/" + name);
   }
   expect(readFileSync(join(root, "packages/edge/public/install"), "utf8")).toContain(release + "/" + worker);

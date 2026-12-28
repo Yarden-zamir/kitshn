@@ -2,7 +2,7 @@
 # kitshn bootstrap (K-1201 to K-1207). A rerun reuses resources and uploads the selected Worker bundle.
 # Requires sh, curl, jq 1.6 or newer, tar and base64. Guided setup also needs a terminal and stty.
 #
-#   curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | sh -s -- --interactive
+#   curl -fsSL https://kitshn.com/install.sh | sh -s -- --interactive
 # Automation supplies CLOUDFLARE_API_TOKEN, KITSHN_HOST and KITSHN_OWNER_EMAILS without --interactive. On a terminal the
 # script asks for the token when it is missing.
 #
@@ -108,7 +108,7 @@ fetch_jq() {
 case "$(uname -s 2>/dev/null)" in
 MINGW* | MSYS* | CYGWIN*)
   die "setup does not run in Git Bash. Open PowerShell and run this:
-  & ([scriptblock]::Create(([Net.WebClient]::new().DownloadString('https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.ps1'))))
+  & ([scriptblock]::Create(([Net.WebClient]::new().DownloadString('https://kitshn.com/install.ps1'))))
 For setup without questions, run this script in WSL." ;;
 esac
 
@@ -1128,8 +1128,25 @@ if [ "${1:-}" = --interactive ]; then
   case "$answer" in y | Y | yes | Yes | YES) ;; *) die "setup cancelled before making changes." ;; esac
 fi
 
+# signed FILE: whether the release workflow of kitshn made FILE from the public code. Only `gh` with a login can ask.
+SIGNER=https://github.com/Yarden-zamir/kitshn/.github/workflows/edge.yml@refs/heads/main
+signed() {
+  if ! gh auth token --hostname github.com >/dev/null 2>&1 || ! gh attestation verify --help >/dev/null 2>&1; then
+    say "  not checked: who made this bundle. To check it, install a new gh (https://cli.github.com), run gh auth login and start setup again."
+  elif gh attestation verify "$1" -R Yarden-zamir/kitshn --cert-identity "$SIGNER" >/dev/null 2>"$WORK/signed"; then
+    kept "GitHub confirms that the release workflow of kitshn made this bundle"
+  # A release that somebody names can be older than the signatures.
+  elif [ -n "${KITSHN_BUNDLE:-}" ]; then
+    say "  not confirmed: GitHub knows no signature of the release workflow of kitshn for $BUNDLE."
+  else
+    cat "$WORK/signed" >&2
+    die "GitHub does not confirm that the release workflow of kitshn made this bundle, so nothing changed. If GitHub is up, tell us: https://github.com/Yarden-zamir/kitshn/issues"
+  fi
+}
 case "$BUNDLE" in
-http*) curl --max-time 300 -fsSL "$BUNDLE" -o "$WORK/bundle.tar.gz" || die "cannot download the kitshn bundle from $BUNDLE." ;;
+http*)
+  curl --max-time 300 -fsSL "$BUNDLE" -o "$WORK/bundle.tar.gz" || die "cannot download the kitshn bundle from $BUNDLE."
+  signed "$WORK/bundle.tar.gz" ;;
 *) cp "$BUNDLE" "$WORK/bundle.tar.gz" ;;
 esac
 mkdir "$WORK/bundle"

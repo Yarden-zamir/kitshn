@@ -3,3 +3,6 @@ node_modules/
 .wrangler/
 .dev.vars
 *.bun-build
+# The build of the site copies them here (kitshn.recipe.ts).
+/site/install.sh
+/site/install.ps1
