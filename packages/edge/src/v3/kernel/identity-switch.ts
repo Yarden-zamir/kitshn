@@ -38,6 +38,7 @@ import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 import { endRequests } from "./pause-end.ts";
 import { isPerson } from "./person-gate.ts";
+import { publicName } from "./shown-members.ts";
 
 /** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
 export const COMPLETION_GRACE_MS = 15 * 60 * 1000;
@@ -286,7 +287,8 @@ const NAMED = 10;
 function whatEnds(sql: SqlStorage): string[] {
   const graph = loadGraph(sql);
   const name = (wire: Wire) => {
-    const who = graph.members.get(wire.who)?.name ?? wire.who;
+    // Whoever reads the status may not read the address that a Member has as their name.
+    const who = publicName(graph, wire.who);
     const at =
       wire.targetKind === "room"
         ? graph.rooms.get(wire.targetId as RoomId)?.name
@@ -302,10 +304,10 @@ function whatEnds(sql: SqlStorage): string[] {
           said`These shares give no access until this is on again: ${shares.slice(0, NAMED)}`.text +
             `${more}.`,
         ]),
-    "Every open request ends. Whoever asked can ask again.",
-    "What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves.",
+    "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
+    "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
     "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
-    "Shares that ask nobody or one person go on.",
+    "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
   ];
 }
 

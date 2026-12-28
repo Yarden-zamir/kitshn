@@ -1332,14 +1332,18 @@ scenario(
     expect(off.ask.decision).toEqual({
       headline: "Turn off combined approvals and trusted devices",
       lines: [
-        line.change("Every open request ends. Whoever asked can ask again."),
         line.change(
-          "What people approved ends for good: looks, terminals, ports, unused codes, and the Actions and events that run by themselves.",
+          "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
+        ),
+        line.change(
+          "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
         ),
         line.change(
           "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
         ),
-        line.change("Shares that ask nobody or one person go on."),
+        line.change(
+          "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+        ),
         line.decides(says("off")),
       ],
       undo: "call",

@@ -59,6 +59,7 @@ import {
   scenario,
   send,
   settings,
+  origin,
 } from "./two-approvals.ts";
 
 const CHANGED = { ok: false, error: { code: "refused", message: RELEASE_CHANGED } };
@@ -2847,7 +2848,8 @@ describe("a detached command that waits for its machine", () => {
       await back();
       await back(HOUR / 4);
       expect([started(), open()]).toEqual([0, 0]);
-      expect(f.sql.exec("SELECT 1 FROM jobs").toArray()).toEqual([]);
+      // Shortly before 03:00 UTC, the nightly backup comes in this time.
+      expect(f.sql.exec("SELECT 1 FROM jobs WHERE kind<>'backup'").toArray()).toEqual([]);
     });
 
   scenario("neither starts nor asks anew when somebody takes it back while kitshn starts it", async (f) => {
@@ -3984,6 +3986,18 @@ describe("settings and Site data under a share that needs two approvals", () => 
     },
     "an approver who lost their access": (f, { read }) => {
       f.sql.exec("DELETE FROM wires WHERE id='jo'");
+      return read("one");
+    },
+    "a Pause that is over": async (f, { read }) => {
+      for (const paused of [true, false])
+        expect(await f.op("owner", "pause.set", { paused })).toMatchObject({ ok: true });
+      return read("one");
+    },
+    "combined approvals that went off and on": async (f, { read }) => {
+      const headers = { origin };
+      const off = await f.post("owner", "/op/identity.set", JSON.stringify({ enabled: false }), headers);
+      expect(await off.json()).toMatchObject({ ok: true });
+      f.flags.enabled = true;
       return read("one");
     },
     "a request that nobody approved yet": async (f, { files, read, take }) => {
