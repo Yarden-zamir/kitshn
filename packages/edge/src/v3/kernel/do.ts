@@ -6460,7 +6460,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A login handle is optional on legacy operations. A signed-out Access assertion stays signed out even when the client
     // omits the handle. `admit` says it too, but some answers below come before it.
-    if (this.loginEnded(forwarded.value.login)) return error(401, "refused", "Sign in again.");
+    // A Worker from before an update names no login yet, so the token says it.
+    const token = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
+    if (this.loginEnded(forwarded.value.login ?? (token === null ? undefined : digest(token))))
+      return error(401, "refused", "Sign in again.");
     if (url.pathname === STATE_PATH) {
       try {
         const gate = await control(this.releaseBucket() ?? undefined);

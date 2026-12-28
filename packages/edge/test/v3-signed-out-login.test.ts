@@ -1,5 +1,6 @@
-// A login that signed out counts nowhere in kitshn from then on, also while Cloudflare still accepts its token. One check
-// in the kernel (`admit`) decides that for every route. Other logins of the same person go on.
+// With combined approvals on, a login that signed out opens nothing at the address of kitshn any more, also while
+// Cloudflare still accepts its token. One check in the kernel (`admit`) decides that for every route. Other logins of the
+// same person go on, and so do connected apps and the logins of Sites.
 import { afterEach, expect, vi } from "vitest";
 import { putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -12,9 +13,9 @@ import { origin, scenario, type Fixture } from "./identity-login.ts";
 afterEach(() => void vi.restoreAllMocks());
 
 /** Two logins of the owner, a minute apart, with a token of its own each. */
-const logins = async (f: Fixture) => ({
-  phone: await f.login("owner", false, 5, Date.now() - 60_000),
-  laptop: await f.login("owner", false, 5, Date.now() - 30_000),
+const logins = async (f: Fixture, browser = false) => ({
+  phone: await f.login("owner", browser, 5, Date.now() - 60_000),
+  laptop: await f.login("owner", browser, 5, Date.now() - 30_000),
 });
 
 scenario(
@@ -87,3 +88,51 @@ scenario(
     }
   },
 );
+
+scenario("a login has one spelling of its token", async (f) => {
+  putCard(f.sql, card("api", { capabilities: { proxy: { baseUrl: "https://api.anthropic.com" } } }));
+  const outside = vi.mocked(globalThis.fetch);
+  const others = outside.getMockImplementation()!;
+  outside.mockImplementation(async (input, init) =>
+    (input instanceof Request ? input.url : String(input)).startsWith("https://api.anthropic.com")
+      ? new Response("answer")
+      : others(input, init),
+  );
+  const at = Math.floor(Date.now() / 1000);
+  const token = await accessToken(
+    "admin",
+    { email: "owner@example.com" },
+    { issuedAt: at - 60, expiresAt: at + 300 },
+  );
+  f.sql.exec("INSERT INTO auth_signouts VALUES(?,?)", digest(token), Date.now() + 300_000);
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const last = abc[abc.indexOf(token.at(-1)!) + 1]!;
+  const call = async (path: string, spelled: string) =>
+    (
+      await worker.fetch(
+        new Request(origin + path, {
+          method: "POST",
+          headers: { origin, "content-type": "application/json", "cf-access-jwt-assertion": spelled },
+          body: "{}",
+        }),
+        f.bindings,
+      )
+    ).status;
+  const spelled = { same: token, last: token.slice(0, -1) + last, padded: token + "==" };
+  const seen: Record<string, number[]> = {};
+  for (const [name, each] of Object.entries(spelled))
+    seen[name] = [await call("/proxy/api/v1/things", each), await call("/op/state.read", each)];
+  expect(seen).toEqual({ same: [401, 401], last: [401, 401], padded: [401, 401] });
+});
+
+scenario("a sign-out closes the open maps of the person, and another login connects again", async (f) => {
+  const { phone, laptop } = await logins(f, true);
+  const maps = [await phone.listen("/ws"), await laptop.listen("/ws")];
+  const closed = maps.map(
+    (map) => new Promise<number>((done) => map.addEventListener("close", ({ code }) => done(code))),
+  );
+  expect((await phone.post("logout")).status).toBe(200);
+  expect(await Promise.all(closed)).toEqual([4001, 4001]);
+  await expect(phone.listen("/ws")).rejects.toThrow("401");
+  (await laptop.listen("/ws")).close();
+});
