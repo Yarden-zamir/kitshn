@@ -1,7 +1,9 @@
 // Every change on the map brings the login of its browser, from the cookie (`personOp` in kernel/do.ts). It lets a request
 // ask for an approval and a passkey together. It names nobody else, and it gives no right.
 import { describe, expect, vi } from "vitest";
-import { putMember } from "../src/v3/db/store.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
+import { putCard, putMember } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { accessToken } from "./access.ts";
 import { type Answer, type Fixture, kimVerifies, origin, scenario } from "./two-approvals.ts";
 
@@ -261,4 +263,42 @@ scenario("History and the log say nothing of the login", async (f) => {
   ];
   for (const [n, text] of pages.entries())
     for (const part of all) expect(text.includes(part), String(n)).toBe(false);
+});
+
+/** The rows and the alarms of a call, with what kitshn does after its answer. */
+const costOf = async (f: Fixture, run: () => Promise<Answer>) => {
+  const { storage } = (f.site() as unknown as { ctx: { storage: DurableObjectStorage } }).ctx;
+  const plain = Object.getOwnPropertyDescriptor(storage, "sql");
+  const { sql: value, cost } = trackSql(storage.sql);
+  const alarm = vi.spyOn(storage, "setAlarm");
+  Object.defineProperty(storage, "sql", { value, configurable: true, enumerable: true });
+  try {
+    expect(await run()).toMatchObject({ ok: true });
+    await f.settle();
+    const { rowsRead: read, rowsWritten: written } = cost();
+    return { read, written, alarms: alarm.mock.calls.length };
+  } finally {
+    if (plain) Object.defineProperty(storage, "sql", plain);
+    else Reflect.deleteProperty(storage, "sql");
+    alarm.mockRestore();
+  }
+};
+scenario("an ordinary change costs a few reads more with the login, however big the map is", async (f) => {
+  const { send } = await browser(f, "owner");
+  let n = 0;
+  const rename = (more: Record<string, string> = {}) =>
+    send("room.rename", { roomId: "garden", name: "Yard " + n++ }, false, more);
+  const more = async () => {
+    // The first call of an operation in a day writes, and the first one after a change of the map reads all of it.
+    for (const cookie of [{ cookie: "" }, {}]) await rename(cookie);
+    await f.settle();
+    const [without, with_] = [await costOf(f, () => rename({ cookie: "" })), await costOf(f, () => rename())];
+    expect([with_.written, with_.alarms]).toEqual([without.written, without.alarms]);
+    return with_.read - without.read;
+  };
+  const small = await more();
+  for (let i = 0; i < 200; i++) putCard(f.sql, card("more" + i, { roomId: "garden" }));
+  f.changed();
+  expect([small, await more()]).toEqual([small, small]);
+  expect(small).toBeLessThan(25);
 });
