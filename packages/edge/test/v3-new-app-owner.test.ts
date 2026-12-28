@@ -36,7 +36,7 @@ describe("a repository without a share", () => {
     const text = page.effects.join("\n");
     expect(text).toContain("has no app here yet. Check that the name is yours.");
     expect(text).toContain("acme/shop gets control of this one app, for good. It deploys new versions");
-    expect(text).toContain("Everyone who can push to acme/shop can do all of this.");
+    expect(text).toContain("Everyone who can push to main of acme/shop can do all of this.");
     expect(text).toContain("Approve: for good. Take it back on the card of the app, under Who has access.");
     expect((await f.view("jo", askId!))?.rows ?? []).toEqual([]);
     expect((await deploy(f)).askId).toBe(askId);

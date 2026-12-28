@@ -1,5 +1,6 @@
 // Who may ask for a new app with no Wire (`deploys/new-app`): each kind of caller through the production Worker, which
 // verifies the token of a GitHub run. `v3-new-app.test.ts` checks what happens to the request then.
+import { manifestOf } from "./site.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
@@ -97,7 +98,6 @@ describe("a production run of a trusted repository asks", () => {
   it.each([
     ["a push", "push-app", {}],
     ["a start by hand", "hand-app-1", { event_name: "workflow_dispatch" }],
-    ["a tag", "tag-app-22", { ref: "refs/tags/v1", event_name: "release" }],
   ])("%s of a trusted owner", async (_, name, claims) => {
     const { status, body } = await deploy(name, claims);
     expect([status, body]).toEqual([202, { ok: false, askId: expect.any(String) }]);
@@ -124,6 +124,14 @@ describe("a production run of a trusted repository asks", () => {
       expect((await deploy("x", { ...listed, ...wrong })).status).toBe(401);
     expect(await requests()).toBe(before);
     expect((await deploy("x", listed)).status).toBe(202);
+    // A card that names another branch than the Worker stops it, and the refusal names both.
+    const repo = { repo: ENTRY.repository, repoId: ENTRY.repoId, trustedRefs: ["refs/heads/main"] };
+    await inKernel((sql) => putCard(sql, card("listed", { roomId: "private", capabilities: { repo } })));
+    const { status, body } = await deploy("x", listed);
+    expect([status, body.error?.message]).toEqual([
+      403,
+      "This run is on production, and “Branches and tags that deploy” of other/listed is: main. DEPLOY_REPOSITORIES on the Worker names production for it, and both have to name the same branch. Change it on the card of the repository, on the map or with github.link_repo.",
+    ]);
   });
 });
 
@@ -153,6 +161,53 @@ describe("nobody else asks", () => {
     ["another workflow that ended", { event_name: "workflow_run" }],
   ])("%s", async (_, claims) => {
     await refused(403, deploy("preview-app", claims));
+  });
+
+  it("a tag, until somebody says that tags deploy", async () => {
+    const tag = { ref: "refs/tags/v1", event_name: "release" };
+    const why = await refused(403, deploy("tag-app-22", tag));
+    expect(why).toContain("“Branches and tags that deploy” of acme/tag-app-22 is: main.");
+    const repo = {
+      repo: "acme/tag-app-22",
+      repoId: "1010",
+      trustedRefs: ["refs/heads/main", "refs/tags/v*"],
+    };
+    await inKernel((sql) => putCard(sql, card("tags", { roomId: "private", capabilities: { repo } })));
+    expect((await deploy("tag-app-22", tag)).status).toBe(202);
+    await refused(403, deploy("tag-app-22", { ...tag, ref: "refs/tags/nightly" }));
+  });
+
+  it("a tag for a Site that is there already, and reads the setting too", async () => {
+    await inKernel((sql) => {
+      putCard(
+        sql,
+        card("old-site", {
+          roomId: "private",
+          placeId: "place-edge",
+          capabilities: { workload: { driver: "site", repoId: "1008", appKey: "app" } },
+        }),
+      );
+      putWire(
+        sql,
+        wire("w-old-site", {
+          who: "repo:acme/push-app",
+          targetKind: "card",
+          targetId: "old-site",
+          level: "control",
+        }),
+      );
+    });
+    const tag = { ref: "refs/tags/v1", event_name: "release" };
+    const headers = { authorization: `Bearer ${await token("push-app", tag)}` };
+    const setting = "“Branches and tags that deploy” of acme/push-app is: main.";
+    const release = {
+      cardId: "old-site",
+      requestId: crypto.randomUUID(),
+      manifest: await manifestOf({ "index.html": "x" }),
+    };
+    expect(await refused(403, call(headers, "/deploy/op/release.deploy", release))).toContain(setting);
+    const builds = { source: "acme/push-app", expected: [], keep: [], specs: [] };
+    expect(await refused(403, call(headers, "/deploy/op/subscriptions.replace", builds))).toContain(setting);
   });
 
   it("a trusted run for a card that its recipe names", async () => {

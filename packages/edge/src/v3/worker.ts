@@ -42,6 +42,7 @@ import { CardIdSchema, PluginError } from "./plugins/contract.ts";
 import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { authorOf, loadGraph } from "./kernel/graph.ts";
+import { linkedFor } from "./kernel/state.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
 import { forVisitor, pages } from "./shared/visitor-page.ts";
@@ -478,6 +479,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               cards,
               app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
               runs,
+              linked: (viewer) => linkedFor(loadGraph(sql), viewer, Date.now()),
               linkRepo: (cardId, repo, memberId) => this.linkRepo(cardId, repo, memberId),
               verifierOf: (memberId) => {
                 const member = loadGraph(sql).members.get(memberId);
@@ -747,6 +749,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       defaultTrust: parsePreviewTrustEnv(this.env.DEPLOY_PREVIEW_TRUST),
       trustedActors: parseTrustedActorsEnv(this.env.DEPLOY_TRUSTED_ACTORS),
     };
+  }
+
+  protected override workerEntries() {
+    return deployRepositories(this.env.DEPLOY_REPOSITORIES);
   }
 
   protected override previewGateConfig() {

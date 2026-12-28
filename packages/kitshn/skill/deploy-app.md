@@ -189,9 +189,32 @@ If your build runs npm and the repository has a root `package-lock.json`, add `n
 **Private packages can end up in the cache.** Other workflows, including pull requests from forks, may restore the default branch’s cache. Leaving `npm-cache` off preserves the defaults of `setup-node`. It can still cache downloads automatically when `packageManager` or `devEngines.packageManager` in `package.json` names npm.
 
 1. Set `KITSHN_DEPLOY_OWNERS` to the GitHub user or organization during setup. The workflow uses GitHub OIDC and skips forks. The first production run of each new app asks an owner once. The request names the repository and shows the Room, the machine, the keys and each suggested Wire. If a Wire names an email address, only an approver who manages all Members reads whether somebody here has it. A yes creates the app and gives the repository `control` of that app only. After a no, a push does not ask again: start the run again by hand, or change what the recipe asks for. A configured GitHub App with access to the repository restarts the approved run, as soon as the run has ended. The page of the approved request says so. If kitshn cannot start it, or without the App, the page links the run on GitHub so that you can start it there.
-2. Deploy production first. A push needs a trusted ref for production. The defaults are `main`, `master` and tags. Check the repo card’s `trustedRefs` and the recipe’s `branch` filter.
+2. Deploy production first, from a branch that may: read [which branches and tags deploy](deploy-app.md#choose-which-branches-and-tags-deploy).
 3. To name another approver, or to let a repository deploy new apps without a question, give its Member `repo:<owner/name>` a `control` Wire for `deploy.ensure_card` on the Room, with or without an approver. To deploy without a question, an app with an address also needs `use` on its domain, and one on a machine needs `control` of that machine.
 4. Check the Room’s inherited Wires before the first deploy. In a public Room, new content may be public immediately. For private review first, pick a restricted Room and grant public view only after verification. Check the workflow run’s attempts before rerunning an approved deploy. If an automatic retry has started, follow that attempt. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. A preview never runs the `crons` of a Worker and gets none of the `proxies` of the app. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
+
+### Choose which branches and tags deploy
+
+Only `main` deploys, until you say something else. Everyone who can push there decides what runs. A workflow on another branch or on a tag changes no card, and its refusal names this setting and its value. Pull requests still get previews.
+
+The setting needs a card that is linked to the repository, and the link needs the kitshn GitHub App on it. Without the App nobody can change the setting, so only `main` deploys.
+
+1. On the map, open a card, such as the one of the app, and choose **Add capability → GitHub repository**. kitshn then takes the default branch that the repository has at GitHub, also if it is `master` or has another name.
+2. In the row **Repository** you see **Branches and tags that deploy**. Choose **Change** and write one name on each line, such as `main`, `release/*` or `tag v*`.
+
+You need `control` of the card and of the top Room for both. The setting belongs to the repository: a change on one card also changes each other card that is linked to it, and the page of a request names them. The same holds for whose previews ask nobody. Cards that were linked before can say different things. Then they say so, and only what all of them allow counts until somebody saves the setting once. Undo cannot take a change back, so set the old value again. Whoever may not change the setting also cannot delete the last card that holds it. After a rename at GitHub everything stays, and the next change takes the new name.
+
+`kitshn show <card>` shows the value. The command line can change it too, with full Git names. It replaces the whole list:
+
+```sh
+kitshn op github.link_repo '{"cardId":"shop","repo":"acme/shop","trustedRefs":["refs/heads/main","refs/tags/v*"]}'
+```
+
+The recipe can narrow this further: a push deploys an app only from its `branch`, which is the default branch unless the recipe names one. A pushed tag deploys only from a workflow that starts on a `release` or by hand.
+
+**A tag runs without the GitHub environment `prod`.** Only a run on the default branch gets it. So the reviewers that you set for `prod` are not asked before a tag deploys.
+
+**With `DEPLOY_REPOSITORIES`** the Worker names one branch for a repository, and the card shows it. Nothing deploys while the two name different branches. Change the card on the map, or the Worker secret in Cloudflare.
 
 ### Deploy one folder at a time
 

@@ -1,11 +1,15 @@
 // What `kitshn show` and `kitshn ls --kind machine` say about a card or a machine. All of it comes from passive reads,
 // which never open a request. What the caller may not see is said as hidden, and never as missing or as nobody.
 import {
+  DEPLOY_REFS,
   EVERYONE_MEMBER_ID,
   HIDDEN_PLACE_ID,
   KERNEL_SETS,
   LEVELS,
   PLACE_EDGE_ID,
+  deployRefs,
+  refNames,
+  type JsonObject,
   visitorLimitLines,
   visitorLimitsOf,
   type MachineConnection,
@@ -210,6 +214,14 @@ export interface CardFacts {
     readonly commit: string | null;
   } | null;
   readonly addresses: readonly string[];
+  /** The GitHub repository that the card names, and the refs that deploy. null: it names none. */
+  readonly repository: {
+    readonly name: string;
+    /** null: the link has no number of the repository, so nothing on the card counts. */
+    readonly deploysFrom: readonly string[] | null;
+    /** Its cards say different things. */
+    readonly differ: boolean;
+  } | null;
   /** null: kitshn did not say it, or `hidden` names it. */
   readonly access: AccessFacts | null;
   /** How much people who are no Members can write to an Active Site. null: another card, or its settings are hidden. */
@@ -272,12 +284,21 @@ export function cardFacts(state: State, card: CardRef, said: AccessFacts | NoAcc
   const active = activeOf(card);
   const names = card.look === "port" ? "" : "https://";
   const elsewhere = card.look !== "place" && placeId !== null && placeId !== PLACE_EDGE_ID && !place;
+  const repo = card.configs["repo"];
   const hidesMachine = elsewhere || placeId === HIDDEN_PLACE_ID;
   return {
     status: statusOf(card, machine, hidesMachine),
     machine,
     version: versionOf(card, machine),
     addresses: hostsOf(card).map((host) => names + host),
+    repository:
+      isRecord(repo) && typeof repo["repo"] === "string"
+        ? {
+            name: repo["repo"],
+            deploysFrom: typeof repo["repoId"] === "string" ? deployRefs(repo as JsonObject) : null,
+            differ: repo["differ"] === true,
+          }
+        : null,
     access,
     visitorLimits: active && visitorLimitsOf(active),
     hidden: [
@@ -290,7 +311,7 @@ export function cardFacts(state: State, card: CardRef, said: AccessFacts | NoAcc
 
 /** The lines of `kitshn show <card>`, each fact under its name. */
 export function cardLines(state: State, card: CardRef, facts: CardFacts): string[] {
-  const { status, machine, version, addresses, hidden } = facts;
+  const { status, machine, version, addresses, repository, hidden } = facts;
   const room = state.rooms.find((each) => each.id === card.roomId);
   const hides = (fact: CardFacts["hidden"][number]) => hidden.includes(fact);
   const isPlace = card.look === "place";
@@ -325,6 +346,18 @@ export function cardLines(state: State, card: CardRef, facts: CardFacts): string
     const [first = "none", ...more] = addresses;
     lines.push(["Address", first, ...more]);
   }
+  if (repository)
+    lines.push([
+      "Repository",
+      repository.name,
+      ...(repository.deploysFrom === null
+        ? ["This link has no number of the repository, so nothing here counts. Link it again"]
+        : [`${DEPLOY_REFS}: ${refNames(repository.deploysFrom)}`]),
+      ...(repository.differ
+        ? ["Its cards differ, so only what all of them allow counts until somebody sets it once"]
+        : []),
+      "Change them on its card on the map, or with github.link_repo",
+    ]);
   lines.push([
     "Room",
     hides("room") ? "hidden from you" : room ? nameWithId(room.name, room.id) : safeText(card.roomId),

@@ -244,7 +244,7 @@ export async function runEventOp(
   // Each delivery runs under the subscriber's own Wires, which an op button of a page must never borrow.
   if (caller.siteButton !== undefined) throw refused("An Active Site op button runs no event op.");
   if (caller.memberId === EVERYONE_MEMBER_ID) throw refused(`${name} needs a signed-in Member.`);
-  if (caller.preview) throw refused(`A pull request run cannot call ${name}.`);
+  if (caller.preview) throw refused(caller.wrongRef ?? `A pull request run cannot call ${name}.`);
   const sql = storage.sql;
   const sets =
     name === "subscriptions.create" || name === "subscriptions.update" || name === "subscriptions.replace";

@@ -279,7 +279,12 @@ const call = (
   input: unknown,
   who = "sam",
   ask = NO_ASK_HINT,
-  { login, oidcPr, ...plugins }: Partial<PluginRun> & Pick<Caller, "login" | "oidcPr"> = {},
+  {
+    login,
+    oidcPr,
+    wrongRef,
+    ...plugins
+  }: Partial<PluginRun> & Pick<Caller, "login" | "oidcPr" | "wrongRef"> = {},
 ): Promise<OpOutcome> =>
   runOp(
     storage,
@@ -291,6 +296,7 @@ const call = (
       passkey: false,
       ...(login && { login }),
       ...(oidcPr !== undefined && { oidcPr }),
+      ...(wrongRef && { wrongRef }),
     },
     name,
     input,
@@ -384,10 +390,10 @@ inside("a pull request run uses only its own preview, with every operation", asy
   putCard(sql, card("mine", { ...app, links: [link] }));
   const registry = plainRegistry(storage);
   const only = "can use only its own preview card, not ";
-  const refused = async (name: string, cardId: string, oidcPr?: number | null) => {
+  const refused = async (name: string, cardId: string, oidcPr?: number | null, wrongRef?: string) => {
     const more = name === "action.run" ? inputs["ports.connect"] : {};
     const input = { ...inputs[name as keyof typeof inputs], ...more, cardId };
-    const pr = oidcPr === undefined ? {} : { oidcPr };
+    const pr = { ...(oidcPr !== undefined && { oidcPr }), ...(wrongRef && { wrongRef }) };
     return reason(await call(storage, name, input, "owner", NO_ASK_HINT, { registry, ...pr }));
   };
   const uses = Object.keys(contracts(storage).all).filter((name) => OPERATION_LEVELS[name] === "use");
@@ -405,9 +411,11 @@ inside("a pull request run uses only its own preview, with every operation", asy
         name.includes(".logs") ? "Read the logs of its preview, or" : "Use its preview, or",
       );
       expect(await refused(name, "mine", 99), name).toContain(only);
-      // A push to another branch, or a run that a comment started.
-      expect(await refused(name, "mine", null), name).toContain(
-        "Only a run of the main branch can use mine.",
+      // A run that a comment started, and a push to another branch.
+      const production = "Only a run that may deploy production can use mine.";
+      expect(await refused(name, "mine", null), name).toContain(production);
+      expect(await refused(name, "mine", null, "feat/a deploys nothing."), name).toBe(
+        "feat/a deploys nothing.",
       );
     }
     // Its own preview, and a run of the main branch.
