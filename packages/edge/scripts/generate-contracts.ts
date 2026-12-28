@@ -7,7 +7,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { Codegen, Schema } from "effect";
 import {
-  ActiveConfigSchema,
+  RECIPE_ACTIVE_FIELDS,
   HookConfigSchema,
   OpButtonConfigSchema,
   InboundConfigSchema,
@@ -196,7 +196,7 @@ const recipes = Object.entries({
   Outcome: OutcomeSchema,
   RecipeAction: Schema.Struct(actionFields),
   SiteConfig: Schema.Struct({
-    ...ActiveConfigSchema.fields,
+    ...RECIPE_ACTIVE_FIELDS,
     hooks: authored(HookConfigSchema.fields),
     ops: authored(OpButtonConfigSchema.fields),
     inbound: authored(InboundConfigSchema.fields),
@@ -236,7 +236,7 @@ export interface EventEnvelope<E extends EventType = EventType> extends EventFie
   readonly type:E;
   readonly data: EventPayloads[E];
 }
-const ACTIVE_KEYS = ${JSON.stringify(Object.keys(ActiveConfigSchema.fields))} as const satisfies readonly (keyof ActiveSite)[];
+const ACTIVE_KEYS = ${JSON.stringify(Object.keys(RECIPE_ACTIVE_FIELDS))} as const satisfies readonly (keyof ActiveSite)[];
 `;
 await emit(
   path,

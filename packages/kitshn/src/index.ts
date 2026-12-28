@@ -333,6 +333,7 @@ export type EventPayloads = {
     readonly headSha: string;
     readonly fork: boolean;
     readonly author: string;
+    readonly sender?: string;
     readonly trusted: boolean;
   };
   readonly "github.tagged": {

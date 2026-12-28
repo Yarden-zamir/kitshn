@@ -39,6 +39,28 @@ it("says on the first screen that visitors' photos keep their place, and who can
     expect(first(uploads).join()).not.toMatch(/place/);
 });
 
+it("says what a preview leaves out, by the names that the reader sees", () => {
+  const leftOut = {
+    "button:send": { cardId: "mailer", op: "action.run" },
+    "hook:contact": { cardId: "hidden", op: "site.hook" },
+  };
+  const names = (before: object) =>
+    ({
+      features: () => before,
+      caller: () => "alice",
+      open: () => false,
+      card: (id: string) => (id === "hidden" ? said`a card that you do not see` : said`${id}`),
+    }) as unknown as AskNames;
+  const shows = (before: object) =>
+    siteFeatures
+      .lines({ state: true, leftOut } as never, { cardId: "site" } as never, names(before))
+      .flatMap(({ kind, text }) => (kind === "detail" ? [] : [text]));
+  expect(shows({ state: true })).toEqual([
+    "Left out in previews: the button send (starts an Action of mailer), the hook contact (calls a card that you do not see)",
+  ]);
+  expect(shows({ state: true, leftOut }).join()).not.toContain("Left out");
+});
+
 it("says which contact strangers read, and that they read none any more", () => {
   const shows = (contact?: string, before?: string) => {
     const active = (each?: string) => ({ state: true, ...(each === undefined ? {} : { contact: each }) });

@@ -8,6 +8,7 @@ import { getCard, putCard, putMember, putRoom, putWire, type Wire } from "../src
 import { card } from "../src/v3/db/testkit.ts";
 import { actionGrants } from "../src/v3/kernel/schedules.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { olderConfigs } from "../src/v3/kernel/site-standing.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { previewProblem, usesPreview } from "../src/v3/kernel/preview-access.ts";
 import { contracts } from "../scripts/operations.ts";
@@ -99,6 +100,135 @@ describe("the preview of a pull request whose app needs an approval", () => {
     const manifest = { ...(await manifestOf(files)), hostnames: [hostname] };
     const live = await op(object, push("1"), "release.activate", { ...release, manifest });
     expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
+  });
+
+  it("goes live without the hooks, webhooks and buttons that name another card", async () => {
+    const object = await seed({});
+    const key = (name: string) => ({ storeId: "mailer", key: name });
+    const active = {
+      kv: true,
+      hooks: {
+        contact: { target: { kind: "card", cardId: "mailer", path: "/send" } },
+        alert: { target: { kind: "external", urlStore: key("URL") } },
+        // Another app of the recipe, in the same pull request.
+        api: { target: { kind: "card", cardId: "api-pr-5", path: "/count" } },
+      },
+      crons: { daily: { schedule: "0 6 * * *", hook: "contact" } },
+      inbound: {
+        paid: { auth: { secretStore: key("PAY") }, target: { kind: "kv", key: "paid" } },
+        ping: { auth: "wire", target: { kind: "kv", key: "ping" } },
+      },
+      ops: {
+        send: { cardId: "mailer", op: "action.run", fixedInput: { action: "send" } },
+        mine: { cardId: id, op: "site.kv_set" },
+      },
+    };
+    await inDb(object, (sql) => {
+      const workload = { driver: "site", hostnames: ["mailer.example.com"], status: "online" };
+      putCard(sql, card("mailer", { roomId: "team", placeId: "place-edge", capabilities: { workload } }));
+      const links = [{ relation: "preview_of", toCardId: "mailer", config: { pr: 5 } }] as const;
+      putCard(
+        sql,
+        card("api-pr-5", {
+          roomId: "team",
+          placeId: "place-edge",
+          links,
+          capabilities: { workload },
+        } as never),
+      );
+      putWire(sql, wire("api-shop", { targetKind: "card", targetId: "api-pr-5", who: "shop" }));
+      putWire(sql, wire("mailer-shop", { targetKind: "card", targetId: "mailer", who: "shop" }));
+    });
+    for (const name of ["URL", "PAY"])
+      expect(
+        await op(object, ana, "secrets.set", { cardId: "mailer", key: name, value: "v", preview: false }),
+      ).toMatchObject({ ok: true });
+    const release = async (who: Identity, cardId: string, address: string) => {
+      const manifest = { ...(await manifestOf(files)), hostnames: [address], active };
+      const plan = await op(object, who, "release.deploy", { cardId, manifest });
+      expect(plan, JSON.stringify(plan)).toMatchObject({ ok: true });
+      const { revision, leftOut } = plan.data as { revision: string; leftOut?: string[] };
+      await op(object, who, "release.upload", { cardId, revision, path: "index.html" }, files["index.html"]);
+      const live = await op(object, who, "release.activate", { cardId, revision, manifest });
+      expect(live, JSON.stringify(live)).toMatchObject({ ok: true });
+      const stored = await inDb(
+        object,
+        (sql) => getCard(sql, cardId as CardId)!.capabilities.data!.config as typeof active,
+      );
+      const names = (all: object = {}) => Object.keys(all).sort();
+      return {
+        leftOut,
+        kv: stored.kv,
+        hooks: names(stored.hooks),
+        crons: names(stored.crons),
+        inbound: names(stored.inbound),
+        ops: names(stored.ops),
+      };
+    };
+    expect(await op(object, push("1"), "deploy.preview_ensure", ensure)).toMatchObject({ ok: true });
+    expect(await release(push("1"), id, hostname)).toEqual({
+      leftOut: [
+        "the hook contact (calls mailer)",
+        "the hook alert (reads a key of mailer)",
+        "the webhook paid (reads a key of mailer)",
+        "the button send (starts an Action of mailer)",
+      ],
+      kv: true,
+      hooks: ["api"],
+      crons: [],
+      inbound: ["ping"],
+      ops: ["mine"],
+    });
+    // The merge deploys the same recipe with all of them.
+    expect(await release(main, "app", "app.example.com")).toEqual({
+      leftOut: undefined,
+      kv: true,
+      hooks: ["alert", "api", "contact"],
+      crons: ["daily"],
+      inbound: ["paid", "ping"],
+      ops: ["mine", "send"],
+    });
+  });
+
+  it("is not the preview of another repository whose pull request has the same number", async () => {
+    const object = await seed({});
+    await inDb(object, (sql) => {
+      const site = (id: string, repoId: string, more: object = {}) => {
+        const workload = { driver: "site", hostnames: [`${id}.example.com`], status: "online", repoId };
+        putCard(
+          sql,
+          card(id, { roomId: "team", placeId: "place-edge", capabilities: { workload }, ...more } as never),
+        );
+      };
+      const links = [{ relation: "preview_of", toCardId: "other", config: { pr: 5 } }];
+      site("app", "777");
+      site("other", "999");
+      site("other-pr-5", "", { links });
+      putWire(sql, wire("team-shop", { targetId: "team", who: "shop" }));
+    });
+    expect(await op(object, push("1"), "deploy.preview_ensure", ensure)).toMatchObject({ ok: true });
+    const hooks = { a: { target: { kind: "card", cardId: "other-pr-5", path: "/x" } } };
+    const manifest = { ...(await manifestOf(files)), hostnames: [hostname], active: { kv: true, hooks } };
+    const plan = await op(object, push("1"), "release.deploy", { cardId: id, manifest });
+    expect(plan.data, JSON.stringify(plan)).toMatchObject({ leftOut: ["the hook a (calls other-pr-5)"] });
+    expect(
+      text(await op(object, push("1"), "card.set_data", { cardId: "other-pr-5", notes: "x" })),
+    ).toContain("can control only its own preview card, not other-pr-5");
+    expect(text(await op(object, push("1"), "card.set_data", { cardId: id, notes: "x" }))).toBe("ran");
+  });
+
+  it("goes live on a machine from before it could leave something out", async () => {
+    const leftOut = { "hook:a": { cardId: "mailer" as CardId, op: "site.hook" } };
+    const ops = { b: { cardId: id as CardId, op: "site.kv_set", approval: "r1", grantedBy: "shop" } };
+    const { approval: _approval, ...button } = ops.b;
+    // That machine reads the same settings without the field that it does not know.
+    expect(olderConfigs({ kv: true, ops, leftOut })).toEqual(
+      expect.arrayContaining([
+        { kv: true, ops },
+        { kv: true, ops: { b: button } },
+      ]),
+    );
+    expect(olderConfigs({ kv: true })).toEqual([{ kv: true }, { kv: true }]);
   });
 
   it("belongs to one run", async () => {
