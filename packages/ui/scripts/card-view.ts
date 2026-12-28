@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { VIEW_SCRIPT, viewPolicy } from "@kitshn/core/client";
-import { type Browser, chromium, type Page, webkit } from "playwright";
+import { type Browser, chromium, type Locator, type Page, webkit } from "playwright";
 import { devServer } from "./dev-server.ts";
 
 const { values: args } = parseArgs({ options: { out: { type: "string" }, webkit: { type: "boolean" } } });
@@ -118,6 +118,10 @@ async function withView(browser: Browser, html: string, test: (page: Page) => Pr
     arrives(route.request().url());
     return route.fulfill({ body: "ok", headers: { "access-control-allow-origin": "*" } });
   });
+  // The apps of the demo map, which nobody serves.
+  await context.route(/^https:\/\/(?!machines\.)[a-z-]+\.example\.com\//, (route) =>
+    route.fulfill({ body: "app" }),
+  );
   // The map of the page, so the test can change it as somebody else would.
   await page.route("**/src/main.tsx*", async (route) => {
     const response = await route.fetch();
@@ -142,6 +146,13 @@ const inView = async (page: Page) => {
     await page.waitForTimeout(100);
   }
   throw new Error("The page of the view never came.");
+};
+// A press by the keyboard. The WebKit of Playwright can send every click of the mouse to the root of the page, also on a page
+// with one button and no frame.
+const enter = async (page: Page, target: Locator) => {
+  while (await target.isDisabled()) await page.waitForTimeout(50);
+  await target.focus();
+  await page.keyboard.press("Enter");
 };
 const shot = async (page: Page, name: string) => {
   if (args.out) await page.screenshot({ path: resolve(args.out, `${name}.png`) });
@@ -175,7 +186,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       );
       await page.getByText("wanted to open an address without a press of yours").waitFor();
       // kitshn is there and usable, whatever the page did.
-      await page.getByRole("button", { name: "Leave" }).click();
+      await enter(page, page.getByRole("button", { name: "Leave" }));
       await page.locator("iframe.card-view-page").waitFor({ state: "detached" });
     }),
 
@@ -183,7 +194,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await inView(page);
       await page.getByText("Machine table does not answer.").waitFor({ timeout: 12_000 });
       await shot(page, `${name}-silent`);
-      await page.getByRole("button", { name: "Try again" }).click();
+      await enter(page, page.getByRole("button", { name: "Try again" }));
       await page.getByText("Machine table does not answer.").waitFor({ state: "detached" });
     }),
 
@@ -192,19 +203,24 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       const visit = frame.locator("#visit");
       await visit.waitFor();
       // A press inside the view opens the address at once.
-      const [tab] = await Promise.all([page.waitForEvent("popup"), visit.click()]);
+      const next = () => page.context().waitForEvent("page", { timeout: 8000 });
+      const [tab] = await Promise.all([next(), enter(page, visit)]);
+      await tab.waitForURL(/^https/);
       const url = tab.url();
       await tab.close();
       // Right after a press on kitshn, the page asks by itself. kitshn asks the person, and opens nothing before.
       let tabs = 0;
-      page.on("popup", () => void tabs++);
-      await page.locator(".card-view-who strong").click();
+      page.context().on("page", () => void tabs++);
+      const who = await page.locator(".card-view-who strong").boundingBox();
+      assert.ok(who);
+      await page.mouse.click(who.x + 5, who.y + 5);
       assert.equal(await frame.evaluate(() => (window as any).visit()), "refused", name);
       const open = page.getByRole("button", { name: "Open", exact: true });
       assert.equal(await open.isDisabled(), true, `${name}: the button rests at first`);
       await shot(page, `${name}-asks`);
       assert.equal(tabs, 0);
-      const [asked] = await Promise.all([page.waitForEvent("popup"), open.click()]);
+      const [asked] = await Promise.all([next(), enter(page, open)]);
+      await asked.waitForURL(/^https/);
       assert.equal(asked.url(), url, `${name}: the same address`);
       await open.waitFor({ state: "detached" });
     }),
@@ -248,7 +264,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
           const frame = await inView(page);
           await frame.locator("tbody tr").nth(1).waitFor();
           await shot(page, `${name}-example${phone ? "-phone" : ""}`);
-          await frame.getByRole("button", { name: "studio" }).click();
+          await enter(page, frame.getByRole("button", { name: "studio" }));
           await page.getByRole("heading", { name: "studio" }).waitFor();
         },
         phone,

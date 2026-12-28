@@ -99,8 +99,7 @@ describe("cutForView", () => {
     ]);
     expect(cut.selected).toEqual(["nas"]);
     expect(cut.search).toEqual({ text: null, cards: ["disk"], rooms: ["inner"] });
-    expect(cut.dropRoom).toBeNull();
-    expect(cutForView({ ...state, dropRoom: id<RoomId>("lab") }, reads).dropRoom).toBe("lab");
+    expect(cutForView({ ...state, dropRoom: id<RoomId>("lab") }, reads).dropRoom).toBeNull();
     expect([cut.openCard, cut.show]).toEqual([null, null]);
     expect(cut.cards.map((each) => each.pending?.mayAnswer)).toEqual([false, false, false]);
     expect(cut.look).toEqual(state.look);

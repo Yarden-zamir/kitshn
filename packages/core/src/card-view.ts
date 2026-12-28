@@ -169,7 +169,8 @@ export function cutForView(state: ViewState, reads: ViewReads): ViewState {
       cards: only(search.cards),
       rooms: search.rooms.filter((id) => roomIds.has(id)),
     },
-    dropRoom: state.dropRoom !== null && roomIds.has(state.dropRoom) ? state.dropRoom : null,
+    // What somebody drags in from outside is not for the page.
+    dropRoom: null,
     show: at && (at.cardId ?? at.roomId) !== null ? at : null,
     paused: state.paused,
     look: {
