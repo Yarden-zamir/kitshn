@@ -47,7 +47,7 @@ describe("an owner in the place of jo does not take the passkey of the share awa
       expect(await f.approve("owner", askId)).toEqual({ accepted: true });
       expect(await send()).toMatchObject({ ok: false, askId });
       expect(kinds(f, askId)).toEqual(["approval", "verification"]);
-      await kimVerifies(f, askId);
+      await kimVerifies(f, askId!);
       expect(await send()).toMatchObject({ ok: true });
     });
   scenario("without a passkey in the share, the owner is enough", async (f) => {

@@ -208,7 +208,7 @@ scenario("a button of a page asks for no look, and one from before still answers
   f.grant("garden", "kim", { id: "asks", asks: "jo" });
   f.changed();
   const press = () =>
-    f.as({ memberId: "kim", siteButton: { cardId: "site", grantedBy: "owner" } }, "jobs.list", {
+    f.as({ memberId: "kim", siteButton: { cardId: "app", grantedBy: "owner" } }, "jobs.list", {
       cardId: "app",
     });
   expect(await press()).toMatchObject({
