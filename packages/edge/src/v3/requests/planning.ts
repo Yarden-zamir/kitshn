@@ -98,6 +98,8 @@ export type Instead = {
   /** For an owner: whom the shares ask for all but these needs, and who cannot give all of it. null: nobody can answer. */
   readonly passes?:
     { readonly who: MemberId | null; readonly needs: readonly PolicyRequirement[] } | undefined;
+  /** Its caller has a login that can verify, so their shares with a passkey count as the others do. */
+  readonly verifies?: true;
 };
 export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
 export type Call = {

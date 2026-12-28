@@ -34,8 +34,8 @@ const sameEmails = (a: readonly string[] | null, b: readonly string[] | null) =>
 export interface FreshPasskeySync {
   /** What the caller stores for the next run. */
   readonly known: FreshPasskeyKnown | null;
-  /** false: a Cloudflare call failed, so the caller runs again. */
-  readonly settled: boolean;
+  /** The Cloudflare call that failed. The caller runs again later (`waits.ts`). */
+  readonly error: CfApiError | null;
 }
 
 /**
@@ -52,7 +52,7 @@ export async function syncFreshPasskey(input: {
 }): Promise<FreshPasskeySync> {
   const { desired, client, now } = input;
   let known = input.known;
-  if (desired === null) return { known, settled: true };
+  if (desired === null) return { known, error: null };
   const wanted = emailsOf(desired.include);
   if (wanted === null || wanted.length === 0)
     throw new Error("The fresh passkey policy needs email rules only");
@@ -66,13 +66,13 @@ export async function syncFreshPasskey(input: {
           `v3 found no "${FRESH_PASSKEY_NAME}" Access policy; the bootstrap script makes it (K-1204)`,
         );
     }
-    if (known.id === null || sameEmails(known.emails, wanted)) return { known, settled: true };
+    if (known.id === null || sameEmails(known.emails, wanted)) return { known, error: null };
     await client.put({ kind: "access_policy", key: FRESH_PASSKEY_NAME, body: desired }, known.id);
-    return { known: { at: now, id: known.id, emails: wanted }, settled: true };
+    return { known: { at: now, id: known.id, emails: wanted }, error: null };
   } catch (error) {
     if (!(error instanceof CfApiError)) throw error;
     console.warn(`v3 could not write the "${FRESH_PASSKEY_NAME}" Access policy: ${error.message}`);
     // A policy that is gone has a new id after the next bootstrap run, so the next run reads the list again.
-    return { known: error.status === 404 ? null : known, settled: false };
+    return { known: error.status === 404 ? null : known, error };
   }
 }
