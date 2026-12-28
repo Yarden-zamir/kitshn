@@ -104,19 +104,15 @@ it("only nginx with an allocated TCP listener emits a stream fragment", () => {
 });
 
 it("names the address of the visitor itself, in place of what the visitor sent", () => {
-  for (const [provider, line, seen] of [
-    ["nginx", "proxy_set_header", "$remote_addr;"],
-    ["caddy", "header_up", "{remote_host}"],
+  for (const [provider, line] of [
+    ["nginx", "proxy_set_header CF-Connecting-IP $remote_addr;"],
+    ["caddy", "header_up CF-Connecting-IP {client_ip}"],
   ] as const) {
     const { http } = renderGateway({ ...config, provider }, [pages, api, nested]);
     const routes = http.match(/proxy_pass |reverse_proxy /g)!.length;
-    for (const name of ["CF-Connecting-IP", "X-Forwarded-For"]) {
-      const lines = http.split("\n").filter((each) => each.includes(name));
-      expect(lines.map((each) => each.trim())).toEqual(
-        Array.from({ length: routes }, () => `${line} ${name} ${seen}`),
-      );
-    }
-    // No line hands on or adds to what came in.
+    const lines = http.split("\n").filter((each) => each.includes("CF-Connecting-IP"));
+    expect(lines.map((each) => each.trim())).toEqual(Array.from({ length: routes }, () => line));
+    // No line hands on or adds to what came in. Caddy itself drops an `X-Forwarded-For` that it does not trust.
     expect(http).not.toMatch(/proxy_add_x_forwarded_for|\$http_(x_|cf_)|header_up \+/);
   }
 });

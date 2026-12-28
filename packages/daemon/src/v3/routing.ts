@@ -14,7 +14,8 @@ type Listener = { hostname: string; port: number; tls: GatewayConfig["https"]; r
 /**
  * Where a Site reads the address of a visitor, for its limits (`visitorLimits`). Cloudflare sets it on the way through the
  * tunnel. In the local network the gateway does, in place of whatever the visitor sent. Nothing else reaches the socket
- * of a Site from outside.
+ * of a Site from outside. Both values are the address of the connection, unless the owner of the proxy says which other
+ * proxy in front of it to believe (nginx `set_real_ip_from`, Caddy `trusted_proxies`).
  */
 const VISITOR_ADDRESS = "CF-Connecting-IP";
 
@@ -113,8 +114,7 @@ function caddySite(bind: string, { hostname, port, tls, routes }: Listener, addr
         "    handle " + (path === "/" ? "" : matcher + " ") + "{",
         ...(route.stripPrefix ? ["      uri strip_prefix " + path] : []),
         "      reverse_proxy " + address(route) + " {",
-        "        header_up X-Forwarded-For {remote_host}",
-        "        header_up " + VISITOR_ADDRESS + " {remote_host}",
+        "        header_up " + VISITOR_ADDRESS + " {client_ip}",
         ...(route.streaming ? ["        flush_interval -1"] : []),
         "      }",
         "    }",
