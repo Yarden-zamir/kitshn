@@ -20,12 +20,12 @@ const snapshot = {
 beforeEach(() => writeUiPrefs({ cardViews: [], roomsView: null }));
 
 /** The line of kitshn, and what the page hears. */
-function line(clicked: () => boolean, now: () => number = () => 0) {
+function line(now: () => number = () => 0) {
   const heard: unknown[] = [];
   const port = { postMessage: (each: unknown) => heard.push(each), close: vi.fn(), onmessage: null as any };
   const ask = vi.fn(async () => "done" as const);
   const answered = vi.fn();
-  const made = connect(port as unknown as MessagePort, ask, answered, now, clicked);
+  const made = connect(port as unknown as MessagePort, ask, answered, now);
   const say = async (data: unknown) => {
     port.onmessage({ data });
     await Promise.resolve();
@@ -35,38 +35,22 @@ function line(clicked: () => boolean, now: () => number = () => 0) {
 }
 
 describe("the line to the page of a view", () => {
-  it("opens something only after a click, and answers each request once", async () => {
-    let clicked = false;
-    const { say, heard, ask } = line(() => clicked);
-    const open = { ask: "open-card", cardId: "a" };
-    await say({ id: 1, request: open });
-    expect(heard).toEqual([{ id: 1, answer: "refused" }]);
-    expect(ask).not.toHaveBeenCalled();
-    clicked = true;
-    await say({ id: 2, request: open });
-    expect(heard.at(-1)).toEqual({ id: 2, answer: "done" });
-    expect(ask).toHaveBeenCalledWith(open);
-    // Selecting opens nothing.
-    clicked = false;
-    await say({ id: 3, request: { ask: "select", cardIds: [] } });
-    expect(heard.at(-1)).toEqual({ id: 3, answer: "done" });
-  });
-  it("takes no more than a hand can ask, and no message that is none", async () => {
+  it("answers each request once, and takes no more than a hand can ask", async () => {
     let now = 0;
-    const { say, ask } = line(
-      () => true,
-      () => now,
-    );
-    for (let id = 0; id < 50; id++) await say({ id, request: { ask: "clear-search" } });
+    const { say, ask, heard } = line(() => now);
+    for (let id = 0; id < 50; id++) await say({ id, request: { ask: "open-card", cardId: "a" } });
     expect(ask).toHaveBeenCalledTimes(8);
+    expect(heard).toHaveLength(50);
+    expect(heard[7]).toEqual({ id: 7, answer: "done" });
+    expect(heard[8]).toEqual({ id: 8, answer: "refused" });
     now = 1001;
-    await say({ id: 99, request: { ask: "clear-search" } });
+    await say({ id: 99, request: {} });
     expect(ask).toHaveBeenCalledTimes(9);
-    for (const odd of [null, "x", {}, { request: { ask: "clear-search" } }]) await say(odd);
+    for (const odd of [null, "x", {}, { request: { ask: "open-card" } }]) await say(odd);
     expect(ask).toHaveBeenCalledTimes(9);
   });
   it("knows that the page answers only by its answer to the newest state", async () => {
-    const { send, say, answered } = line(() => true);
+    const { send, say, answered } = line();
     send({} as ViewState);
     send({} as ViewState);
     await say({ got: 1 });

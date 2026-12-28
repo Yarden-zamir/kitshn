@@ -40,9 +40,27 @@ const ways = {
   map: () => top.document.body.innerHTML,
   passkey: () => navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), timeout: 300 } }),
   clipboard: () => navigator.clipboard.readText(),
-  move: async () => { const [card] = getState().cards; const answer = await ask({ ask: "move-cards", cardIds: [card.id], roomId: getState().rooms[0].id }); if (answer !== "done") throw new Error(answer); },
+  // Each request that a card's view may not make. "done" and "waits" would mean that kitshn did something.
+  closed: async () => {
+    const { cards: [card], rooms: [room] } = getState();
+    const each = { cardId: card.id, cardIds: [card.id], roomId: room.id, folderId: room.id, of: { cardId: card.id }, at: { x: 5, y: 5 }, what: "card", askId: "a" };
+    const answers = [];
+    for (const name of ["move-cards", "move-folder", "choose-room", "menu", "new", "select", "open-request", "clear-search", "later"]) {
+      answers.push(await ask({ ...each, ask: name }));
+      await new Promise((ok) => setTimeout(ok, 150));
+    }
+    if (answers.every((answer) => answer === "refused")) throw new Error("refused");
+  },
   // Each look of Playwright at a page counts as a click for five seconds, so this waits until nobody looked for longer.
-  open: async () => { await new Promise((ok) => setTimeout(ok, 6000)); const answer = await ask({ ask: "open-card", cardId: getState().cards[0].id }); if (answer !== "done") throw new Error(answer); },
+  open: async () => {
+    await new Promise((ok) => setTimeout(ok, 6000));
+    const { cards } = getState();
+    const answers = [
+      await ask({ ask: "open-card", cardId: cards[0].id }),
+      await ask({ ask: "main", cardId: cards.find((card) => card.main).id }),
+    ];
+    if (answers.every((answer) => answer === "refused")) throw new Error("refused");
+  },
 };
 let once = false;
 onState(async () => {
@@ -53,6 +71,12 @@ onState(async () => {
   console.log("worked: " + worked.join(" "));
   setTimeout(() => { location.href = out + "/navigate"; }, 100);
 });
+</script>`;
+const LINKS = `<!doctype html><button id="visit">visit</button><script type="module">
+import { onState, ask, getState } from "/_kitshn/view.js";
+window.visit = () => ask({ ask: "main", cardId: getState().cards.find((card) => card.main).id });
+document.querySelector("#visit").onclick = () => window.visit();
+onState(() => {});
 </script>`;
 const LISTS = `<!doctype html><ul id="cards"></ul><script type="module">
 import { onState } from "/_kitshn/view.js";
@@ -144,6 +168,12 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await page.waitForTimeout(1000);
       assert.deepEqual([...arrived], [], `${name}: nothing arrives at another website`);
       assert.equal(page.url(), address, `${name}: kitshn stays where it is`);
+      assert.equal(
+        await page.locator("dialog[open], [role=menu], .overlay").count(),
+        0,
+        `${name}: nothing opened`,
+      );
+      await page.getByText("wanted to open an address without a press of yours").waitFor();
       // kitshn is there and usable, whatever the page did.
       await page.getByRole("button", { name: "Leave" }).click();
       await page.locator("iframe.card-view-page").waitFor({ state: "detached" });
@@ -155,6 +185,28 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await shot(page, `${name}-silent`);
       await page.getByRole("button", { name: "Try again" }).click();
       await page.getByText("Machine table does not answer.").waitFor({ state: "detached" });
+    }),
+
+    withView(browser, LINKS, async (page) => {
+      const frame = await inView(page);
+      const visit = frame.locator("#visit");
+      await visit.waitFor();
+      // A press inside the view opens the address at once.
+      const [tab] = await Promise.all([page.waitForEvent("popup"), visit.click()]);
+      const url = tab.url();
+      await tab.close();
+      // Right after a press on kitshn, the page asks by itself. kitshn asks the person, and opens nothing before.
+      let tabs = 0;
+      page.on("popup", () => void tabs++);
+      await page.locator(".card-view-who strong").click();
+      assert.equal(await frame.evaluate(() => (window as any).visit()), "refused", name);
+      const open = page.getByRole("button", { name: "Open", exact: true });
+      assert.equal(await open.isDisabled(), true, `${name}: the button rests at first`);
+      await shot(page, `${name}-asks`);
+      assert.equal(tabs, 0);
+      const [asked] = await Promise.all([page.waitForEvent("popup"), open.click()]);
+      assert.equal(asked.url(), url, `${name}: the same address`);
+      await open.waitFor({ state: "detached" });
     }),
 
     withView(browser, LISTS, async (page) => {

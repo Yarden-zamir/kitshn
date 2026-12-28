@@ -18,7 +18,7 @@ export function onState(listener) {
   return () => listeners.delete(listener);
 }
 
-/** Asks kitshn for something, such as { ask: "open-card", cardId }. Answers done, waits, refused or unknown. */
+/** Asks kitshn for { ask: "open-card", cardId } or { ask: "main", cardId }. Answers done or refused. */
 export function ask(request) {
   if (!port) return Promise.resolve("refused");
   const id = ++last;

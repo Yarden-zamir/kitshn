@@ -1,29 +1,28 @@
 // A view that a card brings: its page in a frame, below a bar of kitshn that always says who draws here and leads back.
-import {
-  cutForView,
-  readViewRequest,
-  type CardId,
-  type ViewProps,
-  type ViewReads,
-  type ViewState,
-} from "@kitshn/core/client";
+import { cutForView, type CardId, type ViewProps, type ViewReads, type ViewState } from "@kitshn/core/client";
 import { createContext, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CardMark } from "../rooms/CardMark.tsx";
 import { cardFace } from "../rooms/face.ts";
 import {
+  answerCardView,
   ANSWER_MS,
   connect,
   HELLO,
   lost,
   readsNothing,
   VIEW_SANDBOX,
+  watchPresses,
   wrapperOf,
   type CardViewOf,
+  type ViewWord,
 } from "./card-view.ts";
 import "./card-view.css";
 
-export interface CardViewProps extends ViewProps {
+/** A line that comes under the pointer takes no press in its first moments. */
+const REST_MS = 700;
+
+export interface CardViewProps extends Pick<ViewProps, "state"> {
   readonly of: CardViewOf;
   readonly onOpenCard: (cardId: CardId) => void;
   /** Goes to the Map or the List. */
@@ -35,12 +34,13 @@ export const CardViewContext = createContext<Pick<CardViewProps, "of" | "onOpenC
   null,
 );
 /** Stands behind the contract like the Map and the List. */
-export function ShownCardView(props: ViewProps) {
+export function ShownCardView({ state }: ViewProps) {
+  // Not `ask`: that one does all that the List may.
   const more = useContext(CardViewContext);
-  return more && <CardView key={more.of.card.id} {...props} {...more} />;
+  return more && <CardView key={more.of.card.id} state={state} {...more} />;
 }
 
-export function CardView({ of, state, ask, onOpenCard, onLeave }: CardViewProps) {
+export function CardView({ of, state, onOpenCard, onLeave }: CardViewProps) {
   const { card, name, url, reads } = of;
   // What the page read once stays in its memory, so it starts anew when it may read less.
   const [[known, life], setLife] = useState<readonly [ViewReads, number]>([reads, 0]);
@@ -82,7 +82,7 @@ export function CardView({ of, state, ask, onOpenCard, onLeave }: CardViewProps)
           url={url}
           name={name}
           state={cutForView(state, reads)}
-          ask={ask}
+          onOpenCard={onOpenCard}
           onAgain={() => setAgain(again + 1)}
         />
       )}
@@ -94,9 +94,9 @@ function Page({
   url,
   name,
   state,
-  ask,
+  onOpenCard,
   onAgain,
-}: ViewProps & {
+}: Pick<CardViewProps, "state" | "onOpenCard"> & {
   readonly url: string;
   readonly name: string;
   readonly onAgain: () => void;
@@ -105,6 +105,8 @@ function Page({
   const line = useRef<ReturnType<typeof connect> | null>(null);
   const waits = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [silent, setSilent] = useState(false);
+  const [word, setWord] = useState<ViewWord | null>(null);
+  const presses = useRef<ReturnType<typeof watchPresses> | null>(null);
   const text = JSON.stringify(state);
 
   const answered = () => {
@@ -118,17 +120,17 @@ function Page({
       setSilent(true);
     }, ANSWER_MS);
   };
-  const request = useEffectEvent(async (value: unknown) => {
-    const read = readViewRequest(value, state);
-    if (typeof read === "string") return read;
-    if (read.ask === "menu") {
-      const box = wrapper.current!.getBoundingClientRect();
-      const clamp = (at: number, size: number) => Math.min(Math.max(at, 0), size);
-      const at = { x: box.left + clamp(read.at.x, box.width), y: box.top + clamp(read.at.y, box.height) };
-      return ask({ ...read, at });
-    }
-    return ask(read);
-  });
+  const request = useEffectEvent(async (value: unknown) =>
+    answerCardView(value, {
+      name,
+      state,
+      pressed: () => presses.current?.inside() ?? "no",
+      focused: () => document.activeElement === wrapper.current,
+      openCard: onOpenCard,
+      openAddress,
+      say: (next) => setWord((now) => (JSON.stringify(now) === JSON.stringify(next) ? now : next)),
+    }),
+  );
   const send = useEffectEvent((next: ViewState) => {
     if (line.current === null) return;
     expect();
@@ -145,6 +147,7 @@ function Page({
 
   useEffect(() => {
     const frame = wrapper.current!;
+    presses.current = watchPresses(window);
     let page: HTMLIFrameElement | null = null;
     // The rule of the frame counts for a page that comes after it, so nothing loads before the frame did.
     const start = () => {
@@ -164,6 +167,7 @@ function Page({
     frame.addEventListener("load", start);
     return () => {
       frame.removeEventListener("load", start);
+      presses.current?.stop();
       clearTimeout(waits.current);
       waits.current = undefined;
       line.current?.close();
@@ -189,7 +193,40 @@ function Page({
           </Button>
         </div>
       )}
+      {word && <Word key={word.text} word={word} onDone={() => setWord(null)} />}
       <iframe ref={wrapper} className="card-view-page" aria-label={name} srcDoc={wrapperOf(url)} />
     </>
+  );
+}
+
+const openAddress = (url: string) => void window.open(url, "_blank", "noopener,noreferrer");
+
+/** What kitshn says about the last request of the page. */
+function Word({ word, onDone }: { readonly word: ViewWord; readonly onDone: () => void }) {
+  const [rests, setRests] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setRests(false), REST_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const { open } = word;
+  return (
+    <div className="card-view-silent" role="status">
+      <p>{word.text}</p>
+      {open !== null && (
+        <Button
+          size="sm"
+          disabled={rests}
+          onClick={() => {
+            openAddress(open);
+            onDone();
+          }}
+        >
+          Open
+        </Button>
+      )}
+      <Button size="sm" onClick={onDone}>
+        Close
+      </Button>
+    </div>
   );
 }

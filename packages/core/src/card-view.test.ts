@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildGraph } from "./build.ts";
 import {
   cutForView,
-  readViewRequest,
+  readCardViewRequest,
   viewConfigProblem,
   viewGrantProblem,
   viewMemberId,
@@ -111,42 +111,53 @@ describe("cutForView", () => {
   });
 });
 
-describe("readViewRequest", () => {
+describe("readCardViewRequest", () => {
   const got = cutForView(state, reads);
   const nas = id<CardId>("nas");
-  const at = { x: 1, y: 2 };
-  const taken: ViewRequest[] = [
-    { ask: "open-card", cardId: nas },
-    { ask: "select", cardIds: [] },
-    { ask: "choose-room", cardIds: [nas] },
-    { ask: "main", cardId: nas },
-    { ask: "menu", of: { cardId: nas }, at },
-    { ask: "menu", of: { roomId: id<RoomId>("lab") }, at },
-    { ask: "new", what: "card", roomId: null },
-    { ask: "clear-search" },
-  ];
-  it.each(taken)("takes $ask, without anything else in it", (request) => {
-    expect(readViewRequest({ ...request, passkey: true }, got)).toEqual(request);
+  it("takes the panel and the address of a card that the view sees, without anything else in it", () => {
+    expect(readCardViewRequest({ ask: "open-card", cardId: nas, passkey: true }, got)).toEqual({
+      ask: "open-card",
+      cardId: nas,
+    });
+    // The address is the one that kitshn knows, and never one that the page names.
+    expect(readCardViewRequest({ ask: "main", cardId: nas, url: "https://evil.example.net" }, got)).toEqual({
+      ask: "main",
+      cardId: nas,
+      url: "https://nas.example.com",
+    });
   });
-  const hidden = id<CardId>("hidden-card");
-  it.each([
-    { ask: "open-card", cardId: hidden },
-    { ask: "open-card", cardId: "nothing-there" },
-    { ask: "select", cardIds: [nas, hidden] },
-    { ask: "choose-room", cardIds: [] },
-    { ask: "main", cardId: id<CardId>("disk") },
-    { ask: "menu", of: { roomId: "hidden-room" }, at },
-    { ask: "menu", of: { cardId: nas }, at: { x: Number.NaN, y: 0 } },
-    { ask: "new", what: "card", roomId: "hidden-room" },
-    { ask: "new", what: "folder", roomId: "lab" },
-    { ask: "move-cards", cardIds: [nas], roomId: "lab" },
-    { ask: "move-folder", folderId: "inner", roomId: "lab" },
-    { ask: "open-request", askId: "hidden-request" },
-  ])("refuses %j", (request) => {
-    expect(readViewRequest(request, got)).toBe("refused");
+  it("tells no difference between a card that is hidden and one that is not there", () => {
+    for (const ask of ["open-card", "main"])
+      for (const cardId of ["hidden-card", "hidden-neighbour", "nothing-there", undefined])
+        expect(readCardViewRequest({ ask, cardId }, got), `${ask} ${cardId}`).toBe("unseen");
   });
-  it.each([null, "open-card", {}, { ask: "delete-everything" }, []])("does not know %j", (request) => {
-    expect(readViewRequest(request, got)).toBe("unknown");
+  it("is closed for every other request of the contract, and for one that comes later", () => {
+    const at = { x: 1, y: 2 };
+    // Each request of the contract has a line here, so a new one has to be decided about.
+    const all: Record<ViewRequest["ask"], object> = {
+      "open-card": {},
+      // disk starts an Action.
+      main: { cardId: "disk" },
+      select: { cardIds: [nas] },
+      "move-cards": { cardIds: [nas], roomId: "lab" },
+      "choose-room": { cardIds: [nas] },
+      "move-folder": { folderId: "inner", roomId: "lab" },
+      menu: { of: { cardId: nas }, at },
+      new: { what: "card", roomId: null },
+      "open-request": { askId: "hidden-request" },
+      "clear-search": {},
+    };
+    for (const [ask, more] of Object.entries(all))
+      if (ask !== "open-card") expect(readCardViewRequest({ ask, ...more }, got), ask).toBe("closed");
+    for (const odd of [
+      null,
+      "open-card",
+      {},
+      [],
+      { ask: "delete-everything", cardId: nas },
+      { ask: "OPEN-CARD", cardId: nas },
+    ])
+      expect(readCardViewRequest(odd, got), JSON.stringify(odd)).toBe("closed");
   });
 });
 

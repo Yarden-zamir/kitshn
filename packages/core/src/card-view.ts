@@ -14,7 +14,7 @@ import {
   type RoomId,
   type Wire,
 } from "./model.ts";
-import type { ViewCard, ViewPending, ViewRequest, ViewRoom, ViewState } from "./view-contract.ts";
+import type { ViewCard, ViewPending, ViewRoom, ViewState } from "./view-contract.ts";
 
 /** What the `view` capability of a card says. */
 export interface CardView {
@@ -179,49 +179,22 @@ export function cutForView(state: ViewState, reads: ViewReads): ViewState {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
+/** All that the page of a card may ask for: the panel of a card, and the address of one. */
+export type CardViewRequest =
+  | { readonly ask: "open-card"; readonly cardId: CardId }
+  | { readonly ask: "main"; readonly cardId: CardId; readonly url: string };
 /**
- * A request from the page of a card, or why it gets none: "unknown" for one that this kitshn does not know, "refused" for
- * one that changes something, and for a card or Room that `state` (what the view got) does not hold.
+ * Reads a request from the page of a card. The list is closed: whatever is not on it is refused, also a request that the
+ * contract gets later. `state` is what the page got, so it reaches no card that it may not see. "unseen": the card is not
+ * there or not for this view. "closed": the request is not on the list, such as each one that changes something.
  */
-export function readViewRequest(value: unknown, state: ViewState): ViewRequest | "unknown" | "refused" {
-  if (!isRecord(value)) return "unknown";
-  const cards = new Set<unknown>(state.cards.map(({ id }) => id));
-  const rooms = new Set<unknown>(state.rooms.map(({ id }) => id));
-  const list = (ids: unknown): ids is CardId[] => Array.isArray(ids) && ids.every((id) => cards.has(id));
-  const { ask, cardId, cardIds, of, at, what, roomId } = value;
-  switch (ask) {
-    case "open-card":
-      return cards.has(cardId) ? { ask, cardId: cardId as CardId } : "refused";
-    case "select":
-      return list(cardIds) ? { ask, cardIds } : "refused";
-    case "choose-room":
-      return list(cardIds) && cardIds.length > 0 ? { ask, cardIds } : "refused";
-    case "main": {
-      const card = state.cards.find(({ id }) => id === cardId);
-      return card?.main?.kind === "visit" ? { ask, cardId: card.id } : "refused";
-    }
-    case "menu": {
-      if (!isRecord(of) || !isRecord(at) || !Number.isFinite(at["x"]) || !Number.isFinite(at["y"]))
-        return "refused";
-      const spot = { x: at["x"] as number, y: at["y"] as number };
-      if (cards.has(of["cardId"])) return { ask, of: { cardId: of["cardId"] as CardId }, at: spot };
-      return rooms.has(of["roomId"]) ? { ask, of: { roomId: of["roomId"] as RoomId }, at: spot } : "refused";
-    }
-    case "new":
-      // A new Folder is there at once, so no view makes one. The others open a dialog first.
-      return (what === "card" || what === "room") && (roomId === null || rooms.has(roomId))
-        ? { ask, what, roomId: roomId as RoomId | null }
-        : "refused";
-    case "clear-search":
-      return { ask };
-    // The view never learns the ID of a request.
-    case "open-request":
-    case "move-cards":
-    case "move-folder":
-      return "refused";
-    default:
-      return "unknown";
-  }
+export function readCardViewRequest(value: unknown, state: ViewState): CardViewRequest | "unseen" | "closed" {
+  if (!isRecord(value) || (value["ask"] !== "open-card" && value["ask"] !== "main")) return "closed";
+  const card = state.cards.find(({ id }) => id === value["cardId"]);
+  if (card === undefined) return "unseen";
+  if (value["ask"] === "open-card") return { ask: "open-card", cardId: card.id };
+  // An Action is a change, and `cutForView` names none.
+  return card.main?.kind === "visit" ? { ask: "main", cardId: card.id, url: card.main.url } : "closed";
 }
 
 /** What an approver reads about a share with a view. */

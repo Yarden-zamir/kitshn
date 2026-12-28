@@ -1,6 +1,6 @@
 // `kitshn try` of an app with a `view`: the page of the view in a frame as in kitshn, with a map that nobody owns.
 import {
-  readViewRequest,
+  readCardViewRequest,
   VIEW_CONTRACT,
   VIEW_SCRIPT,
   VIEW_SCRIPT_PATH,
@@ -55,7 +55,14 @@ export const SAMPLE_STATE: ViewState = {
     card("backup", "home", "Compose app", "Stopped", { on: { cardId: "pi", name: "pi" }, health: "off" }),
     card("notes", "home", "Static site", "notes.example.com", {
       name: "Notes & <b>plans</b>, with a name that is much longer than most of them are",
-      pending: { kind: "move", toRoomId: null, waits: "approval", label: "Moves", askId: null, mayAnswer: false },
+      pending: {
+        kind: "move",
+        toRoomId: null,
+        waits: "approval",
+        label: "Moves",
+        askId: null,
+        mayAnswer: false,
+      },
     }),
     card("draft", "private", "Static site", "Static site", { isAlone: true, health: "unknown" }),
   ],
@@ -124,12 +131,11 @@ export function serveTryView(
     let text = "";
     req.on("data", (chunk: Buffer) => void (text = (text + chunk.toString()).slice(0, 10_000)));
     req.on("end", () => {
-      let answer = "unknown";
+      let answer = "refused";
       try {
-        const read = readViewRequest(JSON.parse(text), SAMPLE_STATE);
-        answer = typeof read === "string" ? read : "done";
+        answer = typeof readCardViewRequest(JSON.parse(text), SAMPLE_STATE) === "string" ? "refused" : "done";
       } catch {
-        // No JSON is no request that anybody knows.
+        // No JSON is no request.
       }
       send("application/json", JSON.stringify(answer));
     });

@@ -5,6 +5,7 @@ import {
   cardView,
   isRecord,
   machinePlace,
+  readCardViewRequest,
   VIEW_CONTRACT,
   VIEW_SENDS,
   workloadDriver,
@@ -70,16 +71,86 @@ export const wrapperOf = (url: string) =>
 export const ANSWER_MS = 8000;
 /** More requests than this in a second come from no hand. */
 const MOST = 8;
-/** What opens something of kitshn, so it needs a click of the person in the last seconds. */
-const NEEDS_CLICK: readonly string[] = ["open-card", "main", "choose-room", "menu", "new"];
 
-/** The line between kitshn and the page of a view. `ask` reads the request, and the page never learns why it got a no. */
+/** A browser counts a press for this long, and says of it only that there was one. */
+const PRESS_MS = 5000;
+/**
+ * Whether the person just pressed something inside the view. The page itself cannot prove it, so kitshn never takes its
+ * word. "maybe": there was a press, but also one of kitshn's own in the same seconds, or this browser does not say.
+ */
+export type Pressed = "yes" | "maybe" | "no";
+export function watchPresses(page: Window, now: () => number = Date.now) {
+  let own = Number.NEGATIVE_INFINITY;
+  // A press inside the frame never reaches this page, so each one that does is of kitshn.
+  const note = () => void (own = now());
+  const kinds = ["pointerdown", "pointerup", "keydown"] as const;
+  for (const kind of kinds) page.addEventListener(kind, note, true);
+  return {
+    inside: (): Pressed => {
+      const { userActivation } = page.navigator;
+      if (userActivation === undefined) return "maybe";
+      if (!userActivation.isActive) return "no";
+      return now() - own > PRESS_MS ? "yes" : "maybe";
+    },
+    stop: () => {
+      for (const kind of kinds) page.removeEventListener(kind, note, true);
+    },
+  };
+}
+
+/** What kitshn says in its bar about a request of the page. `open`: an address that a press on this line opens. */
+export interface ViewWord {
+  readonly text: string;
+  readonly open: string | null;
+}
+export interface Answering {
+  readonly name: string;
+  /** What the page got: `cutForView`. */
+  readonly state: ViewState;
+  readonly pressed: () => Pressed;
+  /** The keys go to the frame of the view, as after a press in it. */
+  readonly focused: () => boolean;
+  readonly openCard: (cardId: CardId) => void;
+  readonly openAddress: (url: string) => void;
+  readonly say: (word: ViewWord | null) => void;
+}
+/**
+ * Answers one request from the page of a card. kitshn decides here alone, and the page never learns why it got a no: the
+ * person reads it. It never goes through the `ask` of the shared frame, which does everything that the List may.
+ */
+export function answerCardView(value: unknown, on: Answering): ViewAnswer {
+  const { name, say } = on;
+  const no = (text: string, open: string | null = null) => {
+    say({ text, open });
+    return "refused" as const;
+  };
+  const read = readCardViewRequest(value, on.state);
+  if (read === "closed")
+    return no(`${name} asked for something that a view of a card may not do. It only shows and opens cards.`);
+  if (read === "unseen") return no(`${name} asked for a card that is gone, or that it may not see.`);
+  const pressed = on.pressed();
+  if (read.ask === "open-card") {
+    if (pressed === "no" || (pressed === "maybe" && !on.focused()))
+      return no(`${name} wanted to open a card without a press of yours.`);
+    on.openCard(read.cardId);
+  } else {
+    const url = addressUrl(read.url);
+    if (url === null || pressed === "no")
+      return no(`${name} wanted to open an address without a press of yours.`);
+    // The person decides where it is not sure, by a press on kitshn itself.
+    if (pressed === "maybe") return no(`${name} wants to open ${new URL(url).host}.`, url);
+    on.openAddress(url);
+  }
+  say(null);
+  return "done";
+}
+
+/** The line between kitshn and the page of a view. */
 export function connect(
   port: MessagePort,
   ask: (request: unknown) => Promise<ViewAnswer>,
   onAnswer: () => void,
   now: () => number = Date.now,
-  clicked: () => boolean = () => navigator.userActivation?.isActive ?? true,
 ) {
   let times: number[] = [];
   let turn = 0;
@@ -89,10 +160,7 @@ export function connect(
     const { id, request } = data;
     if (typeof id !== "number") return;
     times = [...times.filter((at) => now() - at < 1000), now()];
-    const wants = isRecord(request) ? request["ask"] : null;
-    const may =
-      times.length <= MOST && (typeof wants !== "string" || !NEEDS_CLICK.includes(wants) || clicked());
-    void (may ? ask(request) : Promise.resolve<ViewAnswer>("refused")).then((answer) =>
+    void (times.length <= MOST ? ask(request) : Promise.resolve<ViewAnswer>("refused")).then((answer) =>
       port.postMessage({ id, answer }),
     );
   };

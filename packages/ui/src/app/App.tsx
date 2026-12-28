@@ -2120,16 +2120,18 @@ export function App({
                 ),
                 onSelect: () => setPaletteOpen(true),
               },
-              ...roomViews.filter(({ id }) => id !== roomsView.id).map((view) => ({
-                id: `rooms-${view.id}`,
-                label: (
-                  <>
-                    <Icon name={view.icon.symbol as IconName} />
-                    Show as {view.name}
-                  </>
-                ),
-                onSelect: () => chooseView(view.id),
-              })),
+              ...roomViews
+                .filter(({ id }) => id !== roomsView.id)
+                .map((view) => ({
+                  id: `rooms-${view.id}`,
+                  label: (
+                    <>
+                      <Icon name={view.icon.symbol as IconName} />
+                      Show as {view.name}
+                    </>
+                  ),
+                  onSelect: () => chooseView(view.id),
+                })),
               ...(showUndo
                 ? [
                     {

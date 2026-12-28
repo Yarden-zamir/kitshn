@@ -47,7 +47,9 @@ it("answers a request as kitshn does", async () => {
   expect(await ask({ ask: "open-card", cardId: "studio" })).toBe("done");
   expect(await ask({ ask: "open-card", cardId: "nobody" })).toBe("refused");
   expect(await ask({ ask: "move-cards", cardIds: ["studio"], roomId: "home" })).toBe("refused");
-  expect(await ask({ ask: "dance" })).toBe("unknown");
+  expect(await ask({ ask: "main", cardId: "photos" })).toBe("done");
+  for (const closed of ["menu", "new", "select", "dance"])
+    expect(await ask({ ask: closed, cardId: "studio" })).toBe("refused");
 });
 it("shows only what kitshn could send, so a page never counts on more", () => {
   const all = {

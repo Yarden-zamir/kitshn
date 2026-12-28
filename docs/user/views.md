@@ -2,7 +2,7 @@
 
 A view shows your Rooms and cards. Map and List are part of kitshn, and a card can bring one of its own: a page that you or your agent write, such as "my machines as a table". It stands next to Map and List once you add it.
 
-A view reads and opens things. It changes nothing. People change things in the panels and menus of kitshn, which a view can open.
+A view reads and opens things. It changes nothing. People change things in the panel of a card, which a view can open.
 
 ## Make one
 
@@ -64,7 +64,7 @@ To see it before you publish, run `kitshn try`. It prints an address where the p
 - **`onState`** gives the whole state now and after each change. Draw all of it again, and keep nothing.
 - **Names come from other people.** Put them in with `textContent`, never as HTML, and give the element `dir="auto"`.
 - **Keep the order** of `rooms` and `cards`, so people find the same one in every view.
-- **`ask`** answers `done`, `waits`, `refused` or `unknown`. kitshn tells the person why, so the page needs no words for it.
+- **`ask`** answers `done` or `refused`. kitshn tells the person why, so the page needs no words for it.
 - **Colors:** `document.documentElement.dataset.theme` is `light` or `dark`.
 - Ignore a field that you do not know. kitshn adds some later.
 
@@ -72,21 +72,19 @@ To see it before you publish, run `kitshn try`. It prints an address where the p
 | --- | --- |
 | `rooms` | `id`, `name`, `parentId` of a Folder, `isPrivate`, `isPublic`, `color` |
 | `cards` | `id`, `roomId`, `name`, `icon`, `kind`, `health`, `line`, `on` (its machine), `running`, `main` (its address), `isPublic`, `isAlone`, `pending` |
-| `selected`, `openCard`, `search`, `show` | What the person selected, opened and searched, and the card to show |
+| `selected`, `openCard`, `search`, `show` | The cards that the person selected, opened and found, and the card to show. `search.text` is always `null`. |
 | `paused`, `look` | Whether kitshn takes changes now, and how the page looks |
 
 `health` is `ok`, `attention`, `problem`, `off` or `unknown`. Nothing watches an `unknown` card, so show no state for it. The [types](../../packages/core/src/view-contract.ts) say each field.
 
+A page can ask for two things, and every other request is `refused`:
+
 | Ask for | What happens |
 | --- | --- |
-| `{ ask: "open-card", cardId }` | Opens the panel of the card |
-| `{ ask: "menu", of: { cardId }, at: { x, y } }` | Opens the menu of a card, or of a Room with `roomId`, at a place in your page |
-| `{ ask: "main", cardId }` | Opens the address of the card |
-| `{ ask: "choose-room", cardIds }` | Opens the list of Rooms, where the person can move the cards |
-| `{ ask: "new", what, roomId }` | Opens what makes a `card` or a `room` |
-| `{ ask: "select", cardIds }`, `{ ask: "clear-search" }` | Selects exactly these cards, or clears the search |
+| `{ ask: "open-card", cardId }` | Opens the panel of the card, where the person can do everything as always |
+| `{ ask: "main", cardId }` | Opens the address of the card, if its `main` is one |
 
-What opens something needs a click of the person in your page in the last seconds. Anything that changes a card is `refused`.
+Call it from a click. kitshn opens nothing by itself, and says so in its bar if a page tries. If the person pressed something of kitshn in the last five seconds, kitshn cannot tell the two presses apart, so it asks before it opens an address.
 
 A page of an app of its own takes a copy of `https://<any Site of yours>/_kitshn/view.js` along.
 
