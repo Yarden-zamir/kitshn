@@ -120,10 +120,9 @@ describe("Rooms map", () => {
     );
     const moved = await within(await room("Games")).findByRole("button", { name: /^notes\.html/ });
     expect(moved.classList.contains("lit")).toBe(true);
-    // Undo turns on once the Worker answers with the change id.
-    const undo = screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
-    await waitFor(() => expect(undo.disabled).toBe(false));
-    await userEvent.click(undo);
+    // The message of the move has its own Undo, beside the one of the topbar.
+    const said = (await screen.findByText("Moved notes.html to Games.")).closest<HTMLElement>(".toast")!;
+    await userEvent.click(within(said).getByRole("button", { name: "Undo" }));
     expect(await within(await room("Private")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
   });
 
@@ -663,7 +662,7 @@ describe("Who panel on the map", () => {
       "wire.set",
       expect.objectContaining({ targetKind: "room", targetId: "games", who: "dana", level: "view" }),
     );
-    expect(await screen.findByText("dana now has view on Games. Undo reverts it.")).toBeTruthy();
+    expect(await screen.findByText("dana now has view on Games.")).toBeTruthy();
     expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
   });
 

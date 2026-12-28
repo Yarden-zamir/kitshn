@@ -178,7 +178,7 @@ import { cardFace, cardTitle } from "./face.ts";
 import { checksAddress } from "./site-face.ts";
 import { movesOf, organize, organizeGate } from "./organize.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
-import { moveCards, type MoveOptions, type useRooms } from "./store.ts";
+import { moveCards, undoable, type MoveOptions, type useRooms } from "./store.ts";
 import type { NewShare } from "./WireEditor.tsx";
 import {
   accessPending,
@@ -1832,7 +1832,7 @@ export function RoomsMap(props: RoomsMapProps) {
     const at = (target: Target, level: Level) =>
       void store.runCall(newWireCall(target, who, level), { click: true }).then((result) => {
         if (result.ok)
-          store.setNotice(`${memberName} now has ${level} on ${targetName(target)}. Undo reverts it.`);
+          store.setNotice(undoable(`${memberName} now has ${level} on ${targetName(target)}.`, [result]));
       });
     switch (spot.kind) {
       case "room":
@@ -3065,12 +3065,12 @@ export function RoomsMap(props: RoomsMapProps) {
   };
   const deleteRoom = async (room: Room) => {
     const deleted = await store.run("room.delete", { roomId: room.id });
-    if (deleted.ok) store.setNotice(`Deleted ${room.name}. Undo brings it back.`);
+    if (deleted.ok) store.setNotice(undoable(`Deleted ${room.name}.`, [deleted]));
   };
   const deleteCard = async (card: Card) => {
     setDeleting(null);
     const deleted = await store.run("card.delete", { cardId: card.id });
-    if (deleted.ok) store.setNotice(`Deleted ${cardFace(card).title}. Undo brings it back.`);
+    if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
   };
 
   const commitRename = () => {

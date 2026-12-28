@@ -236,8 +236,6 @@ const THEME_ICON: Record<Theme, IconName> = { system: "auto", light: "sun", dark
 const CLOCK_MS = 30_000;
 const NO_COLORS: ReadonlyMap<RoomId, string> = new Map();
 const NO_CARDS: ReadonlySet<CardId> = new Set();
-/** A message of the store that names its own way back gets an Undo button. */
-const UNDOABLE = /\bUndo (brings|reverts) /;
 
 /** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
 const PANELS = {
@@ -2149,14 +2147,18 @@ export function App({
                           void store.reload();
                         },
                       }
-                    : typeof notice === "string" && UNDOABLE.test(notice) && store.canUndo
-                      ? { label: "Undo", onClick: store.undoBatch }
+                    : typeof notice !== "string" && "undo" in notice && notice.undo.length > 0
+                      ? { label: "Undo", onClick: () => void store.undoChanges(notice.undo) }
                       : undefined
               }
               onDismiss={closeNotice}
             >
-              {typeof notice === "string" ? (
-                <EntityText text={notice} graph={ready} nav={entityNav} />
+              {typeof notice === "string" || "undo" in notice ? (
+                <EntityText
+                  text={typeof notice === "string" ? notice : notice.message}
+                  graph={ready}
+                  nav={entityNav}
+                />
               ) : (
                 <UploadMessage notice={notice} />
               )}
