@@ -260,7 +260,7 @@ export function useViewFrame(
   const checks = given.checks ?? NO_CHECKS;
   const covered = given.covered ?? NOT_COVERED;
   const { graph, snapshot, now, store, activity, selection, onOpenCard, onChangeIcon, requested } = facts;
-  const { askSource, onAsksChanged, onOpenHistory, onNewMember, removedApps } = facts;
+  const { askSource, onAsksChanged, onOpenHistory, removedApps } = facts;
   const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
   const myAsks = facts.myAsks ?? NO_ASKS;
   const actions = facts.actions ?? NO_ACTIONS;
