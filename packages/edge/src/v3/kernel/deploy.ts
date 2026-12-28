@@ -2222,11 +2222,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           if (hasPendingRetirement(sql, previewId))
             throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
-          const holders = store.holdersOfCard(sql, previewId);
-          trackSiteCard(sql, previewId, existing, null, Date.now());
-          store.deleteCard(sql, previewId);
-          store.dropGuestsWithoutShare(sql, holders);
-          deleteCardSiteMeta(sql, previewId);
+          storage.transactionSync(() => {
+            const holders = store.holdersOfCard(sql, previewId);
+            trackSiteCard(sql, previewId, existing, null, Date.now());
+            store.deleteCard(sql, previewId);
+            store.dropGuestsWithoutShare(sql, holders);
+            deleteCardSiteMeta(sql, previewId);
+          });
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
           return { removed: true, cardId: previewId };

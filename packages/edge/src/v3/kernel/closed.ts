@@ -42,7 +42,12 @@ const Returned = Schema.Struct({
   /** The emails that the installer named last. */
   named: Schema.Array(Schema.String),
   /** The addresses that no card names and that kitshn closed in Cloudflare (reconcile/leftovers.ts). */
-  leftovers: Schema.Struct({ closed: Schema.Array(Schema.String), done: Schema.Boolean }),
+  leftovers: Schema.Struct({
+    closed: Schema.Array(Schema.String),
+    done: Schema.Boolean,
+    /** The ones that Cloudflare did not let it close, in the order of the next tries. */
+    failed: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
   /** kitshn looked in the bucket which Sites lost their files, and says so on their cards. It can come after Resume. */
   sitesChecked: Schema.Boolean,
   resumedAt: Schema.NullOr(Schema.Number),
