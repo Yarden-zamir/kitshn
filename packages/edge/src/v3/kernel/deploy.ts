@@ -1942,8 +1942,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ...(asks === null ? [] : [asks]),
               ]),
               after: { undo: "call", access: wires.length > 0 || keeps === true ? "forever" : "none" },
-              headline: ({ member }) =>
-                said`New app ${repoRun ? said`from ${member(caller.memberId)}` : input.key}`.text,
+              headline: (names) =>
+                said`New app ${repoRun ? said`from ${names.member(caller.memberId)}` : input.key}`.text,
               text: (names) =>
                 `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
               inputs: (names) => [
