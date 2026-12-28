@@ -401,6 +401,7 @@ describe("compose plugin", () => {
     ];
     const status = await deployComposeSession(
       {
+        caller: owner,
         data,
         runner,
         access: accessFor("app-tick3d-1404333575-prod"),
@@ -999,7 +1000,7 @@ describe("compose.deploy_bundle", () => {
       const out: string[] = [];
       const header = new TextEncoder().encode('{"env":{}}\n');
       const status = await deployComposeSession(
-        { data, runner },
+        { caller: owner, data, runner },
         C("shop"),
         {
           file: "compose.yml",
@@ -1060,7 +1061,7 @@ describe("compose.deploy_bundle", () => {
     const run = async (...pieces: Uint8Array[]) => {
       const out: string[] = [];
       const status = await deployComposeSession(
-        { data, runner },
+        { caller: owner, data, runner },
         C("shop"),
         {
           file: "compose.yml",
@@ -1191,7 +1192,7 @@ describe("the data and the source of a Compose app (#868)", () => {
       const entries = Object.entries(files).map(([name, body]) => ({ name, body }));
       const linked = links.map(([name, link]) => ({ name: name!, type: "2", link: link! }));
       const { code } = await deployComposeSession(
-        { data, runner },
+        { caller: owner, data, runner },
         C(cardId),
         {
           file,
@@ -1293,6 +1294,7 @@ describe("the data and the source of a Compose app (#868)", () => {
       bridge: () => null,
       places: () => false,
       portHolder: () => null,
+      sees: () => false,
     });
     onTestFinished(drop);
     await start(web("./media:/m", "./uploads:/u"));
@@ -1333,6 +1335,7 @@ describe("the data and the source of a Compose app (#868)", () => {
         bridge: () => null,
         places: () => false,
         portHolder: () => null,
+        sees: () => false,
       }),
     );
     await start("./media.v1:/m");
@@ -1532,6 +1535,7 @@ configs: { extra: { file: conf/app.conf } }
         bridge: () => null,
         places: () => false,
         portHolder: () => null,
+        sees: () => false,
       });
     const drop = allow(risks);
     for (let count = 0; count < 2; count++) expect(await start(outside)).toMatchObject({ code: 0 });

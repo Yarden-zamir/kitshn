@@ -255,10 +255,10 @@ export class PluginHost {
     return null;
   }
 
-  /** Another card whose program listens on this port of the machine, as far as kitshn knows, or null. */
-  portHolder(port: number, cardId: CardId): CardId | null {
+  /** The first of these cards whose program listens on this port of the machine, as far as kitshn knows, or null. */
+  portHolder(port: number, among: (cardId: CardId) => boolean): CardId | null {
     const has = (each: { readonly cardId: CardId; readonly service: Service }) =>
-      each.cardId !== cardId && each.service.kind === "port" && each.service.port === port;
+      among(each.cardId) && each.service.kind === "port" && each.service.port === port;
     const services = [...this.#builtIns.values()].flatMap((plugin) => plugin.services?.() ?? []);
     const tunnels = this.exposureBuckets().flatMap(({ exposures }) =>
       exposures.flatMap((each) => (each.kind === "tunnel" ? [each] : [])),

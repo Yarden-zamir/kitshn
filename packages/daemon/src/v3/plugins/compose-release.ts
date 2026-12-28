@@ -14,7 +14,7 @@
 // starts, and refuses every risk that the owner did not approve exactly (`hostAccess` of the signed grant table; a
 // preview gets none, K-830). A card with proxies gets its proxy bridge (mesh.ts) in its env: the `kitshn-mesh` sidecar
 // on Linux, the card's loopback port on Docker Desktop. Neither lands in the kept settings of the release.
-import { createSecretScrubber, type SecretScrubber } from "@kitshn/core";
+import { createSecretScrubber } from "@kitshn/core";
 import { listen, stream } from "../../kept.ts";
 import {
   APP_SOCKET,
@@ -51,13 +51,14 @@ import {
 } from "node:fs";
 import { request } from "node:http";
 import { connect, createServer, type Server, type Socket } from "node:net";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { inPath } from "../backup.ts";
 import { holdPorts, withLastingPort } from "../lasting-port.ts";
 import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
 import {
   CARD_BUSY,
+  type Caller,
   type DeployReport,
   type Healthcheck,
   type Service,
@@ -99,9 +100,56 @@ function imageKey(data: string, cardId: CardId): string {
 const imageOf = (data: string, cardId: CardId, name: string) =>
   `${releaseRepo(cardId)}:${imageKey(data, cardId)}-${name}`;
 
+interface DockerBuild {
+  readonly context?: string;
+  readonly dockerfile?: string;
+  readonly dockerfile_inline?: string;
+  readonly args?: Readonly<Record<string, unknown>>;
+  additional_contexts?: Record<string, unknown>;
+}
+/** The images that a Dockerfile names in `FROM`, `COPY --from` and `RUN --mount`, without its own stages. */
+function imagesInDockerfile({ context, dockerfile, dockerfile_inline: inline, args }: DockerBuild): string[] {
+  const file = resolve(context ?? ".", dockerfile ?? "Dockerfile");
+  const text = inline ?? (existsSync(file) ? readFileSync(file, "utf8") : "");
+  const values = new Map<string, string>();
+  for (const [, name, value = ""] of text.matchAll(/^\s*ARG\s+(\w+)=["']?([^\s"']*)/gim))
+    values.set(name!, value);
+  for (const [name, value] of Object.entries(args ?? {})) if (value !== null) values.set(name, String(value));
+  const filled = (word: string) =>
+    word.replace(/\$(?:\{(\w+)(?::-([^}]*))?\}|(\w+))/g, (_, a?: string, other?: string, b?: string) => {
+      return values.get((a ?? b)!) ?? other ?? "";
+    });
+  const stages = new Set<string>();
+  const images: string[] = [];
+  for (const line of text.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+    const from = /^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
+    const used = from
+      ? [from[1]!]
+      : [...line.matchAll(/(?:--from=|[,=]from=)([^\s,]+)/g)].map(([, name]) => name!);
+    for (const name of used.map(filled))
+      if (name !== "" && !stages.has(name.toLowerCase())) images.push(name);
+    if (from?.[2]) stages.add(from[2].toLowerCase());
+  }
+  return [...new Set(images)];
+}
+/** `additional_contexts` came with this version of Docker Compose. */
+const SHARED_BASE_COMPOSE = [2, 17] as const;
+async function checkSharedBase(runner: Runner, first: readonly string[]) {
+  const said = (
+    await must(runner, "docker compose version", ["docker", "compose", "version", "--short"])
+  ).trim();
+  const [major = 0, minor = 0] = said.replace(/^v/, "").split(".").map(Number);
+  const [needsMajor, needsMinor] = SHARED_BASE_COMPOSE;
+  if (major < needsMajor || (major === needsMajor && minor < needsMinor))
+    throw new Error(
+      `kitshn cannot build this app here: another service builds on the image of ${first.join(", ")}, which needs Docker Compose ${SHARED_BASE_COMPOSE.join(".")}, and this machine has ${said || "an unknown version"}. Update Docker Compose there.`,
+    );
+}
+
 /**
  * The settings of `up` with a name of the app for each image that it builds, whatever its Compose file calls it. A
- * service that uses the image of another one by that name gets the new one too.
+ * service that uses the image of another one by that name gets the new one too, also in a `FROM` line. `first`: the
+ * services whose images others build on, in the order in which they have to be there.
  */
 export function withOwnImages(settings: string, project: string, named: (service: string) => string) {
   type Built = { image?: unknown; build?: unknown };
@@ -109,10 +157,36 @@ export function withOwnImages(settings: string, project: string, named: (service
   const services = Object.entries(config.services ?? {});
   const latest = (image: string) => (/:[^/]*$/.test(image) ? image : `${image}:latest`);
   const names = new Map<string, string>();
+  const makers = new Map<string, string>();
   for (const [service, { build, image }] of services)
     if (build !== undefined)
       for (const each of [image, `${project}-${service}`])
-        if (typeof each === "string") names.set(latest(each), named(service));
+        if (typeof each === "string") {
+          names.set(latest(each), named(service));
+          makers.set(latest(each), service);
+        }
+  const needs = new Map<string, string[]>();
+  for (const [service, { build }] of services) {
+    if (typeof build !== "object" || build === null) continue;
+    const own = build as DockerBuild;
+    for (const base of imagesInDockerfile(own)) {
+      const maker = makers.get(latest(base));
+      if (maker === undefined || maker === service) continue;
+      needs.set(service, [...(needs.get(service) ?? []), maker]);
+      // One of the Compose file wins.
+      const context = base.replace(/:latest$/, "");
+      own.additional_contexts = { [context]: `docker-image://${named(maker)}`, ...own.additional_contexts };
+    }
+  }
+  const first: string[] = [];
+  const visit = (service: string, above: readonly string[]) => {
+    for (const base of needs.get(service) ?? []) {
+      if (above.includes(base) || first.includes(base)) continue;
+      visit(base, [...above, base]);
+      first.push(base);
+    }
+  };
+  for (const service of needs.keys()) visit(service, [service]);
   const images: string[] = [];
   for (const [service, settings] of services)
     if (settings.build !== undefined) {
@@ -120,7 +194,7 @@ export function withOwnImages(settings: string, project: string, named: (service
       if (typeof settings.build === "object") delete (settings.build as { tags?: unknown }).tags;
     } else if (typeof settings.image === "string")
       settings.image = names.get(latest(settings.image)) ?? settings.image;
-  return { settings: JSON.stringify(config), images };
+  return { settings: JSON.stringify(config), images, first };
 }
 
 /** What `apps/<cardId>/kitshn.json` holds. The fields after `dump` came with #384, so an old record has none. */
@@ -211,6 +285,8 @@ export interface ComposeContainment {
   readonly bridge: (cardId: CardId) => BridgeInfo | null;
   /** Another card that has this port of the machine, or null. */
   readonly portHolder: (port: number, cardId: CardId) => CardId | null;
+  /** Whether this caller may know of the card. */
+  readonly sees: (cardId: CardId, caller: Caller) => boolean;
   /** Whether kitshn places a card with this id on this machine, also one with no record here (`projectHolder`). */
   readonly places: (cardId: CardId) => boolean;
   /** The OS of the Docker host; `process.platform` when missing (tests). */
@@ -325,11 +401,13 @@ export class ContainmentRefused extends Error {
     readonly cardId: CardId,
     readonly risks: readonly string[],
     preview: boolean,
+    /** The card that has the port, if the caller may know of it. */
+    holder: CardId | null = null,
   ) {
     super(
       preview
         ? `kitshn refused to start ${cardId}: a pull request preview never gets host access (K-830), and its Compose settings need ${risks.join(", ")}.`
-        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.${risks.some((risk) => risk.startsWith("port:")) ? " A port is its own when one of its services publishes it on 127.0.0.1 and no other card has it." : ""}`,
+        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.${risks.some((risk) => risk.startsWith("port:")) ? `${holder === null ? "" : ` The card ${holder} has this port.`} A port is its own when one of its services publishes it on 127.0.0.1 and no other card has it.` : ""}`,
     );
   }
 }
@@ -337,13 +415,17 @@ export class ContainmentRefused extends Error {
 /**
  * K-824: what this app would take from another one on the machine. Each needs an approval, as the settings of the guard
  * do. `port:<port>`: another card has it, or no container of this app would. `image:<name>` and `volume:<name>`:
- * Compose made it for another app. The port that the app has already stays, also when another card has it too.
+ * Compose made it for another app. The port that the app has already stays, also when another card has it too. An image
+ * from a registry has the label of the computer that built it, so its project counts only if it is on this machine. The
+ * image of a kept release passed when it was deployed.
  */
 async function foreignRisks(
   runner: Runner,
+  data: string,
   cardId: CardId,
   config: unknown,
   project: string,
+  builds: boolean,
   port: { readonly asked: number | null; readonly listens: number | null; readonly has: number | null },
   portHolder: ComposeContainment["portHolder"] | undefined,
 ): Promise<string[]> {
@@ -355,13 +437,21 @@ async function foreignRisks(
       (port.asked !== port.has && portHolder !== undefined && portHolder(port.asked, cardId) !== null))
   )
     risks.push(`port:${port.asked}`);
-  const own = allProjects(cardId);
-  const names = namesInDocker(config, project);
+  const own = { image: projectsOf(data, cardId), volume: allProjects(cardId) };
+  const isHere = async (maker: string) => {
+    const app = (each: string) =>
+      readRecord(data, each as CardId) !== null || containments.get(data)?.places(each as CardId) === true;
+    if (app(maker) || app(maker.replace(/-[bg]$/, ""))) return true;
+    const label = `label=com.docker.compose.project=${maker}`;
+    return (await must(runner, "docker ps", ["docker", "ps", "-a", "-q", "--filter", label])).trim() !== "";
+  };
+  const names = namesInDocker(config, project, builds);
   for (const [kind, format] of [
     ["image", "{{json .Config.Labels}}"],
     ["volume", "{{json .Labels}}"],
   ] as const)
     for (const name of new Set(names[`${kind}s`])) {
+      if (kind === "image" && name.startsWith(`${releaseRepo(cardId)}:`)) continue;
       const found = await runner.run(["docker", kind, "inspect", "--format", format, name]);
       if (found.code !== 0) {
         if (/no such/i.test(found.stderr)) continue;
@@ -369,7 +459,8 @@ async function foreignRisks(
       }
       const labels = JSON.parse(found.stdout.trim() || "null") as Record<string, string> | null;
       const maker = labels?.["com.docker.compose.project"];
-      if (maker !== undefined && !own.includes(maker)) risks.push(`${kind}:${name}`);
+      if (maker === undefined || own[kind].includes(maker)) continue;
+      if (kind === "volume" || (await isHere(maker))) risks.push(`${kind}:${name}`);
     }
   return risks;
 }
@@ -983,6 +1074,7 @@ export interface RolloutDeps {
   readonly data: string;
   readonly runner: Runner;
   readonly keep: number;
+  readonly caller: Caller;
   /** The output of the deploy. */
   readonly emit: (text: string) => void;
   /** The log of the daemon. */
@@ -1129,11 +1221,17 @@ async function rolloutIn(
   const previous = readRecord(data, cardId);
   const containment = containments.get(data);
   const platform = containment?.platform ?? process.platform;
-  // The secret of a loopback bridge is in the env of every service: it never shows in the output of a Job.
-  let scrubber: SecretScrubber | null = null;
-  const emit = (text: string) => deps.emit(scrubber === null ? text : scrubber.push(text));
-  const flush = () => {
-    if (scrubber !== null) deps.emit(scrubber.flush());
+  // Docker prints the name of each image that it builds, and whoever reads that name could build on the image (K-825).
+  // The secret of a loopback bridge is in the env of every service. Neither shows in the output of a Job.
+  const hidden = imageKey(data, cardId);
+  let scrubber = createSecretScrubber([hidden]);
+  const tell = (text: string) => void (text !== "" && deps.emit(text));
+  /** Docker sends pieces of its output, which can end within a name. */
+  const piece = (text: string) => tell(scrubber.push(text));
+  const flush = () => tell(scrubber.flush());
+  const emit = (text: string) => {
+    piece(text);
+    flush();
   };
   const fromSlot = previous?.activeSlot ?? null;
   const blueGreen = strategy === "blue-green";
@@ -1251,14 +1349,20 @@ async function rolloutIn(
   if (refused.length > 0) throw new ContainmentRefused(cardId, refused, previewGroup !== null);
   const foreign = await foreignRisks(
     runner,
+    data,
     cardId,
     interpolated,
     project,
+    source.build,
     { asked: plan.port, listens: slotPort, has: previous?.port ?? null },
     containment?.portHolder,
   );
   const taken = unapproved(foreign, allowed);
-  if (taken.length > 0) throw new ContainmentRefused(cardId, taken, previewGroup !== null);
+  if (taken.length > 0) {
+    const holder = plan.port === null ? null : (containment?.portHolder(plan.port, cardId) ?? null);
+    const known = holder !== null && containment?.sees(holder, deps.caller) === true;
+    throw new ContainmentRefused(cardId, taken, previewGroup !== null, known ? holder : null);
+  }
 
   // The proxy bridge of the card (mesh.ts), in memory only.
   const proxies = containment?.meshProxies(cardId) ?? [];
@@ -1270,7 +1374,7 @@ async function rolloutIn(
       sidecar: { folder: meshFolder },
     });
   } else if (bridge?.mode === "loopback") {
-    scrubber = createSecretScrubber([bridge.secret]);
+    scrubber = createSecretScrubber([hidden, bridge.secret]);
     bridged = withMeshBridge(settings, {
       env: meshProxyEnv(`http://host.docker.internal:${bridge.port}/${bridge.secret}`, proxies),
       sidecar: null,
@@ -1297,6 +1401,7 @@ async function rolloutIn(
       : meshFolder === null
         ? bridged
         : withMeshMount(bridged, meshFolder);
+  if (source.build && own.first.length > 0) await checkSharedBase(runner, own.first);
   const pendingFile = pendingFileOf(data, cardId);
   if (blueGreen) writeJson(pendingFile, { slot: slot!, fromSlot, release, port: slotPort } satisfies Pending);
   const clearPending = () => rmSync(pendingFile, { force: true });
@@ -1333,20 +1438,26 @@ async function rolloutIn(
   const decoder = new TextDecoder();
   // One that hangs would keep the app from every later deploy, and its machine from its update.
   const hour = AbortSignal.timeout(60 * 60_000);
-  const code = await runner.stream(
-    [
-      ...compose(project, "--project-directory", source.projectDir, "-f", "-", "up", "-d"),
+  const run = (...args: string[]) =>
+    runner.stream(
+      [...compose(project, "--project-directory", source.projectDir, "-f", "-"), ...args],
+      (chunk) => piece(decoder.decode(chunk, { stream: true })),
+      hour,
+      { cwd: source.cwd, ...apartFromDocker(config, env) },
+    );
+  let code: number | null = 0;
+  // Docker builds services beside each other, so an image that another one builds on comes first.
+  for (const service of source.build ? own.first : []) if (code === 0) code = await run("build", service);
+  if (code === 0)
+    code = await run(
+      "up",
+      "-d",
       ...(blueGreen ? ["--wait", "--wait-timeout", String(timeoutSeconds)] : []),
       source.build ? "--build" : "--no-build",
       "--remove-orphans",
-    ],
-    (chunk) => emit(decoder.decode(chunk, { stream: true })),
-    hour,
-    { cwd: source.cwd, ...apartFromDocker(config, env) },
-  );
+    );
   const tail = decoder.decode();
-  if (tail) emit(tail);
-  flush();
+  emit(tail);
 
   /** Before K-825, Compose called what it built `<project>-<service>:latest`. Docker keeps an image that runs. */
   const dropOldNames = async () => {

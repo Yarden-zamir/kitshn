@@ -580,9 +580,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   );
 
   const until = opening(options.openingMs);
+  /** Another card of this machine that has the port. The record of a deleted card holds nothing. */
+  const portHolder = (port: number, cardId: CardId) =>
+    host.portHolder(port, (id) => id !== cardId && grants.has(id));
   const lanDoors = new LanDoors({
     allows: (id, port) => grants.get(id)?.lanPort === port,
-    holder: (port, id) => host.portHolder(port, id),
+    holder: (port, id) => portHolder(port, id),
     localService: (cardId) => host.localService(cardId),
     log,
     until,
@@ -1100,7 +1103,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     hostAccess: (cardId) => grants.get(cardId)?.hostAccess ?? [],
     meshProxies: (cardId) => grants.get(cardId)?.meshProxies ?? [],
     bridge: (cardId) => cardMesh.bridgeInfo(cardId),
-    portHolder: (port, cardId) => host.portHolder(port, cardId),
+    portHolder,
+    sees: (cardId, { verifier, externalId }) =>
+      (verifier === "person" || verifier === "token" || verifier === "place") &&
+      grants.check(cardId, { verifier, externalId, passkey: false }, "view").allowed,
     places: (cardId) => grants.has(cardId),
   });
   const gate = await tunnelGate(

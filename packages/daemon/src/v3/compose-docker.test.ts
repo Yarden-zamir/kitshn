@@ -26,6 +26,72 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     await sh(`for wait in 0 2 5 10; do sleep $wait; docker pull -q ${HELPER_IMAGE} && exit; done; exit 1`);
   }, 60_000);
 
+  /** An app of these files. `version` is in its image. */
+  const appOf = (name: string, compose: string, files: (version: string) => Record<string, string>) => {
+    const data = tempFolder();
+    const host = new PluginHost([composePlugin({ data, runner: bunRunner })]);
+    const at = (input: unknown) => ({ cardId: C(name), caller: owner, input });
+    onTestFinished(async () => void (await host.call("compose.remove", at({ volumes: true }))));
+    const inWeb = async (command: string) => {
+      const labels = ["project", "service"].map(
+        (key) => `--filter label=com.docker.compose.${key}=${key === "project" ? name : "web"}`,
+      );
+      return sh(`docker exec "$(docker ps -q ${labels.join(" ")})" /busybox ${command}`);
+    };
+    return {
+      inWeb,
+      rollback: () => host.call("compose.rollback", at({ env: {} })),
+      deploy: (version: string) =>
+        deployApp(
+          host,
+          at({
+            compose,
+            files: files(version),
+            env: {},
+            build: true,
+            hostname: `${name}.example.com`,
+            port: null,
+            dump: null,
+            strategy: "recreate",
+          }),
+        ),
+    };
+  };
+
+  it("deploys an image that another computer built with Compose again, and rolls back to it (K-824)", async () => {
+    // As it comes from a registry: with the label of an app that is not here.
+    const image = "kitshn-test-elsewhere:1";
+    await sh(
+      `printf 'FROM ${IMAGE}\\nLABEL com.docker.compose.project=acme\\n' | docker build -t ${image} -`,
+    );
+    onTestFinished(async () => void (await sh(`docker image rm -f ${image}`)));
+    const service = `{ image: "${image}", pull_policy: never, init: true, command: [/busybox, sleep, "600"] }`;
+    const app = appOf("kitshn-test-pulled", `services: { web: ${service} }`, () => ({}));
+    await app.deploy("one");
+    await app.deploy("two");
+    await app.rollback();
+    expect(await app.inWeb("echo up")).toBe("up\n");
+  }, 120_000);
+
+  it("builds a service on the image of another one of the same file, each time on the newest (K-825)", async () => {
+    const run = `init: true, command: [/busybox, sleep, "600"]`;
+    const app = appOf(
+      "kitshn-test-based",
+      `services: { web: { build: ., ${run} }, common: { build: ./base, image: kitshn-test-common, ${run} } }`,
+      (version) => ({
+        "base/version": version,
+        "base/Dockerfile": `FROM ${IMAGE}\nCOPY version /version\n`,
+        Dockerfile: "FROM kitshn-test-common\n",
+      }),
+    );
+    for (const version of ["one", "two"]) {
+      await app.deploy(version);
+      expect(await app.inWeb("cat /version")).toBe(version);
+    }
+    await app.rollback();
+    expect(await app.inWeb("cat /version")).toBe("one");
+  }, 120_000);
+
   it("builds and starts nothing from the image of another app (K-824, K-825)", async () => {
     const data = tempFolder();
     const host = new PluginHost([composePlugin({ data, runner: bunRunner })]);

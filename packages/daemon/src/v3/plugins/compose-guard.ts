@@ -422,32 +422,43 @@ function ownPort(entry: unknown, ownPorts: readonly number[]): boolean {
   );
 }
 
-/** Whether a service of this app publishes the port on the machine, or is in the network of the machine itself. */
+/** The addresses where the daemon reaches a published port: it connects to 127.0.0.1. */
+const VISITOR_HOSTS: ReadonlySet<string> = new Set(["", "0.0.0.0", "127.0.0.1"]);
+
+/**
+ * Whether a service of this app has the port where the daemon looks for it, or is in the network of the machine itself.
+ * A port over UDP or on another address, and a service with no container, leave it to whoever listens there.
+ */
 export function publishesPort(rawConfig: unknown, port: number): boolean {
   const has = (published: unknown) => {
     const [first = NaN, last = first] = String(published).split("-").map(Number);
     return first <= port && port <= last;
   };
   return Object.values(record(record(unescapeComposeConfig(rawConfig))["services"])).some((service) => {
-    const { network_mode: mode, ports } = record(service);
+    const { network_mode: mode, ports, scale, deploy } = record(service);
+    if (Number(scale ?? record(deploy)["replicas"] ?? 1) === 0) return false;
     return (
       mode === "host" ||
-      list(ports).some((entry) =>
-        typeof entry === "string"
-          ? has(entry.split("/")[0]!.split(":").at(-2))
-          : has(record(entry)["published"]),
-      )
+      list(ports).some((entry) => {
+        if (typeof entry !== "string") {
+          const { protocol = "tcp", host_ip: host = "", published } = record(entry);
+          return protocol === "tcp" && VISITOR_HOSTS.has(String(host)) && has(published);
+        }
+        const [address = "", protocol = "tcp"] = entry.split("/");
+        const parts = address.split(":");
+        return protocol === "tcp" && VISITOR_HOSTS.has(parts.slice(0, -2).join(":")) && has(parts.at(-2));
+      })
     );
   });
 }
 
-/** The images that an app starts without building them, and its volumes, by the names that Docker knows. */
-export function namesInDocker(rawConfig: unknown, project: string) {
+/** The images that an app starts without building them now, and its volumes, by the names that Docker knows. */
+export function namesInDocker(rawConfig: unknown, project: string, builds: boolean) {
   const config = record(unescapeComposeConfig(rawConfig));
   const text = (value: unknown) => (typeof value === "string" ? [value] : []);
   return {
     images: Object.values(record(config["services"])).flatMap((service) =>
-      record(service)["build"] === undefined ? text(record(service)["image"]) : [],
+      !builds || record(service)["build"] === undefined ? text(record(service)["image"]) : [],
     ),
     volumes: Object.entries(record(config["volumes"])).flatMap(([key, volume]) => {
       const { name } = record(volume);
@@ -510,7 +521,7 @@ export function composeRisks(
         return tag !== "" && !tag.includes(":") && !tag.includes("/") && !tag.includes("@");
       });
     };
-    if (s["build"] !== undefined && s["image"] !== undefined && !own(s["image"])) risks.add("image");
+    // The name of a build does not matter: kitshn gives it one of its own (K-825).
     // K-818: never let an app reference another card's kept release image (`kitshn-rel/<other>` or
     // `docker.io/kitshn-rel/<other>`, which Docker resolves identically) even without `build`.
     if (typeof s["image"] === "string") {
