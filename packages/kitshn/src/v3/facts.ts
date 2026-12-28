@@ -6,8 +6,12 @@ import {
   KERNEL_SETS,
   LEVELS,
   PLACE_EDGE_ID,
+  visitorLimitLines,
+  visitorLimitsOf,
   type MachineConnection,
+  type VisitorLimits,
 } from "@kitshn/core/client";
+import { hasActiveFeatures, type ActiveConfig } from "@kitshn/core/active-site";
 import { hostsOf } from "@kitshn/core/discovery";
 import { NO_FILE } from "@kitshn/core/publish";
 import type { OpClient } from "./client.ts";
@@ -208,6 +212,8 @@ export interface CardFacts {
   readonly addresses: readonly string[];
   /** null: kitshn did not say it, or `hidden` names it. */
   readonly access: AccessFacts | null;
+  /** How much people who are no Members can write to an Active Site. null: another card, or its settings are hidden. */
+  readonly visitorLimits: VisitorLimits | null;
   /** The facts that the caller may not see, or only in part. */
   readonly hidden: readonly ("room" | "machine" | "access")[];
 }
@@ -253,11 +259,17 @@ function statusOf(card: CardRef, machine: CardFacts["machine"], hidesMachine: bo
   return `${state}, but ${buts}`;
 }
 
+function activeOf(card: CardRef): ActiveConfig | null {
+  const active = card.configs["data"] as ActiveConfig | undefined;
+  return hasActiveFeatures(active) ? active : null;
+}
+
 export function cardFacts(state: State, card: CardRef, said: AccessFacts | NoAccessFacts): CardFacts {
   const access = typeof said === "string" ? null : said;
   const placeId = card.look === "place" ? card.id : card.placeId;
   const place = state.places.find((each) => each.placeId === placeId);
   const machine = place ? { id: place.placeId, name: place.name, ...machineFacts(place) } : null;
+  const active = activeOf(card);
   const names = card.look === "port" ? "" : "https://";
   const elsewhere = card.look !== "place" && placeId !== null && placeId !== PLACE_EDGE_ID && !place;
   const hidesMachine = elsewhere || placeId === HIDDEN_PLACE_ID;
@@ -267,6 +279,7 @@ export function cardFacts(state: State, card: CardRef, said: AccessFacts | NoAcc
     version: versionOf(card, machine),
     addresses: hostsOf(card).map((host) => names + host),
     access,
+    visitorLimits: active && visitorLimitsOf(active),
     hidden: [
       ...(state.rooms.some((room) => room.id === card.roomId) ? [] : (["room"] as const)),
       ...(hidesMachine ? (["machine"] as const) : []),
@@ -318,6 +331,9 @@ export function cardLines(state: State, card: CardRef, facts: CardFacts): string
   ]);
   const [who = "", ...members] = accessLines(facts, card.id);
   lines.push(["Access", who, ...members]);
+  const active = activeOf(card);
+  const [limit = "", ...limits] = active ? visitorLimitLines(active) : [];
+  if (active) lines.push(["Visitors", `write at most ${limit}`, ...limits]);
   const width = 14;
   return lines.flatMap(([name, first, ...more]) => [
     `  ${name.padEnd(width)}${safeText(first)}`,

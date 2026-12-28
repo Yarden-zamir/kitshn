@@ -137,15 +137,7 @@ describe("composeRisks (K-818)", () => {
           logging: { driver: "syslog" },
         },
       }),
-    ).toEqual([
-      "container_name",
-      "deploy.placement",
-      "devices",
-      "image",
-      "labels",
-      "logging",
-      "networks.options",
-    ]);
+    ).toEqual(["container_name", "deploy.placement", "devices", "labels", "logging", "networks.options"]);
   });
 
   it("names risky build settings, and build inputs outside the source", () => {

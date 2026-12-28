@@ -58,6 +58,7 @@ export function demoVisitors(
     visitors: people.slice(0, state === "many" ? 50 : 3),
     blocked: people.slice(3, 4).map((each) => ({ ...each, at: Date.now() - 26 * 60 * 60_000 })),
     more: state === "many",
+    today: state === "none" ? 0 : 1_204,
   };
   if (state === "many") list = { ...list, blocked: [] };
   return {

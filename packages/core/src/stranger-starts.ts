@@ -1,7 +1,7 @@
 // `access/signed-in`: an upload to a Site can start a command on a machine (`site.uploaded`), and so can a new row
 // (`site.submitted`). Strangers can add both to a Site that is open to them. One rule says who of them can start what, for
 // the page of a request and for the map. Pure and free of `effect`.
-import { uploadRulesOf } from "./active-features.ts";
+import { hasActiveFeatures, uploadRulesOf } from "./active-features.ts";
 import type { ActiveConfig, CollectionConfig, DEFAULT_ROW_RULES, UploadsConfig } from "./active-site.ts";
 import { joined, said, sizeText, type Said } from "./ask-inputs.ts";
 import { effectiveAudience, isFullGrant } from "./audience.ts";
@@ -26,6 +26,7 @@ import {
 import { resolveRunOnRef } from "./run-on.ts";
 import { signedInLevel, takesSignedIn } from "./signed-in.ts";
 import { quotaOf } from "./usage.ts";
+import { noDayLimit, visitorLimitsOf, visitorLimitsSaid, type VisitorLimits } from "./visitor-limits.ts";
 
 type CreateRule = NonNullable<NonNullable<CollectionConfig["rules"]>["create"]>;
 /** As `DEFAULT_ROW_RULES`, which needs `effect`. */
@@ -72,13 +73,17 @@ export type StartChange =
         readonly create: Readonly<Record<string, CreateRule>>;
       };
     }
-  /** A new Site that takes uploads without a limit. `who`: whoever gets a share of it without a condition. */
+  /** A new Site. `who`: whoever gets a share of it without a condition. */
   | {
       readonly newSite: {
         readonly cardId: string;
         readonly roomId: string;
         readonly onEdge: boolean;
         readonly who: readonly string[];
+        /** It takes uploads, and nothing limits all of them together. */
+        readonly unlimited: boolean;
+        /** It is an Active Site, with these limits. */
+        readonly limits?: VisitorLimits | undefined;
       };
     };
 
@@ -102,11 +107,14 @@ function after(graph: Graph, change: StartChange | Graph): Graph {
     return { ...graph, cards: new Map(graph.cards).set(card.id, next) };
   }
   if ("newSite" in change) {
-    const { cardId, roomId, onEdge, who } = change.newSite;
+    const { cardId, roomId, onEdge, who, unlimited, limits } = change.newSite;
     const of = (config: object) => ({ version: 1, config, grantedBy: null });
     const capabilities = {
       workload: of({ driver: "site" }),
-      data: of({ uploads: { enabled: true } }),
+      data: of({
+        ...(unlimited && { uploads: { enabled: true } }),
+        ...(limits && { state: true, visitorLimits: limits }),
+      }),
     };
     const card = { id: cardId, roomId, placeId: onEdge ? null : "a machine", links: [], capabilities };
     const cards = new Map(graph.cards).set(cardId as CardId, card as unknown as Card);
@@ -374,6 +382,35 @@ export const unlimitedSaid = (
       : said`They can fill the disk of its machine.`;
     return said`${people(who)} can upload files${toSite(siteOf(id))}, with no limit on all of them together. ${cost}`;
   });
+/** The Active Sites where strangers can write, with the widest group of them. */
+function writable(graph: Graph, now: number): Map<CardId, Strangers> {
+  const sites = new Map<CardId, Strangers>();
+  const add = (id: CardId, who: Strangers | null) => {
+    if (who !== null && sites.get(id) !== "everyone") sites.set(id, who);
+  };
+  for (const card of graph.cards.values())
+    if (hasActiveFeatures(capabilityConfig(card, "data") as ActiveConfig | null))
+      add(card.id, strangersWith(graph, card.id, now, "use"));
+  for (const { cardId, who } of doors(graph, now)) add(cardId, who);
+  return sites;
+}
+/** One line for each Site that `change` first lets strangers write to: how much they can (`visitorLimits`). */
+export function limitsSaid(
+  graph: Graph,
+  now: number,
+  change: StartChange | Graph,
+  siteOf: (id: CardId) => Said | null,
+): readonly Said[] {
+  const next = after(graph, change);
+  const before = writable(graph, now);
+  return [...writable(next, now)].flatMap(([id, who]) => {
+    if (before.get(id) === "everyone" || before.get(id) === who) return [];
+    const limits = visitorLimitsOf((capabilityConfig(next.cards.get(id)!, "data") ?? {}) as ActiveConfig);
+    const cost =
+      limits.perDay === false && takesSignedIn(next, cardTarget(id)) ? said` ${noDayLimit}` : said``;
+    return [said`${people(who)} can write${toSite(siteOf(id))}. ${visitorLimitsSaid(limits)}${cost}`];
+  });
+}
 /** The same for a handler that a recipe brings, whoever may add a file or a row: its first deploy can still change who that is. */
 export const recipeStartSaid = (handler: Started, nameOf: MachineName): Said =>
   handler.on === "site.submitted"
