@@ -40,6 +40,7 @@ import { ACCESS_HOST, HAS_AUDIENCE } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
+import { viewOf } from "../shared/view-page.ts";
 import { isEmptySite, revisionPrefix } from "./release-store.ts";
 import { movedCopy } from "./site-retention.ts";
 import { howToPublish } from "@kitshn/core/publish";
@@ -88,6 +89,8 @@ export type ContentAnswer =
       readonly contentType: string | null;
       readonly fileName: string | null;
       readonly public: boolean;
+      /** The websites that the view of its card loads from, or missing for a card that brings none (`framedView`). */
+      readonly view?: readonly string[];
     }
   /**
    * A card owns the address, but nobody may read it without a login. `passkeyLogin`: the caller's passkey login on the
@@ -113,9 +116,10 @@ export type ContentAnswer =
 const NONE = { kind: "none" } as const;
 
 type HostSource =
-  | { readonly key: string; readonly fileName: string }
+  | { readonly key: string; readonly fileName: string; readonly view?: readonly string[] }
   | {
       readonly prefix: string;
+      readonly view?: readonly string[];
       readonly revision?: string;
       readonly fallbackKey?: string;
       readonly headersFile?: string;
@@ -421,11 +425,13 @@ function hostContent(
   if (isEmptySite(sql, card.id))
     return { kind: "empty", public: access !== "private", how: howFor(sql, card, hostname, viewer) };
   const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
+  const view = viewOf(card);
   const source = head?.only
-    ? { key: prefix + head.only, fileName: head.only }
+    ? { key: prefix + head.only, fileName: head.only, ...view }
     : data.file === undefined
       ? {
           prefix,
+          ...view,
           ...(revision ? { revision } : {}),
           ...(head?.fallback && validFallback(head.fallback) ? { fallbackKey: prefix + head.fallback } : {}),
           ...(head?.headers ? { headersFile: head.headers } : {}),
@@ -440,7 +446,7 @@ function hostContent(
               }
             : {}),
         }
-      : { key: singleFileKey(sql, card.id, data.file), fileName: data.file };
+      : { key: singleFileKey(sql, card.id, data.file), fileName: data.file, ...view };
   return {
     kind: "objects",
     source,
@@ -500,7 +506,10 @@ export function hostObjects(
   isPublic: boolean,
 ): Extract<ContentAnswer, { kind: "objects" }> {
   const common = { kind: "objects", contentType: null, public: isPublic } as const;
-  if ("key" in source) return { ...common, keys: [source.key], fileName: source.fileName };
+  if ("key" in source) {
+    const { key, ...rules } = source;
+    return { ...rules, ...common, keys: [key] };
+  }
   const { prefix, before, ...rules } = source;
   const old = before && siteKeys(before.prefix, pathname).find(isHashedAsset);
   return {

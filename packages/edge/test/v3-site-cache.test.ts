@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSql } from "../src/v3/db/cost.ts";
-import { putCard, putCfObject, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
+import { getCard, putCard, putCfObject, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { resolveContent, SIGNED_OUT_KEY, type ContentRequest } from "../src/v3/kernel/content.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
@@ -859,4 +859,52 @@ it("says it only to who may open the address now, also around a stop of public p
   } finally {
     await bucket.delete(controlKey);
   }
+});
+
+it("holds the page of a view to its own address and the websites that it names, in a frame only", async () => {
+  const { request, change, headers, advance, flush } = await fixture();
+  const frame = { "sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate" };
+  const tab = { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" };
+  const policy = async (more: Record<string, string>, path = "/") => {
+    const response = await request(path, { headers: more });
+    await response.body?.cancel();
+    return response.headers.get("content-security-policy");
+  };
+  // A Site that is no view keeps its answers as they are.
+  expect(await policy(frame)).toBeNull();
+  const view = (config: object | null) => {
+    advance(5001);
+    return change((sql) =>
+      putCard(
+        sql,
+        card(id, {
+          roomId: "family",
+          capabilities: {
+            ...getCard(sql, id)!.capabilities,
+            view: config === null ? undefined : { version: 1, config, grantedBy: null },
+          } as never,
+        }),
+      ),
+    );
+  };
+  await view({ name: "Table", loads: ["cdn.example.com"] });
+  const said = await policy(frame);
+  expect(said).toContain("default-src 'self' https://cdn.example.com;");
+  expect(said).toContain("form-action 'none'");
+  // Each page of the Site has the rule, because the view can go to any of them. A tab has it on none.
+  expect(await policy(frame, "/profile")).toBe(said);
+  expect(await policy(tab)).toBeNull();
+  // From the cache of the edge, and for a browser that has the page already.
+  await flush();
+  const warm = await request("/", { headers: frame });
+  expect(warm.headers.get("content-security-policy")).toBe(said);
+  expect(warm.headers.get("vary")).toContain("Sec-Fetch-Dest");
+  const etag = warm.headers.get("etag")!;
+  await warm.body?.cancel();
+  const same = await request("/", { headers: { ...frame, "if-none-match": etag } });
+  expect([same.status, same.headers.get("content-security-policy")]).toEqual([304, said]);
+  // A private Site has it too.
+  await change((sql) => sql.exec("DELETE FROM wires WHERE who='everyone'"));
+  advance(5001);
+  expect(await policy({ ...frame, ...headers })).toBe(said);
 });
