@@ -152,10 +152,11 @@ describe("Overview mode", () => {
     await waitFor(() => expect(map.hasAttribute("data-overview")).toBe(false));
   });
 
-  it("never does when it is Off, or on a phone", async () => {
+  it("never does when it is Off", async () => {
     expect(await zoomedOut(0)).toEqual({ near: false, far: false });
-    cleanup();
-    localStorage.clear();
+  });
+
+  it("on a phone, keeps the names of one Room, also of a big one, and shows lines further out", async () => {
     vi.spyOn(window, "matchMedia").mockImplementation(
       (query) =>
         ({
@@ -164,6 +165,35 @@ describe("Overview mode", () => {
           removeEventListener: () => {},
         }) as unknown as MediaQueryList,
     );
-    expect((await zoomedOut()).far).toBe(false);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(390);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
+    const from = source();
+    // The first is so wide that a phone shows it below the zoom of the setting.
+    await from.saveLayout({
+      ...EMPTY_LAYOUT,
+      rooms: { games: { x: 0, y: 0, cols: 6 }, "home-lab": { x: 0, y: 2000, cols: 2 } },
+    });
+    await start(from);
+    const map = screen.getByRole("application", { name: "Rooms map" });
+    const lines = () => map.hasAttribute("data-overview");
+    const zoom = () => Number.parseInt(document.querySelector(".zoom")!.textContent!, 10);
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const to = (name: string) => {
+      for (let i = 0; i < 20 && document.querySelector(".pager strong")?.textContent !== name; i++)
+        press("Next room");
+    };
+    to("Games");
+    expect(zoom()).toBeLessThan(65);
+    expect(lines()).toBe(false);
+    press("Zoom out");
+    expect(lines()).toBe(true);
+    press("Zoom in");
+    expect(lines()).toBe(false);
+    // Beside a small Room, the same zoom already shows several.
+    const big = zoom();
+    to("Home lab");
+    expect([zoom() > 65, lines()]).toEqual([true, false]);
+    while (zoom() > big) press("Zoom out");
+    expect(lines()).toBe(true);
   });
 });

@@ -2060,7 +2060,7 @@ body:has(.pick-bar) {
   }
 }
 /* Below 72% a mouse opens the menu of a card or a Room with a right-click. A finger has only the `⋯` for that, so on
-   a touch screen the `⋯` stays wherever names are text. The other buttons of a Room are also in its menu. */
+   a touch screen the `⋯` stays. The other buttons of a Room are also in its menu. */
 .map[data-lod~="3"] .world .room-actions .btn:not([aria-haspopup="menu"]) {
   display: none;
 }
@@ -2068,9 +2068,6 @@ body:has(.pick-bar) {
   .map[data-lod~="3"] .world :is(.tile-more, .room-actions) {
     display: none;
   }
-}
-.map[data-overview] .world :is(.tile-more, .room-actions) {
-  display: none;
 }
 /* 60–71%: no status text, no description and no tags on 1×1 tiles. */
 .map[data-lod~="3"] .world {
@@ -2288,6 +2285,10 @@ body:has(.pick-bar) {
 /* The status dot grows on, but takes no more room than at the threshold, so it never moves the lines. */
 .map[data-overview] .world .tile-marks .dot {
   margin-left: max(-6px, calc((var(--tile-text) - var(--text-min)) * 0.6));
+}
+/* In a Folder tile it can get taller than the small icon, and would push it and its line over the edge. */
+.map[data-overview] .world .folder-slot .dot {
+  margin-bottom: calc((var(--tile-text) - var(--text-min)) * 0.6);
 }
 /* Far out a name can be cut, so the tile under the pointer or the keyboard focus shows all of it on a label. */
 @media (hover: hover) {
