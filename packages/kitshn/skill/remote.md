@@ -90,6 +90,13 @@ Publish the same path again to update its page. Another folder with the same nam
 
 Without a domain of your own, the address is `report.<account>.workers.dev`. See [Publish without a domain](infrastructure.md#publish-without-a-domain).
 
+To choose the address yourself, publish first and then change it. If kitshn does not have that domain yet, the second command asks for it and goes on after the yes:
+
+```sh
+kitshn publish report.pdf
+kitshn address report trip.example.org
+```
+
 A folder with `index.html` becomes a site. The address of a folder without it shows a list of its files. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](deploy-app.md) for more, and for headers or an Active Site.
 
 `--json` answers for a live page:

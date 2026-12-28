@@ -748,6 +748,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     notes: [
       "The same path updates the same page. A taken name gets another address.",
+      "To choose the address, also in a new domain, publish first and then run: kitshn address <page> <hostname>. It asks for a domain that kitshn does not have.",
       "Exit 3: the page waits for an approval. Run the same command again after it.",
       "Hidden files, links and node_modules stay out. The command names what it left out.",
     ],
