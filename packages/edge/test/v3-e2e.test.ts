@@ -4221,8 +4221,21 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await answer(two, key2, V3_PROTOCOL, "vps-2");
     const states = (daemon: typeof one) =>
       daemon.messages.filter((message) => message.type === "state" && message["plugin"] === "board");
+    const write = (work: (sql: SqlStorage) => void) =>
+      runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, { storage }) => work(storage.sql));
+    // Only a machine with a card of the plugin writes it.
+    one.send({ type: "state-set", requestId: "r0", plugin: "board", blob: { owners: 0 }, scope: "shared" });
+    expect((await one.next("request-answer"))["error"]).toContain("only a machine with a card of board");
+    await write((sql) => {
+      for (const [id, placeId] of [
+        ["board-1", "vps-1"],
+        ["board-2", "vps-2"],
+      ] as const)
+        putCard(sql, storeCard(id, { placeId, capabilities: { "external:board": {} } }));
+    });
+    const seen = one.messages.length;
     one.send({ type: "state-set", requestId: "r1", plugin: "board", blob: { owners: 1 }, scope: "shared" });
-    expect((await one.next("request-answer"))["error"]).toBeNull();
+    expect((await one.next("request-answer", seen))["error"]).toBeNull();
     const shared = { type: "state", plugin: "board", blob: { owners: 1 }, rev: "1", scope: "shared" };
     await until(() => states(one).length === 1 && states(two).length === 1, "the shared state on both");
     expect(states(one)).toEqual([shared]);
@@ -4266,6 +4279,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await answer(again, key1, V3_PROTOCOL);
     await again.next("state");
     expect(states(again)).toEqual([{ ...shared, blob: { owners: 2 }, rev: "2" }]);
+    await write((sql) => sql.exec("DELETE FROM cards WHERE id IN ('board-1', 'board-2')"));
     again.socket.close();
   });
 

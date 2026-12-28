@@ -75,6 +75,7 @@ import {
   type Requirement,
   type RouteOpName,
   isPlaceCard,
+  externalCapability,
   hasCapability,
   capabilityConfig,
   runtimeConfig,
@@ -2772,7 +2773,8 @@ export class ConnectBridge {
 
   /**
    * Capability 5: stores a plugin state with the next revision. A `machine` state goes to the daemon of its place
-   * only, so no other machine sees it; a `shared` state goes to every v3 daemon (docs/v3/architecture.md section 1.4).
+   * only, so no other machine sees it; a `shared` state goes to every v3 daemon (docs/v3/architecture.md section 1.4),
+   * and only a machine that runs a card of the plugin writes it.
    */
   private setState(
     socket: WebSocket,
@@ -2790,6 +2792,14 @@ export class ConnectBridge {
         ? ([PLUGIN_SHARED_STATE_KIND, message.plugin, DAEMON_TAG] as const)
         : ([PLUGIN_STATE_KIND, `${placeId}/${message.plugin}`, placeTag(placeId)] as const);
     const sql = this.ctx.storage.sql;
+    const own = externalCapability(message.plugin);
+    if (
+      scope === "shared" &&
+      ![...loadGraph(sql).cards.values()].some((card) => card.placeId === placeId && hasCapability(card, own))
+    )
+      return answer(
+        `Every machine gets the shared state of ${message.plugin}, so only a machine with a card of ${message.plugin} (${own}) writes it. ${placeId} has none.`,
+      );
     const stored = store.getPluginKv(sql, kind, key);
     const rev = stored === null ? null : decodeState(stored).rev;
     if (message.expectedRev !== undefined && message.expectedRev !== rev)
