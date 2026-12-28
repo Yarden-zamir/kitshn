@@ -1,5 +1,5 @@
 import { endText, line, type RequestView } from "@kitshn/core/client";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
 import type { Proposal } from "./identity-sharing.ts";
