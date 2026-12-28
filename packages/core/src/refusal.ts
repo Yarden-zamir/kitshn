@@ -253,6 +253,10 @@ const REASONS = {
     "A look at this card does not open that, so nobody was asked.",
     "Ask an owner for a share that needs no approval.",
   ),
+  "look-by-button": says(
+    "A button of a page cannot ask for a look at this, so nobody was asked.",
+    "Do the same on the map of kitshn.",
+  ),
   "no-live-logs": says(
     "Nobody can be asked for the live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.",
     "Ask for a look at it instead. That opens its older lines for an hour.",

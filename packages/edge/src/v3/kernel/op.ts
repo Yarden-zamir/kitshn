@@ -2976,11 +2976,13 @@ function decideCall(
     rule.verdict === "ask" &&
     isLook(call.op) &&
     caller.oidcRunId === undefined &&
-    !notInPerson(caller) &&
+    (!notInPerson(caller) || caller.siteButton) &&
     identitySwitchedOn(storage.sql) &&
-    !ordinaryWaits(storage.sql, caller, call)
+    !ordinaryWaits(storage.sql, caller, call) &&
+    // For a day, `lookFirst` leaves the reads of whoever asked before to the old way.
+    !ordinaryWaits(storage.sql, caller, { op: call.op })
   )
-    throw refused({ reason: "nothing-to-look-at" });
+    throw refused({ reason: caller.siteButton ? "look-by-button" : "nothing-to-look-at" });
   if (rule.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (rule.reason === "missing" && rule.passkeyHelps) call.beforeAsk?.(false);

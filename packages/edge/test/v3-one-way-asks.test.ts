@@ -203,6 +203,28 @@ for (const [way, requirements] of [
     },
   );
 
+scenario("a button of a page asks for no look, and one from before still answers it", async (f) => {
+  f.unshare();
+  f.grant("garden", "kim", { id: "asks", asks: "jo" });
+  f.changed();
+  const press = () =>
+    f.as({ memberId: "kim", siteButton: { cardId: "site", grantedBy: "owner" } }, "jobs.list", {
+      cardId: "app",
+    });
+  expect(await press()).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("Do the same on the map of kitshn.") },
+  });
+  expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+  expect(f.requests()).toEqual([]);
+  f.flags.enabled = false;
+  f.changed();
+  const { askId } = await press();
+  expect(askId).toBeTruthy();
+  f.flags.enabled = true;
+  f.changed();
+  expect((await press()).askId).toBe(askId);
+});
 scenario(
   "a plugin of a machine never asks: its own cards need no share, and nothing else is open to it",
   async (f) => {
