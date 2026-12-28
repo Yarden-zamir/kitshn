@@ -3,6 +3,7 @@
 import { buildGraph, type MemberId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { startTransition, useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onLateAnswer } from "../lib/map-requests.ts";
@@ -276,7 +277,7 @@ describe("an answer that takes too long", () => {
 });
 
 describe("all dialogs", () => {
-  const root = new URL("..", import.meta.url).pathname;
+  const root = fileURLToPath(new URL("..", import.meta.url));
   const sources = (readdirSync(root, { recursive: true }) as string[])
     .filter((file) => /\.tsx?$/.test(file) && !file.includes(".test."))
     .map((file) => ({ file, text: readFileSync(root + file, "utf8") }));

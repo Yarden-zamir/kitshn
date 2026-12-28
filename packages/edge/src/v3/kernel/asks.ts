@@ -63,7 +63,9 @@ import {
   signedInLevel,
   canUsePasskey,
   callerLeaves,
+  cardPort,
   cardTarget,
+  machinePlace,
   covers,
   evaluateAnswer,
   evaluateRule,
@@ -1666,6 +1668,9 @@ function mapEffects(
       at === null ? "No machine" : label(after, cardTarget(at)),
     );
     add(`${from} → ${to}. Routing changes immediately. No release or data is copied.`);
+    // K-2006: whoever approves the move lends the right for this port there.
+    const opens = machinePlace(after.cards.get(id)!) === null ? null : cardPort(after.cards.get(id));
+    if (opens) add(`Port of the machine: ${opens.port} over ${opens.protocol.toUpperCase()}`);
   }
   for (const wire of written) {
     const was = before.wires.get(wire.id);

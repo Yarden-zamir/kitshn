@@ -127,6 +127,10 @@ async function read(bucket: ResticBucket, key: string, request: Request): Promis
   return new Response(object.body, { status: 206, headers });
 }
 
+/**
+ * R2 keeps a file only with the content that its name says, so a second upload changes nothing. `config` has no such
+ * name: the first one stays.
+ */
 async function write(bucket: ResticBucket, key: string, request: Request): Promise<Response> {
   const header = request.headers.get("content-length");
   const size = Number(header);
@@ -134,10 +138,16 @@ async function write(bucket: ResticBucket, key: string, request: Request): Promi
     return plain("Send the file with a Content-Length.", 411);
   if (size > RESTIC_BODY_LIMIT_BYTES)
     return plain(`kitshn takes restic files of at most ${RESTIC_BODY_LIMIT_BYTES} bytes.`, 413);
+  const name = key.split("/").at(-1)!;
+  const named = OBJECT_NAME.test(name);
+  if (!named && (await bucket.head(key)) !== null) return plain("This repository has a config already.", 403);
   // A stream of a fixed length lets R2 take the body as it comes, so the Worker holds no pack in memory.
   const { readable, writable } = new FixedLengthStream(size);
   try {
-    await Promise.all([bucket.put(key, readable), request.body.pipeTo(writable)]);
+    await Promise.all([
+      bucket.put(key, readable, named ? { sha256: name } : { onlyIf: new Headers({ "if-none-match": "*" }) }),
+      request.body.pipeTo(writable),
+    ]);
   } catch (error) {
     return plain(`The file did not reach R2: ${String(error)}`, 400);
   }
