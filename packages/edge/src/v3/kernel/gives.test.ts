@@ -9,7 +9,7 @@ import { OWN_RULES } from "./gives.ts";
  */
 const PAST_COMMIT: Readonly<Record<string, readonly [number, string]>> = {
   "db/store.ts": [8, "the tables themselves"],
-  "db/schema.ts": [7, "a new kitshn, and an update of it"],
+  "db/schema.ts": [8, "a new kitshn, an update of it, and the Member of a view, which holds nobody"],
   "db/identity-store.ts": [
     2,
     "the sharing page, whose policy lets nobody give more than they hold (`canGrant`)",

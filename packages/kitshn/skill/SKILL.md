@@ -23,6 +23,7 @@ Read a task guide with `kitshn skill show <guide>`, and the syntax with `kitshn 
 | Choose the edge or a machine | `places` |
 | Data, hooks and uploads of a Site, with a working example | `active-sites`, `site-examples` |
 | How much visitors can write to a Site | `visitor-limits` |
+| Make a view of kitshn, such as "my machines as a table" | `views` |
 | Files into a Site without a browser, or a copy of a Site | `copy-site` |
 | Share a Card, change its keys or its capabilities | `cards` |
 | A command with a name, or one that an event starts | `actions`, `events` |
