@@ -18,6 +18,7 @@ import {
   resetReload,
   RETURN_MS,
   rulesChanged,
+  rulesFit,
   SETTLE_MS,
   watchPage,
 } from "./reload.ts";
@@ -279,6 +280,7 @@ describe("a change of combined approvals", () => {
     ["with an expired login before it", async () => loginExpired(false)],
   ])("reloads a tab that nobody uses, %s, once", async (_, before) => {
     await before();
+    rulesFit();
     rulesChanged();
     // A version, a login that expires and one that works again must not take the reason over.
     await checkVersion();
@@ -296,6 +298,7 @@ describe("a change of combined approvals", () => {
 
   it("reloads a hidden tab at once, and never one with unfinished work", async () => {
     const draft = holdPage();
+    rulesFit();
     rulesChanged();
     await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
     await show("hidden");
@@ -305,6 +308,7 @@ describe("a change of combined approvals", () => {
   });
 
   it("reloads at once for the button", () => {
+    rulesFit();
     rulesChanged();
     askReload();
     expect(reload).toHaveBeenCalledOnce();

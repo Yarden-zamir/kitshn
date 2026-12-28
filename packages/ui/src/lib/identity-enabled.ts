@@ -1,4 +1,4 @@
-import { rulesChanged } from "./reload.ts";
+import { rulesChanged, rulesFit } from "./reload.ts";
 
 // Only enabled HTML from this installation may start a login. Push paths carry no authority.
 export function identityEnabled() {
@@ -17,4 +17,5 @@ export function identityEnabled() {
 export function noteServerIdentity(server: string | null) {
   if (server === null || typeof document === "undefined" || location.protocol !== "https:") return;
   if (server === (identityEnabled() ? "off" : "on")) rulesChanged();
+  else rulesFit();
 }

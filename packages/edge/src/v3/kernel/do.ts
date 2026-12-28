@@ -6139,11 +6139,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** Whether a first owner came with this start, so that a new kitshn does not wait a day (`moveAtOnce`). */
   protected firstOwner = false;
-  private freshOwner(): void {
+  /** The first request waits for it, so that nobody sees the map change its rules a moment later. */
+  private async freshOwner(): Promise<void> {
     if (!this.firstOwner) return;
     this.firstOwner = false;
     this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, Date.now()));
+    await this.moveStep(Date.now());
+    await completeIdentitySwitch(this.identitySwitch(), Date.now()).catch((error: unknown) =>
+      console.error("v3 identity start not completed", error),
+    );
     this.planInBackground(null);
+  }
+  private async moveStep(now: number): Promise<void> {
+    try {
+      const { storage } = this.ctx;
+      await moveByItself(
+        {
+          ...this.identitySwitch(),
+          copy: this.copies.keeps ? () => this.copies.beforeMove() : null,
+          bookmark: async () => storage.getCurrentBookmark(),
+        },
+        now,
+      );
+    } catch (error) {
+      console.error("v3 move to combined approvals not started", error);
+    }
   }
   /** Only ordinary requests may bootstrap a fresh installation. */
   protected bootstrap(_request: Request): Promise<void> | undefined {
@@ -6611,7 +6631,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (seed) {
         await seed;
         this.startPages();
-        this.freshOwner();
+        await this.freshOwner();
       }
     }
     // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
@@ -8744,19 +8764,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (switchError) {
         console.error("v3 identity start not completed", switchError);
       }
-      try {
-        const { storage } = this.ctx;
-        await moveByItself(
-          {
-            ...this.identitySwitch(),
-            copy: this.copies.keeps ? () => this.copies.beforeMove() : null,
-            bookmark: async () => storage.getCurrentBookmark(),
-          },
-          now,
-        );
-      } catch (moveError) {
-        console.error("v3 move to combined approvals not started", moveError);
-      }
+      await this.moveStep(now);
       try {
         const identity = this.identityRuntime();
         if (identity) {

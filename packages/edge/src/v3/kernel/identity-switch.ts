@@ -264,6 +264,8 @@ export function startNow(
   member: MemberId,
   policy: Blocker | null,
   acceptOffline: readonly string[] | null,
+  /** A new kitshn. Without a machine, no older rules have to end first. */
+  fresh = false,
 ): true {
   const { sql } = source.storage;
   // The leases end after the commit, so the time of the request would end the wait too early.
@@ -271,7 +273,8 @@ export function startNow(
   const blockers = moveBlockers(source, now, policy, acceptOffline);
   if (blockers.length > 0) throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
   // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
-  const readyAt = beginProjectionDrain(sql, now, true);
+  const alone = fresh && ![...loadGraph(sql).cards.values()].some(isMachineCard);
+  const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
   if (identityEnabled(sql) && projectionReady(sql, now)) {
     store(sql, { state: "on", since: now });
     record(sql, member, TURNED_ON, now);

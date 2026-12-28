@@ -171,8 +171,17 @@ export function checkVersionSoon() {
 /** The login expired: only a page load can bring the person to the login page. */
 export const loginExpired = (blank: boolean) => setNeed({ reason: "login", id: "login", blank });
 
-/** An owner turned combined approvals on or off after this page loaded, so the Worker refuses its reads. */
-export const rulesChanged = () => setNeed({ reason: "rules", id: "rules", blank: false });
+/** Whether the server ever answered this page by its own rules. Until then nothing is on the screen. */
+let fits = false;
+export const rulesFit = () => void (fits = true);
+/**
+ * Combined approvals came on or went off after this page loaded, so the Worker refuses its reads. The first page of a
+ * new kitshn can be older than their start: it reloads at once, one time.
+ */
+export const rulesChanged = () => {
+  const next = { reason: "rules", id: "rules", blank: !fits } as const;
+  setNeed(next.blank && tried(next) ? { ...next, blank: false } : next);
+};
 
 /** The Worker answered with the login of this tab, so a later expiry may reload again. */
 export function loginWorks() {
@@ -281,6 +290,7 @@ export function resetReload() {
   need = null;
   asked = false;
   checking = null;
+  fits = false;
   touchedAt = shownAt = Date.now();
   load = () => window.location.reload();
   emit();

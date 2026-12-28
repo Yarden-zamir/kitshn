@@ -222,7 +222,7 @@ export async function moveByItself(
     // A start that ends without success tries again the next day.
     write(sql, { ...kept, due: now + MOVE_DAY_MS });
     if (bookmark !== null) putMeta(sql, BOOKMARK_KEY, JSON.stringify({ at: Date.now(), bookmark }));
-    return startNow(source, BY, policy, null);
+    return startNow(source, BY, policy, null, fresh === true);
   });
   if (began) await source.changed();
 }

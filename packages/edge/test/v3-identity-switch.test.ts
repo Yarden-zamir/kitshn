@@ -2562,9 +2562,20 @@ describe("around the move", () => {
   scenario("the map of a new kitshn says nothing", async (f) => {
     moveAtOnce(f.sql, Date.now());
     await step(f);
-    await step(f, DRAIN_MS);
+    // No machine ever had other rules, so nothing has to end first.
+    await step(f, 1);
     expect(identitySwitchState(f.sql)).toBe("on");
     expect(await line(f, "owner")).toBeUndefined();
+  });
+  scenario("a new kitshn that has a machine already waits for its old rules to end", async (f) => {
+    f.machines.set("box", true);
+    putCard(f.sql, place("box"));
+    moveAtOnce(f.sql, Date.now());
+    await step(f);
+    await step(f, 1);
+    expect(identitySwitchState(f.sql)).toBe("starting");
+    await step(f, DRAIN_MS);
+    expect(identitySwitchState(f.sql)).toBe("on");
   });
   scenario("not now, before the move: it says when, takes the no, and History has it once", async (f) => {
     await step(f);
