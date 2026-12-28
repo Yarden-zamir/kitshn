@@ -629,6 +629,10 @@ jobs:
             actual=$(gh api "repos/$GH_REPO/git/ref/tags/$1" --jq .object.sha)
             test "$actual" = "$KITSHN_SHA"
           }
+          # `gh` uploads into a draft and publishes last. A job that somebody or GitHub stopped meanwhile leaves the draft.
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$tag" --yes
+          fi
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
               --title "$title" --notes "$notes"

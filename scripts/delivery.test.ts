@@ -1284,6 +1284,28 @@ test("the deployment and the rolling release use the verified immutable files ev
   }
 });
 
+test("a release that stopped in the middle of its upload is made anew, and a published one never", () => {
+  for (const draft of [true, false])
+    sandbox(
+      `echo "$*" >> "$WORK/calls"
+      case "$*" in
+        "release view "*" --json isDraft --jq .isDraft") [[ -e "$WORK/deleted" ]] || echo ${draft} ;;
+        "release view "*) [[ ! -e "$WORK/deleted" ]] ;;
+        "release delete "*) touch "$WORK/deleted" ;;
+        "release download "*) mkdir "$5"; cp "$WORK"/release/* "$5/" ;;
+        "api "*) echo "$TAG_SHA" ;;
+      esac`,
+      (dir) => {
+        bundle(join(dir, "release"), "fixture");
+        const result = shell(dir, ["-c", publishStep.run!], { ...deliveryEnv, WORK: dir, TAG_SHA: sha });
+        expect(result.status, result.output).toBe(0);
+        const tag = "edge-" + sha.slice(0, 12);
+        expect(result.calls.includes(`release delete ${tag} --yes`)).toBe(draft);
+        expect(result.calls.includes(`release create ${tag} `)).toBe(draft);
+      },
+    );
+});
+
 test("an invalid immutable release stops before the deployment and before any rolling change", () => {
   for (const [step, faults] of [
     [publishStep, ["tag", "moved", "version", "corrupt", "missing"]],
