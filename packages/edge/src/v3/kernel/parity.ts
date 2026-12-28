@@ -804,14 +804,18 @@ export function failedJobPushes(
   });
 }
 
-/** The newest Job that would fail in the same way, if it failed too. null: the last one went well. */
+/**
+ * The newest Job that would fail in the same way, if it failed too. null: the last one went well. Of two Jobs of one
+ * millisecond the later row is the newer one: an ID is random, so it says nothing about time.
+ */
 export function failsStill(sql: SqlStorage, jobId: string): store.Job | null {
   const job = store.getJob(sql, jobId);
   if (job === null) return null;
   const last = sql
     .exec<{ id: string }>(
       `SELECT id FROM jobs WHERE card_id IS ? AND kind = ? AND (kind <> 'action' OR summary IS ?)
-       AND ended_at IS NOT NULL AND (card_id IS NOT NULL OR place_id IS ?) ORDER BY created_at DESC LIMIT 1`,
+       AND ended_at IS NOT NULL AND (card_id IS NOT NULL OR place_id IS ?)
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       job.cardId,
       job.kind,
       job.summary,
