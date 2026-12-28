@@ -170,7 +170,14 @@ import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { keepApprovals } from "./ask-keep.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
-import { approvedNote, deployWireId, previewWires } from "./preview-access.ts";
+import {
+  approvedAll,
+  approvedBefore,
+  approvedNote,
+  deployWireId,
+  previewSays,
+  previewWires,
+} from "./preview-access.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -2071,9 +2078,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           cardId: TARGET,
           pr: decides("Pull request"),
           hostname: addresses,
-          suggest: parts((suggest: Suggest | null | undefined, _input: unknown, names) =>
-            inside(null, previewShows, suggest ?? {}, names),
-          ),
+          suggest: parts((suggest: Suggest | null | undefined, _input: unknown, names) => [
+            ...inside(null, previewShows, suggest ?? {}, names),
+            ...(config.combined?.() ? previewSays() : []),
+          ]),
         },
         after: BY_CALL,
         async run(context, input) {
@@ -2191,7 +2199,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             };
             // The app config of the preview stays apart from its app: release state and drift are its own.
             const { deploy: _deploy, configDrift: _drift, ...fresh } = config;
-            const note = approvedNote(graph, context.caller, input.cardId, context.now);
+            // Another push keeps what people said yes to.
+            const note = approvedBefore(graph, context.caller, previewId, input.hostname, context.now)
+              ? approvedAll(context.caller)
+              : approvedNote(graph, context.caller, input.cardId, context.now);
             store.putCard(sql, {
               id: previewId,
               placeId: parent.placeId,

@@ -7,7 +7,9 @@ import {
   evaluateRule,
   hasFullControl,
   isActive,
+  cardHostnames,
   isRecord,
+  line,
   previewLink,
   previewOf,
   type CardId,
@@ -18,8 +20,16 @@ import {
 import type { Wire } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
+import type { Basis } from "./passes.ts";
 
 export const PREVIEW_OP = "deploy.preview_ensure";
+/**
+ * How often a pull request asks for its preview with combined approvals on. "once": later pushes run on that approval,
+ * until the preview goes. "push": each run asks. "never": it is refused. null: nobody decided that yet, so it asks in the
+ * old way.
+ */
+export const previews: { asks: "once" | "push" | "never" | null } = { asks: null };
+export const previewsAsk = () => previews.asks === "once" || previews.asks === "push";
 /** How long the share of an approved run lasts. A deploy that started ends within the same time. */
 const APPROVED_MS = 24 * 60 * 60 * 1000;
 /** They only take the preview away. */
@@ -32,6 +42,7 @@ export type Asking = {
   readonly passkey?: boolean | undefined;
   readonly oidcRepoId?: string | null | undefined;
   readonly oidcRunId?: string | null | undefined;
+  readonly oidcPr?: number | null | undefined;
   /** An event started the call. Nobody approved a preview for that. */
   readonly cause?: unknown;
   readonly subscriber?: true | undefined;
@@ -88,8 +99,51 @@ const madeBy = (graph: Graph, { memberId }: Asking, id: CardId) =>
 const mayRemove = (caller: Asking) => !byEvent(caller) && (runOf(caller) === null || caller.preview === true);
 
 /** What the link of a preview notes unless its app is free: for which run and which Member it is. */
-export const approvedNote = (graph: Graph, caller: Asking, app: CardId, now: number) =>
-  isFree(graph, caller, app, now) ? {} : { approvedRun: runOf(caller), approvedFor: caller.memberId };
+export const approvedNote = (
+  graph: Graph,
+  caller: Asking & { readonly basis?: Basis },
+  app: CardId,
+  now: number,
+) =>
+  isFree(graph, caller, app, now)
+    ? {}
+    : {
+        approvedRun: previews.asks === "once" && caller.basis?.kind === "request" ? WHOLE : runOf(caller),
+        approvedFor: caller.memberId,
+      };
+/** In place of a run: the approval is for all runs of the pull request. */
+const WHOLE = "pull-request";
+export const approvedAll = ({ memberId }: Asking) => ({ approvedRun: WHOLE, approvedFor: memberId });
+/** What the page says about the next pushes. */
+export const previewSays = () =>
+  previews.asks === "once"
+    ? [
+        line.change(
+          "Later pushes to this pull request go live here without asking, until the preview goes. Whoever can push to its branch decides what runs.",
+        ),
+      ]
+    : previews.asks === "push"
+      ? [line.detail("This is for this one run. The next push asks again.")]
+      : [];
+const covers = ({ approvedRun, pr }: { readonly [field: string]: unknown }, caller: Asking) =>
+  approvedRun === WHOLE ? caller.preview === true && caller.oidcPr === pr : approvedRun === runOf(caller);
+/** Whether people approved this preview for the whole pull request, so another push of it asks nobody. */
+export function approvedBefore(graph: Graph, caller: Asking, id: CardId, hostname: string, now: number) {
+  const card = graph.cards.get(id);
+  const config = (card && previewLink(card)?.config) ?? {};
+  const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
+  return (
+    card !== undefined &&
+    config["approvedRun"] === WHOLE &&
+    config["approvedFor"] === caller.memberId &&
+    covers(config, caller) &&
+    !byEvent(caller) &&
+    wire !== undefined &&
+    isActive(wire, now) &&
+    // Another address is another preview for whoever said yes.
+    cardHostnames(card).join() === hostname
+  );
+}
 
 /** What the caller gets on the preview card that it just made or updated. */
 export function previewWires(
@@ -113,7 +167,7 @@ export function previewWires(
   const deploy = deployWireId(id, memberId);
   if (Object.hasOwn(note, "approvedRun"))
     return [
-      share(deploy, { ops: null, endsAt: now + APPROVED_MS }),
+      share(deploy, { ops: null, endsAt: note.approvedRun === WHOLE ? null : now + APPROVED_MS }),
       share(removeWireId(id, memberId), { ops: [...PREVIEW_REMOVALS], endsAt: null }),
     ];
   return graph.wires.get(deploy as never)?.endsAt === null || holdsOtherwise(graph, caller, id, now)
@@ -167,11 +221,11 @@ export function previewProblem(
   const rule = ruleOf(graph, caller, app, now);
   if (rule?.verdict === "refuse" && rule.reason === "missing" && rule.passkeyHelps)
     return new PluginError("passkey", "Confirm with your passkey.");
-  const { approvedRun, approvedFor } = previewLink(card)?.config ?? {};
+  const config = previewLink(card)?.config ?? {};
   const wire = graph.wires.get(deployWireId(id, caller.memberId) as never);
   const approved =
-    approvedFor === caller.memberId &&
-    approvedRun === runOf(caller) &&
+    config["approvedFor"] === caller.memberId &&
+    covers(config, caller) &&
     !byEvent(caller) &&
     wire !== undefined &&
     isActive(wire, now);

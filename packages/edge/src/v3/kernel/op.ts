@@ -52,6 +52,9 @@ import {
 import { previewCardId } from "./deploy.ts";
 import {
   PREVIEW_OP,
+  approvedBefore,
+  previews,
+  previewsAsk,
   PREVIEW_REMOVALS,
   checkPreviews,
   previewProblem,
@@ -2560,7 +2563,9 @@ function signsWithKey(caller: Caller, input: unknown, { combined }: PluginRun): 
 type Rule = ReturnType<typeof askableVerdict>;
 /** Whether combined approvals ask nobody for this call. A look asks for the reads that it covers (`lookFirst`). */
 export const asksNobody = (op: string, caller: Pick<Caller, "oidcRunId">) =>
-  notAsked(op) !== undefined && !(isLook(op) && caller.oidcRunId !== undefined);
+  notAsked(op) !== undefined &&
+  !(isLook(op) && caller.oidcRunId !== undefined) &&
+  !(op === PREVIEW_OP && previewsAsk());
 type Several = NonNullable<ReturnType<typeof severalOf>>;
 /** `events.run on the machine studio`. A label can bring a machine that the caller does not see, so nothing names it. */
 export function needText(
@@ -2658,7 +2663,24 @@ export function severalOf(
       asks(call, rule) || command?.asked || severalWaits(login, caller, call)
         ? gateSeveral(login, asker, orOwner(call, rule), command)
         : null;
-  if (caller.plugin !== null || caller.preview || caller.cause) return null;
+  if (caller.plugin !== null || caller.cause) return null;
+  // Its run checks the number of the pull request itself, and nobody else sends exactly this call.
+  if (caller.preview)
+    return op === PREVIEW_OP && previewsAsk()
+      ? (call: SeveralCall, rule: Rule) =>
+          asks(call, rule)
+            ? (combined?.()?.gate(
+                { ...asker, preview: false },
+                {
+                  ...orOwner(call, rule),
+                  restartsRun: true,
+                  // A newer push of the same pull request takes its place.
+                  recipe: { key: previewKey(call.typed), names: ["preview"] },
+                },
+                command,
+              ) ?? null)
+            : null
+      : null;
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
   const gate = (call: SeveralCall, rule: Rule) =>
     asks(call, rule) ? (combined?.()?.gate(asker, orOwner(call, rule), command) ?? null) : null;
@@ -2752,6 +2774,7 @@ function asksNoOne(
       from: caller.siteButton ? "button" : (caller.from ?? "program"),
     });
   }
+  if (call.op === PREVIEW_OP && previews.asks === "never") return refused({ reason: "no-previews" });
   return call.op === "cf-app.logs_live" ? refused({ reason: "no-live-logs" }) : null;
 }
 
@@ -3341,6 +3364,17 @@ const forOwnRepo = ({ name, input }: PreparedCall): string | null =>
 const NOT_OF_COPY =
   "The approvals of this copy do not cover the file, or no longer. Nobody was asked. Send the call without copy to ask for this one file.";
 
+const previewKey = (input: unknown) => {
+  const { cardId, pr } = input as { readonly cardId: CardId; readonly pr: number };
+  return "preview:" + previewCardId(cardId, pr);
+};
+/** People approved the previews of this pull request, and this is another push of it. */
+function previewGoesOn(graph: Graph, caller: Caller, input: unknown, now: number): boolean {
+  if (!caller.preview || !isRecord(input)) return false;
+  const { cardId, pr, hostname } = input as { cardId: CardId; pr: number; hostname: string };
+  return caller.oidcPr === pr && approvedBefore(graph, caller, previewCardId(cardId, pr), hostname, now);
+}
+
 const removesPreview = (graph: Graph, caller: Caller, input: unknown, now: number) => {
   const { cardId, pr } = input as { readonly cardId: CardId; readonly pr: number };
   return removesOwnPreview(graph, caller, cardId, previewCardId(cardId, pr), now);
@@ -3522,6 +3556,7 @@ async function runPrepared(
   const covered =
     copied !== null ||
     (name === "deploy.preview_remove" && removesPreview(graph, caller, call.input, now)) ||
+    (name === PREVIEW_OP && previewGoesOn(graph, caller, call.input, now)) ||
     (call.op.withDeploy && !caller.preview && deployCovers(sql, graph, caller, call.requirements, name, now));
   if (call.op.withDeploy && !covered && !caller.preview && repoRunOf(graph, caller)) {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };

@@ -1,4 +1,5 @@
 import type { AskedApp } from "./first-deploy.ts";
+import { PREVIEW_OP } from "./preview-access.ts";
 import type { PastPage } from "../requests/past.ts";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
@@ -706,7 +707,7 @@ export function gateSeveral(
   if (asks && call.recipe && newerAsks(sql, null, asks, call.recipe))
     throw new OpFailure(
       "refused",
-      "Refused: a newer run of this repository already asks about the same functions or commands.",
+      `Refused: a newer run of this repository already asks ${op === PREVIEW_OP ? "for this preview" : "about the same functions or commands"}.`,
     );
   // Another attempt of the run is the same request.
   const { attempt: _attempt, ...run } = asks ?? {};
