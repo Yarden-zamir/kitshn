@@ -33,6 +33,8 @@ export interface Must {
   readonly lines: readonly string[];
   /** Exact text, such as a command. */
   readonly mono?: boolean;
+  /** Each line starts with the button that it is about. */
+  readonly buttons?: boolean;
   /** What stands behind each line, one tap away. The line itself says that there is more. */
   readonly rows?: readonly Row[];
   /** After the title, such as what holds for all rows. */
@@ -201,6 +203,13 @@ export function warningsOf(decision: AskDecision): Must[] {
   return [
     { title: "Read this first", icon: "warn", tone: "warning", lines: unread },
     { title: "More than it seems", icon: "warn", tone: "coral", lines: linesOf(decision, "power") },
+    {
+      title: "Your choice",
+      icon: "check",
+      tone: "plain",
+      lines: linesOf(decision, "choice"),
+      buttons: true,
+    },
     { title: FINAL, icon: "warn", tone: "coral", lines: final },
     isOpen(linesOf(decision, "public")),
   ];

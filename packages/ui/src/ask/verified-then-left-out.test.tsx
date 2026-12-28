@@ -46,12 +46,12 @@ it("names no button that is gone, when another approver left out the shares mean
   } as unknown as RequestSource;
   render(<RequestInbox source={source} opened="r1" />);
   const button = await screen.findByRole<HTMLButtonElement>("button", {
-    name: "Make it, without the shares",
+    name: "Approve",
   });
   await waitFor(() => expect(button.disabled).toBe(false), { timeout: 3000 });
   fireEvent.click(button);
   const words = await screen.findByText(/^Verified/);
-  await screen.findByRole("region", { name: "Without the shares" });
-  expect(screen.queryByRole("button", { name: "Make it, without the shares" })).toBeNull();
-  expect(words.textContent).not.toContain("Make it, without the shares");
+  await screen.findByRole("region", { name: "Only once" });
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  expect(words.textContent).not.toContain("Approve");
 });

@@ -35,6 +35,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       } | null;
       readonly append?: {
@@ -67,6 +68,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       };
       readonly again?: string;
@@ -542,6 +544,58 @@ export type AdapterOperations = {
               readonly input: { readonly [x: string]: Schema.Json };
             };
       }>;
+      readonly builds?: globalThis.ReadonlyArray<{
+        readonly on:
+          | "place.login"
+          | "place.wake"
+          | "place.boot"
+          | "job.ended"
+          | "service.crashed"
+          | "github.pushed"
+          | "github.pr_synced"
+          | "github.tagged"
+          | "site.submitted"
+          | "site.uploaded"
+          | "app.event"
+          | "action.failed"
+          | "action.recovered"
+          | "value.expiring"
+          | "value.expired";
+        readonly runOn?:
+          string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
+        readonly concurrency?: {
+          readonly mode: "queue" | "cancel-previous" | "drop";
+          readonly limit?: number;
+          readonly key?: string;
+        };
+        readonly debounce?: { readonly key?: string; readonly period: number };
+        readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
+        readonly retry?: { readonly maxAttempts?: number };
+        readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
+        readonly catchUp?: boolean;
+        readonly startTimeout?: number;
+        readonly timeout?: number;
+        readonly offline?: boolean;
+        readonly files?: globalThis.ReadonlyArray<string>;
+        readonly prerelease?: boolean;
+        readonly notify?: "on-fail" | "always" | "never";
+        readonly fallback?: string;
+        readonly secrets?: true | globalThis.ReadonlyArray<string>;
+        readonly where: {
+          readonly subject?: string | { readonly room: string };
+          readonly match?: { readonly [x: string]: string | number | boolean | null };
+        };
+        readonly handler:
+          | { readonly kind: "command"; readonly run: string }
+          | { readonly kind: "recipe"; readonly export: string }
+          | {
+              readonly kind: "op";
+              readonly op: string;
+              readonly input: { readonly [x: string]: Schema.Json };
+            };
+      }>;
+      readonly buttons?: boolean;
+      readonly commands?: globalThis.ReadonlyArray<string>;
       readonly unlimitedUploads?: boolean;
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
@@ -683,6 +737,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       };
       readonly subscriptions?: {
@@ -771,6 +826,7 @@ export type AdapterOperations = {
           };
           readonly machine: string;
           readonly stopped?: globalThis.ReadonlyArray<string>;
+          readonly leftOut?: "once";
         }
       | { readonly running: { readonly since: number; readonly jobId?: string } };
   };

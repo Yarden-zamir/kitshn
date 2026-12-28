@@ -261,6 +261,8 @@ import { eventInput } from "@kitshn/core/subscription-rules";
 import { isMachineEventOp, opHandlerOutcome, subscriberCaller, type SubscriberRead } from "./event-ops.ts";
 import { lookEnds, looksToEnd } from "./looks.ts";
 import { standsFor, closedAt, endLostStanding } from "./standing.ts";
+import { dropAppRights } from "./app-rights.ts";
+import { approvedPreviews, endOnce, endPreviews } from "./preview-access.ts";
 import { askReason, requestEnds } from "./same-computer.ts";
 import {
   approvedEntries,
@@ -435,6 +437,7 @@ import {
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
+  ofService,
   actionKindOf,
   BACKUP_SCHEDULE,
   hasScheduleRow,
@@ -2203,6 +2206,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const { says } = landingOf(start);
       const wrote = this.landStart(start);
       if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
+      if (brings || job.kind === "deploy") endOnce(sql, job.cardId as CardId, Date.now());
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
         await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress), says);
@@ -4170,10 +4174,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 brings: {
                   begin: (start, actions, events) => {
                     const { sql } = this.ctx.storage;
-                    const before = actionsOf(store.getCard(sql, start.card_id)!);
+                    const card = store.getCard(sql, start.card_id)!;
+                    const before = actionsOf(card);
                     approveBrought(sql, start.card_id, start.caller, actions ?? {}, events, start.approval);
                     const ended = endedActions(sql, before);
-                    const landing = { actions: actions && JSON.stringify(actions), before, ended, events };
+                    const landing = {
+                      actions: actions && JSON.stringify(actions),
+                      before,
+                      ended,
+                      events,
+                      ...(ofService(loadGraph(sql), card, start.caller, Date.now())
+                        ? { ofApp: true as const }
+                        : {}),
+                    };
                     beginBringing(sql, start, landing, Date.now());
                   },
                   events: (caller, events) => this.brought(caller, events),
@@ -8063,6 +8076,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const named = Map.groupBy(
           [
             ...approvedActions(sql, loadGraph(sql), now),
+            ...approvedPreviews(loadGraph(sql)),
             ...this.events().approved(() => unattendedGraph(sql), now),
             ...approvedEntries(sql, loadGraph(sql), () => unattendedGraph(sql), now),
           ],
@@ -8073,8 +8087,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return named;
       },
     });
+    const previews = endPreviews(sql);
+    const rights = dropAppRights(sql, now);
     if (on) this.events().dropEnded(now);
-    return over.length > 0 || stopped;
+    return over.length > 0 || stopped || previews || rights;
   }
 
   /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */

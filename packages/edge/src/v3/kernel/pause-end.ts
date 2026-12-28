@@ -6,6 +6,7 @@ import { LOOK_MS } from "@kitshn/core";
 import { STANDING } from "../db/identity-migration.ts";
 import { getAsk, identityEnabled } from "../db/store.ts";
 import { endCodes } from "./join.ts";
+import { endPreviews } from "./preview-access.ts";
 import { COPY_OP } from "./operation-references.ts";
 import type { StandingEnd } from "./standing.ts";
 
@@ -52,6 +53,7 @@ export function endRequests(sql: SqlStorage, now: number, why: "pause" | "off"):
       WHERE ${STANDING} AND json_type(projection,'$.standsUntil') IS NULL`,
     JSON.stringify({ at: now, why } satisfies StandingEnd),
   );
+  endPreviews(sql, true);
   // The time of each look is over. `endLooks` closes what it opened, right after this.
   sql.exec(
     `UPDATE request_operation_refs SET projection=json_set(projection,'$.until',?)

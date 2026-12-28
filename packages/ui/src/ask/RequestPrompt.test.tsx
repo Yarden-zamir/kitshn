@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
 import type { Proposal } from "./identity-sharing.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
-import { askedBy, RequestPrompt, requestWords, waitsFor } from "./RequestPrompt.tsx";
+import { askedBy, RequestPrompt, requestWords, titleOf, waitsFor } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
 
 const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
@@ -638,54 +638,86 @@ const newApp = (row: object = {}, access: "forever" | "none" = "forever"): Reque
     },
   ],
 });
-it("makes a new app without its shares when the approver leaves them out", async () => {
+it("approves a new app once, or for good", async () => {
   const answered = vi.fn(async () => {});
   render(<RequestPrompt request={newApp()} onClose={() => {}} onRespond={answered} />);
   await waitFor(
     () =>
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Make it, without the shares" }).disabled,
-      ).toBe(false),
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve once" }).disabled).toBe(false),
     { timeout: 3000 },
   );
-  click("Make it, without the shares");
+  click("Approve once");
   expect(answered.mock.calls).toEqual([
     [{ requestId: request.id, rowId: "me", nonce: "n", action: "approve", without: "shares" }],
   ]);
 });
-it("offers that choice only for shares that are still there, and says who left them out", () => {
+it("says what each answer does below the warnings, until somebody approved it once", () => {
+  const made = newApp();
+  const lines = [
+    { text: "acme/shop gets control.", kind: "power" as const },
+    { text: "Approve: for good.", kind: "choice" as const },
+  ];
+  const decision = { ...made.decision!, headline: "New app from acme/shop", lines };
+  const boxes = (view: RequestView) => {
+    const { unmount } = render(<RequestPrompt request={view} onClose={() => {}} onRespond={vi.fn()} />);
+    const found = screen
+      .getAllByRole("region")
+      .map((each) => [each.getAttribute("aria-label"), each.querySelector("strong")?.textContent]);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("New app from acme/shop");
+    unmount();
+    return found.filter(([name]) => name === "More than it seems" || name === "Your choice");
+  };
+  expect(boxes({ ...made, decision })).toEqual([
+    ["More than it seems", undefined],
+    ["Your choice", "Approve:"],
+  ]);
+  const once = newApp({ answered: true, without: "shares" });
+  expect(boxes({ ...once, decision })).toEqual([["More than it seems", undefined]]);
+  expect(titleOf({ ...made, decision })).toBe("New app from acme/shop");
+  const again = { ...decision, headline: "Let shop run on studio again" };
+  expect(titleOf({ ...made, op: "service.publish", decision: again })).toBe("Let shop run on studio again");
+  expect(titleOf({ ...made, op: "service.publish", decision: { ...again, access: "none" } })).toMatch(
+    /^Start a new version of /,
+  );
+});
+it("says how long the yes to a preview lasts", () => {
+  const view = { ...newApp({}, "none"), op: "deploy.preview_ensure" };
+  render(<RequestPrompt request={view} onClose={() => {}} onRespond={vi.fn()} />);
+  screen.getByText("Until the preview goes");
+});
+it("offers two ways to say yes only where one can last, and says who said once", () => {
   const only = (view: RequestView) => {
     const { unmount } = render(
       <RequestPrompt request={view} onClose={() => {}} onRespond={async () => {}} />,
     );
     const found = [
-      screen.queryByRole("button", { name: /without the shares/ }),
-      screen.queryByRole("region", { name: "Without the shares" }),
+      screen.queryByRole("button", { name: "Approve" }),
+      screen.queryByRole("button", { name: "Approve once" }),
+      screen.queryByRole("region", { name: "Only once" }),
     ];
     unmount();
     return found.map((each) => each !== null);
   };
-  expect(only(newApp({}, "none"))).toEqual([false, false]);
-  expect(only({ ...newApp(), op: "card.move" })).toEqual([false, false]);
-  expect(only(newApp({ answered: true, without: "shares" }))).toEqual([false, true]);
+  expect(only(newApp())).toEqual([true, true, false]);
+  expect(only({ ...newApp({}, "none"), op: "deploy.preview_ensure" })).toEqual([true, true, false]);
+  expect(only(newApp({}, "none"))).toEqual([false, true, false]);
+  expect(only({ ...newApp(), op: "card.move" })).toEqual([false, true, false]);
+  expect(only(newApp({ answered: true, without: "shares" }))).toEqual([false, true, true]);
 });
 it.each([
-  ["pending", /^Without the sharesKim leaves out the shares, so the app comes without them/],
-  ["consumed", /^Without the sharesKim left out the shares\. The app came without them/],
-  ["expired", /^Without the sharesKim left out the shares\.$/],
-] as const)(
-  "says first that somebody left out the shares, above what they would open: %s",
-  (state, words) => {
-    const made = newApp({ answered: true, without: "shares" });
-    const lines = [{ text: "Anyone, also without a login, may open it.", kind: "public" as const }];
-    const view = { ...made, state, decision: { ...made.decision!, lines } };
-    render(<RequestPrompt request={view} onClose={() => {}} onRespond={async () => {}} />);
-    const boxes = screen.getAllByRole("region").map((each) => each.getAttribute("aria-label"));
-    expect(boxes.indexOf("Without the shares")).toBeLessThan(boxes.indexOf("Open to the internet"));
-    expect(screen.getByRole("region", { name: "Without the shares" }).textContent).toMatch(words);
-    expect(screen.queryByText("Access forever")).toBeNull();
-  },
-);
+  ["pending", /^Only onceKim approved this once: one deploy goes live and no share comes from it/],
+  ["consumed", /^Only onceKim approved this once\. So it was for one deploy/],
+  ["expired", /^Only onceKim approved this once\.$/],
+] as const)("says first that somebody approved it once, above what it would open: %s", (state, words) => {
+  const made = newApp({ answered: true, without: "shares" });
+  const lines = [{ text: "Anyone, also without a login, may open it.", kind: "public" as const }];
+  const view = { ...made, state, decision: { ...made.decision!, lines } };
+  render(<RequestPrompt request={view} onClose={() => {}} onRespond={async () => {}} />);
+  const boxes = screen.getAllByRole("region").map((each) => each.getAttribute("aria-label"));
+  expect(boxes.indexOf("Only once")).toBeLessThan(boxes.indexOf("Open to the internet"));
+  expect(screen.getByRole("region", { name: "Only once" }).textContent).toMatch(words);
+  expect(screen.queryByText("Access forever")).toBeNull();
+});
 it("skips answered, ineligible and incomplete rows", () => {
   render(
     <RequestPrompt

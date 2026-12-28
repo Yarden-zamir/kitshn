@@ -1,5 +1,6 @@
 import { isUnseenApprover, normalizeWireRequirements, targetKey } from "@kitshn/core";
 import { operationReference } from "../kernel/operation-references.ts";
+import { PREVIEW_OP } from "../kernel/preview-access.ts";
 import type { FrozenAsk } from "../requests/authority.ts";
 import { rowId } from "../requests/planning.ts";
 import type { sharingAdapter } from "../sharing/adapter.ts";
@@ -18,7 +19,8 @@ const ASKED_BEFORE = 2;
  * the person gives it as any other share, so kitshn checks there what they may share.
  *
  * A button, a preview or an event may do less than the Member that it calls for, and a share would give that Member more.
- * So only a request of the Member itself gets an offer, and only such requests count. Some operations need a right with
+ * So only a request of the Member itself gets an offer, and only such requests count, and the previews of a repository: a
+ * share for that one operation gives it nothing but previews. Some operations need a right with
  * more than their name, such as `secrets.read.<key>`: a share for the name alone gives nothing.
  */
 function offerFor(s: Sessions, actor: Session, requests: RequestTransport, snapshot: Snapshot, id: string) {
@@ -26,7 +28,7 @@ function offerFor(s: Sessions, actor: Session, requests: RequestTransport, snaps
   const view = requests.list(actor, id).find((each) => each.id === id);
   const row = view?.rows.find(({ actions }) => actions.includes("approve"));
   const asked = operationReference(s.sql, id);
-  const spec = asked?.asItself && asked.review.spec;
+  const spec = (asked?.asItself || asked?.review.op === PREVIEW_OP) && asked?.review.spec;
   if (
     !snapshot.extendedWrites ||
     view?.state !== "pending" ||
@@ -45,10 +47,12 @@ function offerFor(s: Sessions, actor: Session, requests: RequestTransport, snaps
   const before = s.sql
     .exec<{ count: number }>(
       `SELECT count(DISTINCT p.id) AS count FROM request_parents p JOIN request_answers a ON a.parent=p.id
-        JOIN request_operation_refs o ON o.parent=p.id AND json_extract(o.projection,'$.asItself')
+        JOIN request_operation_refs o ON o.parent=p.id
+          AND (json_extract(o.projection,'$.asItself') OR json_extract(o.projection,'$.review.op')=?)
         WHERE p.closed='consumed' AND p.closed_at>? AND p.caller=? AND json_extract(p.frozen,'$.op')=?
           AND json_extract(p.frozen,'$.target')=? AND json_extract(p.frozen,'$.origin.principal')=?
           AND json_extract(a.decision,'$.leaf')=? AND json_extract(a.decision,'$.action')='approve'`,
+      PREVIEW_OP,
       now - 7 * DAY,
       origin.caller,
       op,

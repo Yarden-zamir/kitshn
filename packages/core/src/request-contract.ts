@@ -9,7 +9,7 @@ export const RequestResponse = Schema.Struct({
   rowId: Schema.String,
   nonce: Schema.String,
   action: RequestAction,
-  /** Only with an approval of a new app: kitshn makes it without the shares that its recipe suggests. */
+  /** Only with an approval that can last (`canSayOnce`): it is for once, and no share comes from it. */
   without: Schema.optionalKey(Schema.Literal("shares")),
 });
 export type RequestResponse = typeof RequestResponse.Type;

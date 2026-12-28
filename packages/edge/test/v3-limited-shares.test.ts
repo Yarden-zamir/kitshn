@@ -349,6 +349,8 @@ inside("every operation asks, says why a limited share refuses it, or needs no s
     // A deploy asks by itself, so no step of it blames the share.
     if (name.startsWith("release.") || deployOperations.some((op) => op === name))
       return notAsked(name) !== undefined || message.includes(HOLDS);
+    // A pull request asks for these itself (`v3-preview-asks.test.ts`).
+    if (name.startsWith("deploy.preview_")) return !message.includes(CANNOT_ASK);
     return notAsked(name)
       ? !message.includes(limitOf(name))
       : !asks.includes(name) || !message.includes(CANNOT_ASK);
@@ -542,7 +544,7 @@ inside("the limit follows the requirements and the level of the share", async (s
   const refusal = async (
     requirements: readonly WireRequirement[],
     scope: object = {},
-    need = "deploy.preview_remove",
+    need = "cf-app.logs_live",
   ) => {
     share(requirements, scope);
     const message = reason(await call(storage, need, inputs[need] ?? { cardId: "c1" }));
@@ -557,7 +559,7 @@ inside("the limit follows the requirements and the level of the share", async (s
     [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
   ] as const)
     expect(await refusal(requirements), JSON.stringify(requirements)).toContain(
-      `Refused: needs control on card:c1. ${limitOf("deploy.preview_remove")}`,
+      `Refused: needs use on card:c1. ${limitOf("cf-app.logs_live")}`,
     );
   expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
   expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain(limitOf("jobs.list"));
@@ -818,7 +820,6 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
 
 /** What still asks one approver in the old way. It has to be empty before the old way goes. */
 const OLD_WAY: Record<string, string> = {
-  "deploy.preview_ensure": "how often a preview asks is not decided",
   "identity.set": "it turns the new way on or off",
 };
 /** With a card, they ask for a look at it. Before, they answered with less, or that there is no such Job. */

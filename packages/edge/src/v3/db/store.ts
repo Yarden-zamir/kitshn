@@ -1701,6 +1701,15 @@ export const valueKeyKinds = (sql: SqlStorage, cardId: string) =>
     .toArray()
     .map(({ key, encrypted }) => ({ key, encrypted: bool(encrypted) }));
 
+/** The names of the values of every card, without the values. */
+export const keyKindsOfAll = (sql: SqlStorage) =>
+  sql
+    .exec<{ card_id: string; key: string; encrypted: number }>(
+      `SELECT card_id, key, encrypted FROM "values" ORDER BY card_id, key`,
+    )
+    .toArray()
+    .map(({ card_id, key, encrypted }) => ({ cardId: card_id, key, encrypted: bool(encrypted) }));
+
 export const deleteValue = (sql: SqlStorage, cardId: string, key: string): void => {
   sql.exec(`DELETE FROM "values" WHERE card_id = ? AND key = ?`, cardId, key);
 };

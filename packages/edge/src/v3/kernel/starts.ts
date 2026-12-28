@@ -52,6 +52,8 @@ export interface Landing {
   /** Those of them that somebody had ended by then. */
   readonly ended?: readonly string[];
   readonly says?: Says;
+  /** The buttons of this service rest on its own right (`ofService`), which can go before it is live. */
+  readonly ofApp?: true;
   /** The subscriptions that its people approved with it. */
   readonly events?: readonly BroughtEvent[];
 }

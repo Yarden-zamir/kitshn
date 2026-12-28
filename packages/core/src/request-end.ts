@@ -75,19 +75,18 @@ export function requestEnd(request: Ended, now: number): string | null {
   return end !== null && request.disowned && !end.includes(NOT_THEIRS) ? `${end} ${NOT_THEIRS}.` : end;
 }
 
-/** Somebody approved a new app without the shares that the rest of the request still names. */
-export function leftOutShares(
-  { rows, state }: Pick<RequestView, "rows" | "state">,
+/** Somebody approved it once, while the rest of the request still says what a yes that lasts would give. */
+export function saidOnce(
+  { rows, state, op }: Pick<RequestView, "rows" | "state" | "op">,
   ended: boolean,
 ): string | null {
   const bare = rows.find((row) => row.without === "shares");
   if (!bare) return null;
-  if (!ended)
-    return `${bare.label} leaves out the shares, so the app comes without them, whatever this page says about them.`;
+  const what = op === "deploy.preview_ensure" ? "push" : "deploy";
+  const only = `one ${what} goes live and no share comes from it, whatever this page says about later ones`;
+  if (!ended) return `${bare.label} approved this once: ${only}.`;
   return (
-    `${bare.label} left out the shares.` +
-    (state === "consumed"
-      ? " The app came without them, so what this page says about them did not happen."
-      : "")
+    `${bare.label} approved this once.` +
+    (state === "consumed" ? ` So it was for one ${what}, and no share came from it.` : "")
   );
 }

@@ -10,6 +10,15 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 - Use **Activity → Deploys** to see which apps are live. A label shows only when something is off. Select an app for the version that its target reported. Restart it or roll it back from its card. Check the route before you retire an old app.
 - Use **Health** to see what needs you. **Fix now** holds what somebody notices today: an app that is down, a page that does not answer, more access than the map says, or a limit that stops everything. The number on the tab counts exactly these. The rest is under **Can wait**. When a Worker outside kitshn holds the address of a card, **Take over…** shows an owner which Worker loses it before anything changes. Open a row for the error, the raw names and **Ignore**. Health says when a check did not run.
 
+## Get notifications on your phone
+
+kitshn can tell your phone about new requests, failed Jobs and offline machines. A tap opens the page that it is about.
+
+- **Android:** open kitshn in Chrome, then **Settings → Install app**. If the button is missing, use **Install app** in the menu of Chrome. Open **Settings → Push notifications** in the app, select **Subscribe this browser** and allow notifications. This also works in Chrome without the app.
+- **iPhone and iPad:** open kitshn in Safari, tap **Share**, then **Add to Home Screen**. Open kitshn from the Home Screen and sign in again if it asks. Then select **Subscribe this browser** as above. Notifications work only in that app.
+
+Under **Notifications** you can mute each kind or snooze it for an hour. To stop them on one device, select **Remove** beside it. The app needs a connection, because kitshn stores no pages on the phone.
+
 ## Drop a page on the map
 
 Drag an HTML page, Markdown document or site folder onto a Room. Under **Make it**, focus or hover over a choice to see what it does. **Other formats** lists inputs for other plugins and shows which capabilities the map can verify.

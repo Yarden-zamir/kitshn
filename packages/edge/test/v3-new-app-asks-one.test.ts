@@ -350,7 +350,8 @@ scenario("the caller can do nothing more while it is open, and after it", async 
   expect(await all()).toEqual(before);
   expect(await app(f)).toMatchObject({ ok: true });
   expect(await all()).toEqual(before);
-  expect(rights()).toEqual(had);
+  // Only control of its own app came with it.
+  expect(rights().filter((id) => !had.includes(id))).toEqual([expect.stringMatching(/^w:.+:deploy:bot$/)]);
   // The next app asks anew.
   const next = await app(f, { cardId: "other", key: "other", hostnames: ["other.example.com"] });
   expect(await asked(f, next)).toEqual(["maxine"]);

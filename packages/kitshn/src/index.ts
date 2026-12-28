@@ -414,6 +414,7 @@ type RecipeAction = {
   readonly cwd?: string;
   readonly secrets?: ReadonlyArray<string>;
   readonly approval?: string;
+  readonly ofApp?: true;
 };
 
 type SiteConfig = {

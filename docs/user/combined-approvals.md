@@ -68,7 +68,6 @@ These requirements limit what a share does:
 A share with one of them asks for almost everything that its level allows. kitshn refuses these without asking anyone:
 
 - The live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.
-- Previews: a pull request starts them, and nobody waits there for an answer.
 - Repeating what an event started for somebody else: a run has the rights of whoever set it up, so only they start it again.
 - How people approve here: only an owner decides that.
 

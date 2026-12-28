@@ -7,6 +7,7 @@
 | Handle a refusal, approval or lost response | [Choose the next action](user/agent-guide.md) |
 | Ship an app or recover a deploy | [Recipes and GitHub Actions](user/deploy-app.md) |
 | Manage resources, access and keys | [Cards and capabilities](user/cards.md) |
+| Install kitshn on a phone and get notifications | [Notifications on your phone](user/cards.md#get-notifications-on-your-phone) |
 | Add a publishing domain or repair Site storage | [Infrastructure](user/infrastructure.md) |
 | Keep a copy of kitshn, or bring it back after a loss | [Copies](user/infrastructure.md#keep-a-copy-of-kitshn) · [Bring it back](user/infrastructure.md#bring-kitshn-back-from-a-copy) |
 | Join, verify or retire a machine | [Machine setup and access](user/machines.md) · [Optional Windows builder](operations/windows-builder.md) |
