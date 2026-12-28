@@ -635,7 +635,8 @@ function MapView(props: MapViewProps) {
     startRename,
     commitRename,
   } = mapOnly;
-  const { listen, cardItems, roomItems, folderItems, openMenu: setMapMenu, dropRoom } = mapOnly;
+  const { listen, cardItems, roomItems, folderItems, openMenu: setMapMenu } = mapOnly;
+  const { dropRoom } = state;
   const { target: matrix, turn: shareTurn } = mapOnly.share;
   const setMatrix = mapOnly.setShare;
   const selection: ReadonlySet<CardId> = useMemo(() => new Set(state.selected), [state.selected]);

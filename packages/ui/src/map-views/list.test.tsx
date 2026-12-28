@@ -1,5 +1,5 @@
 // The List in the page: what it shows, what it asks for, and what this device remembers of it.
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
@@ -197,6 +197,96 @@ describe("the panel of several picked cards", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("toolbar", { name: "Selection" }).textContent).toContain("2 selected");
     expect(picked()).toEqual(["pi", "studio"]);
+  });
+});
+
+describe("a press that became something else", () => {
+  const pointer = (type: string) => ({
+    pointerId: 1,
+    pointerType: type,
+    button: 0,
+    buttons: 1,
+    clientX: 10,
+    clientY: 10,
+  });
+
+  it("does not swallow the next Enter after a card was dragged to another Room", async () => {
+    const { call } = await renderApp();
+    const machines = await room("Machines");
+    document.elementsFromPoint = () => [machines];
+    document.elementFromPoint = () => machines;
+    fireEvent.pointerDown(row("minecraft"), pointer("mouse"));
+    fireEvent.pointerMove(window, { ...pointer("mouse"), clientX: 200, clientY: 200 });
+    fireEvent.pointerUp(window, { ...pointer("mouse"), clientX: 200, clientY: 200 });
+    await waitFor(() => expect(roomOf("minecraft")).toBe("Room Machines"));
+    expect(call.mock.calls.filter(([name]) => name === "card.move")).toHaveLength(1);
+    row("minecraft").focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "minecraft" })).toBeTruthy();
+  });
+
+  it("does not swallow the next key after a long press picked a card, nor take it back with a late click", async () => {
+    await renderApp();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.pointerDown(row("minecraft"), pointer("touch"));
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(row("minecraft"), pointer("touch"));
+      act(() => vi.advanceTimersByTime(50));
+      fireEvent.click(row("minecraft"), { detail: 1 });
+      expect(picked()).toEqual(["minecraft"]);
+      fireEvent.click(row("minecraft"), { detail: 0 });
+      expect(picked()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the focus", () => {
+  it("goes back to the Room after its menu, and after a new Folder", async () => {
+    await renderApp();
+    const more = () => screen.getByRole("button", { name: "Games actions" });
+    await userEvent.click(more());
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(more());
+    await userEvent.click(more());
+    await userEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+    await screen.findByRole("button", { name: /^New folder/, expanded: false });
+    expect(document.activeElement).toBe(more());
+  });
+
+  it("goes to the first card with Select, and back to Select with its end", async () => {
+    await renderApp();
+    await userEvent.click(screen.getByRole("button", { name: "Select" }));
+    expect(document.activeElement).toBe(document.querySelector(".list-view [data-card]"));
+    await userEvent.keyboard(" ");
+    expect(picked()).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Select" }));
+  });
+
+  it("closes the access of a card with Escape", async () => {
+    await renderApp();
+    fireEvent.contextMenu(row("minecraft"), { clientX: 5, clientY: 5 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Access Matrix" }));
+    (await screen.findByRole("dialog", { name: "Access for minecraft" })).focus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+describe("somebody with nothing shared", () => {
+  it("reads one message", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const { load } = source;
+    vi.spyOn(source, "load").mockImplementation(async () => {
+      const all = await load();
+      return { ...all, admin: false, graph: { ...all.graph, rooms: [], cards: [], wires: [] } };
+    });
+    render(<App demo source={source} />);
+    expect(await screen.findByText("Nothing is shared with you yet.")).toBeTruthy();
+    expect(screen.queryByText("No cards yet.")).toBeNull();
   });
 });
 

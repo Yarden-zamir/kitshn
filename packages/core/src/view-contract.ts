@@ -10,6 +10,8 @@
 // - The order of `rooms` and `cards` is part of the contract, so somebody learns one order and finds it in every view.
 // - Each text can hold any characters: any length, any script, and characters that change the direction of writing. Show
 //   it as text, never as HTML, and keep its direction to itself (`dir="auto"` or `<bdi>`).
+// - A request is never the consent of a person. A view can send one with nobody there. So for the view of a card the frame
+//   alone decides which requests it takes, and asks the person itself, in the page of kitshn, where something changes.
 // - Unknown is normal. The frame adds fields and requests later. A view ignores a field that it does not know, and the
 //   frame answers "unknown" to a request that it does not know.
 import type { AskId, CardId, RoomId } from "./model.ts";
@@ -137,6 +139,8 @@ export interface ViewState {
     readonly roomId: RoomId | null;
     readonly turn: number;
   } | null;
+  /** The Room or Folder under a file or link that somebody drags in from outside the page. A drop goes there. */
+  readonly dropRoom: RoomId | null;
   /** The frame takes no change now, and why: a Pause or a Lockdown. */
   readonly paused: "pause" | "lockdown" | null;
   /** How the page looks now, for a view that draws itself: colors, room for a finger, and no motion if somebody asked. */
@@ -167,8 +171,8 @@ export type ViewRequest =
   /** Moves cards into a Room or Folder, as a drop does. The frame shows who gains or loses access where that matters. */
   | { readonly ask: "move-cards"; readonly cardIds: readonly CardId[]; readonly roomId: RoomId }
   /**
-   * Opens the list of Rooms for these cards, with what each move changes. The answer comes when somebody chose a Room, or
-   * `refused` when they closed the list.
+   * Opens the list of Rooms for these cards, with what each move changes. The answer is that of the move, after somebody
+   * chose a Room, or `refused` when they closed the list.
    */
   | { readonly ask: "choose-room"; readonly cardIds: readonly CardId[] }
   /** Moves a Folder into another Room. */
