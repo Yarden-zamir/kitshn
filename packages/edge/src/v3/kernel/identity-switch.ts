@@ -281,6 +281,13 @@ function aftermath(sql: SqlStorage, enabled: boolean): Aftermath {
   return identityEnabled(sql) ? { undo: "call", access: accessOf(sharesToResume(sql)) } : lost(ONE_WAY);
 }
 
+/** What it ends whatever the map holds. The installer says the same (`public/install`). */
+export const OFF_ENDS = [
+  "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
+  "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
+  "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+  "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+];
 /** How many names stand in one line. */
 const NAMED = 10;
 /** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
@@ -304,10 +311,7 @@ function whatEnds(sql: SqlStorage): string[] {
           said`These shares give no access until this is on again: ${shares.slice(0, NAMED)}`.text +
             `${more}.`,
         ]),
-    "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
-    "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
-    "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
-    "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+    ...OFF_ENDS,
   ];
 }
 

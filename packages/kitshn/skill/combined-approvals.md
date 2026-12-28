@@ -35,6 +35,12 @@ Select **Turn off…** in the same section. It takes effect at once and also wor
 - What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves. It does not come back when you turn combined approvals on again.
 - A deploy that runs on several approvals stops. It goes on if you turn combined approvals on again within a day.
 
+If the map does not open, turn it off with the installer. It says what ends and asks once. Then it installs the newest release, and kitshn turns combined approvals off when that starts:
+
+```sh
+curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --interactive
+```
+
 ## Use the CLI
 
 Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
