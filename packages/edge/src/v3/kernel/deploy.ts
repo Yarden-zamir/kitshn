@@ -195,6 +195,7 @@ import {
   actionsOfDeploy,
   checkActions,
   definerHolds,
+  ofItsApp,
   stampActions,
   standingActions,
   stoppedActions,
@@ -496,9 +497,17 @@ export function writeActions(
   const same = (name: string) =>
     !before ||
     (canonicalJson(current[name] ?? null) === canonicalJson(before[name] ?? null) && !stopped.has(name));
-  const kept = definerHolds(loadGraph(sql), card, now);
+  const graph = loadGraph(sql);
+  const kept = definerHolds(graph, card, now);
   const wanted = JSON.parse(actions) as Actions;
-  const stamped = stampActions(wanted, start.caller, current, kept, severalOf(sql, start.approval));
+  const stamped = stampActions(
+    wanted,
+    start.caller,
+    current,
+    kept,
+    severalOf(sql, start.approval),
+    ofItsApp(graph, card, start.caller, now),
+  );
   const config = Object.fromEntries([
     ...Object.entries(stamped).filter(([name]) => same(name)),
     ...Object.entries(current).filter(([name]) => !same(name)),
@@ -1173,6 +1182,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
           /** Its recipe has Actions. Only the page of a first deploy reads it, because "once" gives none. */
           buttons: Schema.optionalKey(Schema.Boolean),
+          /** The titles of those that run a command on the machine of a new service. */
+          commands: Schema.optionalKey(
+            Schema.Array(Schema.String.check(Schema.isMaxLength(80))).check(Schema.isMaxLength(20)),
+          ),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
@@ -1998,6 +2011,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     several: one === null,
                     service: input.driver === "service",
                     buttons: input.buttons === true,
+                    commands: input.commands ?? [],
                     builds,
                   },
                   names,

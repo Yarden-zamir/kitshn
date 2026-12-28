@@ -185,6 +185,8 @@ export interface SettledApp extends NewApp {
   readonly service: boolean;
   /** Its recipe has Actions. */
   readonly buttons: boolean;
+  /** The titles of those that run a command on the machine. */
+  readonly commands: readonly string[];
   /** What its builds get with it. `left`: nobody who says yes can give these, so the builds ask for them later. */
   readonly builds: {
     readonly machines: readonly CardId[];
@@ -235,6 +237,14 @@ export const runsSay = (repo: Said | null, machine: Said) =>
     said`Each new version of ${repo ? said`the code of ${repo}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`
       .text,
   );
+/** The buttons of a service run on its machine too, by the same right. */
+export const buttonsSay = (titles: readonly string[]) =>
+  line.power(
+    (titles.length === 0
+      ? said`Buttons that later versions bring run there too.`
+      : said`Its buttons run there too: ${titles}. Also buttons that later versions bring.`
+    ).text,
+  );
 export const pushersSay = (repo: Said, can: Said) =>
   line.power(said`Everyone who can push to ${repo} can ${can}.`.text);
 export const severalSay = (deployer: Said) =>
@@ -262,7 +272,7 @@ export function buildLines(
 
 /** What a yes that lasts gives whoever deploys. None of it may fold away, so nobody says yes to what they did not see. */
 function keepsLines(
-  { deployer, several, service, repo, placeId, builds }: SettledApp,
+  { deployer, several, service, repo, placeId, builds, commands }: SettledApp,
   names: AskNames,
 ): AskLine[] {
   return [
@@ -272,7 +282,7 @@ function keepsLines(
     ),
     ...(repo ? [pushersSay(deployer, said`do all of this`)] : []),
     ...(several ? [severalSay(deployer)] : []),
-    ...(service ? [runsSay(repo ? deployer : null, names.card(placeId))] : []),
+    ...(service ? [runsSay(repo ? deployer : null, names.card(placeId)), buttonsSay(commands)] : []),
     ...(builds ? buildLines(builds, names).map(({ text }) => line.power(text)) : []),
     ...(builds && builds.left.length > 0
       ? [

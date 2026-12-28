@@ -25,6 +25,7 @@ import {
   againAction,
   checkActions,
   newWebhookNonce,
+  ofItsApp,
   stampActions,
   stillRuns,
   standingActions,
@@ -243,10 +244,11 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             stands(request, card, next);
             return { changeId: await config.configure(card.id, { ...actionsOf(card), ...next }, memberId) };
           }
+          const ofApp = ofItsApp(graph, card, memberId, context.now);
           if (input.append !== undefined) {
             // Read through the graph and commit synchronously before yielding. Preserve even blocked
             // schedules and their original authority. A name collision must never replace a definition.
-            const next = { ...all, ...stampActions(actions, memberId, {}, () => false, request) };
+            const next = { ...all, ...stampActions(actions, memberId, {}, () => false, request, ofApp) };
             stands(request, card, next);
             return { changeId: await config.configure(card.id, next, memberId) };
           }
@@ -259,6 +261,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
                   actionsOf(card),
                   definerHolds(graph, card, context.now),
                   request,
+                  ofApp,
                 );
           stands(request, card, stamped ?? {});
           const stopped = stoppedOf(card, actions);

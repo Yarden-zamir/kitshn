@@ -205,7 +205,7 @@ export function withAction(
   const actions: Record<string, JsonObject> = {};
   for (const [each, value] of Object.entries(current)) {
     if (!isRecord(value)) continue;
-    const { grantedBy: _granted, webhookNonce: _nonce, ...rest } = value;
+    const { grantedBy: _granted, webhookNonce: _nonce, ofApp: _app, ...rest } = value;
     actions[each] = rest as JsonObject;
   }
   actions[name] = action;

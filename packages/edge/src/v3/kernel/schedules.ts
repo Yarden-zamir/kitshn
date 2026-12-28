@@ -6,6 +6,7 @@
 // (`grantedBy`), after it checks that Member's Wires again, so a revoked Wire stops them. An `http` Action fits any
 // card and runs in the Worker itself (http-action.ts). Each row also keeps the health of its Action (`recordHealth`):
 // its last pass or failure, and the failures in a row that make it `failing`.
+import { buttonNeed, isOfApp } from "./app-rights.ts";
 import { usesPreview, type Asking } from "./preview-access.ts";
 import {
   CAPABILITY_CONFIG_MAX_CHARS,
@@ -148,16 +149,29 @@ export const placeOf = (
 /**
  * What defining these Actions needs from a Member besides `control` on the card. A1: a host Action runs a command on
  * the machine, so it needs what `exec.run` needs there: `exec.run` or full control; a Wire for deploys only, such as
- * `deploy.start`, is not enough. A Compose Action runs inside the project's containers, which the card's
+ * `deploy.start`, is not enough. The right of a service covers the Actions of its own card (`buttonNeed`). A Compose Action runs inside the project's containers, which the card's
  * controller controls already. A2: each card whose values an Action injects needs `secrets.read.*` (`readAllNeed`), as
  * `exec.run --secrets` does.
  */
-export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): Requirement[] {
+export function actionGrants(
+  graph: Graph,
+  placeId: CardId,
+  actions: Actions,
+  /** The card of the Actions, and who sets them up. */
+  { card, who, now }: { readonly card?: CardRef; readonly who: MemberId | null; readonly now: number } = {
+    who: null,
+    now: 0,
+  },
+): Requirement[] {
   const all = Object.values(actions).filter((action) => action.kind !== "http");
   const stores = [...new Set(all.flatMap((action) => action.secrets ?? []))];
   return [
     ...(all.some((action) => action.service === undefined)
-      ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
+      ? [
+          who === null || !card
+            ? { ...cardTarget(placeId), level: "control" as const, op: "exec.run" }
+            : buttonNeed(graph, who, placeId, { id: card.id as CardId }, now),
+        ]
       : []),
     ...stores.map((storeId): Requirement => {
       if (!graph.cards.has(storeId as CardId))
@@ -230,7 +244,7 @@ export function checkActions(
       "invalid",
       `Card ${card.id} runs on no machine, so its Actions ${commands.map(([name]) => name).join(", ")} need kind: "http".`,
     );
-  const grants = actionGrants(graph, placeId, actions);
+  const grants = actionGrants(graph, placeId, actions, { card, who: caller.memberId, now });
   if (usesPreview(graph, caller, card.id, grants, now))
     throw new PluginError("refused", "An Action cannot inject the values of a preview into another card.");
   for (const requirement of grants) {
@@ -252,7 +266,7 @@ export function checkActions(
 
 /** An Action as its definer wrote it: without the fields that kitshn stamps. */
 const definition = (action: RecipeAction) => {
-  const { grantedBy: _by, webhookNonce: _nonce, approval: _approval, ...rest } = action;
+  const { grantedBy: _by, webhookNonce: _nonce, approval: _approval, ofApp: _app, ...rest } = action;
   return canonicalJson(rest);
 };
 
@@ -271,6 +285,8 @@ export function stampActions(
   keeps: (name: string, action: RecipeAction) => boolean,
   /** The request that several people approved for this write, if it runs on one. A plain button takes none along. */
   approval?: string,
+  /** Whether they may run this one only because they deploy its service. */
+  ofApp: (action: RecipeAction) => boolean = () => false,
 ): Actions {
   return Object.fromEntries(
     Object.entries(actions).map(([name, action]) => {
@@ -283,13 +299,14 @@ export function stampActions(
         keeps(name, before)
       )
         return [name, before];
-      const { webhookNonce: _sent, approval: _other, ...rest } = action;
+      const { webhookNonce: _sent, approval: _other, ofApp: _app, ...rest } = action;
       const kept = before?.trigger === "webhook" ? before.webhookNonce : undefined;
       return [
         name,
         {
           ...rest,
           grantedBy: memberId,
+          ...(ofApp(rest) ? { ofApp: true as const } : {}),
           ...(approval === undefined || !runsAlone(rest) ? {} : { approval }),
           ...(action.trigger === "webhook" ? { webhookNonce: kept ?? newWebhookNonce() } : {}),
         },
@@ -303,12 +320,21 @@ export function stampActions(
  * card, and `httpActionGrants` for an `http` Action or `actionGrants` for a command Action. Throws for a store that
  * went, or a command Action of a card on no machine.
  */
-function definerNeeds(graph: Graph, card: CardRef, name: string, action: RecipeAction): Requirement[] {
+function definerNeeds(
+  graph: Graph,
+  card: CardRef,
+  name: string,
+  action: RecipeAction,
+  now = Date.now(),
+): Requirement[] {
   const control: Requirement = { ...cardTarget(card.id as CardId), level: "control", op: CONFIGURE_OP };
   if (isHttpAction(action)) return [control, ...httpActionGrants(card.id as CardId, action)];
   const placeId = placeOf(card);
   if (placeId === null) throw new PluginError("invalid", `Card ${card.id} runs on no machine.`);
-  return [control, ...actionGrants(graph, placeId, { [name]: action })];
+  return [
+    control,
+    ...actionGrants(graph, placeId, { [name]: action }, { card, who: definerOf(graph, action), now }),
+  ];
 }
 
 /**
@@ -328,6 +354,19 @@ export function definerHolds(graph: Graph, card: CardRef, now: number) {
     }
   };
 }
+/** For `stampActions`: the commands that this Member may run on the machine only because they deploy the service there. */
+export const ofItsApp =
+  (graph: Graph, card: CardRef, who: MemberId, now: number) =>
+  (action: RecipeAction): boolean => {
+    const place = placeOf(card);
+    return (
+      !isHttpAction(action) &&
+      action.service === undefined &&
+      place !== null &&
+      isOfApp(graph, who, place, { id: card.id as CardId }, now)
+    );
+  };
+
 const holdsAlone = (
   graph: Graph,
   memberId: MemberId,

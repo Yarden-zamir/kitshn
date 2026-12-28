@@ -3009,7 +3009,15 @@ export class ConnectBridge {
       beforeAsk: (_input: unknown, memberId: MemberId, asks: boolean) => {
         ready(memberId, asks);
         // Else the service would go live without them. `actions.configure` knows the passkey of the caller.
-        if (actions) checkActions(graph, { memberId, passkey: true }, card, actions, Date.now(), reserved());
+        if (actions)
+          checkActions(
+            loadGraph(this.ctx.storage.sql),
+            { memberId, passkey: true },
+            card,
+            actions,
+            Date.now(),
+            reserved(),
+          );
       },
       ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run", "app.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
@@ -3038,7 +3046,7 @@ export class ConnectBridge {
                     find: () =>
                       actions &&
                       actionsOfDeploy(
-                        graph,
+                        loadGraph(this.ctx.storage.sql),
                         card,
                         actions,
                         { memberId: caller.memberId, passkey: false },

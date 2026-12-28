@@ -723,6 +723,17 @@ describe("kitshn deploy", () => {
     return run({});
   };
 
+  it("names the buttons that run on the machine of a new service", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { action, defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn:"Linux", command:["web"], actions: { sync: action({ title: "Sync now", level: "use", run: () => ["sync"] }), ping: action({ kind: "http", title: "Ping", level: "use", url: "https://example.com/" }) } }) });',
+    });
+    await cli(["deploy"], (call) =>
+      call.path === "/op/deploy.ensure_card" ? run({ cardId: "placed" }) : run({}),
+    );
+    expect(op("deploy.ensure_card")!.input).toMatchObject({ buttons: true, commands: ["Sync now"] });
+  });
+
   it("uses the placed service card on a first runsOn deploy", async () => {
     files({
       "kitshn.recipe.ts":

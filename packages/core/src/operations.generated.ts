@@ -35,6 +35,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       } | null;
       readonly append?: {
@@ -67,6 +68,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       };
       readonly again?: string;
@@ -593,6 +595,7 @@ export type AdapterOperations = {
             };
       }>;
       readonly buttons?: boolean;
+      readonly commands?: globalThis.ReadonlyArray<string>;
       readonly unlimitedUploads?: boolean;
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
@@ -734,6 +737,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       };
       readonly subscriptions?: {
