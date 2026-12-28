@@ -456,8 +456,8 @@ test("a Mac that is busy or on its battery starts nothing and says why", () => {
     );
     program("pmset", `echo "Now drawing from 'Battery Power'"`);
     for (const [load, fall, waits, says] of [
-      ["18.02", "0", 60, "This Mac is too busy (load 18, 18 processors).\n"],
-      ["22.10", "0.2", 25, "This Mac runs on its battery.\n"],
+      ["18.02", "0", 1200, "This Mac was too busy for 20 minutes (load 18, 18 processors).\n"],
+      ["22.10", "0.2", 30, "This Mac runs on its battery.\n"],
       ["17.99", "0", 0, "This Mac runs on its battery.\n"],
     ] as const) {
       writeFileSync(join(dir, "load"), load);
