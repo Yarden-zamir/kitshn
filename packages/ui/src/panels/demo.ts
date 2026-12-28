@@ -50,6 +50,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** A real start waits about two minutes for the machines. */
+const DEMO_IDENTITY_START_MS = 8000;
 const DEMO_OFF_ENDS = [
   "These shares give no access until this is on again: Dana in Garden, Kim in recipes.",
   "Every open request ends. Whoever asked can ask again.",
@@ -57,7 +58,6 @@ const DEMO_OFF_ENDS = [
   "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
   "Shares that ask nobody or one person go on.",
 ];
-const DEMO_IDENTITY_START_MS = 8000;
 const DEMO_VERSION = "3.0.0-demo";
 const LIBRARY_KINDS = new Set(["file", "site"]);
 
