@@ -381,6 +381,7 @@ test("the combined revision gets the same offline checks and only publication ca
     const reads = ["plan", "build-release", "promote"].includes(name);
     expect(extra).toEqual({
       ...(["windows-kitshn", "publish", "site"].includes(name) && { "id-token": "write" }),
+      ...(name === "plan" && { actions: "read" }),
       ...((reads || name === "publish") && { attestations: reads ? "read" : "write" }),
     });
     // `checks` calls a workflow, so it has no steps.
@@ -1622,6 +1623,35 @@ test("the site goes out after the release that its installer needs, and its prev
   expect(site!.if).toContain("(needs.promote.result == 'success' || needs.plan.outputs.release == 'false')");
   expect(site!.if).toContain("needs.check.result == 'success'");
   expect(site!.if).toContain("!inputs.pr");
+  expect(site!.if).toContain("needs.plan.outputs.site == 'true'");
+  const look = edge.jobs.plan!.steps.find((step) => step.id === "site")!;
+  const many = Array.from({ length: 300 }, (_, at) => "docs/" + at).join("\n");
+  for (const [last, files, changed] of [
+    [other, "docs/README.md\npackages/edge/public/join\nmy/site/x", false],
+    [other, "docs/README.md\nsite/install/index.html", true],
+    [other, "packages/edge/public/install.ps1", true],
+    [other, "kitshn.recipe.ts", true],
+    [other, "", false],
+    // Nobody knows what changed, so it goes out.
+    [other, many, true],
+    [other, "down", true],
+    ["", "docs/README.md", true],
+    ["down", "docs/README.md", true],
+  ] as const)
+    sandbox(
+      `case "$2" in
+        *"/actions/workflows/edge.yml/runs?branch=trunk&status=success&per_page=1") [[ "$LAST" != down ]] && echo "$LAST" ;;
+        "repos/fixtures/example/compare/$LAST...$KITSHN_SHA") [[ "$FILES" != down ]] && echo "$FILES" ;;
+        *) exit 9 ;;
+      esac`,
+      (dir) => {
+        const GITHUB_OUTPUT = join(dir, "output");
+        const env = { ...deliveryEnv, GITHUB_REF_NAME: "trunk", GITHUB_OUTPUT, LAST: last, FILES: files };
+        const result = shell(dir, ["-e", "-c", look.run!], env);
+        expect(result.status, result.output).toBe(0);
+        expect(readFileSync(GITHUB_OUTPUT, "utf8"), last + files.slice(0, 40)).toBe(`changed=${changed}\n`);
+      },
+    );
   const previews = workflow("kitshn-site");
   expect(Object.keys(previews.on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
   expect(previews.jobs.deploy).toMatchObject({ uses: "./.github/workflows/kitshn-deploy.yml" });
