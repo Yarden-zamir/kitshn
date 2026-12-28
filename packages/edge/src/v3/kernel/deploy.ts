@@ -2234,25 +2234,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
-        asksPerson(input, { memberId }) {
+        asksPerson(input, caller) {
           const { cardId, pr, hostname } = input;
           const from = {
-            repo: callerRepo(loadGraph(sql), memberId),
+            repo: callerRepo(loadGraph(sql), caller.memberId),
             zone: config.context?.().zone ?? null,
           };
           const lines = addressAsks(sql, previewCardId(cardId, pr), input, from);
+          if (lines === null) return null;
+          // Nobody is asked for an address that the preview cannot have.
+          claimsAddress(input, caller, Date.now());
           // The app that has an address there already lends nothing.
           const claim = { cardId: null, hostnames: [hostname] };
-          return (
-            lines && {
-              lines,
-              holds: config.zoneRequirements?.(claim, `${DEPLOY_PLUGIN}.preview_ensure`) ?? [],
-            }
-          );
-        },
-        // Nobody is asked for an address that the preview cannot have.
-        beforeAsk(input, memberId, asks) {
-          if (asks) claimsAddress(input, { memberId }, Date.now());
+          const holds = config.zoneRequirements?.(claim, `${DEPLOY_PLUGIN}.preview_ensure`) ?? [];
+          return { lines, holds };
         },
         async run(context, input) {
           checkPrMatch(input.pr, context.caller);

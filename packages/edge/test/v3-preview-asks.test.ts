@@ -365,6 +365,24 @@ describe("the address of a preview whose repository needs no approval", () => {
         expect(await ensure(f, push(3, 7), last)).toMatchObject({ ok: false });
       },
     );
+  scenario("asks nobody for an address that the preview cannot have", async (f) => {
+    start(f);
+    only(f, null);
+    recipe(f, USUAL);
+    expect(await ensure(f)).toMatchObject({ ok: true });
+    // Another preview has this one.
+    const taken = at(6, "site-pr-5.example.com");
+    const refused = await ensure(f, push(2, 6), taken);
+    expect(refused.error?.code, JSON.stringify(refused)).toBe("refused");
+    expect(refused.askId).toBeUndefined();
+    // A repository that asks for each preview still asks the same people, who read the address.
+    f.sql.exec("DELETE FROM wires WHERE who='shop'");
+    f.grant("site", "shop", { id: "asks", targetKind: "card", asks: "owner" });
+    f.changed();
+    const asked = await ensure(f, push(3, 6), taken);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(await lines(f, asked.askId!)).toContain("site-pr-5.example.com");
+  });
   scenario("takes no other address in a later step either", async (f) => {
     start(f);
     only(f, null);
