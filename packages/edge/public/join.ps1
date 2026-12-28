@@ -23,30 +23,25 @@ $next = Join-Path $bin 'kitshn.new.exe'
 if ($env:KITSHN_DAEMON) {
   Copy-Item $env:KITSHN_DAEMON $next -Force
 } else {
-  # K-617: the release that this kitshn names, checked against its SHA256SUMS before it is unpacked.
-  $version = (Invoke-RestMethod "$Server/join/version").ToString().Trim()
+  # K-617: the release that this kitshn names, and the checksum of each of its daemons.
+  $release = (Invoke-RestMethod "$Server/join/version?sums").ToString().Trim() -split '\r?\n'
+  $version = $release[0].Trim()
   if ($version -notmatch '^[0-9a-f]{12}$') { throw "kitshn: $Server names no release ($version), so there is no daemon to download." }
   $base = "https://github.com/Yarden-zamir/kitshn/releases/download/edge-$version"
   $file = 'kitshn-windows-x64.exe.gz'
   $packed = Join-Path $bin $file
   Write-Host "Downloading the kitshn daemon of release $version"
   Invoke-WebRequest "$base/$file" -OutFile $packed -UseBasicParsing
-  # GitHub serves SHA256SUMS as application/octet-stream, so .Content would be bytes, not text, in PowerShell 5.1
-  # and 7. The file is read as UTF-8 text instead; Trim drops the CR of a CRLF line.
-  $sumsFile = Join-Path $bin 'SHA256SUMS'
-  Invoke-WebRequest "$base/SHA256SUMS" -OutFile $sumsFile -UseBasicParsing
-  $sums = [IO.File]::ReadAllText($sumsFile, [Text.Encoding]::UTF8)
-  Remove-Item $sumsFile -Force
   $expected = $null
-  foreach ($line in $sums.Split("`n")) {
-    $parts = $line.Trim() -split '\s+\*?'
-    if ($parts.Count -eq 2 -and $parts[1] -eq $file) { $expected = $parts[0].ToLower(); break }
+  foreach ($line in $release) {
+    $parts = $line.Trim() -split '\s+'
+    if ($parts.Count -eq 2 -and $parts[1] -eq $file) { $expected = $parts[0]; break }
   }
   $actual = (Get-FileHash $packed -Algorithm SHA256).Hash.ToLower()
   if ($expected -ne $actual) {
     Remove-Item $packed -Force
-    $named = if ($expected) { $expected } else { 'no line for this file' }
-    throw "kitshn: $file of release $version has the SHA-256 $actual, but its SHA256SUMS says $named."
+    $named = if ($expected) { $expected } else { 'none for it' }
+    throw "kitshn: $file of release $version has the SHA-256 $actual, but $Server names $named."
   }
   $in = [IO.File]::OpenRead($packed)
   $out = [IO.File]::Create($next)

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copiedRows } from "./copy.ts";
 import { beginStart, endOldStarts, startHandle, startOf } from "../src/v3/kernel/starts.ts";
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
@@ -2105,7 +2106,17 @@ it("forgets the last report of a deleted machine, and exports none", async () =>
 });
 
 describe("/connect/backups: restic REST over R2 (K-1813, K-1814)", () => {
-  const ID = (char: string) => char.repeat(64);
+  const nameOf = (body: string) => createHash("sha256").update(body).digest("hex");
+  /** The names of the files here, each the SHA-256 of its content as with restic. Another one names no file. */
+  const NAMES: Readonly<Record<string, string>> = {
+    "0": nameOf(""),
+    a: nameOf("keys!"),
+    b: nameOf("data!"),
+    c: nameOf("index!"),
+    d: nameOf("snapshots!"),
+    e: nameOf("locks!"),
+  };
+  const ID = (char: string) => NAMES[char] ?? char.repeat(64);
   const repo = (path: string) => `/connect/backups/groceries${path}`;
   const restic = (who: Who, method: string, path: string, init: RequestInit = {}) =>
     send(who, repo(path), { method, ...init });
@@ -2198,6 +2209,15 @@ describe("/connect/backups: restic REST over R2 (K-1813, K-1814)", () => {
       expect((await restic("machine", "GET", `/index/${ID("f")}`)).status).toBe(404);
       // The files land below the repository's own prefix, in the key layout of kitshn 2.
       expect((await v3Env.BUCKET!.head(`backups/groceries/index/${ID("c")}`))?.size).toBe(6);
+
+      // No upload changes a file that is there. The same one again is fine, as after a lost answer.
+      expect((await upload("machine", `/data/${ID("b")}`, "other")).status).toBe(400);
+      expect((await upload("machine", `/data/${ID("f")}`, "other")).status).toBe(400);
+      expect((await upload("machine", `/data/${ID("b")}`, "data!")).status).toBe(200);
+      expect((await upload("machine", "/config", "other")).status).toBe(403);
+      expect(await bodyOf(await restic("machine", "GET", `/data/${ID("b")}`))).toBe("data!");
+      expect(await bodyOf(await restic("machine", "GET", "/config"))).toBe("config-bytes");
+      expect((await restic("machine", "GET", `/data/${ID("f")}`)).status).toBe(404);
 
       // Paths outside the protocol.
       for (const path of ["/data/not-hex", `/data/${ID("b")}/more`, "/config/x", "/other", "//config"])

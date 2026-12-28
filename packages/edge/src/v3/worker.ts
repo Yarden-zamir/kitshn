@@ -142,9 +142,11 @@ import {
 import { COPIES_PREFIX } from "./kernel/copies.ts";
 
 import { isRelease } from "../../../daemon/src/v3/protocol.ts";
-import { DAEMON_STAMP } from "./daemon-version.ts";
+import { DAEMON_STAMP, SUMS_STAMP, sumsOf } from "./daemon-version.ts";
 import { READS_DATA } from "./db/schema.ts";
 
+/** The checksums of the CLI of this release, and of the daemons that it names. */
+const { "kitshn.mjs": cliSum, ...daemonSums } = sumsOf(SUMS_STAMP);
 const daemonVersion = (env: V3Env) => (isRelease(DAEMON_STAMP) ? DAEMON_STAMP : env.KITSHN_VERSION);
 
 export interface V3Env {
@@ -759,6 +761,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return {
       hosts: adminHosts(this.env),
       release: daemonVersion(this.env),
+      sums: daemonSums,
       workerVersion: this.env.KITSHN_VERSION,
       ...(this.env.CF_VERSION_METADATA && { kernel: this.env.CF_VERSION_METADATA.id }),
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
@@ -2203,12 +2206,18 @@ const routes = {
       (url.pathname === "/join/version" || url.pathname === "/deploy/version") &&
       request.method === "GET"
     ) {
-      const version = url.pathname === "/join/version" ? daemonVersion(env) : env.KITSHN_VERSION;
-      return new Response(`${version}\n`, {
+      const join = url.pathname === "/join/version";
+      const sums = Object.entries(join ? daemonSums : cliSum === undefined ? {} : { "kitshn.mjs": cliSum });
+      const lines = [
+        join ? daemonVersion(env) : env.KITSHN_VERSION,
+        // Whoever asks without it reads the whole answer as the version.
+        ...(url.searchParams.has("sums") ? sums.map(([name, sum]) => `${sum}  ${name}`) : []),
+      ];
+      return new Response(lines.map((line) => `${line}\n`).join(""), {
         headers: {
           "content-type": "text/plain",
           "cache-control": "no-store",
-          ...(url.pathname === "/deploy/version"
+          ...(!join
             ? {
                 ...(passiveStateOps.includes("state.read") && { "x-kitshn-passive-state": "1" }),
                 "x-kitshn-passive-ops": passiveStateOps.filter((name) => name !== "state.read").join(","),

@@ -564,14 +564,21 @@ describe("the session endpoint", () => {
     const chunk = new Uint8Array(INITIAL_CREDIT_BYTES);
     c.send({ channel: "stdin", stream: 0, bytes: chunk });
     let installs = 0;
+    const command = {
+      kind: "update",
+      version: "bbbbbbbbbbbb",
+      sums: { "kitshn-linux-x64.gz": "a" },
+    } as const;
     const jobs = {
-      run: async () => {
+      run: async (given: unknown) => {
+        // The checksums wait with it.
+        expect(given).toEqual(command);
         expect(hub.admission().reserveUpdate()).toBe(true);
         installs++;
         return { ok: true, output: "" };
       },
     };
-    for (let i = 0; i < 2; i++) hub.enqueue(jobs, 100, { kind: "update", version: "bbbbbbbbbbbb" });
+    for (let i = 0; i < 2; i++) hub.enqueue(jobs, 100, command);
     expect(logs).toEqual([expect.stringContaining("1 active Session")]);
     await until(() => c.frames.some((frame) => frame.channel === "credit"), "window");
     for (let i = 0; i < 10; i++) c.send({ channel: "stdin", stream: 0, bytes: chunk });
