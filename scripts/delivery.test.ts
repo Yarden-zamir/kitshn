@@ -103,6 +103,64 @@ test("live discovery fails on an empty result or a broken recipe", () => {
   });
 });
 
+test("live discovery asks GitHub again after an answer that can pass, and names any other", () => {
+  sandbox("exit 1", (dir) => {
+    writeFileSync(
+      join(dir, "kitshn.recipe.ts"),
+      'import {defineApp, site} from "kitshn"; export default defineApp(site({output: "site"}));',
+    );
+    /** One status for each question, and the last one for all after it. 200 is the list of repos, 0 a lost connection. */
+    const run = (...answers: number[]) => {
+      const { status, output } = shell(
+        dir,
+        [
+          "-c",
+          `node --input-type=module -e '
+        const answers = JSON.parse(process.env.ANSWERS);
+        globalThis.setTimeout = (work) => queueMicrotask(work);
+        globalThis.fetch = async () => {
+          console.log("asked");
+          const status = answers.length > 1 ? answers.shift() : answers[0];
+          if (status === 0) throw new TypeError("fetch failed", { cause: new Error("ECONNRESET") });
+          return new Response(status === 200 ? process.env.REPOS : null, { status });
+        };
+        process.argv.push("check-app-recipes.ts", "--live");
+        await import(process.env.SCRIPT);
+      '`,
+        ],
+        {
+          ANSWERS: JSON.stringify(answers),
+          REPOS: JSON.stringify(
+            ["fixtures/example", "fixtures/other"].map((full_name) => ({
+              full_name,
+              private: false,
+              archived: false,
+            })),
+          ),
+          SCRIPT: join(root, "scripts/check-app-recipes.ts"),
+          GITHUB_REPOSITORY: "fixtures/example",
+        },
+      );
+      return { status, output, asked: output.split("\n").filter((line) => line === "asked").length };
+    };
+    const passes = run(502, 200, 503, 0, 429, 404);
+    expect(passes.status, passes.output).toBe(0);
+    expect(passes.asked).toBe(7);
+    const url = "https://raw.githubusercontent.com/fixtures/other/HEAD/kitshn.recipe.ts";
+    const down = run(200, 503);
+    expect(down.status).not.toBe(0);
+    expect(down.output).toContain(`Error: HEAD ${url} answered 503`);
+    const lost = run(200, 0);
+    expect(lost.status).not.toBe(0);
+    expect(lost.output).toContain("got no answer: TypeError: fetch failed (Error: ECONNRESET)");
+    const refused = run(200, 403);
+    expect(refused.status).not.toBe(0);
+    expect(refused.output).toContain(`Error: HEAD ${url} answered 403`);
+    // The list, and one question for each of the two files.
+    expect(refused.asked).toBe(3);
+  });
+});
+
 function workflow(name: string) {
   return Bun.YAML.parse(readFileSync(join(root, ".github/workflows", name + ".yml"), "utf8")) as {
     on: Record<string, unknown>;
