@@ -106,6 +106,8 @@ import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import {
+  domainsAsked,
+  domainsLine,
   askableVerdict,
   commit,
   ordinaryWaits,
@@ -1755,7 +1757,22 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           };
           const shareAsks = several && (await asksOne()) ? sole(several) : null;
           const ownerAsks = several && !shareAsks && !together ? await byOwner(several) : null;
-          const one = shareAsks ?? ownerAsks;
+          /** Only its domains are missing, so somebody who may use them decides about its addresses. */
+          const byDomain = (requests: DeployRequests) => {
+            const placeId = onEdge ? PLACE_EDGE_ID : (direct?.id ?? null);
+            if (placeId === null) return null;
+            const needs = [
+              roomNeed,
+              ...zoneNeeds,
+              ...(onEdge ? [] : [placeNeed(placeId)]),
+              ...runsThere(placeId),
+            ];
+            const lacks = domainsAsked(graph, caller, needs, now);
+            const found = lacks && requests.domainFor(caller.memberId, needs, lacks);
+            return found && { ...found, placeId, needs, lacks };
+          };
+          const domainAsks = several && !shareAsks && !ownerAsks && !together ? byDomain(several) : null;
+          const one = shareAsks ?? ownerAsks ?? domainAsks;
           const newApp =
             ownerAsks && app
               ? { key: app.key, asked: app.asked, runId: app.run.runId, attempt: app.run.attempt ?? 1 }
@@ -2038,6 +2055,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               hash,
               requirements,
               deploys: { cardId, lent, place: placeId, instead, newApp },
+              ...(domainAsks ? { lacks: domainAsks.lacks, lines: [domainsLine(domainAsks.lacks)] } : {}),
               ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [

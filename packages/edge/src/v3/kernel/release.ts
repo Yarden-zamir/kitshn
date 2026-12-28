@@ -117,9 +117,12 @@ import {
   pageText,
 } from "./page.ts";
 import { libraryAddress } from "./library.ts";
+import { askForDomains } from "./person-gate.ts";
 import { keepsItsAddress } from "./preview-address.ts";
 import {
   askableVerdict,
+  domainsAsked,
+  domainsLine,
   cardLabel,
   commit,
   askedBefore,
@@ -1260,9 +1263,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       }
     brought?.check();
     const asked = requirements.filter((each) => !lent.includes(each));
-    if (combined && !combined.readers(caller.memberId, asked)) {
+    const unread = combined !== null && !combined.readers(caller.memberId, asked);
+    /** Only its domains are missing, so somebody who may use them decides about this address. */
+    const lacks = unread ? domainsAsked(graph, caller, requirements, Date.now()) : null;
+    if (unread && !lacks) {
       const missing = asked
-        .filter((each) => !combined.readers(caller.memberId, [each]))
+        .filter((each) => !combined!.readers(caller.memberId, [each]))
         .map((requirement) => ({ requirement, conferredBy: [] }));
       if (missing.length === 0) changed();
       const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
@@ -1319,7 +1325,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       artifactDigest,
       roomId: card.roomId,
       requirements,
-      ...(lent.length > 0 ? { lent } : {}),
+      ...(lent.length > 0 || lacks ? { lent: [...lent, ...(lacks ?? [])] } : {}),
       approvalId: null,
       repoId: caller.oidcRepoId ?? null,
       preview: caller.preview,
@@ -1526,6 +1532,15 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         hash,
         requirements: asked,
         deploys: { cardId, lent },
+        ...(lacks
+          ? {
+              lacks,
+              asksOwner: true as const,
+              nearest:
+                pickApprover(askForDomains(graph, requirements, lacks, Date.now()).pending) ?? undefined,
+              lines: [domainsLine(lacks)],
+            }
+          : {}),
         ...(approvers ? { approvers } : {}),
         after: after ?? BY_CALL,
         text: (names) => render(said`${names.card(cardId)}`.text),

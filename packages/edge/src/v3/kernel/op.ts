@@ -10,7 +10,7 @@ import { type NextStep, lastsAnHour } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { type ChangedBy, type Gift, type Giver, approversOfGifts, moreThanHeld, OWN_RULES } from "./gives.ts";
-import { askOwner, askPerson, isPerson } from "./person-gate.ts";
+import { askForDomains, askOwner, askPerson, isPerson, lacksDomains } from "./person-gate.ts";
 import { identitySwitchedOn, switchedOnAt } from "./identity-switch.ts";
 import { nameOldRequest } from "./old-requests.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
@@ -1802,6 +1802,8 @@ async function run(
     draft && call.op === "card.create"
       ? lentToPage(graph, caller, [...kernelRequirements(graph, call), ...publishing], askable, now, plugins)
       : null;
+  /** Only its domain is missing, and somebody who may use that can be asked. */
+  let lendsDomain = false;
   if (draft?.siteDrop && call.op === "card.create") {
     const requirements = [...kernelRequirements(graph, call), ...publishing];
     const verdict = askableVerdict(
@@ -1813,7 +1815,14 @@ async function run(
     );
     if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
       throw new OpFailure("passkey", "Confirm with your passkey.");
-    if (verdict.verdict === "refuse" && !pageShare?.requirements) {
+    // The request of a page has to last until its files are there, which only combined approvals can do.
+    lendsDomain =
+      verdict.verdict === "refuse" &&
+      !pageShare?.requirements &&
+      !notInPerson(caller) &&
+      !!plugins.combined?.() &&
+      domainsAsked(graph, caller, requirements, now) !== null;
+    if (verdict.verdict === "refuse" && !pageShare?.requirements && !lendsDomain) {
       const limit =
         verdict.reason === "missing"
           ? limitedShare(
@@ -2134,6 +2143,7 @@ async function run(
     // Cutting off a stolen computer cannot wait for anybody.
     (call.op === "machine.join" && call.input.cutOff !== true) ||
     !!pageShare?.requirements ||
+    lendsDomain ||
     (isLocalCall(call) && !draft);
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   let left: Graph | null = null;
@@ -3179,23 +3189,13 @@ function decideCall(
       ? askOwner(graph, call.requirements, now)
       : null;
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
-  const unserved =
-    call.ownerDecides === true &&
+  const missing =
     bare.verdict === "refuse" &&
     bare.reason === "missing" &&
     !bare.passkeyHelps &&
-    caller.memberId !== EVERYONE_MEMBER_ID &&
-    !notInPerson(caller) &&
-    !caller.wrongRef &&
-    // A share that asks several people decides, also while nobody can ask them.
-    limitedShare(
-      storage.sql,
-      graph,
-      caller.memberId,
-      bare.missing.map(({ requirement }) => requirement),
-      now,
-      call.op,
-    ) === null;
+    asksOutside(storage.sql, graph, caller, call.op, bare.missing, now);
+  const unserved = missing && call.ownerDecides === true;
+  const lacks = missing && !unserved && !gives ? domainsAsked(graph, caller, call.requirements, now) : null;
   const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
     (call.personPasskey === "asks" || call.asksPerson !== undefined) &&
@@ -3222,10 +3222,17 @@ function decideCall(
         );
   if (gated) return gated;
   // Whoever a share serves asks the people of that share, so this comes after it.
+  if (lacks) {
+    const verdict = askForDomains(graph, call.requirements, lacks, now);
+    return askOutside(storage, graph, caller, call, verdict, { lacks }, paused, now, command, several);
+  }
   if (unserved) {
     if (isGuest(graph.members.get(caller.memberId))) throw refused({ reason: "guest-asks-nobody" });
     const { ownerDecides: _, ...own } = call;
-    return askAnOwner(storage, graph, caller, own, paused, now, command, several);
+    const verdict = askOwner(graph, call.requirements, now);
+    if (pickApprover(verdict.pending) === null) throw refused({ reason: "approvals-missing" });
+    const outside = { unserved: true } as const;
+    return askOutside(storage, graph, caller, own, verdict, outside, paused, now, command, several);
   }
   if (!owner && rule.verdict === "refuse" && bare.verdict === "ask")
     throw new OpFailure("refused", ONLY_GAINERS);
@@ -3316,22 +3323,80 @@ function decideCall(
   );
 }
 
-/** Asks one owner for a caller whom no share serves (`OpBase.asksOwner`), or runs on what an owner approved. */
-function askAnOwner(
+/** Whether this caller can ask somebody whom none of their shares names. */
+const asksOutside = (
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  op: string,
+  missing: readonly { readonly requirement: Requirement }[],
+  now: number,
+) =>
+  caller.memberId !== EVERYONE_MEMBER_ID &&
+  !notInPerson(caller) &&
+  !caller.wrongRef &&
+  // A share that asks several people decides, also while nobody can ask them.
+  limitedShare(
+    sql,
+    graph,
+    caller.memberId,
+    missing.map(({ requirement }) => requirement),
+    now,
+    op,
+  ) === null;
+
+/** The domains that a call asks for, or null where nobody could give them or a guest calls. */
+export function domainsAsked(
+  graph: Graph,
+  caller: Pick<Caller, "memberId" | "preview">,
+  requirements: readonly Requirement[],
+  now: number,
+): readonly Requirement[] | null {
+  if (caller.preview || isGuest(graph.members.get(caller.memberId))) return null;
+  const lacks = lacksDomains(graph, caller.memberId, requirements, now);
+  return lacks && pickApprover(askForDomains(graph, requirements, lacks, now).pending) !== null
+    ? lacks
+    : null;
+}
+
+/** What the page of a call says that lacks only domains. */
+export const domainsLine = (lacks: readonly Requirement[]): AskLine =>
+  line.power(
+    said`Whoever asks may do all of this, but may not use the domain ${lacks.map(({ targetId }) => zoneOfCard(targetId as CardId))}. A yes lets them take the address of this request and no other one. The address then stays.`
+      .text,
+  );
+
+/**
+ * Asks one person whom no share of the caller names, or runs on what that person approved. `unserved`: no share covers
+ * the call, so an owner decides. `lacks`: only these domains are missing, so somebody who may use them decides.
+ */
+function askOutside(
   storage: Storage,
   graph: Graph,
   caller: Caller,
   call: Parameters<typeof decideCall>[3],
+  verdict: AskVerdict,
+  outside: { readonly unserved: true } | { readonly lacks: readonly Requirement[] },
   paused: boolean,
   now: number,
   command: Command | undefined,
   several: ReturnType<typeof severalOf> | undefined,
 ): Gated {
-  const verdict = askOwner(graph, call.requirements, now);
-  if (pickApprover(verdict.pending) === null) throw refused({ reason: "approvals-missing" });
-  const lines = [NO_SHARE_LINE, ...(call.lines ?? [])];
+  const lacks = "lacks" in outside ? outside.lacks : null;
+  const lines = [lacks ? domainsLine(lacks) : NO_SHARE_LINE, ...(call.lines ?? [])];
   const asked = { ...call, lines };
-  const gated = several?.({ ...asked, personPasskey: false, asksOwner: true, unserved: true }, verdict);
+  const nearest = lacks ? pickApprover(verdict.pending) : null;
+  const gated = several?.(
+    {
+      ...asked,
+      personPasskey: false,
+      asksOwner: true,
+      ...outside,
+      ...(nearest ? { nearest } : {}),
+      ...(lacks && call.sends ? { starts: call.sends } : {}),
+    },
+    verdict,
+  );
   if (gated) return gated;
   call.beforeAsk?.(true);
   if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
@@ -3344,8 +3409,8 @@ function askAnOwner(
       ...asked,
       needsPerson: false,
       personAsks: false,
-      byOwner: true,
-      unserved: true,
+      byOwner: lacks === null,
+      ...outside,
       review: call.oneTimeReview?.(),
     },
     verdict,
@@ -3386,6 +3451,8 @@ function askOne(
     readonly byOwner: boolean;
     /** No share of the caller covers it (`askAnOwner`). */
     readonly unserved?: true;
+    /** `lacksDomains` */
+    readonly lacks?: readonly Requirement[];
     readonly review: Reviewed | undefined;
   },
   verdict: AskVerdict,
@@ -3472,6 +3539,7 @@ function askOne(
         personAsks,
         ...(call.byOwner ? { owner: true as const, oneUse: true } : {}),
         ...(call.unserved ? { unserved: true as const } : {}),
+        ...(call.lacks ? { lacks: call.lacks, oneUse: true } : {}),
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
         ...(sources === undefined ? {} : { sources }),
@@ -3562,7 +3630,11 @@ async function runPlugin(
   const { cardId } = call.input as { readonly cardId: CardId };
   return inTurn(plugins.turns, cardId, async () => {
     const { rule, combined } = await ruled();
-    if (rule.verdict === "refuse" && !combined?.readers(caller.memberId, call.requirements))
+    if (
+      rule.verdict === "refuse" &&
+      !combined?.readers(caller.memberId, call.requirements) &&
+      !domainsAsked(loadGraph(storage.sql), caller, call.requirements, now)
+    )
       return runPrepared(storage, caller, call, rawInput, now, plugins, {});
     const { plan, or, live, version, content, values, running } = await op.starts!(
       call.input,
@@ -4483,6 +4555,7 @@ export interface Describing {
   asksPerson?: readonly Requirement[] | undefined;
   owner?: true;
   unserved?: true;
+  lacks?: readonly Requirement[] | undefined;
   after: Aftermath;
   /** Only redacted, server-computed effects. Never forward caller-provided text here. */
   lines?: readonly AskLine[];
@@ -4633,6 +4706,7 @@ export function describeAsk(
     ...(ask.asksPerson ? { approverHolds: [...ask.asksPerson] } : {}),
     ...(ask.owner ? { owner: true } : {}),
     ...(ask.unserved ? { unserved: true } : {}),
+    ...(ask.lacks ? { lacks: [...ask.lacks] } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
     ...(release ? { release } : {}),
@@ -5512,15 +5586,21 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
   /** They may still do it, whoever of their approvers gives too little. */
   const may = () =>
     askableVerdict(graph, asker, spec.requirements, spec.askable ?? [], now).verdict !== "refuse";
-  const verdict = spec.owner
-    ? spec.unserved || may()
-      ? askOwner(graph, spec.requirements, now)
+  /** Only the same domains may still be missing. */
+  const lacks = spec.lacks && lacksDomains(graph, ask.caller as MemberId, spec.requirements, now);
+  const verdict = spec.lacks
+    ? lacks && canonicalJson(lacks) === canonicalJson(spec.lacks)
+      ? askForDomains(graph, spec.requirements, lacks, now)
       : rule
-    : spec.personAsks && rule.verdict === "run"
-      ? askPerson(graph, spec.requirements, now, spec.approverHolds as readonly Requirement[] | undefined)
-      : spec.newApp && rule.verdict === "refuse"
-        ? askNewApp(graph, ask.caller as MemberId, spec, spec.newApp, now)
-        : rule;
+    : spec.owner
+      ? spec.unserved || may()
+        ? askOwner(graph, spec.requirements, now)
+        : rule
+      : spec.personAsks && rule.verdict === "run"
+        ? askPerson(graph, spec.requirements, now, spec.approverHolds as readonly Requirement[] | undefined)
+        : spec.newApp && rule.verdict === "refuse"
+          ? askNewApp(graph, ask.caller as MemberId, spec, spec.newApp, now)
+          : rule;
   return (
     verdict.verdict === "ask" &&
     verdict.pending.every((p) => p.approvers.includes(ask.approver as MemberId)) &&

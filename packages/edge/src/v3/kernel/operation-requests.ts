@@ -36,7 +36,7 @@ import {
 } from "@kitshn/core";
 import { identitySnapshot, memberGeneration, toPolicyWire } from "../db/identity-store.ts";
 import { signedOutSince } from "./content.ts";
-import { askPerson, isPerson, loginsOf } from "./person-gate.ts";
+import { askForDomains, askPerson, isPerson, lacksDomains, loginsOf } from "./person-gate.ts";
 import { policyMap } from "../sharing/map.ts";
 import { addChange, getAsk, getJob, identityEnabled } from "../db/store.ts";
 import { Refused, type Sessions } from "../identity/session.ts";
@@ -391,7 +391,13 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (
+      if (!started && spec.lacks) {
+        // Somebody shared the domain since, or the caller may not make the rest of the call any more.
+        const lacks = lacksDomains(graph, caller, spec.requirements as readonly Requirement[], s.now());
+        if (lacks === null || canonicalJson(lacks) !== canonicalJson(spec.lacks)) return null;
+        const { pending } = askForDomains(graph, spec.requirements as readonly Requirement[], lacks, s.now());
+        if (instead?.needs && !pending.every(({ approvers }) => approvers.includes(instead.who))) return null;
+      } else if (
         !started &&
         instead?.only &&
         (op === MAKES_APP || op === MAKES_BUILDS || spec.unserved || ofApp(spec))
@@ -515,6 +521,8 @@ export type SeveralCall = Describing & {
   readonly asksOwner?: true | undefined;
   /** No share of the caller covers it (`OpBase.asksOwner`). */
   readonly unserved?: true | undefined;
+  /** Of `requirements`: the domains that the caller may not use (`lacksDomains`). */
+  readonly lacks?: readonly Requirement[] | undefined;
   /** In place of an owner: the closest person who may decide (`askPerson`). */
   readonly nearest?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
@@ -1159,6 +1167,23 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           const leaves = givers(caller, option.needs, instead, now, true);
           if (leaves.length > 0) return { ...option, instead, leaves };
         }
+      return null;
+    },
+    /** Whom a new app asks for domains that its deployer may not use, where they may make the rest of it alone. */
+    domainFor(caller: MemberId, needs: readonly Requirement[], lacks: readonly Requirement[]) {
+      const now = sessions.now();
+      const { givers, owners } = requests();
+      const all = owners(now);
+      const graph = loadGraph(sessions.sql);
+      const who = pickApprover(askForDomains(graph, needs, lacks, now).pending);
+      const able: readonly Instead[] =
+        who !== null && !loginsOf(graph, who).every((id) => all.includes(id))
+          ? [{ who, needs, only: true }]
+          : all.map((owner) => ({ who: owner, only: true }));
+      for (const instead of able) {
+        const leaves = givers(caller, needs, instead, now, true);
+        if (leaves.length > 0) return { instead, leaves };
+      }
       return null;
     },
     /** Another attempt of the run asks the same: the one that somebody started by hand counts. */

@@ -257,6 +257,8 @@ const AskSpec = Schema.Struct({
   owner: Schema.optionalKey(Schema.Literal(true)),
   /** No share of the caller covers the call, so one owner decides (`OpBase.asksOwner`). */
   unserved: Schema.optionalKey(Schema.Literal(true)),
+  /** The domains that the caller may not use. They may make the call otherwise (`lacksDomains`). */
+  lacks: Schema.optionalKey(Schema.Array(RequirementSchema)),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
   /** When the login behind `callerPasskey` was made. */

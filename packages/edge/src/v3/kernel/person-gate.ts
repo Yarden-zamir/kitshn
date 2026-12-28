@@ -10,6 +10,7 @@ import {
   EVERYONE_MEMBER_ID,
   getLeaf,
   isStandardVerifier,
+  isZoneCard,
   isActive,
   KITSHN_ROOM_ID,
   inheritanceChain,
@@ -86,6 +87,39 @@ export const askPerson = (
     approvers: also ? nearestWhoHold(graph, requirement, also, now) : peopleWhoHold(graph, requirement, now),
   })),
 });
+
+/**
+ * The domains that this caller may not use, for a call that they may make otherwise. null: something else is missing too,
+ * or one of their shares asks somebody for a part of it, and then that share says who decides.
+ */
+export function lacksDomains(
+  graph: Graph,
+  caller: MemberId,
+  requirements: readonly Requirement[],
+  now: number,
+): readonly Requirement[] | null {
+  const isDomain = (need: Requirement) => {
+    const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : undefined;
+    return need.level === "use" && card !== undefined && isZoneCard(card);
+  };
+  const rule = (needs: readonly Requirement[]) =>
+    evaluateRule(graph, { caller, passkey: false, requirements: needs }, now);
+  const lacks = requirements.filter((need) => {
+    if (!isDomain(need)) return false;
+    const each = rule([need]);
+    return each.verdict === "refuse" && each.reason === "missing" && !each.passkeyHelps;
+  });
+  const rest = requirements.filter((need) => !lacks.includes(need));
+  return lacks.length > 0 && (rest.length === 0 || rule(rest).verdict === "run") ? lacks : null;
+}
+
+/** The Ask of a call that lacks only domains: the closest person who may use them and could make the whole call. */
+export const askForDomains = (
+  graph: Graph,
+  requirements: readonly Requirement[],
+  lacks: readonly Requirement[],
+  now: number,
+): ReturnType<typeof askPerson> => askPerson(graph, lacks, now, requirements);
 
 /** The Ask of a call that gives more than its caller holds: one owner, who holds everything for good. */
 export const askOwner = (
