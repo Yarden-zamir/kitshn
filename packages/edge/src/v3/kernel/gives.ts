@@ -1,6 +1,6 @@
 // Nobody gives more than they hold. `commit` compares the map before and after each change of History here, so no
-// operation has to think of it: whatever a login gets by a share, a group, an account, another address or another Room,
-// somebody behind the change holds it already. What never reaches `commit` is in a list of its own, with the reason
+// operation has to think of it: whatever a login gets by a share, a group, an account, another address, another Room or
+// another machine, somebody behind the change holds it already. What never reaches `commit` is in a list of its own, with the reason
 // (`gives.test.ts`).
 import {
   asTarget,
@@ -16,8 +16,10 @@ import {
   KERNEL_SETS,
   leavesOf,
   loginAlone,
+  machinePlace,
   type MemberId,
   normalizeWireRequirements,
+  opPatternCovers,
   preservesRequirements,
   receivesWire,
   type Requirement,
@@ -155,8 +157,18 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
     for (const wire of effectiveWires(after, on))
       if (!had.has(targetKey(wire))) give(wire, on, receivers(wire));
   }
+  // Whoever may run a command on a machine reaches what an app keeps there.
+  for (const card of after.cards.values()) {
+    const place = machinePlace(card);
+    const was = before.cards.get(card.id);
+    if (place === null || place === card.id || (was ? machinePlace(was) === place : !back)) continue;
+    for (const wire of effectiveWires(after, cardTarget(place)))
+      if (commands(wire)) give(wire, cardTarget(card.id), receivers(wire));
+  }
   return { gifts, holds };
 }
+const commands = ({ level, ops }: Wire) =>
+  level === "control" && (ops === null || ops.some((op) => opPatternCovers(op, "exec.run")));
 
 /** What this change gives that none of `givers` holds. `back`: an Undo, which brings back what was there once. */
 export function moreThanHeld(

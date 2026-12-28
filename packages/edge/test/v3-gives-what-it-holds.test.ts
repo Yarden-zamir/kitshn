@@ -48,6 +48,7 @@ import {
 const settings = env as unknown as V3Env & { GIVES?: string };
 const [maps = 200, start = 1, first = 0] = (settings.GIVES ?? "").split(",").filter(Boolean).map(Number);
 const CHANGES = 12;
+const PART = 50;
 /** Somebody uses an invite after more changes of the map. */
 const LATER = "an invite that waited";
 
@@ -64,6 +65,9 @@ function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
   for (const card of input.cards)
     store.putCard(sql, {
       ...card,
+      ...(card.placeId !== null && card.placeId !== undefined
+        ? { capabilities: cardWith("x", { capabilities: { workload: { driver: "compose" } } }).capabilities }
+        : {}),
       ...(card.placeId === null && !("place" in card.capabilities) && rng.chance(0.5)
         ? {
             placeId: "place-edge",
@@ -144,6 +148,19 @@ function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
       store.insertExtendedWire(sql, { ...scope, requirements } as never, requirements);
     } else store.putWire(sql, row as never);
   }
+  // Somebody may run commands on each machine.
+  for (const { id } of input.cards.filter(({ capabilities }) => "place" in capabilities))
+    store.putWire(sql, {
+      id: `on-${id}`,
+      who: rng.pick(people),
+      targetKind: "card",
+      targetId: id,
+      level: "control",
+      ops: rng.chance(0.7) ? null : ["exec.*"],
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    } as never);
   if (input.cards.some(({ id }) => isSite(store.getCard(sql, id)!)))
     store.putWire(sql, { id: "anyone", who: KERNEL_SETS.signedIn.id, ...opensSite({ rng, sql }) } as never);
 }
@@ -165,7 +182,7 @@ const combinedFor = (storage: DurableObjectStorage) => {
 };
 
 /** One map after the other in one database. Answers what somebody got that nobody involved could give. */
-const tried = (several: boolean) =>
+const tried = (several: boolean, from: number, to: number) =>
   runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, { storage }) => {
     const { sql } = storage;
     vi.setSystemTime(NOW);
@@ -225,7 +242,7 @@ const tried = (several: boolean) =>
       );
     const findings: string[] = [];
     const ran = new Map<string, number>();
-    for (let map = first; map < first + maps; map++) {
+    for (let map = from; map < to; map++) {
       const rng = random(start * 100_000 + map);
       const steps = new Steps(`GIVES=1,${start},${map}, combined approvals ${several ? "on" : "off"}`);
       made = map * 1000;
@@ -335,7 +352,15 @@ describe("whoever changes the map", () => {
       `gives nobody more than they hold, with combined approvals ${several ? "on" : "off"}`,
       { timeout: 60_000 + maps * 200 },
       async () => {
-        const { findings, ran } = await tried(several);
+        const findings: string[] = [];
+        const ran = new Set<string>();
+        // A new database for each part, so that no single call to one takes long on a busy computer.
+        for (let from = first; from < first + maps; from += PART) {
+          const part = await tried(several, from, Math.min(from + PART, first + maps));
+          findings.push(...part.findings);
+          for (const name of part.ran.keys()) ran.add(name);
+          vi.restoreAllMocks();
+        }
         expect(
           findings.length,
           `${findings.length} findings. The first ones:\n${findings.slice(0, 3).join("\n\n")}`,

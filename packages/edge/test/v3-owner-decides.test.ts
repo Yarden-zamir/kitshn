@@ -287,6 +287,25 @@ for (const on of [false, true])
       expect(await f.op("kim", ...join)).toMatchObject({ ok: true });
     });
 
+    test("an app that goes to a machine of somebody else", async (f) => {
+      const place = (name: string) => ({ roomId: "shed", capabilities: { place: { name } } });
+      for (const id of ["attic", "cellar"]) putCard(f.sql, card(id, place(id)));
+      const app = { roomId: "shed", placeId: "box", capabilities: { workload: { driver: "compose" } } };
+      putCard(f.sql, card("plain", app));
+      gives(f, "bot", { ops: ["*"] });
+      gives(f, "kim", { targetKind: "card", targetId: "attic" });
+      const to = (placeId: string) => ["card.set_place", { cardId: "plain", placeId }] as const;
+      // Nobody but owners controls that one.
+      expect(await f.op("bot", ...to("cellar"))).toMatchObject({ ok: true });
+      await asked(
+        f,
+        "bot",
+        to("attic"),
+        ["An owner decides, because this gives access that bot does not have.", "kim gets control on plain"],
+        () => getCard(f.sql, "plain")?.placeId === "attic",
+      );
+    });
+
     test("an Undo that opens a Site again to anyone who signs in", async (f) => {
       const capabilities = { workload: { driver: "site" }, data: { collections: {} } };
       putCard(f.sql, card("site", { roomId: "shed", placeId: "place-edge", capabilities } as never));

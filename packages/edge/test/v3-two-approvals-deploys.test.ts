@@ -10,6 +10,7 @@ import {
   isTerminal,
   notAsked,
 } from "@kitshn/core";
+import { DEPLOY_SET_ID } from "@kitshn/core/client";
 import { RELEASE_CHANGED } from "@kitshn/core/publish";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -343,6 +344,47 @@ describe.each([
     for (const answer of [await f.deploy(FILES, "run-1"), await f.activate(revision)])
       expect(answer).toMatchObject(CHANGED);
   });
+});
+
+scenario("somebody who approves a move to a machine holds what its people get", async (f) => {
+  await f.approved(FILES, "run-1");
+  const { revision } = (await f.deploy(FILES, "run-1")).data;
+  await f.upload(revision);
+  expect(await f.activate(revision)).toMatchObject({ ok: true });
+  const before = f.requests().length;
+  const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+  const place = { machine: { clientId: "studio.access", key, tunnelId: "tunnel" } };
+  putCard(f.sql, card("box", { roomId: "shed", capabilities: { place } }));
+  putMember(f.sql, { kind: "leaf", id: "studio", verifier: "place", externalId: "box", body: {} });
+  putMember(f.sql, { kind: "set", id: DEPLOY_SET_ID, body: { name: "Deploy machines" } } as never);
+  addMemberEdge(f.sql, DEPLOY_SET_ID, "studio");
+  f.awake.add("box");
+  const kernel = f.site() as unknown as { deployBridge(): object };
+  const real = kernel.deployBridge.bind(kernel);
+  kernel.deployBridge = () =>
+    Object.assign(real(), {
+      machineCall: async (_place: string, _card: string, op: string) =>
+        op === "site.releases" ? { staging: true, current: null } : {},
+      requireSiteCalls: () => {},
+    });
+  Object.assign(f.site(), { cloudflare: () => ({ tunnelOf: () => "tunnel", reservedHosts: new Set() }) });
+  // ann may move it there and holds nothing else of it. kim controls the machine.
+  putMember(f.sql, { kind: "leaf", id: "ann", verifier: "person", externalId: "ann@example.com", body: {} });
+  f.grant("kitshn", "ann", { id: "anns", ops: ["release.deploy", "card.set_place", "site.configure"] });
+  f.grant("box", "kim", { id: "kims", targetKind: "card" });
+  const moves = async (requirements: Parameters<typeof f.share>[0]) => {
+    f.unshare();
+    f.shareAll([{ id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements }]);
+    f.changed();
+    const more = { runsOn: ["box"], hostnames: ["site.example.com"] };
+    return f.op("bot", "release.deploy", { cardId: "site", manifest: await manifestOf(FILES, more) });
+  };
+  const less = await moves([approval("ann")]);
+  expect(less.error?.message, JSON.stringify(less)).toContain(
+    "do not have all of the access that you want to give",
+  );
+  expect(f.requests()).toHaveLength(before);
+  expect(await moves([approval("ann"), approval("owner")])).toMatchObject({ askId: expect.any(String) });
 });
 
 scenario("a call that cannot verify says so, and nobody is asked", async (f) => {
