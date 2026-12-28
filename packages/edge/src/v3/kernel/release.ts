@@ -497,6 +497,10 @@ const removalNeeds = (card: Card, retire: Retirement, placeId: CardId): Requirem
         { ...roomTarget(card.roomId), level: "control", op: OP },
       ];
 
+/** Whether the people of the machine get more of the app than anybody behind the move holds. */
+const givesMore = (graph: Graph, card: Card, placeId: CardId, givers: readonly Giver[]) =>
+  moves(card, placeId) &&
+  moreThanHeld(graph, withPlace(graph, card, placeId), givers, false, Date.now()).length > 0;
 /** Whether the app goes to a machine where it is not yet. */
 const moves = (card: Pick<Card, "placeId">, placeId: CardId) =>
   placeId !== PLACE_EDGE_ID && card.placeId !== placeId;
@@ -1621,9 +1625,16 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       )
         changed();
       validateDestination(fresh.graph, fresh.card, placeId, hostnames, caller.memberId);
-      const then = moves(fresh.card, placeId) ? withPlace(fresh.graph, fresh.card, placeId) : null;
-      if (then && moreThanHeld(fresh.graph, then, behindIt(caller, plan), false, Date.now()).length > 0)
-        throw refusedFor({ reason: "gives-more-than-held" });
+      const givers = behindIt(caller, plan);
+      if (givesMore(fresh.graph, fresh.card, placeId, givers))
+        throw givesMore(
+          fresh.graph,
+          fresh.card,
+          placeId,
+          givers.map((giver) => ({ ...giver, passkey: true })),
+        )
+          ? refusedFor({ reason: "gives-more-than-held" })
+          : new PluginError("passkey", "Confirm with your passkey.");
       if ((manifest.active || leaves) && config.changesTime(card.id))
         throw new PluginError("offline", CHANGES_TIME);
       return {
@@ -2139,7 +2150,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const row = findRow(cardId as CardId, revision);
       if (!row || row.current) return false;
       const { retire, placeId: to, before } = planOf(row);
-      return retire?.kind === "site" && to === placeId && before === now && holdsFor(row, false, true);
+      if (retire?.kind !== "site" || to !== placeId || before !== now) return false;
+      // Somebody can have got control of the machine since the copy began. It would stay there for a day.
+      const caller = { memberId: row.caller as MemberId, passkey: true } as PluginCaller;
+      return !givesMore(graph, card!, placeId, behindIt(caller, planOf(row))) && holdsFor(row, false, true);
     },
     async inspect(caller, input) {
       const row = findRow(input.cardId, input.revision);

@@ -156,7 +156,9 @@ function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
       targetKind: "card",
       targetId: id,
       level: "control",
-      ops: rng.chance(0.7) ? null : ["exec.*"],
+      ops: rng.chance(0.5)
+        ? null
+        : [rng.pick(["exec.*", "exec.run", "exec.ssh", "exec.forward", "events.run", "app.run.other"])],
       needsPasskey: false,
       asks: null,
       endsAt: null,

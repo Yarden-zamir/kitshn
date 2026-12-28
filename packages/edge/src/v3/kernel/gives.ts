@@ -7,6 +7,7 @@ import {
   cardTarget,
   coversGrant,
   effectiveWires,
+  EVENTS_RUN,
   EVERYONE_MEMBER_ID,
   type Graph,
   inheritanceChain,
@@ -157,18 +158,26 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
     for (const wire of effectiveWires(after, on))
       if (!had.has(targetKey(wire))) give(wire, on, receivers(wire));
   }
-  // Whoever may run a command on a machine reaches what an app keeps there.
+  // Whoever may run a command on a machine reaches all that an app keeps there, whatever else their share lists.
   for (const card of after.cards.values()) {
     const place = machinePlace(card);
     const was = before.cards.get(card.id);
     if (place === null || place === card.id || (was ? machinePlace(was) === place : !back)) continue;
     for (const wire of effectiveWires(after, cardTarget(place)))
-      if (commands(wire)) give(wire, cardTarget(card.id), receivers(wire));
+      if (commands(wire))
+        give(wire.ops === null ? wire : { ...wire, ops: ["*"] }, cardTarget(card.id), receivers(wire));
   }
   return { gifts, holds };
 }
+/**
+ * Each of these lets somebody choose what runs there as the user of kitshn. The service of an app is code too, and
+ * `exec.forward` opens any port, also of a database that asks for no password.
+ */
+const COMMANDS = ["exec.run", "exec.ssh", "exec.ssh_key", "exec.forward", EVENTS_RUN, "app.run"];
 const commands = ({ level, ops }: Wire) =>
-  level === "control" && (ops === null || ops.some((op) => opPatternCovers(op, "exec.run")));
+  level === "control" &&
+  (ops === null ||
+    ops.some((op) => op.startsWith("app.run.") || COMMANDS.some((each) => opPatternCovers(op, each))));
 
 /** What this change gives that none of `givers` holds. `back`: an Undo, which brings back what was there once. */
 export function moreThanHeld(

@@ -128,8 +128,15 @@ function sharesOf(state: State, login: string, place: string): Row[] {
   if (!who || !chain) return [];
   const machine = state.places.get(state.machines.get(place) ?? "") ?? [];
   const commands = ({ level, ops }: Row) =>
-    level === "control" && (ops === null || ops.some((op) => opPatternCovers(op, "exec.run")));
-  return state.wires.filter((wire) => {
+    level === "control" &&
+    (ops === null || ops.some((op) => /^(\*|exec\.(\*|run|ssh.*|forward)|events\.run|app\.run.*)$/.test(op)));
+  // Whoever runs code on the machine reaches all of the card, and not only the operation of their share.
+  const all = state.wires.flatMap((wire) => {
+    const on = `${wire.targetKind}:${wire.targetId}`;
+    if (wire.ops === null || chain.includes(on) || !machine.includes(on) || !commands(wire)) return [wire];
+    return [{ ...wire, ops: ["*"] }];
+  });
+  return all.filter((wire) => {
     const on = `${wire.targetKind}:${wire.targetId}`;
     if (!chain.includes(on) && !(machine.includes(on) && commands(wire))) return false;
     if (wire.who === KERNEL_SETS.signedIn.id && !state.sites.has(place)) return false;

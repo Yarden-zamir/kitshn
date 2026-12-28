@@ -583,12 +583,32 @@ describe("a machine that somebody else controls", () => {
     const { site, box, deployer, joins, plan } = await shared("mv-later");
     const staged = await plan();
     expect(staged, JSON.stringify(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
+    expect((await box.read(site.cardId, staged["data"].revision)).status).toBe(200);
     await joins();
+    // It hands out nothing more either.
+    expect((await box.read(site.cardId, staged["data"].revision)).status).toBe(403);
     const answer = await site.activate(staged["data"].revision, "Two", [box.id], deployer);
     expect(answer["ok"], JSON.stringify(answer)).toBe(false);
     expect(await site.place()).toBe("place-edge");
     // The machine never heard that it should take over.
     expect(box.got.map((each) => each.op)).not.toContain("site.activate_release");
+  });
+  it("asks nobody who holds too little of it themselves", async () => {
+    const { site, box, deployer, joins, plan } = await shared("mv-weak");
+    const weak = await person("mv-weak-approver@example.com");
+    await wire(site.cardId, weak, "control", ["release.deploy", "site.configure"]);
+    await wire(box.id, weak, "control", ["card.set_place"]);
+    await inKernel((sql) =>
+      sql.exec(
+        "UPDATE wires SET asks=? WHERE who=(SELECT id FROM members WHERE external_id=?)",
+        weak,
+        deployer,
+      ),
+    );
+    await joins();
+    const answer = await plan();
+    expect(answer["askId"], JSON.stringify(answer)).toBeUndefined();
+    expect(answer["error"]?.message).toContain("do not have all of the access that you want to give");
   });
   it("takes one that an owner approved for somebody who holds less", async () => {
     const { site, box, deployer, joins, plan } = await shared("mv-approved");
