@@ -254,7 +254,7 @@ describe.each(["share", "app"] as const)("random shares: %s", (kind) => {
   // The last ones are rare: several people can give a part of it together, and nobody all of it.
   for (const part of [
     ...Array.from({ length: N }, (_, at) => at),
-    ...(kind === "app" ? [340, 370, 1166] : [342]),
+    ...(kind === "app" ? [340, 370, 716, 1166] : [342]),
   ])
     scenario(`${kind} ${part}`, async (f) => {
       const w: World =
