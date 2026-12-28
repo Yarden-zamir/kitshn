@@ -302,6 +302,38 @@ describe("the address of a preview whose repository needs no approval", () => {
     expect(await ensure(f, push(5, 9), at(9, "site-pr-9.example.com"))).toMatchObject({ ok: false });
     expect(await ensure(f, push(6, 9), at(9, "p9.example.com"))).toMatchObject({ ok: true });
   });
+  for (const on of [true, false])
+    scenario(
+      `asks whoever is closest to the app and may use the domain, with combined approvals ${on ? "on" : "off"}`,
+      async (f) => {
+        start(f);
+        only(f, null);
+        f.flags.enabled = on;
+        const once = { duration: "once", targetScope: "card", opScope: "op" };
+        const says = async (who: string, askId: string | undefined) =>
+          (await f.op(who, "ask.answer", { askId, answer: "approve", ...once })).ok;
+        // jo fully holds the Room of the app, and nothing of the domain.
+        const first = await ensure(f);
+        expect(await says("jo", first.askId)).toBe(false);
+        expect(await says("owner", first.askId)).toBe(true);
+        expect(await ensure(f)).toMatchObject({ ok: true });
+        // With the domain, jo decides, also about an address that no preview had yet.
+        f.grant("zone-example_com", "jo", { id: "jo-zone", targetKind: "card", level: "use" });
+        f.changed();
+        const other = at(6, "beta.example.com");
+        const second = await ensure(f, push(2, 6), other);
+        expect(second, JSON.stringify(second)).toMatchObject({ ok: false, askId: expect.any(String) });
+        expect(await says("jo", second.askId)).toBe(true);
+        expect(await ensure(f, push(2, 6), other)).toMatchObject({ ok: true });
+        // An answer that comes after the right is gone counts no more.
+        const last = at(7, "gamma.example.com");
+        const third = await ensure(f, push(3, 7), last);
+        f.sql.exec("DELETE FROM wires WHERE id='jo-zone'");
+        f.changed();
+        await says("jo", third.askId);
+        expect(await ensure(f, push(3, 7), last)).toMatchObject({ ok: false });
+      },
+    );
   scenario("asks one owner also with combined approvals off", async (f) => {
     start(f);
     only(f, null);

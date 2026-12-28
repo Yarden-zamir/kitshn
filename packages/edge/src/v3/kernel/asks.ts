@@ -249,6 +249,8 @@ const AskSpec = Schema.Struct({
   lasting: Schema.optionalKey(Schema.Literal(true)),
   /** Only a person with a passkey can approve it (`personPasskey` of the op). */
   personPasskey: Schema.optionalKey(Schema.Boolean),
+  /** What whoever approves it needs besides, such as the domain of an address (`askPerson`). */
+  approverHolds: Schema.optionalKey(Schema.Array(RequirementSchema)),
   /** The caller holds the level itself and asks only because a person decides (`personPasskey: "asks"`). */
   personAsks: Schema.optionalKey(Schema.Boolean),
   /** The caller could do it alone, but gives more by it than they hold (`moreThanHeld`), so one owner decides. */
