@@ -1,11 +1,8 @@
 name: kitshn site
 
-# Deploys the kitshn site (site/, kitshn.recipe.ts) with kitshn v3 itself. Only changes to the site or to an installer deploy it,
-# so a pull request on the Worker gets no site preview.
+# The previews of the kitshn site (site/, kitshn.recipe.ts), deployed with kitshn v3 itself. Only changes to the site or to
+# an installer make one. The job `site` of edge.yml deploys the site from main, after the release that its installer needs.
 on:
-  push:
-    branches: [main]
-    paths: [site/**, packages/edge/public/install*, kitshn.recipe.ts, .github/workflows/kitshn-site.yml]
   pull_request:
     types: [opened, synchronize, reopened, closed]
     paths: [site/**, packages/edge/public/install*, kitshn.recipe.ts, .github/workflows/kitshn-site.yml]
@@ -16,49 +13,6 @@ permissions:
   id-token: write
 
 jobs:
-  # Site-only pushes have no edge run. Verify both installers and the Worker against one release manifest.
-  bootstrap:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    concurrency:
-      group: site-bootstrap-${{ github.ref }}
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify the guided installer and Worker are available together
-        id: downloads
-        shell: bash
-        run: |
-          release=https://github.com/Yarden-zamir/kitshn/releases/download/edge
-          download() { curl -fsSL --max-time 30 "$release/$1"; }
-          ready() {
-            local sums worker script file expected
-            sums=$(download SHA256SUMS) || return 1
-            for script in install install.ps1; do
-              file=kitshn-install.sh
-              if [[ $script == install.ps1 ]]; then file=kitshn-install.ps1; fi
-              expected=$(sha256sum < "packages/edge/public/$script" | cut -d ' ' -f1) || return 1
-              grep -Fxq "$expected  $file" <<< "$sums" || return 1
-              download "$file" | cmp -s - "packages/edge/public/$script" || return 1
-            done
-            worker=$(download kitshn-edge.tar.gz | sha256sum | cut -d ' ' -f1) || return 1
-            grep -Fxq "$worker  kitshn-edge.tar.gz" <<< "$sums"
-          }
-          for attempt in {1..60}; do
-            if ready; then exit 0; fi
-            echo "Waiting for the guided installer and Worker on edge ($attempt/60)."
-            sleep 20
-          done
-          echo "::error::Check edge publication before rerunning the site deployment."
-          exit 1
-
   deploy:
-    needs: bootstrap
-    if: "!cancelled() && (github.event_name == 'pull_request' || needs.bootstrap.result == 'success')"
     uses: ./.github/workflows/kitshn-deploy.yml
     secrets: inherit
