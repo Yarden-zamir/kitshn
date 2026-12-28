@@ -1,3 +1,4 @@
+import type { AskedApp } from "./first-deploy.ts";
 import type { Part } from "../requests/authority.ts";
 import { deployOperations, EVERYONE_MEMBER_ID, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
@@ -40,6 +41,8 @@ export type Projection = {
   asItself?: true;
   review: Described;
   run?: Omit<Run, "attempt">;
+  /** A repository that no share serves asks an owner for this app (first-deploy.ts). */
+  newApp?: AskedApp;
   /** Its verification opens every share of this login that takes a passkey, for as long as a passkey login counts. */
   window?: true;
   /** Which stored values a read got: their version, and a digest of their sources (`OpBase.readsValues`). */

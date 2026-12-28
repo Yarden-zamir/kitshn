@@ -194,7 +194,15 @@ import { onApprovals } from "./things.ts";
 import { aloneIn, eachEnds, RUNS_STAY, standingLines } from "./standing-page.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
-import { appOf, endRequests, firstDeployText, type RepoApp } from "./first-deploy.ts";
+import {
+  appOf,
+  endRequests,
+  firstDeployText,
+  newApps,
+  newAppVerdict,
+  ownerSaidNo,
+  type RepoApp,
+} from "./first-deploy.ts";
 import { giveTogether, lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
 import {
   AskPendingSignal,
@@ -215,6 +223,7 @@ import {
   runOnText,
   type PlaceCandidate,
   type PlaceRuntimeInfo,
+  knownRepo,
 } from "./placement.ts";
 
 export const DEPLOY_PLUGIN = "deploy";
@@ -1598,7 +1607,47 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (options.length === 0 && !together && stuck) throw lacks(runsThere(stuck));
             return requests.asksOne(caller.memberId, options, !together, session);
           };
-          const one = several && (await asksOne()) ? sole(several) : null;
+          /** A repository that no share serves asks one owner for all of it. */
+          const byOwner = async (requests: DeployRequests) => {
+            if (!app || newApps.keepsControl === null) return null;
+            const { memberId } = caller;
+            if (waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
+            const picks = onEdge || direct !== null || askedPlace !== null;
+            const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
+            if ("refused" in verdict || !verdict.owner) return null;
+            // Several people decide about a part of it, and an owner is not in their place.
+            if (requirements.some((need) => requests.readers(memberId, [need]) !== null)) return null;
+            const held = ownerSaidNo(sql, memberId, app);
+            if (held !== null) throw new PluginError("refused", held);
+            const kept = requests.askedPlace(memberId, cardId);
+            const rank = ({ id, online }: PlaceCandidate) =>
+              id === kept ? 0 : id === direct?.id ? 1 : online ? 2 : 3;
+            const places = onEdge
+              ? [PLACE_EDGE_ID]
+              : candidates.toSorted((a, b) => rank(a) - rank(b)).map(({ id }) => id);
+            return requests.ownerFor(
+              memberId,
+              places.map((placeId) => ({
+                placeId,
+                needs: [
+                  roomNeed,
+                  ...zoneNeeds,
+                  ...(onEdge ? [] : [placeNeed(placeId)]),
+                  ...runsThere(placeId),
+                ],
+                who: null,
+                gaps: [],
+              })),
+            );
+          };
+          const shareAsks = several && (await asksOne()) ? sole(several) : null;
+          const ownerAsks = several && !shareAsks && !together ? await byOwner(several) : null;
+          const one = shareAsks ?? ownerAsks;
+          const keeps = ownerAsks !== null && newApps.keepsControl === true;
+          const newApp =
+            ownerAsks && app
+              ? { key: app.key, asked: app.asked, runId: app.run.runId, attempt: app.run.attempt ?? 1 }
+              : undefined;
           const combined =
             one || together
               ? several
@@ -1620,6 +1669,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               skipped,
               key,
               approvalId,
+              controls,
             }: {
               readonly placeId: CardId | null;
               readonly room: ApprovedRoom | null;
@@ -1627,6 +1677,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               readonly skipped: string[];
               readonly key: Uint8Array<ArrayBuffer>;
               readonly approvalId?: AskId | undefined;
+              /** The deployer controls the new app. */
+              readonly controls: boolean;
             },
             writeTime: number,
           ): RoomId => {
@@ -1687,7 +1739,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (input.driver === "site") reserveSite(sql, cardId);
             // The deployer controls its new card, so later deploys pass the one rule with no Ask. Several people who
             // approve one request do not lift that rule for all later ones: there the shares of the Room cover the card.
-            if (!combined) {
+            if (controls) {
               const deployerWire = deployWireId(cardId, caller.memberId);
               writer.wire(deployerWire, {
                 id: deployerWire,
@@ -1796,23 +1848,30 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const given = new Set(wires.map(({ index }) => index));
             const made = { placeId, room: null, wires: wires.map(({ wire }) => wire), skipped, key };
             const place = candidates.find(({ id }) => id === placeId);
-            const hash = await askBinding(key, ENSURE_OP, { recipe, wires: made.wires });
+            const known = ownerAsks && repoRun ? knownRepo(graph, repoRun) : null;
+            const hash = await askBinding(key, ENSURE_OP, {
+              recipe,
+              wires: made.wires,
+              // What the page says about the repository, and what it gets.
+              ...(known ? { known: known.text, keeps } : {}),
+            });
             // The needs, the machine and the Wires come from this map.
             if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
             const gated = combined.gate(caller, {
               op: ENSURE_OP,
               hash,
               requirements,
-              deploys: { cardId, lent, place: placeId, instead },
+              deploys: { cardId, lent, place: placeId, instead, newApp },
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
                 ...("memberId" in who ? [who.memberId] : []),
                 ...(asks === null ? [] : [asks]),
               ]),
-              after: { undo: "call", access: wires.length > 0 ? "forever" : "none" },
+              after: { undo: "call", access: wires.length > 0 || keeps ? "forever" : "none" },
               text: (names) =>
                 `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
               inputs: (names) => [
+                ...(known ? [known] : []),
                 ...settledAppLines(
                   {
                     placeId,
@@ -1841,6 +1900,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     lan,
                     // With control of the Room by the ordinary rule, the deployer also controls the new app.
                     asksAgain: runs(graph, caller, { ...roomNeed, op: deployOp }, now).verdict !== "run",
+                    keeps: keeps ? names.member(caller.memberId) : null,
                   },
                   names,
                 ),
@@ -1852,12 +1912,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ],
             });
             if (!gated) throw changed();
-            if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
+            if (gated.kind === "ask") {
+              const { result } = gated.outcome;
+              if (newApp && "askId" in result) combined.askedAgain(result.askId, newApp.attempt);
+              throw new AskPendingSignal(gated.outcome);
+            }
             const placed = storage.transactionSync(() => {
               gated.use(Date.now());
               const bare = combined.leftShares(gated.id);
               if (bare) skipped.push("the shares: an approver left them out");
-              return create(graph, bare ? { ...made, wires: [] } : made, Date.now());
+              return create(
+                graph,
+                { ...made, ...(bare ? { wires: [] } : {}), controls: keeps && !bare },
+                Date.now(),
+              );
             });
             return await done(placed, placeId, skipped);
           }
@@ -1979,7 +2047,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           }
           const finalRoomId = storage.transactionSync(() => {
             if (approvalId) spendApproval(sql, approvalId, writeTime);
-            return create(current, { placeId, room, wires, skipped, key, approvalId }, writeTime);
+            return create(
+              current,
+              { placeId, room, wires, skipped, key, approvalId, controls: true },
+              writeTime,
+            );
           });
           return await done(finalRoomId, placeId, skipped);
         },

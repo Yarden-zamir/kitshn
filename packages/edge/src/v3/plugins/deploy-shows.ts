@@ -176,6 +176,8 @@ export interface SettledApp extends NewApp {
   readonly lan: boolean;
   /** Whether a deploy to the new app needs an approval. */
   readonly asksAgain: boolean;
+  /** Who gets control of the new app with it. */
+  readonly keeps: Parameters<typeof said>[1] | null;
 }
 export function settledAppLines(app: SettledApp, names: AskNames): readonly AskLine[] {
   const { opens, reaches, gets } = newAppPage(app, names);
@@ -192,12 +194,17 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
     ...opens.map(line.open),
     ...gets,
     ...app.skipped.map((what) => line.change(`Left out: ${what.replace(/\.$/, "")}.`)),
-    ...(app.asksAgain
+    ...(app.keeps !== null
       ? [
-          "This makes the app without files. Its first deploy asks again, for the files.",
-          "The deployer gets no share of its own. The shares of the Room cover the new app.",
+          said`${app.keeps} gets control of this app: new versions, its keys, commands, sharing and removing it, without asking.`
+            .text,
         ]
-      : ["The deployer controls the Room already, so it can deploy to the new app without asking again."]
+      : app.asksAgain
+        ? [
+            "This makes the app without files. Its first deploy asks again, for the files.",
+            "The deployer gets no share of its own. The shares of the Room cover the new app.",
+          ]
+        : ["The deployer controls the Room already, so it can deploy to the new app without asking again."]
     ).map(line.change),
   ];
 }

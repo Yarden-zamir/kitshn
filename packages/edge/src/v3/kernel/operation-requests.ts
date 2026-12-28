@@ -1,3 +1,4 @@
+import type { AskedApp } from "./first-deploy.ts";
 import type { PastPage } from "../requests/past.ts";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import {
@@ -384,7 +385,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (!started && instead && op === MAKES_APP) {
+      if (!started && instead?.only && op === MAKES_APP) {
+        // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
+        if (spec.requirements.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
+      } else if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));
         /** As the call looked for them (`readers` of `deployRequests`). */
@@ -496,7 +500,11 @@ export type SeveralCall = Describing & {
   readonly ownerInstead?: boolean | undefined;
   /** The app of a deploy. */
   readonly deploys?:
-    (Pick<Described, "lent" | "place" | "instead"> & { readonly cardId: CardId }) | undefined;
+    | (Pick<Described, "lent" | "place" | "instead"> & {
+        readonly cardId: CardId;
+        readonly newApp?: AskedApp | undefined;
+      })
+    | undefined;
 };
 type Asking = Asker &
   Partial<Pick<Caller, "ask" | "login" | "onlyOn" | "pressed" | "siteButton">> & {
@@ -752,6 +760,7 @@ export function gateSeveral(
       ...(change && rests !== null ? { time: { change, rests: rests! } } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
+    ...(deploys?.newApp ? { newApp: deploys.newApp } : {}),
     ...(starts
       ? {
           start: {
@@ -1092,6 +1101,21 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         }
       return null;
     },
+    /** The first owner who can give all of an option, for a caller whom no share serves. The first option wins. */
+    ownerFor<Option extends Wanted>(caller: MemberId, options: readonly Option[]) {
+      const now = sessions.now();
+      const { givers, owners } = requests();
+      for (const who of options.length > 0 ? owners(now) : [])
+        for (const option of options) {
+          const instead: Instead = { who, only: true };
+          const leaves = givers(caller, option.needs, instead, now, true);
+          if (leaves.length > 0) return { ...option, instead, leaves };
+        }
+      return null;
+    },
+    /** Another attempt of the run asks the same: the one that somebody started by hand counts. */
+    askedAgain: (id: string, attempt: number) =>
+      changeReference(sessions.sql, id, "json_set(projection,'$.newApp.attempt',?)", attempt),
     verifies: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().verifies(caller, requirements, sessions.now()),
     /**
