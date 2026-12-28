@@ -206,6 +206,35 @@ async function start(
   if (began) await source.changed();
 }
 
+const STARTED = "Started turning on combined approvals and trusted devices";
+const TURNED_ON = "Turned on combined approvals and trusted devices";
+const TURNED_OFF = "Turned off combined approvals and trusted devices";
+const CANCELLED = "Cancelled turning on combined approvals and trusted devices";
+/** The rest of the sentence says why. */
+const NOT_ON = "Did not turn on combined approvals. ";
+/**
+ * Whether somebody turned it off or cancelled a start in a version that did not keep that for the move (`moveNever`).
+ * History knows, for 90 days. After that, a kitshn that was on and is off now was turned off. One that came back from a
+ * copy has no row of the switch, and nobody said no there.
+ */
+export function offBefore(sql: SqlStorage): boolean {
+  if (stored(sql).state !== "off") return false;
+  const last = sql
+    .exec<{ summary: string }>(
+      "SELECT summary FROM changes WHERE summary IN (?, ?, ?, ?) OR substr(summary, 1, ?) = ? ORDER BY id DESC LIMIT 1",
+      STARTED,
+      TURNED_ON,
+      TURNED_OFF,
+      CANCELLED,
+      NOT_ON.length,
+      NOT_ON,
+    )
+    .toArray()[0]?.summary;
+  return last === undefined
+    ? getMeta(sql, IDENTITY_SWITCH_KEY) !== null
+    : last === TURNED_OFF || last === CANCELLED;
+}
+
 export const identitySwitchState = (sql: SqlStorage) => stored(sql).state;
 /** What stops a start. `acceptOffline: null`: an offline machine does not, because its rules end while kitshn waits. */
 export const moveBlockers = (
@@ -234,10 +263,10 @@ export function startNow(
   const readyAt = beginProjectionDrain(sql, now, true);
   if (identityEnabled(sql) && projectionReady(sql, now)) {
     store(sql, { state: "on", since: now });
-    record(sql, member, "Turned on combined approvals and trusted devices", now);
+    record(sql, member, TURNED_ON, now);
   } else {
     store(sql, { state: "starting", by: member, readyAt });
-    record(sql, member, "Started turning on combined approvals and trusted devices", now);
+    record(sql, member, STARTED, now);
   }
   return true;
 }
@@ -254,10 +283,7 @@ function stopNow(sql: SqlStorage, member: MemberId, now: number): boolean {
   if (state === "off") return false;
   // Else they would come back with their approvals when somebody turns it on again.
   if (state === "on") endRequests(sql, now, "off");
-  const summary =
-    state === "on"
-      ? "Turned off combined approvals and trusted devices"
-      : "Cancelled turning on combined approvals and trusted devices";
+  const summary = state === "on" ? TURNED_OFF : CANCELLED;
   end(sql, member, summary, now);
   moveNever(sql);
   return true;
@@ -395,14 +421,12 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
   if (blockers.length > 0) {
     const temporary = blockers.every((each) => each.code === "passkey-policy-unknown");
     if (temporary && now < current.readyAt + COMPLETION_GRACE_MS) return;
-    storage.transactionSync(() =>
-      end(sql, by, `Did not turn on combined approvals. ${blockers.map((b) => b.message).join(" ")}`, now),
-    );
+    storage.transactionSync(() => end(sql, by, `${NOT_ON}${blockers.map((b) => b.message).join(" ")}`, now));
   } else {
     migrateV3(storage, "activate-identity");
     storage.transactionSync(() => {
       store(sql, { state: "on", since: now });
-      record(sql, by, "Turned on combined approvals and trusted devices", now);
+      record(sql, by, TURNED_ON, now);
     });
   }
   await source.changed();

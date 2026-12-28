@@ -29,13 +29,13 @@ Open **Settings → Combined approvals & trusted devices** on the map as an owne
 - What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves. It does not come back when you turn combined approvals on again.
 - A deploy that runs on several approvals stops. It goes on if you turn combined approvals on again within a day.
 
-If the map does not open, turn it off with the installer. It says what ends and asks once. Then it installs the newest release, and kitshn turns combined approvals off when that starts:
+If the map does not open, or your own share needs a passkey and yours does not work, turn it off with the installer. It says what ends and asks once. Then it installs the newest release, and kitshn turns combined approvals off when that starts:
 
 ```sh
 curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --interactive
 ```
 
-**kitshn does not turn them on again by itself then,** also not after you cancel a start. Select **Turn on…** in the same section when you want them back. It checks the same things and takes the same two minutes, and you can cancel until then. If a machine is offline, it asks before it continues.
+**kitshn does not turn them on again by itself then,** also not after you cancel a start. The same holds if you did either in an earlier version. Select **Turn on…** in the same section when you want them back. It checks the same things and takes the same two minutes, and you can cancel until then. If a machine is offline, it asks before it continues.
 
 ## Use the CLI
 

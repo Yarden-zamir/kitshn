@@ -1,6 +1,6 @@
 // kitshn moves over to combined approvals by itself: a day after the update, once nothing stops it, and never without a
-// copy. The start and its end are those of the button (identity-switch.ts). Once somebody turned them off, only a person
-// turns them on again.
+// copy. The start and its end are those of the button (identity-switch.ts). Once somebody turned them off, also before this
+// version, only a person turns them on again.
 //
 //   first alarm ──a day──▶ checks ──copy──▶ start ──▶ (identity-switch) ──▶ on
 //   new kitshn ───────────▶   │
@@ -10,6 +10,7 @@ import { getMeta, putMeta } from "../db/store.ts";
 import {
   identitySwitchState,
   moveBlockers,
+  offBefore,
   startNow,
   type Blocker,
   type IdentitySwitchSource,
@@ -60,7 +61,7 @@ export const moveAtOnce = (sql: SqlStorage, now: number) => write(sql, { due: no
 /** Whether kitshn moves by itself. Not once somebody turned it off. */
 export function movesByItself(sql: SqlStorage): boolean {
   const move = read(sql);
-  return move === null || !("never" in move);
+  return move === null ? !offBefore(sql) : !("never" in move);
 }
 /** When the next step is due. null: there is none. */
 export const moveDue = (sql: SqlStorage): number | null =>
@@ -104,7 +105,7 @@ export async function moveByItself(
   const { sql } = source.storage;
   if (identitySwitchState(sql) !== "off") return;
   const before = read(sql);
-  if (before === null) return write(sql, { due: now + MOVE_DAY_MS });
+  if (before === null) return offBefore(sql) ? moveNever(sql) : write(sql, { due: now + MOVE_DAY_MS });
   if ("never" in before || before.due > now) return;
   const { due } = before;
   const { missing: had, fresh } = before;

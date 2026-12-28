@@ -6137,7 +6137,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return accessAudiences(this.ctx.storage.sql, hostname);
   }
 
-  /** Only ordinary requests may bootstrap a fresh installation. */
   /** Whether a first owner came with this start, so that a new kitshn does not wait a day (`moveAtOnce`). */
   protected firstOwner = false;
   private freshOwner(): void {
@@ -6146,6 +6145,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, Date.now()));
     this.planInBackground(null);
   }
+  /** Only ordinary requests may bootstrap a fresh installation. */
   protected bootstrap(_request: Request): Promise<void> | undefined {
     return undefined;
   }

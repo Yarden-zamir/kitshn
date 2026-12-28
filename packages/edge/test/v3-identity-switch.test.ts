@@ -1,6 +1,6 @@
 import { Copies } from "../src/v3/kernel/copies.ts";
-import { BOOKMARK_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
-import { identitySwitchState } from "../src/v3/kernel/identity-switch.ts";
+import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
+import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
 import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
@@ -25,6 +25,7 @@ import { pauseModeOf } from "../src/v3/kernel/op.ts";
 import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3/db/identity-store.ts";
 import {
   addMemberEdge,
+  deleteMeta,
   deleteWire,
   getAsk,
   getMeta,
@@ -2319,6 +2320,75 @@ describe("kitshn moves over by itself", () => {
     await f.turnOn();
     expect(await state(f)).toBe("on");
   });
+  /** As a version before the move left it. */
+  const forget = (f: Awaited<ReturnType<typeof fixture>>) => deleteMeta(f.sql, MOVE_KEY);
+  for (const [what, act] of [
+    ["turned it off", async (f) => (await f.turnOn(), void (await f.set(false)))],
+    ["cancelled the start", async (f) => (await f.set(true), void (await f.set(false)))],
+  ] as [string, (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>][])
+    for (const history of [true, false])
+      scenario(
+        `never where somebody ${what} before this version, ${history ? "by" : "without"} its History`,
+        async (f) => {
+          copies();
+          await act(f);
+          forget(f);
+          if (!history) f.sql.exec("DELETE FROM changes");
+          expect((await f.status()).moves).toBe(false);
+          for (let day = 0; day < 3; day++) await alarm(f, DAY);
+          expect([await state(f), moveDue(f.sql), (await f.status()).moves]).toEqual(["off", null, false]);
+        },
+      );
+  scenario("a start that failed before this version is no no", async (f) => {
+    copies();
+    await f.set(true);
+    f.live.session = "24h";
+    await alarm(f, DRAIN_MS);
+    f.live.session = "10m";
+    forget(f);
+    expect([await state(f), (await f.status()).moves]).toEqual(["off", true]);
+    await alarm(f);
+    await alarm(f, DAY);
+    expect(await state(f)).toBe("starting");
+  });
+  scenario("History names kitshn and the installer", async (f) => {
+    copies();
+    await alarm(f);
+    await alarm(f, DAY);
+    await alarm(f, DRAIN_MS);
+    offByInstaller(f.storage, "value", Date.now());
+    const read = async (path: string) => (await f.fetchAs("owner", path)).json<any>();
+    const { items } = await read("/api/history?category=all");
+    const of = (list: any[], name: string) => list.map((each) => each[name]);
+    const names = ["The installer", "kitshn", "kitshn"];
+    const changes = items.filter((each: any) => each.kind === "change");
+    expect(of(changes, "actorName")).toEqual(names);
+    expect(
+      of(
+        await Promise.all(changes.map(({ changeId }: any) => read(`/api/changes/${changeId}`))),
+        "memberName",
+      ),
+    ).toEqual(names);
+    expect(of((await read("/api/changes")).changes, "memberName")).toEqual(names);
+  });
+  for (const needsPasskey of [false, true])
+    scenario(
+      `an owner whose passkey does not work opens the map after the move, and gets back${needsPasskey ? " by the installer, where their share needs one" : ""}`,
+      async (f) => {
+        copies();
+        putWire(f.sql, { ...admin, needsPasskey });
+        await alarm(f);
+        await alarm(f, DAY);
+        await alarm(f, DRAIN_MS);
+        expect(identitySwitchState(f.sql)).toBe("on");
+        const map = await f.fetchAs("owner", "/api/state", { headers: { "Kitshn-Identity": "1" } });
+        expect([map.status, await map.text()]).toEqual([200, expect.stringContaining('"rooms"')]);
+        const off = await f.op("identity.set", { enabled: false }, { passkey: false });
+        expect(off.ok).toBe(!needsPasskey);
+        if (needsPasskey) offByInstaller(f.storage, "value", Date.now());
+        expect(identitySwitchState(f.sql)).toBe("off");
+      },
+    );
   scenario("somebody turns it on, and off for good, while the copy goes into the storage", async (f) => {
     const kept = copies();
     kept.mockImplementation(async () => {
