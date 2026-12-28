@@ -7669,7 +7669,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<OpOutcome> {
     const page = await this.pageLogin(request, caller, name);
     const outcome = await this.runOperation(caller, name, input, body, requestId, page);
-    if (page) {
+    // Most changes on the map open no request and change none.
+    if (page && this.changedRequests.size > 0) {
       this.announceRequests(this.identityRuntime()!);
       await this.scheduleAlarm(null);
     }
