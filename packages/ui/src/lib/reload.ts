@@ -6,7 +6,7 @@
 // the page (`useHold`, `holdPage`), and a held page never reloads itself. Each version gets one automatic reload in a
 // tab, so a stale cache, or two versions that alternate during a deploy, end at the button and never in a loop.
 //
-// After a change of combined approvals only the button reloads. Work that no form holds could still be unfinished.
+// It is the same after combined approvals came on or went off. The kernel reads this page as before until then.
 import { useEffect, useState } from "react";
 import { onTabVisible, tabHidden } from "./visible.ts";
 
@@ -105,7 +105,7 @@ function decide(fresh = false) {
   clearTimeout(idle);
   if (need === null || holds.size > 0) return;
   if (asked) return reloadAnyway();
-  if (need.reason === "rules" || tried(need)) return;
+  if (tried(need)) return;
   // The login page needs a person.
   if (tabHidden() && need.reason === "login") return;
   const wait = tabHidden() ? 0 : quietFor(need.blank);

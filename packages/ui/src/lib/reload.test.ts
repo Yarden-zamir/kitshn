@@ -273,40 +273,40 @@ describe("an expired login", () => {
 });
 
 describe("a change of combined approvals", () => {
-  const leaveAlone = async () => {
-    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
-    await show("hidden");
-    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
-    await show("visible");
-    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
-  };
-
   it.each([
     ["alone", async () => {}],
     ["with a newer version before it", () => checkVersion()],
     ["with an expired login before it", async () => loginExpired(false)],
-  ])("never reloads by itself, %s, and reloads once for the button", async (_, before) => {
+  ])("reloads a tab that nobody uses, %s, once", async (_, before) => {
     await before();
     rulesChanged();
     // A version, a login that expires and one that works again must not take the reason over.
     await checkVersion();
     loginExpired(false);
     loginWorks();
-    holdPage()();
-    await leaveAlone();
-    expect(reload).not.toHaveBeenCalled();
     expect(reloadView()).toEqual({ reason: "rules", held: false, asked: false });
-    askReload();
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1000);
+    touch();
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1000);
+    // Somebody still uses it.
+    expect(reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
     expect(reload).toHaveBeenCalledOnce();
   });
 
-  it("waits for unfinished work after the button", async () => {
+  it("reloads a hidden tab at once, and never one with unfinished work", async () => {
     const draft = holdPage();
     rulesChanged();
-    askReload();
-    await leaveAlone();
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    await show("hidden");
     expect(reload).not.toHaveBeenCalled();
     draft();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("reloads at once for the button", () => {
+    rulesChanged();
+    askReload();
     expect(reload).toHaveBeenCalledOnce();
   });
 });
