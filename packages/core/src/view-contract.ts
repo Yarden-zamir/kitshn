@@ -41,13 +41,13 @@ export interface ViewRoom {
   readonly name: string;
   /** The Room that holds this Folder, or null for a Room. A Folder never holds another one. */
   readonly parentId: RoomId | null;
-  /** The Room for cards that nobody else sees by a Room. It is always there, and it cannot move or get a name. */
+  /** The Room "Private", which gives nobody access. It is always there, and it cannot be renamed or shared. */
   readonly isPrivate: boolean;
   /** Anybody on the internet can view what is in it. */
   readonly isPublic: boolean;
   /** The color of the Room as an index into the six Room colors, or null for Private. The same Room has it in each view. */
   readonly color: number | null;
-  /** Something that this viewer changed or asked about this Room and that is not done yet. */
+  /** A change of this Room that is not done yet: this viewer asked for it, or has to answer it. */
   readonly pending: ViewPending | null;
 }
 
@@ -68,14 +68,14 @@ export interface ViewCard {
    * names another card or a person.
    */
   readonly line: string;
-  /** A job or an upload that runs on the card now, or that failed and nobody looked yet. */
+  /** The job or upload that runs on the card now, or how the last one ended while that is news. */
   readonly running: { readonly label: string; readonly state: "active" | "done" | "failed" } | null;
   readonly isPublic: boolean;
   /** Nobody but its owner can reach it. Views show it quieter. */
   readonly isAlone: boolean;
   /** The one thing that somebody wants from this card most: visit its address, or start its first Action. */
   readonly main: ViewMain | null;
-  /** Something that this viewer changed or asked about this card and that is not done yet. */
+  /** A change of this card that is not done yet: this viewer asked for it, or has to answer it. */
   readonly pending: ViewPending | null;
 }
 
@@ -91,8 +91,11 @@ export type ViewMain =
     };
 
 export interface ViewPending {
-  /** `move`: `toRoomId` says where. `new`: it is not there yet. Views show each of them where it will be, too. */
-  readonly kind: "move" | "new" | "rename" | "delete" | "access" | "place";
+  /**
+   * `move`: `toRoomId` says where, if it is known, and a view shows it there too. `new`: it does not exist yet, and its ID
+   * starts with `pending:`. `change`: its name or its machine.
+   */
+  readonly kind: "move" | "new" | "change" | "delete" | "access";
   readonly toRoomId: RoomId | null;
   /** Who or what it waits for. */
   readonly waits: "kitshn" | "passkey" | "approval";
@@ -104,7 +107,10 @@ export interface ViewPending {
   readonly askId: AskId | null;
 }
 
-/** All that a view gets. The frame sends the whole state again after each change, and a view keeps nothing of its own. */
+/**
+ * All that a view gets. The frame sends the whole state again after each change, so a view keeps no copy of it. It may
+ * remember how it draws, such as what somebody folded.
+ */
 export interface ViewState {
   readonly contract: typeof VIEW_CONTRACT;
   /** What this viewer may see, and for the view of a card only what its shares allow too. In the order of the Map. */
@@ -139,7 +145,7 @@ export interface ViewState {
   };
 }
 
-/** The place of a tap or of a control on the screen, in the pixels of the view, for a menu that opens there. */
+/** The place of a tap or of a control, for a menu that opens there: `clientX` and `clientY` in the window of the view. */
 export interface ViewSpot {
   readonly x: number;
   readonly y: number;
@@ -151,7 +157,7 @@ export type ViewRequest =
   | { readonly ask: "open-card"; readonly cardId: CardId }
   /** Selects exactly these cards. None clears the selection. */
   | { readonly ask: "select"; readonly cardIds: readonly CardId[] }
-  /** Does the `main` of a card. The frame asks first where an Action needs it. */
+  /** Does the `main` of a card. An Action that needs a passkey, a yes or values opens its question first. */
   | { readonly ask: "main"; readonly cardId: CardId }
   /** Moves cards into a Room or Folder, as a drop does. The frame shows who gains or loses access where that matters. */
   | { readonly ask: "move-cards"; readonly cardIds: readonly CardId[]; readonly roomId: RoomId }
@@ -168,7 +174,7 @@ export type ViewRequest =
       readonly of: { readonly cardId: CardId } | { readonly roomId: RoomId };
       readonly at: ViewSpot;
     }
-  /** Opens what makes something new, here or in this Room. */
+  /** Opens what makes a card or a Room, or makes a Folder. `roomId`: where a card or Folder goes. A Folder needs one. */
   | { readonly ask: "new"; readonly what: "card" | "room" | "folder"; readonly roomId: RoomId | null }
   /** Opens the request behind something pending. */
   | { readonly ask: "open-request"; readonly askId: AskId }
@@ -179,7 +185,7 @@ export type ViewRequest =
 export type ViewAnswer =
   /** The change is done, or what the view asked for is open. */
   | "done"
-  /** It waits for a passkey or an approval, and shows as `pending`. */
+  /** Somebody has to say yes first. The change shows as `pending`. */
   | "waits"
   /** kitshn or the viewer said no, and the frame showed why. Also for a card that is not there or not for this viewer. */
   | "refused"

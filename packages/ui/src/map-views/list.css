@@ -283,15 +283,12 @@
   & > .list-head {
     padding-inline: 6px;
   }
+  & > .list-empty {
+    padding: 4px 10px 10px;
+  }
   &.over {
     background: var(--tint);
     box-shadow: 0 0 0 3px var(--accent);
-  }
-}
-
-.list-folder {
-  & > .list-empty {
-    padding: 4px 10px 10px;
   }
 }
 

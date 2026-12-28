@@ -63,6 +63,8 @@ export interface NewCardDialogProps {
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
+  /** The Room whose menu opened the dialog. null: the dialog proposes one. */
+  readonly inRoom?: RoomId | null;
   readonly run: ReturnType<typeof useRooms>["run"];
   /** Opens the new card's panel and focuses its Room. */
   readonly onCreated: (cardId: CardId, roomId: RoomId) => void;
@@ -75,8 +77,9 @@ export interface NewCardDialogProps {
   readonly onClose: () => void;
 }
 
-export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, onClose }: NewCardDialogProps) {
-  const { rooms, roomId, setRoomId, gate } = useCardRoom(graph, snapshot, now);
+export function NewCardDialog(props: NewCardDialogProps) {
+  const { graph, snapshot, now, inRoom, run, onCreated, onPick, onClose } = props;
+  const { rooms, roomId, setRoomId, gate } = useCardRoom(graph, snapshot, now, inRoom);
   const picker = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);

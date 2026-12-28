@@ -113,7 +113,6 @@ import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { addedViews } from "../map-views/card-view.ts";
-import { CardViewContext } from "../map-views/CardView.tsx";
 import { CardViewSection } from "../map-views/CardViewSection.tsx";
 import { isPhoneDevice } from "../map-views/frame.tsx";
 import { RoomsView } from "../map-views/RoomsView.tsx";
@@ -428,7 +427,7 @@ export function App({
   const [picked, setSelection] = useState<ReadonlySet<CardId>>(() => new Set(left.cards));
   const [newRoom, setNewRoom] = useState(false);
   /** The open dialog of `+` that makes a card: from a page, from an app, or from a preset. */
-  const [starting, setStarting] = useState<Start | "card" | null>(null);
+  const [starting, setStarting] = useState<Start | "card" | { readonly cardIn: RoomId } | null>(null);
   /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
   /** `new`, or the machine that connects again. */
   const [joining, setJoining] = useState<"new" | CardId | null>(null);
@@ -1623,67 +1622,61 @@ export function App({
                     </span>
                   </div>
                 )}
-              <CardViewContext
-                value={
-                  cardView
-                    ? {
-                        of: cardView,
-                        onOpenCard: openCardPanel,
-                        onLeave: () => writeUiPrefs({ roomsView: builtIn.id }),
-                      }
-                    : null
+              <RoomsView
+                id={roomsView.id}
+                ofCard={
+                  cardView && {
+                    of: cardView,
+                    onOpenCard: openCardPanel,
+                    onLeave: () => writeUiPrefs({ roomsView: builtIn.id }),
+                  }
                 }
-              >
-                <RoomsView
-                  id={roomsView.id}
-                  ofCard={cardView !== undefined}
-                  linkedId={linkedId}
-                  shown={shownRoom}
-                  map={{
-                    layout,
-                    onLayout: setLayout,
-                    onArranged: setLastArrange,
-                    onHighlightChange: setMapWho,
-                    ref: mapRef,
-                    lensHost,
-                  }}
-                  graph={ready}
-                  snapshot={snapshot}
-                  search={deferredSearch}
-                  spotlight={spotlight}
-                  now={now}
-                  store={store}
-                  actions={store.actions}
-                  activity={cardActivity}
-                  selection={selection}
-                  onSelect={selectCards}
-                  openCard={openCard}
-                  onOpenCard={openCardPanel}
-                  onChangeIcon={setIconTarget}
-                  onRunAction={(card, action) =>
-                    setActionSelection(selectAction(card, snapshot.viewer as MemberId, action))
-                  }
-                  removedApps={removedApps}
-                  onDrop={(roomId, taken) => void dropOn(roomId, taken)}
-                  asksToAnswer={asks}
-                  myAsks={myAsks}
-                  requested={
-                    identity
-                      ? { mine: identity.mine, toAnswer: identity.requests, open: (id) => openAsk(id, true) }
-                      : undefined
-                  }
-                  askSource={source.asks}
-                  onAsksChanged={() => void loadInbox(null)}
-                  onNewRoom={() => setNewRoom(true)}
-                  checkMany={source.stores.checkMany}
-                  issues={issues}
-                  onNewCard={() => setStarting("card")}
-                  onClearSearch={() => setSearch("")}
-                  onOpenHistory={openHistory}
-                  onInspectMember={inspectMember}
-                  onNewMember={newMemberFor}
-                />
-              </CardViewContext>
+                linkedId={linkedId}
+                shown={shownRoom}
+                map={{
+                  layout,
+                  onLayout: setLayout,
+                  onArranged: setLastArrange,
+                  onHighlightChange: setMapWho,
+                  ref: mapRef,
+                  lensHost,
+                }}
+                graph={ready}
+                snapshot={snapshot}
+                search={deferredSearch}
+                spotlight={spotlight}
+                now={now}
+                store={store}
+                actions={store.actions}
+                activity={cardActivity}
+                selection={selection}
+                onSelect={selectCards}
+                openCard={openCard}
+                onOpenCard={openCardPanel}
+                onChangeIcon={setIconTarget}
+                onRunAction={(card, action) =>
+                  setActionSelection(selectAction(card, snapshot.viewer as MemberId, action))
+                }
+                removedApps={removedApps}
+                onDrop={(roomId, taken) => void dropOn(roomId, taken)}
+                asksToAnswer={asks}
+                myAsks={myAsks}
+                requested={
+                  identity
+                    ? { mine: identity.mine, toAnswer: identity.requests, open: (id) => openAsk(id, true) }
+                    : undefined
+                }
+                askSource={source.asks}
+                onAsksChanged={() => void loadInbox(null)}
+                onNewRoom={() => setNewRoom(true)}
+                checkMany={source.stores.checkMany}
+                issues={issues}
+                onNewCard={(roomId) => setStarting(roomId === null ? "card" : { cardIn: roomId })}
+                onClearSearch={() => setSearch("")}
+                onOpenHistory={openHistory}
+                onInspectMember={inspectMember}
+                onNewMember={newMemberFor}
+              />
             </div>
             {route.view === "activity" && (
               <ActivityView
@@ -1975,26 +1968,29 @@ export function App({
             onClose={() => setStarting(null)}
           />
         )}
-        {ready && snapshot && starting === "card" && (
-          <NewCardDialog
-            graph={ready}
-            snapshot={snapshot}
-            now={now}
-            run={store.run}
-            onCreated={(cardId, roomId) => {
-              focusRoom(roomId);
-              openCardPanel(cardId);
-            }}
-            onPick={(file, roomId, title, onError) =>
-              dropOn(
-                roomId,
-                { looseFiles: [file], entries: [], plain: "", uriList: "" },
-                { heading: "New Card", title, onError },
-              )
-            }
-            onClose={() => setStarting(null)}
-          />
-        )}
+        {ready &&
+          snapshot &&
+          (starting === "card" || (starting !== null && typeof starting === "object")) && (
+            <NewCardDialog
+              inRoom={typeof starting === "object" ? starting.cardIn : null}
+              graph={ready}
+              snapshot={snapshot}
+              now={now}
+              run={store.run}
+              onCreated={(cardId, roomId) => {
+                focusRoom(roomId);
+                openCardPanel(cardId);
+              }}
+              onPick={(file, roomId, title, onError) =>
+                dropOn(
+                  roomId,
+                  { looseFiles: [file], entries: [], plain: "", uriList: "" },
+                  { heading: "New Card", title, onError },
+                )
+              }
+              onClose={() => setStarting(null)}
+            />
+          )}
         {ready && snapshot && joining && (
           <JoinDialog
             again={joining === "new" ? undefined : ready.cards.get(joining)}

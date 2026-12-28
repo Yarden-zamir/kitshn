@@ -246,6 +246,7 @@ function DisplaySection({
           onChange={(id) => change({ roomsView: id === "" ? null : id })}
         />
       </div>
+      <p className="muted">Automatic: the List on a phone, the Map on a computer.</p>
       <Switch
         label="Show favicons for automatic icons"
         checked={prefs.favicons}

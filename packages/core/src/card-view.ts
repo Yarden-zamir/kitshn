@@ -96,10 +96,9 @@ export interface ViewReads {
 const PENDING: Record<ViewPending["kind"], string> = {
   move: "Moves",
   new: "New",
-  rename: "Gets a new name",
+  change: "Changes",
   delete: "Goes away",
   access: "Its access changes",
-  place: "Moves to another machine",
 };
 const pendingFor = (pending: ViewPending | null): ViewPending | null =>
   pending && {

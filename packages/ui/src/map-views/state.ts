@@ -113,7 +113,7 @@ const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 const KIND_OF_MARK: Readonly<Record<MarkTone, ViewPending["kind"]>> = {
   source: "move",
   access: "access",
-  edit: "rename",
+  edit: "change",
   create: "new",
   promote: "move",
   delete: "delete",

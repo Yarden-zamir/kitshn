@@ -46,7 +46,7 @@ const room = (name: string, more: Partial<ViewRoom> = {}): ViewRoom => ({
   isPrivate: false,
   isPublic: false,
   color: 1,
-  pending: pending("rename"),
+  pending: pending("change"),
   ...more,
 });
 const state: ViewState = {

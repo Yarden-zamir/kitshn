@@ -3,7 +3,7 @@ import type { CardId } from "@kitshn/core/client";
 import type { ComponentProps, ComponentType } from "react";
 import type { ViewProps } from "@kitshn/core/client";
 import { RoomsMap } from "../rooms/RoomsMap.tsx";
-import { ShownCardView } from "./CardView.tsx";
+import { CardViewContext, ShownCardView } from "./CardView.tsx";
 import { ViewFrame, type FrameFacts } from "./frame.tsx";
 import { ListView } from "./ListView.tsx";
 
@@ -19,8 +19,8 @@ export function RoomsView({
   ...facts
 }: FrameFacts & {
   readonly id: string;
-  /** A card brings this view (`CardViewContext`). It gets what the List gets, cut down to what its shares let it read. */
-  readonly ofCard: boolean;
+  /** The card that brings this view. Its page gets what the List gets, cut down to what its shares let it read. */
+  readonly ofCard: ComponentProps<typeof CardViewContext>["value"] | undefined;
   /** The card of a link that opened the page. */
   readonly linkedId: CardId | null;
   readonly shown: ComponentProps<typeof ViewFrame>["shown"];
@@ -34,6 +34,8 @@ export function RoomsView({
   return view === undefined ? (
     <RoomsMap {...facts} {...map} passiveLink={linkedId !== null} />
   ) : (
-    <ViewFrame {...facts} view={view} shown={shown} spotlight={facts.spotlight ?? linkedId} />
+    <CardViewContext value={ofCard ?? null}>
+      <ViewFrame {...facts} view={view} shown={shown} spotlight={facts.spotlight ?? linkedId} />
+    </CardViewContext>
   );
 }
