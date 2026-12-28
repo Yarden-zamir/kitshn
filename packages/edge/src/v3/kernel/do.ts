@@ -366,7 +366,6 @@ import {
   DEFAULT_MAX_ATTEMPTS,
   type OpButtonConfig,
   activeConfigOf,
-  hasActiveFeatures,
   hasSiteSockets,
   cronPayload,
   envelopeOf,

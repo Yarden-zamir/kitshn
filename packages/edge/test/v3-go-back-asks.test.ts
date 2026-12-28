@@ -4,7 +4,7 @@ import { describe, expect } from "vitest";
 import { putCard, putPluginKv } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { accessToken } from "./access.ts";
-import { type Answer, type Fixture, TWO, approval, origin, scenario } from "./two-approvals.ts";
+import { type Answer, type Fixture, TWO, origin, scenario } from "./two-approvals.ts";
 
 const HOUR = 60 * 60_000;
 const to = () => new Date(Math.floor(Date.now() / 60_000) * 60_000 - HOUR).toISOString().replace(".000", "");
