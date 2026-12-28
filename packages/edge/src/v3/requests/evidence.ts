@@ -82,6 +82,8 @@ export function callerProof(s: Sessions, plan: Plan, review: Review, row: Row, a
 // Obtain answer proofs from the approver's own session, even when they also initiated the action.
 // A recorded answer must use exactly the proof IDs accepted with it, never later evidence.
 type Bundle = { session: string; ids: Record<string, string> };
+/** Before the key of a proof that counts at the moment of the yes (`PolicyCall.approversProve`). */
+const YES = "yes:";
 export function answerProofs(
   s: Sessions,
   plan: Plan,
@@ -102,6 +104,9 @@ export function answerProofs(
     const bundle: Bundle | null = ref ? JSON.parse(ref) : null;
     const session = fresh ? candidate.session : bundle?.session;
     const key = rowId(rule);
+    // It proves that they were there as they said yes. So the yes stands for as long as the request.
+    const once = rule === plan.approversProve;
+    if (once && !fresh) return bundle?.ids[YES + key] !== undefined;
     if (fresh) missing.set(key, rule);
     if (!session || !live(s, session, leaf)) return false;
     const a = verification(plan, review, row, rule, leaf, session);
@@ -113,7 +118,10 @@ export function answerProofs(
         const proof = checkProof(s, a, id);
         if (methods[proof.method] !== method.id) return false;
         proofs.set(id, a);
-        if (fresh) {
+        if (once) {
+          missing.delete(key);
+          ids[YES + key] = id;
+        } else if (fresh) {
           missing.delete(key);
           ids[key] = id;
           validUntil = Math.min(validUntil, proof.expires);
@@ -135,7 +143,8 @@ export function answerProofs(
         review.now,
       )
       .toArray();
-    return candidates.some(({ id }) => accept(id)) || accept(reusableProof(s, a)?.id);
+    // One of another request says nothing about this one.
+    return candidates.some(({ id }) => accept(id)) || (!once && accept(reusableProof(s, a)?.id));
   };
   return {
     verified,

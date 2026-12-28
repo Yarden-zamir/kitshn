@@ -63,7 +63,6 @@ A share with one of them asks for almost everything that its level allows. kitsh
 - Previews: a pull request starts them, and nobody waits there for an answer.
 - Repeating what an event started for somebody else: a run has the rights of whoever set it up, so only they start it again.
 - How people approve here: only an owner decides that.
-- Going back in time with the data of a Site: a person confirms it with a passkey on the spot.
 
 These need an owner too: changing the default verification time, the first version of a page from `kitshn publish`, and, where several people have to approve, making a Room for Cards together with new shares and Undo when it gives somebody access back.
 

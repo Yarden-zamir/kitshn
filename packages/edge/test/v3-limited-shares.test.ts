@@ -103,6 +103,8 @@ const WITHOUT_SHARE: Record<string, string> = {
 
 /** The plugin operations that ask. `v3-two-approvals-*.test.ts` send them to two people, except the ones of GitHub. */
 const PLUGIN_ASKS = [
+  "site.go_back",
+  "site.undo_go_back",
   ...["secrets", "values"].flatMap((kind) => [kind + ".read", kind + ".set", kind + ".delete"]),
   "secrets.inject",
   "secrets.list",
@@ -234,7 +236,11 @@ function looseRegistry(storage: DurableObjectStorage): Registry {
   const { adapters } = contracts(storage);
   const { prepare, ...registry } = createRegistry([]);
   const plugins = Object.entries(adapters) as unknown as [string, PluginOp][];
-  const ops = new Map(plugins.map(([name, op]) => [name, { name, op }]));
+  // Only a Site with data has a time to go back to. `v3-go-back-asks.test.ts` asks with a real one.
+  const time = { already: () => null, oneTimeReview: () => [] };
+  const ops = new Map(
+    plugins.map(([name, op]) => [name, { name, op: op.already ? { ...op, ...time } : op }]),
+  );
   return {
     ...registry,
     ops,
@@ -533,7 +539,7 @@ inside("the limit follows the requirements and the level of the share", async (s
   const refusal = async (
     requirements: readonly WireRequirement[],
     scope: object = {},
-    need = "site.go_back",
+    need = "deploy.preview_remove",
   ) => {
     share(requirements, scope);
     const message = reason(await call(storage, need, inputs[need] ?? { cardId: "c1" }));
@@ -548,7 +554,7 @@ inside("the limit follows the requirements and the level of the share", async (s
     [{ kind: "signed-check", predicate: "passed", subject: "build", issuers: ["ci"], parameters: {} }],
   ] as const)
     expect(await refusal(requirements), JSON.stringify(requirements)).toContain(
-      `Refused: needs control on card:c1. ${limitOf("site.go_back")}`,
+      `Refused: needs control on card:c1. ${limitOf("deploy.preview_remove")}`,
     );
   expect(await refusal(TWO, { level: "view" }, "backup.list")).not.toContain(HOLDS);
   expect(await refusal(TWO, { level: "view" }, "jobs.list")).toContain(limitOf("jobs.list"));
@@ -809,8 +815,6 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
 
 /** What still asks one approver in the old way. It has to be empty before the old way goes. */
 const OLD_WAY: Record<string, string> = {
-  "site.go_back": "each approver would have to verify",
-  "site.undo_go_back": "each approver would have to verify",
   "deploy.preview_ensure": "how often a preview asks is not decided",
   "identity.set": "it turns the new way on or off",
 };

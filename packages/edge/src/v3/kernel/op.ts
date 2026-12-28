@@ -2643,6 +2643,7 @@ export function severalOf(
       return rule.reason === "missing" && (login || !("passkeyHelps" in rule && rule.passkeyHelps));
     if (rule.verdict !== "ask" || !(login || combined?.())) return false;
     if (ordinaryWaits(sql, caller, call)) return false;
+    if (call.asksOwner) return true;
     // Only a login of the page can verify, so without one the caller asks for what the passkey does not cover.
     const alone = { caller: caller.memberId, passkey: false };
     const rests = () =>
@@ -2955,17 +2956,21 @@ function decideCall(
       ? bare
       : askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives, gains);
   const verifies = passkeyRuns(graph, asker.caller, rule, call, now);
+  const personAsks =
+    call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
+  const asked = personAsks ? askPerson(graph, call.requirements, now) : rule;
   const gated =
-    rule.verdict === "run" || verifies
+    asked.verdict === "run" || verifies
       ? null
       : several?.(
           {
             ...call,
             personPasskey: false,
             gaining: gains,
+            ...(personAsks ? { asksOwner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
-          rule,
+          asked,
         );
   if (gated) return gated;
   if (rule.verdict === "refuse" && bare.verdict === "ask") throw new OpFailure("refused", ONLY_GAINERS);
@@ -3006,8 +3011,6 @@ function decideCall(
   const review = call.oneTimeReview?.();
   const needsPerson =
     !!call.personPasskey && !(caller.passkey && !caller.lately && isPerson(graph, caller.memberId));
-  const personAsks =
-    call.personPasskey === "asks" && rule.verdict === "run" && !isPerson(graph, caller.memberId);
   const verdict = personAsks ? askPerson(graph, call.requirements, now) : rule;
   if (verdict.verdict === "run") {
     if (needsPerson) throw personNeeded(call.op);
@@ -3562,6 +3565,8 @@ async function runPrepared(
         : stored;
     }
   }
+  const already = call.op.already?.(call.input, caller.memberId);
+  if (already) return { result: { ok: true, data: already }, events: [] };
   const forCaller = combined?.pageFor?.(call.input, pluginCaller(caller));
   const gated =
     unchecked || started || covered
