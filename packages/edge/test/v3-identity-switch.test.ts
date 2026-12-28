@@ -1,4 +1,5 @@
 import { fateOfMeta } from "../src/v3/db/moves.ts";
+import { endReturn, putReturned } from "../src/v3/kernel/closed.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
 import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
@@ -317,6 +318,7 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
     blockers: [],
     offEnds: [],
     moves: true,
+    movesAt: null,
     suspendedWires: 0,
   });
   const started = await f.set(true);
@@ -328,6 +330,7 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
       blockers: [],
       offEnds: [],
       moves: false,
+      movesAt: null,
       suspendedWires: 0,
     },
   });
@@ -2238,7 +2241,7 @@ describe("kitshn moves over by itself", () => {
     await f.map.alarm();
   };
   const state = async (f: Awaited<ReturnType<typeof fixture>>) => (await f.status()).state;
-  const waits = (f: Awaited<ReturnType<typeof fixture>>) => moveWaits(f.sql, Date.now());
+  const waits = (f: Awaited<ReturnType<typeof fixture>>) => moveWaits(f.sql, Date.now())?.text ?? null;
 
   scenario("a day after the update, with a copy first, and nobody is asked", async (f) => {
     const kept = copies();
@@ -2517,6 +2520,114 @@ describe("kitshn never moves where a person said off", () => {
     expect(getMeta(f.sql, "identity-stays-off")).toBeNull();
   });
 });
+describe("around the move", () => {
+  type F = Awaited<ReturnType<typeof fixture>>;
+  const DAY = 24 * 60 * MINUTE;
+  const step = async (f: F, ms = 0) => {
+    f.advance(ms);
+    await f.map.alarm();
+  };
+  const moves = async (f: F) => {
+    await step(f);
+    await step(f, DAY);
+    await step(f, DRAIN_MS);
+    expect(identitySwitchState(f.sql)).toBe("on");
+  };
+  const line = async (f: F, who: string) =>
+    (
+      await (
+        await f.fetchAs(who, "/api/state", { headers: { "Kitshn-Identity": "1" } })
+      ).json<{ changedOver?: number }>()
+    ).changedOver;
+  scenario("the map tells everybody who was here before, for four weeks, and nobody else", async (f) => {
+    putWire(f.sql, { ...admin, id: "sam", who: "sam" as MemberId, level: "view" });
+    await moves(f);
+    expect([await line(f, "owner"), await line(f, "sam")]).toEqual([expect.any(Number), expect.any(Number)]);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "kim",
+      verifier: "person",
+      externalId: "kim@example.com",
+      body: {},
+    });
+    putWire(f.sql, { ...admin, id: "kim", who: "kim" as MemberId });
+    expect(await line(f, "kim")).toBeUndefined();
+    f.advance(28 * DAY);
+    expect(await line(f, "owner")).toBeUndefined();
+  });
+  scenario("the map says nothing after a person turned it on", async (f) => {
+    await f.turnOn();
+    expect(await line(f, "owner")).toBeUndefined();
+  });
+  scenario("the map of a new kitshn says nothing", async (f) => {
+    moveAtOnce(f.sql, Date.now());
+    await step(f);
+    await step(f, DRAIN_MS);
+    expect(identitySwitchState(f.sql)).toBe("on");
+    expect(await line(f, "owner")).toBeUndefined();
+  });
+  scenario("not now, before the move: it says when, takes the no, and History has it once", async (f) => {
+    await step(f);
+    expect((await f.status()).movesAt).toBeGreaterThan(Date.now());
+    await f.set(false);
+    await f.set(false);
+    expect(await f.status()).toMatchObject({ state: "off", moves: false, movesAt: null });
+    expect(f.history()).toEqual(["Keeps combined approvals and trusted devices off"]);
+  });
+  scenario("a start that failed is no no, also once History forgot it", async (f) => {
+    await step(f);
+    await step(f, DAY);
+    f.live.session = "24h";
+    await step(f, DRAIN_MS);
+    f.live.session = "10m";
+    f.sql.exec("DELETE FROM changes");
+    expect((await f.status()).moves).toBe(true);
+    await step(f, DAY);
+    expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+  scenario(
+    "an owner whose every control needs a passkey hears of it before, and it stops nothing",
+    async (f) => {
+      await step(f);
+      expect(moveWaits(f.sql, Date.now())).toBeNull();
+      putWire(f.sql, { ...admin, needsPasskey: true });
+      f.sql.exec("UPDATE meta SET value='other' WHERE key='graph_revision'");
+      expect(moveWaits(f.sql, Date.now())).toMatchObject({ stops: false });
+      await step(f, DAY);
+      expect(identitySwitchState(f.sql)).toBe("starting");
+    },
+  );
+  scenario("the day begins at Resume after a copy came back, also for a new kitshn", async (f) => {
+    moveAtOnce(f.sql, Date.now());
+    const returned = {
+      madeAt: 1,
+      returnedAt: 1,
+      seal: "",
+      filesGone: true,
+      address: "",
+      sameAccount: true,
+      checked: true,
+      before: null,
+      ownKeys: true,
+      combinedApprovals: "on" as const,
+      owners: [{ id: "owner", wire: null, was: "person" as const }],
+      named: [],
+      leftovers: { closed: [], done: true },
+      sitesChecked: true,
+      resumedAt: null,
+      settled: false,
+    };
+    putReturned(f.sql, returned);
+    for (let day = 0; day < 3; day++) await step(f, DAY);
+    expect([identitySwitchState(f.sql), moveDue(f.sql)]).toEqual(["off", null]);
+    endReturn(f.sql, Date.now());
+    await step(f);
+    await step(f, DAY - MINUTE);
+    expect(identitySwitchState(f.sql)).toBe("off");
+    await step(f, 2 * MINUTE);
+    expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+});
 describe("what nobody expects", () => {
   const DAY = 24 * 60 * MINUTE;
   const kept = () => {
@@ -2549,7 +2660,7 @@ describe("what nobody expects", () => {
     f.advance(DRAIN_MS);
     await f.map.alarm();
     expect(identitySwitchState(f.sql)).toBe("off");
-    expect(moveWaits(f.sql, Date.now())).toContain("installer");
+    expect(moveWaits(f.sql, Date.now())?.text).toContain("installer");
   });
   scenario("a new kitshn whose passkey login comes a moment later tries again in an hour", async (f) => {
     kept();

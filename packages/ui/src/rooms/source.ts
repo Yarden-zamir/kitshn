@@ -65,6 +65,7 @@ export interface RoomsSnapshot {
   readonly siteStorageBound?: boolean;
   /** The viewer may turn combined approvals on or off (`identity.set`), perhaps with a passkey. */
   readonly canSwitchIdentity?: boolean;
+  readonly changedOver?: number;
   readonly graph: GraphInput;
   /** The Sites without a file. */
   readonly emptySites?: readonly string[];
@@ -247,6 +248,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   viewer: state.viewer,
   admin: state.admin,
   canSwitchIdentity: state.canSwitchIdentity === true,
+  ...(state.changedOver === undefined ? {} : { changedOver: state.changedOver }),
   ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: state.recipeNeeds,

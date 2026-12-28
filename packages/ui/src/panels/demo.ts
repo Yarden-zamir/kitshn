@@ -477,6 +477,7 @@ export function demoPanelsSource({
     blockers: [],
     suspendedWires: 0,
     moves: false,
+    movesAt: null,
     offEnds: DEMO_OFF_ENDS,
   };
   const source: PanelsSource = {

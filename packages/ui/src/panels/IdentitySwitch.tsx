@@ -77,7 +77,7 @@ export function IdentitySwitch({
           </div>
         </>
       );
-    const { state, blockers, readyAt, suspendedWires, offEnds, moves } = data;
+    const { state, blockers, readyAt, suspendedWires, offEnds, moves, movesAt } = data;
     if (state === "starting")
       return (
         <>
@@ -133,13 +133,23 @@ export function IdentitySwitch({
           <p role="status">
             {missing.length > 0
               ? "kitshn turns this on by itself once this is done:"
-              : "kitshn turns this on by itself, about a day after an update. You have nothing to do."}
+              : movesAt === null
+                ? "kitshn turns this on by itself, about a day after an update. You have nothing to do."
+                : `kitshn turns this on by itself about ${when(movesAt)}. You have nothing to do.`}
           </p>
           {missing.map(({ message }) => (
             <p className="panel-note" key={message}>
               {message}
             </p>
           ))}
+          {missing.length > 0 && movesAt !== null && (
+            <p className="muted">It looks again about {when(movesAt)}.</p>
+          )}
+          <div className="ops-row">
+            <Button size="sm" disabled={sending} onClick={() => void set(false)}>
+              Not now, I turn it on myself
+            </Button>
+          </div>
         </>
       );
     }

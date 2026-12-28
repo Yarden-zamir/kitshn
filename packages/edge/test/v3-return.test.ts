@@ -7,6 +7,7 @@ import { appsOn } from "../src/v3/oauth/connections.ts";
 import { awaitsResume, returnedCopy } from "../src/v3/kernel/closed.ts";
 import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
 import { openCopy } from "../src/v3/kernel/copy.ts";
+import { moveNever, movesByItself } from "../src/v3/kernel/identity-move.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph, wholeGraph } from "../src/v3/kernel/graph.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
@@ -917,6 +918,40 @@ describe("a kitshn with data", () => {
     expect(await inside(object, (sql) => awaitsResume(sql))).toBeNull();
   });
 
+  for (const [what, now, then, moves] of [
+    ["keeps a no from after the copy", moveNever, () => {}, false],
+    [
+      "keeps an off that only History knows",
+      (sql) => {
+        store.putMeta(sql, "identity-switch", JSON.stringify({ state: "off" }));
+        const summary = "Turned off combined approvals and trusted devices";
+        const none = { patch: [], undoes: null, undoBlocked: null };
+        store.addChange(sql, { at: Date.now(), member: "ana", summary, ...none });
+      },
+      () => {},
+      false,
+    ],
+    ["keeps the no of the copy", () => {}, moveNever, false],
+    [
+      "forgets the no of the copy where somebody turned them on since",
+      (sql) => store.putMeta(sql, "identity-switch", JSON.stringify({ state: "on" })),
+      moveNever,
+      true,
+    ],
+    ["moves by itself where nobody ever said no", () => {}, () => {}, true],
+  ] as [string, (sql: SqlStorage) => void, (sql: SqlStorage) => void, boolean][])
+    it(`about combined approvals: ${what}`, async () => {
+      const { object } = await running();
+      // The full installation holds something under every key.
+      const nobody = (sql: SqlStorage) =>
+        sql.exec("DELETE FROM meta WHERE key IN ('identity-switch', 'identity-move', 'identity-stays-off')");
+      const older = await fullCopy(true, undefined, (sql) => (nobody(sql), then(sql)));
+      await inside(object, (sql) => (nobody(sql), now(sql)));
+      await install(older.bytes, { replace: true });
+      await evictDurableObject(stub(object));
+      expect(await status(object)).toEqual(DONE);
+      expect(await inside(object, movesByItself)).toBe(moves);
+    });
   it("goes back to its own copy as a whole, and keeps the state of before", async () => {
     const { object } = await running();
     const older = await fullCopy(false, undefined, (sql) => {

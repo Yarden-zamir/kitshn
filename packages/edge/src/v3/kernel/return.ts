@@ -41,6 +41,7 @@ import { identitySwitchedOn } from "./identity-switch.ts";
 import { retireMachine } from "./join.ts";
 import { APPS_KEY } from "../oauth/connections.ts";
 import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";
+import { keepWord, wordOnMove } from "./identity-move.ts";
 import { KEPT_CHOICE } from "./machine-copies.ts";
 import { PAUSE_MODE_KEY } from "./op.ts";
 import { OWNERS_SET_ID } from "./owners.ts";
@@ -250,6 +251,7 @@ export class Returns {
     storage.transactionSync(() => {
       const { sql } = storage;
       const kept = data ? takeAlong(sql) : null;
+      const word = data ? wordOnMove(sql) : null;
       // A domain that somebody added before they found the copy.
       const zones = store.hasTable(sql, "meta") ? store.getMeta(sql, "publishing_zones") : null;
       clear(sql);
@@ -263,6 +265,7 @@ export class Returns {
         store.putMeta(sql, "publishing_zones", zones);
       if (kept !== null) giveBack(sql, kept, before!, now);
       else if (copy.account === this.source.account()) distrustCloudflare(sql, now);
+      keepWord(sql, word);
       if (!checked) sql.exec(`UPDATE "values" SET value = '' WHERE encrypted = 1`);
       // Nobody saw the key of this kitshn yet, only the one of the kitshn that made the copy.
       if (!data && (!checked || given !== own)) store.deleteMeta(sql, RECOVERY_KEY_SEEN);

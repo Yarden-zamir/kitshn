@@ -1155,7 +1155,7 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
     });
   });
 
-/** kitshn changes over by itself, once this one thing is done. */
+/** What to do before kitshn changes over by itself. */
 const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
   approvalsWait
     ? [
@@ -1165,8 +1165,10 @@ const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
           when: "later",
           icon: "key",
           name: "New approvals",
-          text: `kitshn waits with a change. ${approvalsWait}`,
-          detail: "Everything works as before until then. kitshn tries again each day.",
+          text: `${approvalsWait.stops ? "kitshn waits with a change." : "kitshn changes over soon."} ${approvalsWait.text}`,
+          detail: approvalsWait.stops
+            ? "Everything works as before until then. kitshn tries again each day."
+            : "kitshn does not wait for this. But if that passkey fails later, only the installer can turn the new approvals off.",
           facts: [],
           cardId: null,
           fix: { kind: "settings" },

@@ -5,9 +5,12 @@
 //   first alarm ──a day──▶ checks ──copy──▶ start ──▶ (identity-switch) ──▶ on
 //   new kitshn ───────────▶   │
 //                             └── something is missing: the next day again, and it says what
-import { isRecord, type MemberId } from "@kitshn/core";
+import { checkK105, isRecord, type MemberId, type WireId } from "@kitshn/core";
 import { deleteMeta, getMeta, putMeta } from "../db/store.ts";
+import { awaitsResume } from "./closed.ts";
+import { loadGraph } from "./graph.ts";
 import {
+  identitySwitchedOn,
   identitySwitchState,
   moveBlockers,
   offBefore,
@@ -57,6 +60,14 @@ const write = (sql: SqlStorage, move: Move) => putMeta(sql, MOVE_KEY, JSON.strin
 
 /** Somebody turned them off, so kitshn does not turn them on again. Runs in the transaction of that. */
 export const moveNever = (sql: SqlStorage) => putMeta(sql, NO_MOVE_KEY, "1");
+/** What a kitshn knows of this that goes back to a copy of its own, also one from before somebody said it. */
+export const wordOnMove = (sql: SqlStorage): "no" | "on" | null =>
+  identitySwitchedOn(sql) ? "on" : movesByItself(sql) ? null : "no";
+export function keepWord(sql: SqlStorage, word: ReturnType<typeof wordOnMove>): void {
+  if (word === "no") moveNever(sql);
+  // They came on after the "no" of the copy.
+  else if (word === "on") moveAgain(sql);
+}
 /** A person turned them on by hand, so their earlier no is over. */
 export const moveAgain = (sql: SqlStorage) => deleteMeta(sql, NO_MOVE_KEY);
 /** A start of kitshn itself ended without success. */
@@ -93,12 +104,48 @@ const TO_DO: Partial<Record<Missing["code"], string>> = {
   "passkey-policy-unknown":
     "Cloudflare has not answered for days about the passkey login. Look at the API token under Settings, Infrastructure.",
 };
-/** What an owner can do so that kitshn moves, or null. */
-export function moveWaits(sql: SqlStorage, now: number): string | null {
+/** What an owner can do before kitshn moves, or null. `stops`: it waits for that. */
+export function moveWaits(
+  sql: SqlStorage,
+  now: number,
+): { readonly text: string; readonly stops: boolean } | null {
   const move = moveDue(sql) === null ? null : read(sql);
-  if (move === null || "never" in move || !move.missing) return null;
-  const { code, message, since } = move.missing;
-  return code === "passkey-policy-unknown" && now - since < SILENT_MS ? null : (TO_DO[code] ?? message);
+  if (move === null || "never" in move) return null;
+  if (move.missing) {
+    const { code, message, since } = move.missing;
+    return code === "passkey-policy-unknown" && now - since < SILENT_MS
+      ? null
+      : { text: TO_DO[code] ?? message, stops: true };
+  }
+  // Whoever has no other way can turn it off only with the installer, once their passkey does not work.
+  const graph = loadGraph(sql);
+  const open = (_: MemberId, wire: WireId) => graph.wires.get(wire)?.needsPasskey !== true;
+  return checkK105(graph, now).ok && !checkK105(graph, now, open).ok
+    ? {
+        text: "Every full control of kitshn needs a passkey. Give one person control without it.",
+        stops: false,
+      }
+    : null;
+}
+
+/** Who was here before kitshn moved, for one line on their map: `{ at, who }`. */
+export const MOVED_KEY = "identity-moved";
+const TOLD_MS = 28 * MOVE_DAY_MS;
+/** Runs with the end of a start of kitshn itself. A new kitshn had nothing before. */
+export function noteMoved(sql: SqlStorage, now: number): void {
+  const move = read(sql);
+  if (move !== null && "fresh" in move) return;
+  const who = [...loadGraph(sql).members.values()].flatMap((member) =>
+    member.kind === "leaf" && member.verifier === "person" ? [member.id] : [],
+  );
+  putMeta(sql, MOVED_KEY, JSON.stringify({ at: now, who }));
+}
+/** When kitshn moved, for somebody who was here before, within four weeks. */
+export function movedFor(sql: SqlStorage, viewer: MemberId, now: number): number | null {
+  const text = getMeta(sql, MOVED_KEY);
+  if (text === null) return null;
+  const { at, who } = JSON.parse(text) as { at: number; who: string[] };
+  return now - at < TOLD_MS && who.includes(viewer) ? at : null;
 }
 
 /**
@@ -115,8 +162,10 @@ export async function moveByItself(
   const { sql } = source.storage;
   if (identitySwitchState(sql) !== "off") return;
   const before = read(sql);
+  if (before !== null && ("never" in before || before.due > now)) return;
+  // A copy came back. The day begins once an owner looked at it and pressed Resume.
+  if (awaitsResume(sql) !== null) return void (before && deleteMeta(sql, MOVE_KEY));
   if (before === null) return offBefore(sql) ? moveNever(sql) : write(sql, { due: now + MOVE_DAY_MS });
-  if ("never" in before || before.due > now) return;
   // An older version can have run in between, and it does not note an off here.
   if (offBefore(sql)) return moveNever(sql);
   // Whatever goes wrong from here on, also what nobody expects, the next try is later and not at once.

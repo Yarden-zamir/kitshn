@@ -35,7 +35,15 @@ import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/con
 import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
-import { dueOfMove, moveAgain, moveFailed, moveNever, movesByItself } from "./identity-move.ts";
+import {
+  dueOfMove,
+  MOVED_KEY,
+  moveAgain,
+  moveFailed,
+  moveNever,
+  movesByItself,
+  noteMoved,
+} from "./identity-move.ts";
 import { pauseModeOf } from "./op.ts";
 import { endRequests } from "./pause-end.ts";
 import { isPerson } from "./person-gate.ts";
@@ -174,6 +182,7 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
     blockers: current.state === "off" ? [...blockers, ...machineBlockers(source, [])] : blockers,
     offEnds: current.state === "on" ? whatEnds(sql) : [],
     moves: current.state === "off" && movesByItself(sql),
+    movesAt: current.state === "off" && movesByItself(sql) ? dueOfMove(sql) : null,
     suspendedWires: current.state === "off" ? omittedWires(loadGraph(sql)) : 0,
   };
 }
@@ -266,6 +275,7 @@ export function startNow(
   if (identityEnabled(sql) && projectionReady(sql, now)) {
     store(sql, { state: "on", since: now });
     record(sql, member, TURNED_ON, now);
+    if (member === "kitshn") noteMoved(sql, now);
   } else {
     store(sql, { state: "starting", by: member, readyAt });
     record(sql, member, STARTED, now);
@@ -283,8 +293,13 @@ function end(sql: SqlStorage, member: MemberId, summary: string, now: number) {
 function stopNow(sql: SqlStorage, member: MemberId, now: number): boolean {
   const { state } = stored(sql);
   // Also before kitshn moved: whoever says off does not want it tomorrow.
+  const moved = state === "off" && movesByItself(sql);
   moveNever(sql);
-  if (state === "off") return false;
+  if (state === "off") {
+    if (moved) record(sql, member, "Keeps combined approvals and trusted devices off", now);
+    return false;
+  }
+  deleteMeta(sql, MOVED_KEY);
   // Else they would come back with their approvals when somebody turns it on again.
   if (state === "on") endRequests(sql, now, "off");
   const summary = state === "on" ? TURNED_OFF : CANCELLED;
@@ -426,6 +441,8 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
     if (temporary && now < current.readyAt + COMPLETION_GRACE_MS) return;
     storage.transactionSync(() => {
       end(sql, by, `${NOT_ON}${blockers.map((b) => b.message).join(" ")}`, now);
+      // Nobody said no, also when History forgets this start (`offBefore`).
+      deleteMeta(sql, IDENTITY_SWITCH_KEY);
       if (by === "kitshn" && blockers[0]!.code !== "paused") moveFailed(sql, blockers[0]!, now);
     });
   } else {
@@ -433,6 +450,7 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
     storage.transactionSync(() => {
       store(sql, { state: "on", since: now });
       record(sql, by, TURNED_ON, now);
+      if (by === "kitshn") noteMoved(sql, now);
     });
   }
   await source.changed();
@@ -446,6 +464,8 @@ const Status = Schema.Struct({
   blockers: Schema.Array(Blocker),
   /** It is off, and kitshn turns it on by itself. false after somebody turned it off: then only a person does. */
   moves: Schema.Boolean,
+  /** The next try of that. null: kitshn has not planned it yet, or `moves` is false. */
+  movesAt: Schema.NullOr(Schema.Int),
   /** What turning it off ends, one sentence each. Empty unless it is on. */
   offEnds: Schema.Array(Schema.String),
   /** The Wires that grant nothing while this is off, because only combined requirements can enforce them. */

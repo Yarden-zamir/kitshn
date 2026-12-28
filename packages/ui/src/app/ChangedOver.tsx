@@ -1,34 +1,29 @@
-// One line, once, after kitshn changed over to the new approvals. This browser remembers which ones it saw last, so only
-// somebody who knew the old ones reads it, and nobody is asked anything.
+// One line after kitshn changed over to the new approvals by itself. The kernel says for whom and how long
+// (`movedFor`), and each browser remembers that somebody closed it.
 import { useState } from "react";
-import { identityEnabled } from "../lib/identity-enabled.ts";
 import { Button } from "../primitives/Button.tsx";
 
 export const SEEN_KEY = "kitshn.approvals.seen";
 const NEWS = "https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/combined-approvals.md";
 
-const keep = (value: "old" | "new") => {
+function closed(at: number): boolean {
   try {
-    localStorage.setItem(SEEN_KEY, value);
-  } catch {
-    // Without storage there is no line, because nobody could close it for good.
-  }
-};
-function first(on: boolean): boolean {
-  let seen: string | null = null;
-  try {
-    seen = localStorage.getItem(SEEN_KEY);
+    return localStorage.getItem(SEEN_KEY) === String(at);
   } catch {
     return false;
   }
-  if (!on) keep("old");
-  else if (seen === null) keep("new");
-  return on && seen === "old";
+}
+function close(at: number): void {
+  try {
+    localStorage.setItem(SEEN_KEY, String(at));
+  } catch {
+    // Without storage it comes back with the next load, for four weeks.
+  }
 }
 
-export function ChangedOver({ on = identityEnabled() }: { readonly on?: boolean }) {
-  const [shown, setShown] = useState(() => first(on));
-  if (!shown) return null;
+export function ChangedOver({ at }: { readonly at: number }) {
+  const [gone, setGone] = useState(() => closed(at));
+  if (gone) return null;
   return (
     <div className="pause-banner changed-over" role="status">
       <span className="pause-banner-text">
@@ -40,8 +35,8 @@ export function ChangedOver({ on = identityEnabled() }: { readonly on?: boolean 
       <Button
         size="sm"
         onClick={() => {
-          keep("new");
-          setShown(false);
+          close(at);
+          setGone(true);
         }}
       >
         Close

@@ -17,6 +17,7 @@ const off: IdentityStatus = {
   blockers: [],
   suspendedWires: 0,
   moves: false,
+  movesAt: null,
   offEnds: [],
 };
 
@@ -46,7 +47,7 @@ describe("IdentitySwitch", () => {
     expect(set).toHaveBeenLastCalledWith(false, []);
   });
 
-  it("offers nothing to press while kitshn turns it on by itself, and names what it waits for", async () => {
+  it("says when kitshn turns it on by itself and what it waits for, and takes a no", async () => {
     const message = "Update these machines first: pi.";
     const blockers = [
       { code: "old-machines", message },
@@ -56,10 +57,17 @@ describe("IdentitySwitch", () => {
     expect(await screen.findByText("kitshn turns this on by itself once this is done:")).toBeTruthy();
     expect(screen.getByText(message)).toBeTruthy();
     expect(screen.queryByText(/attic/)).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Turn on/ })).toBeNull();
     cleanup();
-    open({ ...off, moves: true, blockers: blockers.slice(1) });
-    expect(await screen.findByText(/You have nothing to do/)).toBeTruthy();
+    const { set } = open({
+      ...off,
+      moves: true,
+      movesAt: Date.now() + 3_600_000,
+      blockers: blockers.slice(1),
+    });
+    expect(await screen.findByText(/by itself about .+ You have nothing to do/)).toBeTruthy();
+    await userEvent.click(await button("Not now, I turn it on myself"));
+    expect(set).toHaveBeenCalledWith(false, []);
   });
 
   it("names what stops the start and offers no way around it", async () => {

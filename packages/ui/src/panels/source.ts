@@ -224,6 +224,8 @@ export interface IdentityStatus {
   readonly suspendedWires: number;
   /** It is off, and kitshn turns it on by itself. */
   readonly moves: boolean;
+  /** The next try of that, or null. */
+  readonly movesAt: number | null;
   /** What turning it off ends, one sentence each. */
   readonly offEnds: readonly string[];
 }
@@ -635,6 +637,7 @@ export const httpPanelsSource: PanelsSource = {
         !(data.state === "starting" ? num : orNull(num))(data.readyAt) ||
         !num(data.suspendedWires) ||
         typeof data.moves !== "boolean" ||
+        !orNull(num)(data.movesAt) ||
         !(Array.isArray(data.offEnds) && data.offEnds.every(str))
       )
         throw new Error("identity.status: bad answer");

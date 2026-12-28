@@ -6,13 +6,19 @@ This guide is for everybody who asks or approves. [What each approval covers](ap
 
 ## How kitshn changes over
 
-You have nothing to do. A new kitshn starts with combined approvals. An older one changes over by itself, about a day after the update:
+You have nothing to do. A new kitshn starts with combined approvals. An older one changes over by itself, about a day after the update. **Settings → Combined approvals & trusted devices** says when.
+
+**If you do not want it yet,** select **Not now, I turn it on myself** there, or **Cancel** during the two minutes of the start. Then it stays off until a person turns it on. After [a copy came back](infrastructure.md#bring-kitshn-back-from-a-copy), the day begins when an owner presses Resume.
+
+This is what kitshn does:
 
 1. It checks that the machines run a current daemon, that the passkey login has the right settings, and that one person controls all of kitshn without an approval.
 2. It keeps a copy of itself, if it has a storage for [copies](infrastructure.md#keep-a-copy-of-kitshn).
-3. It starts. About two minutes later the machines use the new rules, and a line on the map says so once.
+3. It starts. About two minutes later the machines use the new rules, and a line on the map says so to everybody who was here before.
 
-If something is missing, **Health** says what to do, and kitshn tries again the next day. It does not wait for a machine that is offline: its old rules end, and it gets the new ones when it connects.
+If something is missing, **Health** says what to do, and kitshn tries again the next day. It says nothing during a Pause, and moves on within an hour after it. When Cloudflare does not answer, it tries each hour and tells you after two days.
+
+kitshn does not wait for a machine that is offline: its old rules end. If its daemon is old, it gets the update when it connects, and gives nobody access until then.
 
 **What stays:** every share, with the people it asks. A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start.
 
@@ -35,11 +41,13 @@ If the map does not open, or your own share needs a passkey and yours does not w
 curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --interactive
 ```
 
-**kitshn does not turn them on again by itself then,** also not after you cancel a start. The same holds if you did either in an earlier version. Select **Turn on…** in the same section when you want them back. It checks the same things and takes the same two minutes, and you can cancel until then. If a machine is offline, it asks before it continues.
+Without a terminal, it does not ask. Set `KITSHN_APPROVALS_OFF` only for this one run: if it stays set in your shell, each update turns them off again.
+
+**kitshn does not turn them on again by itself then,** also not after you cancel a start or bring back a copy. The same holds if you did it in an earlier version. Select **Turn on…** in the same section when you want them back. It checks the same things and takes the same two minutes, and you can cancel until then. If a machine is offline, it asks before it continues.
 
 ## Use the CLI
 
-Reading the status needs view access to the whole kitshn, and changing it needs control. `moves` says whether kitshn still changes over by itself. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
+Reading the status needs view access to the whole kitshn, and changing it needs control. `moves` says whether kitshn still changes over by itself, and `movesAt` when it tries next. `enabled: false` also stops that. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
 
 ```sh
 kitshn op identity.status

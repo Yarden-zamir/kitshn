@@ -1458,7 +1458,7 @@ export function App({
           />
         )}
         <PageClosures pages={snapshot?.pageClosures ?? []} />
-        {snapshot && <ChangedOver />}
+        {snapshot?.changedOver !== undefined && <ChangedOver at={snapshot.changedOver} />}
         {pauseMode !== "off" && (
           <PauseBanner mode={pauseMode} returned={cameBack} mayResume={mayPause} onOpen={openResume} />
         )}
