@@ -223,6 +223,17 @@ function lockFiles(mirror: string): string[] {
   ];
 }
 
+/** Whether each branch and tag is in `packed-refs`: a fetch writes each one that is new or moved as a file of its own. */
+function refsArePacked(mirror: string) {
+  try {
+    return readdirSync(join(mirror, "refs"), { recursive: true, withFileTypes: true }).every((entry) =>
+      entry.isDirectory(),
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Runs `work` in a new checkout, with the hash of its commit. Throws `CommitRefused`, or why git failed. */
 export type Checkouts = <T>(
   request: CheckoutRequest,
@@ -532,7 +543,8 @@ export function checkouts({
         );
       goOn();
       // One file for all refs, which the checkout gets as a copy.
-      await ok(["pack-refs", "--all"], "kitshn could not read the branches of the repository.");
+      if (!refsArePacked(mirror))
+        await ok(["pack-refs", "--all"], "kitshn could not read the branches of the repository.");
       mkdirSync(root, { recursive: true, mode: 0o700 });
       const made = mkdtempSync(join(root, "r-"));
       try {
