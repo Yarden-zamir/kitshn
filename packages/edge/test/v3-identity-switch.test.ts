@@ -221,6 +221,8 @@ async function fixture(object: object, state: DurableObjectState) {
         {
           method: "POST",
           body: JSON.stringify(input),
+          // An owner turns it off on the map.
+          ...(name === "identity.set" ? { headers: { origin } } : {}),
         },
         age,
       )

@@ -4,11 +4,13 @@ import { describe, expect, vi } from "vitest";
 import { getMeta, putCard, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
-import { type Fixture, HOUR, TWO, both, machineOf, scenario } from "./two-approvals.ts";
+import { type Answer, type Fixture, HOUR, TWO, both, machineOf, origin, scenario } from "./two-approvals.ts";
 
 const KEY = "identity-switch";
+const turnOff = async (f: Fixture, headers: Record<string, string>) =>
+  (await f.post("owner", "/op/identity.set", JSON.stringify({ enabled: false }), headers)).json<Answer>();
 const off = async (f: Fixture) => {
-  expect(await f.op("owner", "identity.set", { enabled: false })).toMatchObject({ ok: true });
+  expect(await turnOff(f, { origin })).toMatchObject({ ok: true });
   expect(JSON.parse(getMeta(f.sql, KEY)!)).toMatchObject({ state: "off" });
   f.flags.enabled = false;
   f.changed();
@@ -105,6 +107,18 @@ describe("off", () => {
     await on(f);
     await off(f);
     expect(await f.op("bot", "ask.read", { askId })).toMatchObject({ ok: true, data: { state: "pending" } });
+  });
+  scenario("sends a person on the command line to the page, and changes nothing", async (f) => {
+    shared(f);
+    await rename(f);
+    const { error } = await turnOff(f, {});
+    expect(error?.message).toContain("That page names what ends first.");
+    expect(JSON.parse(getMeta(f.sql, KEY)!)).toMatchObject({ state: "on" });
+    expect(f.requests()).toEqual([null]);
+    // An agent with full control has no such page.
+    f.grant("kitshn", "bot", { id: "bots" });
+    f.changed();
+    expect(await f.op("bot", "identity.set", { enabled: false })).toMatchObject({ ok: true });
   });
   scenario("works during a Pause", async (f) => {
     shared(f);

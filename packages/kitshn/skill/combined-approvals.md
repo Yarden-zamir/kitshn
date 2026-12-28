@@ -37,12 +37,11 @@ Select **Turn off…** in the same section. It takes effect at once and also wor
 
 ## Use the CLI
 
-Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking.
+Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
 
 ```sh
 kitshn op identity.status
 kitshn op identity.set '{"enabled":true}'
-kitshn op identity.set '{"enabled":false}'
 ```
 
 To start while machines are offline, name each one: `"acceptOffline":["<machine card id>"]`. `identity.status` lists them. A machine that drops later needs its own consent. After a start, read `identity.status` until `state` is `on`.

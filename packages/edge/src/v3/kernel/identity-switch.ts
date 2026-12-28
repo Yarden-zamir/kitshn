@@ -37,6 +37,7 @@ import { beginProjectionDrain, projectionReady } from "./external-projection.ts"
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 import { endRequests } from "./pause-end.ts";
+import { isPerson } from "./person-gate.ts";
 
 /** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
 export const COMPLETION_GRACE_MS = 15 * 60 * 1000;
@@ -376,6 +377,15 @@ const Status = Schema.Struct({
 });
 export type IdentityStatus = typeof Status.Type;
 
+/** It ends things for good, and only the page names them before. An agent never had such a page. */
+function offOnPage(sql: SqlStorage, enabled: boolean, { memberId, from }: OpContext["caller"]) {
+  if (!enabled && from !== "browser" && stored(sql).state === "on" && isPerson(loadGraph(sql), memberId))
+    throw new PluginError(
+      "refused",
+      "This ends every open request and what people approved, for good. Turn it off on the map: Settings, Combined approvals & trusted devices. That page names what ends first. Nothing changed.",
+    );
+}
+
 export function identityPlugin(source: IdentitySwitchSource): Plugin {
   const onTopRoom = (level: "view" | "control") => [{ ...roomTarget(KITSHN_ROOM_ID), level }];
   return {
@@ -420,6 +430,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         oneTimeReview: ({ enabled, acceptOffline = [] }) => consequences(source, enabled, acceptOffline),
         // The start proves that the passkey login works for a person, before anything depends on it.
         personPasskey: ({ enabled }) => enabled,
+        ready: async ({ enabled }, caller) => offOnPage(source.storage.sql, enabled, caller),
         beforeAsk({ enabled, acceptOffline = [] }) {
           const { cards } = loadGraph(source.storage.sql);
           const unknown = acceptOffline.filter((id) => {
@@ -434,6 +445,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         },
         async run(context, { enabled, acceptOffline = [] }) {
           const { caller, now } = context;
+          offOnPage(source.storage.sql, enabled, caller);
           if (!enabled) await stop(source, caller.memberId, now);
           else await start(source, context, acceptOffline);
           return identityStatus(source, Date.now());
