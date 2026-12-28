@@ -39,7 +39,7 @@ async function open(name: string, more: Partial<ActiveConfig> = {}) {
         redirect: "manual",
         headers: {
           ...(who.includes("@")
-            ? { cookie: `CF_Authorization=${await accessToken(aud, { email: who })}` }
+            ? { cookie: `__Host-kitshn-login-token=${await accessToken(aud, { email: who })}` }
             : { "cf-connecting-ip": who }),
           origin: `https://${host}`,
           "x-kitshn-requested": "1",
