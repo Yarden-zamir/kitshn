@@ -29,7 +29,6 @@ import {
 import { tracks } from "../src/v3/kernel/commands.ts";
 import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
 import { contracts } from "./operations.ts";
-import { HOST_COMMAND_OPS } from "../src/v3/kernel/connect.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
 
 const { registry, edge, adapters, all } = contracts({} as never);
@@ -145,7 +144,7 @@ for (const [name, op] of entries) {
   const contract = Object.hasOwn(edge, name) ? edge[name] : undefined;
   const own = "level" in op ? [{ targetKind: "card", targetId: "card", level: op.level }] : [];
   if (
-    HOST_COMMAND_OPS.has(name) ||
+    "onHost" in op ||
     contract?.requirementOps ||
     (contract && !isDeepStrictEqual(contract.requires({ cardId: "card" }), own))
   )
