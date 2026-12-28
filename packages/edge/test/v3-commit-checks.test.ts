@@ -960,6 +960,7 @@ describe("a build that runs once at a time on each machine", () => {
     sends(object, "pull_request", {
       action: commit === 1 ? "opened" : "synchronize",
       number,
+      sender: { login: "ann" },
       pull_request: {
         number,
         title: "Change",
