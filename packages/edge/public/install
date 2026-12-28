@@ -138,7 +138,7 @@ if [ "$(command -v curl)" != curl ]; then
     for word do
       shift
       case "$flag$word" in
-      "-HAuthorization: "*)
+      "-HAuthorization: "* | "-Hx-kitshn-check-key: "*)
         printf '%s\n' "$word" | sed 's/[\\"]/\\&/g; s/^/header = "/; s/$/"/' >"$WORK/authorization"
         set -- "$@" -K "$WORK/authorization"
         flag=""
@@ -1560,7 +1560,7 @@ fi
 binding_type() { printf '%s' "$settings" | jq -r --arg n "$1" '[.bindings[]? | select(.name == $n) | .type][0] // empty'; }
 # The upload keeps the secret_text bindings, and an operator may set the variables below as secrets.
 # A plain_text binding of the same name would clash, so bind updates such a secret instead.
-PLAIN='[]'
+: >"$WORK/plain"
 : >"$WORK/secrets"
 : >"$WORK/stored"
 # secret NAME CHANGE: the secret NAME gets the text on stdin with the upload. CHANGE says so once it is there. A secret
@@ -1569,12 +1569,13 @@ secret() {
   jq -Rsc --arg n "$1" '{type: "secret_text", name: $n, text: .}' >>"$WORK/secrets" || die "cannot write to $WORK."
   printf '%s\n' "$2" >>"$WORK/stored"
 }
-# bind NAME VALUE: the variable NAME of the Worker, as plain_text or as an update of its secret.
+# bind NAME VALUE: the variable NAME of the Worker, as plain_text or as an update of its secret. Some of these values are
+# keys too, so none is an argument of jq.
 bind() {
   if [ "$(binding_type "$1")" = secret_text ]; then
     printf '%s' "$2" | secret "$1" "updated the Worker secret $1"
   else
-    PLAIN=$(printf '%s' "$PLAIN" | jq -c --arg n "$1" --arg t "$2" '. + [{type: "plain_text", name: $n, text: $t}]')
+    printf '%s' "$2" | jq -Rsc --arg n "$1" '{type: "plain_text", name: $n, text: .}' >>"$WORK/plain" || die "cannot write to $WORK."
   fi
 }
 # switch NAME SET VALUE DEFAULT: the 0/1 variable NAME. VALUE wins when SET is not empty. Else the running Worker keeps
@@ -1646,7 +1647,7 @@ fi
 # this copy outside Cloudflare; without it nobody can read the backups.
 # It is made only on request and only for a terminal, so the owner saves it and it never lands in a log file.
 # `sh -x` (which traces the key to stderr) or a terminal recorder is the owner's own choice; the script cannot see it.
-backup_flag=$(printf '%s' "$PLAIN" | jq -r '[.[] | select(.name == "KITSHN_V3_BACKUP") | .text][0] // empty')
+backup_flag=$(jq -rs '[.[] | select(.name == "KITSHN_V3_BACKUP") | .text][0] // empty' "$WORK/plain")
 backup_key=""
 if has_secret KITSHN_BACKUP_KEY; then
   kept "Worker secret KITSHN_BACKUP_KEY (K-1815)"
@@ -1666,13 +1667,14 @@ else
 fi
 # run_worker_first: the offline routes of live sites (K-1108) need the Worker before the map's assets.
 # html_handling none: the v3 Worker serves /ask.html for /ask/<askId>; the default would redirect it to /ask.
-metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --argjson migrations "$migrations" \
+printf '%s' "$assets_jwt" >"$WORK/jwt" || die "cannot write to $WORK."
+metadata=$(jq -nc --rawfile jwt "$WORK/jwt" --arg date "$COMPATIBILITY_DATE" --argjson migrations "$migrations" \
   --arg host "$KITSHN_HOST" --arg old_host "$KITSHN_OLD_HOST" --arg team "$TEAM" --arg admin_aud "$ADMIN_AUD" --arg connect_aud "$CONNECT_AUD" --arg agent_aud "$AGENT_AUD" --arg device_aud "$DEVICE_AUD" \
   --arg owners "$KITSHN_OWNER_EMAILS" --arg account "$ACCOUNT" \
   --arg zone "$ZONE" --arg zone_name "$ZONE_NAME" --arg zones "$ZONES_JSON" --arg deployers "$DEPLOY_OWNER_IDS" \
   --arg version "$(cat "$WORK/bundle/version")" --arg r2 "$R2" --arg pages_login "$PAGES_LOGIN_AUD" \
   --arg pages_passkey "$PAGES_PASSKEY_AUD" --arg files_login "$FILES_LOGIN_AUD" --arg files_passkey "$FILES_PASSKEY_AUD" \
-  --argjson plain "$PLAIN" --slurpfile secrets "$WORK/secrets" '
+  --slurpfile plain "$WORK/plain" --slurpfile secrets "$WORK/secrets" '
   {
     main_module: "worker.js",
     # K-1806: the kitshn Worker logs to Workers Logs too, so its alarm runs can be searched and timed.

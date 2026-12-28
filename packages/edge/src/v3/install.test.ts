@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -50,7 +51,10 @@ interface Binding {
  * makes the result of a new application, policy or login page from the request body as Cloudflare does.
  */
 const FAKE_CURL = `#!/bin/sh
-case "$*" in *Bearer*) echo "$*" >>"$FAKE_DIR/arguments" ;; esac
+if [ -n "$REAL_PATH" ]; then
+  printf '%s\\n' "curl $*" >>"$FAKE_DIR/programs"
+  PATH=$REAL_PATH
+fi
 out="" code="" url="" method=GET body=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -103,25 +107,47 @@ if [ -n "$out" ]; then printf '%s' "$answer" >"$out"; else printf '%s' "$answer"
 [ -z "$code" ] || printf '%s' "$(printf '%s' "$answer" | jq -r '.httpStatus // 200')"
 `;
 
+/** Stands for each other program on the PATH: it writes down its arguments, then becomes the real one. */
+const LOGGED_PROGRAM = `#!/bin/sh
+printf '%s\\n' "\${0##*/} $*" >>"$FAKE_DIR/programs"
+PATH=$REAL_PATH
+exec "\${0##*/}" "$@"
+`;
+/** A folder with a `LOGGED_PROGRAM` for every program that this computer has, so no new one gets past the log. */
+function loggedPrograms(dir: string, path: string) {
+  const folder = join(dir, "programs-of-the-path");
+  mkdirSync(folder);
+  const program = join(dir, "logged");
+  writeFileSync(program, LOGGED_PROGRAM, { mode: 0o755 });
+  const names = new Set(path.split(":").flatMap((each) => (existsSync(each) ? readdirSync(each) : [])));
+  names.delete("curl");
+  for (const name of names) symlinkSync(program, join(folder, name));
+  symlinkSync(join(dir, "curl"), join(folder, "curl"));
+  return folder;
+}
+
 /** Runs the whole bootstrap against the fake Cloudflare and a minimal bundle. */
 function bootstrap(
   routes: object,
   env: Record<string, string> = {},
   terminal?: string,
   mode = "--interactive",
+  /** Writes the arguments of every program down, for the result `programs`. */
+  logged = false,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-install-"));
   try {
     writeFileSync(join(dir, "curl"), FAKE_CURL);
     chmodSync(join(dir, "curl"), 0o755);
     writeFileSync(join(dir, "routes.json"), JSON.stringify(routes));
-    for (const log of ["calls", "headers", "arguments"]) writeFileSync(join(dir, log), "");
+    for (const log of ["calls", "headers", "programs"]) writeFileSync(join(dir, log), "");
     const bundle = join(dir, "bundle");
     mkdirSync(bundle);
     writeFileSync(join(bundle, "version"), "test-version");
     writeFileSync(join(bundle, "assets.json"), "{}");
     writeFileSync(join(bundle, "worker.js"), "export default {};");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
+    const path = process.env["PATH"] ?? "";
     const args = [installPath];
     if (terminal !== undefined) {
       // Keep stdin for the piped script. Replace only the terminal device and record echo changes.
@@ -132,15 +158,18 @@ function bootstrap(
       args.splice(0, 1, "-s", "--", mode);
       writeFileSync(join(dir, "modes"), "");
     }
-    const run = spawnSync("sh", args, {
+    // The shell by its own path, because a logged one would go on with the real programs.
+    const run = spawnSync("/bin/sh", args, {
       input:
         terminal === undefined
           ? undefined
           : readFileSync(installPath, "utf8").replaceAll("/dev/tty", '"$FAKE_DIR/tty"'),
       encoding: "utf8",
       env: {
-        PATH: `${dir}:${process.env["PATH"] ?? ""}`,
+        ...(logged ? { PATH: loggedPrograms(dir, path), REAL_PATH: path } : { PATH: `${dir}:${path}` }),
         FAKE_DIR: dir,
+        // Nothing listens there, so a real curl reaches nobody.
+        HTTPS_PROXY: "http://127.0.0.1:9",
         CLOUDFLARE_API_TOKEN: "token",
         KITSHN_HOST: HOST,
         KITSHN_OWNER_EMAILS: "owner@example.com",
@@ -168,11 +197,11 @@ function bootstrap(
       calls
         .filter((call) => call.method === method && call.path === path)
         .map(({ body }) => JSON.parse(body) as unknown);
-    const [headers, inArguments] = ["headers", "arguments"].map((log) =>
+    const [headers = "", programs = ""] = ["headers", "programs"].map((log) =>
       readFileSync(join(dir, log), "utf8"),
     );
     const modes = terminal === undefined ? "" : readFileSync(join(dir, "modes"), "utf8");
-    return { run, calls, metadata, plain, secrets, bodies, modes, headers, inArguments };
+    return { run, calls, metadata, plain, secrets, bodies, modes, headers, programs };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -819,7 +848,7 @@ daily_wake /x || echo note; echo end; cat "$WORK/put" 2>/dev/null || true`,
 });
 
 describe("the bootstrap on a new account (K-1201)", () => {
-  const { run, calls, metadata, plain, secrets, bodies, headers, inArguments } = bootstrap(freshRoutes);
+  const { run, calls, metadata, plain, secrets, bodies } = bootstrap(freshRoutes);
   const created = bodies("POST", "/accounts/acc/access/apps") as Array<{
     domain: string;
     session_duration: string;
@@ -831,14 +860,6 @@ describe("the bootstrap on a new account (K-1201)", () => {
   it("finishes", () => {
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain(`Installed kitshn test-version at https://${HOST}`);
-  });
-
-  it("hands every credential to curl in a file, and none as an argument", () => {
-    expect(inArguments).toBe("");
-    const api = calls.filter(({ path }) => path.startsWith("/"));
-    const sent = headers!.split("\n").filter((line) => line === 'header = "Authorization: Bearer token"');
-    expect(sent.length).toBeGreaterThan(20);
-    expect(sent.length).toBeLessThanOrEqual(api.length);
   });
 
   it("lets the Owner circle and machine service tokens through the admin application", () => {
@@ -1009,6 +1030,85 @@ it("an installer that only binds the Worker version keeps a reused daemon curren
  * error in one program stops the installer after its first changes. `KITSHN_OLDEST_JQ` is a folder with jq 1.6. It
  * starts slowly, so only whole runs of the installer use it.
  */
+describe("the arguments of the programs that the installer starts", { timeout: 120_000 }, () => {
+  // Each stands for one secret, so a failure says which one it is.
+  const given = {
+    CLOUDFLARE_API_TOKEN: "secret-cloudflare-token-0001",
+    KITSHN_STORES_KEY: "secret-stores-key-of-32-characters-0003",
+  };
+  const upload = "secret-upload-jwt-0004";
+  const withUpload = <R extends object>(routes: R) => ({
+    ...routes,
+    "POST /accounts/acc/workers/scripts/kitshn/assets-upload-session": ok({ jwt: upload, buckets: [] }),
+  });
+  const run = (routes: object, env: Record<string, string>) =>
+    bootstrap(withUpload(routes), { ...given, ...env }, undefined, undefined, true);
+
+  it("hold no secret on a new account, and the secrets arrive where they belong", () => {
+    const { run: result, programs, headers, metadata, secrets, plain } = run(freshRoutes, {});
+    expect(result.status, result.stderr).toBe(0);
+    const made = plain.get("KITSHN_CHECK_KEY")!;
+    expect(made).toHaveLength(44);
+    for (const secret of [...Object.values(given), upload, made]) expect(programs).not.toContain(secret);
+    // The log sees every program: those of the script, and curl.
+    for (const name of ["jq", "tar", "mktemp", "base64", "curl"])
+      expect(programs).toMatch(new RegExp(`^${name} `, "m"));
+    expect(headers).toContain(`header = "Authorization: Bearer ${given.CLOUDFLARE_API_TOKEN}"`);
+    expect(metadata).toMatchObject({ assets: { jwt: upload } });
+    expect(new Map(secrets.map(({ name, text }) => [name, text])).get("KITSHN_STORES_KEY")).toBe(
+      given.KITSHN_STORES_KEY,
+    );
+  });
+
+  it("hold no secret of a new GitHub login", () => {
+    const secret = "secret-github-client-0002";
+    // The fake account never lists the new login, so the script stops right after it.
+    const { programs, bodies } = run(freshRoutes, {
+      KITSHN_GITHUB_CLIENT_ID: "client",
+      KITSHN_GITHUB_CLIENT_SECRET: secret,
+    });
+    expect(bodies("POST", "/accounts/acc/access/identity_providers")).toContainEqual(
+      expect.objectContaining({ config: { client_id: "client", client_secret: secret } }),
+    );
+    expect(programs).not.toContain(secret);
+  });
+
+  it("hold no secret in an update, which also asks the version that runs", () => {
+    const version = "11111111-2222-3333-4444-555555555555";
+    const routes = {
+      ...migratedRoutes,
+      "GET /accounts/acc/workers/scripts/kitshn/deployments": ok({
+        deployments: [{ versions: [{ version_id: version, percentage: 100 }] }],
+      }),
+      [`GET https://${HOST}/deploy/check`]: {
+        worker: version,
+        kernel: version,
+        map: true,
+        files: true,
+        alarm: true,
+        connected: 0,
+        reached: 0,
+        reads: 21,
+        pages: [],
+      },
+    };
+    const {
+      run: result,
+      programs,
+      headers,
+      plain,
+    } = run(routes, {
+      KITSHN_SET_TOKEN: "1",
+      KITSHN_SET_STORES_KEY: "1",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    for (const secret of [...Object.values(given), upload, checkKey.text])
+      expect(programs).not.toContain(secret);
+    expect(headers).toContain(`header = "x-kitshn-check-key: ${checkKey.text}"`);
+    expect(plain.get("KITSHN_CHECK_KEY")).toBe(checkKey.text);
+  });
+});
+
 describe("the oldest jq that the installer supports", () => {
   const oldest = process.env["KITSHN_OLDEST_JQ"];
   afterEach(() => vi.unstubAllEnvs());
