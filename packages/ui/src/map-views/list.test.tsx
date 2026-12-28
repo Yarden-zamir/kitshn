@@ -27,7 +27,9 @@ const roomOf = (id: string) => row(id).closest("section")!.getAttribute("aria-la
 const line = (id: string) => row(id).querySelector(".list-line")?.textContent ?? "";
 const dot = (id: string) => row(id).querySelector(".list-led")?.className ?? "";
 const picked = () =>
-  [...document.querySelectorAll<HTMLElement>('.list-view [aria-pressed="true"]')].map((el) => el.dataset["card"]);
+  [...document.querySelectorAll<HTMLElement>('.list-view [aria-pressed="true"]')].map(
+    (el) => el.dataset["card"],
+  );
 
 describe("the switch", () => {
   it("shows the Rooms as Map or List, and keeps the choice on this device", async () => {
@@ -63,7 +65,9 @@ describe("what a card says", () => {
   it("shows a waiting move where the card is and where it goes, with the request behind both", async () => {
     await renderApp();
     const games = within(await room("Games"));
-    expect(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }).textContent).toContain("Sites");
+    expect(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }).textContent).toContain(
+      "Sites",
+    );
     await userEvent.click(games.getByRole("button", { name: /^Moves to Sites.*: open the request$/ }));
     expect(await screen.findByRole("dialog", { name: "Pending move" })).toBeTruthy();
   });
@@ -72,7 +76,9 @@ describe("what a card says", () => {
 describe("Rooms", () => {
   it("fold, and stay folded after a reload", async () => {
     await renderApp();
-    await userEvent.click(within(await room("Games")).getByRole("button", { name: /^Games/, expanded: true }));
+    await userEvent.click(
+      within(await room("Games")).getByRole("button", { name: /^Games/, expanded: true }),
+    );
     expect(row("minecraft")).toBeNull();
     cleanup();
     await renderApp();

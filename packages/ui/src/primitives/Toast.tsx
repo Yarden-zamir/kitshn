@@ -6,7 +6,10 @@ export interface ToastProps {
   readonly children: ReactNode;
   readonly action?: { readonly label: string; readonly onClick: () => void } | undefined;
   readonly onDismiss?: (() => void) | undefined;
-  /** Give each message its own `key`. It leaves by itself after a while, but never under the pointer or the focus, and not while `held`. */
+  /**
+   * The message leaves by itself after a while, but never under the pointer or the focus, and not while `held`. Give each
+   * message its own `key`, so its time starts new.
+   */
   readonly fades?: boolean;
   readonly held?: boolean;
 }

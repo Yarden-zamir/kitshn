@@ -16,6 +16,7 @@ import {
   type Room,
   type RoomId,
   type Target,
+  VIEW_CONTRACT,
   type ViewAnswer,
   type ViewProps,
   type ViewRequest,
@@ -35,6 +36,7 @@ import {
 import type { AskAnswer, AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import type { MovingRequest } from "../ask/use-identity.ts";
+import { useUiPrefs } from "../lib/prefs.ts";
 import { useHold } from "../lib/reload.ts";
 import { useMachineBadges } from "../panels/Connection.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -60,13 +62,12 @@ import { checksAddress } from "../rooms/site-face.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import { moveCards, undoable, type MoveOptions, type useRooms } from "../rooms/store.ts";
 import type { NewShare } from "../rooms/WireEditor.tsx";
-import type { Issue } from "../views/health.ts";
-import type { StoresSource } from "../viewers/stores.ts";
-import { useUiPrefs } from "../lib/prefs.ts";
 import { useEnvAnswers, useEnvRound, type EnvChecks } from "../rooms/use-env-checks.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
-import { useOutsideDrop, type OutsideDropHandlers } from "./outside-drop.tsx";
+import type { StoresSource } from "../viewers/stores.ts";
+import type { Issue } from "../views/health.ts";
 import { useCovered, type Covered } from "./covered.ts";
+import { useOutsideDrop, type OutsideDropHandlers } from "./outside-drop.tsx";
 import { roomsAndCards, searchOf } from "./state.ts";
 
 const media = (query: string) => ({
@@ -84,6 +85,22 @@ export const usePhone = () => useSyncExternalStore(PHONE.subscribe, PHONE.now);
 /** A phone by its kind, also when somebody turns it: a finger on a small screen. */
 export const isPhoneDevice = () =>
   TOUCH.now() && Math.min(window.screen.width, window.screen.height) <= MOBILE_BREAKPOINT;
+
+const DARK = media("(prefers-color-scheme: dark)");
+/** The theme of the page as it shows now: the choice of the viewer, else that of the system. */
+const isDark = () => {
+  const chosen = document.documentElement.dataset["theme"];
+  return chosen === undefined ? DARK.now() : chosen === "dark";
+};
+const onTheme = (onChange: () => void) => {
+  const chosen = new MutationObserver(onChange);
+  chosen.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+  const end = DARK.subscribe(onChange);
+  return () => {
+    chosen.disconnect();
+    end();
+  };
+};
 
 /** What the page gives the frame, for every view. */
 export interface FrameFacts {
@@ -142,7 +159,8 @@ export interface FrameFacts {
   /** One passive read for store connectors and env badges. */
   readonly checkMany?: StoresSource["checkMany"];
   readonly onNewRoom?: () => void;
-  readonly onNewCard?: () => void;
+  /** Opens the dialog of a new card, for this Room or for one that the dialog proposes. */
+  readonly onNewCard?: (roomId: RoomId | null) => void;
   readonly onClearSearch?: () => void;
   /** Opens the History on one card or Room ("View history" in their menus). */
   readonly onOpenHistory?: (init: { readonly cardId?: CardId; readonly roomId?: RoomId }) => void;
@@ -160,7 +178,7 @@ export interface Renaming {
   readonly inline: boolean;
 }
 
-/** What the Map puts into the menu of a Room or Folder. Another view has no zoom, no window and no tile sizes. */
+/** What the Map puts into the menu of a Room or Folder. Another view has no names to edit in place, windows or tiles. */
 export interface MapMenuExtras {
   readonly renameInline?: boolean;
   readonly window?: { readonly open: boolean; readonly toggle: () => void; readonly close: () => void };
@@ -219,7 +237,7 @@ const NO_CHECKS: EnvChecks = new Map();
 const NOT_COVERED: Covered = { right: 0, bottom: 0 };
 const NOWHERE = { roomId: null, turn: 0 } as const;
 
-/** Keeps a menu that a view opens inside the view, whatever spot it names. */
+/** Keeps a menu on the page, whatever spot a view names. */
 const inside = ({ x, y }: MenuAnchor): MenuAnchor => ({
   x: Number.isFinite(x) ? Math.max(0, Math.min(x, window.innerWidth)) : 0,
   y: Number.isFinite(y) ? Math.max(0, Math.min(y, window.innerHeight)) : 0,
@@ -260,6 +278,7 @@ export function useViewFrame(
   const narrow = usePhone();
   const touch = useSyncExternalStore(TOUCH.subscribe, TOUCH.now);
   const stillness = useSyncExternalStore(STILL.subscribe, STILL.now);
+  const dark = useSyncExternalStore(onTheme, isDark);
   const issues = facts.issues ?? NO_ISSUES;
   const drawn = useMemo(
     () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, machines, issues, checks }),
@@ -281,14 +300,14 @@ export function useViewFrame(
     [graph, spotlight, shown.roomId, shown.turn],
   );
   const state: ViewState = {
-    contract: 1,
+    contract: VIEW_CONTRACT,
     ...drawn,
     selected,
     openCard: facts.openCard ?? null,
     search,
     show,
     paused: snapshot.pauseMode === "off" ? null : snapshot.pauseMode === "pause" ? "pause" : "lockdown",
-    look: { dark: isDark(), phone: narrow || isPhoneDevice(), touch, stillness, covered },
+    look: { dark, phone: narrow || isPhoneDevice(), touch, stillness, covered },
   };
 
   // --- moves ------------------------------------------------------------------------------------------------
@@ -367,7 +386,7 @@ export function useViewFrame(
     setRenaming(null);
     if (name === "" || name === original) return;
     if (currentName(target) !== original) {
-      store.setNotice("The name changed or disappeared. Check the map and try again.");
+      store.setNotice("The name changed or disappeared. Look at it again and try once more.");
       return;
     }
     const call = checkedRename(target, name);
@@ -599,7 +618,7 @@ export function useViewFrame(
         }
         if (!facts.onRunAction) return "refused";
         facts.onRunAction(card, main.name);
-        return main.gate === "none" ? "done" : "waits";
+        return "done";
       }
       case "move-cards": {
         const cards = request.cardIds.flatMap((id) => graph.cards.get(id) ?? []);
@@ -609,6 +628,8 @@ export function useViewFrame(
       }
       case "choose-room":
         if (!request.cardIds.some((id) => graph.cards.has(id))) return "refused";
+        // The list opens once: a second request takes the place of the first.
+        moving?.chosen?.("refused");
         return new Promise((chosen) => setMoving({ cardIds: request.cardIds, chosen }));
       case "move-folder": {
         const folder = graph.rooms.get(request.folderId);
@@ -651,10 +672,17 @@ export function useViewFrame(
         }
         const room = graph.rooms.get(request.of.roomId);
         if (!room) return "refused";
+        const here: MenuItem[] = facts.onNewCard
+          ? [{ id: "new", label: "New card here", onSelect: () => facts.onNewCard?.(room.id) }]
+          : [];
         setMenu(
           room.parentRoomId === null
-            ? { label: `Room ${room.name} actions`, items: roomItems(room), anchor }
-            : { label: `Folder ${room.name} actions`, items: folderItems(room, anchor), anchor },
+            ? { label: `Room ${room.name} actions`, items: [...here, ...roomItems(room)], anchor }
+            : {
+                label: `Folder ${room.name} actions`,
+                items: [...here, ...folderItems(room, anchor)],
+                anchor,
+              },
         );
         return "done";
       }
@@ -664,7 +692,9 @@ export function useViewFrame(
           if (!room || room.parentRoomId !== null) return "refused";
           return (await newFolder(room.id)).ok ? "done" : "refused";
         }
-        (request.what === "room" ? facts.onNewRoom : facts.onNewCard)?.();
+        if (request.roomId !== null && !graph.rooms.has(request.roomId)) return "refused";
+        if (request.what === "room") facts.onNewRoom?.();
+        else facts.onNewCard?.(request.roomId);
         return "done";
       case "open-request":
         if (!pending.some((move) => move.ask.id === request.askId)) return "refused";
@@ -805,17 +835,12 @@ export function useViewFrame(
       folderItems,
       openCardMenu: (cardId, anchor) => setCardMenu({ cardId, anchor }),
       openMenu: setMenu,
-      busy: renaming !== null || moving !== null,
+      // A card can go while its list of Rooms is open, and then nothing is open any more.
+      busy: renaming !== null || movingCards.length > 0,
       dropRoom: outside.dropRoom,
       dropHandlers: outside.handlers,
     },
   };
-}
-
-/** The theme of the page as it shows now: the choice of the viewer, else that of the system. */
-function isDark(): boolean {
-  const chosen = document.documentElement.dataset["theme"];
-  return chosen === undefined ? window.matchMedia("(prefers-color-scheme: dark)").matches : chosen === "dark";
 }
 
 /** A view that knows only the contract, such as the List, with all that the frame shows over it. */

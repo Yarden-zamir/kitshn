@@ -56,7 +56,7 @@ const HEALTH_WORD: Readonly<Record<ViewHealth, string>> = {
 const colorOf = (room: ViewRoom): CSSProperties =>
   room.color === null ? {} : ({ "--rc": `var(${ROOM_COLORS[room.color]})` } as CSSProperties);
 /** Not a Room, Folder or card that this tab makes just now: nobody can open or move that one yet. */
-const isMade = (id: string) => !id.startsWith("pending:");
+const exists = (id: string) => !id.startsWith("pending:");
 
 interface Kept {
   readonly folded: ReadonlySet<string>;
@@ -84,9 +84,9 @@ const toggled = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> => {
   if (!next.delete(value)) next.add(value);
   return next;
 };
-const with_ = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> =>
+const including = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> =>
   set.has(value) ? set : new Set([...set, value]);
-const without = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> =>
+const excluding = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> =>
   set.has(value) ? new Set([...set].filter((each) => each !== value)) : set;
 
 /** Scrolls `inner` into the part of its scrollers that shows. Never the page: that pushes the topbar off a phone. */
@@ -215,16 +215,14 @@ interface RowProps {
 const Row = memo(function Row(props: RowProps) {
   const { card, acts, find, picked, picking, saysPicked, open, lifted, to } = props;
   const { pending, main } = card;
-  const made = isMade(card.id);
-  const line = card.line === "" && card.on !== null ? `on ${card.on.name}` : card.line;
-  const withPlace =
-    card.on !== null && card.health !== "problem" && card.health !== "attention" && line === card.kind
-      ? `on ${card.on.name}`
-      : line;
+  const real = exists(card.id);
+  // Where it runs says more than what it is, which its icon shows.
+  const line =
+    card.on !== null && (card.line === "" || card.line === card.kind) ? `on ${card.on.name}` : card.line;
   const words = [
     card.kind,
     HEALTH_WORD[card.health],
-    withPlace === card.kind ? "" : withPlace,
+    line === card.kind ? "" : line,
     pending?.label,
     card.running?.label,
     card.isPublic ? "public" : "",
@@ -237,7 +235,7 @@ const Row = memo(function Row(props: RowProps) {
         open && "open",
         card.isAlone && "alone",
         lifted && "lifted",
-        !made && "coming",
+        !real && "coming",
       )}
       onContextMenu={(event) => acts.menu(card, event)}
     >
@@ -248,7 +246,7 @@ const Row = memo(function Row(props: RowProps) {
         data-card={card.id}
         aria-label={`${card.name}, ${words.join(", ")}`}
         aria-pressed={saysPicked ? picked : undefined}
-        aria-disabled={!made || undefined}
+        aria-disabled={!real || undefined}
         onPointerDown={(event) => acts.down(card, event)}
         onPointerMove={acts.move}
         onPointerUp={acts.end}
@@ -266,13 +264,13 @@ const Row = memo(function Row(props: RowProps) {
           <span className="list-name" dir="auto">
             <Name name={card.name} find={find} />
           </span>
-          {(withPlace !== "" || card.isPublic) && (
+          {(line !== "" || card.isPublic) && (
             <span className={cx("list-line", card.health === "problem" && "loud")}>
               {/* While it waits, the sticker is the state that counts. */}
               {pending === null && card.health !== "unknown" && <i className={cx("list-led", card.health)} />}
               {card.isPublic && <Icon name="globe" />}
               <span className="clip" dir="auto">
-                {withPlace === "" ? "Public" : withPlace}
+                {line === "" ? "Public" : line}
               </span>
             </span>
           )}
@@ -318,8 +316,10 @@ export function ListView({ state, ask }: ViewProps) {
       window.removeEventListener("pagehide", save);
     };
   }, [kept]);
-  /** Where the List should stand, until somebody touches it. It aims again when its size changes: the first styles can come
-   * after the first drawing, and a phone can turn. */
+  /**
+   * Where the List should stand, until somebody touches it. It aims again when its size changes: the first styles can come
+   * after the first drawing, and a phone can turn.
+   */
   const settle = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     const box = root.current;
@@ -377,9 +377,9 @@ export function ListView({ state, ask }: ViewProps) {
         const outer = room.parentId ?? room.id;
         const index = card === undefined ? -1 : cardsIn(room).indexOf(card);
         return {
-          folded: without(current.folded, outer),
-          opened: room.parentId === null ? current.opened : with_(current.opened, room.id),
-          full: index >= FIRST_CARDS ? with_(current.full, room.id) : current.full,
+          folded: excluding(current.folded, outer),
+          opened: room.parentId === null ? current.opened : including(current.opened, room.id),
+          full: index >= FIRST_CARDS ? including(current.full, room.id) : current.full,
         };
       });
   }
@@ -393,7 +393,7 @@ export function ListView({ state, ask }: ViewProps) {
         : { ...current, opened: toggled(current.opened, room.id) },
     );
   const allFolded = found === null && top.length > 0 && top.every((room) => kept.folded.has(room.id));
-  /** The cards of a Room that show: a long one starts with a few. The open and the picked ones always show. */
+  /** The cards of a Room that show: a long one starts with a few, and with the one whose panel is open. */
   const shownIn = (room: ViewRoom) => {
     const cards = cardsIn(room);
     if (found !== null || cards.length <= LONG_ROOM || kept.full.has(room.id)) return cards;
@@ -415,7 +415,7 @@ export function ListView({ state, ask }: ViewProps) {
     else void ask({ ask: "select", cardIds: [...next] });
   };
   const choose = (card: ViewCard, event: ReactMouseEvent<HTMLElement>) => {
-    if (!isMade(card.id)) return;
+    if (!exists(card.id)) return;
     if (event.shiftKey && anchor.current !== null) {
       const list = order();
       const [a, b] = [anchor.current, card.id].map((id) => list.findIndex((each) => each.id === id));
@@ -452,7 +452,7 @@ export function ListView({ state, ask }: ViewProps) {
   const doing = {
     down(card: ViewCard, event: ReactPointerEvent<HTMLElement>) {
       spent.current = false;
-      if (!isMade(card.id)) return;
+      if (!exists(card.id)) return;
       if (event.pointerType === "touch") {
         const timer = window.setTimeout(() => {
           press.current = null;
@@ -486,7 +486,7 @@ export function ListView({ state, ask }: ViewProps) {
     menu(card: ViewCard, event: ReactMouseEvent<HTMLElement>) {
       event.preventDefault();
       // Android sends it for the press that starts a selection.
-      if (press.current !== null || spent.current || picking !== null || !isMade(card.id)) return;
+      if (press.current !== null || spent.current || picking !== null || !exists(card.id)) return;
       void ask({ ask: "menu", of: { cardId: card.id }, at: { x: event.clientX, y: event.clientY } });
     },
     ask: (request: ViewRequest) => void ask(request),
@@ -526,7 +526,7 @@ export function ListView({ state, ask }: ViewProps) {
     const isHead = here.dataset["stop"] !== "card";
     const isOpen = here.getAttribute("aria-expanded") === "true";
     const stacked = look.phone;
-    const press = () => {
+    const foldHere = () => {
       event.preventDefault();
       here.click();
     };
@@ -544,14 +544,14 @@ export function ListView({ state, ask }: ViewProps) {
       case "ArrowRight":
       case "ArrowLeft":
         if (event.key === forward) {
-          if (isHead && !isOpen) return press();
+          if (isHead && !isOpen) return foldHere();
           return go(stacked ? (isHead ? stops[at + 1] : undefined) : heads[room + 1]);
         }
-        if (isHead && isOpen && (stacked || here.dataset["stop"] === "folder")) return press();
+        if (isHead && isOpen && (stacked || here.dataset["stop"] === "folder")) return foldHere();
         return go(here === heads[room] ? heads[room - 1] : heads[room]);
       case " ": {
         const card = cardById.get((here.dataset["card"] ?? "") as CardId);
-        if (!card || !isMade(card.id)) return;
+        if (!card || !exists(card.id)) return;
         event.preventDefault();
         anchor.current = card.id;
         pick(toggled(selected, card.id));
@@ -603,7 +603,7 @@ export function ListView({ state, ask }: ViewProps) {
     const all = allIn(room);
     const closed = isFolded(room);
     const isFolder = !top.includes(room);
-    const made = isMade(room.id);
+    const real = exists(room.id);
     const count = (health: ViewHealth) => (closed ? all.filter((card) => card.health === health).length : 0);
     const bad = count("problem");
     const soon = count("attention");
@@ -621,7 +621,7 @@ export function ListView({ state, ask }: ViewProps) {
             onClick={() => fold(room)}
             onContextMenu={(event) => {
               event.preventDefault();
-              if (made) menuAt(event.clientX, event.clientY);
+              if (real) menuAt(event.clientX, event.clientY);
             }}
           >
             <Icon name="down" />
@@ -676,7 +676,7 @@ export function ListView({ state, ask }: ViewProps) {
             onOpen={acts.ask}
           />
         )}
-        {made && (
+        {real && (
           <Button
             icon
             size="sm"
@@ -724,7 +724,7 @@ export function ListView({ state, ask }: ViewProps) {
           <div
             key={folder.id}
             className={cx("list-folder", lift?.over === folder.id && "over")}
-            data-into={isMade(folder.id) ? folder.id : undefined}
+            data-into={exists(folder.id) ? folder.id : undefined}
           >
             {head(folder)}
             {!isFolded(folder) && body(folder)}
@@ -844,7 +844,7 @@ export function ListView({ state, ask }: ViewProps) {
                 )}
                 style={colorOf(room)}
                 aria-label={`Room ${room.name}`}
-                data-into={isMade(room.id) ? room.id : undefined}
+                data-into={exists(room.id) ? room.id : undefined}
               >
                 {head(room)}
                 {!closed && <div className="list-body">{body(room)}</div>}
@@ -924,7 +924,7 @@ export function ListView({ state, ask }: ViewProps) {
               </span>
             ),
             onSelect: () => {
-              setKept((current) => ({ ...current, folded: without(current.folded, room.id) }));
+              setKept((current) => ({ ...current, folded: excluding(current.folded, room.id) }));
               // The Room opens in the next render.
               requestAnimationFrame(() => {
                 const target = root.current?.querySelector<HTMLElement>(

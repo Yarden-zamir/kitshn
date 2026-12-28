@@ -1,4 +1,5 @@
-// The switch between the four views. On a wide screen it sits in the topbar; on a phone it takes its own row at the
+// The tabs of the app: the Rooms, the Inbox, Activity and Health. The first one has the name of the view that shows the
+// Rooms (Map, List, and later one that a card brings), and a second press on it opens the choice. On a wide screen it sits in the topbar; on a phone it takes its own row at the
 // bottom of the topbar, so every view stays one thumb tap away. The Inbox opens over the map; its count rides on it.
 import { useRef, useState } from "react";
 import type { ViewEntry } from "@kitshn/core/client";

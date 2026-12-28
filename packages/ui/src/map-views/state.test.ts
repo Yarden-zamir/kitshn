@@ -47,23 +47,35 @@ describe("roomsAndCards", () => {
 
   it("names no other card in the line of an issue that does", async () => {
     const { cards } = await drawn([
-      { kind: "machine_offline", when: "now", text: "Offline, so photos is down. Turn it on.", cardId: "pi" as CardId },
+      {
+        kind: "machine_offline",
+        when: "now",
+        text: "Offline, so photos is down. Turn it on.",
+        cardId: "pi" as CardId,
+      },
     ]);
     const pi = cards.find((card) => card.id === "pi")!;
     expect([pi.health, pi.line]).toEqual(["problem", "Offline"]);
     const photos = cards.find((card) => card.id === "photos")!;
-    expect([photos.health, photos.line, photos.on?.name]).toEqual(["problem", "Its machine is offline", "pi"]);
+    expect([photos.health, photos.line, photos.on?.name]).toEqual([
+      "problem",
+      "Its machine is offline",
+      "pi",
+    ]);
   });
 
   it("shows a Room that this tab makes, and that nobody can open yet", async () => {
-    const { rooms } = await drawn([], [
-      {
-        id: 7,
-        passkey: false,
-        created: [],
-        steps: [{ kind: "create-room", name: "Garden", parentRoomId: null, cardIds: [] }],
-      },
-    ]);
+    const { rooms } = await drawn(
+      [],
+      [
+        {
+          id: 7,
+          passkey: false,
+          created: [],
+          steps: [{ kind: "create-room", name: "Garden", parentRoomId: null, cardIds: [] }],
+        },
+      ],
+    );
     const made = rooms.find((room) => room.name === "Garden");
     expect(made?.id.startsWith("pending:")).toBe(true);
     expect(made?.pending).toMatchObject({ kind: "new", waits: "kitshn" });
