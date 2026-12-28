@@ -15,6 +15,8 @@ export type LivePreviewZoom = (typeof LIVE_PREVIEW_ZOOM_OPTIONS)[number];
 export interface UiPrefs {
   /** The view of the Rooms: `map`, `list` or the ID of a card that brings one. null: the List on a phone, else the Map. */
   readonly roomsView: string | null;
+  /** Somebody closed the hint of the switch, or used it. */
+  readonly knowsViews: boolean;
   /** Card tiles show the favicon of their site in place of the type icon. */
   readonly favicons: boolean;
   /** Large card tiles show a live frame of their site. */
@@ -37,6 +39,7 @@ export interface UiPrefs {
 export const UI_PREFS_KEY = "kitshn.ui.prefs";
 export const DEFAULT_UI_PREFS: UiPrefs = {
   roomsView: null,
+  knowsViews: false,
   favicons: true,
   livePreviews: true,
   tooltips: true,
@@ -72,6 +75,7 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   if (!isRecord(value)) return DEFAULT_UI_PREFS;
   return {
     roomsView: typeof value.roomsView === "string" ? value.roomsView : null,
+    knowsViews: flag(value.knowsViews, DEFAULT_UI_PREFS.knowsViews),
     favicons: flag(value.favicons, DEFAULT_UI_PREFS.favicons),
     livePreviews: flag(value.livePreviews, DEFAULT_UI_PREFS.livePreviews),
     tooltips: flag(value.tooltips, DEFAULT_UI_PREFS.tooltips),

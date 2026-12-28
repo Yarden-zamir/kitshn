@@ -1,12 +1,33 @@
 /* The List (ListView.tsx): Rooms under each other on a phone (`stacked`), side by side where there is room (`columns`). */
 .list-view {
+  /* The stickers of the Map size themselves with it. */
+  --text-min: 11px;
   position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--canvas);
+  background: radial-gradient(var(--dots) 1.2px, transparent 1.2px) var(--canvas);
+  background-size: 18px 18px;
+}
+.view-frame {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+/* Framed like the Map, Activity and Health. A phone needs the width. */
+.list-view.columns {
+  margin: 6px 8px 8px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  overflow: clip;
+}
+.view-frame > .matrix {
+  top: 12px;
+  right: 12px;
 }
 .list-tools {
   flex: none;
@@ -20,6 +41,37 @@
     flex: 1;
   }
 }
+.columns .list-tools {
+  padding: 8px 16px 6px;
+}
+.list-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-inline-start: -6px;
+  padding: 0 6px;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+  & .icon {
+    width: 0.7rem;
+    height: 0.7rem;
+  }
+  &:hover {
+    color: var(--ink);
+  }
+}
+.list-jump-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 11rem;
+}
 .list-rooms {
   flex: 1;
   min-height: 0;
@@ -27,34 +79,39 @@
 .stacked .list-rooms {
   overflow: hidden auto;
   overscroll-behavior: contain;
-  padding: 0 12px calc(96px + env(safe-area-inset-bottom));
+  padding: 0 12px calc(max(96px, var(--covered-bottom) + 12px) + env(safe-area-inset-bottom));
 }
 .columns .list-rooms {
   display: flex;
   align-items: flex-start;
   gap: 12px;
   overflow: auto hidden;
-  padding: 2px 16px 14px;
+  overscroll-behavior-x: contain;
+  padding: 2px calc(16px + var(--covered-right)) 14px 16px;
+  scroll-padding-inline: 16px;
 }
 
 /* --- a Room --- */
 .list-section {
   --rc: var(--stone);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 320px;
+  --room: color-mix(in srgb, var(--rc) 14%, var(--surface));
 }
 .stacked .list-section {
   margin-bottom: 14px;
-  content-visibility: visible;
 }
 .columns .list-section {
   flex: 0 0 292px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   max-height: 100%;
-  background: var(--raised);
+  background: var(--room);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
+  &.private {
+    background: var(--canvas);
+    border-style: dashed;
+  }
   &.folded {
     flex-basis: 48px;
     align-self: stretch;
@@ -63,6 +120,21 @@
     background: var(--tint);
     box-shadow: 0 0 0 3px var(--accent);
   }
+}
+/* A short Room takes a drop on its whole height. */
+.columns.dragging .list-section {
+  align-self: stretch;
+}
+/* All Rooms folded: a compact list of them, and no row of empty strips. */
+.compact .list-rooms {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  align-content: start;
+  gap: 10px;
+  overflow: hidden auto;
+}
+.compact .list-section.folded {
+  align-self: start;
 }
 .list-head {
   display: flex;
@@ -110,11 +182,26 @@
     font-size: 0.9rem;
   }
 }
+/* The name of the Room stays on top of its cards. It reaches over the shadow of the cards on both sides. */
 .stacked .list-section > .list-head {
   position: sticky;
   top: 0;
   z-index: 2;
+  margin: 0 -12px 8px;
+  padding: 0 12px;
+  background: var(--room);
+  border-block: var(--bw) solid var(--hairline);
+}
+.stacked .private > .list-head {
   background: var(--canvas);
+  border-block-style: dashed;
+}
+.stacked .folded {
+  margin-bottom: 0;
+  & > .list-head {
+    margin-bottom: 0;
+    border-top: 0;
+  }
 }
 .columns .list-section > .list-head {
   flex: none;
@@ -131,23 +218,23 @@
   border: var(--bw) solid var(--border);
   border-radius: 3px;
 }
-.list-count,
-.list-bad {
+.list-count {
   font: 400 0.75rem var(--mono);
   letter-spacing: 0;
   color: var(--muted);
 }
-.list-count {
-  margin-inline-start: auto;
-}
-.list-bad {
+.list-sums {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 9px;
   margin-inline-start: auto;
-  color: var(--ink);
-  & + .list-count {
-    margin-inline-start: 4px;
+  font: 600 0.75rem var(--mono);
+  letter-spacing: 0;
+  & > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
 }
 .btn.list-more {
@@ -156,7 +243,7 @@
   border-color: transparent;
   box-shadow: none;
 }
-.columns .folded > .list-head {
+.columns:not(.compact) .folded > .list-head {
   flex: 1;
   flex-direction: column;
   padding: 6px 0;
@@ -168,6 +255,12 @@
     writing-mode: vertical-rl;
     height: 100%;
     justify-content: flex-start;
+  }
+  & .list-sums {
+    flex-direction: row;
+  }
+  & .list-waits {
+    display: none;
   }
   & .list-more {
     display: none;
@@ -190,12 +283,15 @@
   & > .list-head {
     padding-inline: 6px;
   }
-  & > ul {
-    margin: 0 6px 6px;
-  }
   &.over {
     background: var(--tint);
     box-shadow: 0 0 0 3px var(--accent);
+  }
+}
+
+.list-folder {
+  & > .list-empty {
+    padding: 4px 10px 10px;
   }
 }
 
@@ -211,8 +307,12 @@
   border-radius: var(--r-card);
   box-shadow: var(--shadow-sm);
 }
-.stacked .list-folder ul {
-  box-shadow: none;
+.list-section .list-folder > ul {
+  margin: 0 7px 8px 6px;
+}
+.list-folder > .list-all {
+  margin: 0 7px 8px 6px;
+  width: calc(100% - 13px);
 }
 .columns .list-section ul {
   display: grid;
@@ -245,6 +345,22 @@
 .list-card.lifted {
   opacity: 0.4;
 }
+/* The lift and the press of a tile of the Map. */
+@media (hover: hover) {
+  .columns .list-card:not(.coming) {
+    transition:
+      transform 150ms var(--spring),
+      box-shadow 150ms var(--spring);
+  }
+  .columns:not(.dragging) .list-card:not(.coming, .picked, .open):hover {
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0 0 var(--shadow-ink);
+  }
+  .columns .list-card:not(.coming):active {
+    transform: translate(1px, 1px);
+    box-shadow: none;
+  }
+}
 .list-row {
   flex: 1;
   min-width: 0;
@@ -274,9 +390,10 @@
   min-height: 52px;
   padding: 7px 9px;
 }
-.list-view :is([data-stop], .list-row):focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: -2px;
+.list-view :is([data-stop], .list-waits, .list-jump):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 5px var(--focus);
 }
 .list-icon {
   flex: none;
@@ -359,6 +476,14 @@
   height: 9px;
   border: 1px solid var(--border);
   border-radius: 50%;
+  [data-theme="dark"] & {
+    border-color: var(--muted);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) & {
+      border-color: var(--muted);
+    }
+  }
   &.ok {
     background: var(--green);
   }
@@ -400,26 +525,77 @@
   border-color: var(--hairline);
 }
 @media (hover: hover) {
+  /* It takes no width until it shows, so the line under the name keeps the room. */
   .columns .btn.list-main {
+    position: absolute;
+    inset-inline-end: 8px;
+    margin: 0;
     opacity: 0;
   }
   .columns .list-card:is(:hover, :focus-within) .list-main {
     opacity: 1;
   }
-  .list-row:hover {
+  .stacked .list-row:hover {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
 }
-.columns .list-card.coming,
-.stacked .list-card.coming {
-  opacity: 0.75;
+.list-card.coming {
+  & .list-row {
+    cursor: default;
+  }
   & .list-icon {
     border-style: dashed;
+    opacity: 0.6;
+  }
+  & .list-name {
+    color: var(--muted);
   }
 }
 .columns .list-card.coming {
+  background: none;
   border-style: dashed;
   box-shadow: none;
+}
+/* The sticker of something that waits. It is as large as a finger, and draws small. */
+.list-waits {
+  flex: none;
+  display: grid;
+  place-items: center;
+  max-width: 50%;
+  min-height: 44px;
+  padding: 0 9px 0 4px;
+  font: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--r-ctl);
+  & .pending-sticker {
+    max-width: 100%;
+    padding: 1px 5px;
+    line-height: 1.5;
+  }
+}
+button.list-waits {
+  cursor: pointer;
+}
+span.list-waits .pending-sticker {
+  cursor: default;
+}
+.list-all {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 8px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink);
+  background: none;
+  border: var(--bw) dashed var(--hairline);
+  border-radius: var(--r-card);
+  cursor: pointer;
+  &:hover {
+    border-color: var(--border);
+  }
 }
 .list-empty {
   margin: 0;
@@ -459,8 +635,29 @@
     flex: 1;
     text-align: center;
   }
+  & small {
+    display: block;
+    font-weight: 400;
+    color: var(--muted);
+  }
   & .btn {
     min-height: 44px;
+  }
+}
+.columns .list-bar {
+  inset-inline: auto;
+  left: 50%;
+  translate: -50% 0;
+  width: min(34rem, calc(100% - 32px));
+}
+@media (pointer: coarse) {
+  .list-tools .btn,
+  .list-jump {
+    min-height: 44px;
+  }
+  .btn.list-more {
+    width: 44px;
+    height: 44px;
   }
 }
 body:has(.list-bar) {
@@ -468,22 +665,33 @@ body:has(.list-bar) {
 }
 .list-ghost {
   position: fixed;
-  z-index: 60;
+  z-index: 80;
   top: 0;
   left: 0;
-  max-width: 300px;
-  padding: 6px 10px;
-  overflow: hidden;
-  font-weight: 700;
-  font-size: 0.85rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   pointer-events: none;
-  background: var(--accent);
-  color: var(--accent-fg);
-  border: var(--bw) solid #19191b;
+}
+.list-ghost-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 260px;
+  min-height: 52px;
+  padding: 7px 9px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-up);
+  transform-origin: 0 0;
+  &.many {
+    box-shadow:
+      4px 4px 0 0 var(--surface),
+      4px 4px 0 1.5px var(--border),
+      8px 8px 0 0 var(--surface),
+      8px 8px 0 1.5px var(--border);
+  }
 }
 .dragging * {
   cursor: grabbing !important;
@@ -496,6 +704,44 @@ body:has(.list-bar) {
     width: 0.65rem;
     height: 0.65rem;
   }
+}
+.view-menu .create-item {
+  width: 100%;
+}
+/* The hint of the switch, once on each device. */
+.view-hint {
+  position: absolute;
+  z-index: 42;
+  top: calc(100% + 9px);
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(20rem, calc(100vw - 24px));
+  padding: 6px 6px 6px 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: var(--bw) solid #19191b;
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+  &::before {
+    content: "";
+    position: absolute;
+    top: -8px;
+    left: 26px;
+    width: 12px;
+    height: 12px;
+    background: inherit;
+    border: inherit;
+    border-right: 0;
+    border-bottom: 0;
+    rotate: 45deg;
+  }
+}
+.view-nav {
+  position: relative;
 }
 .view-menu .create-item .icon:last-child:not(:first-child) {
   margin-inline-start: auto;

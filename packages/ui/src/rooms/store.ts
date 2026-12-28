@@ -957,7 +957,12 @@ export async function moveCards(
   cards: readonly Card[],
   toRoomId: RoomId,
   { onLanded, ...options }: MoveOptions = {},
-): Promise<{ readonly ok: boolean; readonly dismantled: readonly RoomId[] }> {
+): Promise<{
+  readonly ok: boolean;
+  /** The move did not happen yet: somebody has to say yes first. */
+  readonly waits?: boolean;
+  readonly dismantled: readonly RoomId[];
+}> {
   const folders = emptiedFolders(graph, cards, toRoomId);
   const moves = moveCalls(cards, toRoomId);
   // Limit: a refused `room.delete` also stops the deletes after it. Revisit when a move can succeed where a delete fails.
@@ -973,7 +978,10 @@ export async function moveCards(
       if (movesLanded(done)) onLanded?.();
     },
   });
-  if (!movesLanded(results)) return { ok: false, dismantled: [] };
+  if (!movesLanded(results)) {
+    const last = results.at(-1);
+    return { ok: false, waits: last !== undefined && "askId" in last, dismantled: [] };
+  }
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
   const [moved] = cards.filter((card) => card.roomId !== toRoomId);

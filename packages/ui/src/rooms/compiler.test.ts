@@ -13,6 +13,8 @@ const HOT_FILES = [
   "src/app/App.tsx",
   "src/rooms/RoomsMap.tsx",
   "src/rooms/RoomCard.tsx",
+  "src/map-views/frame.tsx",
+  "src/map-views/ListView.tsx",
   "src/rooms/AccessMatrix.tsx",
   "src/rooms/store.ts",
   "src/rooms/GroupPanel.tsx",

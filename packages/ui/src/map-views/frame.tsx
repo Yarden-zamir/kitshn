@@ -22,6 +22,7 @@ import {
   type ViewState,
 } from "@kitshn/core/client";
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useMemo,
@@ -65,6 +66,7 @@ import { useUiPrefs } from "../lib/prefs.ts";
 import { useEnvAnswers, useEnvRound, type EnvChecks } from "../rooms/use-env-checks.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { useOutsideDrop, type OutsideDropHandlers } from "./outside-drop.tsx";
+import { useCovered, type Covered } from "./covered.ts";
 import { roomsAndCards, searchOf } from "./state.ts";
 
 const media = (query: string) => ({
@@ -79,6 +81,9 @@ const PHONE = media(`(max-width: ${MOBILE_BREAKPOINT}px)`);
 const TOUCH = media("(pointer: coarse)");
 const STILL = media("(prefers-reduced-motion: reduce)");
 export const usePhone = () => useSyncExternalStore(PHONE.subscribe, PHONE.now);
+/** A phone by its kind, also when somebody turns it: a finger on a small screen. */
+export const isPhoneDevice = () =>
+  TOUCH.now() && Math.min(window.screen.width, window.screen.height) <= MOBILE_BREAKPOINT;
 
 /** What the page gives the frame, for every view. */
 export interface FrameFacts {
@@ -157,7 +162,6 @@ export interface Renaming {
 
 /** What the Map puts into the menu of a Room or Folder. Another view has no zoom, no window and no tile sizes. */
 export interface MapMenuExtras {
-  readonly focus?: () => void;
   readonly renameInline?: boolean;
   readonly window?: { readonly open: boolean; readonly toggle: () => void; readonly close: () => void };
   readonly sizes?: () => readonly MenuItem[];
@@ -175,11 +179,9 @@ export interface MapOnlyInput {
     toRoomId: RoomId,
     intent?: string,
     options?: Omit<MoveOptions, "intent">,
-  ) => Promise<boolean>;
+  ) => Promise<ViewAnswer>;
   /** What the Map wants to hear, to play a landing or to close the window of a Folder that is gone. */
-  readonly hears: {
-    current: { moved?: (card: Card) => void; dismantled?: (folders: readonly RoomId[]) => void };
-  };
+  readonly listen: (heard: MapHears) => void;
   readonly renaming: Renaming | null;
   readonly setRenaming: (next: Renaming | null) => void;
   readonly startRename: (target: Target, inline?: boolean) => void;
@@ -198,6 +200,11 @@ export interface MapOnlyInput {
   readonly dropHandlers: OutsideDropHandlers;
 }
 
+export interface MapHears {
+  readonly moved?: (card: Card) => void;
+  readonly dismantled?: (folders: readonly RoomId[]) => void;
+}
+
 interface OpenMenu {
   readonly label: string;
   readonly items: readonly MenuItem[];
@@ -209,6 +216,7 @@ const NO_ACTIONS: readonly PendingAction[] = [];
 const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ISSUES: readonly Issue[] = [];
 const NO_CHECKS: EnvChecks = new Map();
+const NOT_COVERED: Covered = { right: 0, bottom: 0 };
 const NOWHERE = { roomId: null, turn: 0 } as const;
 
 /** Keeps a menu that a view opens inside the view, whatever spot it names. */
@@ -223,16 +231,16 @@ const inside = ({ x, y }: MenuAnchor): MenuAnchor => ({
  */
 export function useViewFrame(
   facts: FrameFacts,
-  {
-    initialShare = null,
-    shown = NOWHERE,
-    checks = NO_CHECKS,
-  }: {
+  given: {
     readonly checks?: EnvChecks;
+    readonly covered?: Covered;
     readonly initialShare?: Target | null;
     readonly shown?: { readonly roomId: RoomId | null; readonly turn: number };
-  } = {},
+  },
 ): ViewProps & { readonly mapOnly: MapOnlyInput; readonly overlays: ReactNode } {
+  const shown = given.shown ?? NOWHERE;
+  const checks = given.checks ?? NO_CHECKS;
+  const covered = given.covered ?? NOT_COVERED;
   const { graph, snapshot, now, store, activity, selection, onOpenCard, onChangeIcon, requested } = facts;
   const { askSource, onAsksChanged, onOpenHistory, onNewMember, removedApps } = facts;
   const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
@@ -249,7 +257,7 @@ export function useViewFrame(
     [graph, asksToAnswer, myAsks, now, requested?.mine, requested?.toAnswer],
   );
   const machines = useMachineBadges(graph);
-  const phone = usePhone();
+  const narrow = usePhone();
   const touch = useSyncExternalStore(TOUCH.subscribe, TOUCH.now);
   const stillness = useSyncExternalStore(STILL.subscribe, STILL.now);
   const issues = facts.issues ?? NO_ISSUES;
@@ -280,23 +288,33 @@ export function useViewFrame(
     search,
     show,
     paused: snapshot.pauseMode === "off" ? null : snapshot.pauseMode === "pause" ? "pause" : "lockdown",
-    look: { dark: isDark(), phone, touch, stillness },
+    look: { dark: isDark(), phone: narrow || isPhoneDevice(), touch, stillness, covered },
   };
 
   // --- moves ------------------------------------------------------------------------------------------------
-  const hears = useRef<MapOnlyInput["hears"]["current"]>({});
+  const hears = useRef<MapHears>({});
+  const listen = useCallback((heard: MapHears) => {
+    hears.current = heard;
+  }, []);
   /**
    * Moves cards; a Folder that they leave empty goes. When the rule preview already says the move needs a passkey, the
    * store sends the first call through the passkey app, so it never shows `Moving…` first.
    */
-  const moveAll: MapOnlyInput["moveAll"] = async (cards, toRoomId, intent, options = {}) => {
-    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, { ...options, intent });
+  const moveAll: MapOnlyInput["moveAll"] = async (cards, toRoomId, intent, options) => {
+    const { ok, waits, dismantled } = await moveCards(store, graph, cards, toRoomId, { ...options, intent });
     if (dismantled.length > 0) hears.current.dismantled?.(dismantled);
-    return ok;
+    return ok ? "done" : waits ? "waits" : "refused";
   };
-  /** The cards whose "Move to…" is open. */
-  const [moving, setMoving] = useState<readonly CardId[] | null>(null);
-  const movingCards = (moving ?? []).flatMap((id) => graph.cards.get(id) ?? []);
+  /** The cards whose "Move to…" is open, and the view that waits for the choice. */
+  const [moving, setMoving] = useState<{
+    readonly cardIds: readonly CardId[];
+    readonly chosen?: (answer: ViewAnswer) => void;
+  } | null>(null);
+  const movingCards = (moving?.cardIds ?? []).flatMap((id) => graph.cards.get(id) ?? []);
+  const closeMoving = (answer: ViewAnswer) => {
+    moving?.chosen?.(answer);
+    setMoving(null);
+  };
 
   /** The Ask of the pending move whose dialog is open. */
   const [openMoveId, setOpenMoveId] = useState<AskId | null>(null);
@@ -368,13 +386,31 @@ export function useViewFrame(
     if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
   };
   /** Share in a menu always starts at the list of who has access, and not in an editor that was left open. */
-  const [share, setShareState] = useState<MapOnlyInput["share"]>({ target: initialShare, turn: 0 });
+  const [share, setShareState] = useState<MapOnlyInput["share"]>({
+    target: given.initialShare ?? null,
+    turn: 0,
+  });
   const setShare = (target: Target | null) => setShareState(({ turn }) => ({ target, turn }));
 
   // --- menus ------------------------------------------------------------------------------------------------
-  const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
-    null,
-  );
+  const [cardMenu, setCardMenu] = useState<{
+    readonly cardId: CardId;
+    readonly anchor: MenuAnchor;
+    /** The view shows the main action of a card, so its menu has it too. */
+    readonly withMain?: boolean;
+  } | null>(null);
+  const mainItem = (cardId: CardId): MenuItem[] => {
+    const main = state.cards.find((each) => each.id === cardId)?.main;
+    return main
+      ? [
+          {
+            id: "main",
+            label: main.kind === "visit" ? "Visit" : main.title,
+            onSelect: () => void ask({ ask: "main", cardId }),
+          },
+        ]
+      : [];
+  };
   /** The menu of a Room, a Folder or the empty canvas, with its items as they were at the click. */
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
@@ -407,7 +443,7 @@ export function useViewFrame(
         ? [{ id: "icon", label: "Change icon…", onSelect: () => onChangeIcon(card.id) }]
         : []),
       shareItem(cardTarget(card.id)),
-      { id: "move", label: "Move to…", onSelect: () => setMoving([card.id]) },
+      { id: "move", label: "Move to…", onSelect: () => setMoving({ cardIds: [card.id] }) },
       ...historyItem({ cardId: card.id }),
       { id: "copy-id", label: "Copy card ID", onSelect: () => copy(card.id) },
       {
@@ -458,7 +494,7 @@ export function useViewFrame(
   const newFolder = (roomId: RoomId) =>
     store.run("room.create", { name: "New folder", parentRoomId: roomId });
   /** The actions of a top-level Room. */
-  const roomItems: MapOnlyInput["roomItems"] = (room, { focus, renameInline = false } = {}) => {
+  const roomItems: MapOnlyInput["roomItems"] = (room, extras) => {
     const isPrivate = room.id === PRIVATE_ROOM_ID;
     return [
       ...(isPrivate && store.access ? [shareItem(roomTarget(room.id))] : []),
@@ -470,10 +506,9 @@ export function useViewFrame(
             {
               id: "rename",
               label: "Rename",
-              onSelect: () => startRename(roomTarget(room.id), renameInline),
+              onSelect: () => startRename(roomTarget(room.id), extras?.renameInline === true),
             },
           ]),
-      ...(focus ? [{ id: "focus", label: "Focus", onSelect: focus }] : []),
       ...historyItem({ roomId: room.id }),
       { id: "copy-id", label: "Copy Room ID", onSelect: () => copy(room.id) },
       { id: "folder", label: "New folder", onSelect: () => void newFolder(room.id) },
@@ -499,36 +534,39 @@ export function useViewFrame(
         };
       });
   /** The actions of a Folder: on its tile, on its open window and on its title in the List. */
-  const folderItems: MapOnlyInput["folderItems"] = (folder, anchor, { window: opened, sizes } = {}) => [
-    ...(opened ? [{ id: "open", label: opened.open ? "Close" : "Open", onSelect: opened.toggle }] : []),
-    shareItem(roomTarget(folder.id)),
-    { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(folder.id)) },
-    ...historyItem({ roomId: folder.id }),
-    { id: "copy-id", label: "Copy Folder ID", onSelect: () => copy(folder.id) },
-    {
-      id: "move",
-      label: "Move to…",
-      onSelect: () => setMenu({ label: `Move ${folder.name} to`, items: folderMoveItems(folder), anchor }),
-    },
-    ...(sizes
-      ? [
-          {
-            id: "size",
-            label: "Tile size…",
-            onSelect: () => setMenu({ label: `Tile size of ${folder.name}`, items: sizes(), anchor }),
-          },
-        ]
-      : []),
-    {
-      id: "room",
-      label: "Turn into Room",
-      onSelect: () => {
-        opened?.close();
-        void store.run("room.turn_into_room", { roomId: folder.id });
+  const folderItems: MapOnlyInput["folderItems"] = (folder, anchor, extras) => {
+    const { window: opened, sizes } = extras ?? {};
+    return [
+      ...(opened ? [{ id: "open", label: opened.open ? "Close" : "Open", onSelect: opened.toggle }] : []),
+      shareItem(roomTarget(folder.id)),
+      { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(folder.id)) },
+      ...historyItem({ roomId: folder.id }),
+      { id: "copy-id", label: "Copy Folder ID", onSelect: () => copy(folder.id) },
+      {
+        id: "move",
+        label: "Move to…",
+        onSelect: () => setMenu({ label: `Move ${folder.name} to`, items: folderMoveItems(folder), anchor }),
       },
-    },
-    deleteItem(folder, "Delete folder"),
-  ];
+      ...(sizes
+        ? [
+            {
+              id: "size",
+              label: "Tile size…",
+              onSelect: () => setMenu({ label: `Tile size of ${folder.name}`, items: sizes(), anchor }),
+            },
+          ]
+        : []),
+      {
+        id: "room",
+        label: "Turn into Room",
+        onSelect: () => {
+          opened?.close();
+          void store.run("room.turn_into_room", { roomId: folder.id });
+        },
+      },
+      deleteItem(folder, "Delete folder"),
+    ];
+  };
 
   // --- drops from outside the page --------------------------------------------------------------------------
   const outside = useOutsideDrop({
@@ -567,12 +605,11 @@ export function useViewFrame(
         const cards = request.cardIds.flatMap((id) => graph.cards.get(id) ?? []);
         if (cards.length !== request.cardIds.length || !graph.rooms.has(request.roomId)) return "refused";
         if (cards.every((card) => card.roomId === request.roomId)) return "done";
-        return (await moveAll(cards, request.roomId, undefined, { click: true })) ? "done" : "refused";
+        return moveAll(cards, request.roomId, undefined, { click: true });
       }
       case "choose-room":
         if (!request.cardIds.some((id) => graph.cards.has(id))) return "refused";
-        setMoving(request.cardIds);
-        return "done";
+        return new Promise((chosen) => setMoving({ cardIds: request.cardIds, chosen }));
       case "move-folder": {
         const folder = graph.rooms.get(request.folderId);
         if (folder?.parentRoomId == null || !graph.rooms.has(request.roomId)) return "refused";
@@ -581,13 +618,35 @@ export function useViewFrame(
           [{ name: "room.move", input: { roomId: folder.id, toParentRoomId: request.roomId } }],
           { click: true },
         );
-        return moved?.ok === true ? "done" : "refused";
+        return moved?.ok === true ? "done" : moved && "askId" in moved ? "waits" : "refused";
       }
       case "menu": {
         const anchor = inside(request.at);
         if ("cardId" in request.of) {
           if (!graph.cards.has(request.of.cardId)) return "refused";
-          setCardMenu({ cardId: request.of.cardId, anchor });
+          const { cardId } = request.of;
+          if (selection.size > 1 && selection.has(cardId)) {
+            const cardIds = [...selection];
+            setMenu({
+              label: `${cardIds.length} cards`,
+              items: [
+                {
+                  id: "move",
+                  label: `Move ${cardIds.length} cards to…`,
+                  onSelect: () => setMoving({ cardIds }),
+                },
+                {
+                  id: "one",
+                  label: `Open ${cardFace(graph.cards.get(cardId)!).title}`,
+                  onSelect: () => onOpenCard(cardId),
+                },
+                { id: "clear", label: "Clear the selection", onSelect: () => facts.onSelect(new Set()) },
+              ],
+              anchor,
+            });
+            return "done";
+          }
+          setCardMenu({ cardId, anchor, withMain: true });
           return "done";
         }
         const room = graph.rooms.get(request.of.roomId);
@@ -626,7 +685,7 @@ export function useViewFrame(
       {cardMenu && menuCard && (
         <MenuPopover
           label={`${cardFace(menuCard).title} actions`}
-          items={cardItems(menuCard)}
+          items={[...(cardMenu.withMain ? mainItem(menuCard.id) : []), ...cardItems(menuCard)]}
           anchor={cardMenu.anchor}
           onClose={(refocus) => {
             setCardMenu(null);
@@ -692,7 +751,7 @@ export function useViewFrame(
       {firstMoving && (
         <Dialog
           open
-          onClose={() => setMoving(null)}
+          onClose={() => closeMoving("refused")}
           heading={`Move ${movingCards.length === 1 ? cardFace(firstMoving).title : `${movingCards.length} cards`} to…`}
         >
           <MoveTo
@@ -705,7 +764,7 @@ export function useViewFrame(
             always
             foot="Read only here. Open the card to edit Wires."
             onMove={(toRoomId, intent) => {
-              setMoving(null);
+              closeMoving("done");
               hears.current.moved?.(firstMoving);
               void moveAll(movingCards, toRoomId, intent);
             }}
@@ -734,7 +793,7 @@ export function useViewFrame(
       pending,
       showMove,
       moveAll,
-      hears,
+      listen,
       renaming,
       setRenaming,
       startRename,
@@ -770,7 +829,9 @@ export function ViewFrame({
 }) {
   const answers = useEnvAnswers(facts.graph, facts.snapshot, facts.now);
   useEnvRound(answers, facts.snapshot.viewer, facts.checkMany, useUiPrefs().envAlerts);
-  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { shown, checks: answers.checks });
+  const frame = useRef<HTMLDivElement>(null);
+  const covered = useCovered(frame);
+  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { shown, checks: answers.checks, covered });
   const { share, setShare } = mapOnly;
   const { graph, snapshot, now, store, onInspectMember } = facts;
   const matrix = useRef<HTMLDivElement>(null);
@@ -790,6 +851,7 @@ export function ViewFrame({
   }, []);
   return (
     <div
+      ref={frame}
       className="view-frame"
       onDragEnter={mapOnly.dropHandlers.onDragEnter}
       onDragOver={mapOnly.dropHandlers.onDragOver}

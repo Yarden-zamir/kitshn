@@ -112,8 +112,8 @@ import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.
 import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
-import { ViewFrame, usePhone, type FrameFacts } from "../map-views/frame.tsx";
-import { ListView } from "../map-views/ListView.tsx";
+import { isPhoneDevice } from "../map-views/frame.tsx";
+import { RoomsView } from "../map-views/RoomsView.tsx";
 import type { ViewEntry } from "@kitshn/core/client";
 import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
@@ -393,7 +393,7 @@ const NOTHING_DUE: DueReads = { inbox: false, announce: null, live: false, syste
 /** The views of the Rooms that are part of kitshn. A card brings its own later. */
 const ROOM_VIEWS = [
   { id: "map", name: "Map", icon: { symbol: "fit", tint: null, text: null, image: null } },
-  { id: "list", name: "List", icon: { symbol: "stack", tint: null, text: null, image: null } },
+  { id: "list", name: "List", icon: { symbol: "list", tint: null, text: null, image: null } },
 ] as const satisfies readonly ViewEntry[];
 
 export function App({
@@ -762,8 +762,10 @@ export function App({
     [toMap],
   );
   /** Where a Member reaches: on the Map as its highlight, in another view as the Who panel. */
-  const showMember = (memberId: MemberId) =>
-    map.current ? map.current.highlight(memberId) : inspectMember(memberId);
+  const showMember = useCallback(
+    (memberId: MemberId) => (map.current ? map.current.highlight(memberId) : inspectMember(memberId)),
+    [inspectMember],
+  );
   /** `+ Someone new…` of a Wire editor: the wizard takes over what somebody chose there. */
   const newMemberFor = useCallback((initialShare: NewShare) => setWizard({ initialShare }), []);
   const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
@@ -824,9 +826,13 @@ export function App({
   const inputGraph = snapshot?.graph;
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
-  const phone = usePhone();
-  const { roomsView: chosenView } = useUiPrefs();
-  const roomsView = ROOM_VIEWS.find(({ id }) => id === chosenView) ?? (phone ? ROOM_VIEWS[1] : ROOM_VIEWS[0]);
+  const { roomsView: chosenView, knowsViews } = useUiPrefs();
+  const chooseView = (id: string) => {
+    toMap();
+    writeUiPrefs({ roomsView: id, knowsViews: true });
+  };
+  const roomsView =
+    ROOM_VIEWS.find(({ id }) => id === chosenView) ?? (isPhoneDevice() ? ROOM_VIEWS[1] : ROOM_VIEWS[0]);
   const selectView = (view: ViewId) => {
     if (view === "inbox") {
       if (inboxOpen) toMap();
@@ -1310,10 +1316,7 @@ export function App({
       label: `Show the Rooms as ${view.name}`,
       icon: <Icon name={view.icon.symbol} />,
       keywords: "switch view map list columns board",
-      run: () => {
-        toMap();
-        writeUiPrefs({ roomsView: view.id });
-      },
+      run: () => chooseView(view.id),
     })),
     ...shownPanels.map((name): PaletteEntry => ({
       id: `panel:${name}`,
@@ -1395,44 +1398,6 @@ export function App({
   };
 
   const issues = useMemo(() => [...health.now, ...health.later], [health.now, health.later]);
-  /** What every view of the Rooms gets from the page, through its frame (map-views/frame.tsx). */
-  const frameFacts: FrameFacts | null =
-    ready === null || snapshot === null
-      ? null
-      : {
-          graph: ready,
-          snapshot,
-          search: deferredSearch,
-          spotlight,
-          now,
-          store,
-          actions: store.actions,
-          activity: cardActivity,
-          selection,
-          onSelect: selectCards,
-          openCard,
-          onOpenCard: openCardPanel,
-          onChangeIcon: setIconTarget,
-          onRunAction: (card, action) =>
-            setActionSelection(selectAction(card, snapshot.viewer as MemberId, action)),
-          removedApps,
-          onDrop: (roomId, taken) => void dropOn(roomId, taken),
-          asksToAnswer: asks,
-          myAsks,
-          requested: identity
-            ? { mine: identity.mine, toAnswer: identity.requests, open: (id) => openAsk(id, true) }
-            : undefined,
-          askSource: source.asks,
-          onAsksChanged: () => void loadInbox(null),
-          onNewRoom: () => setNewRoom(true),
-          checkMany: source.stores.checkMany,
-    issues,
-    onNewCard: () => setStarting("card"),
-          onClearSearch: () => setSearch(""),
-          onOpenHistory: openHistory,
-          onInspectMember: inspectMember,
-          onNewMember: newMemberFor,
-        };
   const shell = (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
@@ -1457,7 +1422,11 @@ export function App({
             rooms={{
               views: ROOM_VIEWS,
               current: roomsView,
-              choose: (id) => writeUiPrefs({ roomsView: id }),
+              choose: chooseView,
+              closeHint:
+                isPhoneDevice() && !knowsViews && ready !== null
+                  ? () => writeUiPrefs({ knowsViews: true })
+                  : null,
             }}
             current={route.view}
             onSelect={selectView}
@@ -1595,7 +1564,7 @@ export function App({
           <main className="map dots map-message">
             <p>The map data is broken: {graph.message}</p>
           </main>
-        ) : snapshot === null || ready === null || frameFacts === null ? (
+        ) : snapshot === null || ready === null ? (
           <main className="map dots map-message">
             <p className="label">Loading the map…</p>
           </main>
@@ -1630,25 +1599,54 @@ export function App({
                     </span>
                   </div>
                 )}
-              {roomsView.id === "list" ? (
-                <ViewFrame
-                  {...frameFacts}
-                  view={ListView}
-                  shown={shownRoom}
-                  spotlight={spotlight ?? linkedId}
-                />
-              ) : (
-                <RoomsMap
-                  {...frameFacts}
-                  layout={layout}
-                  onLayout={setLayout}
-                  passiveLink={linkedId !== null}
-                  onArranged={setLastArrange}
-                  onHighlightChange={setMapWho}
-                  ref={mapRef}
-                  lensHost={lensHost}
-                />
-              )}
+              <RoomsView
+                id={roomsView.id}
+                linkedId={linkedId}
+                shown={shownRoom}
+                map={{
+                  layout,
+                  onLayout: setLayout,
+                  onArranged: setLastArrange,
+                  onHighlightChange: setMapWho,
+                  ref: mapRef,
+                  lensHost,
+                }}
+                graph={ready}
+                snapshot={snapshot}
+                search={deferredSearch}
+                spotlight={spotlight}
+                now={now}
+                store={store}
+                actions={store.actions}
+                activity={cardActivity}
+                selection={selection}
+                onSelect={selectCards}
+                openCard={openCard}
+                onOpenCard={openCardPanel}
+                onChangeIcon={setIconTarget}
+                onRunAction={(card, action) =>
+                  setActionSelection(selectAction(card, snapshot.viewer as MemberId, action))
+                }
+                removedApps={removedApps}
+                onDrop={(roomId, taken) => void dropOn(roomId, taken)}
+                asksToAnswer={asks}
+                myAsks={myAsks}
+                requested={
+                  identity
+                    ? { mine: identity.mine, toAnswer: identity.requests, open: (id) => openAsk(id, true) }
+                    : undefined
+                }
+                askSource={source.asks}
+                onAsksChanged={() => void loadInbox(null)}
+                onNewRoom={() => setNewRoom(true)}
+                checkMany={source.stores.checkMany}
+                issues={issues}
+                onNewCard={() => setStarting("card")}
+                onClearSearch={() => setSearch("")}
+                onOpenHistory={openHistory}
+                onInspectMember={inspectMember}
+                onNewMember={newMemberFor}
+              />
             </div>
             {route.view === "activity" && (
               <ActivityView
@@ -2085,6 +2083,16 @@ export function App({
                 ),
                 onSelect: () => setPaletteOpen(true),
               },
+              ...ROOM_VIEWS.filter(({ id }) => id !== roomsView.id).map((view) => ({
+                id: `rooms-${view.id}`,
+                label: (
+                  <>
+                    <Icon name={view.icon.symbol} />
+                    Show as {view.name}
+                  </>
+                ),
+                onSelect: () => chooseView(view.id),
+              })),
               ...(showUndo
                 ? [
                     {
@@ -2229,7 +2237,11 @@ export function App({
                       ? { label: "Undo", onClick: () => void store.undoChanges(notice.undo) }
                       : undefined
               }
+              key={typeof notice !== "string" && "undo" in notice ? notice.message : "notice"}
               onDismiss={closeNotice}
+              // What is done goes by itself. A problem or a refusal stays until somebody closes it.
+              fades={typeof notice !== "string" && "undo" in notice}
+              held={loginPrompt !== null || topPending.undo !== null}
             >
               {typeof notice === "string" || "undo" in notice ? (
                 <EntityText

@@ -30,6 +30,8 @@ export interface OverlayPanelProps {
   readonly resizable?: boolean;
   /** Hears each press of Enlarge, for a panel whose layout changes when it is enlarged. */
   readonly onEnlarge?: (enlarged: boolean) => void;
+  /** false: the focus stays where it is, so somebody can go on to pick cards. Default true. */
+  readonly takesFocus?: boolean;
   /** Where the focus goes when the panel closes. Default: to what opened it. */
   readonly returnTo?: () => HTMLElement | null;
 }
@@ -91,6 +93,7 @@ export function OverlayPanel({
   className,
   resizable = true,
   onEnlarge,
+  takesFocus = true,
   returnTo,
 }: OverlayPanelProps) {
   const [enlarged, setEnlarged] = useState(false);
@@ -111,7 +114,9 @@ export function OverlayPanel({
       if (next instanceof HTMLElement && next !== document.body) next.focus({ preventScroll: true });
     };
   }, []);
-  useEffect(() => ref.current?.focus(), []);
+  useEffect(() => {
+    if (takesFocus) ref.current?.focus();
+  }, [takesFocus]);
   useLayoutEffect(() => {
     const measure = () => {
       setMaxWidth(maxWidthOf(ref.current));

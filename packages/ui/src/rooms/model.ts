@@ -285,6 +285,10 @@ export const topRooms = (graph: Graph): Room[] =>
     .filter((room) => room.parentRoomId === null)
     .sort(topOrder);
 
+/** Every Room with its Folders after it, in the order that each view and each list of Rooms has. */
+export const orderedRooms = (graph: Graph): Room[] =>
+  topRooms(graph).flatMap((room) => [room, ...foldersOf(graph, room.id).sort(byName)]);
+
 /** The accent of each top-level Room, in turn. Private has none: it stays flush. */
 export const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 

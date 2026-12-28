@@ -14,7 +14,7 @@ import { moveDiff, moveGate, tierDiff, type Gate, type TierDiff } from "./impact
 import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import { RoomDirectory } from "./RoomDirectory.tsx";
 import { roomPath } from "../primitives/room-path.tsx";
-import { mapRooms } from "./model.ts";
+import { orderedRooms } from "./model.ts";
 
 /** `Home lab / Media` for a Folder, the name for a top-level Room. */
 export const roomLabel = (graph: Graph, room: Room) => roomPath(graph.rooms, room);
@@ -121,7 +121,7 @@ export function RoomPicker(props: RoomPickerProps) {
           if (event.pointerType !== "touch") onPreview(null);
         }}
       >
-        <RoomDirectory key={froms[0]?.id} rooms={mapRooms(graph)} selected={froms[0]?.id ?? null}>
+        <RoomDirectory key={froms[0]?.id} rooms={orderedRooms(graph)} selected={froms[0]?.id ?? null}>
           {(room) => {
             const current = cards.every((card) => card.roomId === room.id);
             const gate = current

@@ -33,8 +33,8 @@ import { gateOptionsOf } from "../rooms/impact.ts";
 import {
   ROOM_COLORS,
   directPublicTargetKeys,
-  foldersOf,
   litCardIds,
+  orderedRooms,
   publicRoomIds,
   searchReach,
   topRooms,
@@ -82,7 +82,13 @@ const OWN_TEXT: ReadonlySet<string> = new Set([
   "action_failing",
   "job_failed",
 ]);
-const SHORT_TEXT: Readonly<Record<string, string>> = { machine_offline: "Offline", app_drift: "Runs with old settings" };
+const SHORT_TEXT: Readonly<Record<string, string>> = {
+  machine_offline: "Offline",
+  machine_disk: "Its disk is nearly full",
+  app_drift: "Runs with old settings",
+  wire_expiring: "A share ends soon",
+  wire_public: "Strangers can do more than look",
+};
 const issueText = ({ kind, text }: Pick<Issue, "kind" | "text">) =>
   OWN_TEXT.has(kind) ? text.replace(/\.$/, "") : (SHORT_TEXT[kind] ?? kindLabel(kind));
 
@@ -130,7 +136,11 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
       askId: null,
       mayAnswer: false,
     });
-  const put = ({ subject, to }: MovePath, more: Pick<ViewPending, "waits" | "askId" | "mayAnswer">, tail: string) => {
+  const put = (
+    { subject, to }: MovePath,
+    more: Pick<ViewPending, "waits" | "askId" | "mayAnswer">,
+    tail: string,
+  ) => {
     const key = targetKey(
       subject.kind === "card" ? cardTarget(subject.card.id) : roomTarget(subject.room.id),
     );
@@ -181,14 +191,16 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
     isPrivate: false,
     isPublic: false,
     color: parentId === null ? null : (colors.get(parentId) ?? null),
-    pending: { kind: "new", toRoomId: null, waits: passkey ? "passkey" : "kitshn", label, askId: null, mayAnswer: false },
+    pending: {
+      kind: "new",
+      toRoomId: null,
+      waits: passkey ? "passkey" : "kitshn",
+      label,
+      askId: null,
+      mayAnswer: false,
+    },
   });
-  const rooms: ViewRoom[] = [
-    ...top.flatMap((room) => [
-      room,
-      ...foldersOf(graph, room.id).sort((a, b) => a.name.localeCompare(b.name)),
-    ]),
-  ].map((room) => ({
+  const rooms: ViewRoom[] = orderedRooms(graph).map((room) => ({
     id: room.id,
     name: room.name,
     parentId: room.parentRoomId,
@@ -214,7 +226,8 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
 
   /** The first of each card is the worst one. */
   const ill = new Map<CardId, (typeof facts.issues)[number]>();
-  for (const issue of facts.issues) if (issue.cardId !== null && !ill.has(issue.cardId)) ill.set(issue.cardId, issue);
+  for (const issue of facts.issues)
+    if (issue.cardId !== null && !ill.has(issue.cardId)) ill.set(issue.cardId, issue);
   const cardOf = (card: Card): ViewCard => {
     const face = cardFace(card);
     const job = activity.get(card.id);
@@ -253,7 +266,8 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       icon: iconOf(card),
       kind,
       health: sign?.[0] ?? (cannotBeIll(card) ? "unknown" : HEALTH[status]),
-      on: place ? { cardId: place.id, name: cardFace(place).title } : null,
+      // Cloudflare is no machine that somebody could look after.
+      on: place && place.id !== PLACE_EDGE_ID ? { cardId: place.id, name: cardFace(place).title } : null,
       line: sign?.[1] ?? [address, kind].find((text) => text !== null && !sameText(text, face.title)) ?? "",
       running: job
         ? {

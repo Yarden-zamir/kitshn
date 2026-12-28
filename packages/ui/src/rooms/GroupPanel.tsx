@@ -301,7 +301,7 @@ export function GroupPanel({
   const nonePublic = cards.every((card) => publicCalls(graph, cardTarget(card.id), false).length === 0);
 
   return (
-    <OverlayPanel heading={`${cards.length} cards selected`} onClose={onClose}>
+    <OverlayPanel heading={`${cards.length} cards selected`} takesFocus={false} onClose={onClose}>
       <div className="card-panel">
         <ul className="group-list" aria-label="Selected cards">
           {cards.map((card) => {

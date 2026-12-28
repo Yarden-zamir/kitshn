@@ -1,6 +1,7 @@
 // Pending moves on the map: the origin card or Folder gets a `⏳ → Room` sticker in its own marks (RoomCard.tsx), the
 // destination Room gets a dashed ghost card, and a dashed connector joins them. A click on any of the three opens the move with its access diff, and the
 // Approve / Deny (an Ask to answer) or Cancel (your own Ask) of it.
+import { waitTag } from "../primitives/MoveSticker.tsx";
 import {
   roomTarget,
   targetKey,
@@ -250,7 +251,7 @@ export function PendingMoveLayer({
             {move.to.parentRoomId !== null && (
               <span className="pending-ghost-into clip">into {move.to.name}</span>
             )}
-            <span className="tag pending-tag clip">{move.mine ? "⏳ Yours" : "✋ Approve?"}</span>
+            <span className="tag pending-tag clip">{waitTag(move.mine)}</span>
             <span className="pending-ghost-who clip">{whoLine(move)}</span>
           </button>
         );

@@ -105,6 +105,7 @@ import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
 import { lodStep, lodText, lodWords, phoneOverviewBelow, resolveLiveZoom } from "./lod.ts";
 import { VIEW_TOP, firstView, readMapPlace, restoredView, saveMapPlace } from "./map-place.ts";
 import {
+  LIFT_BODY,
   aimFromRect,
   createBodyDriver,
   type Aim,
@@ -343,21 +344,6 @@ const GHOST_BEHIND = 3;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
-/**
- * A lifted card or Folder. Its grip trails the pointer by about 20ms, it glides from its slot to rest right of and
- * above the pointer (so the drop slot under the pointer stays in view, like `.ghost` in rooms.css) in about 170ms,
- * its scale pops past its lifted size once, and its tilt swings with its speed and wobbles once as it levels out.
- */
-const LIFT_BODY: BodyConfig = {
-  follow: { stiffness: 8000, damping: 179, precision: 0.05, velocityPrecision: 2 },
-  glide: { stiffness: 900, damping: 51, precision: 0.05, velocityPrecision: 2 },
-  scale: { stiffness: 700, damping: 34, precision: 0.0005, velocityPrecision: 0.01 },
-  tilt: { stiffness: 700, damping: 29, precision: 0.02, velocityPrecision: 0.5 },
-  offset: { x: 14, y: -10 },
-  restAngle: -2,
-  maxAngle: 9,
-  tiltSpeed: 1200,
-};
 /** A moving Room: only its tilt shows, from the pointer speed. A Room is much bigger than a card: it tilts less. */
 const ROOM_BODY: BodyConfig = {
   ...LIFT_BODY,
@@ -624,32 +610,33 @@ interface LensSlot {
 const KEEPS_KEYS = "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']";
 
 export function RoomsMap(props: RoomsMapProps) {
+  const { layout, onLayout, passiveLink, onArranged, onHighlightChange, ref, lensHost, ...facts } = props;
   // The Access Matrix that was open before a reload. A card link opens its Room with nothing over it.
-  const [initialShare] = useState(() => (props.passiveLink ? null : readMapPlace().matrix));
-  const { state, ask, mapOnly, overlays } = useViewFrame(props, { initialShare });
+  const [initialShare] = useState(() => (passiveLink ? null : readMapPlace().matrix));
+  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { initialShare });
   return (
     <>
       <MapView
         state={state}
         ask={ask}
         mapOnly={mapOnly}
-        graph={props.graph}
-        snapshot={props.snapshot}
-        layout={props.layout}
-        onLayout={props.onLayout}
-        passiveLink={props.passiveLink}
-        now={props.now}
-        store={props.store}
-        actions={props.actions}
-        activity={props.activity}
-        onArranged={props.onArranged}
-        checkMany={props.checkMany}
-        onNewRoom={props.onNewRoom}
-        onHighlightChange={props.onHighlightChange}
-        onInspectMember={props.onInspectMember}
-        onNewMember={props.onNewMember}
-        ref={props.ref}
-        lensHost={props.lensHost}
+        graph={facts.graph}
+        snapshot={facts.snapshot}
+        layout={layout}
+        onLayout={onLayout}
+        passiveLink={passiveLink}
+        now={facts.now}
+        store={facts.store}
+        actions={facts.actions}
+        activity={facts.activity}
+        onArranged={onArranged}
+        checkMany={facts.checkMany}
+        onNewRoom={facts.onNewRoom}
+        onHighlightChange={onHighlightChange}
+        onInspectMember={facts.onInspectMember}
+        onNewMember={facts.onNewMember}
+        ref={ref}
+        lensHost={lensHost}
       />
       {overlays}
     </>
@@ -687,7 +674,7 @@ function MapView(props: MapViewProps) {
     startRename,
     commitRename,
   } = mapOnly;
-  const { cardItems, roomItems, folderItems, openMenu: setMapMenu, dropRoom } = mapOnly;
+  const { listen, cardItems, roomItems, folderItems, openMenu: setMapMenu, dropRoom } = mapOnly;
   const { target: matrix, turn: shareTurn } = mapOnly.share;
   const setMatrix = mapOnly.setShare;
   const selection: ReadonlySet<CardId> = useMemo(() => new Set(state.selected), [state.selected]);
@@ -1464,13 +1451,11 @@ function MapView(props: MapViewProps) {
     from !== to && from !== PRIVATE_ROOM_ID && to !== PRIVATE_ROOM_ID;
 
   useLayoutEffect(() => {
-    mapOnly.hears.current = {
+    listen({
       moved: (card) => land(cardTarget(card.id)),
       dismantled: (folders) => setOpenFolder((id) => (id !== null && folders.includes(id) ? null : id)),
-    };
-    return () => {
-      mapOnly.hears.current = {};
-    };
+    });
+    return () => listen({});
   });
 
   /** ⌘+Drag creates an independent Room with the union of both Rooms' Wires. */
@@ -2874,8 +2859,16 @@ function MapView(props: MapViewProps) {
     return spot.kind === "tier" && targetKey(spot.target) === targetKey(target) ? spot.level : null;
   };
 
-  /** What only the Map adds to the menu of a Room. */
-  const roomExtras = (box: RoomBox): MapMenuExtras => ({ focus: () => focusRoom(box), renameInline: true });
+  /** The menu of a Room, with what only the Map adds: Focus, and a new name in the title itself. */
+  const roomItemsOf = (box: RoomBox): MenuItem[] => {
+    const items = roomItems(box.room, { renameInline: true });
+    const at = items.findIndex(({ id }) => id === "history" || id === "copy-id");
+    return [
+      ...items.slice(0, at),
+      { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
+      ...items.slice(at),
+    ];
+  };
   /** The tile sizes of a Folder in its parent Room, like the sizes that the card panel offers for a card. */
   const folderSizeItems = (folder: Room): MenuItem[] => {
     const tile = { kind: "folder", folder } as const;
@@ -2932,7 +2925,7 @@ function MapView(props: MapViewProps) {
     if (box) {
       setMapMenu({
         label: `Room ${box.room.name} actions`,
-        items: roomItems(box.room, roomExtras(box)),
+        items: roomItemsOf(box),
         anchor,
       });
       return;
@@ -3185,7 +3178,11 @@ function MapView(props: MapViewProps) {
             ...held,
           });
         }}
-        {...mapOnly.dropHandlers}
+        // A drag of the Map itself is a pointer drag: a drag event during it is no drop from outside.
+        onDragEnter={(event) => dragRef.current === null && mapOnly.dropHandlers.onDragEnter(event)}
+        onDragOver={(event) => dragRef.current === null && mapOnly.dropHandlers.onDragOver(event)}
+        onDragLeave={mapOnly.dropHandlers.onDragLeave}
+        onDrop={(event) => dragRef.current === null && mapOnly.dropHandlers.onDrop(event)}
         onContextMenuCapture={(event) => {
           nameClick.cancel();
           // A touch hold lifts a tile and selects a card (`press`): the menu that Android opens for the same press opens
@@ -3236,7 +3233,7 @@ function MapView(props: MapViewProps) {
             const isPublic = publicRooms.has(box.room.id);
             const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
             const isRenaming = renaming?.inline && renaming.target.targetId === box.room.id;
-            const items = roomItems(box.room, roomExtras(box));
+            const items = roomItemsOf(box);
             const mark: PendingMark | undefined = marks.get(targetKey(roomTarget(box.room.id)));
             return (
               <section

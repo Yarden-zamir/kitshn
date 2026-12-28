@@ -134,6 +134,8 @@ export interface ViewState {
     readonly phone: boolean;
     readonly touch: boolean;
     readonly stillness: boolean;
+    /** How much of the view a panel covers now, in pixels from its right and its bottom edge. */
+    readonly covered: { readonly right: number; readonly bottom: number };
   };
 }
 
@@ -153,7 +155,10 @@ export type ViewRequest =
   | { readonly ask: "main"; readonly cardId: CardId }
   /** Moves cards into a Room or Folder, as a drop does. The frame shows who gains or loses access where that matters. */
   | { readonly ask: "move-cards"; readonly cardIds: readonly CardId[]; readonly roomId: RoomId }
-  /** Opens the list of Rooms for these cards, with what each move changes. */
+  /**
+   * Opens the list of Rooms for these cards, with what each move changes. The answer comes when somebody chose a Room, or
+   * `refused` when they closed the list.
+   */
   | { readonly ask: "choose-room"; readonly cardIds: readonly CardId[] }
   /** Moves a Folder into another Room. */
   | { readonly ask: "move-folder"; readonly folderId: RoomId; readonly roomId: RoomId }

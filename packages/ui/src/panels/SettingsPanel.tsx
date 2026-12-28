@@ -223,8 +223,10 @@ const PREF_KEYS = Object.keys(DEFAULT_UI_PREFS) as readonly (keyof UiPrefs)[];
 function DisplaySection({
   theme,
   onTheme,
-  roomViews = [],
-}: Pick<SettingsPanelProps, "theme" | "onTheme" | "roomViews">) {
+  roomViews,
+}: Pick<SettingsPanelProps, "theme" | "onTheme"> & {
+  readonly roomViews: NonNullable<SettingsPanelProps["roomViews"]>;
+}) {
   const prefs = useUiPrefs();
   const change = (patch: Partial<UiPrefs>) => writeUiPrefs(patch);
   const hasCustom = PREF_KEYS.some((key) => prefs[key] !== DEFAULT_UI_PREFS[key]);

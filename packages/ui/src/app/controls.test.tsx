@@ -858,6 +858,8 @@ describe("topbar menu", () => {
     expect(menu.queryByRole("menuitem", { name: "Undo" })).toBeNull();
     expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Command palette" }));
     await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Show as List" }));
+    await userEvent.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(workspace.getByRole("menuitem", { name: "Who" }));
     await userEvent.keyboard("{End}");
     expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Pause or lock down…" }));
