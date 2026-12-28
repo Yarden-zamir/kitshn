@@ -741,6 +741,8 @@ describe("the folder of a group plugin socket", () => {
     onTestFinished(() => void metrics.close());
     writeFileSync(join(data, "tunnel-metrics-port"), String((metrics.address() as AddressInfo).port));
     const restarts: number[] = [];
+    const looks: { ready: boolean; open: boolean }[] = [];
+    let exchanged = 0;
     const lines: string[] = [];
     const stop = await startDaemon({
       version: "test",
@@ -763,6 +765,10 @@ describe("the folder of a group plugin socket", () => {
       metricsMs: 0,
       sessionCheckMs: 1,
       probeEdge: async () => true,
+      cloudflared: () => ({
+        due: (now) => (looks.push(now), now.ready && exchanged === 0),
+        run: async () => void exchanged++,
+      }),
       tunnelWatch: {
         installed: () => true,
         restart: async () => {
@@ -770,12 +776,16 @@ describe("the folder of a group plugin socket", () => {
           ready = true;
           return { ok: true, output: "" };
         },
+        stop: async () => {},
         http2: async () => false,
         policy: { downMs: 0, backoffMs: [60_000] },
         recheckMs: 10,
       },
     });
     onTestFinished(stop);
+    await until(() => looks.some(({ ready }) => ready), "a look at the cloudflared of a tunnel that works");
+    expect(looks[0]).toEqual({ ready: false, open: false });
+    await until(() => exchanged === 1, "the exchange of cloudflared");
     await until(() => restarts.length === 1, "a restart of the tunnel");
     // Two unhealthy probes in a row came first.
     expect(restarts[0]).toBeGreaterThanOrEqual(2);
