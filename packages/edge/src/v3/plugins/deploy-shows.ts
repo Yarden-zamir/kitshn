@@ -213,7 +213,7 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
         ]
       : [
           ...(app.keeps ? keepsLines(app, names) : []),
-          line.change(
+          (app.keeps ? line.power : line.change)(
             `${app.keeps ? "Approve once: " : ""}kitshn makes the app and lets one deploy of it go live, within a day. No share comes from it${gets.length > 0 ? ", also none that the recipe suggests" : ""}. The next deploy asks again${app.builds ? ", and builds do not start by themselves" : ""}.`,
           ),
         ]),
@@ -241,7 +241,7 @@ export function buildLines(
   ];
 }
 
-/** What a yes that lasts gives whoever deploys. */
+/** What a yes that lasts gives whoever deploys. None of it may fold away, so nobody says yes to what they did not see. */
 function keepsLines(
   { deployer, several, service, repo, placeId, builds }: SettledApp,
   names: AskNames,
@@ -265,7 +265,7 @@ function keepsLines(
         ]
       : []),
     said`Take it back on the card of the app, under Who has access. What runs already goes on.`,
-  ].map(({ text }) => line.change(text));
+  ].map(({ text }) => line.power(text));
 }
 
 interface BundleCall {

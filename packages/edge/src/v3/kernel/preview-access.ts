@@ -119,15 +119,15 @@ export const previewSays = (repo: string | null, branch: string | null | undefin
   ...(repo === null
     ? []
     : [
-        line.change(
+        line.power(
           said`The code comes from ${branch ? said`the branch ${branch}` : said`a branch`} of ${repo}. Everyone who can push to ${repo} can change what runs here.`
             .text,
         ),
       ]),
-  line.change(
+  line.power(
     "Later pushes to this pull request go live without asking, until its preview goes. Another pull request asks for itself.",
   ),
-  line.change("Approve once: only this push goes live. The next one asks again."),
+  line.power("Approve once: only this push goes live. The next one asks again."),
 ];
 /** The name of this among what lasts on the approvals of a request (standing.ts). */
 const PREVIEW_PART = "preview";

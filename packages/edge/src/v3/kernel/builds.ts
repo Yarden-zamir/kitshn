@@ -270,9 +270,9 @@ export async function askForBuilds(
       inputs: (names) => [
         known,
         ...builds.map((spec) => line.decides(said`Starts when ${startOf(spec, run.repo, names)}.`.text)),
-        ...buildLines(run.repo, { machines, keys }, names).map(({ text }) => line.change(text)),
+        ...buildLines(run.repo, { machines, keys }, names).map(({ text }) => line.power(text)),
         ...releaseLines(builds),
-        line.change("Take it back on the card of the app, under Who has access. What runs already goes on."),
+        line.power("Take it back on the card of the app, under Who has access. What runs already goes on."),
       ],
     });
     if (!gated) throw new OpFailure("refused", newAppRefusal("nobody", { what: title }));
