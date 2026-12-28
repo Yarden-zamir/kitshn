@@ -3,7 +3,7 @@ import { deployOperations, EVERYONE_MEMBER_ID, isJsonObject, mapOperations } fro
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { storageKey } from "../db/cost.ts";
 import { getMember, identityEnabled } from "../db/store.ts";
-import type { Identity } from "../requests/planning.ts";
+import type { Identity, Instead } from "../requests/planning.ts";
 import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
 import type { Run } from "./run-restarts.ts";
@@ -27,6 +27,8 @@ export interface Described {
   lent?: readonly Requirement[];
   /** Where a new app goes. */
   place?: CardId;
+  /** Whom it asks as if a share said so (`asIf` in requests/planning.ts). */
+  instead?: Instead | undefined;
 }
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
 export type Projection = {

@@ -140,9 +140,14 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   putWire(sql, { ...plain, id: "jo", targetId: "garden", who: "jo" });
   /** `late`: kitshn knows only after it read the login settings that a passkey can count. */
   const flags = { enabled: true, passkeys: true, late: false };
+  /** Whom a message about a request goes to. */
+  const told: string[] = [];
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
-    stage: () => undefined,
+    stage: ({ prompts }) => {
+      for (const { leaves } of prompts) told.push(...leaves);
+      return undefined;
+    },
     sharing: { extendedWrites: () => true, changed: () => undefined },
     allowed: () => true,
     // A provider that is there for the first look at the shares, and gone for the request itself.
@@ -499,6 +504,8 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       (each) => each.id === id,
     );
   async function approve(who: string, id: string | undefined) {
+    // Nobody says yes in the millisecond of the request, and kitshn often sends its call again only then.
+    vi.setSystemTime(Date.now() + 1500);
     const seen = (await view(who, id!))!;
     const row = seen.rows.find((each) => each.actions.includes("approve"))!;
     const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
@@ -688,6 +695,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   return {
     as,
     sql,
+    told,
     flags,
     workers,
     sites,

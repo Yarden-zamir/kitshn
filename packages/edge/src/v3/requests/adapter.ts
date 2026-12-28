@@ -801,6 +801,9 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
   return {
     readers: (...call: Parameters<ReturnType<typeof index>["readers"]>) =>
       kernel.enabled() === true ? authority.source().readers(...call) : null,
+    givers: (...call: Parameters<ReturnType<typeof index>["givers"]>) =>
+      kernel.enabled() === true ? authority.source().givers(...call) : [],
+    owners: (now: number) => (kernel.enabled() === true ? authority.source().owners(now) : []),
     verifies: (...call: Parameters<ReturnType<typeof index>["verifies"]>) =>
       kernel.enabled() === true && authority.source().verifies(...call),
     nextDue: () => (kernel.enabled() === true ? requests.nextDue() : null),

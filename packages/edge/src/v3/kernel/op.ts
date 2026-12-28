@@ -2054,16 +2054,16 @@ async function run(
       });
     return { result: { ok: true, data }, events };
   };
-  // A page that brings its files has a gate of its own. Undo that brings a share back is sharing, as a new Room with
-  // shares is.
+  // Undo that brings a share back is sharing, as a new Room with shares is. Both ask one person, and never several.
+  const oneOnly =
+    (call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) ||
+    (call.op === "organize.createRoomAndMove" && planned!.wires.length > 0);
+  // A page that brings its files has a gate of its own.
   const asks =
     // Cutting off a stolen computer cannot wait for anybody.
     (call.op === "machine.join" && call.input.cutOff !== true) ||
     !!pageShare?.requirements ||
-    (isLocalCall(call) &&
-      !draft &&
-      !(call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) &&
-      !(call.op === "organize.createRoomAndMove" && planned!.wires.length > 0));
+    (isLocalCall(call) && !draft);
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
   const attempt =
     isLocalCall(call) && !draft
@@ -2078,6 +2078,7 @@ async function run(
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
   const asked = {
     ...request,
+    ...(oneOnly ? { oneOnly } : {}),
     ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
     ...(undoes ? { undoes } : {}),
     ...(people.length > 0 && attempt
@@ -2778,6 +2779,7 @@ function decideCall(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
+    oneOnly?: SeveralCall["oneOnly"];
     reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];

@@ -7,8 +7,12 @@ import {
   buildWirePolicy,
   canonicalJson,
   effectiveAudience,
+  getLeaf,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
+  roomTarget,
+  KITSHN_ROOM_ID,
+  leavesOf,
   methodLabel,
   normalizeWireRequirements,
   principalOf,
@@ -75,12 +79,25 @@ export type Operation = {
    * they would answer for can be unavailable.
    */
   readers?: readonly MemberId[];
+  /** Whom it asks as if a share of the caller said so (`asIf`). */
+  instead?: Instead | undefined;
   /** false: the page does not say who can open the target, so another share changes nothing about the request. */
   audience?: false | undefined;
   /** Operation-specific versions including affected extended grants, trust and owner simulation. */
   revision: string;
   /** A new request of the same caller for the same target ends its open ones for these operations. */
   replaces?: readonly string[];
+};
+/**
+ * Whom one request asks as if a share of its caller said so. An owner, because nobody of the shares can give it alone. Or
+ * the one whom a share asks for the rest, also for these `needs`, which the caller lacks and they hold.
+ */
+export type Instead = {
+  readonly who: MemberId;
+  readonly needs?: readonly PolicyRequirement[] | undefined;
+  /** For an owner: whom the shares ask for all but these needs, and who cannot give all of it. null: nobody can answer. */
+  readonly passes?:
+    { readonly who: MemberId | null; readonly needs: readonly PolicyRequirement[] } | undefined;
 };
 export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
 export type Call = {
@@ -181,6 +198,72 @@ export function index(source: Source, trustVersion: string) {
           p.subject === row.subject &&
           p.revision,
       );
+  const conditions = (wire: (typeof input.wires)[number]) => normalizeWireRequirements(wire);
+  /** The people who control all of kitshn without an approval, in a fixed order: a permanent share first. */
+  const owners = (now: number): MemberId[] => [
+    ...new Set(
+      input.wires
+        .filter(
+          (wire) =>
+            wire.targetId === KITSHN_ROOM_ID &&
+            wire.level === "control" &&
+            wire.ops === null &&
+            (wire.endsAt === null || wire.endsAt > now) &&
+            conditions(wire).every(({ kind }) => kind === "verification") &&
+            // Only a login of a person can answer on the page. An agent can be an owner too.
+            [...leavesOf(graph, wire.who)].some((id) => getLeaf(graph, id).verifier === "person"),
+        )
+        .toSorted((a, b) => Number(a.endsAt !== null) - Number(b.endsAt !== null) || (a.id < b.id ? -1 : 1))
+        .map(({ who }) => who),
+    ),
+  ];
+  /**
+   * The rule for one request that asks somebody as if a share of the caller said so (`Instead`), for the operations of
+   * this request. It lives only in the answer of this function. No list, no map and no check of another call sees it.
+   * null: this Member is no owner any more.
+   */
+  function asIf(
+    request: string,
+    {
+      caller,
+      instead,
+      needs,
+    }: {
+      readonly caller: MemberId;
+      readonly instead: Instead;
+      readonly needs: readonly PolicyRequirement[];
+    },
+    now: number,
+  ): ReturnType<typeof buildWirePolicy> | null {
+    const { who } = instead;
+    if (!instead.needs && !owners(now).includes(who)) return null;
+    // A share of the caller can say that its approvers approve no request of their own. That holds for this one if it
+    // names one of their people, also through a group or with another login.
+    const people = (id: MemberId) => [...leavesOf(graph, id)].map((leaf) => principalOf(graph, leaf).id);
+    const theirs = new Set(people(who));
+    const self = !input.wires.some(
+      (wire) =>
+        leavesOf(graph, wire.who).has(caller) &&
+        conditions(wire).some(
+          (row) => row.kind === "approval" && !row.self && people(row.memberId).some((id) => theirs.has(id)),
+        ),
+    );
+    // An owner answers for the operations of this request, and for nothing else.
+    const whole = needs.some(({ op }) => op === null) ? null : [...new Set(needs.map(({ op }) => op!))];
+    const all = instead.needs
+      ? instead.needs.map((need) => ({ need, ops: need.op === null ? null : [need.op] }))
+      : [{ need: { ...roomTarget(KITSHN_ROOM_ID), level: "control" as const }, ops: whole }];
+    const wires = all.map(({ need, ops }, at) => ({
+      ...asTarget(need),
+      id: `as-if:${request}:${at}` as WireId,
+      who: caller,
+      level: need.level,
+      ops,
+      endsAt: null,
+      requirements: [{ kind: "approval" as const, memberId: who, self }],
+    }));
+    return buildWirePolicy({ ...input, wires: [...input.wires, ...wires] }, settings);
+  }
   /** `answers`: who approved a call that runs. Nobody else counts any more, and no share that it does not run on. */
   function plan(
     locator: Locator,
@@ -194,6 +277,9 @@ export function index(source: Source, trustVersion: string) {
     const providers = (row: SignedCheckRow) => trusted(row, locator);
     const caller = origin.caller as MemberId;
     if (!revision || op !== spec.op || actor(caller)?.principal !== origin.principal) return null;
+    const { instead } = operation;
+    const rule = instead ? asIf(locator.id, { caller, instead, needs: spec.requirements }, now) : policy;
+    if (!rule) return { refused: "missing" as const };
     const requestedWire = operation.requestedWire ?? spec.requestedWire;
     if (op === "wire.set" && !requestedWire && !operation.approversGive) return null;
     const base = {
@@ -208,7 +294,7 @@ export function index(source: Source, trustVersion: string) {
       signedCheck: (row: SignedCheckRow) =>
         providers(row).length ? ("pending" as const) : ("unavailable" as const),
     };
-    const decision = policy.evaluate({ ...base, ...(frozen ? { frozen: frozen as WireId[] } : {}) }, now);
+    const decision = rule.evaluate({ ...base, ...(frozen ? { frozen: frozen as WireId[] } : {}) }, now);
     if (decision.verdict === "refuse") return { refused: decision.reason };
     const same = (ids: readonly MemberId[]) => canonicalJson([...new Set(ids)].sort());
     if (operation.readers && same(operation.readers) !== same(whoReads(decision, caller)))
@@ -293,6 +379,9 @@ export function index(source: Source, trustVersion: string) {
       assurance,
     ]);
     function label(row: WireRequirement) {
+      // Whoever asks may not know who the owners are. It stands in sentences, such as "Waiting for an owner".
+      if (row.kind === "approval" && instead && !instead.needs && row.memberId === instead.who)
+        return "an owner";
       if (row.kind === "approval") return publicName(graph, row.memberId);
       if (row.kind === "signed-check")
         return [row.predicate, row.subject, canonicalJson(row.parameters)].join(" · ");
@@ -325,11 +414,11 @@ export function index(source: Source, trustVersion: string) {
       answerVerified: PolicyCall["answerVerified"],
       verified: PolicyCall["verified"] = base.verified,
       signedCheck: PolicyCall["signedCheck"] = base.signedCheck,
-    ) => policy.evaluate({ ...base, frozen: paths, answers, answerVerified, verified, signedCheck }, now);
-    function canDeny(member: MemberId, denier: MemberId, answerVerified: PolicyCall["answerVerified"]) {
-      const result = policy.evaluate({ ...base, frozen: paths, denier, answerVerified }, now);
+    ) => rule.evaluate({ ...base, frozen: paths, answers, answerVerified, verified, signedCheck }, now);
+    const canDeny = (member: MemberId, denier: MemberId, answerVerified: PolicyCall["answerVerified"]) => {
+      const result = rule.evaluate({ ...base, frozen: paths, denier, answerVerified }, now);
       return result.verdict !== "refuse" && result.deniers.get(member)?.includes(denier) === true;
-    }
+    };
     return { ask, requirements, decision, rows, evaluate, canDeny, providers, actor, settings };
   }
   /**
@@ -343,9 +432,13 @@ export function index(source: Source, trustVersion: string) {
     gains?: readonly MemberId[],
     /** The share that they would make. */
     gives?: PolicyGrant,
+    /** Somebody whom no share names for all of it (`asIf`). */
+    instead?: Instead,
     cannotVerify?: boolean,
   ) {
-    const decision = probed(caller, requirements, now, gains, gives, cannotVerify);
+    const rule = instead ? asIf("", { caller, instead, needs: requirements }, now) : policy;
+    if (!rule) return null;
+    const decision = probed(caller, requirements, now, gains, gives, rule, cannotVerify);
     if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
     return whoReads(decision, caller);
   }
@@ -360,6 +453,7 @@ export function index(source: Source, trustVersion: string) {
     now: number,
     gains?: readonly MemberId[],
     gives?: PolicyGrant,
+    rule: Pick<typeof policy, "evaluate"> = policy,
     cannotVerify?: boolean,
   ) {
     const probe: Locator = {
@@ -387,7 +481,20 @@ export function index(source: Source, trustVersion: string) {
       signedCheck: (row: SignedCheckRow) =>
         trusted(row, probe).length ? ("pending" as const) : ("unavailable" as const),
     };
-    return policy.evaluate(call, now);
+    return rule.evaluate(call, now);
+  }
+  /** The logins that can say yes to all of it alone, if it asks only this one Member. */
+  function givers(
+    caller: MemberId,
+    needs: readonly PolicyRequirement[],
+    instead: Instead,
+    now: number,
+    cannotVerify?: boolean,
+  ) {
+    const rule = asIf("", { caller, instead, needs }, now);
+    const found = rule && probed(caller, needs, now, undefined, undefined, rule, cannotVerify);
+    if (!found || found.verdict === "refuse" || !found.singleApproval) return [];
+    return found.eligible.get(instead.who) ?? [];
   }
   // Operation rendering and authorization must see the same snapshot. Keep the
   // review graph private so a stripped Wire can never authorize an operation.
@@ -395,8 +502,10 @@ export function index(source: Source, trustVersion: string) {
     cards: graph.cards,
     rooms: graph.rooms,
     checkK105: policy.checkK105,
+    readers,
+    givers,
   };
-  return { actor, origin, plan, readers, verifies, scope };
+  return { actor, origin, plan, readers, owners, givers, verifies, scope };
 }
 export type Plan = Extract<NonNullable<ReturnType<ReturnType<typeof index>["plan"]>>, { decision: Decision }>;
 export function reservations(plan: Plan, review: Review) {

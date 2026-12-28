@@ -883,13 +883,12 @@ describe("a new app under a share that needs two approvals", () => {
     expect(page).toContain("so it can deploy to the new app without asking again");
     expect(page).not.toContain("asks again, for the files");
     await both(f, asked.askId);
-    // The own part counts until the app is there. Without it, the owner would lend the Room, which nobody read yet.
+    // The own part counts until the app is there. Without it nobody is asked, because nobody lends the Room.
     f.grant("den", "bot", { level: "view" });
-    const lent = await ensure(f, "compose", more);
-    expect(lent).toMatchObject(asks);
-    expect(lent.askId).not.toBe(asked.askId);
+    const without = await ensure(f, "compose", more);
+    expect(without).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(without.askId).toBeUndefined();
     expect(place(f)).toBeUndefined();
-    expect((await f.op("bot", "ask.read", { askId: asked.askId })).data.state).not.toBe("approved");
     f.grant("den", "bot");
     const again = await ensure(f, "compose", more);
     if (again.askId) await both(f, again.askId);
@@ -2308,7 +2307,8 @@ describe("the edges of an hour inside", () => {
     f.grant("garden", "kim", { endsAt: until - 5000 });
     const opened = await open(f, ["jobs.list", "jobs.output"]);
     expect(opened.endsAt).toBe(until);
-    f.advance(HOUR / 3);
+    // The other share of the two goes on for a second.
+    f.advance(until - Date.now());
     expect(f.sessionHolds(opened.request, Date.now())).toBe(false);
     expect(await read(f)).toMatchObject(asks);
   });

@@ -1141,9 +1141,8 @@ test("says nothing about access when Undo brings back a share whose time is over
   share(f, "old", { targetKind: "card", targetId: "apple", who: "repo", endsAt: now - 1000 });
   const id = pending(await send("change.undo", { changeId: await own("wire.delete", { wireId: "old" }) }));
   expect(page(id).join("\n")).not.toMatch(/gains|recipients/);
-  expect(f.sql.exec("SELECT json_extract(spec,'$.access') AS a FROM asks WHERE id=?", id).one()["a"]).toBe(
-    "none",
-  );
+  const access = "SELECT json_extract(projection,'$.review.spec.access') AS a FROM request_operation_refs";
+  expect(f.sql.exec(access + " WHERE parent=?", id).one()["a"]).toBe("none");
 });
 
 test("runs a new Room with several shares, whose ids are others with each try", async (f) => {

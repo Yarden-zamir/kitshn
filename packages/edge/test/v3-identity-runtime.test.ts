@@ -778,6 +778,24 @@ scenario(
   },
 );
 
+scenario("a push for an owner in place of an approver goes to them alone, and names nobody", async (f) => {
+  const { sql, pushes, login } = f;
+  // jo may share and holds nothing else.
+  putWire(sql, { ...owner, id: "jos", targetId: "garden", who: "jo", ops: ["wire.*"] });
+  putWire(sql, { ...owner, id: "sams", targetId: "garden", who: "sam", asks: "jo" });
+  await registerDevices(sql);
+  const sam = await login("sam");
+  const who = [{ memberId: "jo" }];
+  const share = { targetKind: "room", targetId: "garden", level: "control", ops: null, asks: null };
+  const asked = await sam.legacy("/op/wire.share", { ...share, needsPasskey: false, endsAt: null, who });
+  const { askId, identityRequest } = await asked.json<{ askId: string; identityRequest?: true }>();
+  expect(identityRequest).toBe(true);
+  await expect.poll(() => pushes.length).toBe(1);
+  expect(pushes[0]!.endpoint).toBe("https://push.example.com/owner");
+  expect(pushes[0]!.message).toMatchObject({ path: "/ask/" + askId + "?request=1" });
+  expect(JSON.stringify(pushes[0]!.message)).not.toMatch(/owner|sam|jo|garden/);
+});
+
 scenario(
   "the installation marks its map and approval documents while identity is on, also for a browser with an older copy",
   async ({ map, flags }) => {

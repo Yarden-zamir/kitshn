@@ -170,9 +170,17 @@ for (const block of Array.from({ length: 8 }, (_, i) => i + 13))
         };
         const [off, on] = [await result(false), await result(true)];
         if (off.startsWith("asks")) asked++;
-        // Where nobody could answer before, or nobody was asked, there is nothing to keep.
         // Where nobody could answer, or a login can verify now, there is nothing to keep.
-        if (off === on || off.endsWith("NOBODY") || off === "no: passkey") continue;
+        if (off.endsWith("NOBODY") || off === "no: passkey") continue;
+        // The caller reads no name of an owner whom no share of theirs names.
+        if (off === on || (off === "asks owner (owner)" && on === "asks an owner (owner)")) continue;
+        // An approver gives only what they hold, also in time: a share that lasts longer than theirs asks an owner.
+        const [, one] = /^asks (\w+)/.exec(off) ?? [];
+        const held = wires.find((wire) => (wire as { id: string }).id === "h-" + one) as {
+          endsAt?: number | null;
+        };
+        const longer = !!held?.endsAt && (access.endsAt === null || access.endsAt > held.endsAt);
+        if (longer && on === "asks an owner (owner)") continue;
         different.push(
           [
             way,

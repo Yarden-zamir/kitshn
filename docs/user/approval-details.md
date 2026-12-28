@@ -45,7 +45,7 @@ A new key in a store, or another version of the app, asks again. A new value of 
 
 A deploy can finish within a day without asking again. A newer deploy of the same app ends the older request. Somebody can share the app in the meantime: that does not stop a deploy that started.
 
-**A new app** asks twice, once in its life: first for the app, then for its files. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. The deployer gets no share of the new app, so each later deploy asks again, unless they control the Room without approvals. A Room that does not exist is not made. If the recipe suggests shares, one approver who presses **Make it, without the shares** is enough: then the app gets none of them, and you can share it later.
+**A new app** asks twice, once in its life: first for the app, then for its files. If the deployer lacks something else that the app needs, such as a machine, one of the approvers must hold it without a condition. If the share asks one person or one group, one yes must cover everything: kitshn asks those of them who can give all of it, or else one owner, and whoever asks reads only "an owner". The deployer gets no share of the new app, so each later deploy asks again, unless they control the Room without approvals. A Room that does not exist is not made. If the recipe suggests shares, one approver who presses **Make it, without the shares** is enough: then the app gets none of them, and you can share it later.
 
 **A page that you drop on the map** asks once, for the page and its first files. Other files ask again. A page that has no files after a day goes away again. If you ask for an address that only an approver may give, it stays reserved for this page.
 
@@ -97,7 +97,7 @@ A command that a machine also starts while it is offline, and an event that star
 
 ## An agent shares something
 
-`wire.share`, `wire.set` and `wire.delete` ask for all approvals at once. The request says who gets what, where and until when. The last approval makes the share, and the same call again reads what it made. Each approver needs all of the access that the share gives, and a new email address needs one who may add people. If the only approver of `wire.share` or `wire.set` holds less, an owner is asked in their place. `wire.delete` is refused then, and so is a share by a login of kitshn whose own share needs a passkey besides. If the end has passed, or somebody changed or lost what the request rests on, nothing is made. A request of a connected app ends with its connection, also one to several people.
+`wire.share`, `wire.set` and `wire.delete` ask for all approvals at once. The request says who gets what, where and until when. The last approval makes the share, and the same call again reads what it made. Each approver needs all of the access that the share gives, and a new email address needs one who may add people. If `wire.share` or `wire.set` goes through a share that asks one person, and nobody whom your shares name can give all of it, alone or together, one owner is asked in their place, and whoever asks reads only "an owner". If your shares only ask several people who hold less, it is refused. `wire.delete` is refused then, and so is a share by a login of kitshn whose own share needs a passkey besides. If the end has passed, or somebody changed or lost what the request rests on, nothing is made. A request of a connected app ends with its connection, also one to several people.
 
 ## Machines
 

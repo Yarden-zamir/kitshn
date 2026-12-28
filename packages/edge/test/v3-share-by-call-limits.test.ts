@@ -2,7 +2,7 @@
 // than its own, or tell of a share that the caller does not see.
 import type { MemberId } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
-import { addMemberEdge, getAsk, putMember } from "../src/v3/db/store.ts";
+import { addMemberEdge, putMember } from "../src/v3/db/store.ts";
 import { type Answer, type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
 
 const access = (more: object = {}) => ({
@@ -195,7 +195,8 @@ describe("a share that asks one person, while another share needs several", () =
       f.changed();
       const answer = await f[way]("kim", "wire.share", SHARE({ memberId: "bot" }, { level: "control" }));
       expect(answer.askId, JSON.stringify(answer)).toEqual(expect.any(String));
-      expect(getAsk(f.sql, answer.askId as never)).toMatchObject({ approver: "owner" });
+      expect(answer.identityRequest).toBe(true);
+      expect(await f.approve("owner", answer.askId)).toEqual({ accepted: true });
     });
 });
 

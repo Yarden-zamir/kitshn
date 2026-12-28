@@ -127,6 +127,7 @@ describe("an agent that runs an Action", () => {
     state: "approved" | "denied",
     startsItself = false,
     approvalMs: number | null = 60_000,
+    approverName = "Robin and Dana",
   ) => {
     const said: string[] = [];
     const calls: string[] = [];
@@ -139,7 +140,7 @@ describe("an agent that runs an Action", () => {
           const read = { ...reply("ask-1", (reads += 1) < 3 ? "pending" : state), op: "action.migrate" };
           return {
             ok: true,
-            data: { ...read, approverName: "Robin and Dana", text: "run the Action migrate" },
+            data: { ...read, approverName, text: "run the Action migrate" },
           };
         }
         const asks = {
@@ -183,6 +184,11 @@ describe("an agent that runs an Action", () => {
     expect(said).toContain("Waiting for Robin and Dana to approve: run the Action migrate");
     expect(said).toContain("https://kit.example.com/ask/ask-1?request=1");
     expect(said).toContain("This command gets no input.");
+  });
+
+  it("waits for an owner whom the server does not name", async () => {
+    const { said } = await act("approved", false, 60_000, "an owner");
+    expect(said).toContain("Waiting for an owner to approve: run the Action migrate");
   });
 
   it("runs nothing after a no", async () => {
