@@ -42,8 +42,8 @@ const BY = "kitshn" as MemberId;
 
 type Missing = { readonly code: Blocker["code"] | "copy"; readonly message: string; readonly since: number };
 type Move =
-  /** `fresh`: a new kitshn, which has nothing to lose yet, so it needs no copy. */
-  { readonly due: number; readonly missing?: Missing; readonly fresh?: true } | { readonly never: true };
+  /** `fresh`: when a new kitshn began. For a day it has nothing to lose, so it needs no copy. */
+  { readonly due: number; readonly missing?: Missing; readonly fresh?: number } | { readonly never: true };
 
 /** null: this version runs here for the first time, or cannot read it. Then the next alarm begins the day, whatever it came for. */
 function read(sql: SqlStorage): Move | null {
@@ -81,7 +81,7 @@ export function moveFailed(sql: SqlStorage, { code, message }: Blocker, now: num
 }
 
 /** A new kitshn got its first owner, so it does not wait a day. */
-export const moveAtOnce = (sql: SqlStorage, now: number) => write(sql, { due: now, fresh: true });
+export const moveAtOnce = (sql: SqlStorage, now: number) => write(sql, { due: now, fresh: now });
 
 /** Whether kitshn moves by itself. Not once somebody turned it off. */
 export function movesByItself(sql: SqlStorage): boolean {
@@ -176,8 +176,9 @@ export async function moveByItself(
   // Whatever goes wrong from here on, also what nobody expects, the next try is later and not at once.
   let due = now + HOUR;
   write(sql, { ...before, due });
-  const { missing: had, fresh } = before;
-  const kept = fresh ? { fresh } : {};
+  const { missing: had } = before;
+  const fresh = before.fresh !== undefined && now - before.fresh < MOVE_DAY_MS;
+  const kept = fresh ? { fresh: before.fresh } : {};
   const wait = (code: Missing["code"], message: string, ms = MOVE_DAY_MS) =>
     // Somebody can turn it on, or off for good, while Cloudflare or the storage answers.
     moveDue(sql) === due &&
@@ -226,7 +227,7 @@ export async function moveByItself(
     // A start that ends without success tries again the next day.
     write(sql, { ...kept, due: now + MOVE_DAY_MS });
     if (bookmark !== null) putMeta(sql, BOOKMARK_KEY, JSON.stringify({ at: Date.now(), bookmark }));
-    return startNow(source, BY, policy, null, fresh === true);
+    return startNow(source, BY, policy, null, fresh);
   });
   if (began) await source.changed();
 }

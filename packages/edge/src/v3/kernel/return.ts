@@ -41,6 +41,7 @@ import { identitySwitchedOn } from "./identity-switch.ts";
 import { retireMachine } from "./join.ts";
 import { APPS_KEY } from "../oauth/connections.ts";
 import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";
+import { NO_MEMBERS } from "./history.ts";
 import { keepWord, wordOnMove } from "./identity-move.ts";
 import { KEPT_CHOICE } from "./machine-copies.ts";
 import { PAUSE_MODE_KEY } from "./op.ts";
@@ -112,13 +113,13 @@ export interface ReturnSource {
  * Whether a copy would replace something that somebody made, so that it needs their word. A start and the first visit
  * alone make the two Rooms, the cards of the domains and the owners that the installer names, so that kitshn still counts
  * as empty: on a bad day many people find the copy only after they looked at the empty map. It can overlook a setting,
- * for example Pause, and it does not count that kitshn turned combined approvals on by itself. That loses nothing, because `bring` keeps a copy of every map that it replaces.
+ * for example Pause, and it does not count what kitshn itself and the installer did. That loses nothing, because `bring` keeps a copy of every map that it replaces.
  */
 export function holdsData(sql: SqlStorage): boolean {
   if (!hasMap(sql)) return false;
   const { found } = sql
     .exec<{ found: number }>(
-      `SELECT EXISTS (SELECT 1 FROM changes WHERE member != 'kitshn') OR EXISTS (SELECT 1 FROM asks) OR EXISTS (SELECT 1 FROM jobs)
+      `SELECT EXISTS (SELECT 1 FROM changes WHERE member NOT IN (${sqlList([...NO_MEMBERS.keys()])})) OR EXISTS (SELECT 1 FROM asks) OR EXISTS (SELECT 1 FROM jobs)
          OR EXISTS (SELECT 1 FROM "values")
          OR EXISTS (SELECT 1 FROM meta WHERE key = '${TRIED_KEY}')
          OR EXISTS (SELECT 1 FROM rooms WHERE id NOT IN (?1, ?2))
@@ -251,7 +252,8 @@ export class Returns {
     storage.transactionSync(() => {
       const { sql } = storage;
       const kept = data ? takeAlong(sql) : null;
-      const word = data ? wordOnMove(sql) : null;
+      // Also the installer can have said it, on a kitshn that counts as empty.
+      const word = hasMap(sql) ? wordOnMove(sql) : null;
       // A domain that somebody added before they found the copy.
       const zones = store.hasTable(sql, "meta") ? store.getMeta(sql, "publishing_zones") : null;
       clear(sql);

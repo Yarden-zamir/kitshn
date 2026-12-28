@@ -7,6 +7,7 @@ import { appsOn } from "../src/v3/oauth/connections.ts";
 import { awaitsResume, returnedCopy } from "../src/v3/kernel/closed.ts";
 import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
 import { openCopy } from "../src/v3/kernel/copy.ts";
+import { offByInstaller } from "../src/v3/kernel/identity-switch.ts";
 import { moveAgain, moveNever, movesByItself } from "../src/v3/kernel/identity-move.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { currentProjection } from "../src/v3/kernel/external-projection.ts";
@@ -1544,7 +1545,7 @@ describe("a kitshn in which nobody did anything yet", () => {
   const movedOver = (object: string) =>
     runInDurableObject(stub(object), (_, { storage }) => {
       const { sql } = storage;
-      store.putMeta(sql, "identity-move", JSON.stringify({ due: Date.now(), fresh: true }));
+      store.putMeta(sql, "identity-move", JSON.stringify({ due: Date.now(), fresh: Date.now() }));
       for (const summary of ["Started turning on", "Turned on"])
         store.addChange(sql, {
           at: Date.now(),
@@ -1576,6 +1577,22 @@ describe("a kitshn in which nobody did anything yet", () => {
       expect(await inside(object, movesByItself)).toBe(false);
     });
 
+  it("takes a copy of another account after the installer turned them off, and keeps that no", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const object = await visited();
+    await movedOver(object);
+    await runInDurableObject(stub(object), (_, { storage }) =>
+      offByInstaller(storage, "one-value", Date.now()),
+    );
+    expect(await inside(object, (sql) => [holdsData(sql), movesByItself(sql)])).toEqual([false, false]);
+    const copy = await fullCopy(false, "account-of-before", (sql) =>
+      sql.exec("DELETE FROM meta WHERE key LIKE 'identity-%'"),
+    );
+    await install(copy.bytes);
+    await evictDurableObject(stub(object));
+    expect(await status(object)).toEqual(DONE);
+    expect(await inside(object, movesByItself)).toBe(false);
+  });
   it("still holds nothing after four days of its own alarms", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const object = await visited();

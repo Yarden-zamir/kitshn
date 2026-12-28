@@ -2415,7 +2415,7 @@ describe("kitshn moves over by itself", () => {
     expect(await state(f)).toBe("starting");
   });
   scenario(
-    "a new kitshn starts at once, without a copy, and tries again the next day if it cannot",
+    "a new kitshn starts at once, without a copy, and tries again in an hour if it cannot",
     async (f) => {
       const kept = copies();
       moveAtOnce(f.sql, Date.now());
@@ -2423,10 +2423,36 @@ describe("kitshn moves over by itself", () => {
       await alarm(f);
       expect([await state(f), waits(f)]).toEqual(["off", expect.any(String)]);
       f.live.session = "10m";
-      await alarm(f, DAY);
+      await alarm(f, 60 * MINUTE);
       expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 0]);
     },
   );
+  for (const [what, stop, goOn] of [
+    [
+      "a wrong passkey login",
+      async (f) => void (f.live.session = "24h"),
+      async (f) => void (f.live.session = "10m"),
+    ],
+    [
+      "a Pause",
+      async (f) => void (await f.op("pause.set", { paused: true })),
+      async (f) => void (await f.op("pause.set", { paused: false })),
+    ],
+  ] as [
+    string,
+    (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
+    (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
+  ][])
+    scenario(`a kitshn that was new weeks ago keeps a copy first, after ${what}`, async (f) => {
+      const kept = copies();
+      moveAtOnce(f.sql, Date.now());
+      await stop(f);
+      await alarm(f);
+      await alarm(f, 14 * DAY);
+      await goOn(f);
+      await alarm(f, DAY);
+      expect([await state(f), kept.mock.calls.length]).toEqual(["starting", 1]);
+    });
   scenario("without a storage it moves too, and notes the point right before the start", async (f) => {
     const kept = copies();
     vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(false);
