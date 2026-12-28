@@ -137,13 +137,14 @@ It asks like `kitshn publish`: the request names the address that comes and the 
 
 The command changes the page once, also after an approval for a longer time. If somebody gives the page another address in the meantime, it says so and leaves that one. If you name the page by an address that no page has any more, but a page already has the new one, the command changes nothing and names that page. With `--json`, `notFound` then holds the address that you gave.
 
+If you may change the page but not use the domain of the new address, it asks somebody who may use it, for this address only.
+
 It refuses these before anybody is asked:
 
 - **An address that another Card has.** For one outside the domains of your kitshn, it [asks for the domain](infrastructure.md#add-a-publishing-domain) first.
 - **An app from a recipe.** Its next deploy would set the old address again, so change the recipe. The command cannot recognize an app with the key `site` that somebody deployed from a computer, because it looks like a page.
 - **A page whose last version still connects.** Try again in a minute. If it stays like this, look at Health on the map.
 - **A page from kitshn 2 that still holds its address through the import.** That address would not stop. Open the Card on the map, remove its capability `kitshn2`, then run the command again.
-- **A domain that you have no right to.** An owner can give you `use` on the Card of the domain. A new page with `kitshn publish --name` can still ask for its address.
 
 ## Run a build on another machine: `kitshn run --sync`
 

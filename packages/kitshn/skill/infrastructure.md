@@ -48,7 +48,7 @@ kitshn finds the domain of the address. It checks that the domain is active, tha
 
 Adding a domain creates its Zone Card in Private and changes nothing at Cloudflare. Later, kitshn makes records only for the addresses that apps get. A record that kitshn did not make stays as it is. The map URL, passkeys, machine Session hosts and existing addresses stay where they are. A map without a primary zone still has no machine Session hosts or legacy pages and files hosts.
 
-**Who can use the new domain.** A Member needs Use on the Zone Card for a new address. Whoever added the domain for an address, or asked for it, gets that for one day. It is an ordinary share on the Zone Card, so you can remove it or make another one. They can take any address in the domain on that day, and what they took stays.
+**Who can use the new domain.** A Member needs Use on the Zone Card for a new address. Whoever added the domain for an address, or asked for it, gets that for one day. It is an ordinary share on the Zone Card, so you can remove it or make another one. After that day, each new address in the domain asks somebody who may use it. They can take any address in the domain on that day, and what they took stays.
 
 **You rarely need to add a domain first.** `kitshn deploy`, `address` and `share` ask for a missing domain by themselves and go on after the yes. For a page, run `kitshn publish` first and then `kitshn address <page> <hostname>`. If a new app needs an approval anyway, its page names the new domain too. Then one yes covers the app, its addresses and the domain, and no share is made for the domain. A preview gets no new domain.
 
