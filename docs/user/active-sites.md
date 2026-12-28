@@ -136,14 +136,14 @@ To disable an Active Site from its recipe after removing all other Active Site f
 Start with the [notes board](../../examples/active-sites/react-board/README.md) or add the same kitshn release package you use for recipes to a Vite app. React is an optional peer. Plain TypeScript needs only `kitshn/site`.
 
 ```sh
-pnpm add https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn.tgz
+pnpm add https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz
 pnpm exec kitshn types --sites
 ```
 
 pnpm does not check who made this package. To check it, download it and ask GitHub with [`gh`](https://cli.github.com). Then run `pnpm add ./kitshn.tgz`:
 
 ```sh
-curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn.tgz
+curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz
 gh attestation verify kitshn.tgz -R Yarden-zamir/kitshn \
   --cert-identity https://github.com/Yarden-zamir/kitshn/.github/workflows/edge.yml@refs/heads/main
 ```

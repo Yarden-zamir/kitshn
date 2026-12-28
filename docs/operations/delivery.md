@@ -69,7 +69,7 @@ A green run without a release is normal. The run summary lists changes to the Wo
 
 The [planner](../../scripts/release.ts) hashes the unpacked Worker and assets, packed CLI contents and bundled daemon JavaScript with a fixed version. Sorted paths and file hashes exclude timestamps, archive order and checkout location. Worker inputs include Wrangler configuration and both installers. Daemon inputs include the Bun pin and native build scripts.
 
-| Compared with the checksummed `release.json` on `edge` | Result |
+| Compared with the checksummed `release.json` of the latest release | Result |
 | --- | --- |
 | All fingerprints match and no live mismatch is known | Skip publication and deployment. The run summary explains why. |
 | Daemon unchanged, with another input changed or a confirmed live mismatch | Publish a new Worker and CLI. Keep `daemonRevision` and copy all five checked downloads from its original versioned release. |
@@ -87,7 +87,7 @@ That job also lets GitHub [sign the files](https://docs.github.com/en/actions/co
 
 | Who takes it | What must hold | If GitHub does not answer |
 | --- | --- | --- |
-| The plan, which compares with the last release | The signature of `edge` and of the release of its daemons | It builds everything anew. |
+| The plan, which compares with the last release | The signature of the latest release and of the release of its daemons | It builds everything anew. |
 | A build that keeps the daemons, a second run of `publish`, and `promote` | The signature of that release | The job stops after three tries, and the retry workflow starts it again once. What runs stays. |
 | A machine that joins or updates | The SHA-256 that its kitshn names | It tries for 10 minutes, and keeps its version. The next connection tries again. |
 | The deploy of an app | The SHA-256 of `kitshn.mjs` that its kitshn names | The deploy fails before it starts. The app runs on. |
@@ -96,22 +96,24 @@ The Worker holds these checksums. `build-release` puts them in after the daemons
 
 GitHub signs for public repositories on every plan, and for private ones only on some. A private copy of this repository on another plan cannot publish.
 
-Compare `edge-<version>` with the full checked revision. Every other installation takes the rolling release `edge`. The site serves its installer, the same file as in the release. The installer asks GitHub who made the bundle if `gh` is there and signed in, and stops if GitHub does not confirm it. Without `gh` it says that nobody checked. `edge` moves in the last job, `promote`, after our own installation runs the new version and passes the [check](#an-update-that-breaks-something-goes-back). The rolling tag accepts only fast-forward updates. A repository with none of `CLOUDFLARE_API_TOKEN`, `KITSHN_HOST` and `KITSHN_OWNER_EMAILS`, such as a fork, deploys nothing and moves its `edge` at once. If only some of them are missing, the job fails and `edge` stays.
+Compare `edge-<version>` with the full checked revision. Every other installation takes the release that GitHub calls the latest, from `https://github.com/Yarden-zamir/kitshn/releases/latest/download/<file>`. The site serves its installer, the same file as in the release. The installer asks GitHub who made the bundle if `gh` is there and signed in, and stops if GitHub does not confirm it. Without `gh` it says that nobody checked. Each release starts as a prerelease, which is never the latest. The job `promote` marks it as the latest after our own installation runs the new version and passes the [check](#an-update-that-breaks-something-goes-back). It copies no file, so this also works for a release that GitHub locked. It refuses if the release that is the latest now is not an ancestor of the new one. The release of a pull request stays a prerelease. A repository with none of `CLOUDFLARE_API_TOKEN`, `KITSHN_HOST` and `KITSHN_OWNER_EMAILS`, such as a fork, deploys nothing and marks its release at once. If only some of them are missing, the job fails and the latest release stays.
 
 | Release state | Publication | Deployment |
 | --- | --- | --- |
 | New version | Publish the checked files under the version tag. | Install the Worker from publication. |
-| Same version and revision | Ask GitHub for the signature, verify the original files against their `SHA256SUMS` and check the bundled version. Deploy those files and use them for `edge`, even if the rebuild differs. | Install the original Worker by its publication artifact ID. |
+| Same version and revision | Ask GitHub for the signature, verify the original files against their `SHA256SUMS` and check the bundled version. Deploy those files, even if the rebuild differs. | Install the original Worker by its publication artifact ID. |
 | Wrong version tag, incomplete files, invalid checksums or no signature | Stop before promotion. Investigate the original release. | Stop. |
-| A newer commit has a release | Leave `edge` alone. | Refuse, also when `edge` does not name the newer release yet. |
+| A newer commit has a release | Leave the latest release alone. | Refuse, also when the newer release is not the latest yet. |
 
 If only network steps failed on the default branch, such as an artifact upload, the [retry workflow](../../.github/workflows/edge-retry.yml) starts the failed jobs again once. Finished jobs keep their results. It never retries a test, another check or a version that failed its check. A run of a commit that is no longer the newest gets no new try, because the newer run releases it too. The summary of the retry run gives the reason. To continue by hand, use `gh run rerun <run> --failed`.
 
-If the rolling upload fails, start the job `promote` again. Do not replace files under a version tag. Before each install attempt, the deploy job checks the version tag and looks for releases of newer commits. If a lookup fails, it installs nothing.
+If `promote` fails, start that job again. Do not replace files under a version tag. Before each install attempt, the deploy job checks the version tag and looks for releases of newer commits. If a lookup fails, it installs nothing.
 
 `/deploy/version` returns the first twelve characters of `revision` and `/join/version` returns those of `daemonRevision`. Keep both versioned releases available. After fingerprinting, the planner stamps the daemon version into `worker.js`. An existing installer only needs to set the Worker version. Local unstamped Workers use that version for both. With `?sums`, both also name the SHA-256 of the files to download, one line for each.
 
-The [site workflow](../../.github/workflows/kitshn-site.yml) checks the public rolling release before deploying the installation guide. The downloaded installer must match the checkout, and both the installer and Worker bundle must match the same published checksum file. A site-only change can reuse the existing release. Pull request previews and their cleanup run independently. If publication fails or the new version goes back, `edge` keeps the previous installer and the site workflow stops. Release a version that works before you run it again.
+The job `site` of the [same workflow](../../.github/workflows/edge.yml) deploys the site after `promote`, because the site serves the installer of its commit, which has to fit the latest release. It does so only if a file of the site or an installer changed since the last run that passed, because each deploy is a new version of the site. A commit that needs no release deploys it right after the checks. If a release fails or goes back, the site stays as it is too. A repository without the variable `KITSHN_SERVER` deploys no site. The [site workflow](../../.github/workflows/kitshn-site.yml) makes the previews of pull requests, and you can start it by hand to deploy the site alone.
+
+The release `edge` is from before 28 December 2026. Until then every new version replaced its files. Nothing changes it any more, and an installation that still reads it finds nothing newer.
 
 ## An update that breaks something goes back
 
@@ -141,7 +143,7 @@ An upload takes each secret that it does not bring from the last upload, not fro
 
 The installer says before the upload when it cannot go back: the first installation, an update to a version without this check, data that the running version cannot read, a new master key, or a copy that comes back. Such an update still goes on, and a check that fails ends with status 4.
 
-A release ends with a failed step of its own for 3 and 4. `edge` stays, and the retry workflow leaves that version alone. A later commit that still holds the fault is a new version, so it tries once and goes back too.
+A release ends with a failed step of its own for 3 and 4. The latest release stays, and the retry workflow leaves that version alone. A later commit that still holds the fault is a new version, so it tries once and goes back too.
 
 If the installer itself is killed before it can check, run it again.
 

@@ -4,8 +4,8 @@ import { Option, Schema } from "effect";
 import { dailyBackupCards } from "./backup.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 
-/** The manifest of the rolling release. A new one appears only when the Worker, the CLI or the daemon changed. */
-const MANIFEST = "https://github.com/Yarden-zamir/kitshn/releases/download/edge/release.json";
+/** The manifest of the latest release. A new one appears only when the Worker, the CLI or the daemon changed. */
+const MANIFEST = "https://github.com/Yarden-zamir/kitshn/releases/latest/download/release.json";
 const REVISION_CHARS = 12;
 const ANSWER_MS = 5_000;
 const KEEP_MS = 10 * 60_000;
