@@ -23,7 +23,8 @@ afterEach(() => vi.restoreAllMocks());
 const SEARCH = "secret words";
 
 async function hostile(sees: (state: ViewState) => ViewReads) {
-  const snapshot = await demoRoomsSource({ latencyMs: 0, live: false, moves: true }).load();
+  const source = demoRoomsSource({ latencyMs: 0, live: false, moves: true });
+  const [snapshot, myAsks, asksToAnswer] = await Promise.all([source.load(), source.mine(), source.inbox()]);
   const graph = buildGraph(snapshot.graph);
   const store = {
     run: vi.fn(async () => ({ ok: true, data: {} })),
@@ -79,6 +80,8 @@ async function hostile(sees: (state: ViewState) => ViewReads) {
       selection={new Set(selected)}
       openCard={selected[0]!}
       removedApps={new Set()}
+      myAsks={myAsks}
+      asksToAnswer={asksToAnswer}
       {...page}
     />,
   );
@@ -238,6 +241,22 @@ it("gets nothing of a card that it may not see, from any part of the state", asy
   expect(got.search).toMatchObject({ text: null });
   expect(got.selected.every((id) => cards.has(id))).toBe(true);
   expect([got.show, got.openCard !== null && !cards.has(got.openCard)]).toEqual([null, false]);
+});
+
+it("learns of a waiting change on its own card neither the Room, nor the person, nor the request", async () => {
+  const { whole, got } = await hostile((state) => ({
+    cards: state.cards.filter((card) => card.pending !== null).map((card) => card.id),
+    rooms: [],
+  }));
+  const waiting = whole.cards.flatMap((card) => (card.pending ? [card.pending] : []));
+  // The messages of kitshn name a Room or a person, and a request behind them.
+  expect(waiting.some((each) => each.askId !== null)).toBe(true);
+  expect(waiting.some((each) => each.toRoomId !== null)).toBe(true);
+  expect(new Set(waiting.map((each) => each.label)).size).toBeGreaterThan(1);
+  const seen = got.cards.map((card) => card.pending!);
+  expect(seen).toHaveLength(waiting.length);
+  for (const each of seen)
+    expect(each).toMatchObject({ toRoomId: null, askId: null, mayAnswer: false, label: "Moves" });
 });
 
 it("knows a press inside the view from one on kitshn, and believes no page", () => {
