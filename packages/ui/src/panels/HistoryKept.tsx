@@ -94,7 +94,7 @@ export function HistoryKeptRow(props: {
         ))}
         <p>
           {less
-            ? "What is older goes for good within some days, and Undo works only for a change that is still there."
+            ? `What is older goes for good within some days, and Undo works only for a change that is still there. The last ${HISTORY_KEPT_MIN_DAYS} days always stay. Every owner gets a message.`
             : "A longer time brings nothing back that is gone. It takes more space, and searches read more of what Cloudflare allows for a day."}{" "}
           A request that something still needs stays longer.
         </p>

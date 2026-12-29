@@ -1,10 +1,10 @@
 // Requests go as old changes do, after the days that an owner set (`HistoryKept`). One that something still reads stays: `stillNeeded` names each such reader.
 // A deleted request does not come back, so a new reader of an old request belongs in there first.
-import { STANDING } from "../db/identity-migration.ts";
 import { NEWEST_FIRST } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { answeredByChange } from "./history.ts";
 import { isEmptySite } from "./release-store.ts";
+import { keptRequests } from "./standing.ts";
 
 /**
  * SQLite counts one written row for each delete. A request has up to eight index entries too, so even if Cloudflare counts
@@ -42,13 +42,14 @@ const ids = (sql: SqlStorage, query: string): ReadonlySet<string> =>
 
 function stillNeeded(sql: SqlStorage, cutoff: number): (ask: Old) => boolean {
   // A release that is not done goes on with its approval, and a move needs it until the workload from before is gone
-  // (release.ts). A plan has only one of the two IDs today, but both count here, whatever an older version wrote. The
-  // start of a deploy names its approval too (starts.ts).
+  // (release.ts). The page of a new version says who can open it since the live one was approved. A plan has only one of
+  // the two IDs today, but both count here, whatever an older version wrote. The start of a deploy names its approval
+  // too (starts.ts).
   const named = lazily(() =>
     ids(
       sql,
       `SELECT e.value AS id FROM site_releases r, json_each(r.plan) e
-         WHERE (r.state<>'confirmed' OR json_extract(r.plan,'$.retire') IS NOT NULL)
+         WHERE (r.state<>'confirmed' OR r.current=1 OR json_extract(r.plan,'$.retire') IS NOT NULL)
            AND e.key IN ('approvalId','consentId') AND e.value IS NOT NULL
        UNION SELECT approval FROM deploy_starts WHERE approval IS NOT NULL`,
     ),
@@ -93,8 +94,9 @@ function pruneSeveral(sql: SqlStorage, cutoff: number): boolean {
   const gone = sql
     .exec(
       `DELETE FROM request_parents WHERE id IN (SELECT id FROM request_parents WHERE closed_at < ?
-         AND id NOT IN (SELECT parent FROM request_operation_refs WHERE ${STANDING}) ORDER BY closed_at LIMIT ?) RETURNING 1`,
+         AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY closed_at LIMIT ?) RETURNING 1`,
       cutoff,
+      JSON.stringify(keptRequests(sql)),
       ASKS_PER_RUN,
     )
     .toArray().length;

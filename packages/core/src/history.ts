@@ -134,6 +134,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "wire.delete": "Removed access grant Revoked",
   "member.set": "Updated Member",
   "member.delete": "Deleted Member",
+  "diagnostics.set_history": "Changed how long History stays",
   "pause.set": "Paused Resumed Put kitshn in lockdown Restarted public pages Changed pause state",
   "subscriptions.create": "Subscribed to",
   "subscriptions.update": "Changed the subscription",
@@ -238,12 +239,19 @@ export interface HistoryKept {
   /** For changes, and for requests that nothing needs any more. */
   readonly days: number;
   readonly jobDays: number;
-  /** The newest changes that stay, whatever their age. Search, Undo and the diagnosis of a card read each of them. */
+  /** The newest changes that stay, and always those of the last `HISTORY_KEPT_MIN_DAYS`. Search, Undo and the diagnosis of a card read each of them. */
   readonly changes: number;
 }
 export const HISTORY_KEPT: HistoryKept = { days: 90, jobDays: 30, changes: 5000 };
 /** The same call can come back for so long, and kitshn then looks for what it did (`RECEIPT_TTL`). */
 export const HISTORY_KEPT_MIN_DAYS = RECEIPT_TTL / 86_400_000;
+const KEPT_WORDS = { days: ["", " days"], jobDays: ["Jobs ", " days"], changes: ["changes ", ""] } as const;
+/** What a change of it did, in one line: `90 to 30 days, Jobs 30 to 7 days`. */
+export const historySteps = (before: HistoryKept, next: HistoryKept): string =>
+  (["days", "jobDays", "changes"] as const)
+    .filter((key) => next[key] !== before[key])
+    .map((key) => `${KEPT_WORDS[key][0]}${before[key]} to ${next[key]}${KEPT_WORDS[key][1]}`)
+    .join(", ");
 
 export interface HistoryResponse {
   readonly kept: HistoryKept;

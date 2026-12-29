@@ -25,7 +25,7 @@ import {
   type Refusal,
 } from "@kitshn/core/client";
 import type { JobCause } from "@kitshn/core/active-site";
-import { HISTORY_KEPT, type HistoryKept } from "@kitshn/core/history";
+import { HISTORY_KEPT, HISTORY_KEPT_MIN_DAYS, type HistoryKept } from "@kitshn/core/history";
 import type { KvKind, MetaKey } from "./moves.ts";
 import { storageKey } from "./cost.ts";
 import { type GraphTable, sameRows } from "./graph-revision.ts";
@@ -1219,15 +1219,19 @@ const prunePastRequests = (sql: SqlStorage, now: number, { days }: HistoryKept):
   return gone;
 };
 
-/** K-1503: deletes changes that are too old and those beyond the newest ones that stay; returns how many went. */
+/**
+ * K-1503: deletes changes that are too old, and those beyond the newest ones that stay; returns how many went. The last
+ * days always stay, for the number too: the same call can come back, and nobody hides what they just did.
+ */
 export const pruneChanges = (sql: SqlStorage, now: number, { days, changes } = historyKept(sql)): number =>
   sql
     .exec(
       `DELETE FROM changes WHERE id IN (
-         SELECT id FROM changes WHERE at < ?
-         OR id <= (SELECT id FROM changes ORDER BY id DESC LIMIT 1 OFFSET ?)
+         SELECT id FROM changes WHERE at < ?1
+         OR (at < ?2 AND id <= (SELECT id FROM changes ORDER BY id DESC LIMIT 1 OFFSET ?3))
          ORDER BY id LIMIT ${BATCH}) RETURNING id`,
       now - days * DAY,
+      now - HISTORY_KEPT_MIN_DAYS * DAY,
       changes,
     )
     .toArray().length;
@@ -1353,7 +1357,8 @@ export const jobsOfCard = (
  * Keep the last teardown per place too. A newer teardown on another machine must never
  * resurrect a removed release. Job causes cascade, and live Passes keep their parent.
  * Use the creation index to skip recent Jobs, then age completed Sessions from their end.
- * Match restorePoints' ordering to retain the newest successful backup per Card. */
+ * Match restorePoints' ordering to retain the newest successful backup per Card, and each one that its storage still has:
+ * without the Job nobody finds it to restore it. */
 export const pruneJobs = (sql: SqlStorage, now: number, { jobDays } = historyKept(sql)): number =>
   sql
     .exec(
@@ -1363,6 +1368,10 @@ export const pruneJobs = (sql: SqlStorage, now: number, { jobDays } = historyKep
          AND (kind!='backup' OR state!='succeeded' OR card_id IS NULL OR rowid != (
            SELECT b.rowid FROM jobs b WHERE b.kind='backup' AND b.state='succeeded'
              AND b.card_id=jobs.card_id ORDER BY b.created_at DESC,b.id LIMIT 1
+         ) AND NOT EXISTS (
+           SELECT 1 FROM json_each((SELECT json_extract(b.progress,'$.kept') FROM jobs b WHERE b.kind='backup' AND b.state='succeeded'
+             AND b.card_id=jobs.card_id AND json_type(b.progress,'$.kept')='array' ORDER BY b.created_at DESC,b.id LIMIT 1))
+           WHERE value=json_extract(jobs.progress,'$.runId')
          ))
          AND NOT EXISTS (SELECT 1 FROM passes WHERE job_id=jobs.id)
          AND rowid NOT IN (

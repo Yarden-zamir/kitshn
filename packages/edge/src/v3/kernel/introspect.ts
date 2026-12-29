@@ -117,6 +117,8 @@ export interface Deployment {
 export interface IntrospectSource {
   readonly inspectRelease?: import("./release.ts").InspectRelease;
   readonly repos?: () => RepoDefaults;
+  /** A push to every owner. */
+  readonly tellOwners?: (memberId: MemberId, did: string) => void;
   readonly settingChanged?: (memberId: MemberId, summary: string) => void;
   readonly planChanged?: (memberId: MemberId, plan: CloudflarePlan) => void;
   readonly sql: SqlStorage;
@@ -1070,7 +1072,11 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
     {
       kind: "diagnostics",
       ops: {
-        set_history: setHistory(sql, (memberId, summary) => source.settingChanged?.(memberId, summary)),
+        set_history: setHistory(
+          sql,
+          (memberId, summary) => source.settingChanged?.(memberId, summary),
+          (memberId, did) => source.tellOwners?.(memberId, did),
+        ),
         set_plan: setPlan(sql, (memberId, plan) => source.planChanged?.(memberId, plan)),
         read: callOp({
           description:

@@ -1193,6 +1193,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
+  /** A message to every owner about what somebody did. No mute stops it (`ownersPush`). */
+  private tellOwners(memberId: MemberId, did: string): void {
+    this.pushLater("a message to the owners", async () => {
+      const sql = this.ctx.storage.sql;
+      const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
+      await this.deliverPush(targets, message, { urgency: "high", event: message.id });
+    });
+  }
   private readonly infrastructure = new InfrastructureManager();
   /** The copies of the installation itself (copies.ts). */
   protected readonly copies = new Copies({
@@ -1207,12 +1215,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => releaseSites(this.ctx.storage.sql, names, Date.now())),
     background: (work) => this.ctx.waitUntil(work),
     record: (memberId, did) => void this.recordChange(memberId, did),
-    tellOwners: (memberId, did) =>
-      this.pushLater("the use of a copy", async () => {
-        const sql = this.ctx.storage.sql;
-        const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
-        await this.deliverPush(targets, message, { urgency: "high", event: message.id });
-      }),
+    tellOwners: (memberId, did) => this.tellOwners(memberId, did),
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
@@ -3988,6 +3991,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const introspection = introspectionPlugins({
       ...this.introspectSource(),
       inspectRelease: (caller, input) => release.inspect(caller, input),
+      tellOwners: (memberId, did) => this.tellOwners(memberId, did),
       settingChanged: (memberId, summary) => void this.recordChange(memberId, summary),
       planChanged: (memberId, plan) => {
         this.recordChange(memberId, `diagnostics.set_plan ${plan}`);

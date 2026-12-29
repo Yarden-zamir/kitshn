@@ -7443,6 +7443,7 @@ scenario("two people approve how long kitshn keeps its History, and read what go
   expect(words).toContain("kitshn keeps changes and requests for 30 days");
   expect(words).toContain("kitshn keeps Jobs for 7 days");
   expect(words).toContain("What is older goes for good");
+  expect(words).toContain("The last 7 days always stay.");
   expect(historyKept(f.sql)).toEqual({ days: 90, jobDays: 30, changes: 5000 });
   await both(f, less.askId);
   const kept = { days: 30, jobDays: 7, changes: 5000 };
@@ -7454,7 +7455,7 @@ scenario("two people approve how long kitshn keeps its History, and read what go
   expect(more).toMatchObject(asks);
   expect(await page(more.askId)).not.toContain("goes for good");
   expect(f.sql.exec("SELECT summary FROM changes WHERE summary GLOB 'diagnostics.*'").toArray()).toEqual([
-    { summary: "diagnostics.set_history days=30 jobDays=7" },
+    { summary: "diagnostics.set_history 90 to 30 days, Jobs 30 to 7 days" },
   ]);
 });
 
