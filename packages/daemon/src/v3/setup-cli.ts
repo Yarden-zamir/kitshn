@@ -25,8 +25,6 @@ import { bindMetricsPort, chooseMetricsPort, clearTunnelRemoved, unlessTunnelRem
 import { scanServers, serverTable } from "../servers.ts";
 import {
   type Platform,
-  WINDOWS_CLOUDFLARED,
-  cloudflaredUrl,
   macLauncher,
   ownUid,
   pathsFor,
@@ -48,7 +46,8 @@ import { restartRevisions } from "./connect.ts";
 import { copiesRoot } from "./copies.ts";
 import { withLastingPort } from "./lasting-port.ts";
 import type { SetupCommand } from "./main.ts";
-import { errorText } from "./run.ts";
+import { cloudflaredFile, installCloudflared } from "./cloudflared.ts";
+import { bunRunner, errorText } from "./run.ts";
 import { sshInstall } from "./ssh.ts";
 
 const platform = ((): Platform => {
@@ -305,24 +304,12 @@ async function serviceCommand(action: string | undefined, args: ReadonlyArray<st
     );
 }
 
-/** K-603: the cloudflared of the tunnel service, downloaded once. `fresh` says that this call downloaded it. */
+/** K-603: the cloudflared of the tunnel service. The daemon replaces one that is there (`CloudflaredRenewal`). */
 async function ensureCloudflared(): Promise<{ file: string; fresh: boolean }> {
-  const file = join(paths.data, platform === "win32" ? WINDOWS_CLOUDFLARED : "cloudflared");
+  const file = cloudflaredFile(platform, paths.data);
   if (existsSync(file)) return { file, fresh: false };
-  mkdirSync(paths.data, { recursive: true });
-  const { url, archive } = cloudflaredUrl(platform, arch());
-  log(`downloading cloudflared from ${url}`);
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`cloudflared download failed: ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (archive) {
-    const tgz = `${file}.tgz`;
-    writeFileSync(tgz, bytes);
-    const result = spawnSync("tar", ["-xzf", tgz, "-C", paths.data]);
-    rmSync(tgz, { force: true });
-    if (result.status !== 0) throw new Error("cloudflared archive could not be unpacked.");
-  } else writeFileSync(file, bytes);
-  chmodSync(file, 0o755);
+  log("downloading cloudflared");
+  await installCloudflared(platform, arch(), paths.data, bunRunner);
   return { file, fresh: true };
 }
 

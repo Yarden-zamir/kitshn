@@ -29,6 +29,7 @@ function serviceWorker(pages: ReturnType<typeof page>[] = []) {
     addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
     clients: { claim: async () => {}, matchAll: async () => pages, openWindow },
     skipWaiting: () => {},
+    registration: { showNotification: vi.fn(async (_title: string, _options: object) => {}) },
   };
   const code = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
   runInNewContext(code, { self, URL, MessageChannel, setTimeout, clearTimeout });
@@ -40,7 +41,17 @@ function serviceWorker(pages: ReturnType<typeof page>[] = []) {
     });
     await waiting;
   };
-  return { tap, openWindow };
+  /** What the phone shows for this push. */
+  const push = async (message: object) => {
+    let waiting: Promise<unknown> = Promise.resolve();
+    listeners.get("push")!({
+      data: { json: () => message },
+      waitUntil: (promise: Promise<unknown>) => (waiting = promise),
+    });
+    await waiting;
+    return self.registration.showNotification.mock.lastCall![1];
+  };
+  return { tap, push, openWindow };
 }
 
 describe("the service worker", () => {
@@ -50,6 +61,15 @@ describe("the service worker", () => {
     expect(openWindow).toHaveBeenCalledWith(`${ORIGIN}/`);
     await tap({ path: "/ask/a1" });
     expect(openWindow).toHaveBeenLastCalledWith(`${ORIGIN}/ask/a1`);
+  });
+
+  it("replaces the last push of the same thing, and rings for it only if the Worker says so", async () => {
+    const { push } = serviceWorker();
+    const thing = { title: "studio is offline", body: "", tag: "machine:studio", path: "/" };
+    expect(await push({ ...thing, renotify: true })).toMatchObject({ tag: "machine:studio", renotify: true });
+    expect(await push(thing)).toMatchObject({ tag: "machine:studio", renotify: false });
+    // A browser refuses to ring again without a tag.
+    expect(await push({ ...thing, tag: "", renotify: true })).toMatchObject({ renotify: false });
   });
 
   it("never replaces a page itself: it asks, and shows the page that opened the target", async () => {

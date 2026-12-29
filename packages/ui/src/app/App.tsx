@@ -59,6 +59,7 @@ import {
   promptPasskeyLogin,
   type PendingLogin,
 } from "../lib/op.ts";
+import { useBackCloses } from "../lib/back.ts";
 import { useLater } from "../lib/hooks.ts";
 import { statsRead } from "../lib/passive.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -1122,6 +1123,11 @@ export function App({
   const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
+  useBackCloses(openCard !== null || panel !== null || selected.length >= 2, () => {
+    closePanel();
+    closeCardPanel();
+  });
+
   /** What `+` of the topbar and the palette create. */
   const creates = [
     {
@@ -2143,12 +2149,18 @@ export function App({
                           void store.reload();
                         },
                       }
-                    : undefined
+                    : typeof notice !== "string" && "undo" in notice && notice.undo.length > 0
+                      ? { label: "Undo", onClick: () => void store.undoChanges(notice.undo) }
+                      : undefined
               }
               onDismiss={closeNotice}
             >
-              {typeof notice === "string" ? (
-                <EntityText text={notice} graph={ready} nav={entityNav} />
+              {typeof notice === "string" || "undo" in notice ? (
+                <EntityText
+                  text={typeof notice === "string" ? notice : notice.message}
+                  graph={ready}
+                  nav={entityNav}
+                />
               ) : (
                 <UploadMessage notice={notice} />
               )}
@@ -2440,6 +2452,8 @@ function CardPanel({
       .kind !== "deny";
   return (
     <OverlayPanel
+      // The map can have drawn its tiles anew, so the opener itself may be gone.
+      returnTo={() => document.querySelector<HTMLElement>(`.map-host [data-card="${CSS.escape(card.id)}"]`)}
       headingIcon={
         canRename ? (
           <Tooltip content="Change icon">

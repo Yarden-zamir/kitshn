@@ -1,7 +1,14 @@
 // Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
 // ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
-import { isRecord } from "@kitshn/core/client";
-import type { CardId, ConnectedApps, MemberId, StatsOpOutput, StatsWindow } from "@kitshn/core/client";
+import { isQuietHours, isRecord } from "@kitshn/core/client";
+import type {
+  CardId,
+  ConnectedApps,
+  MemberId,
+  QuietHours,
+  StatsOpOutput,
+  StatsWindow,
+} from "@kitshn/core/client";
 import {
   historySearch,
   type ChangeDetail,
@@ -82,6 +89,8 @@ export interface Notification {
 export interface NotificationFeed {
   readonly events: readonly Notification[];
   readonly mutes: Partial<Record<NotificationKind, MuteUntil>>;
+  /** After how many hours the same thing rings again. 0: each time. */
+  readonly quietHours: QuietHours;
 }
 
 export interface PushDevice {
@@ -185,6 +194,7 @@ export interface PanelsSource {
   readonly notifications: () => Promise<NotificationFeed>;
   /** `until: null` ends a mute or snooze. */
   readonly mute: (kind: NotificationKind, until: MuteUntil | null) => Promise<void>;
+  readonly quiet: (hours: QuietHours) => Promise<void>;
   readonly push: () => Promise<PushState>;
   readonly subscribePush: (device: NewPushDevice) => Promise<void>;
   readonly removePush: (id: string) => Promise<void>;
@@ -393,7 +403,9 @@ export function decodeFeed(body: unknown): NotificationFeed {
   for (const [kind, until] of Object.entries(rawMutes)) {
     if (isKind(kind) && isMuteUntil(until)) mutes[kind] = until;
   }
-  return { events, mutes };
+  const quietHours = isRecord(body) ? body.quietHours : undefined;
+  if (!isQuietHours(quietHours)) throw new Error(`${path}: bad quietHours`);
+  return { events, mutes, quietHours };
 }
 
 export function decodePush(body: unknown): PushState {
@@ -606,6 +618,9 @@ export const httpPanelsSource: PanelsSource = {
   notifications: async () => decodeFeed(await getJson("/api/notifications")),
   async mute(kind, until) {
     await act("POST", "/api/notifications/mute", { kind, until });
+  },
+  quiet: async (hours) => {
+    await act("POST", "/api/notifications/quiet", { hours });
   },
   push: async () => decodePush(await getJson("/api/push")),
   async subscribePush(device) {

@@ -136,6 +136,12 @@ describe("daemon service (K-601)", () => {
     expect(cloudflaredUrl("darwin", "x64")).toMatchObject({ archive: true });
     expect(() => cloudflaredUrl("linux", "ia32")).toThrow();
     expect(cloudflaredUrl("win32", "x64").url).toMatch(/cloudflared-windows-amd64\.exe$/);
+    expect(() => cloudflaredUrl("win32", "arm64")).toThrow("no cloudflared for windows");
+    for (const os of ["linux", "darwin"] as const)
+      expect(cloudflaredUrl(os, "arm64")).toMatchObject({
+        url: expect.stringMatching(/\/download\/\d{4}\.\d+\.\d+\//),
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
   });
 
   it("finds the daemon of a release and its hash in SHA256SUMS (K-617)", () => {

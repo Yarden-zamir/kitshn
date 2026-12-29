@@ -25,6 +25,7 @@ import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
+import { cardFace } from "./face.ts";
 import { kernelGate, worstGate } from "./impact.ts";
 import { emptiedFolders } from "./model.ts";
 import {
@@ -236,6 +237,18 @@ function nextOf(result: OpResult<"ask.read">): "wait" | "send" | "closed" {
   return state === "pending" || (next?.kind === "verify" && next.reason === "paused") ? "wait" : "closed";
 }
 
+/** A message about a change that is done, with the changes that the Undo button beside it takes back. */
+export interface UndoNotice {
+  readonly message: string;
+  readonly undo: readonly ChangeId[];
+}
+
+/** `message` with the Undo of all that `results` changed. */
+export const undoable = (message: string, results: readonly OpResult<OpName>[]): UndoNotice => ({
+  message,
+  undo: results.flatMap((result) => (result.ok ? (changeIdOf(result.data) ?? []) : [])),
+});
+
 /** The session Undo stack after `call` answered `result`. */
 function undoAfter(
   stack: readonly ChangeId[],
@@ -256,7 +269,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
-  const [notice, rawSetNotice] = useState<string | UploadNotice | null>(null);
+  const [notice, rawSetNotice] = useState<string | UploadNotice | UndoNotice | null>(null);
   const [live, rawSetLive] = useState<LiveStatus>("connecting");
   /**
    * Whether the hook is still mounted. A batch (`runBatch`), a load (`refresh`) or a socket event (`handle`) that
@@ -774,6 +787,26 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     if (changeId !== undefined) void run("change.undo", { changeId });
   };
 
+  /** Takes back the changes of one message, such as the moves of several cards, and says what stays. */
+  const undoChanges = async (changes: readonly ChangeId[]) => {
+    // The newest first. A change that somebody took back meanwhile needs nothing.
+    const held = changes.filter((changeId) => undo.includes(changeId)).toReversed();
+    if (held.length === 0) return setNotice("That is taken back already.");
+    const results = await runBatch(
+      held.map((changeId) => ({ name: "change.undo", input: { changeId } })),
+      { click: true },
+    );
+    const back = results.filter((result) => result.ok).length;
+    // A batch stops at the first refusal, and its own message says why. Alone, that says it all.
+    const last = results.at(-1);
+    if (back === held.length || held.length === 1 || last === undefined) return;
+    const why = resultNotice(last);
+    setNotice({
+      message: `Took back ${back} of ${held.length} changes. The rest stays${why === null ? "." : `: ${why}`}`,
+      undo: held.slice(back).toReversed(),
+    });
+  };
+
   /**
    * Runs a change of several batches as one pending action, such as a grant on several cards: the map
    * draws `steps` from the start to the end, with no gap between the batches. `work` sends its ops through the store
@@ -873,6 +906,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     runCall,
     runBatch,
     undo: undoLast,
+    undoChanges,
     canUndo: undo.length > 0,
     notice,
     setNotice,
@@ -902,7 +936,7 @@ export interface RoomsStore {
    */
   readonly snapshot?: RoomsSnapshot | null;
   readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
-  readonly setNotice: (notice: string | null) => void;
+  readonly setNotice: (notice: string | UndoNotice | null) => void;
   readonly trackAction: TrackAction;
 }
 
@@ -942,8 +976,17 @@ export async function moveCards(
   if (!movesLanded(results)) return { ok: false, dismantled: [] };
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
-  if (gone.length === 1) store.setNotice(`Folder ${names} was empty, so it is gone. Undo brings it back.`);
-  if (gone.length > 1)
-    store.setNotice(`Folders ${names} were empty, so they are gone. Undo brings them back.`);
+  const [moved] = cards.filter((card) => card.roomId !== toRoomId);
+  if (moved === undefined) return { ok: true, dismantled: [] };
+  const what = moves.length === 1 ? cardFace(moved).title : `${moves.length} cards`;
+  const folder =
+    gone.length === 0
+      ? ""
+      : gone.length === 1
+        ? ` Folder ${names} was empty, so it is gone.`
+        : ` Folders ${names} were empty, so they are gone.`;
+  store.setNotice(
+    undoable(`Moved ${what} to ${graph.rooms.get(toRoomId)?.name ?? toRoomId}.${folder}`, results),
+  );
   return { ok: true, dismantled: gone.map((folder) => folder.id) };
 }
