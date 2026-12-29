@@ -154,6 +154,7 @@ describe("WhoPanel", () => {
       within(inspector).getByRole("region", { name: "Somebody who may decide said no" }),
     );
     expect(section.getByText(/Create Worker app "api"/).textContent).toContain(", dana");
+    expect(section.queryByText(/Ask an owner/)).toBeNull();
     await userEvent.click(section.getByRole("button", { name: "Let it ask again" }));
     expect(devices.askAgain).toHaveBeenCalledWith("ask-1");
     expect(section.getByRole("status").textContent).toBe(
@@ -167,6 +168,7 @@ describe("WhoPanel", () => {
     );
     expect(seen.getByText(/Something that it asked for/)).toBeTruthy();
     expect(seen.queryByRole("button")).toBeNull();
+    expect(seen.getByText(/Ask an owner: they can let it here, or share deploy\.ask_again/)).toBeTruthy();
   });
   it("says why kitshn did not let it ask again", async () => {
     const no = { request: "ask-1", memberId: M("riffle-repo"), by: null, at: NOW, text: "An app." };
