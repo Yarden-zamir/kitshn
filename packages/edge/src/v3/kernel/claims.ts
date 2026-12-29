@@ -6,6 +6,7 @@ import {
   deployingRepo,
   effectiveAudience,
   isFullGrant,
+  PLACE_EDGE_ID,
   previewOf,
   repoIdOf,
   roomTarget,
@@ -53,12 +54,25 @@ export const claimedCards = (graph: Graph, claim: string, key: string): Card[] =
     (card) => claimOf(card) === claim && runtimeConfig(card)?.["appKey"] === key && previewOf(card) === null,
   );
 
-/** The one card that a computer made for this repository and that no repository has. null: none, or several. */
-export function claimedByComputer(graph: Graph, repo: string, key: string, driver: string): Card | null {
-  const [card, another] = claimedCards(graph, claimOfRepo(repo), key).filter(
-    (each) => deployingRepo(each) === null && repoIdOf(each) === null,
-  );
-  return card && !another && capabilityConfig(card, "workload")?.["driver"] === driver ? card : null;
+/** Why a card that names the repository of a run is not the one that it gets. */
+export type NotUsed = "several" | "repository" | "kind" | "place" | "approver";
+/**
+ * The card that a computer made for the repository of this run, or why none of them is used. `fits`: whether a new card
+ * of this recipe could go to this place.
+ */
+export function claimedByComputer(
+  graph: Graph,
+  { repo, repoId }: { readonly repo: string; readonly repoId: string },
+  { key, driver }: { readonly key: string; readonly driver: string },
+  fits: (placeId: CardId) => boolean,
+): { readonly card: Card } | { readonly cards: readonly Card[]; readonly why: NotUsed } | null {
+  const all = claimedCards(graph, claimOfRepo(repo), key);
+  const free = all.filter((each) => deployingRepo(each) === null && [null, repoId].includes(repoIdOf(each)));
+  const [card, another] = free;
+  if (another) return { cards: free, why: "several" };
+  if (!card) return all.length > 0 ? { cards: all, why: "repository" } : null;
+  if (capabilityConfig(card, "workload")?.["driver"] !== driver) return { cards: [card], why: "kind" };
+  return fits((card.placeId ?? PLACE_EDGE_ID) as CardId) ? { card } : { cards: [card], why: "place" };
 }
 
 /** All of the control of a card. What a person needs to give it to a repository. */

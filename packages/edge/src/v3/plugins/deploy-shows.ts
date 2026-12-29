@@ -1,4 +1,5 @@
 // What a Compose deploy changes about its card besides the app itself, for the page of its request.
+import type { NotUsed } from "../kernel/claims.ts";
 import {
   PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
@@ -224,6 +225,32 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
           ),
         ]),
   ];
+}
+
+const NOT_USED: Record<NotUsed, Said> = {
+  several: said`because it cannot tell which one the repository means`,
+  repository: said`because another repository has it`,
+  kind: said`because it is another kind of app than this recipe makes`,
+  place: said`because it runs where a new card of this recipe could not go`,
+  approver: said`because whoever approves this app must also control all of that card`,
+};
+/** An older card names the repository, and it still gets a new one. */
+export function notUsedLine(
+  { cards, why }: { readonly cards: readonly { readonly id: CardId }[]; readonly why: NotUsed },
+  repo: Said,
+  names: AskNames,
+): AskLine {
+  const all = cards.map(({ id }) => names.card(id));
+  const [them, one, which] =
+    all.length > 1
+      ? [said`them`, said`one of them`, said`These cards name ${repo} already: ${all}`]
+      : [said`it`, said`it`, said`The card ${all[0]!} names ${repo} already`];
+  // The recipe cannot go to an app of another kind.
+  const instead =
+    why === "kind"
+      ? said``
+      : said` To use ${one} instead, share its control with ${repo} and name it with card in the recipe.`;
+  return line.change(said`${which}. kitshn does not use ${them}, ${NOT_USED[why]}.${instead}`.text);
 }
 
 /** A repository gets the card that a computer made for it, in place of a new one. */

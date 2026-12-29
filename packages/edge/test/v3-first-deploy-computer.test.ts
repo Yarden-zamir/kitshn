@@ -343,7 +343,10 @@ describe("the first run of the repository", () => {
     f.changed();
     const { askId } = await run(f, 1, { suggest: { room: "Shed" } });
     expect(await f.view("kim", askId!)).toBeUndefined();
-    expect(isNew(await text(f, askId, "jo"))).toBe(true);
+    const page = await text(f, askId, "jo");
+    expect(isNew(page)).toBe(true);
+    // Nor does jo hear of a card that they do not see.
+    expect(page).not.toContain("already");
     expect(await f.approve("jo", askId)).toEqual({ accepted: true });
     const made = await run(f, 1, { suggest: { room: "Shed" } });
     expect(made).toMatchObject({ ok: true, data: { created: true } });
@@ -451,10 +454,75 @@ describe("the first run of the repository", () => {
     start(f);
     claimed(f, "one", { driver: "site" });
     f.changed();
-    expect(isNew(await text(f, (await run(f)).askId))).toBe(true);
+    const kind = await text(f, (await run(f)).askId);
+    expect(isNew(kind)).toBe(true);
+    expect(kind).toContain(
+      "The card one names acme/shop already. kitshn does not use it, because it is another kind of app than this recipe makes.",
+    );
     claimed(f, "two");
-    claimed(f, "three");
     f.changed();
-    expect(isNew(await text(f, (await run(f, 2)).askId))).toBe(true);
+    const several = await text(f, (await run(f, 2)).askId);
+    expect(isNew(several)).toBe(true);
+    expect(several).toContain(
+      "These cards name acme/shop already: one, two. kitshn does not use them, because it cannot tell which one the repository means. To use one of them instead, share its control with acme/shop and name it with card in the recipe.",
+    );
+  });
+
+  describe("says why it makes its own card", () => {
+    const says = async (f: Fixture, extra: object = {}) => {
+      f.changed();
+      const { askId } = await run(f, 1, extra);
+      const page = await text(f, askId);
+      expect(isNew(page)).toBe(true);
+      // The repository reads its own request, and hears nothing of the older card.
+      const who = { ...REPO, oidcRunId: "1", oidcRunAttempt: "1", oidcEvent: "push" };
+      expect(JSON.stringify(await f.as(who, "ask.read", { askId }))).not.toContain("Older one");
+      return page;
+    };
+    const older = (f: Fixture, extra: object = {}, more: object = {}) =>
+      claimed(f, "older", extra, { name: "Older one", ...more });
+
+    scenario("another repository has the older one", async (f) => {
+      start(f);
+      older(f, { repoId: "555" });
+      expect(await says(f)).toContain("does not use it, because another repository has it.");
+    });
+
+    scenario("the older one runs where a new one could not go", async (f) => {
+      start(f);
+      older(f, { driver: "site" }, { placeId: "box" });
+      expect(await says(f, { driver: "site" })).toContain(
+        "does not use it, because it runs where a new card of this recipe could not go.",
+      );
+    });
+
+    scenario("whoever approves sees the older one, and does not control all of it", async (f) => {
+      start(f);
+      deleteWire(f.sql, "jo");
+      older(f);
+      f.grant("shed", "jo");
+      f.shareWith("jo", { targetId: "older", level: "view" });
+      f.grant("shed", "shop", { asks: "jo" });
+      f.changed();
+      const { askId } = await run(f, 1, { suggest: { room: "Shed" } });
+      expect(await text(f, askId, "jo")).toContain(
+        "The card Older one names acme/shop already. kitshn does not use it, because whoever approves this app must also control all of that card.",
+      );
+    });
+
+    scenario("and not where the card is linked to this repository itself", async (f) => {
+      start(f);
+      const repo = { repo: "acme/shop", repoId: "777" };
+      const workload = {
+        driver: "cf-worker",
+        appKey: "app",
+        claim: "github:acme/shop",
+        hostnames: [],
+      };
+      older(f, {}, { capabilities: { workload, repo } });
+      f.changed();
+      const { askId } = await run(f);
+      expect(isNew(await text(f, askId))).toBe(false);
+    });
   });
 });

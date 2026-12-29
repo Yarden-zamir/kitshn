@@ -158,6 +158,7 @@ import {
   hostAccessIn,
   settledAppLines,
   givenCardLines,
+  notUsedLine,
   previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
@@ -1773,7 +1774,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               id === kept ? 0 : id === direct?.id ? 1 : id === askedPlace?.id ? 2 : online ? 3 : 4;
             const places = (
               onEdge ? [PLACE_EDGE_ID] : candidates.toSorted((a, b) => rank(a) - rank(b)).map(({ id }) => id)
-            ).filter((id) => !given || onEdge || id === given.placeId);
+            ).filter((id) => !given || id === (given.placeId ?? PLACE_EDGE_ID));
             const usable = places.filter((id) =>
               runsThere(id).every((need) => verdict(need) !== "refuse" || names([need]).length > 0),
             );
@@ -1821,10 +1822,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             requests: DeployRequests,
             usual: NonNullable<ReturnType<typeof sole>>,
             app: RepoApp,
-            repo: string,
+            card: Card,
           ) => {
-            const card = claimedByComputer(graph, repo, input.key, input.driver);
-            if (!card) return null;
             const one = usual.instead.only ? await byOwner(requests, card) : sole(requests, card);
             const holds = (leaf: MemberId) =>
               runs(graph, { memberId: leaf }, wholeCard(card.id), now).verdict === "run";
@@ -1963,7 +1962,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               id === kept ? 0 : id === direct?.id ? 1 : online ? 2 : 3;
             const places = (
               onEdge ? [PLACE_EDGE_ID] : candidates.toSorted((a, b) => rank(a) - rank(b)).map(({ id }) => id)
-            ).filter((id) => !given || onEdge || id === given.placeId);
+            ).filter((id) => !given || id === (given.placeId ?? PLACE_EDGE_ID));
             return requests.ownerFor(
               memberId,
               places.map((placeId) => ({
@@ -1983,10 +1982,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const shareAsks = several && (await asksOne()) ? sole(several) : null;
           const ownerAsks = several && !shareAsks && !together ? await byOwner(several) : null;
           const one = shareAsks ?? ownerAsks;
-          if (several && one && app && repo !== null) {
-            const made = await giveClaimed(several, one, app, repo);
+          const claimed =
+            app && repo !== null
+              ? claimedByComputer(graph, { repo, repoId: app.run.repoId }, input, (id) =>
+                  onEdge ? id === PLACE_EDGE_ID : candidates.some((place) => place.id === id),
+                )
+              : null;
+          if (several && one && app && claimed && "card" in claimed) {
+            const made = await giveClaimed(several, one, app, claimed.card);
             if (made) return made;
           }
+          /** The cards that name the repository, and why it gets another one. */
+          const notUsed =
+            claimed && "card" in claimed ? { cards: [claimed.card], why: "approver" as const } : claimed;
           const newApp =
             ownerAsks && app
               ? { key: app.key, asked: app.asked, runId: app.run.runId, attempt: app.run.attempt ?? 1 }
@@ -2265,10 +2273,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 said`New app ${repoRun ? said`from ${names.member(caller.memberId)}` : input.key}`.text,
               text: (names) =>
                 `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
-              inputs: (names) => [
+              inputs: (names, _titled, sees) => [
                 line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
                 line.decides(said`Its Room: ${names.room(roomId)}`.text),
                 ...(known ? [known] : []),
+                // Nobody hears of a card that they may not see, and with several each of them counts.
+                ...(notUsed?.cards.every(({ id }) => sees(cardTarget(id)))
+                  ? [notUsedLine(notUsed, names.member(caller.memberId), names)]
+                  : []),
                 ...claimSaid,
                 ...settledAppLines(
                   {
