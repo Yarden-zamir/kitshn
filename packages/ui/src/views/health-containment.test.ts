@@ -121,7 +121,9 @@ describe("issue kinds", () => {
 });
 
 it("lists every machine whose SSH waits for its command in one place, each with the command (K-638)", () => {
-  const again = { command: "sudo /home/sam/.local/bin/kitshn ssh install" };
+  const again = {
+    command: "sudo /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn",
+  };
   const ssh = (machines: Record<string, PlaceLive>) =>
     healthIssues(input({ liveMachines: machines })).filter(({ kind }) => kind === "machine_ssh");
   expect(ssh({ attic: live(), studio: live({ sshReady: false }) })).toEqual([]);
@@ -135,8 +137,8 @@ it("lists every machine whose SSH waits for its command in one place, each with 
   expect(more).toEqual([]);
   expect(both).toMatchObject({ cardId: null, text: "SSH waits for one command on each of them." });
   expect(both!.facts.map(([, command]) => command)).toEqual([
-    "kitshn run attic -- sudo -n /home/sam/.local/bin/kitshn ssh install",
-    "sudo /home/sam/.local/bin/kitshn ssh install",
+    "kitshn run attic -- sudo -n /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn",
+    "sudo /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn",
     expect.stringContaining('kitshn.exe" ssh install'),
   ]);
 });

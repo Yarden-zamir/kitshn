@@ -6194,7 +6194,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         os: "linux",
         user: "deploy",
         plugins: [],
-        sshProblem: "the SSH CA of kitshn changed: run sudo /home/deploy/.local/bin/kitshn ssh install again",
+        sshProblem:
+          "the SSH CA of kitshn changed: run sudo /home/deploy/.local/bin/kitshn ssh install --data /home/deploy/.local/share/kitshn again",
       });
       await vi.waitFor(async () => {
         const waits = await op("owner", "exec.ssh", {
@@ -6204,7 +6205,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         });
         expect(waits.status).toBe(403);
         expect(JSON.stringify(waits.body)).toContain(
-          "kitshn run vps-1 -- sudo -n /home/deploy/.local/bin/kitshn ssh install",
+          "kitshn run vps-1 -- sudo -n /home/deploy/.local/bin/kitshn ssh install --data /home/deploy/.local/share/kitshn",
         );
       });
       expect(await jobs()).toBe(before);

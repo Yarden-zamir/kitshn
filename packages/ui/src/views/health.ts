@@ -302,7 +302,7 @@ function sshIssues({ graph, liveMachines }: HealthInput): Issue[] {
       name: names(waiting.map(({ machine }) => machine)),
       text: `SSH waits for one command${one ? "" : " on each of them"}.`,
       detail:
-        "Each machine trusts an SSH key of its own. Run its command on any computer with kitshn. If it asks for a password, run the command for a terminal of the machine there. This entry goes within a minute after it.",
+        "Each machine trusts an SSH key of its own. Run its first command on any computer with kitshn. If that asks for a password, run the second one in a terminal of the machine, as root or as a user with sudo. This entry goes within a minute after it.",
       facts: waiting.flatMap(({ machine, anywhere, there }): Fact[] => {
         const { title: name } = cardFace(machine);
         return anywhere === null

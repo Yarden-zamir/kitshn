@@ -2,8 +2,9 @@
 
 /** What the daemon says when the SSH server of its machine trusts another key than the one of now (`sshProblem`). */
 const AGAIN = /^the SSH CA of kitshn changed: run (.+) again$/s;
-/** The program that a machine names is text of that machine, and somebody copies the command: only a plain path. */
-const COMMAND = /^sudo (?:kitshn|(\/[\w.+@-]+)+\/kitshn|"(\/[\w.+@ -]+)+\/kitshn") ssh install$/;
+/** The paths that a machine names are text of that machine, and somebody copies the command: only plain paths. */
+const COMMAND =
+  /^sudo (?:kitshn|(\/[\w.+@-]+)+\/kitshn|"(\/[\w.+@ -]+)+\/kitshn") ssh install(?: --data (?:(\/[\w.+@-]+)+|"(\/[\w.+@ -]+)+"))?$/;
 
 export type SshAgain = { readonly command: string } | { readonly windows: true };
 
@@ -16,8 +17,8 @@ export function sshAgainOf(problem: string | null | undefined): SshAgain | null 
 }
 
 /**
- * `anywhere`: from any computer with kitshn, where `sudo` of the machine asks for no password. `there`: at the machine
- * itself, in a terminal of the user that kitshn runs as.
+ * `anywhere`: from any computer with kitshn, where the user of kitshn has `sudo` without a password. `there`: at the
+ * machine itself, in a terminal of root or of anybody who may use `sudo`, because it names the data folder.
  */
 export const sshAgainSteps = (placeId: string, again: SshAgain) =>
   "windows" in again

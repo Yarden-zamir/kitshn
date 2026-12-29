@@ -2194,7 +2194,7 @@ function sshAgainText(placeId: CardId, again: SshAgain) {
       ? [`Run this there in an administrator PowerShell: ${there}`]
       : [
           `Run this from here: ${anywhere}`,
-          `If that asks for a password, run this in a terminal of the machine: ${there}`,
+          `If that asks for a password, run this in a terminal of the machine, as root or as a user with sudo: ${there}`,
         ]),
     "Then wait up to a minute.",
   ].join("\n");
