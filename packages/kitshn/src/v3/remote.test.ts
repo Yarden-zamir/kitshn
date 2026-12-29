@@ -1423,6 +1423,26 @@ describe("kitshn cp", () => {
 });
 
 describe("kitshn cp from this machine", () => {
+  it.each([
+    ["box:/tmp/b.txt", "write-to", "/tmp/b.txt"],
+    ["box:/srv/new/", "write", "/srv/new/"],
+    ["box:", "write", "."],
+    ["win:in\\", "write", "in\\"],
+    ["win:in\\b.txt", "write-to", "in\\b.txt"],
+  ])("asks %s for the role %s, and says what an older kitshn there needs", async (to, role, path) => {
+    state = { ...STATE, places: [STATE.places[0], { placeId: "place-2", name: "win", os: "win32 x64" }] };
+    writeFileSync(join(dir, "a.txt"), "hi");
+    const machine = fakeMachine(() => ({
+      ready: (session) =>
+        session.send({ channel: "exit", stream: 0, code: null, signal: null, error: "Invalid copy role." }),
+    }));
+    expect(await cli(["cp", "a.txt", to], (call) => machine.grant(call), machine)).toBe(EXIT.remote);
+    expect(op("exec.run")?.input).toMatchObject({
+      argv: ["kitshn-cp-v1", role, path, "a.txt", expect.any(String)],
+    });
+    expect(lines.join("\n")).toContain("Update kitshn on it, or end the path with / to name a folder.");
+  });
+
   it("sends a local folder as a tar stream that unpacks on the machine", async () => {
     mkdirSync(join(dir, "site/css"), { recursive: true });
     writeFileSync(join(dir, "site/index.html"), "<h1>hi</h1>");
