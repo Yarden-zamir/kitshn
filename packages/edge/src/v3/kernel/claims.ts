@@ -90,7 +90,7 @@ export function openersOf(graph: Graph, target: Target, now: number): MemberId[]
 
 /**
  * Whether somebody controls this card who would not control a new one in this Room as much. A share of the Room itself
- * reaches both. Whoever controls only a part of the Room, or asks first, can hold all of a card that they made.
+ * reaches both. Whoever controls only a part of the Room, asks first or loses it earlier can hold all of a card that they made.
  */
 export function othersControl(graph: Graph, cardId: CardId, roomId: RoomId, caller: MemberId, now: number) {
   const review = reviewGraph(graph);
@@ -98,11 +98,14 @@ export function othersControl(graph: Graph, cardId: CardId, roomId: RoomId, call
     effectiveAudience(review, target, now).grants.filter(({ level }) => level === "control");
   const usual = controls(roomTarget(roomId));
   const shares = new Set(usual.map(({ source }) => source.wireId));
-  const full = new Set(usual.filter((grant) => isWhole(graph, grant)).map(({ leafId }) => leafId)).add(
-    caller,
-  );
+  /** Until when each of them controls all of the Room, and so a new card. */
+  const until = new Map<MemberId, number>([[caller, Infinity]]);
+  for (const grant of usual)
+    if (isWhole(graph, grant))
+      until.set(grant.leafId, Math.max(until.get(grant.leafId) ?? 0, grant.endsAt ?? Infinity));
   return controls(cardTarget(cardId)).some(
-    ({ leafId, source }) => !full.has(leafId) && !shares.has(source.wireId),
+    ({ leafId, source, endsAt }) =>
+      !shares.has(source.wireId) && (until.get(leafId) ?? 0) < (endsAt ?? Infinity),
   );
 }
 

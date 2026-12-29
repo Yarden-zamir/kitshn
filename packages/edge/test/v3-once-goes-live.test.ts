@@ -354,3 +354,101 @@ describe("two versions at the same moment, on one yes for once: one goes live", 
     expect(asked(f)).toBe(1);
   });
 });
+
+describe("a second version while the first works, on one yes for once: it starts nothing", () => {
+  const WORKS = "Another deploy of this service works right now, so this one did not start.";
+  const ends = (f: Fixture, jobId: string, code: number) => {
+    f.report(jobId, { kind: "exit", code, signal: null });
+    return f.done();
+  };
+  const jobs = (f: Fixture) => f.sql.exec("SELECT 1 FROM jobs WHERE card_id='new'").toArray().length;
+  const publish = (f: Fixture, digest: string) =>
+    f.op("bot", "service.publish", {
+      cardId: "new",
+      key: f.thumbprint,
+      command: ["./run"],
+      files: { count: 2, digest: digest.repeat(64) },
+      envNames: [],
+    });
+
+  scenario("a Compose app", async (f) => {
+    await begin(f, "compose");
+    const send = (digest: string) => f.deployApp(digest, {}, { cardId: "new", hostnames: [HOST] });
+    const first = await send("a");
+    expect((await f.opens(first.data)).ok).toBe(true);
+    f.report(first.data.jobId, { kind: "start" });
+    const before = jobs(f);
+    const second = await send("b");
+    expect(second.data).toEqual({ running: { since: expect.any(Number) } });
+    expect(jobs(f)).toBe(before);
+    // It failed, so the yes still counts.
+    await ends(f, first.data.jobId, 1);
+    expect((await send("b")).data).toMatchObject({ kind: "session" });
+    expect(asked(f)).toBe(1);
+  });
+
+  for (const [when, starts] of [
+    ["its Session opened", false],
+    ["its files came", true],
+  ] as const)
+    scenario(`a service, after ${when}`, async (f) => {
+      await begin(f, "service");
+      const first = await publish(f, "a");
+      expect((await f.opens(first.data)).ok).toBe(true);
+      if (starts) f.report(first.data.jobId, { kind: "start" });
+      const before = jobs(f);
+      const second = await publish(f, "b");
+      expect(second.error?.message).toContain(WORKS);
+      expect(second.error?.message).toContain(`kitshn jobs stop new ${first.data.jobId}`);
+      expect(jobs(f)).toBe(before);
+      // It failed, so the yes still counts, and only until one is live.
+      await ends(f, first.data.jobId, 1);
+      const third = await publish(f, "b");
+      expect(third, JSON.stringify(third)).toMatchObject({ ok: true });
+      await lives(f, third.data);
+      expect(asked(f)).toBe(1);
+      expect((await publish(f, "c")).ok).toBe(false);
+    });
+
+  scenario("a service, where neither opened its Session: the newer one goes on", async (f) => {
+    await begin(f, "service");
+    const [first, second] = await Promise.all([publish(f, "a"), publish(f, "b")]);
+    expect((await f.opens(first.data)).ok).toBe(false);
+    await lives(f, second.data);
+    expect((await publish(f, "a")).ok).toBe(false);
+  });
+
+  scenario("a service that brings no files", async (f) => {
+    await begin(f, "service");
+    const [plugin] = f.sites.plugins as { ops: object[] }[];
+    plugin!.ops.push({ name: "service.apply", mode: "call", level: "control" });
+    f.restart();
+    f.changed();
+    const apply = (n: string) => f.op("bot", "service.apply", { cardId: "new", command: ["./run", n] });
+    const published = await publish(f, "a");
+    expect((await f.opens(published.data)).ok).toBe(true);
+    expect((await apply("one")).error?.message).toContain(WORKS);
+    await ends(f, published.data.jobId, 1);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    f.sites.wait = promise;
+    const first = apply("one");
+    await vi.waitFor(() => expect(f.sites.calls).toEqual(["service.apply"]));
+    for (const other of [await apply("two"), await publish(f, "b")])
+      expect(other.error?.message).toContain(WORKS);
+    resolve();
+    expect(await first).toMatchObject({ ok: true });
+    await f.done();
+    expect(f.sites.calls).toEqual(["service.apply"]);
+    expect((await apply("two")).ok).toBe(false);
+  });
+
+  scenario("a service whose deployer controls it for good starts as before", async (f) => {
+    start(f, "service");
+    const { askId } = await make(f, "service");
+    await f.approve("owner", askId);
+    expect(await make(f, "service")).toMatchObject({ ok: true });
+    const first = await publish(f, "a");
+    expect((await f.opens(first.data)).ok).toBe(true);
+    expect(await publish(f, "b")).toMatchObject({ ok: true });
+  });
+});

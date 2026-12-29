@@ -103,6 +103,7 @@ describe("from a computer", () => {
   for (const [what, part] of Object.entries({
     "in part": { ops: ["card.rename"] },
     "only with a yes": { asks: "owner" },
+    "only for a time": { endsAt: 2_000_000_000_000 },
   }))
     scenario(`nor where they control the Room ${what}, and that card in full`, async (f) => {
       start(f);
