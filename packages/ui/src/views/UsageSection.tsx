@@ -3,14 +3,28 @@
 import type { CardId, Graph } from "@kitshn/core/client";
 import {
   OVER_FREE_LIMIT,
+  PAID_SHARE,
+  PLAN_ASSUMED,
   causeLabel,
+  dollars,
+  monthLine,
+  monthOf,
+  planRefused,
   estimateNote,
   overFreeLimit,
   spaceLabel,
   unexplainedRows,
 } from "@kitshn/core/usage";
-import type { UsageAnomaly, UsageQuotaView, UsageRow, UsageSummary } from "@kitshn/core/usage";
+import type {
+  CloudflarePlan,
+  PlanView,
+  UsageAnomaly,
+  UsageQuotaView,
+  UsageRow,
+  UsageSummary,
+} from "@kitshn/core/usage";
 import { useId, useState } from "react";
+import { Segmented } from "../primitives/Segmented.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
@@ -49,9 +63,12 @@ export function UsageSection(props: {
   readonly usage: UsageSummary;
   readonly graph: Graph;
   readonly nav: EntityNav;
+  /** Says which plan the account has. */
+  readonly onPlan: (plan: CloudflarePlan) => Promise<void>;
 }) {
-  const { usage, graph, nav } = props;
+  const { usage, graph, nav, onPlan } = props;
   const [open, setOpen] = useState(false);
+  const paid = usage.plan?.plan === "paid";
   const topsId = useId();
   const headId = useId();
   const note = analyticsNote(usage);
@@ -61,13 +78,14 @@ export function UsageSection(props: {
   return (
     <section className="usage-card" aria-labelledby={headId}>
       <div className="usage-head">
-        <h3 id={headId}>Cloudflare free plan</h3>
+        <h3 id={headId}>Cloudflare {paid ? "paid" : "free"} plan</h3>
         {!measured && <Tag tone="stone">kitshn count only</Tag>}
         <span className="grow" />
         <span className="muted usage-day">
           Today{usage.analytics.polledAt !== null && ` · checked at ${timeOf(usage.analytics.polledAt)}`}
         </span>
       </div>
+      {usage.plan && <PlanChoice plan={usage.plan} onPlan={onPlan} />}
       {note !== null && (
         <p className="usage-note" role="note">
           {note}
@@ -82,6 +100,8 @@ export function UsageSection(props: {
           ))}
       </ul>
       {overFreeLimit(usage) && <p className="usage-note">{OVER_FREE_LIMIT}</p>}
+      {paid && <span className="muted usage-source">{PAID_SHARE}</span>}
+      <Month usage={usage} />
       {usage.quotas.some(isLowerBound) && (
         <span className="muted usage-source">≥ Counted by kitshn itself. The account may use more.</span>
       )}
@@ -137,6 +157,73 @@ export function UsageSection(props: {
         </div>
       )}
     </section>
+  );
+}
+
+function PlanChoice({ plan, onPlan }: { plan: PlanView; onPlan: (plan: CloudflarePlan) => Promise<void> }) {
+  const [saving, setSaving] = useState(false);
+  const labelId = useId();
+  const choose = (next: CloudflarePlan) => {
+    if (next === plan.plan && !plan.assumed && plan.refusedAt === undefined) return;
+    setSaving(true);
+    void onPlan(next).finally(() => setSaving(false));
+  };
+  const refused = planRefused({ plan });
+  return (
+    <div className="usage-plan">
+      <span id={labelId}>Cloudflare plan of this account</span>
+      <Segmented
+        label="Cloudflare plan of this account"
+        options={PLANS}
+        value={plan.plan}
+        disabled={saving}
+        onChange={choose}
+      />
+      {plan.assumed && <span className="muted usage-source">{PLAN_ASSUMED}</span>}
+      {refused !== null && (
+        <p className="usage-note" role="alert">
+          {refused} Choose Free, or choose Paid again if the account has it by now.
+        </p>
+      )}
+    </div>
+  );
+}
+const PLANS = [
+  { value: "free", label: "Free" },
+  { value: "paid", label: "Paid" },
+] as const;
+
+/** The paid plan: one line on the money, and the parts behind it in a fold. */
+function Month({ usage }: { readonly usage: UsageSummary }) {
+  const month = monthOf(usage);
+  if (month === null) return null;
+  return (
+    <details className="usage-month">
+      <summary>{monthLine(usage)}</summary>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Thirty days like today</th>
+            <th scope="col">Uses</th>
+            <th scope="col">Included</th>
+            <th scope="col">Costs</th>
+          </tr>
+        </thead>
+        <tbody>
+          {month.parts.map((part) => (
+            <tr key={part.key}>
+              <th scope="row">{part.label}</th>
+              <td>{usageAmount(part, part.used)}</td>
+              <td>{usageAmount(part, part.included)}</td>
+              <td>{part.cost === 0 ? "$0" : dollars(part.cost)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted usage-source">
+        Each part counts today or yesterday, whichever used more. Other Workers of the account count too.
+      </p>
+    </details>
   );
 }
 

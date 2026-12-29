@@ -1,21 +1,30 @@
 import {
+  canSayOnce,
   commandLines,
   visibleText,
   DATA_WORDS,
+  endsIn,
+  givesAccess,
   lastsAnHour,
+  saidOnce,
+  localTimeZone,
   lookMs,
   programName,
+  requestEnd,
   scriptLines,
   wantWords,
   wentAhead,
+  type MemberId,
   type RequestAction,
   type RequestResponse,
   type RequestView,
 } from "@kitshn/core/client";
 import { AccessEnds, Title } from "./AskParts.tsx";
-import { useEffect, useRef, useState } from "react";
+import { AppOrigin, EndApp } from "./AskingApp.tsx";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
+import { endsByCaller, TakeBack } from "./TakeBack.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
@@ -39,7 +48,7 @@ import {
   warningsOf,
 } from "./consequences.ts";
 import { Decision, Pill } from "./Decision.tsx";
-import { countdown, ends, runNeedsYou, runText } from "./model.ts";
+import { countdown, runNeedsYou } from "./model.ts";
 import "./request.css";
 
 export interface RequestPromptProps {
@@ -49,6 +58,8 @@ export interface RequestPromptProps {
   readonly onClose: () => void;
   /** The person did not start it: close it if it is open, and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
+  /** Only for whoever asked. */
+  readonly onTakeBack?: (() => Promise<void>) | undefined;
   /** Whether the map, with its Jobs, is at the address of this page. */
   readonly onMap?: boolean;
   /** It follows another screen: its buttons rest first. */
@@ -56,6 +67,8 @@ export interface RequestPromptProps {
   /** The request differs from the one that the person read. Set: it takes no answer until they look again. */
   readonly onLookAgain?: (() => void) | undefined;
   readonly next?: { readonly count: number; readonly go: () => void } | null;
+  /** Another way to answer, below the buttons. */
+  readonly below?: ReactNode;
   /** What the person just did. It leads the sentence that says what happens now. */
   readonly notice?: string;
 }
@@ -66,23 +79,6 @@ const labels: Record<RequestAction, string> = {
   verify: "Verify",
   attest: "Sign check",
 };
-const outcomes = {
-  ready: "Everybody approved. It goes ahead as soon as the one who asked sends it again.",
-  consumed: "Everybody approved, and it went ahead.",
-  expired: "Nobody answered in time, so nothing happened.",
-  stale: "Something changed or a newer request took its place, so nothing happened. It can be asked again.",
-  cancelled: "It was taken back, so nothing happened.",
-  denied: "Somebody denied it, so nothing happened.",
-};
-const codeText = (op: string, code: NonNullable<RequestView["code"]>): string => {
-  const who = op === "device.invite" ? "device" : "computer";
-  return {
-    open: `Everybody approved. No ${who} has used the code yet.`,
-    used: `Everybody approved, and a ${who} used the code.`,
-    ended: `Everybody approved, but the code ended before a ${who} used it.`,
-  }[code];
-};
-const NOT_THEIRS = "The person whose name it has did not send it";
 const actions: Record<RequestView["rows"][number]["kind"], readonly RequestAction[]> = {
   approval: ["deny", "approve"],
   verification: ["verify"],
@@ -92,6 +88,10 @@ const actions: Record<RequestView["rows"][number]["kind"], readonly RequestActio
 export function validThrough(request: RequestView) {
   return request.rows.reduce((end, row) => Math.min(end, row.validUntil ?? end), request.expiresAt);
 }
+
+/** What a person decides on. An answer of somebody else changes nothing about it. */
+export const readOf = (request: RequestView) =>
+  JSON.stringify({ ...request, rows: request.rows.filter((row) => row.actions.length > 0) });
 
 export function useRequestClock() {
   const [now, setNow] = useState(() => Date.now());
@@ -115,14 +115,47 @@ export const requestWords = ({ op, target, text }: Pick<RequestView, "op" | "tar
       ? "Start a new version of"
       : op === "service.apply"
         ? "Start"
-        : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card" }));
+        : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card", several: true }));
 
 /** Its caller and target as people know them. An older installation sends only the ids. */
 export const namesOf = ({ names, caller, target }: Pick<RequestView, "names" | "caller" | "target">) =>
   names ?? { caller, target };
 
+/**
+ * What this person asked for and did not get yet: it waits for others, or for them to send it again. Never one that
+ * they answer themselves, nor one that kitshn starts.
+ */
+export const askedBy = (viewer: string, requests: readonly RequestView[], now: number) =>
+  requests.filter(
+    (item) =>
+      item.caller === viewer &&
+      item.expiresAt > now &&
+      item.run === undefined &&
+      (item.ran === undefined || item.ran === "waits") &&
+      (item.state === "ready" ||
+        (item.state === "pending" && !item.rows.some((row) => row.actions.length > 0 && !row.answered))),
+  );
+
+const listed = (names: readonly string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+
+/** Whom a request of the reader waits for. After the approvals, what is left to do. */
+export function waitsFor({ rows, state, login, originDevice }: RequestView) {
+  const open = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
+  if (state === "pending") return `Waiting for ${listed(open)}.`;
+  return originDevice !== null && login?.current !== true
+    ? `Everybody approved. Do the same again. You asked from ${originDevice}.`
+    : "Everybody approved. Do the same again on the map.";
+}
+
+/** The same as text. A new app has no name on the map yet, so its sentence names it. */
+export const titleOf = (request: RequestView) =>
+  ((request.op === NEW_APP || canSayOnce(request)) && request.decision?.headline) ||
+  `${requestWords(request)} ${namesOf(request).target}`;
+const NEW_APP = "deploy.ensure_card";
+
 /** What the request does, in a few words. */
 export function RequestTitle({ request }: { readonly request: RequestView }) {
+  if (request.op === NEW_APP || canSayOnce(request)) return <RequestText value={titleOf(request)} />;
   return (
     <>
       {requestWords(request)} <RequestText value={namesOf(request).target} />
@@ -188,31 +221,11 @@ function Review(props: RequestPromptProps) {
   const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
   const [disowning, disown] = useState(false);
   const locked = useRef(false);
+  /** Everybody approved, and the reader is the one who has to send it again. */
+  const left = props.onTakeBack !== undefined && request.state === "ready" && request.ran === undefined;
   const ended =
-    request.state !== "pending"
-      ? request.run
-        ? runText(request.run)
-        : request.ran
-          ? [
-              request.why && request.ran === "starts" ? "It could not start yet." : ends[request.ran],
-              request.why ?? (request.ran === "refused" ? "The next call asks again." : undefined),
-            ]
-              .filter(Boolean)
-              .join(" ")
-          : request.takenBackBy
-            ? `${request.takenBackBy} took it back, so nothing happened.`
-            : request.disowned && request.state === "cancelled"
-              ? `${NOT_THEIRS}, so nothing happened.`
-              : request.endedByPause
-                ? "It ended with a Pause, so nothing happened. It can be asked again."
-                : request.code
-                  ? codeText(request.op, request.code)
-                  : outcomes[request.state]
-      : now >= request.expiresAt
-        ? outcomes.expired
-        : !(now < validThrough(request))
-          ? "Verification expired. Refresh the request."
-          : null;
+    (left && !request.run && !request.code ? waitsFor(request) : requestEnd(request, now)) ??
+    (now < validThrough(request) ? null : "Verification expired. Refresh the request.");
 
   async function respond(response: RequestResponse) {
     if (locked.current || !(Date.now() < validThrough(request))) return;
@@ -227,7 +240,16 @@ function Review(props: RequestPromptProps) {
     }
   }
 
-  const sent = decisionOf(request);
+  const bare = request.rows.find((row) => row.without === "shares");
+  const all = decisionOf(request);
+  // Nobody can choose any more once one approver said once.
+  const written = bare ? { ...all, lines: all.lines.filter(({ kind }) => kind !== "choice") } : all;
+  const local = (text: string) => endsIn(text, localTimeZone());
+  const sent = {
+    ...written,
+    headline: written.headline === null ? null : local(written.headline),
+    lines: written.lines.map((line) => ({ ...line, text: local(line.text) })),
+  };
   const decision = {
     ...sent,
     lines: sent.lines.map((line) => ({
@@ -246,7 +268,16 @@ function Review(props: RequestPromptProps) {
         }
       : {}),
   };
-  const access = accessText(decision.access, request.op);
+  const leftOut = saidOnce(request, ended !== null);
+  /** A yes can last, or be for once. Once one approver said once, it is that for everybody. */
+  const lasts = canSayOnce(request) && !bare;
+  // kitshn leaves it out for a caller who may not see all of the request. It warns only those who decide.
+  const access =
+    props.onTakeBack && decision.access === null
+      ? null
+      : request.op === "deploy.preview_ensure" && lasts
+        ? "Until the preview goes"
+        : accessText(bare ? "none" : decision.access, request.op);
   const more = detailsOf(decision);
   const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
@@ -275,10 +306,9 @@ function Review(props: RequestPromptProps) {
   const others = rows.flatMap((row) => (row.kind === "approval" && !row.answered ? [row.label] : []));
   const waits =
     !ended && others.length > 0 && rows.every((row) => row.choices.length === 0)
-      ? `Waiting for ${new Intl.ListFormat("en", { type: "conjunction" }).format(others)}.`
+      ? `Waiting for ${listed(others)}.`
       : null;
-  const outcome =
-    ended && request.disowned && !ended.includes(NOT_THEIRS) ? `${ended} ${NOT_THEIRS}.` : (ended ?? waits);
+  const outcome = ended ?? waits;
   const text =
     outcome !== null
       ? props.notice === "You denied it." && request.state === "denied"
@@ -287,6 +317,9 @@ function Review(props: RequestPromptProps) {
       : submission === "sent"
         ? (props.notice ?? "Checking what happens now…")
         : null;
+  const back = props.onTakeBack && !disowning && endsByCaller(request, now) && (
+    <TakeBack approved={approvals.some((row) => row.answered)} act={props.onTakeBack} />
+  );
   const leave = next ? (
     <Button variant="primary" onClick={next.go}>
       Next ({next.count})
@@ -308,6 +341,7 @@ function Review(props: RequestPromptProps) {
             </>
           ),
         }),
+        ...(request.app && { about: <AppOrigin app={request.app} /> }),
       }}
       onClose={text ? undefined : onClose}
       title={
@@ -323,9 +357,10 @@ function Review(props: RequestPromptProps) {
       }
       lead={leadOf(decision)}
       why={request.intent === undefined ? null : plain(request.intent)}
+      whyFrom={request.app ? plain(namesOf(request).caller) : null}
       pills={
         <>
-          {!whole && (
+          {!whole && request.op !== NEW_APP && (
             <Pill icon="card">
               <RequestText value={namesOf(request).target} />
             </Pill>
@@ -348,8 +383,19 @@ function Review(props: RequestPromptProps) {
           )}
         </>
       }
-      musts={
-        hasRows(decision)
+      musts={[
+        // The rest of the page still says what the recipe asked for.
+        ...(leftOut === null
+          ? []
+          : [
+              {
+                title: "Only once",
+                icon: "lock" as const,
+                tone: "plain" as const,
+                lines: [plain(leftOut)],
+              },
+            ]),
+        ...(hasRows(decision)
           ? [
               inputsOf(decision),
               ...(request.command ? commandMusts(request.command, plain(namesOf(request).caller)) : []),
@@ -373,8 +419,8 @@ function Review(props: RequestPromptProps) {
                   : []),
               // The command above says these already.
               ...(request.command || stands ? [] : [inputsOf(decision)]),
-            ]
-      }
+            ]),
+      ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
       counts={
         (stands || minutes !== null) && approvals.some((row) => row.choices.length > 0) ? (
@@ -402,7 +448,14 @@ function Review(props: RequestPromptProps) {
         text
           ? {
               key: text,
-              content: <strong>{text}</strong>,
+              content: (
+                <>
+                  <strong>{text}</strong>
+                  {request.state === "denied" && request.app?.ends && (
+                    <EndApp memberId={request.caller as MemberId} name={plain(namesOf(request).caller)} />
+                  )}
+                </>
+              ),
               actions: (
                 <>
                   {request.run && runNeedsYou(request.run) && (
@@ -423,6 +476,7 @@ function Review(props: RequestPromptProps) {
                         Open Jobs
                       </a>
                     )}
+                  {back}
                   {leave}
                 </>
               ),
@@ -441,10 +495,24 @@ function Review(props: RequestPromptProps) {
               ? { key: "busy", content: "Checking your response…" }
               : null
       }
-      actions={rows.flatMap((row) =>
-        row.choices.map((action) => ({
+      below={
+        rows.some((row) => row.again && row.choices.includes("approve")) ? (
+          <>
+            <p>
+              Everybody was signed out, so the yes from before does not count any more. Say it again to
+              approve.
+            </p>
+            {props.below}
+          </>
+        ) : (
+          props.below
+        )
+      }
+      actions={rows.flatMap((row) => [
+        ...row.choices.map((action) => ({
           label:
-            action === "approve" && stands
+            action === "approve" &&
+            (stands || lasts || (minutes === null && !bare && givesAccess(all.access)))
               ? "Approve"
               : action === "approve" && minutes !== null
                 ? `Approve for ${time}`
@@ -454,7 +522,24 @@ function Review(props: RequestPromptProps) {
           disabled: disowning,
           run: () => void respond({ requestId: request.id, rowId: row.id, nonce: row.nonce!, action }),
         })),
-      )}
+        ...(row.choices.includes("approve") && lasts
+          ? [
+              {
+                label: labels.approve,
+                needsReading: true,
+                disabled: disowning,
+                run: () =>
+                  void respond({
+                    requestId: request.id,
+                    rowId: row.id,
+                    nonce: row.nonce!,
+                    action: "approve",
+                    without: "shares",
+                  }),
+              },
+            ]
+          : []),
+      ])}
       details={
         <>
           {/* The page cuts a long one. */}
@@ -519,6 +604,7 @@ function Review(props: RequestPromptProps) {
         </>
       }
     >
+      {!text && back && <div className="request-line">{back}</div>}
       {(verifies || foreign) && !disowning && (
         <p className="decision-note request-line">
           {!verifies ? (
@@ -560,6 +646,7 @@ function Review(props: RequestPromptProps) {
           ahead={ahead}
           running={request.ran === "runs" || request.ran === "starts"}
           ports={request.login?.ports ?? []}
+          apps={request.login?.apps}
           sites={request.login?.sites === true}
           onMap={props.onMap === true}
           shared={request.login?.shared === true}

@@ -1,15 +1,15 @@
 import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
-import { MCP_ACCESS_PATHS, MCP_RESPONSE_HEADERS } from "../shared/mcp-paths.ts";
-import { readLimited } from "../shared/read-limited.ts";
-import { READ_SCOPE, validReadScope } from "./discovery.ts";
+import { APP_HEADERS as headers } from "../shared/mcp-paths.ts";
+import { APP_SCOPE } from "./discovery.ts";
 
-const registrationPath = MCP_ACCESS_PATHS[2];
-const headers = { ...MCP_RESPONSE_HEADERS, "access-control-allow-origin": "*" };
-const methods = "POST, OPTIONS";
 const maxPayloadLength = 2048;
 
-type Client = { allowsRefresh: boolean; name: string; redirectUris: readonly string[] };
+export type Client = { allowsRefresh: boolean; name: string; redirectUris: readonly string[] };
+
+/** A program on the computer of the person gets the answer, so no certificate protects the address. */
+export const isThisComputer = (url: URL) =>
+  url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
 
 function callback(value: unknown, issuer: string): value is string {
   if (typeof value !== "string" || /[\s\\#\p{Cc}]|%(?![\da-f]{2})/iu.test(value)) return false;
@@ -23,13 +23,30 @@ function callback(value: unknown, issuer: string): value is string {
     )
   )
     return false;
-  return url.protocol === "https:" || /^(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(authority);
+  return url.protocol === "https:" || (isThisComputer(url) && url.host === authority.toLowerCase());
+}
+
+/**
+ * Whether the app registered this address. It must be the same text. Only the port of a program on this computer may
+ * differ, because the system gives such a program another one each time (RFC 8252, 7.3).
+ */
+export function registeredCallback(client: Client, value: string): boolean {
+  if (client.redirectUris.includes(value)) return true;
+  const portless = (text: string) => {
+    const url = URL.canParse(text) ? new URL(text) : null;
+    if (url === null || !isThisComputer(url)) return null;
+    url.port = "";
+    return url.href;
+  };
+  const asked = portless(value);
+  return asked !== null && client.redirectUris.some((each) => portless(each) === asked);
 }
 
 function validName(name: unknown): name is string {
   return (
     typeof name === "string" &&
-    !!name.trim() &&
+    // Something that a person sees, and not only blanks and fillers.
+    /[\p{L}\p{N}]/u.test(name.replace(/\p{Default_Ignorable_Code_Point}/gu, "")) &&
     name.length <= 128 &&
     !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)
   );
@@ -80,37 +97,14 @@ export async function registeredClient(
 
 const invalid = (error = "invalid_client_metadata") => Response.json({ error }, { status: 400, headers });
 
-export async function registerClient(request: Request, issuer: string, key: CryptoKey): Promise<Response> {
-  if (request.url !== issuer + registrationPath)
-    return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
-  if (request.method === "OPTIONS")
-    return new Response(null, {
-      status: 204,
-      headers: {
-        ...headers,
-        "access-control-allow-methods": methods,
-        "access-control-allow-headers": "Content-Type",
-      },
-    });
-  if (request.method !== "POST")
-    return new Response(null, { status: 405, headers: { ...headers, allow: methods } });
-  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
-    return new Response(null, { status: 415, headers });
-
-  let data: Record<string, unknown>;
-  try {
-    const bytes = await readLimited(request.body, 16384);
-    if (!bytes) return new Response(null, { status: 413, headers });
-    data = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
-  } catch {
-    return invalid();
-  }
-  if (!data || typeof data !== "object" || Array.isArray(data)) return invalid();
+/** Answers a registration. It writes nothing: the client ID holds all of it, sealed with the key of this kitshn. */
+export async function registerClient(body: unknown, issuer: string, key: CryptoKey): Promise<Response> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return invalid();
+  const data = body as Record<string, unknown>;
   const {
     client_name = "MCP client",
     redirect_uris,
     token_endpoint_auth_method = "none",
-    scope = READ_SCOPE,
     grant_types = ["authorization_code"],
     response_types = ["code"],
     code_challenge_method = "S256",
@@ -131,7 +125,7 @@ export async function registerClient(request: Request, issuer: string, key: Cryp
     return invalid();
 
   const allowsRefresh = grant_types.includes("refresh_token");
-  if (!validReadScope(scope, allowsRefresh)) return invalid();
+
   if (!validName(client_name)) return invalid();
   if (!callbacks(redirect_uris, issuer)) return invalid("invalid_redirect_uri");
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString("base64url");
@@ -145,7 +139,7 @@ export async function registerClient(request: Request, issuer: string, key: Cryp
       client_name,
       redirect_uris,
       token_endpoint_auth_method,
-      scope: READ_SCOPE,
+      scope: APP_SCOPE,
       grant_types,
       response_types,
     },

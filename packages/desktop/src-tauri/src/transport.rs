@@ -12,6 +12,8 @@ const CHANGED: &str = "This review has changed. Refresh before acting.";
 /// This kitshn does not know the route.
 pub const UNSUPPORTED: &str = "Desktop is unavailable here. Open Kitshn in your browser.";
 const HANDLE: &str = "Kitshn-Login";
+/// `CLIENT_HEADER` and `CLIENT_VERSION` of packages/core/src/commands.ts.
+const CLIENT: (&str, &str) = ("Kitshn-Client", "desktop/2");
 pub fn origin(input: &str) -> Result<String> {
     let url = Url::parse(input).map_err(|_| BAD_ORIGIN)?;
     let canonical = url.origin().ascii_serialization();
@@ -121,6 +123,7 @@ pub async fn post<T: serde::de::DeserializeOwned>(
     let mut request = client
         .post(format!("{}/api/identity/{op}", origin(site)?))
         .header("cf-access-token", token)
+        .header(CLIENT.0, CLIENT.1)
         .json(&body);
     if let Some(h) = handle {
         request = request.header(HANDLE, h)
@@ -202,6 +205,8 @@ pub struct Row {
     valid_until: Option<u64>,
     pub actions: Vec<String>,
     pub nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    without: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

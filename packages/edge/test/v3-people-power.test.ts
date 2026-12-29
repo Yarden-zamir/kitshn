@@ -1,7 +1,7 @@
 // Who gets power by a change of people: everybody has a name on the page, and nobody approves it for themselves.
 import { describe, expect } from "vitest";
 import { addMemberEdge, getMember, putMember, putRoom } from "../src/v3/db/store.ts";
-import { type Fixture, TWO, approval, both, scenario } from "./two-approvals.ts";
+import { type Fixture, TWO, approval, both, plainScenario as scenario } from "./two-approvals.ts";
 
 const person = (f: Fixture, id: string, name: string, verifier = "person") =>
   putMember(f.sql, {
@@ -51,6 +51,136 @@ const page = async (f: Fixture, op: string, input: object, by = "bot", reader = 
 };
 const answer = (f: Fixture, who: string, askId: string | undefined) =>
   f.op(who, "ask.answer", { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" });
+
+describe("who can no longer approve", () => {
+  /** Kim asks two people for the Yard: one of the Judges, and jo. */
+  const duty = (f: Fixture, ...judges: string[]) => {
+    setUp(f);
+    for (const id of judges) addMemberEdge(f.sql, "judges", id);
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      {
+        id: "kims",
+        targetKind: "room",
+        targetId: "yard",
+        who: "kim",
+        requirements: [approval("judges"), approval("jo")],
+      },
+    ]);
+    f.changed();
+  };
+  const stops = [
+    "power: Sam can no longer approve requests for: Yard",
+    "power: In Judges, these can still approve them: owner",
+  ];
+  scenario("somebody who is taken out of the group", async (f) => {
+    duty(f, "sam");
+    expect((await page(f, "member.set", set("judges", "Judges", ["owner"]))).lines).toEqual([
+      "Take Sam out of Judges",
+      ...stops,
+      "detail: No longer approves for Yard: requests of kim",
+    ]);
+  });
+  scenario("somebody who is deleted", async (f) => {
+    duty(f, "sam");
+    const { lines } = await page(f, "member.delete", { memberId: "sam" });
+    expect(lines).toEqual(expect.arrayContaining(stops));
+    expect(lines.join()).not.toContain("loses nothing");
+  });
+  scenario("an Undo that takes them out again", async (f) => {
+    setUp(f);
+    f.unshare();
+    f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
+    f.grant("yard", "kim", { id: "kims", asks: "judges" });
+    f.changed();
+    const { data } = await f.op("jo", "member.set", set("judges", "Judges", ["owner", "sam"]));
+    const { lines } = await page(f, "change.undo", { changeId: data.changeId });
+    expect(lines).toEqual(expect.arrayContaining(stops));
+  });
+  scenario("nobody, while they are still in it another way", async (f) => {
+    duty(f, "sam");
+    group(f, "more", "More", "sam");
+    addMemberEdge(f.sql, "judges", "more");
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner", "more"]));
+    expect(lines.join()).not.toContain("no longer");
+    expect(lines).toContain("change: Sam loses nothing.");
+  });
+});
+
+describe("who can still approve", () => {
+  /** Kim asks for the Yard: these groups and people decide. */
+  const duty = (f: Fixture, ...requirements: object[]) => {
+    setUp(f);
+    person(f, "weak", "Weak");
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      { id: "kims", targetKind: "room", targetId: "yard", who: "kim", requirements } as never,
+    ]);
+    f.grant("yard", "sam", { id: "sams" });
+  };
+  scenario("only somebody who controls the place, as the request itself says it", async (f) => {
+    duty(f, approval("judges"), approval("jo"));
+    for (const id of ["sam", "weak"]) addMemberEdge(f.sql, "judges", id);
+    f.changed();
+    const asked = await f.op("kim", "room.rename", { roomId: "yard", name: "Lawn" });
+    const may = async (who: string) =>
+      (await f.view(who, asked.askId!))?.rows.some(({ actions }) => actions.includes("approve")) ?? false;
+    expect([await may("sam"), await may("weak"), await may("owner")]).toEqual([true, false, true]);
+    const left = await page(f, "member.set", set("judges", "Judges", ["owner", "weak"]));
+    expect(left.lines).toContain("power: In Judges, these can still approve them: owner");
+    const weak = await page(f, "member.set", set("judges", "Judges", ["weak"]));
+    expect(weak.lines).toContain("power: Nobody else in Judges can approve them.");
+    // Weak holds a part of what Kim can ask for.
+    f.grant("yard", "weak", { id: "weaks", ops: ["room.rename"] });
+    f.changed();
+    const some = await page(f, "member.set", set("judges", "Judges", ["weak"]));
+    expect(some.lines).toContain("power: Nobody else in Judges can approve all of them.");
+  });
+  scenario("not the one who asks, where nobody approves for themselves", async (f) => {
+    duty(f, { ...approval("judges"), self: false }, approval("jo"));
+    for (const id of ["sam", "kim"]) addMemberEdge(f.sql, "judges", id);
+    f.grant("yard", "kim", { id: "kim-too", asks: "jo" });
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner", "kim"]));
+    expect(lines).toContain("power: In Judges, these can still approve them: owner");
+  });
+  scenario("somebody in two groups of one share: the group has one person less", async (f) => {
+    person(f, "sam", "Sam");
+    group(f, "jury", "Jury", "jo", "sam");
+    duty(f, approval("judges"), approval("jury"));
+    addMemberEdge(f.sql, "judges", "sam");
+    f.changed();
+    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner"]));
+    expect(lines).toEqual([
+      "Take Sam out of Judges",
+      "power: Judges has 1 person less to approve requests for: Yard",
+      "power: In Judges, these can still approve them: owner",
+    ]);
+  });
+});
+
+scenario(
+  "who can no longer approve, and who still can, without an address for whoever may not read it",
+  async (f) => {
+    setUp(f);
+    // Nobody gave them a name, so their address stands for it.
+    for (const id of ["sam", "ann"]) person(f, id, id + "@example.com");
+    for (const id of ["sam", "ann"]) addMemberEdge(f.sql, "judges", id);
+    f.grant("yard", "ann", { id: "anns" });
+    f.sql.exec("DELETE FROM wires WHERE who='jo'");
+    f.grant("kitshn", "jo", { id: "jos", ops: ["member.delete"] });
+    f.shareAll([
+      { id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements: TWO },
+      { id: "kims", targetKind: "room", targetId: "yard", who: "kim", requirements: [approval("judges")] },
+    ]);
+    f.changed();
+    const { text } = await page(f, "member.delete", { memberId: "sam" });
+    expect(text).toContain("power: sam can no longer approve requests for");
+    expect(text).toMatch(/power: In judges, these can still approve them: ann, owner/);
+    expect(text).not.toContain("@example.com");
+  },
+);
 
 describe("what the page names", () => {
   scenario("five people join the owners: each is named", async (f) => {
@@ -222,30 +352,23 @@ describe("more people than fit in the open", () => {
 describe("what ends with somebody", () => {
   scenario("a person: the apps that they connected", async (f) => {
     setUp(f);
-    const issuer = "https://home.example.com";
     const now = Date.now();
     f.sql.exec(
-      `INSERT INTO oauth_clients VALUES('app','dcr','App','["https://app.example"]','none',1,'{}',?,?,NULL)`,
+      `INSERT INTO oauth_connections(id,client_id,client_name,redirect_host,granted_by,state,generation,refresh_hash,renewed_at,created_at,expires_at)
+       VALUES('c1','app','App','app.example','sam','connected',1,?,?,?,?)`,
+      "b".repeat(64),
       now,
-      now,
-    );
-    const columns = f.sql
-      .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name='oauth_connections'")
-      .one().sql;
-    const resource = /resource = issuer \|\| '([^']+)'/.exec(columns)![1]!;
-    const scope = /scope = '([^']+)'/.exec(columns)![1]!;
-    f.sql.exec(
-      `INSERT INTO oauth_connections(id,client_id,client_name,redirect_host,issuer,resource,scope,allows_refresh,card_ids,granted_by,state,created_at,expires_at)
-       VALUES('c1','app','App','app.example',?,?,?,1,'["site"]','sam','connected',?,?)`,
-      issuer,
-      issuer + resource,
-      scope,
       now,
       now + 3_600_000,
     );
     f.changed();
     const { lines } = await page(f, "member.delete", { memberId: "sam" });
     expect(lines).toContain("final: Ends for good: 1 connected app of theirs.");
+    const edit = { memberId: "sam", kind: "leaf", verifier: "person", name: "Sam" };
+    const moved = await page(f, "member.set", { ...edit, externalId: "eve@example.com" });
+    expect(moved.lines).toContain("final: Ends for good: 1 connected app of theirs.");
+    const renamed = await page(f, "member.set", { ...edit, name: "Samuel" });
+    expect(renamed.text).not.toContain("connected app");
   });
   scenario("a device: its shares, its open requests, and what it set up", async (f) => {
     setUp(f);
@@ -334,8 +457,10 @@ describe("a login that leaves its account", () => {
       max(f);
       expect((await page(f, op, input)).text).toMatch(/approve requests/);
     });
+    // An agent approves only where combined approvals are off.
     scenario(`${what}: who may approve then`, async (f) => {
       max(f);
+      f.flags.enabled = false;
       const before = await rename(f, "Orchard");
       expect(before.askId, JSON.stringify(before)).toBeDefined();
       const early = await agentSays(f, before.askId);
@@ -422,7 +547,8 @@ describe("nobody approves what gives them more", () => {
     f.grant("kitshn", "bot", { id: "bots", asks: "sam" });
     f.changed();
     const asked = await f.op("bot", "member.set", set("family", "Family", ["sam"]));
-    expect(asked.askId).toBeUndefined();
+    expect((await answer(f, "sam", asked.askId)).ok).toBe(false);
+    expect(await answer(f, "owner", asked.askId)).toMatchObject({ ok: true });
   });
   scenario("an invite for a device of their own", async (f) => {
     setUp(f);
@@ -438,7 +564,8 @@ describe("nobody approves what gives them more", () => {
       name: "Pixel",
       memberSetId: "owners",
     });
-    expect(asked.askId, JSON.stringify(asked)).toBeUndefined();
+    expect((await answer(f, "sam", asked.askId)).ok).toBe(false);
+    expect(await answer(f, "owner", asked.askId)).toMatchObject({ ok: true });
   });
 });
 
@@ -674,8 +801,8 @@ describe("an Undo", () => {
     f.changed();
     const done = await f.op("jo", "member.set", set("owners", "Owners", ["owner"]));
     const asked = await f.op("bot", "change.undo", { changeId: done.data.changeId });
-    expect(asked.askId).toBeUndefined();
-    expect(asked.error?.message).toContain("would get more by it themselves");
+    expect((await answer(f, "sam", asked.askId)).ok).toBe(false);
+    expect(await answer(f, "owner", asked.askId)).toMatchObject({ ok: true });
   });
   scenario("of a change of two people names both", async (f) => {
     setUp(f);
@@ -684,13 +811,6 @@ describe("an Undo", () => {
     const { lines } = await undo(f, "member.set", set("owners", "Owners", ["owner"]));
     expect(lines[0]).toMatch(/^Undo: Took (Ann and Sam|Sam and Ann) out of Owners$/);
     expect(lines.join("\n")).toMatch(/Add to Owners: (Ann and Sam|Sam and Ann)/);
-  });
-  scenario("counts once, because a change comes back only once", async (f) => {
-    setUp(f);
-    const { askId } = await undo(f, "member.set", leaf("sam", "Samuel"));
-    const long = { askId, answer: "approve", duration: "1h", targetScope: "card", opScope: "op" };
-    expect((await f.op("jo", "ask.answer", long)).ok).toBe(false);
-    expect(await answer(f, "jo", askId)).toMatchObject({ ok: true });
   });
   scenario(
     "of anything else has the words of History, and the plain title for whoever does not read it",
@@ -703,11 +823,11 @@ describe("an Undo", () => {
       const done = await f.op("jo", "room.rename", { roomId: "yard", name: "Lawn" });
       const call = { changeId: done.data.changeId };
       expect((await page(f, "change.undo", call)).lines[0]).toBe('Undo: "Renamed Lawn"');
-      f.sql.exec("DELETE FROM asks");
+      f.sql.exec("DELETE FROM request_parents");
       f.sql.exec("DELETE FROM wires WHERE id='bots'");
       f.grant("yard", "bot", { id: "bots", asks: "kim" });
       f.changed();
-      const { lines } = await page(f, "change.undo", call);
+      const { lines } = await page(f, "change.undo", call, "bot", "kim");
       expect(lines.join("\n")).not.toMatch(/Undo: |made this change/);
     },
   );

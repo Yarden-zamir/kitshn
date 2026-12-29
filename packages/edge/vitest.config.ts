@@ -10,6 +10,8 @@ const kernelTests = [
   "test/v3-devices.test.ts",
   "test/v3-guests.test.ts",
   "test/v3-hidden-machines.test.ts",
+  "test/v3-outdated-calls.test.ts",
+  "test/v3-panel-reads.test.ts",
   "test/v3-signed-in.test.ts",
   "test/v3-stranger-starts.test.ts",
   "test/v3-recipe.test.ts",
@@ -19,6 +21,7 @@ const kernelTests = [
   "test/v3-new-app.test.ts",
   "test/v3-hidden-repository.contract.test.ts",
   "test/v3-builds.test.ts",
+  "test/v3-repo-settings.test.ts",
   "test/v3-own-requests.test.ts",
   "test/v3-run-restarts.test.ts",
   "test/v3-http-actions.test.ts",
@@ -28,15 +31,18 @@ const kernelTests = [
   "test/v3-live-updates.test.ts",
   "test/v3-passkey-pushes.test.ts",
   "test/v3-driver-move.test.ts",
+  "test/v3-cloudflare-waits.test.ts",
   "test/v3-publish.test.ts",
   "test/v3-release-says.test.ts",
   "test/v3-side-by-side.test.ts",
   "test/v3-worker-deploy.test.ts",
+  "test/v3-deploy-meets-update.contract.test.ts",
   "test/v3-usage.test.ts",
   "test/v3-connect-again.test.ts",
   "test/v3-held-tunnel.test.ts",
   "test/v3-copies.test.ts",
   "test/v3-return.test.ts",
+  "test/v3-history-says.test.ts",
 ];
 
 // The first test of a file also waits for the start of its Worker, which took more than 5 s on a slow runner.
@@ -79,7 +85,7 @@ export default defineConfig({
         ],
         test: {
           name: "v3-kernel",
-          setupFiles: ["./test/no-samples.ts"],
+          setupFiles: ["./test/no-samples.ts", "./test/old-requests.ts"],
           include: kernelTests,
           testTimeout,
         },
@@ -103,6 +109,8 @@ export default defineConfig({
                 ACCESS_AGENT_AUD: "agent-aud",
                 DEV_IDENTITY: "owner@example.com",
                 DEV_DEMO: "1",
+                // A longer run of v3-gives-what-it-holds.test.ts: how many maps, and the seed.
+                GIVES: process.env.GIVES ?? "",
                 // Only a request on the real host bootstraps owners; a localhost request seeds the demo first.
                 OWNER_EMAILS: "Owner@Example.com, second@example.com",
               },
@@ -111,7 +119,7 @@ export default defineConfig({
         ],
         test: {
           name: "v3-e2e",
-          setupFiles: ["./test/no-samples.ts"],
+          setupFiles: ["./test/no-samples.ts", "./test/old-requests.ts"],
           include: ["test/**/*.test.ts"],
           exclude: [...dbTests, ...kernelTests],
           testTimeout,

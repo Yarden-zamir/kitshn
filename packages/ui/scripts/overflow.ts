@@ -123,6 +123,8 @@ const ASKS = [
   "ask-builds",
   "ask-wire",
   "ask-strangers",
+  "ask-share",
+  "ask-app",
   "ask-room",
   "ask-device",
   "ask-client",
@@ -137,6 +139,7 @@ const ASKS = [
   "ask-long-command",
   "ask-release-open",
   "ask-undo-move",
+  "ask-owner-move",
 ];
 /** Calls with no sentence of their own. Each shows all that decides on the first screen, with nothing to scroll. */
 const CALLS = [
@@ -168,6 +171,17 @@ const ANSWERED = [
   "ask-changed-run",
   "ask-changed-approved",
 ];
+/** The consent page of an app. The end of each id picks what demo-apps.ts shows. */
+const CONNECTS = Object.entries({
+  few: "a",
+  before: "b",
+  twice: "9",
+  computer: "c",
+  denied: "d",
+  many: "f",
+  none: "0",
+  details: "1",
+}).map(([name, end]) => [name, `00000000-0000-4000-8000-00000000000${end}`] as const);
 const REQUESTS = ["request-share", "request-verify", "request-script", "request-script-long"];
 
 /** Opens the card panel of `title`, as capture.ts does. */
@@ -502,7 +516,8 @@ function folderLabels(): string[] {
 }
 
 /**
- * Runs in the page. The parts of the tiles that move when the names turn into lines. Folder tiles are left out: a name in
+ * Runs in the page. The parts of the tiles that move when the names turn into lines, compared with the names as they stand
+ * at the threshold. Further out only the dot grows. Folder tiles are left out: a name in
  * them that does not fit is cut at a letter as text, and at the edge as a line.
  */
 function movedByLines(): string[] {
@@ -514,10 +529,16 @@ function movedByLines(): string[] {
   ];
   const places = () => parts.map((el) => el.getBoundingClientRect());
   const lines = places();
+  const { style } = document.querySelector<HTMLElement>(".world")!;
+  const small = style.getPropertyValue("--text-min");
+  const further = small !== style.getPropertyValue("--tile-text");
   map.removeAttribute("data-overview");
+  style.setProperty("--text-min", style.getPropertyValue("--tile-text"));
   const text = places();
+  style.setProperty("--text-min", small);
   map.setAttribute("data-overview", "");
   return parts.flatMap((el, i) =>
+    !(further && el.matches(".dot")) &&
     (["left", "top", "width", "height"] as const).some(
       (side) => Math.abs(lines[i]![side] - text[i]![side]) > 0.1,
     )
@@ -535,19 +556,29 @@ async function overviewBelow(page: Page, zoom: number) {
   await page.reload();
 }
 
-/** Names show as lines below 65% on a desktop and never on a phone, and the tiles keep their layout at the threshold. */
+/**
+ * Names show as lines below 65%, on a phone also only further out than its view of the Room that the pager names, and the
+ * tiles keep their layout at the threshold.
+ */
 async function linesBelowThreshold(page: Page) {
   const phone = page.viewportSize()!.width < 700;
   const map = page.locator(".map");
   let entered = false;
+  const linesNow = async () => (await map.getAttribute("data-overview")) !== null;
+  let oneRoom = 100;
+  if (phone) {
+    await page.locator(".world .tile").first().waitFor();
+    oneRoom = Number.parseInt((await page.locator(".zoom").textContent()) ?? "", 10);
+    if (await linesNow()) throw new Error("A phone shows the names of its first Room as lines.");
+  }
   await readableAtEveryZoom(page, async (zoom) => {
-    const lines = (await map.getAttribute("data-overview")) !== null;
-    if (lines !== (!phone && zoom < 65)) return [`names ${lines ? "are" : "are not"} lines`];
+    const lines = await linesNow();
+    if (lines !== zoom < Math.min(65, oneRoom * 0.9)) return [`names ${lines ? "are" : "are not"} lines`];
     if (!lines || entered) return [];
     entered = true;
     return page.evaluate(movedByLines);
   });
-  if (!phone && !entered) throw new Error("The map never showed the names as lines.");
+  if (!entered) throw new Error("The map never showed the names as lines.");
 }
 
 /**
@@ -1099,6 +1130,65 @@ const CHECKS: readonly Check[] = [
     open: (page) => page.locator(".decision-outcome").waitFor(),
   })),
   ...REQUESTS.map((id): Check => ({ name: id, path: `ask/${id}?demo=1&request=1`, open: firstScreen })),
+  ...CONNECTS.map(([name, id]): Check => ({
+    name: `connect-${name}`,
+    path: `ask/oauth-${id}?demo=1`,
+    async open(page) {
+      await page.getByRole("heading", { level: 1 }).waitFor();
+      if (name === "denied") return;
+      /** Who asks, every choice and the buttons show at once, also after the sentence above the buttons grew. */
+      const fits = async () => {
+        const { height } = page.viewportSize()!;
+        const buttons = (await page.locator(".client-actions").boundingBox())!;
+        const above = [page.getByRole("region", { name: "The app" })];
+        // The smallest phone, and an app that is connected already, show them after a little scrolling.
+        if (name !== "none" && name !== "before" && name !== "twice" && height >= 844)
+          for (const choice of ["The app may", "For"])
+            above.push(page.getByRole("group", { name: choice, exact: true }));
+        const boxes = await Promise.all(above.map((part) => part.boundingBox()));
+        if (
+          buttons.y + buttons.height > height + 0.5 ||
+          boxes.some((box) => !box || box.y < 0 || box.y + box.height > Math.min(buttons.y, height) + 0.5)
+        )
+          throw new Error("who asks, the choices and the buttons do not fit on the first screen");
+      };
+      await fits();
+      if (name === "none") return;
+      await page.getByRole("checkbox", { name: /^Journal/ }).check();
+      await page.getByRole("checkbox", { name: /^Riffle/ }).check();
+      await fits();
+      // A phone can miss the font of kitshn for a moment. These two are wider than it.
+      const wide = await page.addStyleTag({
+        content: '* { font-family: Verdana, "DejaVu Sans", sans-serif !important; }',
+      });
+      await fits();
+      await wide.evaluate((style) => (style as Element).remove());
+      if (name !== "details") return;
+      await page.getByText("Details", { exact: true }).click();
+      await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    },
+  })),
+  map("settings-apps", async (page) => {
+    const apps = (await openPanel(page, "Settings")).getByRole("region", { name: "Connected apps" });
+    await apps.getByRole("button", { name: /^Disconnect Notes/ }).click();
+    await apps.getByText("Details").last().click();
+    await apps.evaluate((region) => region.scrollIntoView({ block: "start" }));
+  }),
+  ...(["question", "off"] as const).map((name) =>
+    map(`settings-apps-${name}`, async (page) => {
+      const apps = (await openPanel(page, "Settings")).getByRole("region", { name: "Connected apps" });
+      await apps.getByRole("button", { name: "Turn off…" }).click();
+      const yes = apps.getByRole("button", { name: "Yes, turn off" });
+      await yes.waitFor();
+      if (name === "off") {
+        await yes.click();
+        await apps.getByText("Off. No app can connect.").waitFor();
+        await apps.getByRole("button", { name: "Turn on", exact: true }).waitFor();
+      }
+      // The switch stands at the end of the section.
+      await apps.evaluate((region) => region.scrollIntoView({ block: "end" }));
+    }),
+  ),
   {
     name: "ask-move-details",
     path: "ask/ask-move-to-site?demo=1",

@@ -395,6 +395,60 @@ describe("the Active Site client module", () => {
     stopFirst();
   });
 
+  it.each(["kv", "state"])(
+    "never goes back to an older value of %s when a read answers late",
+    async (what) => {
+      FakeSocket.all = [];
+      const waits: ((value: number) => void)[] = [];
+      answer = () =>
+        new Promise((resolve) =>
+          waits.push((version) =>
+            resolve(Response.json({ value: version, version, updatedAt: 1, updatedBy: null })),
+          ),
+        );
+      const entry = (
+        sdk.default[what] as (key?: string) => Record<string, (cb: (e: unknown) => void) => () => void>
+      )("score");
+      const seen: number[] = [];
+      const stop = entry.subscribe!((value) => seen.push((value as { version: number }).version));
+      const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const socket = FakeSocket.all[0]!;
+      const live = (version: number, key = what === "kv" ? "score" : "state") =>
+        socket.onmessage?.({
+          data: JSON.stringify({ type: "kv", scope: "shared", key, value: version, version }),
+        });
+      socket.onopen?.();
+      // Another key says nothing about this one.
+      live(99, "other");
+      live(8);
+      waits[0]!(7);
+      await settled();
+      expect(seen).toEqual([8]);
+      // Two reads: the answer of the first one comes last.
+      socket.onopen?.();
+      socket.onopen?.();
+      waits[2]!(10);
+      await settled();
+      waits[1]!(9);
+      await settled();
+      expect(seen).toEqual([8, 10]);
+      // The answers come in order, so both count.
+      socket.onopen?.();
+      socket.onopen?.();
+      waits[3]!(11);
+      await settled();
+      waits[4]!(12);
+      await settled();
+      live(13);
+      expect(seen).toEqual([8, 10, 11, 12, 13]);
+      socket.onopen?.();
+      stop();
+      waits[5]!(14);
+      await settled();
+      expect(seen).toHaveLength(5);
+    },
+  );
+
   it("sends a revision without falling back to an unconditional edit", async () => {
     const state = (sdk.default.state as () => { set: (value: unknown, opts: object) => Promise<unknown> })();
     const ifRevision = "r" + "1".repeat(32);

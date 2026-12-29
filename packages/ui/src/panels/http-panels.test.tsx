@@ -13,7 +13,7 @@ import { MachinesPanel } from "./MachinesPanel.tsx";
 import { PluginsPanel } from "./PluginsPanel.tsx";
 import { PortsReposPanel } from "./PortsReposPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
-import { REFUSED_INSTALLATION, httpPanelsSource as source } from "./source.ts";
+import { REFUSED_INSTALLATION, httpPanelsSource as source, type LibraryItem } from "./source.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -488,13 +488,13 @@ describe("over the Worker", () => {
         items: [
           {
             id: "trek-site",
-            kind: "site",
+            look: "site",
             name: "trek-site",
             roomId: "sites",
             public: true,
             url: "https://trek.example.com",
             size: 2048,
-          },
+          } satisfies Record<keyof LibraryItem, unknown>,
         ],
       },
       "POST /op/files.delete": { ok: true, data: {} },
@@ -559,6 +559,7 @@ describe("over the Worker", () => {
           },
         ],
         mutes: {},
+        quietHours: 6,
       },
       "POST /api/notifications/mute": { ok: true, data: { mutes: { machine: "forever" } } },
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
@@ -571,13 +572,20 @@ describe("over the Worker", () => {
         runtime: { ...pluginsBody.runtime, host: "kitshn.studio.workers.dev", zone: null },
       },
       "GET /api/installation": { version: "3.0.1", newest: "3.0.1", backups: [] },
+      "POST /op/oauth.list": {
+        ok: true,
+        data: { enabled: false, canSwitch: true, address: null, waits: null, apps: [] },
+      },
     });
     const newDevice = {
       endpoint: "https://push.example.com/y",
       keys: { p256dh: "p", auth: "a" },
       label: "Mac",
     };
-    const subscribeBrowser = vi.fn(async () => newDevice);
+    let give: () => void = () => {};
+    const subscribeBrowser = vi.fn(
+      () => new Promise<typeof newDevice>((resolve) => (give = () => resolve(newDevice))),
+    );
     const onInspectPlugins = vi.fn();
     render(
       <SettingsPanel
@@ -592,8 +600,12 @@ describe("over the Worker", () => {
       />,
     );
 
-    await userEvent.click(await screen.findByRole("button", { name: "Subscribe this browser" }));
-    expect(subscribeBrowser).toHaveBeenCalledWith("BKey");
+    const subscribe = await screen.findByRole("button", { name: "Subscribe this browser" });
+    expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
+    await userEvent.click(subscribe);
+    await userEvent.click(subscribe);
+    expect(subscribeBrowser.mock.calls).toEqual([["BKey"]]);
+    give();
     await screen.findByText("This browser gets pushes now.");
     await userEvent.click(
       within(screen.getByRole("listitem", { name: "Mac" })).getByRole("button", { name: "Remove" }),
@@ -625,6 +637,7 @@ describe("over the Worker", () => {
       http.sent.filter((each) => each.route.startsWith("POST") || each.route.startsWith("DELETE")),
     ).toEqual([
       { route: "POST /op/identity.status", body: {} },
+      { route: "POST /op/oauth.list", body: {} },
       { route: "POST /api/push/subscribe", body: newDevice },
       { route: "DELETE /api/push/dev-1", body: null },
       { route: "POST /api/notifications/mute", body: { kind: "machine", until: "forever" } },
@@ -680,7 +693,7 @@ describe("over the Worker", () => {
     const http = worker({
       "GET /api/plugins": pluginsBody,
       "GET /api/push": { vapidPublicKey: null, devices: [] },
-      "GET /api/notifications": { events: [], mutes: {} },
+      "GET /api/notifications": { events: [], mutes: {}, quietHours: 6 },
       "POST /api/sessions/sign-out-all": {
         ok: false,
         error: { code: "passkey", message: "Your Wire needs a passkey login." },

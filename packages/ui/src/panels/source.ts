@@ -1,7 +1,14 @@
 // Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
 // ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
-import { isRecord } from "@kitshn/core/client";
-import type { CardId, StatsOpOutput, StatsWindow } from "@kitshn/core/client";
+import { isQuietHours, isRecord } from "@kitshn/core/client";
+import type {
+  CardId,
+  ConnectedApps,
+  MemberId,
+  QuietHours,
+  StatsOpOutput,
+  StatsWindow,
+} from "@kitshn/core/client";
 import {
   historySearch,
   type ChangeDetail,
@@ -9,10 +16,11 @@ import {
   type HistoryQuery,
   type HistoryResponse,
 } from "@kitshn/core/history";
-import type { UsageSummary } from "@kitshn/core/usage";
-import type { Diagnostics, InstallationRead, PluginsList } from "@kitshn/edge/reads";
+import type { CloudflarePlan, UsageSummary } from "@kitshn/core/usage";
+import type { Diagnostics, InstallationRead, LibraryItem, PluginsList } from "@kitshn/edge/reads";
 import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
+import { dialogSends } from "../lib/map-requests.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { httpCopies, type CopiesSource } from "./copies.ts";
@@ -59,20 +67,10 @@ export interface Machine {
   readonly sets: readonly string[];
 }
 
-export type { InstallationRead, PluginsList };
+export type { InstallationRead, LibraryItem, PluginsList };
 export type EdgePluginInfo = PluginsList["edgePlugins"][number];
 export type MachinePluginsInfo = PluginsList["machines"][number];
 export type RuntimeInfo = PluginsList["runtime"];
-
-export interface LibraryItem {
-  readonly id: CardId;
-  readonly kind: string;
-  readonly name: string;
-  readonly public: boolean;
-  /** null: the card has no hostname. */
-  readonly url: string | null;
-  readonly size: number | null;
-}
 
 export const NOTIFICATION_KINDS = ["ask", "job", "machine"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
@@ -91,6 +89,8 @@ export interface Notification {
 export interface NotificationFeed {
   readonly events: readonly Notification[];
   readonly mutes: Partial<Record<NotificationKind, MuteUntil>>;
+  /** After how many hours the same thing rings again. 0: each time. */
+  readonly quietHours: QuietHours;
 }
 
 export interface PushDevice {
@@ -166,8 +166,10 @@ export const REFUSED_INSTALLATION =
 export interface PanelsSource {
   /** System diagnostics require view on the top Room. */
   readonly diagnostics: () => Promise<HealthDiagnostics>;
-  /** The free-plan usage of today (`GET /api/usage`), under the rule of the diagnostics. */
+  /** What the account used today (`GET /api/usage`), under the rule of the diagnostics. */
   readonly usage: () => Promise<UsageSummary>;
+  /** Says which plan the Cloudflare account has (`diagnostics.set_plan`). */
+  readonly setPlan: (plan: CloudflarePlan) => Promise<void>;
   /** The newest changes first; `cardId` keeps the ones that touch that card. */
   readonly changes: (cardId: CardId | null) => Promise<readonly Change[]>;
   /** One page of the unified History: changes, jobs and Asks, newest first. */
@@ -192,6 +194,7 @@ export interface PanelsSource {
   readonly notifications: () => Promise<NotificationFeed>;
   /** `until: null` ends a mute or snooze. */
   readonly mute: (kind: NotificationKind, until: MuteUntil | null) => Promise<void>;
+  readonly quiet: (hours: QuietHours) => Promise<void>;
   readonly push: () => Promise<PushState>;
   readonly subscribePush: (device: NewPushDevice) => Promise<void>;
   readonly removePush: (id: string) => Promise<void>;
@@ -201,6 +204,12 @@ export interface PanelsSource {
     readonly status: (read: IdentityRead) => Promise<IdentityStatus | null>;
     /** `acceptOffline`: the ids of the machines that may stay offline. */
     readonly set: (enabled: boolean, acceptOffline: readonly string[]) => Promise<void>;
+  };
+  /** The apps that connected with OAuth. */
+  readonly apps: {
+    readonly list: () => Promise<ConnectedApps>;
+    readonly disconnect: (memberId: MemberId) => Promise<void>;
+    readonly set: (enabled: boolean) => Promise<void>;
   };
   readonly waitingRuns: () => Promise<readonly WaitingRun[]>;
   /** Lets a blocked run through the preview gate and reruns it (`github.rerun_on_allow`). */
@@ -223,6 +232,8 @@ export interface IdentityStatus {
     readonly machines?: readonly string[];
   }[];
   readonly suspendedWires: number;
+  /** What turning it off ends, one sentence each. */
+  readonly offEnds: readonly string[];
 }
 
 /**
@@ -274,11 +285,18 @@ const orMissing =
     value === undefined || check(value);
 
 /** A list under `key` of `path`'s body whose entries hold each field of `shape`. Other fields pass as they are. */
-function listOf<T>(body: unknown, key: string, path: string, shape: Readonly<Record<string, Check>>): T[] {
+function listOf<T>(
+  body: unknown,
+  key: string,
+  path: string,
+  shape: { readonly [K in keyof T & string]?: Check },
+): T[] {
   const list = isRecord(body) ? body[key] : undefined;
   if (!Array.isArray(list)) throw new Error(`${path}: no ${key} list`);
   for (const entry of list) {
-    const bad = isRecord(entry) ? Object.keys(shape).find((field) => !shape[field]?.(entry[field])) : "entry";
+    const bad = isRecord(entry)
+      ? Object.entries<Check | undefined>(shape).find(([field, check]) => !check?.(entry[field]))?.[0]
+      : "entry";
     if (bad !== undefined) throw new Error(`${path}: a ${key} entry has a bad ${bad}`);
   }
   return list as T[];
@@ -381,7 +399,9 @@ export function decodeFeed(body: unknown): NotificationFeed {
   for (const [kind, until] of Object.entries(rawMutes)) {
     if (isKind(kind) && isMuteUntil(until)) mutes[kind] = until;
   }
-  return { events, mutes };
+  const quietHours = isRecord(body) ? body.quietHours : undefined;
+  if (!isQuietHours(quietHours)) throw new Error(`${path}: bad quietHours`);
+  return { events, mutes, quietHours };
 }
 
 export function decodePush(body: unknown): PushState {
@@ -450,7 +470,9 @@ class ActRefused extends Error {
 }
 
 /** Sends an action route. Answers its `data`; a refusal throws `ActRefused` with the Worker's message. */
-async function act(method: "POST" | "DELETE", path: string, body?: unknown): Promise<unknown> {
+const act = (method: "POST" | "DELETE", path: string, body?: unknown): Promise<unknown> =>
+  dialogSends(sendAct(method, path, body), () => null);
+async function sendAct(method: "POST" | "DELETE", path: string, body: unknown): Promise<unknown> {
   let response: Response;
   try {
     response = await fetchWithAuthRedirect(
@@ -561,6 +583,9 @@ export const httpPanelsSource: PanelsSource = {
       throw new Error("/api/usage: expected the usage summary.");
     return body as unknown as UsageSummary;
   },
+  async setPlan(plan) {
+    pluginData(await callPluginOp("diagnostics.set_plan", { plan }));
+  },
   plugins: async () => decodePlugins(await getJson("/api/plugins")),
   async installation() {
     const body = await getJson("/api/installation").catch((error: unknown) => {
@@ -577,7 +602,7 @@ export const httpPanelsSource: PanelsSource = {
   library: async () =>
     listOf<LibraryItem>(await getJson("/api/library"), "items", "/api/library", {
       id: str,
-      kind: str,
+      look: str,
       name: str,
       public: bool,
       url: orNull(str),
@@ -589,6 +614,9 @@ export const httpPanelsSource: PanelsSource = {
   notifications: async () => decodeFeed(await getJson("/api/notifications")),
   async mute(kind, until) {
     await act("POST", "/api/notifications/mute", { kind, until });
+  },
+  quiet: async (hours) => {
+    await act("POST", "/api/notifications/quiet", { hours });
   },
   push: async () => decodePush(await getJson("/api/push")),
   async subscribePush(device) {
@@ -618,7 +646,8 @@ export const httpPanelsSource: PanelsSource = {
         !isRecord(data) ||
         !["off", "starting", "on"].includes(String(data.state)) ||
         !(data.state === "starting" ? num : orNull(num))(data.readyAt) ||
-        !num(data.suspendedWires)
+        !num(data.suspendedWires) ||
+        !(Array.isArray(data.offEnds) && data.offEnds.every(str))
       )
         throw new Error("identity.status: bad answer");
       listOf(data, "blockers", "identity.status", {
@@ -636,6 +665,20 @@ export const httpPanelsSource: PanelsSource = {
           enabled && acceptOffline.length > 0 ? { enabled, acceptOffline } : { enabled },
         ),
       );
+    },
+  },
+  apps: {
+    async list() {
+      const data = pluginData(await callPluginOp("oauth.list", {}, null, BACKGROUND));
+      if (!isRecord(data) || typeof data.enabled !== "boolean") throw new Error("oauth.list: bad answer");
+      listOf(data, "apps", "oauth.list", { memberId: str, name: str, endsAt: num, ended: orNull(str) });
+      return data as unknown as ConnectedApps;
+    },
+    async disconnect(memberId) {
+      pluginData(await callPluginOp("oauth.disconnect", { memberId }));
+    },
+    async set(enabled) {
+      pluginData(await callPluginOp("oauth.set", { enabled }));
     },
   },
   // Known limit: the Worker records no blocked run, so the list is empty and a run id comes from its GitHub page.

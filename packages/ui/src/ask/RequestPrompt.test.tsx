@@ -1,9 +1,10 @@
-import { line, type RequestView } from "@kitshn/core/client";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { endText, line, type RequestView } from "@kitshn/core/client";
+import { cleanup, act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
+import type { Proposal } from "./identity-sharing.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
-import { RequestPrompt, requestWords } from "./RequestPrompt.tsx";
+import { askedBy, RequestPrompt, requestWords, titleOf, waitsFor } from "./RequestPrompt.tsx";
 import { screenOf } from "../test-setup.ts";
 
 const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
@@ -54,6 +55,7 @@ function fixture() {
     respond: vi.fn(async () => {}),
     verify: vi.fn(async () => {}),
     disown: vi.fn(async () => "Chrome on a Mac is signed out, and the request is closed."),
+    takeBack: vi.fn(async () => {}),
     reconnect: vi.fn(async () => {}),
     subscribe: (fn: () => void) => {
       invalidate = fn;
@@ -62,6 +64,114 @@ function fixture() {
   };
   return { source, refresh: () => act(async () => invalidate()) };
 }
+
+const own: RequestView = {
+  ...request,
+  caller: account.member,
+  originDevice: null,
+  rows: [{ ...approval, label: "Robin", actions: [], nonce: null }],
+};
+
+it("takes a request back for the one who asked, at once while nobody approved", async () => {
+  const { source } = fixture();
+  source.load.mockResolvedValueOnce({ ...account, requests: [own] });
+  source.load.mockResolvedValue({ ...account, requests: [{ ...own, state: "cancelled" }] });
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Take back");
+  click("Take back");
+  await screen.findByText("It was taken back, so nothing happened.");
+  expect(source.takeBack).toHaveBeenCalledExactlyOnceWith("one");
+});
+
+it("says that signing everybody out took a yes back, only to those who can say it again", async () => {
+  const { source } = fixture();
+  const again = { ...approval, again: true as const };
+  source.load.mockResolvedValue({ ...account, requests: [{ ...request, rows: [again] }] });
+  render(<RequestInbox source={source} opened="one" />);
+  expect(await screen.findByText(/^Everybody was signed out, so the yes from before/)).toBeTruthy();
+  cleanup();
+  const waits = { ...again, actions: [], nonce: null };
+  source.load.mockResolvedValue({ ...account, requests: [{ ...request, rows: [waits] }] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Requirements", { exact: false }).catch(() => null);
+  expect(screen.queryByText(/^Everybody was signed out/)).toBeNull();
+});
+
+it("tells the one who asked to do it again, once everybody approved", async () => {
+  const { source } = fixture();
+  const decision = { headline: null, lines: [], undo: "history" as const, access: null };
+  source.load.mockResolvedValue({ ...account, requests: [{ ...own, decision, state: "ready" }] });
+  render(<RequestInbox source={source} opened="one" />);
+  expect(await screen.findByText("Everybody approved. Do the same again on the map.")).toBeTruthy();
+  expect(screen.queryByText("Access time not stated")).toBeNull();
+});
+
+it("says why a request was not taken back, and keeps the button", async () => {
+  const { source } = fixture();
+  source.load.mockResolvedValue({ ...account, requests: [own] });
+  source.takeBack.mockRejectedValue(new Error("It started already."));
+  render(<RequestInbox source={source} opened="one" />);
+  await enabled("Take back");
+  click("Take back");
+  expect((await screen.findByRole("alert")).textContent).toBe("It started already.");
+  await enabled("Take back");
+});
+
+it("offers to take back only to the one who asked, and only what did not run", async () => {
+  const shows = async (view: RequestView) => {
+    const { source } = fixture();
+    source.load.mockResolvedValue({ ...account, requests: [view] });
+    const { unmount } = render(<RequestInbox source={source} opened="one" />);
+    await waitFor(() => expect(document.querySelector(".decision")).toBeTruthy());
+    const shown = screen.queryByRole("button", { name: "Take back" }) !== null;
+    unmount();
+    return shown;
+  };
+  expect(await shows(request)).toBe(false);
+  expect(await shows(own)).toBe(true);
+  expect(await shows({ ...own, state: "ready" })).toBe(true);
+  expect(await shows({ ...own, state: "ready", ran: "runs" })).toBe(false);
+  expect(await shows({ ...own, state: "consumed" })).toBe(false);
+  expect(await shows({ ...own, state: "consumed", code: "open" })).toBe(true);
+  expect(await shows({ ...own, state: "consumed", code: "used" })).toBe(false);
+});
+
+it("lists only what a person asked and still waits for, and says where to send it again", () => {
+  const now = Date.now();
+  const listed = (view: RequestView) => askedBy(account.member, [view], now).length === 1;
+  expect(listed(own)).toBe(true);
+  expect(listed(request)).toBe(false);
+  expect(listed({ ...own, rows: [{ ...approval, kind: "verification", actions: ["verify"] }] })).toBe(false);
+  expect(listed({ ...own, expiresAt: now })).toBe(false);
+  const ready: RequestView = { ...own, state: "ready" };
+  expect(listed(ready)).toBe(true);
+  expect(listed({ ...ready, ran: "runs" })).toBe(false);
+  expect(waitsFor(own)).toBe("Waiting for Robin.");
+  expect(waitsFor(ready)).toBe("Everybody approved. Do the same again on the map.");
+  expect(waitsFor({ ...ready, originDevice: "Laptop" })).toBe(
+    "Everybody approved. Do the same again. You asked from Laptop.",
+  );
+});
+
+it("shows an end in the time zone of the reader, in the title and in the label", () => {
+  const { resolvedOptions } = Intl.DateTimeFormat.prototype;
+  vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (
+    this: Intl.DateTimeFormat,
+  ) {
+    return { ...resolvedOptions.call(this), timeZone: "Asia/Tokyo" };
+  });
+  const until = Date.parse("2026-12-25T22:59:00Z");
+  const headline = `Kim can use Blog, ${endText(until)}.`;
+  const decision = { headline, lines: [line.change(headline)], undo: "history" as const, access: { until } };
+  const { container } = render(
+    <RequestPrompt request={{ ...request, decision }} onRespond={async () => {}} onClose={() => {}} />,
+  );
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+    "Kim can use Blog, until Saturday 26 December 2026, 07:59 (Asia/Tokyo).",
+  );
+  expect(container.textContent).not.toContain("22:59 (UTC)");
+  vi.restoreAllMocks();
+});
 
 it("isolates caller text, hides the nonce and locks every row until reconciliation", async () => {
   const result = Promise.withResolvers<void>();
@@ -502,6 +612,136 @@ it("counts the approvals of a shared request, also after your own one", () => {
   expect(bar()).not.toContain("of 1 approved");
 });
 
+const newApp = (row: object = {}, access: "forever" | "none" = "forever"): RequestView => ({
+  ...request,
+  op: "deploy.ensure_card",
+  decision: { headline: 'Create site "web" in the Room Garden', lines: [], undo: "call", access },
+  rows: [
+    {
+      id: "me",
+      kind: "approval",
+      label: "You",
+      answered: false,
+      validUntil: null,
+      actions: ["approve", "deny"],
+      nonce: "n",
+    },
+    {
+      id: "kim",
+      kind: "approval",
+      label: "Kim",
+      answered: false,
+      validUntil: null,
+      actions: [],
+      nonce: null,
+      ...row,
+    },
+  ],
+});
+it("approves a new app once, or for good", async () => {
+  const answered = vi.fn(async () => {});
+  render(<RequestPrompt request={newApp()} onClose={() => {}} onRespond={answered} />);
+  await waitFor(
+    () =>
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve once" }).disabled).toBe(false),
+    { timeout: 3000 },
+  );
+  click("Approve once");
+  expect(answered.mock.calls).toEqual([
+    [{ requestId: request.id, rowId: "me", nonce: "n", action: "approve", without: "shares" }],
+  ]);
+});
+it("says what each answer does below the warnings, until somebody approved it once", () => {
+  const made = newApp();
+  const lines = [
+    { text: "acme/shop gets control.", kind: "power" as const },
+    { text: "Approve: for good.", kind: "choice" as const },
+  ];
+  const decision = { ...made.decision!, headline: "New app from acme/shop", lines };
+  const boxes = (view: RequestView) => {
+    const { unmount } = render(<RequestPrompt request={view} onClose={() => {}} onRespond={vi.fn()} />);
+    const found = screen
+      .getAllByRole("region")
+      .map((each) => [each.getAttribute("aria-label"), each.querySelector("strong")?.textContent]);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("New app from acme/shop");
+    unmount();
+    return found.filter(([name]) => name === "More than it seems" || name === "Your choice");
+  };
+  expect(boxes({ ...made, decision })).toEqual([
+    ["More than it seems", undefined],
+    ["Your choice", "Approve:"],
+  ]);
+  const once = newApp({ answered: true, without: "shares" });
+  expect(boxes({ ...once, decision })).toEqual([["More than it seems", undefined]]);
+  expect(titleOf({ ...made, decision })).toBe("New app from acme/shop");
+  const again = { ...decision, headline: "Let shop run on studio again" };
+  expect(titleOf({ ...made, op: "service.publish", decision: again })).toBe("Let shop run on studio again");
+  expect(titleOf({ ...made, op: "service.publish", decision: { ...again, access: "none" } })).toMatch(
+    /^Start a new version of /,
+  );
+});
+it("says how long the yes to a preview lasts", () => {
+  const view = { ...newApp({}, "none"), op: "deploy.preview_ensure" };
+  render(<RequestPrompt request={view} onClose={() => {}} onRespond={vi.fn()} />);
+  screen.getByText("Until the preview goes");
+});
+it("says once only for one call, and names no yes less than it gives", () => {
+  const button = (op: string, access: object | string | null, row: object = {}) => {
+    const view = {
+      ...request,
+      op,
+      decision: { ...request.decision!, access },
+      rows: [{ ...approval, ...row }],
+    };
+    const { unmount } = render(
+      <RequestPrompt request={view as RequestView} onClose={() => {}} onRespond={vi.fn()} />,
+    );
+    const names = screen.getAllByRole("button").map((each) => each.textContent);
+    unmount();
+    return names.filter((name) => name?.startsWith("Approve"));
+  };
+  const until = Date.now() + 86_400_000;
+  expect(button("exec.run", "none")).toEqual(["Approve once"]);
+  expect(button("wire.set", "forever")).toEqual(["Approve"]);
+  expect(button("wire.set", { until })).toEqual(["Approve"]);
+  // Nobody knows how long it lasts.
+  expect(button("plugin.op", null)).toEqual(["Approve"]);
+  expect(button("card.look", { ms: 3_600_000 })).toEqual(["Approve for an hour"]);
+  expect(button("deploy.preview_ensure", "none")).toEqual(["Approve", "Approve once"]);
+});
+it("offers two ways to say yes only where one can last, and says who said once", () => {
+  const only = (view: RequestView) => {
+    const { unmount } = render(
+      <RequestPrompt request={view} onClose={() => {}} onRespond={async () => {}} />,
+    );
+    const found = [
+      screen.queryByRole("button", { name: "Approve" }),
+      screen.queryByRole("button", { name: "Approve once" }),
+      screen.queryByRole("region", { name: "Only once" }),
+    ];
+    unmount();
+    return found.map((each) => each !== null);
+  };
+  expect(only(newApp())).toEqual([true, true, false]);
+  expect(only({ ...newApp({}, "none"), op: "deploy.preview_ensure" })).toEqual([true, true, false]);
+  expect(only(newApp({}, "none"))).toEqual([false, true, false]);
+  expect(only({ ...newApp(), op: "card.move" })).toEqual([true, false, false]);
+  expect(only(newApp({ answered: true, without: "shares" }))).toEqual([false, true, true]);
+});
+it.each([
+  ["pending", /^Only onceKim approved this once: one deploy goes live and no share comes from it/],
+  ["consumed", /^Only onceKim approved this once\. So it was for one deploy/],
+  ["expired", /^Only onceKim approved this once\.$/],
+] as const)("says first that somebody approved it once, above what it would open: %s", (state, words) => {
+  const made = newApp({ answered: true, without: "shares" });
+  const lines = [{ text: "Anyone, also without a login, may open it.", kind: "public" as const }];
+  const view = { ...made, state, decision: { ...made.decision!, lines } };
+  render(<RequestPrompt request={view} onClose={() => {}} onRespond={async () => {}} />);
+  const boxes = screen.getAllByRole("region").map((each) => each.getAttribute("aria-label"));
+  expect(boxes.indexOf("Only once")).toBeLessThan(boxes.indexOf("Open to the internet"));
+  expect(screen.getByRole("region", { name: "Only once" }).textContent).toMatch(words);
+  expect(screen.queryByText("Access forever")).toBeNull();
+});
 it("skips answered, ineligible and incomplete rows", () => {
   render(
     <RequestPrompt
@@ -895,6 +1135,88 @@ it("keeps Approve when somebody else approves in the meantime", async () => {
   expect(source.respond).toHaveBeenCalledOnce();
 });
 
+/** The third request for the same thing, so kitshn offers a share for a while. */
+function offering() {
+  const made = fixture();
+  const scope = { who: "builder", targetKind: "card", targetId: "blog", level: "control", ops: ["deploy"] };
+  const share = {
+    viewer: account.member as never,
+    review: vi.fn(async (proposal: Proposal) => ({
+      proposal,
+      reviewKey: "k",
+      effects: ["Builder can deploy"],
+    })),
+    commit: vi.fn(async () => "committed" as const),
+    status: vi.fn(async () => "committed" as const),
+  };
+  const offer = vi.fn(async () => ({
+    revision: "v1",
+    offer: { count: 3, expiresAt: Date.now() + 24 * 3600_000, scope: { ...scope, requirements: [] } },
+  }));
+  // The Worker sends each list anew.
+  made.source.load.mockImplementation(async () => ({ ...account, requests: [structuredClone(request)] }));
+  return { ...made, offer, source: { ...made.source, forAWhile: { offer, share: () => share } } };
+}
+
+it("leaves an open request as it is while the map changes, and asks for no other offer", async () => {
+  const { source, refresh, offer } = offering();
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Give access for a while…");
+  await enabled("Approve once");
+  const button = approve()!;
+  button.focus();
+  for (let change = 0; change < 20; change++) {
+    const list = Promise.withResolvers<Awaited<ReturnType<RequestSource["load"]>>>();
+    source.load.mockReturnValueOnce(list.promise);
+    await refresh();
+    expect(approve()).toBe(button);
+    await act(async () => list.resolve({ ...account, requests: [structuredClone(request)] }));
+    expect(approve()).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(button.matches(":disabled, :disabled *")).toBe(false);
+  }
+  expect(source.load).toHaveBeenCalledTimes(21);
+  expect(offer).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the page of a share for a while open, with the time that the person picked", async () => {
+  const { source, refresh, offer } = offering();
+  render(<RequestInbox source={source} opened="one" />);
+  fireEvent.click(await screen.findByText("Give access for a while…"));
+  const day = await screen.findByRole("button", { name: "24 hours" });
+  fireEvent.click(day);
+  for (let change = 0; change < 3; change++) await refresh();
+  expect(screen.getByRole("button", { name: "24 hours" })).toBe(day);
+  expect(day.getAttribute("aria-pressed")).toBe("true");
+  // One for the request, and one for the page.
+  expect(offer).toHaveBeenCalledTimes(2);
+});
+
+it.each(["request", "page of the share"])("shows at once what somebody else did, on the %s", async (on) => {
+  const { source, refresh, offer } = offering();
+  render(<RequestInbox source={source} opened="one" />);
+  const button = await screen.findByText("Give access for a while…");
+  if (on !== "request") {
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: "24 hours" });
+  }
+  const before = offer.mock.calls.length;
+  const changed = { ...request, effects: ["Delete the site"] };
+  source.load.mockResolvedValue({ ...account, requests: [changed] });
+  await refresh();
+  expect(screen.getByText(/request changed/i)).toBeTruthy();
+  expect(approve()).toBeNull();
+  expect(screen.queryByRole("button", { name: "24 hours" })).toBeNull();
+  // It stands where Approve was, so it rests first.
+  expect(screen.getByRole("button", { name: "Look again" }).matches(":disabled, :disabled *")).toBe(true);
+  expect(offer).toHaveBeenCalledTimes(before + 1);
+  source.load.mockResolvedValue({ ...account, requests: [{ ...changed, state: "denied" }] });
+  await refresh();
+  expect(screen.queryByText(/request changed/i)).toBeNull();
+  expect(screen.getByText(/denied/i)).toBeTruthy();
+  expect(offer).toHaveBeenCalledTimes(before + 1);
+});
+
 it("shows the way to the next request only after this one has a result", async () => {
   const { source, refresh } = fixture();
   const second = { ...request, id: "two", target: "Wiki" };
@@ -1072,4 +1394,20 @@ it("shows a line of a kind that it does not know open, also when it names a row"
   const changed = { ...runs, decision: { ...runs.decision!, lines: [...runs.decision!.lines, odd] } };
   render(<RequestPrompt request={changed} onRespond={async () => {}} onClose={() => {}} />);
   expect(screen.getByText("Rents a car").closest("details")).toBeNull();
+});
+
+it("says that a connected app asks, and after a no it offers to disconnect it", () => {
+  const app = { host: "assistant.example.com", by: "Dana", you: false, ends: true };
+  const asked = { ...request, caller: "app1", names: { caller: "Notes assistant", target: "Blog" }, app };
+  const shown = (more: Partial<RequestView>) => (
+    <RequestPrompt request={{ ...asked, intent: "For Kim", ...more }} onRespond={vi.fn()} onClose={vi.fn()} />
+  );
+  const { container, rerender } = render(shown({}));
+  expect(container.textContent).toContain("App on assistant.example.com · connected by Dana");
+  expect(container.textContent).toContain("Notes assistant wrote:");
+  expect(screen.queryByText("Disconnect it")).toBeNull();
+  rerender(shown({ state: "denied" }));
+  expect(screen.getByText("Disconnect it")).toBeTruthy();
+  rerender(shown({ state: "denied", app: { ...app, ends: false } }));
+  expect(screen.queryByText("Disconnect it")).toBeNull();
 });

@@ -2,8 +2,10 @@
 // shapes mirror `V3State` (kernel/state.ts) and `askView` (kernel/asks.ts).
 import { identityEnabled, noteServerIdentity } from "./identity-enabled.ts";
 import {
+  type AskingApp,
   LEVELS,
-  STANDARD_VERIFIERS,
+  MEMBER_HEADER,
+  VERIFIERS,
   type AskDuration,
   type AskId,
   type CardId,
@@ -42,6 +44,8 @@ export interface KernelPlaceChoice {
 export interface KernelAsk {
   /** `wire.share` only. A Worker from before it sends none. */
   readonly share?: SharePart | null;
+  /** The connected app that asks. */
+  readonly app?: AskingApp | null;
   readonly id: AskId;
   readonly caller: MemberId;
   readonly callerName: string;
@@ -88,9 +92,13 @@ export interface KernelAsk {
 /** A failed read. `status` 404 means that the thing does not exist for this viewer. */
 export class KernelReadError extends Error {
   readonly status: number;
-  constructor(path: string, status: number) {
-    super(`${path}: HTTP ${status}`);
+  /** The login works, and kitshn has no Member for it: the last share ended, or somebody deleted this person. */
+  readonly noMember: boolean;
+  /** `words`: what kitshn itself says about it. */
+  constructor(path: string, status: number, words: string | null = null, noMember = false) {
+    super(words ?? `${path}: HTTP ${status}`);
     this.status = status;
+    this.noMember = noMember;
   }
 }
 
@@ -109,7 +117,13 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
     throw new KernelReadError(path, 401);
   }
   noteServerIdentity(response.headers.get("Kitshn-Identity"));
-  if (!response.ok) throw new KernelReadError(path, response.status);
+  if (!response.ok) {
+    // Cloudflare can answer too, with a page.
+    const body: unknown = await response.json().catch(() => null);
+    const refusal = isRecord(body) && isRecord(body.error) ? body.error.message : null;
+    const noMember = response.headers.get(MEMBER_HEADER) === "none";
+    throw new KernelReadError(path, response.status, typeof refusal === "string" ? refusal : null, noMember);
+  }
   return response.json();
 }
 
@@ -145,7 +159,7 @@ export function decodeAsk(value: unknown): KernelAsk {
     ["cardId", "cardName", "roomId", "roomName", "intent", "answeredBy", "answeredByName"].every((key) =>
       stringOrNull(value[key]),
     ) &&
-    (value.callerVerifier === null || STANDARD_VERIFIERS.some((each) => each === value.callerVerifier)) &&
+    (value.callerVerifier === null || VERIFIERS.some((each) => each === value.callerVerifier)) &&
     isDuration(value.requestedDuration) &&
     (value.chosenDuration === null || isDuration(value.chosenDuration)) &&
     typeof value.createdAt === "number" &&

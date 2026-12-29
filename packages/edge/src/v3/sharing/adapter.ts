@@ -354,6 +354,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       }
       const adapter = requestAdapter(s, sharingKernel(s, h, ticket), { identity: who(member), login });
       const response = adapter.start(fresh.call, prior?.parent ?? undefined);
+      if (response.state === "often") return { ...stale, refusal: response.refusal };
       if (response.state === "direct") {
         steady(!prior);
         save(s, h, ticket, fresh.binding, null);

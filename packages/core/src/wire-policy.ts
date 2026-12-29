@@ -2,6 +2,7 @@ import { isApprover, ruleScope } from "./rule-scope.ts";
 import { buildGraph } from "./build.ts";
 import { checkK105 } from "./k105.ts";
 import {
+  targetKey,
   EVERYONE_MEMBER_ID,
   callerLeaves,
   canUsePasskey,
@@ -18,6 +19,7 @@ import {
   distinctAssignment,
   requirementKey,
   normalizeWireRequirements,
+  ordinaryConditions,
   preservesRequirements,
   supportsVerification,
   unionRequirements,
@@ -41,10 +43,18 @@ export interface PolicyCall {
   /** Who gets more by it, so nobody of them approves it. */
   readonly gains?: readonly MemberId[] | undefined;
   readonly requestedWire?: PolicyGrant;
+  /** The approvers give `requestedWire`, so each of them holds all of it. Else the caller gives it, and holds it too. */
+  readonly approversGive?: boolean | undefined;
+  /** The caller goes on alone, with a passkey of the last ten minutes. A share that this does not open does not count. */
+  readonly alone?: boolean | undefined;
+  /** The caller has no login that can verify, so a share that needs it counts only where no other one does. */
+  readonly cannotVerify?: boolean | undefined;
   /** Extra Wires issued for a timed or permanent answer after the operation permits it. */
   readonly answerGrants?: readonly PolicyGrant[];
   /** Only server-validated evidence for this exact operation and effects. */
   readonly verified: (leaf: MemberId, row: VerificationRow, method: VerificationMethod) => boolean;
+  /** Each approver verifies for this call, whatever their own share asks of them. So only a person approves it. */
+  readonly approversProve?: VerificationRow | undefined;
   /** Separate proof context even when the same person answers from a stronger session. */
   readonly answerVerified: PolicyCall["verified"];
   readonly signedCheck: (row: SignedCheckRow) => "ready" | "pending" | "unavailable";
@@ -119,6 +129,11 @@ export function buildWirePolicy(
   }
 
   function evaluate(call: PolicyCall, now: number): PolicyDecision {
+    if (!call.cannotVerify) return choose(call, now);
+    const found = choose(call, now);
+    return found.verdict === "refuse" ? choose({ ...call, cannotVerify: false }, now) : found;
+  }
+  function choose(call: PolicyCall, now: number): PolicyDecision {
     const { caller, requirements, answers = new Map<MemberId, MemberId>(), frozen, requestedWire } = call;
     if (
       !requirements.length ||
@@ -133,12 +148,14 @@ export function buildWirePolicy(
       const choices: WirePath[] = [];
       for (const wireId of ids) {
         const rows = unionRequirements(conditions.get(wireId)!);
+        if (call.alone && ordinaryConditions({ requirements: rows }, settings.defaultAgeMs)?.asks !== null)
+          continue;
         const pending: WireRequirement[] = [];
         let available = true;
         for (const row of rows) {
           if (row.kind === "verification") {
             const methods = capable(caller, row);
-            if (!methods.length) available = false;
+            if (!methods.length || call.cannotVerify) available = false;
             if (!methods.some((method) => call.verified(caller, row, method))) pending.push(row);
           } else if (row.kind === "signed-check") {
             const state = call.signedCheck(row);
@@ -148,10 +165,14 @@ export function buildWirePolicy(
         }
         if (available) choices.push({ wireId, rows, pending });
       }
+      const targets = [...ids].map((id) => targetKey(graph.wires.get(id)!));
+      const near = ({ wireId }: WirePath) => targets.indexOf(targetKey(graph.wires.get(wireId)!));
       return choices.sort(
         (a, b) =>
           a.pending.length - b.pending.length ||
           a.rows.length - b.rows.length ||
+          // The nearest share comes first, as for a share that asks one person.
+          near(a) - near(b) ||
           (a.wireId < b.wireId ? -1 : a.wireId > b.wireId ? 1 : 0),
       );
     };
@@ -167,6 +188,9 @@ export function buildWirePolicy(
     function canAnswer(leaf: MemberId, needs: readonly number[]) {
       // A potential approver may still step up. Recorded answers require actual current proof.
       const proof = reservedLeaves.has(leaf) || call.denier === leaf ? call.answerVerified : () => true;
+      // Whoever says no has to prove nothing for it.
+      const yes = call.denier === leaf ? () => true : proof;
+      if (call.approversProve && !verifiedBy(leaf, call.approversProve, yes)) return false;
       if (!held.has(leaf)) {
         const gives =
           canGrant(leaf, proof) && (call.answerGrants ?? []).every((grant) => holds(leaf, grant, now, proof));
@@ -251,6 +275,8 @@ export function buildWirePolicy(
     const selected: WirePath[] = [];
     const indices = candidates.map(() => 0);
     let insufficientGrant = false;
+    let best: Exclude<PolicyDecision, { verdict: "refuse" }> | undefined;
+    const fewest = Math.max(...candidates.map((list) => Math.min(...list.map(({ rows }) => rows.length))));
     let fallback: PolicyDecision | undefined;
     let visits = 0;
     while (true) {
@@ -262,9 +288,11 @@ export function buildWirePolicy(
         selected.pop();
         continue;
       }
-      if (++visits > 4096) return fallback ?? { verdict: "refuse", reason: "search-limit" };
+      if (++visits > 4096) return best ?? fallback ?? { verdict: "refuse", reason: "search-limit" };
       indices[depth] = indices[depth]! + 1;
       const prefix = [...selected, path];
+      // More shares only add people, so nothing that starts like this can ask fewer than the best one.
+      if (best && unionRequirements(prefix.flatMap(({ rows }) => rows)).length >= best.rows.length) continue;
       if (prefix.length < candidates.length) {
         if (decide(prefix, true)) selected.push(path);
         continue;
@@ -273,7 +301,12 @@ export function buildWirePolicy(
       if (!decision || decision === true) continue;
       const selectedKeys = new Set(decision.rows.map(requirementKey));
       const covered: PolicyCall["verified"] = (_, row) => selectedKeys.has(requirementKey(row));
-      if (canGrant(caller, covered)) return decision;
+      if (call.approversGive || canGrant(caller, covered)) {
+        // One person who can give everything is enough, also where the first shares would ask two.
+        if (!best || decision.rows.length < best.rows.length) best = decision;
+        if (best.rows.length <= fewest) return best;
+        continue;
+      }
       insufficientGrant = true;
       // A separate holding Wire may need verification even when wire.set itself is direct.
       // Only suggest proofs that together cover the full requested grant.
@@ -302,7 +335,10 @@ export function buildWirePolicy(
         if (!missing.length) return fallback;
       }
     }
-    return fallback ?? { verdict: "refuse", reason: insufficientGrant ? "grant-above-caller" : "infeasible" };
+    return (
+      best ??
+      fallback ?? { verdict: "refuse", reason: insufficientGrant ? "grant-above-caller" : "infeasible" }
+    );
   }
   return { evaluate, holds, checkK105: (now: number) => checkK105(graph, now, viable) };
 }

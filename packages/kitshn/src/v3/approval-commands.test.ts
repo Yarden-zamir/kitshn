@@ -82,7 +82,17 @@ function answer(call: Recorded) {
     return run({
       viewer: { memberId: "agent", name: "Agent" },
       places: [{ placeId: "box", name: "box", os: "linux x64", connected: true }],
-      cards: [{ id: "web", name: "web", look: "service", roomId: "team", placeId: "box", capabilities: {} }],
+      cards: [
+        { id: "web", name: "web", look: "service", roomId: "team", placeId: "box", capabilities: {} },
+        {
+          id: "board",
+          name: "board",
+          look: "site",
+          roomId: "team",
+          placeId: null,
+          capabilities: { data: { config: { state: true } } },
+        },
+      ],
       rooms: [{ id: "team", name: "team" }],
       members: [],
       myAsks: [],
@@ -184,6 +194,7 @@ const COMMANDS: readonly (readonly [name: string, op: string, argv: readonly str
   ["clip", "clipboard.write", ["clip"]],
   ["rollback", "compose.rollback", ["rollback", "web", "--dir", "site"]],
   ["restart", "compose.restart", ["restart", "web"]],
+  ["limits", "site.configure", ["limits", "board", "--per-day", "5"]],
   ["ssh-agent list", "ssh-agent.identities", ["ssh-agent", "list", "--target", "box", "--json"]],
   ["check", "stores.check", ["check", "--dir", "app", "--server", SERVER]],
   ["check, for its first read", "deploy.context", ["check", "--dir", "app", "--server", SERVER]],
@@ -556,7 +567,7 @@ it("copies no file from a machine that went away while the other machine waits f
   await server.close();
   server = await fakeKitshn((call) => {
     const { argv } = (call.input ?? {}) as { argv?: readonly string[] };
-    if (call.path === "/op/exec.run") return argv?.[1] === "write" ? ask("ask-1") : source.grant(call);
+    if (call.path === "/op/exec.run") return argv?.[1] === "write-to" ? ask("ask-1") : source.grant(call);
     if (call.path !== "/op/state.read") return answer(call);
     const place = { os: "linux x64", connected: true };
     return run({

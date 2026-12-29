@@ -361,8 +361,10 @@ describe("ignoring", () => {
         machine_unguarded: "forever",
         "camera.storage_low@trek-site": NOW + 5_000,
       },
+      quietHours: 24,
     });
-    expect(decoded).toEqual({ events: [], mutes: { ask: "forever" } });
+    expect(decoded).toEqual({ events: [], mutes: { ask: "forever" }, quietHours: 24 });
+    expect(() => decodeFeed({ events: [], mutes: {}, quietHours: 5 })).toThrow(/bad quietHours/);
     expect(() => decodeFeed({ events: [], mutes: { machine_unguarded: "invalid-until" } })).toThrow(
       /bad mutes/,
     );

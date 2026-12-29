@@ -4,6 +4,7 @@
 import {
   EMAIL_PATTERN,
   ACTION_NAME,
+  ACTION_STAMPS,
   validateGatewayRoute,
   DeployStrategySchema,
   ExecStores,
@@ -24,7 +25,7 @@ import {
   type SubscriptionSpec,
 } from "@kitshn/core";
 import {
-  ActiveConfigSchema,
+  RECIPE_ACTIVE_FIELDS,
   SiteSpaSchema,
   HookConfigSchema,
   HookNames,
@@ -117,7 +118,9 @@ export const normalizePreviewLimits = (
 /** A relative path that stays inside the repo. */
 const RepoPath = Text.check(
   Schema.makeFilter((path) =>
-    path.startsWith("/") || path.split("/").includes("..") ? "the path must be inside the repo" : undefined,
+    /^([/\\]|[A-Za-z]:)/.test(path) || path.split(/[/\\]/).includes("..")
+      ? "the path must be inside the repo"
+      : undefined,
   ),
 );
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
@@ -239,6 +242,7 @@ const HTTP_FIELDS = ["url", "method", "headers", "body", "expectStatus", "expect
  * - `grantedBy`: the Member who defined the Actions. Only kitshn writes it; a scheduled run checks that Member's Wires.
  * - `approval`: the request of the people who approved what `grantedBy` lacks. Only kitshn writes it; the Action runs by
  *   itself while they still stand by it.
+ * - `ofApp`: `grantedBy` may run it only because they deploy this service. Only kitshn writes it; each run looks again.
  * - `webhookNonce`: a random part of the token of a webhook Action. Only kitshn writes it; `actions.webhook_token` with
  *   `rotate` makes a new one, which ends the old token.
  */
@@ -292,6 +296,7 @@ export const RecipeAction = Schema.Struct({
   grantedBy: Schema.optionalKey(Schema.String),
   webhookNonce: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   approval: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  ofApp: Schema.optionalKey(Schema.Literal(true)),
 });
 export type RecipeAction = typeof RecipeAction.Type;
 /** A command Action, as `actionProblems` leaves it: it has `run`. */
@@ -500,9 +505,8 @@ function actionIssues(
   for (const [name, action] of Object.entries(actions)) {
     for (const problem of actionProblems(action, field === "compose"))
       issue(`actions.${name}.${problem.field}`, problem.message);
-    if (action.grantedBy !== undefined) issue(`actions.${name}.grantedBy`, "kitshn sets grantedBy.");
-    if (action.webhookNonce !== undefined) issue(`actions.${name}.webhookNonce`, "kitshn sets webhookNonce.");
-    if (action.approval !== undefined) issue(`actions.${name}.approval`, "kitshn sets approval.");
+    for (const field of ACTION_STAMPS)
+      if (action[field] !== undefined) issue(`actions.${name}.${field}`, `kitshn sets ${field}.`);
     const used = new Set((action.run ?? []).flatMap(placeholdersOf));
     const declared = action.params ?? {};
     for (const placeholder of used)
@@ -576,7 +580,7 @@ const recipeHook = Schema.Struct({
   ]),
 });
 const recipeActive = Schema.Struct({
-  ...ActiveConfigSchema.fields,
+  ...RECIPE_ACTIVE_FIELDS,
   hooks: Schema.optionalKey(
     Schema.Record(Schema.String, recipeHook).check(HookNames, Schema.isMaxProperties(MAX_HOOKS)),
   ),
@@ -718,7 +722,7 @@ export const FIELD_TARGETS: Record<
   site: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: "site" },
   file: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: null },
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true, driver: null },
-  service: { kind: "service", deploy: "service.apply", env: true, backup: true, driver: "service" },
+  service: { kind: "service", deploy: "service.apply", env: true, backup: false, driver: "service" },
   "card-actions": { kind: "actions", deploy: "actions.configure", env: false, backup: false, driver: null },
 };
 
@@ -1127,7 +1131,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
     if (problem !== null) issue("site.active", problem);
   }
   if (app.backup === undefined) return issues;
-  if (!target.backup) issue("backup", `A ${field} app has no backup: only machine apps do.`);
+  if (!target.backup) issue("backup", `A ${field} app has no backup. Compose apps and ports have one.`);
   else backupIssues(field, app.backup, issue);
   return issues;
 }

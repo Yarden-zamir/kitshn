@@ -1,5 +1,5 @@
 import { buildGraph, type CardId } from "@kitshn/core/client";
-import { tierOf, type UsageMetric, type UsageSummary } from "@kitshn/core/usage";
+import { PLAN_ASSUMED, tierOf, type UsageMetric, type UsageSummary } from "@kitshn/core/usage";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { demoUsage } from "../panels/demo-usage.ts";
@@ -35,9 +35,43 @@ function usageWith(
 
 const quotaItem = (name: string) => screen.getByRole("meter", { name }).closest("li")!;
 
+const onPlan = vi.fn(async () => {});
+
 describe("UsageSection", () => {
+  it("lets an owner say which plan the account has, and never warns on the paid one", async () => {
+    const say = vi.fn(async () => {});
+    const { rerender } = render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} onPlan={say} />);
+    expect(screen.getByText(PLAN_ASSUMED)).toBeTruthy();
+    expect(screen.queryByText(/A month like today/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Paid" }));
+    expect(say).toHaveBeenCalledExactlyOnceWith("paid");
+    await act(async () => {});
+
+    const paid = { plan: "paid" } as const;
+    rerender(<UsageSection usage={demoUsage(NOW, paid)} graph={graph} nav={{}} onPlan={say} />);
+    expect(screen.getByRole("heading", { name: "Cloudflare paid plan" })).toBeTruthy();
+    expect(screen.queryByText(PLAN_ASSUMED)).toBeNull();
+    expect(screen.queryByText(/free plan's limit/)).toBeNull();
+    expect(quotaItem("Durable Object requests today").className).toBe("usage-quota");
+    expect(
+      screen.getByText(/^A month like today costs about \$[\d.]+ above the \$5 of the paid plan\.$/),
+    ).toBeTruthy();
+    expect(screen.getByRole("row", { name: /^SQL rows written/, hidden: true }).textContent).toContain(
+      "50,000,000",
+    );
+
+    const refused = { ...paid, refusedAt: NOW };
+    rerender(<UsageSection usage={demoUsage(NOW, refused)} graph={graph} nav={{}} onPlan={say} />);
+    expect(screen.getByRole("alert").textContent).toMatch(/^Cloudflare refused requests/);
+    // Somebody who has the paid plan by now says so again.
+    fireEvent.click(screen.getByRole("button", { name: "Paid" }));
+    expect(say).toHaveBeenLastCalledWith("paid");
+    expect(say).toHaveBeenCalledTimes(2);
+    await act(async () => {});
+  });
+
   it("shows the sign-in seats only while kitshn counts them", () => {
-    const props = { graph, nav: {} };
+    const props = { graph, nav: {}, onPlan };
     const { rerender } = render(<UsageSection usage={usageWith({ accessSeats: null })} {...props} />);
     expect(screen.queryByRole("meter", { name: "Sign-in seats" })).toBeNull();
     rerender(<UsageSection usage={usageWith({ accessSeats: 9 })} {...props} />);
@@ -56,6 +90,7 @@ describe("UsageSection", () => {
         })}
         graph={graph}
         nav={{}}
+        onPlan={onPlan}
       />,
     );
     expect(quotaItem("Worker requests today").className).toBe("usage-quota");
@@ -73,7 +108,9 @@ describe("UsageSection", () => {
 
   it("says what is known once a daily limit is passed, and nothing for storage or seats", () => {
     const shown = (used: Parameters<typeof usageWith>[0]) => {
-      const { unmount } = render(<UsageSection usage={usageWith(used)} graph={graph} nav={{}} />);
+      const { unmount } = render(
+        <UsageSection usage={usageWith(used)} graph={graph} nav={{}} onPlan={onPlan} />,
+      );
       const found = screen.queryByText(
         /^Over the free plan's limit\. On the free plan, .* kitshn still answers now\.$/,
       );
@@ -85,13 +122,13 @@ describe("UsageSection", () => {
   });
 
   it("never turns storage coral, since passing the free 10 GB stops nothing", () => {
-    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} onPlan={onPlan} />);
     expect(within(quotaItem("R2 storage")).getByText("97.9%")).toBeTruthy();
     expect(quotaItem("R2 storage").className).toBe("usage-quota warning");
   });
 
   it("marks each amount that only kitshn counted, and explains the mark once", () => {
-    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} onPlan={onPlan} />);
     expect(within(quotaItem("SQL rows read today")).getByText(/^≥ /)).toBeTruthy();
     expect(within(quotaItem("SQL rows written today")).getByText(/^≥ /)).toBeTruthy();
     expect(within(quotaItem("Worker requests today")).queryByText(/≥/)).toBeNull();
@@ -99,7 +136,7 @@ describe("UsageSection", () => {
   });
 
   it("shows five local causes without opening the detailed lists", () => {
-    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} onPlan={onPlan} />);
     const causes = within(screen.getByRole("region", { name: "Top causes today" }));
     expect(causes.getAllByRole("listitem")).toHaveLength(5);
     expect(causes.getByText("CLI and agents: check environments")).toBeTruthy();
@@ -110,7 +147,9 @@ describe("UsageSection", () => {
   });
 
   it("says where the rows of the account went, and what kitshn cannot explain once it matters", () => {
-    const { rerender } = render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    const { rerender } = render(
+      <UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} onPlan={onPlan} />,
+    );
     const spaces = within(screen.getByRole("region", { name: "Rows by Durable Object today" }));
     expect(spaces.getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual([
       expect.stringContaining("Control plane of kitshn"),
@@ -119,19 +158,26 @@ describe("UsageSection", () => {
     ]);
     expect(screen.getByText(/cannot explain 212,000 rows read\./)).toBeTruthy();
     const usage = { ...demoUsage(NOW), unexplained: { rowsRead: 49_999, rowsWritten: 999 } };
-    rerender(<UsageSection usage={usage} graph={graph} nav={{}} />);
+    rerender(<UsageSection usage={usage} graph={graph} nav={{}} onPlan={onPlan} />);
     expect(screen.queryByText(/cannot explain/)).toBeNull();
     const exact = usage.causes.filter((row) => !row.estimated);
-    rerender(<UsageSection usage={{ ...usage, causes: exact }} graph={graph} nav={{}} />);
+    rerender(<UsageSection usage={{ ...usage, causes: exact }} graph={graph} nav={{}} onPlan={onPlan} />);
     expect(screen.queryByText(/is an estimate/)).toBeNull();
     // An older Worker, and a poll without the grouping.
-    rerender(<UsageSection usage={{ ...usage, spaces: null, unexplained: null }} graph={graph} nav={{}} />);
+    rerender(
+      <UsageSection
+        usage={{ ...usage, spaces: null, unexplained: null }}
+        graph={graph}
+        nav={{}}
+        onPlan={onPlan}
+      />,
+    );
     expect(screen.queryByRole("region", { name: "Rows by Durable Object today" })).toBeNull();
   });
 
   it("opens the top cards and operations of today, and a card opens on the map", () => {
     const onOpenCard = vi.fn();
-    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{ onOpenCard }} />);
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{ onOpenCard }} onPlan={onPlan} />);
     const toggle = screen.getByRole("button", { name: "Top cards & operations today" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("region", { name: "Top cards today" })).toBeNull();
@@ -164,6 +210,7 @@ describe("UsageSection", () => {
         )}
         graph={graph}
         nav={{}}
+        onPlan={onPlan}
       />,
     );
     expect(screen.getByText("kitshn count only")).toBeTruthy();

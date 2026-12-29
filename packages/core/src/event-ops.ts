@@ -108,6 +108,8 @@ export const SubscriptionSpecSchema = Schema.Struct({
       mode: Schema.Literals(CONCURRENCY_MODES),
       limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
       key: Schema.optionalKey(Field),
+      /** At most this many go on at once on one machine, whatever the key. The others wait, or go to another machine. */
+      perMachine: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
     }),
   ),
   /** Trailing: a new event replaces a pending one of the same key and waits `period` of quiet. */
@@ -216,7 +218,7 @@ const SubscriptionView = Schema.Struct({
       ended: Schema.NullOr(
         Schema.Struct({
           at: Time,
-          why: Schema.Literals(["pause", "share", "end", "copy"]),
+          why: Schema.Literals(["pause", "off", "share", "end", "copy"]),
           by: Schema.optionalKey(Schema.String),
         }),
       ),

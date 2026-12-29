@@ -1,5 +1,6 @@
 // How many requests can be open, and which places stay free for people and for a Pause.
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { type Fixture, TWO, scenario } from "./two-approvals.ts";
 
 const FULL = { ok: false, error: { message: expect.stringContaining("Too many requests are open.") } };
@@ -86,10 +87,172 @@ describe("the places of one caller", () => {
     f.grant("kitshn", "jo");
     f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
     f.changed();
-    const full = { ok: false, error: { message: expect.stringContaining("10 pending Asks") } };
-    for (let n = 0; n < 10; n++) expect(await rename(f, "bot", "Name " + n)).toMatchObject(ASKED);
-    expect(await rename(f, "bot", "One more")).toMatchObject(full);
+    for (let n = 0; n < 32; n++) expect(await rename(f, "bot", "Name " + n)).toMatchObject(ASKED);
+    expect(await rename(f, "bot", "One more")).toMatchObject(FULL);
     expect(await pause(f, "bot")).toMatchObject(ASKED);
-    expect(await pause(f, "bot", true)).toMatchObject(full);
+    expect(await pause(f, "bot", true)).toMatchObject(FULL);
+  });
+});
+
+describe("new requests in one hour", () => {
+  const MINUTE = 60_000;
+  /** What one call read and wrote. */
+  async function cost(f: Fixture, run: () => Promise<unknown>) {
+    const plain = Object.getOwnPropertyDescriptor(f.storage, "sql");
+    const { sql: value, cost } = trackSql(f.storage.sql);
+    Object.defineProperty(f.storage, "sql", { value, configurable: true, enumerable: true });
+    try {
+      await run();
+    } finally {
+      if (plain) Object.defineProperty(f.storage, "sql", plain);
+      else Reflect.deleteProperty(f.storage, "sql");
+    }
+    return cost();
+  }
+  const asked = async (f: Fixture, who: string, name: string) => {
+    const result = await rename(f, who, name);
+    expect(result).toMatchObject(ASKED);
+    await f.op(who, "ask.cancel", { askId: result.askId });
+  };
+  const WAYS = [
+    ["several approvers", setUp],
+    [
+      "one approver",
+      (f: Fixture) => {
+        f.grant("kitshn", "jo");
+        for (const who of ["bot", "kim"]) f.grant("kitshn", who, { id: who + "s", asks: "jo" });
+        f.changed();
+      },
+    ],
+  ] as const;
+  for (const [approvers, share] of WAYS)
+    scenario(`${approvers}: 60 for each caller, also when they take them back`, async (f) => {
+      share(f);
+      vi.setSystemTime(Date.UTC(2027, 0, 5, 10, 0, 0));
+      await asked(f, "bot", "Name 0");
+      f.advance(10 * MINUTE + 1);
+      for (let n = 1; n < 60; n++) await asked(f, "bot", "Name " + n);
+      const often = {
+        ok: false,
+        error: {
+          code: "refused",
+          message: expect.stringMatching(/60 new requests in the last hour.*Ask again after 11:00 UTC\./),
+        },
+      };
+      const refused = await cost(f, async () =>
+        expect(await rename(f, "bot", "Name 60")).toMatchObject(often),
+      );
+      expect(refused.rowsWritten).toBe(0);
+      expect(await rename(f, "kim", "Of somebody else")).toMatchObject(ASKED);
+
+      f.advance(50 * MINUTE);
+      // The first one is an hour old now, and its place is free again.
+      const last = await rename(f, "bot", "Name 61");
+      expect(last).toMatchObject(ASKED);
+      // The one that is open is no new one.
+      expect(await rename(f, "bot", "Name 61")).toMatchObject({ askId: last.askId });
+      expect(await rename(f, "bot", "Name 62")).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(await pause(f, "bot")).toMatchObject(ASKED);
+    });
+  for (const [approvers, share] of WAYS)
+    scenario(`${approvers}: 10 for a Pause, which count apart`, async (f) => {
+      share(f);
+      vi.setSystemTime(Date.UTC(2027, 0, 5, 10, 0, 0));
+      for (let n = 0; n < 10; n++) {
+        const result = await pause(f, "bot");
+        expect(result).toMatchObject(ASKED);
+        await f.op("bot", "ask.cancel", { askId: result.askId });
+      }
+      const refused = await pause(f, "bot");
+      expect(refused).toMatchObject({
+        ok: false,
+        error: {
+          code: "refused",
+          message: expect.stringMatching(/10 new requests for a Pause.*Ask again after 11:00 UTC\.$/),
+        },
+      });
+      expect(await rename(f, "bot", "Something else")).toMatchObject(ASKED);
+      expect(await pause(f, "kim")).toMatchObject(ASKED);
+      f.advance(60 * MINUTE);
+      expect(await pause(f, "bot")).toMatchObject(ASKED);
+      // Whoever may pause alone asks nobody.
+      for (let n = 0; n < 11; n++)
+        expect(await f.op("jo", "pause.set", { paused: n % 2 === 0 })).toMatchObject({ ok: true });
+    });
+  for (const [approvers, share] of WAYS)
+    scenario(`${approvers}: what a page asks counts for that page, not for its visitor`, async (f) => {
+      share(f);
+      const press = (site: string, name: string) =>
+        f.as(
+          {
+            memberId: "kim",
+            siteButton: { cardId: "app", grantedBy: "owner" },
+            pressed: { site, button: "Save" },
+          },
+          "card.set_data",
+          { cardId: "app", name },
+        );
+      for (let n = 0; n < 60; n++) {
+        const result = await press("site", "Name " + n);
+        expect(result).toMatchObject(ASKED);
+        await f.op("kim", "ask.cancel", { askId: result.askId });
+      }
+      expect(await press("site", "One more")).toMatchObject({
+        error: { message: expect.stringMatching(/^This page made 60 new requests as you/) },
+      });
+      expect(await press("shop", "Of another page")).toMatchObject(ASKED);
+      expect(await rename(f, "kim", "My own")).toMatchObject(ASKED);
+    });
+  for (const [approvers, share] of WAYS)
+    scenario(
+      `${approvers}: a page has 5 open requests at most, and none of its visitor's places`,
+      async (f) => {
+        share(f);
+        const press = (name: string, site = "site", who = "kim") =>
+          f.as(
+            {
+              memberId: who,
+              siteButton: { cardId: "app", grantedBy: "owner" },
+              pressed: { site, button: "Save" },
+            },
+            "card.set_data",
+            { cardId: "app", name },
+          );
+        const [first] = [await press("Name 0")];
+        for (let n = 1; n < 5; n++) expect(await press("Name " + n)).toMatchObject(ASKED);
+        const refused = await cost(f, async () =>
+          expect(await press("One more")).toMatchObject({
+            ok: false,
+            error: { message: expect.stringMatching(/^This page already has 5 open requests as you/) },
+          }),
+        );
+        expect(refused.rowsWritten).toBe(0);
+        // The same press finds its request, and another page or person has places of its own.
+        expect(await press("Name 0")).toMatchObject({ askId: first.askId });
+        expect(await press("Of another page", "shop")).toMatchObject(ASKED);
+        expect(await press("Of somebody else", "site", "bot")).toMatchObject(ASKED);
+        for (let n = 0; n < 32; n++) expect(await rename(f, "kim", "Name " + n)).toMatchObject(ASKED);
+        expect(await rename(f, "kim", "One more")).toMatchObject({ ok: false, error: { code: "refused" } });
+        // The page still has the places that it had, and one that is taken back is free again.
+        await f.op("kim", "ask.cancel", { askId: first.askId });
+        expect(await press("One more")).toMatchObject(ASKED);
+      },
+    );
+  scenario("a refused newer deploy ends the older request: several approvers", async (f) => {
+    const old = await f.deploy({ "index.html": "old" });
+    expect(old).toMatchObject(ASKED);
+    setUp(f);
+    f.shareAll([{ id: "share", targetKind: "room", targetId: "garden", who: "bot", requirements: TWO }]);
+    f.changed();
+    for (let n = 0; n < 59; n++) await asked(f, "bot", "Name " + n);
+    expect(await f.deploy({ "index.html": "new" })).toMatchObject({ error: { code: "refused" } });
+    expect((await f.view("jo", old.askId!))!.state).toBe("stale");
+  });
+  scenario("a call that must not ask hears that, and not of the limit", async (f) => {
+    setUp(f);
+    for (let n = 0; n < 60; n++) await asked(f, "kim", "Name " + n);
+    expect(
+      await f.own("kim", "room.rename", { roomId: "garden", name: "Tab" }, { noAsk: true }),
+    ).toMatchObject({ error: { code: "approval" } });
   });
 });

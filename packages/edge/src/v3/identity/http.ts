@@ -1,5 +1,7 @@
+import { cookieParts } from "../shared/content-login.ts";
+import { MAX_INPUT_DEPTH, nestsDeeper } from "@kitshn/core/active-site";
 import { dailyLimit } from "../plan-limit.ts";
-import { temporary } from "./temporary.ts";
+import { offer } from "./offer.ts";
 import { IDENTITY_PREFIX, PROOF_PREFIX } from "../kernel/router.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
@@ -8,6 +10,7 @@ import { browserRegistration, desktop, nativeResponse, registrationChallenge } f
 import { allow, decoded, digest, Refused, wellFormed, type Session, type Sessions } from "./session.ts";
 import { afterwards, otherSessions, signOut, signOutQuestion } from "./sign-out.ts";
 import {
+  CLIENT_HEADER,
   distinctName,
   refusalNames,
   refusalText,
@@ -19,7 +22,8 @@ import { identitySnapshot } from "../db/identity-store.ts";
 import { addChange } from "../db/store.ts";
 import { encodePatch } from "../kernel/changes.ts";
 import { operationReference } from "../kernel/operation-references.ts";
-import { howItEnded, requestCommand } from "../kernel/operation-requests.ts";
+import { howItEnded, movesTo, requestCommand } from "../kernel/operation-requests.ts";
+import { olderProgram } from "../kernel/outdated-calls.ts";
 import { hasStart } from "../kernel/starts.ts";
 import { endAccess, NOTHING_ENDED, type EndedAccess } from "../kernel/passes.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -49,14 +53,11 @@ async function payload(request: Request): Promise<Body> {
   const bytes = await readLimited(request.body, 65536);
   wellFormed(bytes);
   const body: unknown = decoded(() => JSON.parse(new TextDecoder().decode(bytes)));
-  wellFormed(body && typeof body === "object" && !Array.isArray(body));
+  wellFormed(body && typeof body === "object" && !Array.isArray(body) && !nestsDeeper(body, MAX_INPUT_DEPTH));
   return body as Body;
 }
 function loginCookies(h: Headers) {
-  return (h.get("cookie") ?? "")
-    .split(";")
-    .map((x) => x.trim())
-    .filter((x) => x.startsWith(cookie + "="));
+  return cookieParts(h.get("cookie")).filter((x) => x.startsWith(cookie + "="));
 }
 export function hasLoginCookie(h: Headers) {
   return loginCookies(h).length !== 0;
@@ -144,6 +145,18 @@ function byHandle(s: Sessions, handle: string) {
   allow(row, { reason: "signed-out" });
   return s.current(row.id);
 }
+/** The login of the browser that sends an ordinary call from the map itself, or null. It must be of this same person. */
+export function pageSession(request: Request, s: Sessions, member: string) {
+  if (request.headers.get("origin") !== s.auth.origin) return null;
+  try {
+    const { handle } = credentials(request, s);
+    const session = handle === undefined ? null : byHandle(s, handle);
+    return session?.member === member ? session : null;
+  } catch (error) {
+    if (error instanceof Refused) return null;
+    throw error;
+  }
+}
 export async function operationSession(request: Request, runtime: Transport, member: string) {
   const { token, handle } = credentials(request, runtime.sessions);
   allow(handle, { reason: "signed-out" });
@@ -185,6 +198,13 @@ function inbox(ctx: DurableObjectState, runtime: Transport, actor: Session, body
     installation: viewer.installation,
     member: viewer.member,
     requests: views,
+    // Apart from the requests: a command line approves none that has a part which it does not know.
+    moves: Object.fromEntries(
+      views.flatMap((view) => {
+        const to = view.state === "pending" ? movesTo(s.sql, view) : null;
+        return to === null ? [] : [[view.id, to]];
+      }),
+    ),
     sessions,
     devices,
     bound: actor.device,
@@ -244,11 +264,22 @@ async function answer(
   path: string,
   passkey: boolean,
   token: string,
+  /** A program from before the command line printed whole commands. `unnamed`: it does not say what it is. */
+  old: { readonly unnamed: boolean } | null,
 ) {
   const { requests, sessions: s } = runtime;
   wellFormed(requests);
   const response = decoded(() => decodeResponse(body.response));
   const actions = requests.actions(actor);
+  if (old && response.action === "approve" && requestCommand(s.sql, response.requestId).command) {
+    // Whoever may not approve it hears the same as for any other request.
+    actions.answerRequirements(response);
+    throw new Refused({
+      reason: "old-program",
+      ...old,
+      link: `${s.auth.origin}/ask/${encodeURIComponent(response.requestId)}?request=1`,
+    });
+  }
   const challenge = path === "challenge";
   if (path === "requirements") {
     wellFormed(!passkey && (response.action === "approve" || response.action === "deny"));
@@ -373,7 +404,8 @@ export async function identityHttp(
     if (path === "logout") {
       // Revoking the signed assertion must work even after the handle expired.
       await s.signOut(token, passkey ? "passkey" : "admin", client.handle);
-      changed();
+      // It ends nothing of the other logins. The open maps of this person connect again, and this one cannot.
+      changed(NOTHING_ENDED);
       return client.native || passkey ? json(accepted) : setCookie(json(accepted), "");
     }
     allow(client.handle, { reason: "signed-out" });
@@ -400,11 +432,9 @@ export async function identityHttp(
     if (!passkey && path === "refresh") return json({ person: person(s, actor), expiresAt: actor.expires });
     await requests?.prepare?.();
     actor = s.current(actor.id);
-    if (!passkey && path === "temporary") {
+    if (!passkey && path === "offer") {
       allow(requests, { reason: "switched-off" });
-      const result = await temporary(s, actor, requests, body);
-      if (body.action === "commit") changed();
-      return json(result);
+      return json(await offer(s, actor, requests, body));
     }
     if (!passkey && path.startsWith("sharing/")) {
       allow(typeof requests?.sharing === "function", { reason: "switched-off" });
@@ -429,14 +459,15 @@ export async function identityHttp(
       let access: EndedAccess = NOTHING_ENDED;
       const message = s.store.transactionSync(() => {
         const done = actions.disown(id);
-        access = endAccess(s.sql, done.ends, s.now());
+        access = endAccess(s.store, done.ends, s.now());
         const more =
           done.others +
             access.jobs.length +
             access.closes.length +
             access.looks.length +
             access.codes.length +
-            access.outside.length >
+            access.outside.length +
+            access.apps.length >
           0;
         // Every owner reads History, and only this person may read the name of their login.
         if (done.before === null || done.ended || more)
@@ -458,7 +489,17 @@ export async function identityHttp(
     }
     let reply: Response;
     if (path === "respond" || (!passkey && (path === "challenge" || path === "requirements")))
-      reply = await answer(runtime, actor, body, path, passkey, token);
+      reply = await answer(
+        runtime,
+        actor,
+        body,
+        path,
+        passkey,
+        token,
+        client.native && olderProgram(request.headers.get(CLIENT_HEADER)) === "cli"
+          ? { unnamed: !request.headers.has(CLIENT_HEADER) }
+          : null,
+      );
     else if (passkey && path === "enroll")
       reply = json({
         keyId: await browserRegistration(runtime, actor, token, string(body.nonce), body.credential),

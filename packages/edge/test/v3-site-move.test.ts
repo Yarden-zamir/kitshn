@@ -54,7 +54,7 @@ type Input = { revision: string; digest?: string };
 type Script = (input: Input) => unknown;
 
 /** A machine of Deploy machines whose daemon takes a Site as the real one does. `scripts` replace single answers. */
-async function home(name: string, protocol = V3_PROTOCOL) {
+async function home(name: string, protocol = V3_PROTOCOL, os = "linux x64") {
   const box = await machine(name);
   await inKernel((sql) => {
     addMemberEdge(sql, DEPLOY_SET_ID, name);
@@ -171,7 +171,7 @@ async function home(name: string, protocol = V3_PROTOCOL) {
       capability: { workload: ["site"] },
       ops,
     };
-    socket.send(JSON.stringify({ type: "status", version: "3.0.0", os: "linux", plugins: [plugin] }));
+    socket.send(JSON.stringify({ type: "status", version: "3.0.0", os, plugins: [plugin] }));
     await vi.waitFor(async () => {
       const { machines } = (await (await dev("/api/plugins")).json()) as { machines: Record<string, any>[] };
       expect(JSON.stringify(machines.find(({ placeId }) => placeId === name)?.["plugins"])).toContain(
@@ -284,7 +284,9 @@ async function live(name: string, active: ActiveConfig | null = ACTIVE, passkeyO
       origin: `https://${host}`,
       "x-kitshn-requested": "1",
       "content-type": "application/json",
-      ...(login && aud ? { cookie: `CF_Authorization=${await accessToken(aud.aud, { email })}` } : {}),
+      ...(login && aud
+        ? { cookie: `__Host-kitshn-login-token=${await accessToken(aud.aud, { email })}` }
+        : {}),
     };
     const answer = await worker.fetch(new Request(`https://${host}/${path}`, { headers, ...rest }), v3Env);
     const text = await answer.text();
@@ -548,6 +550,92 @@ describe("a live Site that gets runsOn", () => {
     const site = await live("mv-plain", null);
     const box = await home("mv-plain-box");
     await site.confirmed(await planned(site, box), "Two", [box.id]);
+    expect(await site.place()).toBe(box.id);
+  });
+});
+
+describe("a machine that somebody else controls", () => {
+  const NO = "You can't give more access than you have. An owner can make this change.";
+  async function shared(name: string) {
+    const site = await live(name, null);
+    const box = await home(name + "-box");
+    box.serves(site.host);
+    const deployer = `${name}-deployer@example.com`;
+    const who = await person(deployer);
+    await wire(site.cardId, who, "control", ["*"]);
+    await wire(box.id, who, "control", ["card.set_place"]);
+    const neighbour = await person(`${name}-neighbour@example.com`);
+    const joins = () => wire(box.id, neighbour, "control");
+    const plan = () => site.plan("Two", [box.id], deployer);
+    return { site, box, deployer, joins, plan };
+  }
+  it("takes no Site from somebody who does not hold all of it, and hears so before any file goes out", async () => {
+    const { site, box, joins, plan } = await shared("mv-shared");
+    await joins();
+    const refused = await plan();
+    expect(refused["error"]?.message, JSON.stringify(refused)).toBe(NO);
+    expect(await releases(site.cardId)).toHaveLength(1);
+    // An owner holds it.
+    await site.confirmed(await planned(site, box), "Two", [box.id]);
+    expect(await site.place()).toBe(box.id);
+  });
+  it("takes none either when somebody gets control of it in the middle", async () => {
+    const { site, box, deployer, joins, plan } = await shared("mv-later");
+    const staged = await plan();
+    expect(staged, JSON.stringify(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
+    expect((await box.read(site.cardId, staged["data"].revision)).status).toBe(200);
+    await joins();
+    // It hands out nothing more either.
+    expect((await box.read(site.cardId, staged["data"].revision)).status).toBe(403);
+    const answer = await site.activate(staged["data"].revision, "Two", [box.id], deployer);
+    expect(answer["ok"], JSON.stringify(answer)).toBe(false);
+    expect(await site.place()).toBe("place-edge");
+    // The machine never heard that it should take over.
+    expect(box.got.map((each) => each.op)).not.toContain("site.activate_release");
+  });
+  it("asks nobody who holds too little of it themselves", async () => {
+    const { site, box, deployer, joins, plan } = await shared("mv-weak");
+    const weak = await person("mv-weak-approver@example.com");
+    await wire(site.cardId, weak, "control", ["release.deploy", "site.configure"]);
+    await wire(box.id, weak, "control", ["card.set_place"]);
+    await inKernel((sql) =>
+      sql.exec(
+        "UPDATE wires SET asks=? WHERE who=(SELECT id FROM members WHERE external_id=?)",
+        weak,
+        deployer,
+      ),
+    );
+    await joins();
+    const answer = await plan();
+    expect(answer["askId"], JSON.stringify(answer)).toBeUndefined();
+    expect(answer["error"]?.message).toContain("do not have all of the access that you want to give");
+  });
+  it("takes one that an owner approved for somebody who holds less", async () => {
+    const { site, box, deployer, joins, plan } = await shared("mv-approved");
+    const { viewer } = await snapshot();
+    // The share of the deployer asks an owner for everything.
+    await inKernel((sql) =>
+      sql.exec(
+        "UPDATE wires SET ops=NULL, asks=? WHERE who=(SELECT id FROM members WHERE external_id=?)",
+        viewer,
+        deployer,
+      ),
+    );
+    await joins();
+    const asked = await plan();
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, askId: expect.any(String) });
+    const once = { duration: "once", targetScope: "card", opScope: "op" };
+    await op("ask.answer", { askId: asked["askId"], answer: "approve", ...once });
+    const start = await plan();
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, data: { state: "staging" } });
+    await vi.waitFor(
+      async () => {
+        const { revision } = start["data"];
+        const answer = await site.activate(revision, "Two", [box.id], deployer);
+        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, data: { state: "confirmed" } });
+      },
+      { timeout: 8_000, interval: 50 },
+    );
     expect(await site.place()).toBe(box.id);
   });
 });
@@ -1004,7 +1092,7 @@ it("writes the key of a stored file once, whatever is sent again", async () => {
         method: "POST",
         body,
         headers: {
-          cookie: "CF_Authorization=" + (await accessToken(aud, { email })),
+          cookie: "__Host-kitshn-login-token=" + (await accessToken(aud, { email })),
           origin: "https://" + host,
           "x-kitshn-requested": "1",
           "content-length": String(body.length),
@@ -1067,12 +1155,18 @@ it("reads the old copy also when the Site has no features any more", async () =>
 });
 
 describe("one call that fails between kitshn and the app", () => {
-  /** The next call of `name` fails: before it arrives, or only its answer gets lost. */
-  function failsOnce(name: string, arrives: boolean) {
+  /**
+   * The next call of `name` to this Site fails: before it arrives, or only its answer gets lost. The Sites of earlier
+   * tests live on, and one that moved asks by itself again when its time ends.
+   */
+  function failsOnce(cardId: string, name: string, arrives: boolean) {
+    const id = object(cardId).id.toString();
     const proto = SiteDO.prototype as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
     const real = proto[name]!;
     const happened = { yet: false };
     const spy = vi.spyOn(proto, name).mockImplementation(async function (this: SiteDO, ...args) {
+      if ((this as unknown as { ctx: DurableObjectState }).ctx.id.toString() !== id)
+        return real.apply(this, args);
       spy.mockRestore();
       happened.yet = true;
       if (arrives) await real.apply(this, args);
@@ -1102,7 +1196,7 @@ describe("one call that fails between kitshn and the app", () => {
       const active = { ...ACTIVE, collections: { notes } };
       const configured = await op("site.configure", { cardId: site.cardId, active });
       expect(configured, JSON.stringify(configured)).toMatchObject({ ok: true });
-      const fault = failsOnce(name, arrives);
+      const fault = failsOnce(site.cardId, name, arrives);
       let revision = "";
       let confirmed = false;
       const saved = ["first"];
@@ -1137,7 +1231,7 @@ describe("one call that fails between kitshn and the app", () => {
     box.scripts["site.activate_release"] = () => {
       throw new Error("no socket");
     };
-    failsOnce("settleMove", false);
+    failsOnce(site.cardId, "settleMove", false);
     expect((await site.activate(revision, "Two", [box.id]))["ok"]).toBe(false);
     expect((await site.note("lost")).status).toBe(503);
     const askAt = await runInDurableObject(object(site.cardId), (_: SiteDO, { storage }) =>
@@ -1269,6 +1363,11 @@ describe("the request of a move", () => {
     expect(await why([old.id])).toContain("gets its update of kitshn first");
     const none = await home("mv-no-tunnel".replace("tunnel", "no-tunnel"));
     expect(await why([none.id])).toContain("has no tunnel yet");
+    const windows = await home("mv-no-windows", V3_PROTOCOL, "win32 x64");
+    expect(await why([windows.id])).toBe(
+      "A Site runs at Cloudflare or on a Mac or Linux machine, and mv-no-windows runs Windows. Choose another place for it.",
+    );
+    expect(await why([windows.id, none.id])).toContain("has no tunnel yet");
     const other = await machine("mv-no-off");
     await inKernel((sql) => addMemberEdge(sql, DEPLOY_SET_ID, other.id));
     expect(await why([other.id])).toContain("No machine of its runsOn is connected");

@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { identityLogin } from "../lib/op.ts";
 import { Identity, identityEnabled } from "./identity.ts";
 import { whenVisible } from "../lib/visible.ts";
+import { askedBy } from "./RequestPrompt.tsx";
 
 type State = "loading" | "offline" | "signed-out" | "unknown" | Identity;
 // A push opens a route, never an action. Only dismiss Kitshn request notifications after an
@@ -19,7 +20,9 @@ async function dismissResolved(live: Set<string>) {
   }
 }
 
-const NONE: RequestView[] = [];
+/** `movesTo`: the Room that its card or Folder goes to. */
+export type MovingRequest = RequestView & { readonly movesTo?: string };
+const NONE: MovingRequest[] = [];
 
 export function useIdentity(
   enabled: boolean,
@@ -59,8 +62,15 @@ export function useIdentity(
 
   const current =
     state instanceof Identity && (!active || (viewer && state.account.member !== viewer)) ? "offline" : state;
-  const [badge, setBadge] = useState<{ client: Identity; live: RequestView[] } | null>(null);
+  const [badge, setBadge] = useState<{
+    client: Identity;
+    live: MovingRequest[];
+    mine: MovingRequest[];
+    asked: RequestView[];
+  } | null>(null);
   const requests = badge?.client === current ? badge.live : NONE;
+  const mine = badge?.client === current ? badge.mine : NONE;
+  const asked = badge?.client === current ? badge.asked : NONE;
   const pending = requests.map((item) => item.id);
   const [dismissed, dismiss] = useState<string[]>([]);
   useEffect(() => {
@@ -75,23 +85,24 @@ export function useIdentity(
     const update = async () => {
       const token = ++version;
       try {
-        const { requests } = await current.load();
+        const { requests: all, moves } = await current.load();
         if (token !== version) return;
-        operations.update(requests);
+        operations.update(all);
+        const requests = all.map((item): MovingRequest => {
+          const movesTo = moves[item.id];
+          return typeof movesTo === "string" ? { ...item, movesTo } : item;
+        });
         const now = Date.now();
-        const live = requests.filter(
-          (item) =>
-            item.state === "pending" &&
-            item.expiresAt > now &&
-            item.rows.some((row) => row.actions.length && !row.answered),
-        );
+        const open = requests.filter((item) => item.state === "pending" && item.expiresAt > now);
+        const live = open.filter((item) => item.rows.some((row) => row.actions.length && !row.answered));
         const ids = live.map((item) => item.id);
-        setBadge({ client: current, live });
+        const mine = open.filter((item) => item.caller === viewer);
+        setBadge({ client: current, live, mine, asked: askedBy(viewer, all, now) });
         void dismissResolved(new Set(ids)).catch(() => {});
         dismiss((ids) => ids.filter((id) => live.some((item) => item.id === id)));
         clearTimeout(timer);
-        if (live.length)
-          timer = setTimeout(unseen.run, Math.min(...live.map((item) => item.expiresAt - now)));
+        const ends = [...live, ...mine].map((item) => item.expiresAt - now);
+        if (ends.length) timer = setTimeout(unseen.run, Math.min(...ends));
       } catch {
         if (token === version) clear();
       }
@@ -128,6 +139,10 @@ export function useIdentity(
     state: current,
     /** Those that this person can answer now. */
     requests,
+    /** Those that this person made. */
+    mine,
+    /** Those of this person that wait for others, or for this person to send them again. */
+    asked,
     pending,
     count: current instanceof Identity ? pending.length : 0,
     announce: current instanceof Identity && pending.some((id) => !dismissed.includes(id)),

@@ -34,6 +34,8 @@ For an existing installation, run `systemctl --user daemon-reload` and `kitshn s
 4. On the target, run `kitshn status`. On Linux or macOS, use `~/.local/bin/kitshn` if the shell cannot find it. On Windows, open a new PowerShell window.
 5. Wait for **Agent connected**. Open the machine and select **Check again** to check the Session relay from this browser. For terminal access, run `kitshn connection box` from the intended client. Replace `box` with the machine name or Card ID.
 
+**An agent that guides a person through this** shows the progress as a short checklist. In a chat that renders HTML, use Kitshn cards with warm white backgrounds, dark outlines, small offset shadows, yellow primary buttons and selectable commands. Never show credentials.
+
 The map command includes all install steps. With an existing daemon binary, `kitshn join <code> --server <address>` only registers the machine. Then run `kitshn service install` and `kitshn skill install` as the same user.
 
 ### What stays on the machine
@@ -74,6 +76,8 @@ The second host needs one separate Access path application with an unconditional
 
 ### Connect an external app
 
+This connects an app to T3 on a machine. To connect an app to kitshn itself, see [Connect an app](connected-apps.md).
+
 Use the MCP OAuth address in a compatible app. Sign in to T3. Kitshn shows the client name, the domain that receives the OAuth response and the entry Card. The app supplies its name. Check the domain before you continue.
 
 1. Select the destination Cards. Select the entry Card only if you want to share its own threads too.
@@ -106,6 +110,7 @@ A machine updates itself, but only while nothing is open there. Until then its c
 - **Large answers get lost in its tunnel** means that the pages of the machine stay empty from outside, although everything runs. A VPN on the machine can do that. kitshn asks for a large answer through the tunnel every five minutes, and soon after the machine wakes or changes its network. If three in a row get lost while small ones pass, it changes the protocol of the tunnel from QUIC to HTTP/2 and says when. Open terminals and pages of the machine are away for a moment. The usual protocol comes back when the machine starts again or changes its network.
 - A call from one machine to an app on another ends with `504` after about 20 seconds when that machine gives no answer through Cloudflare at all. An app that only takes its time is not cut.
 
+- **A backup or a restore stopped in the middle**, and the machine cannot read its note any more. kitshn does not guess: Health and your phone say what to look at and which file in the data folder of kitshn to delete then.
 - **The disk is nearly full** when less than 10 % is free. Health says so before a deploy fails for it, and takes it back once 15 % are free again. kitshn removes old build cache itself, but only where Docker runs without root in the account of kitshn. Elsewhere, look at `docker system df` on the machine.
 
 A short wait is no news. Health names an update after 24 hours and the one connection after an hour.

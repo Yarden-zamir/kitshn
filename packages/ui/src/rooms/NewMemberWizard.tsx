@@ -43,7 +43,8 @@ import { parseGithubRepo } from "./github-repo.ts";
 import { gateOptionsOf, kernelGate, wireTargetDiff, worstGate, type Gate } from "./impact.ts";
 import { InviteShown } from "./InviteShown.tsx";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
-import { canJoin, LEVEL_MARK, cardsInside, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
+import { canApprove, canJoin, LEVEL_MARK, cardsInside, mapRooms, memberRoomCounts } from "./model.ts";
+import { lifetime, limits } from "./sharing.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore } from "./store.ts";
 import { reachedTargets, signInCandidates } from "./who-model.ts";
@@ -54,23 +55,16 @@ import {
   LEVEL_OPTIONS,
   OpsField,
   passkeyHelps,
+  type NewShare,
 } from "./WireEditor.tsx";
 import "./new-member-wizard.css";
 import { plural } from "../lib/format.ts";
 
 export type WizardKind = "person" | "identity" | "set" | "device" | "repo" | "token" | "place";
-type Expiry = (typeof EXPIRY_PRESETS)[number]["value"];
 
-export interface DraftWire {
+export interface DraftWire extends NewShare {
   /** A local React key. */
   readonly id: string;
-  readonly target: Target;
-  readonly level: Level;
-  /** Empty: the full level. */
-  readonly ops: readonly string[];
-  readonly needsPasskey: boolean;
-  readonly asks: MemberId | null;
-  readonly expiry: Expiry;
 }
 
 export interface NewMemberWizardProps {
@@ -81,10 +75,8 @@ export interface NewMemberWizardProps {
   readonly devices: DevicesSource;
   /** Skips step 1 and opens step 2 for that kind. Back still returns to step 1. */
   readonly initialKind?: WizardKind | undefined;
-  /** Pre-fills one draft Wire in step 3, such as from the Access Matrix of a Room or card. */
-  readonly initialTarget?: Target | undefined;
-  /** The level of `initialTarget`. Defaults to `view`. */
-  readonly initialLevel?: Level | undefined;
+  /** The first draft Wire of step 3, as somebody chose it in the Wire editor of a Room or card. */
+  readonly initialShare?: NewShare | undefined;
   /** Members that a new group starts with. */
   readonly initialMemberIds?: readonly MemberId[] | undefined;
   /**
@@ -105,8 +97,7 @@ export interface NewMemberWizardProps {
  */
 export interface NewMemberLaunch {
   readonly initialKind?: WizardKind;
-  readonly initialTarget?: Target;
-  readonly initialLevel?: Level;
+  readonly initialShare?: NewShare;
   readonly initialMemberIds?: readonly MemberId[];
   readonly addToSetId?: MemberId;
   readonly onCreated?: (memberId: MemberId) => void;
@@ -224,20 +215,22 @@ const setsHolding = (graph: Graph, memberId: MemberId): SetMember[] =>
 const leavesOfAll = (graph: Graph, ids: Iterable<MemberId>) =>
   new Set([...ids].flatMap((id) => (graph.members.has(id) ? [...leavesOf(graph, id)] : [])));
 
-const endsAtOf = (expiry: Expiry, now: number) => {
+const endsAtOf = ({ expiry, end }: NewShare, now: number) => {
+  if (expiry === "custom") return end;
   const ms = EXPIRY_PRESETS.find((preset) => preset.value === expiry)?.ms ?? null;
   return ms === null ? null : now + ms;
 };
 
 let draftSeq = 0;
-const newDraft = (target: Target, level: Level): DraftWire => ({
-  id: `draft-${(draftSeq += 1)}`,
+const draftOf = (share: NewShare): DraftWire => ({ ...share, id: `draft-${(draftSeq += 1)}` });
+export const newShare = (target: Target, level: Level = "view"): NewShare => ({
   target,
   level,
   ops: [],
   needsPasskey: false,
   asks: null,
   expiry: "permanent",
+  end: null,
 });
 
 export function NewMemberWizard(props: NewMemberWizardProps) {
@@ -262,7 +255,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   );
   const mySets = setsHolding(graph, snapshot.viewer);
   const [groupMode, setGroupMode] = useState<"existing" | "new">(
-    props.initialTarget === undefined && sets.length > 0 ? "existing" : "new",
+    props.initialShare === undefined && sets.length > 0 ? "existing" : "new",
   );
   const [existingSetId, setExistingSetId] = useState<MemberId | null>(
     mySets.length === 1 ? (mySets[0]?.id ?? null) : null,
@@ -270,7 +263,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   const [groupName, setGroupName] = useState("");
   const [groupNameEdited, setGroupNameEdited] = useState(false);
   const [drafts, setDrafts] = useState<readonly DraftWire[]>(() =>
-    props.initialTarget ? [newDraft(props.initialTarget, props.initialLevel ?? "view")] : [],
+    props.initialShare ? [draftOf(props.initialShare)] : [],
   );
   const [openOptions, setOpenOptions] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -413,7 +406,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       ops: draft.ops.length === 0 ? null : draft.ops,
       needsPasskey: draft.needsPasskey && passkeyOk,
       asks: draft.asks,
-      endsAt: endsAtOf(draft.expiry, at),
+      endsAt: endsAtOf(draft, at),
     }),
   });
   const preview = (() => {
@@ -584,8 +577,8 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   };
 
   const targetPill =
-    props.initialTarget === undefined ? null : (
-      <Tag tone="plain">{`For ${targetLabel(graph, props.initialTarget)} · ${LEVEL_MARK[props.initialLevel ?? "view"]}`}</Tag>
+    props.initialShare === undefined ? null : (
+      <Tag tone="plain">{`For ${targetLabel(graph, props.initialShare.target)} · ${LEVEL_MARK[props.initialShare.level]}`}</Tag>
     );
 
   const heading =
@@ -619,7 +612,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     if (step === "details") {
       const next = (
         <Button variant="primary" type="submit" form={formId} disabled={!detailsReady}>
-          {isDevice && existing && props.initialTarget === undefined
+          {isDevice && existing && props.initialShare === undefined
             ? "Next: Add access →"
             : "Next: Grant access →"}
           {drafts.length > 0 && <span className="badge">{drafts.length}</span>}
@@ -636,7 +629,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
             {next}
           </>
         );
-      if (existing && props.initialTarget === undefined)
+      if (existing && props.initialShare === undefined)
         return (
           <>
             {back("kind")}
@@ -684,9 +677,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
         {back("details")}
         {drafts.length > 0 &&
           (createdId !== null && !isDevice ? (
-            <Button disabled={sending !== null} onClick={close}>
-              Close
-            </Button>
+            <Button onClick={close}>Close</Button>
           ) : (
             <Button disabled={sending !== null || paused} onClick={() => void create(false)}>
               Skip access
@@ -712,6 +703,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     <Dialog
       open
       className="member-wizard"
+      busy={sending !== null}
       onClose={close}
       heading={heading}
       headerActions={
@@ -1042,7 +1034,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
               onSearch={setTargetSearch}
               taken={new Set(drafts.map((draft) => targetKey(draft.target)))}
               onPick={(target) => {
-                setDrafts([...drafts, newDraft(target, "view")]);
+                setDrafts([...drafts, draftOf(newShare(target))]);
                 setAdding(false);
                 setTargetSearch("");
               }}
@@ -1339,14 +1331,15 @@ function DraftRow(props: {
   const { graph, draft, passkeyOk } = props;
   const label = targetLabel(graph, draft.target);
   const approvers = [...graph.members.values()]
-    .filter((member) => member.id !== EVERYONE_MEMBER_ID && canJoin(member))
+    .filter((member) => member.id !== EVERYONE_MEMBER_ID && canApprove(member))
     .sort((a, b) => a.name.localeCompare(b.name));
-  const summary = [
-    ...(draft.expiry === "permanent" ? [] : [draft.expiry]),
-    ...(draft.asks === null ? [] : [`asks ${graph.members.get(draft.asks)?.name ?? draft.asks}`]),
-    ...(draft.needsPasskey && passkeyOk ? ["key"] : []),
-    ...(draft.ops.length === 0 ? [] : [opsLabel(draft.ops)]),
-  ];
+  const until = draft.end === null ? [] : [{ value: "custom" as const, label: lifetime(draft.end) }];
+  const expiry = [...EXPIRY_OPTIONS, ...until].find(({ value }) => value === draft.expiry);
+  const conditions = limits(graph, {
+    ops: draft.ops.length === 0 ? null : draft.ops,
+    asks: draft.asks,
+    needsPasskey: draft.needsPasskey && passkeyOk,
+  });
   return (
     <li className="nmw-draft" aria-label={`Wire on ${label}`}>
       <div className="nmw-draft-row">
@@ -1361,22 +1354,24 @@ function DraftRow(props: {
         />
         <Button size="sm" aria-expanded={props.open} onClick={props.onToggle}>
           Options ▾
-          {summary.map((each) => (
-            <span key={each} className="chip-tag">
-              {each}
-            </span>
-          ))}
+          {expiry && expiry.value !== "permanent" && <span className="chip-tag">{expiry.label}</span>}
         </Button>
         <Button size="sm" icon aria-label={`Remove the Wire on ${label}`} onClick={props.onRemove}>
           ✕
         </Button>
       </div>
+      {conditions !== "" && <p className="nmw-limits">{conditions}</p>}
+      {draft.needsPasskey && !passkeyOk && (
+        <p className="matrix-alert" role="alert">
+          Only a person can prove a passkey, so this Wire asks for none.
+        </p>
+      )}
       {props.open && (
         <div className="nmw-options">
           <span className="label">Expiry</span>
           <Segmented
             label="Expiry"
-            options={EXPIRY_OPTIONS}
+            options={[...EXPIRY_OPTIONS, ...until]}
             value={draft.expiry}
             onChange={(expiry) => props.onChange({ ...draft, expiry })}
           />

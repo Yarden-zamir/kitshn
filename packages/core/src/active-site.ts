@@ -20,10 +20,11 @@ import {
 } from "./client.ts";
 import { hasActiveFeatures, type ACTIVE_FEATURES } from "./active-features.ts";
 import { siteContactProblem } from "./signed-in.ts";
+import { MAX_VISITOR_LIMIT } from "./visitor-limits.ts";
 import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
 import { kernelOps } from "./ops.ts";
 import { Schema } from "effect";
-import { validFallback } from "./paths.ts";
+import { UPLOADS_DIR, validFallback } from "./paths.ts";
 import { MAX_UPLOAD_BYTES } from "./size.ts";
 import { capabilityConfig, secretReadOp, workloadDriver, type CardCapabilities } from "./card.ts";
 import { capabilityWrittenBy, rulesOf as capabilityRules } from "./capability-rules.ts";
@@ -41,8 +42,6 @@ export const SiteSpaSchema = Schema.Union([
 
 /** Every runtime route lives below this prefix. No file of a release may start with it. */
 export const ACTIVE_PREFIX = "/_kitshn/";
-/** The same prefix as a relative upload path. */
-export const RESERVED_UPLOAD_PREFIX = "_kitshn/";
 /** The path of the plain login app of a Site (`siteLogins`). */
 export const LOGIN_PATH = `${ACTIVE_PREFIX}login`;
 /**
@@ -150,14 +149,6 @@ export const DEFAULT_MAX_ATTEMPTS = 10;
 export const MAX_MAX_ATTEMPTS = 50;
 /** The rate limit of a hook that sets none, on a site where `everyone` holds `use`. A private site has none. */
 export const DEFAULT_PUBLIC_RATE_LIMIT = { max: 30, windowSec: 60 } as const;
-/**
- * `access/signed-in`: the writes of one UTC day on one Site by everybody with no Member. Anyone can make an email, so
- * the total holds a flood to about a quarter of the 100,000 rows that the free plan writes a day (`v3-active-site.test.ts`
- * measures a write). Members do not count.
- */
-export const MAX_SIGNED_IN_WRITES_PER_DAY = 2_000;
-/** The part of that day that one of them gets, so that one busy person leaves room for the others. */
-export const MAX_SIGNED_IN_WRITES_PER_PERSON = 200;
 /** All visitors together may call one hook this many times its per-visitor limit in a window. */
 export const HOOK_TOTAL_FACTOR = 10;
 /** The op names that the rule checks for the grant of a hook, so a Wire with an op list can leave hooks out. */
@@ -229,7 +220,10 @@ export const HookConfigSchema = Schema.Struct({
   /** `sync` (default) answers with the target's answer and writes nothing; `queue` stores the call and retries it. */
   delivery: Schema.optionalKey(Schema.Literals(["sync", "queue"])),
   maxAttempts: Schema.optionalKey(Count(MAX_MAX_ATTEMPTS)),
-  /** Calls per visitor in a window. Missing: `DEFAULT_PUBLIC_RATE_LIMIT` when `everyone` holds `use`, else none. */
+  /**
+   * Calls per visitor in a window. Missing: `DEFAULT_PUBLIC_RATE_LIMIT` for a Member when `everyone` holds `use`, else
+   * none. Whoever is no Member has `visitorLimits` then.
+   */
   rateLimit: Schema.optionalKey(RateLimitSchema),
   maxBodyBytes: Schema.optionalKey(Count(MAX_HOOK_BODY_BYTES)),
   /** Cloudflare Turnstile: the secret key lives in a secret of a card. */
@@ -286,8 +280,6 @@ export const DEFAULT_LIST_LIMIT = 50;
 export { MAX_UPLOAD_BYTES };
 /** Maximum UTF-8 byte size for `site.export` and `site.import` snapshots. */
 export const MAX_EXPORT_BYTES = 16 * 1024 * 1024;
-/** The R2 folder of the uploads of a site card, below its own prefix `files/<cardId>/`. Static uploads may not use it. */
-export const UPLOADS_DIR = "_uploads/";
 /** The query parameter that names the caller's principal id; a query may not declare it. */
 export const ME_PARAM = "me";
 
@@ -1047,6 +1039,8 @@ const SiteContact = Schema.String.check(
   }),
 );
 
+const VisitorLimitSchema = Schema.Union([Schema.Literal(false), Count(MAX_VISITOR_LIMIT)]);
+
 /** The optional `active` key of a `site` card body. A missing key, or every feature off, is a plain static site. */
 export const ActiveConfigSchema = Schema.Struct({
   /** One shared JSON document at `/_kitshn/state`. */
@@ -1107,8 +1101,23 @@ export const ActiveConfigSchema = Schema.Struct({
   ),
   /** `access/signed-in`: an email address or an https link for a person who finds sign-in closed. It turns nothing on. */
   contact: Schema.optionalKey(SiteContact),
+  /** What a preview has not, because it names another card: `hook:contact`, with that card and what it does there. kitshn writes it. */
+  leftOut: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Struct({ cardId: CardIdSchema, op: Schema.String })),
+  ),
+  /** How much people who are no Members can write. A missing value is that of `DEFAULT_VISITOR_LIMITS`. */
+  visitorLimits: Schema.optionalKey(
+    Schema.Struct({
+      perMinute: Schema.optionalKey(VisitorLimitSchema),
+      perDay: Schema.optionalKey(VisitorLimitSchema),
+      perVisitorPerDay: Schema.optionalKey(VisitorLimitSchema),
+    }),
+  ),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
+const { leftOut: _leftOut, ...recipeFields } = ActiveConfigSchema.fields;
+/** What a recipe and a call can say. */
+export const RECIPE_ACTIVE_FIELDS = recipeFields;
 export function siteIndexes(active: ActiveConfig): SiteIndex[] {
   return Object.entries(active.collections ?? {}).flatMap(([collection, config]) =>
     (config.compoundIndexes ?? []).map((index) => ({ ...index, collection })),
@@ -1149,8 +1158,13 @@ export const SITE_MOVE_PATH = `${SITE_CALLS_PATH}/move/`;
 export const SITE_FILE_KEY = "x-kitshn-file-key";
 /** The MD5 of such a file in hex, as the storage of kitshn knows it. */
 export const SITE_FILE_MD5 = "x-kitshn-md5";
-/** The request of the visitor (`SiteCall`) as base64 of JSON. Its body is the body of the call. */
-export const SITE_CALL_HEADER = "x-kitshn-site-call";
+/**
+ * The request of the visitor (`SiteCall`) as base64 of JSON. Its body is the body of the call. It carries a login, so its
+ * name says `token`: tools that hide credentials go by the name.
+ */
+export const SITE_CALL_HEADER = "x-kitshn-site-call-token";
+/** The same header of a machine from before that name. */
+export const OLD_SITE_CALL_HEADER = "x-kitshn-site-call";
 /** On each answer of a Site: anything without it (Access, a daily limit, an older kitshn) is no answer to a visitor. */
 export const SITE_ANSWER_HEADER = "x-kitshn-site-answer";
 export interface SiteCall {
@@ -1508,6 +1522,28 @@ export const MAX_KEYS_PER_SCOPE = 500;
 /** Maximum object nesting depth of an RFC 7396 JSON Merge Patch, preventing stack overflow on pathological input. */
 export const MAX_PATCH_DEPTH = 32;
 
+/** How many arrays and objects of a value may stand inside each other. */
+export const MAX_VALUE_DEPTH = 100;
+/** The same for a whole call of an operation, which has a value of a Site some levels below its top. */
+export const MAX_INPUT_DEPTH = 128;
+
+/** Whether more than `max` arrays and objects stand inside each other. */
+export function nestsDeeper(value: unknown, max: number): boolean {
+  let level = [value];
+  for (let depth = 0; level.length > 0; depth++) {
+    const inside: unknown[] = [];
+    for (const each of level) {
+      if (typeof each !== "object" || each === null) continue;
+      if (depth === max) return true;
+      // A list directly: `Object.values` of a long one is slow in Bun.
+      for (const part of Array.isArray(each) ? each : Object.values(each))
+        if (typeof part === "object" && part !== null) inside.push(part);
+    }
+    level = inside;
+  }
+  return false;
+}
+
 export class PatchDepthError extends Error {
   constructor() {
     super(`A merge patch may be nested at most ${MAX_PATCH_DEPTH} levels deep.`);
@@ -1524,11 +1560,19 @@ export function keyProblem(key: string, scope: "shared" | "me"): string | null {
   return null;
 }
 
-/** The JSON text of a value, or a problem when it is larger than `MAX_VALUE_BYTES`. */
-export function encodeValue(value: Json): { readonly json: string } | { readonly problem: string } {
+export interface ValueProblem {
+  readonly problem: string;
+  readonly reason: "invalid" | "too-large";
+}
+
+export const depthProblem = (depth = MAX_VALUE_DEPTH) => `A value nests at most ${depth} levels.`;
+
+/** The JSON text of a value, or a problem when it is larger than `MAX_VALUE_BYTES` or nests deeper than `depth`. */
+export function encodeValue(value: Json, depth = MAX_VALUE_DEPTH): { readonly json: string } | ValueProblem {
+  if (nestsDeeper(value, depth)) return { problem: depthProblem(depth), reason: "invalid" };
   const json = JSON.stringify(value);
   if (new TextEncoder().encode(json).byteLength > MAX_VALUE_BYTES)
-    return { problem: `A value holds at most ${MAX_VALUE_BYTES} bytes of JSON.` };
+    return { problem: `A value holds at most ${MAX_VALUE_BYTES} bytes of JSON.`, reason: "too-large" };
   return { json };
 }
 
@@ -1743,18 +1787,15 @@ export type RowWriteResult =
 export function rowData(
   value: Json,
   shape?: RowShape,
-):
-  | { readonly data: JsonObject; readonly json: string }
-  | { readonly problem: string; readonly reason: "invalid" | "too-large" } {
+  depth = MAX_VALUE_DEPTH,
+): { readonly data: JsonObject; readonly json: string } | ValueProblem {
   if (!isJsonObject(value)) return { problem: "A row is a JSON object.", reason: "invalid" };
   if (shape) {
     const problem = rowShapeProblem(shape, value);
     if (problem) return { problem, reason: "invalid" };
   }
-  const encoded = encodeValue(value);
-  return "problem" in encoded
-    ? { problem: encoded.problem, reason: "too-large" }
-    : { data: value, json: encoded.json };
+  const encoded = encodeValue(value, depth);
+  return "problem" in encoded ? encoded : { data: value, json: encoded.json };
 }
 
 export interface QueryResult {
@@ -1953,8 +1994,11 @@ export interface SiteImport {
   readonly rows?: readonly SiteRow[];
 }
 
-/** Why a snapshot part cannot be imported, or null. The backend checks the same bounds as a write. */
-export function importProblem(snapshot: SiteImport): string | null {
+/**
+ * Why a snapshot part cannot be imported, or null. The backend checks the same bounds as a write. `depth`: a Site that
+ * moves brings its values as they are, also those from before a limit.
+ */
+export function importProblem(snapshot: SiteImport, depth = MAX_VALUE_DEPTH): string | null {
   if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > MAX_EXPORT_BYTES)
     return `The snapshot exceeds the ${MAX_EXPORT_BYTES} byte import limit.`;
   const keys = new Set<string>();
@@ -1967,7 +2011,7 @@ export function importProblem(snapshot: SiteImport): string | null {
     const problem =
       shared && entry.key === STATE_KEY ? null : keyProblem(entry.key, shared ? "shared" : "me");
     if (problem !== null) return `kv ${entry.key}: ${problem}`;
-    const encoded = encodeValue(entry.value);
+    const encoded = encodeValue(entry.value, depth);
     if ("problem" in encoded) return `kv ${entry.key}: ${encoded.problem}`;
     const id = `${entry.scope}\n${entry.key}`;
     if (keys.has(id)) return `kv ${entry.key} appears twice in ${entry.scope}.`;
@@ -1982,7 +2026,7 @@ export function importProblem(snapshot: SiteImport): string | null {
   for (const row of snapshot.rows ?? []) {
     if (!SLUG_PATTERN.test(row.collection)) return `The collection ${row.collection} is not a slug.`;
     if (!ROW_ID_PATTERN.test(row.id)) return `The row id ${row.id} is not valid.`;
-    const data = rowData(row.data);
+    const data = rowData(row.data, undefined, depth);
     if ("problem" in data) return `row ${row.collection}/${row.id}: ${data.problem}`;
     const id = `${row.collection}\n${row.id}`;
     if (rows.has(id)) return `The row ${row.collection}/${row.id} appears twice.`;
@@ -2090,16 +2134,10 @@ export interface ActiveSiteBackend {
   write(write: KvWrite): Promise<KvWriteResult>;
   /** Takes a WebSocket upgrade of a proven viewer and answers 101. */
   live(request: Request, viewer: LiveViewer): Promise<Response>;
-  /**
-   * Whether the day of the site holds `max` accepted writes of callers with no Member. `person`: it still has room, but
-   * this caller made `person.max` of them.
-   */
-  signedInDayFull(
-    max: number,
-    person?: { readonly id: string; readonly max: number },
-  ): Promise<boolean | "person">;
-  /** Counts one accepted write of such a caller; false once the day holds `max` of them. */
-  countSignedInWrite(max: number, person?: string): Promise<boolean>;
+  /** The accepted writes of this UTC day by callers with no Member: of all of them, and of this one. */
+  visitorDay(visitor: string): Promise<{ readonly writes: number; readonly own: number }>;
+  /** Counts one accepted write of such a caller. */
+  countVisitorWrite(visitor: string): Promise<void>;
   /**
    * Counts one call against every bucket in a fixed window, in memory. False, and nothing counted, when any bucket is
    * full.

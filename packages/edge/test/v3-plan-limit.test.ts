@@ -12,7 +12,7 @@ import { getValue, putCard } from "../src/v3/db/store.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { planReset, parseReset, PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { dailyLimit, limitResponse } from "../src/v3/plan-limit.ts";
+import { dailyLimit, limitResponse, noteRefusal, refusedSince } from "../src/v3/plan-limit.ts";
 import worker, { serveHost, createSiteCache, ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { strangerKeys, accessToken, stubAccessCerts } from "./access.ts";
 
@@ -107,6 +107,8 @@ it("returns the reset when SQL fails inside dispatch on an already running objec
     expect(response.status, await response.text()).toBe(503);
     expect(planReset(response)).not.toBeNull();
   }
+  // Health says it later, if an owner had named the paid plan.
+  await vi.waitFor(async () => expect(await refusedSince(settings.BUCKET!, 0)).not.toBeNull());
 });
 
 it("keeps the unknown receipt when SQL runs out after the handler committed", async () => {
@@ -507,4 +509,35 @@ it("wakes kitshn once a day, and again in a minute while Cloudflare still refuse
   await expect(daily(broken)).rejects.toThrow("broken");
   expect(broken).toHaveBeenCalledTimes(1);
   wait.mockRestore();
+});
+
+it("notes a refusal in R2, once an hour, and compares its age with what an owner said", async () => {
+  // Later than what the tests above noted.
+  const at = Date.now() + 365 * 24 * 60 * 60_000;
+  const notes = new Map<string, Date>();
+  let puts = 0;
+  let now = at;
+  const bucket = {
+    put: async (key: string) => {
+      puts += 1;
+      notes.set(key, new Date(now));
+    },
+    head: async (key: string) => (notes.has(key) ? { uploaded: notes.get(key)! } : null),
+  };
+  expect(await refusedSince(bucket, 0)).toBeNull();
+  for (const minutes of [0, 1, 59, 60]) await noteRefusal(bucket, (now = at + minutes * 60_000));
+  expect(puts).toBe(2);
+  expect(await refusedSince(bucket, at)).toBe(at + 60 * 60_000);
+  expect(await refusedSince(bucket, at + 60 * 60_000)).toBeNull();
+  // Without R2, or while it fails, kitshn answers as before.
+  const broken = {
+    put: () => Promise.reject(new Error("no R2")),
+    head: () => Promise.reject(new Error("no R2")),
+  };
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  await noteRefusal(broken, now + 60 * 60_000);
+  expect(await refusedSince(broken, 0)).toBeNull();
+  expect(errors).toHaveBeenCalledTimes(2);
+  errors.mockRestore();
+  expect(await refusedSince(null, 0)).toBeNull();
 });

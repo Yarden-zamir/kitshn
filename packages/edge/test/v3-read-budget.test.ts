@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest";
 import {
   type CardId,
   type MemberId,
+  CLIENT_HEADER,
+  CLIENT_VERSION,
   REQUEST_HEADER,
   EVERYONE_MEMBER_ID,
   KEEPALIVE_MS,
@@ -1126,8 +1128,11 @@ it.each(["signout", "removed", "changed", "share", "pause", "lockdown"])(
 );
 
 class AlarmInstallation extends Installation {
-  override offlineZones = true;
   backup = false;
+  constructor(...given: ConstructorParameters<typeof Installation>) {
+    super(...given);
+    this.offlineZones = true;
+  }
   protected override backupKey() {
     return this.backup ? "test-key" : null;
   }
@@ -1643,6 +1648,7 @@ async function measure(state: DurableObjectState, n: number) {
         new Request("https://kit.example.com/" + path, {
           headers: {
             ...(id ? { [REQUEST_HEADER]: id } : {}),
+            [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
             [CALLER_HEADER]: JSON.stringify(
               path === "device/machines" ? { ...owner, verifier: "token", externalId: "device" } : owner,
             ),
@@ -2389,7 +2395,7 @@ it("the daily copy reads each row of the map at most once, and writes one", () =
     const busy = await cost(Date.now() + DAY);
     const quiet = await cost(Date.now() + 2 * DAY);
     const [, size] = [...files][1]!;
-    expect(store.listCards(sql).length).toBeGreaterThanOrEqual(137);
+    expect(sql.exec("SELECT count(*) AS n FROM cards").one()["n"]).toBeGreaterThanOrEqual(137);
     expect(busy.written).toBe(1);
     expect(quiet.written).toBe(0);
     // 961 rows cost 994 reads: SQLite also counts one for each table and each kind of entry without a row.

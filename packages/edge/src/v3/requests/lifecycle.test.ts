@@ -240,21 +240,21 @@ it("requires the reserved command and rejects mutations to every binding, even a
   expect(f.count("effects")).toBe(1);
 });
 
-it.each(["person", "token", "repo", "machine", "attested", "everyone"])(
+it.each(["person", "token", "repo", "machine", "attested"])(
   "resumes exact %s retries without a login handle",
   (leaf) => {
     const f = fixture();
     const source: Origin = {
       ...origin,
       caller: leaf,
-      reference: { kind: leaf === "everyone" ? "anonymous" : "exact", binding: "origin" },
+      reference: { kind: "exact", binding: "origin" },
     };
     f.requests.create({ ...ask, origin: source }, [approval], null, 0);
     f.requests.answer(f.response(), approver, proof, 1);
     expect(() =>
       resend(
         f.requests,
-        { ...source, reference: { ...source.reference, binding: "wrong continuation or workflow" } },
+        { ...source, reference: { ...source.reference, binding: "another workflow" } },
         null,
         2,
       ),

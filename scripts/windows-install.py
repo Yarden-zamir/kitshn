@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix="Windows setup ") as directory, HTTPServ
     entry = re.sub(r'& "\$system\\curl.exe".*', 'Copy-Item -LiteralPath $file -Destination $path\n        $LASTEXITCODE = 0', entry)
     local = f"http://127.0.0.1:{server.server_port}"
     shell = shell.replace("https://api.cloudflare.com/client/v4", local)
-    shell = shell.replace("https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-edge.tar.gz", local + "/bundle")
+    shell = shell.replace("https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn-edge.tar.gz", local + "/bundle")
     (root / "install").write_text(shell, encoding="utf-8", newline="\r\n")
     (root / "entry.ps1").write_text(entry, encoding="utf-8", newline="\r\n")
     threading.Thread(target=server.serve_forever, daemon=True).start()

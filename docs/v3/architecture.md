@@ -96,6 +96,8 @@ The [compiler](../../packages/core/src/compile.ts) projects eligible grants into
 
 #### External app connections
 
+An app can connect to kitshn itself with OAuth. It then is a Member with ordinary Wires, and `/oauth/mcp` runs its calls through `runOp` ([decisions](../internals/agent-rights.md#connected-apps), [guide](../user/connected-apps.md)). The rest of this section is about an app that connects to a plugin behind a Card, such as an agent surface on a machine. Both use the same parts of the consent page.
+
 A registered plugin can submit a [proposal](../../packages/edge/src/v3/kernel/client-grants.ts) for a visitor of its own Card. The plugin keeps OAuth credentials, client registration and the browser continuation. The Worker validates the return host against that plugin's accepted tunnel and returns only the connection ID. The plugin rechecks the original browser and reads the decision before it completes OAuth.
 
 The person confirms a mode, a lifetime and explicit target Cards. The kernel checks `client.grant` on each target. Confirmation must match the previewed Cards, mode, duration and approval route. An Ask routes to a common approver. Direct consent or the final answer creates one connection Member and all scoped Wires in a single transaction. A connection Member has a separate identity under the entry machine. It cannot sign in through Access or a normal plugin attestation. Editing or deleting a consent Wire on the map retires that destination. Deleting the connection Member retires every destination. These changes require fresh consent to restore access, so Undo is unavailable.
@@ -116,11 +118,11 @@ The [kernel](../../packages/edge/src/v3/kernel/asks.ts) computes redacted effect
 
 A request shows every input of its call. Each operation gives each input a place in `shows`, next to its `ask` text: the first screen (`decides`), Details (`details`) or neither, with the reason (`leftOut`). The [places](../../packages/core/src/ask-inputs.ts) turn a value into words, quote the text of the caller and hide the values of free names. The page states what the call will do, not what the caller wrote. So an input that is left out also has words: what stays or what kitshn chooses, from the function that the call itself uses. An operation does not compile without a place for each input. [One test](../../packages/edge/src/v3/kernel/ask-shows.test.ts) walks all of them and lists each optional input that says nothing when it is left out, with the reason. See [approval/inputs](../internals/agent-rights.md#consent-and-revocation) for what this binds.
 
-A connection Ask expires with the ten-minute proposal. Other Asks expire after 24 hours. The [store](../../packages/edge/src/v3/db/store.ts) reuses a matching pending Ask before it applies the limit of ten per caller. Anonymous visitors share that limit. Each new anonymous request gets a private `continuation`. Repeat the same call with `_continuation` to claim its answer. The Ask ID alone grants nothing.
+A connection Ask expires with the ten-minute proposal. Other Asks expire after 24 hours. The [store](../../packages/edge/src/v3/db/store.ts) reuses a matching pending Ask before it applies the limit of ten per caller. Whoever did not sign in cannot ask. The Ask ID alone grants nothing.
 
 Anonymous requests, Room organization, Site releases and [new Wires that require the approver’s authority](../internals/agent-rights.md#consent-and-revocation) allow one use only. Other approvals can create timed or permanent Wires. A one-time answer can still authorize a lasting change, such as a first deploy that grants the repo control. The original approver can [revoke unchanged grants together](../internals/agent-rights.md#consent-and-revocation).
 
-Normally the caller repeats the approved request. For an [eligible detached Job](../internals/agent-rights.md#calls-and-approvals), approval starts the work. If the start remains unconfirmed, check Jobs before another attempt.
+Normally the caller repeats the approved request. The approval of a share [makes the Wires itself](../internals/agent-rights.md#consent-and-revocation). For an [eligible detached Job](../internals/agent-rights.md#calls-and-approvals), approval starts the work. If the start remains unconfirmed, check Jobs before another attempt.
 
 ### 2.4 Preview gating & secrets
 
@@ -166,7 +168,7 @@ The [schema](../../packages/edge/src/v3/db/schema.ts) defines authoritative rows
 
 A [change patch](../../packages/edge/src/v3/kernel/projections.ts) narrows which targets need updates. Unknown impact triggers a full check. The [reconciler](../../packages/edge/src/v3/reconcile/engine.ts) reports held routes separately. [Capability synchronization](../../packages/edge/src/v3/kernel/capability-sync.ts) matches the target, generation and desired version. A socket write proves dispatch only.
 
-The [event engine](../internals/events.md) stops new leases at 50,000 row writes per UTC day, including indexes. Completions and cleanup can take the count higher. The alarm wakes deferred work at the next UTC reset. Include receipts, alarms, Site storage and reads when [checking the free plan](../internals/bootstrap-and-budget.md#free-plan-budget).
+The [event engine](../internals/events.md) stops new leases at 50,000 row writes per UTC day, including indexes, or at 500,000 once an owner says that the account has the paid plan. Completions and cleanup can take the count higher. The alarm wakes deferred work at the next UTC reset. Include receipts, alarms, Site storage and reads when [checking the free plan](../internals/bootstrap-and-budget.md#free-plan-budget).
 
 ## 6. Typed `OpRegistry` & React 19 UI architecture
 

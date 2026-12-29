@@ -20,11 +20,6 @@ export const NOT_ASKED: readonly {
     ops: ops("cf-app.logs_live"),
   },
   {
-    what: "previews",
-    why: "a pull request starts them, and nobody waits there for an answer",
-    ops: ops("deploy.preview_ensure deploy.preview_remove"),
-  },
-  {
     what: "repeating what an event started for somebody else",
     why: "a run has the rights of whoever set it up, so only they start it again",
     ops: ops("deliveries.replay"),
@@ -33,11 +28,6 @@ export const NOT_ASKED: readonly {
     what: "how people approve here",
     why: "only an owner decides that",
     ops: ops("identity.set copies.* routes.configure"),
-  },
-  {
-    what: "going back in time with the data of a Site",
-    why: "a person confirms it with a passkey on the spot",
-    ops: ops("site.go_back site.undo_go_back"),
   },
 ];
 

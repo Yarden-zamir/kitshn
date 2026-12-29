@@ -60,6 +60,8 @@ const NAMES: AskNames = {
   hostnames: () => [],
   preview: () => false,
   proxies: () => [],
+  builds: () => [],
+  repository: () => ({ settings: null, also: [], hidden: 0 }),
   previousRelease: () => "20261221100000-abc1234",
   starts: () => [],
   machine: () => null,
@@ -346,6 +348,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "card.create.notes",
     "card.look_end.action",
     "cf-app.deploy.compatibilityFlags",
+    "exec.run.allowKeys",
     "exec.run.env",
     "exec.run.secrets",
     "github.dispatch.inputs",
@@ -669,7 +672,7 @@ it.each([
   expect(first.map(({ text }) => text)).toEqual([
     "Open requests and unused approvals end.",
     expect.stringMatching(/^What rests on approvals ends: /),
-    "Changes and new requests wait.",
+    "kitshn refuses changes and new requests until somebody resumes.",
     sites,
     expect.stringContaining("Nobody can ask to resume."),
   ]);

@@ -85,7 +85,8 @@ export function failedTests(log: string) {
       open.push({ test: vitest?.[1] ?? "An error outside of the tests", error: "" });
       failed.push(open.at(-1)!);
     } else if (open.length > 0) {
-      if (!/\w/.test(line)) continue;
+      // Bun shows the code around the error first.
+      if (!/\w/.test(line) || /^\d+ \|/.test(line)) continue;
       for (const each of open) each.error = line;
       open = [];
     } else if (header) [file, error] = [header[1]!, ""];
@@ -182,7 +183,7 @@ export async function runAll(
   }
   for (const { name, end } of failed) console.log(`\nThe end of ${name}:\n${end}`);
   // At a high load a failure can say more about the Mac than about the commit, in too many words to know them all. So the
-  // next machine decides, and in the end GitHub. The static checks wait for nothing, so their failure is one.
+  // next machine decides. The static checks wait for nothing, so their failure is one.
   const { load, processors } = machine();
   const busy = failed.length > 0 && load > processors && failed.every(({ name }) => name !== "static");
   const says = busy

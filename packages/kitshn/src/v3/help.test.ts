@@ -174,7 +174,7 @@ describe("errors that name the next command", () => {
     const lines = [
       `kitshn: No op ${name}.`,
       ...(says === null ? [] : [says]),
-      "Run kitshn ops to see all ops.",
+      "Run kitshn tool list to see all ops.",
     ];
     expect(err).toEqual([lines.join("\n")]);
   });

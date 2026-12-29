@@ -10,8 +10,9 @@ import type { Refusal } from "@kitshn/core";
 import type { BrowserVerifier } from "../identity/enrollment.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
-import { type Ending, randomId, type Sessions, allow, Refused, steady } from "../identity/session.ts";
-import { ASK_TTL_MS, fingerprint } from "../kernel/asks.ts";
+import { type Ending, type Sessions, allow, Refused, steady } from "../identity/session.ts";
+import { askedTooOften } from "../db/store.ts";
+import { ASK_TTL_MS } from "../kernel/asks.ts";
 import { reserveSignedCheck, validSignedCheck, verifySignedCheck } from "../plugins/signed-check.ts";
 import type {
   Actor,
@@ -80,6 +81,8 @@ export interface Kernel {
   stage(
     change: Change & {
       ready: boolean;
+      /** The request is over. */
+      closed?: boolean;
       prompts: readonly { rowId: string; nonce: string; leaves: readonly string[] }[];
     },
   ): undefined;
@@ -250,6 +253,11 @@ class Authority implements RequestAuthority {
     // Requests also previews a synthetic reservation before it has collected answer proof.
     return plan.evaluate(reservations(plan, review), answerProofsForEligibility).verdict !== "refuse";
   }
+  takenBack({ leaf, holder, at, action }: Answer) {
+    // A yes from before kitshn kept its moment stands. Its request ends within a day.
+    if (action !== "approve" || at === undefined) return false;
+    return holder !== undefined && holder === this.s.holder(leaf) && !this.s.standsSince(leaf, at);
+  }
   valid(review: Review, row: Row, answer: Answer) {
     const plan = this.plan(review);
     if (plan.actor(answer.leaf as MemberId)?.principal !== answer.principal) return false;
@@ -412,6 +420,7 @@ class Authority implements RequestAuthority {
           kind,
           label,
           answered: answer !== null,
+          ...(answer?.without && { without: answer.without }),
         })),
         ...beside,
       },
@@ -432,7 +441,7 @@ class Authority implements RequestAuthority {
     });
     if (closed) this.clear(review.id + ":answer:");
     const ready = !closed && review.rows.every((row) => row.answer !== null);
-    steady(this.kernel.stage({ ...change, prompts, ready }) === undefined);
+    steady(this.kernel.stage({ ...change, prompts, ready, closed }) === undefined);
     return undefined;
   }
 }
@@ -480,25 +489,13 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
   }
   /** For many requests in one look: what the page says of each login that sent some of them. */
   const logins = new Map<string, NonNullable<RequestView["login"]>>();
-  function bound(call: Call, continuation?: string) {
-    if (identity.memberId !== EVERYONE_MEMBER_ID) {
-      steady(!continuation);
-      return call;
-    }
-    steady(continuation && !call.command);
-    return { ...call, argsHash: fingerprint(call.argsHash, continuation) };
-  }
-  const originOf = (call: Call) =>
-    authority.source().origin(identity, s.auth.installation, bound(call, call.continuation));
+  const originOf = (call: Call) => authority.source().origin(identity, s.auth.installation, call);
   /** `repeats`: only for a request that is there already. */
   function start(call: Call, id?: string, repeats = false) {
     return s.store.transactionSync(() => {
       const { source, actor } = context();
       const now = s.now();
-      const anonymous = identity.memberId === EVERYONE_MEMBER_ID;
-      const continuation =
-        anonymous && !id && call.continuation === undefined ? randomId() : call.continuation;
-      let origin = source.origin(identity, s.auth.installation, bound(call, continuation));
+      let origin = source.origin(identity, s.auth.installation, call);
       const ref = origin.reference;
       if (ref.kind === "command") {
         const link = s.sql
@@ -514,12 +511,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
       const open = requests.pending(call.op, origin, now);
       if (open && (id === undefined || id === open.id)) ({ id, origin } = open);
       if (id === undefined) {
-        steady(call.continuation === undefined);
         id = crypto.randomUUID();
         const locator = { id, op: call.op, origin };
         const operation = kernel.operation({ ...locator, scope: source.scope });
         steady(operation);
-        const plan = source.plan(locator, operation, now);
+        const plan = source.plan(locator, { ...operation, cannotVerify: !login }, now);
         steady(plan);
         if (!plan.decision) return { state: "refused", reason: plan.refused } as const;
         if (plan.decision.verdict === "run") return { state: "direct" } as const;
@@ -527,6 +523,12 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         // Only a login of a person can verify.
         if (!login && plan.requirements.some(({ kind }) => kind === "verification"))
           return { state: "refused", reason: "verification" } as const;
+        const often = askedTooOften(s.sql, { caller: origin.caller, op: call.op, page: call.page }, now);
+        if (often) {
+          // The older deploy ends all the same, or people could approve it later.
+          if (operation.replaces) requests.replace(operation.replaces, operation.target, actor.leaf, now);
+          return { state: "often", refusal: often } as const;
+        }
         if (ref.kind === "command")
           s.sql.exec(
             "INSERT INTO command_receipts(scope,id,op,binding,accepted_at,outcome,result) VALUES(?,?,?,?,?,'unknown',NULL)",
@@ -541,11 +543,17 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         steady(kernel.reserve(locator) === undefined);
         // The request is about what was reserved, which can say more than what decided whether to ask.
         const reserved = kernel.operation({ ...locator, scope: source.scope });
-        const asked = reserved && source.plan(locator, reserved, now);
+        const asked = reserved && source.plan(locator, { ...reserved, cannotVerify: !login }, now);
         steady(asked?.decision);
         const startedBy = login ? s.starter(login.sessionRef) : auth.sentBy;
         requests.create(
-          { ...asked.ask, ...(startedBy ? { startedBy } : {}), expiresAt: now + ASK_TTL_MS },
+          {
+            ...asked.ask,
+            ...(reserved?.spec.client ? { until: reserved.spec.client.expiresAt } : {}),
+            ...(startedBy ? { startedBy } : {}),
+            ...(call.page === undefined ? {} : { page: call.page }),
+            expiresAt: now + ASK_TTL_MS,
+          },
           asked.requirements,
           login,
           now,
@@ -579,7 +587,6 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
         ...result,
         /** Whether the request ID of this command finds the request. */
         named: ref.kind === "command" && canonicalJson(origin.reference) === canonicalJson(ref),
-        ...(continuation && result.state === "pending" ? { continuation } : {}),
       };
     });
   }
@@ -701,9 +708,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     waits: (call: Call) => requests.pending(call.op, originOf(call), s.now()) !== null,
     /** The request on which exactly this call ran within a day, if its people could still approve it. */
     ran(call: Call) {
-      const id = requests.ran(call.op, originOf(call), s.now() - 24 * 60 * 60 * 1000);
+      const id = this.used(call);
       return id !== null && requests.holds(id, s.now()) ? id : null;
     },
+    /** The same, whoever could approve it now. A share changes who can. */
+    used: (call: Call) => requests.ran(call.op, originOf(call), s.now() - 24 * 60 * 60 * 1000),
     issueProof,
     take: (id: string) => requests.take(id, s.now()),
     submitProof,
@@ -797,6 +806,9 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
   return {
     readers: (...call: Parameters<ReturnType<typeof index>["readers"]>) =>
       kernel.enabled() === true ? authority.source().readers(...call) : null,
+    givers: (...call: Parameters<ReturnType<typeof index>["givers"]>) =>
+      kernel.enabled() === true ? authority.source().givers(...call) : [],
+    owners: (now: number) => (kernel.enabled() === true ? authority.source().owners(now) : []),
     verifies: (...call: Parameters<ReturnType<typeof index>["verifies"]>) =>
       kernel.enabled() === true && authority.source().verifies(...call),
     nextDue: () => (kernel.enabled() === true ? requests.nextDue() : null),

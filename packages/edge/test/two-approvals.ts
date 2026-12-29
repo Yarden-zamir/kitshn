@@ -2,6 +2,8 @@
 // share that needs both `owner` and `jo`, and the calls that they make.
 import { noteOutside, TAIL_MS } from "../src/v3/kernel/openers.ts";
 import {
+  CLIENT_HEADER,
+  CLIENT_VERSION,
   type JsonObject,
   KITSHN_ROOM_ID,
   type MemberId,
@@ -21,15 +23,17 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
+import { getMeta, putCard, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { beginProjectionDrain, externalFacts } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { linkedFor } from "../src/v3/kernel/state.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { type Holds, type RunsOn, allOf } from "../src/v3/kernel/passes.ts";
 import type { EventEngine } from "../src/v3/kernel/pubsub.ts";
+import { readsAddresses } from "../src/v3/kernel/shown-members.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { runWebhook } from "../src/v3/kernel/schedules.ts";
 import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
@@ -75,9 +79,28 @@ export type Answer = {
   error?: { code: string; message: string };
 };
 
+/**
+ * Everybody here has an address in their name, as a guest who became a Member. So each test of several approvals also
+ * proves `state/addresses` for every answer and page that it reads.
+ */
+const MARK = "@marked.example";
+async function unmarked(sql: SqlStorage, who: string, path: string, response: Response) {
+  if (!response.headers.get("content-type")?.includes("json")) return response;
+  const text = await response.text();
+  const others = [...text.matchAll(/([\w-]{1,40})@marked\.example|\b(owner|jo|kim)@example\.com/g)].filter(
+    ([, name, login]) => (name ?? login) !== who,
+  );
+  if (others.length > 0 && !readsAddresses(loadGraph(sql), who as MemberId, Date.now()))
+    throw new Error(
+      `${who} reads an address in ${path}: ${text.slice(Math.max(0, others[0]!.index - 160), others[0]!.index + 40)}`,
+    );
+  // A person sends the review of a share back as it is.
+  return new Response(path.includes("/sharing/") ? text : text.replaceAll(MARK, ""), response);
+}
+
 export type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-export async function fixture(state: DurableObjectState) {
+export async function fixture(state: DurableObjectState, mark = MARK) {
   stubAccessCerts();
   vi.spyOn(console, "error").mockImplementation(() => {});
   // Only `advance` moves the clock, so a slow computer never uses up the time that a test leaves.
@@ -88,8 +111,15 @@ export async function fixture(state: DurableObjectState) {
   beginProjectionDrain(sql, 0, true);
   putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   for (const id of ["owner", "jo", "kim"])
-    putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
-  putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
+    putMember(sql, {
+      kind: "leaf",
+      id,
+      verifier: "person",
+      externalId: id + "@example.com",
+      body: { name: id + mark },
+    });
+  const botName = { name: "bot" + mark };
+  putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: botName });
   putMember(sql, {
     kind: "leaf",
     id: "shop",
@@ -109,11 +139,30 @@ export async function fixture(state: DurableObjectState) {
   const plain = { ...full, asks: null, needsPasskey: false };
   putWire(sql, { ...plain, id: "admin", targetId: KITSHN_ROOM_ID, who: "owner" });
   putWire(sql, { ...plain, id: "jo", targetId: "garden", who: "jo" });
+  let on = true;
   /** `late`: kitshn knows only after it read the login settings that a passkey can count. */
-  const flags = { enabled: true, passkeys: true, late: false };
+  const flags = {
+    passkeys: true,
+    late: false,
+    get enabled() {
+      return on;
+    },
+    /** As an owner does it, so everything that reads the switch sees it too. */
+    set enabled(next: boolean) {
+      const state = next ? "on" : "off";
+      const stored = JSON.parse(getMeta(sql, IDENTITY_SWITCH_KEY) ?? "{}") as { state?: string };
+      if (stored.state !== state) putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state }));
+      on = next;
+    },
+  };
+  /** Whom a message about a request goes to. */
+  const told: string[] = [];
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
-    stage: () => undefined,
+    stage: ({ prompts }) => {
+      for (const { leaves } of prompts) told.push(...leaves);
+      return undefined;
+    },
     sharing: { extendedWrites: () => true, changed: () => undefined },
     allowed: () => true,
     // A provider that is there for the first look at the shares, and gone for the request itself.
@@ -183,7 +232,7 @@ export async function fixture(state: DurableObjectState) {
         brought: (caller, events) => this.brought(caller, events),
         noteBrought: (request, events) => this.noteBrought(request, events),
         landStart: (job) => this.landWorker(job),
-        nameOf: (member) => member,
+        nameOf: this.publicName,
       });
       const repoPlugin = githubPlugin({
         verify: { audiences: [origin], ownerIds: ["7"] },
@@ -194,7 +243,9 @@ export async function fixture(state: DurableObjectState) {
             github.onResolve?.();
             return { repo, repoId: "42", private: true, defaultBranch: "main" };
           },
+          repoOfId: async (repoId: string) => ({ repo: "acme/shop", repoId, defaultBranch: "main" }),
         } as never,
+        linked: (viewer) => linkedFor(loadGraph(sql), viewer, Date.now()),
         linkRepo: (id, data, who) => this.linkRepo(id, data, who),
         verifierOf: () => "token",
         recordChange: () => "change",
@@ -340,34 +391,62 @@ export async function fixture(state: DurableObjectState) {
   let map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   const post = async (who: string, path: string, body: BodyInit, headers: Record<string, string> = {}) =>
-    worker.fetch(
-      new Request(origin + path, {
-        method: "POST",
-        body,
-        headers: {
-          "content-type": "application/json",
-          "cf-access-jwt-assertion": await accessToken(
-            "admin",
-            who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" },
-            {
-              issuedAt: Math.floor(Date.now() / 1000),
-              expiresAt: Math.floor(Date.now() / 1000) + 300,
-            },
-          ),
-          // The CLI makes a new one for each call.
-          "x-kitshn-request-id": crypto.randomUUID(),
-          ...headers,
-        },
-      }),
-      bindings,
+    unmarked(
+      sql,
+      who,
+      path,
+      await worker.fetch(
+        new Request(origin + path, {
+          method: "POST",
+          body,
+          headers: {
+            "content-type": "application/json",
+            "cf-access-jwt-assertion": await accessToken(
+              "admin",
+              who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" },
+              {
+                issuedAt: Math.floor(Date.now() / 1000),
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              },
+            ),
+            // The CLI makes a new one for each call.
+            "x-kitshn-request-id": crypto.randomUUID(),
+            ...headers,
+          },
+        }),
+        bindings,
+      ),
     );
   /** The page of a request to one person. */
   const page = async (who: string, id: string) => {
-    const login = await accessToken("admin", { email: who + "@example.com" });
-    const headers = { "cf-access-jwt-assertion": login };
-    return worker.fetch(new Request(`${origin}/api/asks/${id}`, { headers }), bindings);
+    const as = who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" };
+    const headers = { "cf-access-jwt-assertion": await accessToken("admin", as) };
+    const path = "/api/asks/" + id;
+    return unmarked(sql, who, path, await worker.fetch(new Request(origin + path, { headers }), bindings));
   };
-  const op = async (who: string, name: string, input: unknown, body?: string) =>
+  const op = async (who: string, name: string, input: unknown, body?: string): Promise<Answer> => {
+    const answered = name === "ask.answer" ? await answersNew(who, input as OldAnswer) : null;
+    return answered ?? send(who, name, input, body);
+  };
+  /**
+   * A test about one approver says yes as the old page did. Where combined approvals are on, the request is a new one,
+   * and the page of a login answers it. null: it is an old one, from before they were on.
+   */
+  type OldAnswer = { readonly askId: string; readonly answer: string };
+  const answersNew = async (who: string, { askId, answer }: OldAnswer): Promise<Answer | null> => {
+    const isNew = sql.exec("SELECT 1 FROM request_parents WHERE id=?", askId).toArray().length > 0;
+    if (!isNew || !["approve", "deny"].includes(answer)) return null;
+    const row = (await view(who, askId))?.rows.find(({ actions }) => actions.includes(answer as never));
+    if (!row) return { ok: false, error: { code: "refused", message: "Not for them." } };
+    const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: answer };
+    const said = await identity<{ accepted?: true; error?: { reason: string } }>(who, "respond", {
+      response,
+    });
+    return said.accepted
+      ? { ok: true, data: {} }
+      : { ok: false, error: { code: "refused", message: said.error?.reason ?? "" } };
+  };
+  const send = async (who: string, name: string, input: unknown, body?: string) =>
     (
       await post(
         who,
@@ -412,7 +491,7 @@ export async function fixture(state: DurableObjectState) {
       state.storage,
       {
         revision: identitySnapshot(sql).revision,
-        wires: wires.map((wire) => ({ ...full, who: "bot", ...wire }) as never),
+        wires: wires.map((wire) => ("delete" in wire ? wire : { ...full, who: "bot", ...wire }) as never),
       },
       { extendedWrites: true, supported: () => true, authorize: () => true },
     );
@@ -429,7 +508,10 @@ export async function fixture(state: DurableObjectState) {
   async function identity<T>(who: string, path: string, body: unknown) {
     if (!logins.has(who)) {
       const login = await post(who, "/api/identity/capabilities", JSON.stringify({ version: 1 }));
-      logins.set(who, { "Kitshn-Login": (await login.json<{ handle: string }>()).handle });
+      logins.set(who, {
+        "Kitshn-Login": (await login.json<{ handle: string }>()).handle,
+        [CLIENT_HEADER]: `cli/${CLIENT_VERSION}`,
+      });
     }
     const response = await post(who, "/api/identity/" + path, JSON.stringify(body), logins.get(who));
     return response.json<T>();
@@ -439,11 +521,21 @@ export async function fixture(state: DurableObjectState) {
       (each) => each.id === id,
     );
   async function approve(who: string, id: string | undefined) {
+    // Nobody says yes in the millisecond of the request, and kitshn often sends its call again only then.
+    vi.setSystemTime(Date.now() + 1500);
     const seen = (await view(who, id!))!;
     const row = seen.rows.find((each) => each.actions.includes("approve"))!;
     const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
     return identity(who, "respond", { response });
   }
+  /** Everybody whom this request asks says yes at the same moment. */
+  const everybody = async (id: string | undefined) => {
+    const asked = [];
+    for (const who of ["owner", "jo"])
+      if ((await view(who, id!))?.rows.some(({ actions }) => actions.includes("approve"))) asked.push(who);
+    expect(asked, id).not.toEqual([]);
+    await Promise.all(asked.map((who) => approve(who, id)));
+  };
   const manifest = (files = FILES) => manifestOf(files, { hostnames: [] });
   const deploy = async (files = FILES, requestId?: string, who = "bot") =>
     op(who, "release.deploy", {
@@ -620,6 +712,7 @@ export async function fixture(state: DurableObjectState) {
   return {
     as,
     sql,
+    told,
     flags,
     workers,
     sites,
@@ -633,6 +726,18 @@ export async function fixture(state: DurableObjectState) {
       (machine.sessions as unknown as { holds: Holds }).holds(typeof on === "string" ? allOf(on) : on, at),
     awake,
     unguarded,
+    /** "Approve once", where a yes could last. */
+    approveOnce: async (who: string, askId: string) => {
+      const row = (await view(who, askId))!.rows.find(({ actions }) => actions.includes("approve"))!;
+      const response = {
+        requestId: askId,
+        rowId: row.id,
+        nonce: row.nonce,
+        action: "approve",
+        without: "shares",
+      };
+      expect(await identity(who, "respond", { response })).toEqual({ accepted: true });
+    },
     shareAll,
     trust,
     identity,
@@ -774,26 +879,20 @@ export async function fixture(state: DurableObjectState) {
     deploy,
     upload,
     activate,
+    everybody,
     /** Asks, and everybody approves at the same moment. */
     approved: async (files = FILES, requestId?: string) => {
-      const { askId, identityRequest } = await deploy(files, requestId);
-      if (identityRequest) await Promise.all(["owner", "jo"].map((who) => approve(who, askId)));
-      else
-        expect(
-          await op("owner", "ask.answer", {
-            askId,
-            answer: "approve",
-            duration: "once",
-            targetScope: "card",
-            opScope: "op",
-          }),
-        ).toMatchObject({ ok: true });
+      const { askId } = await deploy(files, requestId);
+      await everybody(askId);
       return askId!;
     },
-    /** What the page of one person says. */
+    /** What the page of each request says. The first ones are from before combined approvals were on. */
     asks: () =>
       sql
-        .exec<{ id: string; spec: string }>("SELECT id, spec FROM asks")
+        .exec<{ id: string; spec: string }>(
+          `SELECT id, spec FROM asks UNION ALL
+            SELECT parent, json_extract(projection,'$.review.spec') FROM request_operation_refs`,
+        )
         .toArray()
         .map(({ id, spec }) => ({ id, ...(JSON.parse(spec) as { effects: string[]; kinds: string[] }) })),
     rows: () => sql.exec("SELECT revision FROM site_releases WHERE caller='bot'").toArray().length,
@@ -824,12 +923,15 @@ export async function fixture(state: DurableObjectState) {
   };
 }
 
-export const scenario = (name: string, test: (f: Fixture) => Promise<void>) =>
+const inside = (mark?: string) => (name: string, test: (f: Fixture) => Promise<void>) =>
   it(name, () =>
     runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
-      test(await fixture(state)),
+      test(await fixture(state, mark)),
     ),
   );
+export const scenario = inside();
+/** Without an address in the names, for a test of the words that an owner reads. */
+export const plainScenario = inside("");
 
 export const HOUR = 60 * 60 * 1000;
 
@@ -980,3 +1082,23 @@ const { alarm } = ProductionKitshnV3.prototype;
 ProductionKitshnV3.prototype.alarm = async function (this: ProductionKitshnV3) {
   if (this.constructor !== ProductionKitshnV3) await alarm.call(this);
 };
+
+/** Kim proves with a passkey on the page of a request that it is them. */
+export async function kimVerifies(f: Fixture, id: string) {
+  const row = (await f.view("kim", id))!.rows.find((r) => r.actions.includes("verify"))!;
+  const verify = {
+    purpose: "access",
+    response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" },
+  };
+  const browser = await f.post("kim", "/api/identity/capabilities", JSON.stringify({ version: 1 }), {
+    origin,
+  });
+  const headers = { origin, cookie: browser.headers.get("set-cookie")!.split(";")[0]! };
+  const challenge = await f.post("kim", "/api/identity/challenge", JSON.stringify(verify), headers);
+  const { nonce } = await challenge.json<{ nonce: string }>();
+  const verified = await f.post("kim", "/op/passkey/identity/respond", JSON.stringify({ ...verify, nonce }), {
+    ...headers,
+    "cf-access-jwt-assertion": await accessToken("step", { email: "kim@example.com" }),
+  });
+  expect(await verified.json()).toMatchObject({ accepted: true });
+}

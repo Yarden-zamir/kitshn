@@ -1,7 +1,7 @@
 // Adding, changing and removing people, groups and devices with approvals.
 import { describe, expect } from "vitest";
 import { addMemberEdge, getMember, putMember, putRoom } from "../src/v3/db/store.ts";
-import { type Fixture, TWO, approval, asks, both, scenario } from "./two-approvals.ts";
+import { type Fixture, TWO, approval, asks, both, plainScenario as scenario } from "./two-approvals.ts";
 
 /** Everybody has a name that is not their ID, because a name that a reader may not see shows as its ID. */
 const person = (f: Fixture, id: string, name: string) =>
@@ -256,8 +256,13 @@ describe("who counts as an approver", () => {
         ]);
       f.changed();
       const gives = await f.op("bot", ...CASES["joins the owners"]!);
-      expect(gives.askId).toBeUndefined();
-      expect(gives.error?.message).toContain("would get more by it themselves");
+      if (one) {
+        expect((await answer(f, "sam", gives.askId)).ok).toBe(false);
+        expect(await answer(f, "owner", gives.askId)).toMatchObject({ ok: true });
+      } else {
+        expect(gives.askId).toBeUndefined();
+        expect(gives.error?.message).toContain("would get more by it themselves");
+      }
       // Something else that sam gets nothing from.
       expect(await f.op("bot", ...CASES["a new person"]!)).toMatchObject(asks);
     });

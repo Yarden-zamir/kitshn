@@ -13,7 +13,8 @@ import {
   type Fixture,
   type Login,
 } from "./identity-login.ts";
-import { asks, scenario as asking } from "./two-approvals.ts";
+import { manifestOf } from "./site.ts";
+import { TWO, asks, scenario as asking } from "./two-approvals.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** So many days go by since each request ended, and kitshn cleans up. */
@@ -190,6 +191,44 @@ scenario("lines that only the caller could see are not stored", async (f) => {
   expect([await reads(sam, alone), await reads(f.admin, alone)]).toEqual([true, false]);
 });
 
+asking("the caller reads what they sent, as in a request to one person", async (f) => {
+  const live = { "index.html": "one", "about.html": "who", "old.html": "x" };
+  const { revision } = (await f.deploy(live, "live", "owner")).data;
+  await f.upload(revision, live, "owner");
+  expect(await f.activate(revision, live, "owner")).toMatchObject({ ok: true });
+  f.share(TWO, { who: "kim" });
+  const collections = Object.fromEntries(["a", "b", "c", "d", "e", "f", "g", "h"].map((name) => [name, {}]));
+  const manifest = await manifestOf(
+    { "index.html": "two" },
+    { hostnames: [], active: { collections, uploads: { enabled: true } } as never },
+  );
+  const asked = await f.op("kim", "release.deploy", { cardId: "site", manifest });
+  expect(asked).toMatchObject(asks);
+  const id = asked.askId!;
+  const page = async (who: string) => (await f.view(who, id))!;
+  const callers = async () => {
+    const { effects, decision } = await page("kim");
+    expect(effects).toEqual([]);
+    expect(decision).toMatchObject({ headline: null, lines: [], access: null });
+    expect(decision).not.toHaveProperty("things");
+    expect(decision).not.toHaveProperty("shared");
+  };
+  await callers();
+  expect((await page("jo")).decision!.things!.length).toBeGreaterThan(0);
+  const row = (await page("jo")).rows.find((each) => each.actions.includes("deny"))!;
+  await f.identity("jo", "respond", {
+    response: { requestId: id, rowId: row.id, nonce: row.nonce, action: "deny" },
+  });
+  await callers();
+  // Then only its page is left.
+  f.advance(8 * DAY);
+  f.sweeps();
+  expect(f.sql.exec("SELECT id FROM past_requests").toArray()).toEqual([{ id }]);
+  for (const who of ["kim", "jo"]) f.newLogin(who);
+  await callers();
+  expect((await page("jo")).decision!.things!.length).toBeGreaterThan(0);
+});
+
 asking("a new app that nobody made: its approvers read the page while they see its Room", async (f) => {
   const asked = await f.op("bot", "deploy.ensure_card", {
     cardId: "web",
@@ -267,3 +306,35 @@ describe("a request whose page cannot be kept right now", () => {
       expect([table, count(f, table)]).toEqual([table, 0]);
   });
 });
+
+scenario(
+  "an address in it shows to its caller and to whoever may read addresses, also a week later",
+  async (f) => {
+    const { sam, terminal, jo, answer } = await start(f);
+    const marked = /@marked\.example/;
+    const call = { ...input, name: "Trip with dana@marked.example" };
+    const reply = await terminal.op("room.rename", call, undefined, "marked");
+    const { askId } = await reply.json<{ askId: string }>();
+    /** The page and the row of History, as text. */
+    const read = async (who: Login) => {
+      const page = (await who.inbox(askId)).filter(({ id }) => id === askId);
+      const row = (await who.history()).items.filter(({ key }) => key === "ask:" + askId);
+      expect([page.length, row.length]).toEqual([1, 1]);
+      return [JSON.stringify(page), JSON.stringify(row)].map((text) => marked.test(text));
+    };
+    // Jo decides on it, so Jo reads it whole.
+    expect(await read(jo)).toEqual([true, true]);
+    await answer(jo, askId, "approve");
+    await answer(f.admin, askId, "deny");
+    for (const days of [0, 8]) {
+      await later(f, days);
+      expect(count(f, "past_requests")).toBe(days === 0 ? 0 : 1);
+      expect([days, await read(sam), await read(f.admin)]).toEqual([days, [true, true], [true, true]]);
+      expect([days, await read(jo)]).toEqual([days, [false, false]]);
+    }
+    // Who may read addresses can change in 90 days, and the page follows.
+    putWire(f.sql, { ...owner, id: "manages", who: "jo", ops: ["member.set"] });
+    f.sql.exec("UPDATE meta SET value=value||'x' WHERE key='graph_revision'");
+    expect(await read(jo)).toEqual([true, true]);
+  },
+);

@@ -1,6 +1,6 @@
 // The one rule (docs/v3/architecture.md section 2.2): Run, Ask or Refuse. It reads only `effectiveAudience`.
 // There is no branch for agents or humans: every caller is a leaf Member.
-import { effectiveAudience, isActive, type Grant } from "./audience.ts";
+import { isActive, type Grant } from "./audience.ts";
 import {
   asTarget,
   callerLeaves,
@@ -14,6 +14,7 @@ import {
   principalOf,
   roomTarget,
   targetKey,
+  type Card,
   type CardId,
   type Graph,
   PRIVATE_ROOM_ID,
@@ -24,14 +25,16 @@ import {
   type Wire,
   type WireId,
 } from "./model.ts";
+import { capabilityConfig, type JsonObject } from "./card.ts";
+
 import { lookRequires } from "./look.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
-import { preservesRequirements } from "./wire-requirements.ts";
+import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
-export { covers, coversScope, mayAskThemselves } from "./rule-scope.ts";
+export { covers, coversScope, isApprover, loginAlone, mayAskThemselves } from "./rule-scope.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
@@ -69,56 +72,18 @@ export type Refuse =
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" }
   | { readonly verdict: "refuse"; readonly reason: "grant-above-caller" };
 
-/** Restricted verifiers only receive direct, expiring access to one Card operation. */
-const restrictedCardWire = (wire: Wire, now: number, level: Level, op: string) =>
+/** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
+export const isProxyTokenCallWire = (wire: Wire, now: number) =>
   !("requirements" in wire) &&
   wire.targetKind === "card" &&
-  wire.level === level &&
+  wire.level === "use" &&
   wire.ops?.length === 1 &&
-  wire.ops[0] === op &&
+  wire.ops[0] === "proxy.call" &&
   wire.asks === null &&
   !wire.needsPasskey &&
   wire.endsAt !== null &&
   wire.endsAt > 0 &&
   isActive(wire, now);
-
-export const isOAuthCardRead = (wire: Wire, now: number) =>
-  restrictedCardWire(wire, now, "view", "card.read");
-
-/** Access displays include consented app reads without expanding ordinary kernel authority. */
-export function* mapGrants(graph: Graph, target: Target, now: number): Iterable<Grant> {
-  yield* effectiveAudience(graph, target, now).grants;
-  for (const wire of graph.wiresOn.get(targetKey(target)) ?? []) {
-    const member = graph.members.get(wire.who);
-    if (member?.kind !== "leaf" || member.verifier !== "oauth" || !isOAuthCardRead(wire, now)) continue;
-    yield {
-      ...wire,
-      leafId: wire.who,
-      verifier: member.verifier,
-      externalId: member.externalId,
-      source: { wireId: wire.id, who: wire.who, on: target },
-    };
-  }
-}
-
-/** Only a direct, expiring Card read is supported. OAuth Wires never enter the ordinary audience. */
-export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: number): Run | Refuse {
-  const caller = graph.members.get(request.caller);
-  const allowed = (need: Requirement) =>
-    caller?.kind === "leaf" &&
-    caller.verifier === "oauth" &&
-    !request.passkey &&
-    need.targetKind === "card" &&
-    need.level === "view" &&
-    need.op === "card.read" &&
-    graph.wiresOn.get(targetKey(need))?.some((wire) => wire.who === caller.id && isOAuthCardRead(wire, now));
-  const missing = request.requirements.filter((need) => !allowed(need));
-  return request.requirements.length && !missing.length ? { verdict: "run" } : refuseWithoutHints(missing);
-}
-
-/** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
-export const isProxyTokenCallWire = (wire: Wire, now: number) =>
-  restrictedCardWire(wire, now, "use", "proxy.call");
 
 /** Only a direct, expiring `proxy.call` Wire on `proxyCardId` lets a `proxy_token` leaf call the proxy. */
 export function evaluateProxyTokenRule(
@@ -144,6 +109,34 @@ function refuseWithoutHints(missing: readonly Requirement[]): Refuse {
     missing: missing.map((requirement) => ({ requirement, conferredBy: [] })),
   };
 }
+
+/** A port of a machine that a card opens. */
+export interface PortOfCard {
+  readonly port: number;
+  readonly protocol: string;
+}
+/** The port that these settings of a workload open. */
+export const portOf = (workload: JsonObject | null | undefined): PortOfCard | null => {
+  const { driver, port, protocol } = workload ?? {};
+  return (driver === "port" || driver === "local-port") && typeof port === "number"
+    ? { port, protocol: typeof protocol === "string" ? protocol : "tcp" }
+    : null;
+};
+/**
+ * K-2006: what a card needs on its machine to open this port there: what `kitshn forward` needs. A port that it has
+ * already needs nothing more.
+ */
+export function portRequires(
+  placeId: CardId,
+  next: PortOfCard | null,
+  has: readonly (PortOfCard | null)[],
+): Requirement[] {
+  return next === null || has.some((each) => each?.port === next.port && each.protocol === next.protocol)
+    ? []
+    : [{ ...cardTarget(placeId), level: "control", op: "exec.forward" }];
+}
+/** The port that the settings of this card open. */
+export const cardPort = (card: Card | undefined) => portOf(card && capabilityConfig(card, "workload"));
 
 /** Run, Ask or Refuse for one call. */
 export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
@@ -192,12 +185,21 @@ export type WireGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "
 /** What an approval would create: a Wire that asks nobody, on a target, at a level, for some ops or the full level. */
 export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">;
 
+type Requirements = ReadonlyMap<string, readonly WireRequirement[]>;
+const requirementsOf = new WeakMap<Graph, Requirements>();
+/**
+ * `needsPasskey` cannot say which passkey a Wire takes, nor for how long it counts. Whoever loads a graph with such Wires
+ * keeps all of their requirements here, by Wire id, so `holdsGrant` compares those.
+ */
+export const keepRequirements = (graph: Graph, requirements: Requirements) =>
+  void requirementsOf.set(graph, requirements);
+
 /**
  * Whether `holder` holds at least what `grant` gives, on the target of `grant`, so nobody passes on more than they
  * hold. Each op of `grant` (or its full level, for `ops: null`) needs one active grant of the holder that covers it at
  * that level, with the op patterns (`opPatternCovers`: `*` covers `exec.*`, `exec.*` covers `exec.run`, never the
  * other way), and that:
- * - needs no passkey, or `grant` needs one too, or the holder's session proved one;
+ * - needs no passkey, or `grant` needs one that is as strict, or the holder's session proved one;
  * - asks nobody, or the same approver as `grant`;
  * - ends no earlier than `grant`.
  */
@@ -209,7 +211,11 @@ export function holdsGrant(
   now: number,
 ): boolean {
   if ("requirements" in grant) return false;
-  return coversGrant(graph, holder, grant, now, (held) => preservesRequirements(held, grant, () => passkey));
+  const all = requirementsOf.get(graph);
+  return coversGrant(graph, holder, grant, now, (held) => {
+    const requirements = all?.get(held.source.wireId);
+    return preservesRequirements(requirements ? { requirements } : held, grant, () => passkey);
+  });
 }
 
 /** Scope, operation patterns and lifetime are common to both condition formats. */
@@ -327,32 +333,6 @@ export type KernelCall = {
   [K in GraphGatedOp]: { readonly op: K; readonly input: OpInput<K> };
 }[GraphGatedOp];
 
-/**
- * What somebody can do who controls all of kitshn only for one of these operations: `true` where that leads to the
- * control of everything. Each operation that always needs the top Room stands here, and each that shares access. A test
- * goes through all operations, so a new one has to say it.
- */
-export const LEADS_TO_EVERYTHING: Readonly<Record<string, boolean>> = {
-  // They put somebody into any group, also the one of the owners.
-  "member.set": true,
-  "device.invite": true,
-  // It brings back any right that somebody had, also their own.
-  "change.undo": true,
-  "member.delete": false,
-  "device.revoke": false,
-  "wire.delete": false,
-  "machine.join": false,
-  "pause.set": false,
-  "room.create": false,
-  "room.turn_into_room": false,
-  "identity.set": false,
-  "github.link_repo": false,
-  // Nobody shares more than they hold themselves (`capWire`).
-  "wire.set": false,
-  "wire.share": false,
-  "organize.createRoomAndMove": false,
-};
-
 /** What creating a Member needs, in `member.set`, a first deploy and a share alike. */
 export const ENROLL_REQUIREMENT: Requirement = {
   ...roomTarget(KITSHN_ROOM_ID),
@@ -374,7 +354,11 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "card.create":
       return call.input.placeId === null
         ? [room(call.input.roomId)]
-        : [room(call.input.roomId), control(cardTarget(call.input.placeId))];
+        : [
+            room(call.input.roomId),
+            control(cardTarget(call.input.placeId)),
+            ...portRequires(call.input.placeId, portOf(call.input.capabilities["workload"]), []),
+          ];
     // The rights that it opens and no other, so whoever may only read the logs with approvals can ask for them.
     case "card.look":
       return lookRequires(call.input.cardId, call.input.ops, call.input.level);
@@ -392,10 +376,16 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       };
       if (call.input.capability !== "workload") return [base];
       const card = graph.cards.get(call.input.cardId);
-      if (card === undefined || card.capabilities["workload"] !== undefined) return [base];
+      const opens =
+        card === undefined || card.placeId === null
+          ? []
+          : portRequires(card.placeId, portOf(call.input.config), [cardPort(card)]);
+      if (card === undefined || card.capabilities["workload"] !== undefined) return [base, ...opens];
       // Attaching a workload to a card that had none matches card.create: control on its Room when placeless (so
       // defaulting to place-edge requires Room control), or control on its machine when already placed.
-      return card.placeId === null ? [base, room(card.roomId)] : [base, control(cardTarget(card.placeId))];
+      return card.placeId === null
+        ? [base, room(card.roomId)]
+        : [base, control(cardTarget(card.placeId)), ...opens];
     }
     case "card.remove_capability":
       return [
@@ -419,7 +409,11 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         op: null,
       }));
     case "card.set_place":
-      return [control(cardTarget(call.input.cardId)), control(cardTarget(call.input.placeId))];
+      return [
+        control(cardTarget(call.input.cardId)),
+        control(cardTarget(call.input.placeId)),
+        ...portRequires(call.input.placeId, cardPort(graph.cards.get(call.input.cardId)), []),
+      ];
     case "card.move":
       return call.input.toRoomId === PRIVATE_ROOM_ID
         ? [control(cardTarget(call.input.cardId))]

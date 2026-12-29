@@ -4,15 +4,19 @@ import type { OpAnswer, OpClient } from "./client.ts";
 import { doAction, type Remote } from "./remote.ts";
 
 const OP = "wire.share";
-type Read = "pending" | "changed" | "newer" | "paused" | "approved" | "denied" | "used";
+type Read = "pending" | "changed" | "newer" | "paused" | "approved" | "denied" | "used" | "done";
 const reply = (askId: string, read: Read) => ({
   askId,
   op: OP,
-  state: ["changed", "newer", "paused"].includes(read) ? "expired" : read === "used" ? "approved" : read,
+  state: ["changed", "newer", "paused"].includes(read)
+    ? "expired"
+    : read === "used" || read === "done"
+      ? "approved"
+      : read,
   job: null,
-  used: read === "used",
+  used: read === "used" || read === "done",
   expiresAt: Date.now() + 60_000,
-  answer: read === "approved" || read === "used" ? { duration: "once" } : null,
+  answer: ["approved", "used", "done"].includes(read) ? { duration: "once" } : null,
   nextAction:
     read === "changed"
       ? { kind: "resubmit", reason: "changed" }
@@ -24,7 +28,7 @@ const reply = (askId: string, read: Read) => ({
             ? { kind: "verify", reason: "consumed" }
             : read === "paused"
               ? { kind: "stop", reason: "changed" }
-              : { kind: "wait" },
+              : { kind: read === "done" ? "done" : "wait" },
   ...(read === "paused" ? { next: "This request ended with a Pause." } : {}),
 });
 
@@ -80,6 +84,12 @@ describe("a call that waits for its approval", () => {
     expect(sent).toBe(2);
   });
 
+  it("reads what the approval of a share made, with the same call", async () => {
+    const { result, sent } = await waitFor([["pending", "done"]]);
+    expect(result).toEqual({ stopped: null, answer: { ok: true, data: "ran" } });
+    expect(sent).toBe(2);
+  });
+
   it.each(["denied", "used"] as const)("never goes out again after %s", async (read) => {
     const { result, sent } = await waitFor([["pending", read]]);
     expect(result).toMatchObject({ stopped: read === "denied" ? "denied" : "verify" });
@@ -117,6 +127,7 @@ describe("an agent that runs an Action", () => {
     state: "approved" | "denied",
     startsItself = false,
     approvalMs: number | null = 60_000,
+    approverName = "Robin and Dana",
   ) => {
     const said: string[] = [];
     const calls: string[] = [];
@@ -129,7 +140,7 @@ describe("an agent that runs an Action", () => {
           const read = { ...reply("ask-1", (reads += 1) < 3 ? "pending" : state), op: "action.migrate" };
           return {
             ok: true,
-            data: { ...read, approverName: "Robin and Dana", text: "run the Action migrate" },
+            data: { ...read, approverName, text: "run the Action migrate" },
           };
         }
         const asks = {
@@ -147,6 +158,7 @@ describe("an agent that runs an Action", () => {
       cwd: null,
       env: {},
       secrets: [],
+      allowKeys: [],
       stdin: false,
       notify: false,
       sh: undefined,
@@ -173,6 +185,11 @@ describe("an agent that runs an Action", () => {
     expect(said).toContain("Waiting for Robin and Dana to approve: run the Action migrate");
     expect(said).toContain("https://kit.example.com/ask/ask-1?request=1");
     expect(said).toContain("This command gets no input.");
+  });
+
+  it("waits for an owner whom the server does not name", async () => {
+    const { said } = await act("approved", false, 60_000, "an owner");
+    expect(said).toContain("Waiting for an owner to approve: run the Action migrate");
   });
 
   it("runs nothing after a no", async () => {

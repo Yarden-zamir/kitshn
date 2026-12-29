@@ -17,10 +17,8 @@ import {
   type ChangeId,
   type Graph,
   type KernelCall,
-  type Level,
   type MemberId,
   type RoomId,
-  type Target,
   hostsOf,
   importDoDraft,
   PLACE_EDGE_ID,
@@ -61,6 +59,7 @@ import {
   promptPasskeyLogin,
   type PendingLogin,
 } from "../lib/op.ts";
+import { useBackCloses } from "../lib/back.ts";
 import { useLater } from "../lib/hooks.ts";
 import { statsRead } from "../lib/passive.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -95,6 +94,9 @@ import { CardOps } from "../rooms/AppOps.tsx";
 import { CardEvents } from "../rooms/CardEvents.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
+import { forgetDrafts } from "../lib/drafts.ts";
+import { KernelReadError } from "../lib/kernel.ts";
+import { onLateAnswer } from "../lib/map-requests.ts";
 import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
@@ -107,6 +109,7 @@ import { LookInside, insideOf } from "../rooms/LookInside.tsx";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
+import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
@@ -127,6 +130,7 @@ import { isSessionExpired, moveCards, RELOAD_FAILED, useRooms } from "../rooms/s
 import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
+import { keptAsRequest } from "../ask/source.ts";
 import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
@@ -547,7 +551,9 @@ export function App({
       // Until the map loads, its own screen explains an expired session, so the Inbox stays quiet.
       if (isSessionExpired(error)) {
         if (loadStatusRef.current === "ready") store.setNotice(SESSION_EXPIRED);
-      } else store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
+        // Whoever kitshn does not know has no Inbox, and the map says so.
+      } else if (!(error instanceof KernelReadError && error.noMember))
+        store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
       return;
     }
     setAsks(list);
@@ -721,11 +727,8 @@ export function App({
     },
     [toMap],
   );
-  /** `+ Someone new…` of a Wire editor: the wizard starts with that target and level. */
-  const newMemberFor = useCallback(
-    (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
-    [],
-  );
+  /** `+ Someone new…` of a Wire editor: the wizard takes over what somebody chose there. */
+  const newMemberFor = useCallback((initialShare: NewShare) => setWizard({ initialShare }), []);
   const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
     store.setNotice(message);
     void store.refresh();
@@ -743,8 +746,10 @@ export function App({
     const next = { id, account, read: false, nonce: Date.now() };
     openInbox();
     setOpened(next);
-    void loadInbox(null).then(() =>
-      setOpened((now) => (now?.nonce === next.nonce ? { ...now, read: true } : now)),
+    // The address does not say which way a request asks.
+    const kept = account || !identity ? account : keptAsRequest(id);
+    void Promise.all([kept, loadInbox(null)]).then(([account]) =>
+      setOpened((now) => (now?.nonce === next.nonce ? { ...now, account, read: true } : now)),
     );
   };
   /** The map's side of a tapped notification (lib/open.ts). null: only a load shows this address. */
@@ -805,8 +810,25 @@ export function App({
   const pauseMode = snapshot?.pauseMode ?? "off";
   /** An Undo or a pause change under way: keep progress visible even after closing the menu. */
   const topPending = topbarPending(store.actions);
+  /** How a change ended whose dialog somebody left. It says more than the notice of the change itself, not than others. */
+  const [lateNotice, setLateNotice] = useState<string | null>(null);
+  const saysAll = typeof store.notice === "string" && lateNotice?.includes(store.notice);
+  const notice = saysAll ? lateNotice : (store.notice ?? lateNotice);
+  const { setNotice } = store;
+  useEffect(
+    () =>
+      onLateAnswer((text) => {
+        setNotice(null);
+        setLateNotice(text);
+      }),
+    [setNotice],
+  );
+  const closeNotice = () => {
+    setNotice(null);
+    setLateNotice(null);
+  };
   /** The Arrange toast shows: the Undo of the topbar takes that back first. */
-  const undoesArrange = arranged !== null && store.notice === null && topPending.undo === null;
+  const undoesArrange = arranged !== null && notice === null && topPending.undo === null;
   const undoLast = () => (undoesArrange ? undoArrange(arranged) : store.undo());
   const showUndo = undoesArrange || store.canUndo || topPending.undo !== null;
   const undoLabel = topPending.undo ? "Undoing…" : "Undo";
@@ -819,6 +841,19 @@ export function App({
   const owns = ready !== null && snapshot !== null && ownsKitshn(ready, snapshot.viewer, now);
   const cameBack = owns && returned === "waits";
   if (cameBack && returnOpen === null) setReturnOpen(true);
+  /** Pause, Lockdown and Resume need control of the top Room, and nobody can ask to resume. */
+  const pauseGate =
+    ready !== null &&
+    snapshot !== null &&
+    kernelGate(
+      ready,
+      snapshot.viewer,
+      { op: "pause.set", input: { paused: false } },
+      now,
+      gateOptionsOf(snapshot),
+    ).kind;
+  const mayPause =
+    pauseGate === "allow" || pauseGate === "passkey" || (pauseGate === "ask" && pauseMode === "off");
   const openResume = () => (cameBack ? setReturnOpen(true) : setPauseOpen(true));
   // Use the viewer's current projection. Opening the inspector would also fetch Jobs and diagnostics.
   const linkedId = route.view === "map" ? route.cardId : null;
@@ -936,7 +971,22 @@ export function App({
     store.setNotice("Card icon updated.");
   }
 
+  const viewer = snapshot?.viewer;
+  useEffect(() => {
+    if (viewer !== undefined) forgetDrafts(viewer);
+  }, [viewer]);
+
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
+  /** The open card, while it is there. */
+  const seenCard = useRef<Card>(undefined);
+  useEffect(() => {
+    if (ready === null) return;
+    const gone = seenCard.current;
+    seenCard.current = card;
+    // Who deletes it here reads after this that an Undo brings it back.
+    if (card === undefined && gone?.id === openCard)
+      store.setNotice(`${cardFace(gone).title} is gone. Somebody deleted it, or you cannot see it any more.`);
+  }, [ready, card, openCard]);
   /** The Health list: its "Fix now" part is the number on the tab. */
   const health = useHealth({
     panels: source.panels,
@@ -1072,6 +1122,11 @@ export function App({
   const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
+  useBackCloses(openCard !== null || panel !== null || selected.length >= 2, () => {
+    closePanel();
+    closeCardPanel();
+  });
+
   /** What `+` of the topbar and the palette create. */
   const creates = [
     {
@@ -1157,14 +1212,18 @@ export function App({
           } satisfies PaletteEntry,
         ]
       : []),
-    {
-      id: "pause",
-      group: "Action",
-      label: pauseMode === "off" ? "Pause or lock down" : "Resume",
-      icon: <Icon name="pause" />,
-      keywords: "pause lockdown resume big red button",
-      run: openResume,
-    },
+    ...(mayPause
+      ? [
+          {
+            id: "pause",
+            group: "Action",
+            label: pauseMode === "off" ? "Pause or lock down" : "Resume",
+            icon: <Icon name="pause" />,
+            keywords: "pause lockdown resume big red button",
+            run: openResume,
+          } satisfies PaletteEntry,
+        ]
+      : []),
     {
       id: "fit",
       group: "Action",
@@ -1404,9 +1463,20 @@ export function App({
           />
         )}
         <PageClosures pages={snapshot?.pageClosures ?? []} />
-        {pauseMode !== "off" && <PauseBanner mode={pauseMode} returned={cameBack} onOpen={openResume} />}
+        {pauseMode !== "off" && (
+          <PauseBanner mode={pauseMode} returned={cameBack} mayResume={mayPause} onOpen={openResume} />
+        )}
 
-        {store.load.status === "failed" && snapshot === null ? (
+        {store.load.status === "nothing" ? (
+          <main className="map dots map-message">
+            <div className="map-empty" role="status">
+              <strong>Nothing is shared with you now.</strong>
+              <span>
+                Ask the person who invited you. When they share something again, it shows here at once.
+              </span>
+            </div>
+          </main>
+        ) : store.load.status === "failed" && snapshot === null ? (
           <main className="map dots map-message">
             {store.load.auth ? (
               <>
@@ -1486,6 +1556,15 @@ export function App({
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
                 asksToAnswer={asks}
                 myAsks={myAsks}
+                requested={
+                  identity
+                    ? {
+                        mine: identity.mine,
+                        toAnswer: identity.requests,
+                        open: (id) => openAsk(id, true),
+                      }
+                    : undefined
+                }
                 askSource={source.asks}
                 onAsksChanged={() => void loadInbox(null)}
                 onNewRoom={() => setNewRoom(true)}
@@ -1661,13 +1740,16 @@ export function App({
                 theme={theme}
                 onTheme={changeTheme}
                 pauseMode={pauseMode}
-                onPause={openResume}
+                onPause={mayPause ? openResume : undefined}
                 cardName={(cardId) => {
                   const named = ready.cards.get(cardId);
                   return named === undefined ? "A deleted app" : cardFace(named).title;
                 }}
                 onBackups={() => openPanel("backups")}
                 onInspectPlugins={() => openPanel("plugins")}
+                openMember={(memberId) =>
+                  ready.members.has(memberId) ? () => inspectMember(memberId) : null
+                }
                 onClose={closePanel}
               />
             )}
@@ -1837,8 +1919,7 @@ export function App({
             store={store}
             devices={source.devices}
             initialKind={wizard.initialKind}
-            initialTarget={wizard.initialTarget}
-            initialLevel={wizard.initialLevel}
+            initialShare={wizard.initialShare}
             initialMemberIds={wizard.initialMemberIds}
             addToSetId={wizard.addToSetId}
             onOpenMachines={
@@ -1959,22 +2040,24 @@ export function App({
                 })),
               }),
             )}
-            footer={{
-              id: "pause",
-              danger: pauseMode === "off",
-              disabled: snapshot === null || topPending.pause !== null,
-              label: (
-                <>
-                  <Icon name={pauseMode === "off" ? "pause" : "play"} />
-                  {topPending.pause
-                    ? PAUSE_PROGRESS[topPending.pause.mode]
-                    : pauseMode === "off"
-                      ? "Pause or lock down…"
-                      : "Resume…"}
-                </>
-              ),
-              onSelect: openResume,
-            }}
+            {...(mayPause && {
+              footer: {
+                id: "pause",
+                danger: pauseMode === "off",
+                disabled: snapshot === null || topPending.pause !== null,
+                label: (
+                  <>
+                    <Icon name={pauseMode === "off" ? "pause" : "play"} />
+                    {topPending.pause
+                      ? PAUSE_PROGRESS[topPending.pause.mode]
+                      : pauseMode === "off"
+                        ? "Pause or lock down…"
+                        : "Resume…"}
+                  </>
+                ),
+                onSelect: openResume,
+              },
+            })}
           />
         )}
         {paletteOpen && (
@@ -2041,11 +2124,11 @@ export function App({
             </Toast>
           </ToastRegion>
         )}
-        {store.notice !== null && (
+        {notice !== null && (
           <ToastRegion>
             <Toast
               action={
-                typeof store.notice === "string" && store.notice.includes(PASSKEY_START_PATH)
+                typeof notice === "string" && notice.includes(PASSKEY_START_PATH)
                   ? {
                       label: "Confirm passkey",
                       onClick: () => {
@@ -2056,7 +2139,7 @@ export function App({
                         );
                       },
                     }
-                  : typeof store.notice === "string" && store.notice.startsWith(RELOAD_FAILED)
+                  : typeof notice === "string" && notice.startsWith(RELOAD_FAILED)
                     ? {
                         label: "Retry",
                         onClick: () => {
@@ -2064,14 +2147,20 @@ export function App({
                           void store.reload();
                         },
                       }
-                    : undefined
+                    : typeof notice !== "string" && "undo" in notice && notice.undo.length > 0
+                      ? { label: "Undo", onClick: () => void store.undoChanges(notice.undo) }
+                      : undefined
               }
-              onDismiss={() => store.setNotice(null)}
+              onDismiss={closeNotice}
             >
-              {typeof store.notice === "string" ? (
-                <EntityText text={store.notice} graph={ready} nav={entityNav} />
+              {typeof notice === "string" || "undo" in notice ? (
+                <EntityText
+                  text={typeof notice === "string" ? notice : notice.message}
+                  graph={ready}
+                  nav={entityNav}
+                />
               ) : (
-                <UploadMessage notice={store.notice} />
+                <UploadMessage notice={notice} />
               )}
             </Toast>
           </ToastRegion>
@@ -2268,7 +2357,7 @@ interface CardPanelProps {
   readonly onAppRemoved: (cardId: CardId) => void;
   readonly onConnectAgain: (() => void) | undefined;
   /** Opens the New Member wizard from the Wire editor of the card's Access Matrix. */
-  readonly onNewMember: (target: Target, level: Level) => void;
+  readonly onNewMember: (share: NewShare) => void;
   readonly onClose: () => void;
 }
 
@@ -2361,6 +2450,8 @@ function CardPanel({
       .kind !== "deny";
   return (
     <OverlayPanel
+      // The map can have drawn its tiles anew, so the opener itself may be gone.
+      returnTo={() => document.querySelector<HTMLElement>(`.map-host [data-card="${CSS.escape(card.id)}"]`)}
       headingIcon={
         canRename ? (
           <Tooltip content="Change icon">

@@ -34,13 +34,13 @@ import {
   inside,
   leftOut,
   lost,
+  outsideUrlProblem,
   parts,
   said,
   spanText,
   type Shows,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { hookUrlProblem } from "../kernel/hooks.ts";
 import { CardIdSchema, PluginError, callOp, type CardReader, type Need, type Plugin } from "./contract.ts";
 
 export { PROXY_CALL_OP };
@@ -51,7 +51,7 @@ export const proxyPath = (cardId: string) => `${PROXY_ROUTE}${cardId}`;
 const MAX_BASE_URL_CHARS = 2048;
 /**
  * The base URL in the form that kitshn stores (`https://host/path`, no trailing slash), or why it is not one: https on
- * the default port, a public name, no credentials, no query and no fragment (`hookUrlProblem`, the SSRF check of hooks).
+ * the default port, a public name, no credentials, no query and no fragment (`outsideUrlProblem`, the check that `http` Actions share).
  */
 export function normalizeBaseUrl(
   text: string,
@@ -64,14 +64,7 @@ export function normalizeBaseUrl(
   const url = new URL(text);
   if (url.search !== "" || url.hash !== "" || text.includes("?") || text.includes("#"))
     return { problem: "The base URL has no query and no fragment." };
-  const host = url.hostname.toLowerCase();
-  const zones = reservedZones.map((zone) => zone.toLowerCase()).filter((zone) => zone !== "");
-  if (zones.some((zone) => host === zone || host.endsWith(`.${zone}`)))
-    return { problem: `kitshn does not call ${url.origin}: hosts in kitshn's own zones are reserved.` };
-  const problem = hookUrlProblem(
-    url,
-    reservedHosts.map((host) => host.toLowerCase()),
-  );
+  const problem = outsideUrlProblem(url, reservedHosts, reservedZones);
   if (problem !== null) return { problem: `kitshn does not call ${url.origin}: ${problem}` };
   let path = url.pathname;
   while (path.endsWith("/")) path = path.slice(0, -1);
@@ -221,31 +214,6 @@ export function proxyConfigOf(card: Card): ProxyConfig | null {
  * grants a read: the Member who configured the proxy must still read the key there (`grantedBy`).
  */
 export const proxyVaultOf = (card: Card): CardId => (linksOf(card, "uses")[0]?.toCardId ?? card.id) as CardId;
-
-/**
- * The loopback mesh name of a proxy card: its name as a DNS label suffixed with a short tag from its card id
- * (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`), or null when nothing of the name is left.
- * Suffixing keeps proxy slugs unique and prevents free card text from taking over another card's bare hostname.
- */
-export function proxySlug(cardId: string, name: string): string | null {
-  if (name.trim() === "") return null;
-  const words = name
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word !== "");
-  const base = words.join("-");
-  if (base === "") return null;
-  const tag = cardId
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "")
-    .slice(-6);
-  if (tag === "" || base === tag || base.endsWith(`-${tag}`)) {
-    const slug = base.slice(0, 63).replace(/-+$/, "");
-    return slug === "" ? null : slug;
-  }
-  const trimmed = base.slice(0, 63 - 1 - tag.length).replace(/-+$/, "");
-  return trimmed === "" ? tag : `${trimmed}-${tag}`;
-}
 
 // ── Proxy grant tokens ───────────────────────────────────────────────────────
 

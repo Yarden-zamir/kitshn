@@ -1,6 +1,8 @@
+import { base64url } from "jose";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { fingerprint } from "../src/v3/identity/enrollment.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
+import * as proofs from "../src/v3/identity/proof.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
@@ -15,7 +17,6 @@ import {
   addMemberEdge,
   deleteWire,
   removeMemberEdge,
-  getAsk,
   getCard,
   getRoom,
   getJob,
@@ -247,6 +248,19 @@ scenario("a share with two approvals shares and removes a share, as its review s
     const review = await (await sam.post("sharing/review", proposal)).json();
     const commit = async () =>
       (await sam.post("sharing/commit", review)).json<{ state: string; parent: string }>();
+    // The limit of an hour holds for a share as well, and the same review goes on after it.
+    f.sql.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60)
+       INSERT INTO asks(id,caller,shape,target,spec,args_hash,approver,state,created_at,expires_at)
+       SELECT 'often-'||i,'sam','room.rename','room:garden','{}','often-'||i,'owner','denied',?,? FROM n`,
+      Date.now(),
+      Date.now(),
+    );
+    expect(await commit()).toMatchObject({
+      state: "stale",
+      error: { message: expect.stringContaining("60 new requests in the last hour") },
+    });
+    f.sql.exec("DELETE FROM asks WHERE id LIKE 'often-%'");
     const { state, parent } = await commit();
     expect(state).toBe("pending");
     for (const person of [f.admin, jo]) {
@@ -576,6 +590,49 @@ scenario(
   },
 );
 
+scenario("an approver who has to verify first can approve a new app once", async ({ login, grant, sql }) => {
+  const [sam, jo, browser] = [await login("sam"), await login("jo", true), await login("owner", true)];
+  putWire(sql, { ...owner, id: "jos", who: "jo", targetId: "garden" });
+  await grant([second, approval]);
+  putWire(sql, { ...owner, needsPasskey: true });
+  const app = {
+    cardId: "web",
+    key: "web",
+    driver: "site",
+    hostnames: [],
+    suggest: { room: "Garden", wires: [{ who: { kind: "everyone" }, level: "view" }] },
+  };
+  const asked = await (await sam.op("deploy.ensure_card", app)).json<{ askId: string }>();
+  expect(asked, JSON.stringify(asked)).toMatchObject({ askId: expect.any(String) });
+  const { askId } = asked;
+  const response = { ...(await browser.action(askId, "approve")), without: "shares" };
+  const { requirements } = await (
+    await browser.post("requirements", { response })
+  ).json<{ requirements: { id: string }[] }>();
+  expect(requirements).toHaveLength(1);
+  expect((await browser.post("respond", { response })).status).toBe(409);
+  const challenge = { response, requirement: requirements[0]!.id, purpose: "access" };
+  const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
+  const proved = await browser.post("/op/passkey/identity/respond", { ...challenge, nonce });
+  expect(await proved.json()).toEqual({ accepted: true });
+  // The verification alone approves nothing. The answer comes after it, and still says what it leaves out.
+  const rows = async () => (await jo.inbox(askId)).find(({ id }) => id === askId)!.rows;
+  expect((await rows()).filter(({ answered }) => answered)).toEqual([]);
+  expect(await (await browser.post("respond", { response })).json()).toEqual({ accepted: true });
+  expect((await rows()).filter(({ without }) => without === "shares")).toHaveLength(1);
+  const last = await jo.post("respond", { response: await jo.action(askId, "approve") });
+  expect(await last.json()).toEqual({ accepted: true });
+  const made = await (await sam.op("deploy.ensure_card", app, undefined, "again")).json();
+  expect(made, JSON.stringify(made)).toMatchObject({
+    ok: true,
+    data: { created: true, skipped: ["the shares: an approver approved this once"] },
+  });
+  const wires = sql
+    .exec("SELECT who, ends_at IS NOT NULL AS ends FROM wires WHERE target_id='web'")
+    .toArray();
+  expect(wires).toEqual([{ who: "sam", ends: 1 }]);
+});
+
 scenario(
   "expiry closes the parent, erases expired sharing receipts and stages dismissal",
   async ({ login, grant, sql, map, room }) => {
@@ -608,14 +665,14 @@ scenario(
 );
 
 scenario(
-  "existing plain Asks remain unmarked and readable through verified dispatch",
+  "a request to one person is marked like one to several, and its caller can read it",
   async ({ sql, login }) => {
     putWire(sql, { ...owner, id: "ask", who: "sam", targetId: "garden", asks: "owner" });
     const sam = await login("sam");
     const pending = await sam.op("room.rename", input);
     expect(pending.status).toBe(202);
     const result = await pending.json<{ askId: string }>();
-    expect(result).not.toHaveProperty("identityRequest");
+    expect(result).toHaveProperty("identityRequest", true);
     expect((await sam.op("ask.read", { askId: result.askId })).status).toBe(200);
   },
 );
@@ -720,6 +777,24 @@ scenario(
     }
   },
 );
+
+scenario("a push for an owner in place of an approver goes to them alone, and names nobody", async (f) => {
+  const { sql, pushes, login } = f;
+  // jo may share and holds nothing else.
+  putWire(sql, { ...owner, id: "jos", targetId: "garden", who: "jo", ops: ["wire.*"] });
+  putWire(sql, { ...owner, id: "sams", targetId: "garden", who: "sam", asks: "jo" });
+  await registerDevices(sql);
+  const sam = await login("sam");
+  const who = [{ memberId: "jo" }];
+  const share = { targetKind: "room", targetId: "garden", level: "control", ops: null, asks: null };
+  const asked = await sam.legacy("/op/wire.share", { ...share, needsPasskey: false, endsAt: null, who });
+  const { askId, identityRequest } = await asked.json<{ askId: string; identityRequest?: true }>();
+  expect(identityRequest).toBe(true);
+  await expect.poll(() => pushes.length).toBe(1);
+  expect(pushes[0]!.endpoint).toBe("https://push.example.com/owner");
+  expect(pushes[0]!.message).toMatchObject({ path: "/ask/" + askId + "?request=1" });
+  expect(JSON.stringify(pushes[0]!.message)).not.toMatch(/owner|sam|jo|garden/);
+});
 
 scenario(
   "the installation marks its map and approval documents while identity is on, also for a browser with an older copy",
@@ -854,161 +929,6 @@ scenario(
     expect((await probe({ email: "owner@example.com" })).status).toBe(403);
     expect((await probe({ common_name: "unknown.access" })).status).toBe(403);
     expect((await probe({ common_name: "machine.access" })).status).toBe(426);
-  },
-);
-
-scenario(
-  "temporary access counts only used approvals, reviews one operation and recovers receipts",
-  async ({ sql, admin, login, snapshot, flags }) => {
-    const sam = await login("sam");
-    const browser = await login("owner", true);
-    const temporary = (action: string, body: object = {}) =>
-      browser.post("temporary", { installation: "home", viewer: "owner", action, ...body });
-    const list = async () =>
-      (await temporary("list")).json<{
-        revision: string;
-        grants: { id: string }[];
-        suggestions: { id: string; count: number; expiresAt: number }[];
-      }>();
-    const endsAt = Date.now() + 600000;
-    const source = {
-      ...owner,
-      id: crypto.randomUUID(),
-      who: "sam",
-      targetKind: "card",
-      targetId: "app",
-      endsAt,
-    };
-    const { asks: _, needsPasskey: __, ...scope } = source;
-    const edit = {
-      viewer: "owner",
-      revision: (await snapshot()).revision,
-      requestId: crypto.randomUUID(),
-      wires: [{ ...scope, requirements: [approval] }],
-    };
-    const review = await (await admin.post("sharing/review", edit)).json();
-    expect(await (await admin.post("sharing/commit", review)).json()).toEqual({ state: "committed" });
-    for (const tag of ["disabled", "archived"]) {
-      const run = (parent?: string) => sam.op("card.set_tags", { cardId: "app", tags: [tag] }, parent, tag);
-      const pending = await run();
-      expect(pending.status).toBe(202);
-      const { askId } = await pending.json<{ askId: string }>();
-      expect((await admin.post("respond", { response: await admin.action(askId, "approve") })).status).toBe(
-        200,
-      );
-      expect((await list()).suggestions).toEqual([]);
-      expect((await run(askId)).status).toBe(200);
-    }
-    const { revision, suggestions, grants } = await list();
-    expect(grants).toHaveLength(1);
-    expect(suggestions).toEqual([
-      {
-        id: expect.any(String),
-        label: "sam · card:app · control · card.set_tags",
-        count: 2,
-        expiresAt: endsAt,
-      },
-    ]);
-    const requestId = crypto.randomUUID();
-    const grant = { requestId, id: suggestions[0]!.id, revision, endsAt };
-    expect((await temporary("review", { ...grant, endsAt: endsAt + 1 })).status).toBe(409);
-    expect((await temporary("review", { ...grant, viewer: "sam" })).status).toBe(409);
-    for (const [mode, reason] of [
-      ["pause", "paused"],
-      ["off", null],
-    ] as const) {
-      putMeta(sql, "pause_mode", mode);
-      const body = await (await temporary("review", grant)).json<{ error?: { reason: string } }>();
-      expect(body.error?.reason ?? null).toBe(reason);
-    }
-    expect((await temporary("review", { ...grant, requestId: source.id })).status).toBe(409);
-    const { binding } = await (await temporary("review", grant)).json<{ binding: string }>();
-    expect(binding).toBeTruthy();
-    expect((await temporary("commit", { ...grant, binding: "wrong" })).status).toBe(409);
-    expect((await temporary("commit", { ...grant, endsAt: endsAt - 1, binding })).status).toBe(409);
-    flags.fail = true;
-    expect((await temporary("commit", { ...grant, binding })).status).toBe(500);
-    flags.fail = false;
-    expect((await list()).grants).toHaveLength(1);
-    expect(await (await temporary("commit", { ...grant, binding })).json()).toEqual({ state: "committed" });
-    expect(await (await temporary("status", { requestId })).json()).toEqual({ state: "committed" });
-    expect(await (await admin.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
-    const after = await list();
-    expect(after.suggestions).toEqual([]);
-    expect(after.grants).toHaveLength(2);
-    expect((await sam.op("card.set_tags", { cardId: "app", tags: [] }, undefined, "blue")).status).toBe(200);
-    expect(
-      (await sam.op("card.set_data", { cardId: "app", name: "New" }, undefined, "different")).status,
-    ).toBe(202);
-    const revoke = {
-      revision: (await list()).revision,
-      id: requestId,
-      requestId: crypto.randomUUID(),
-      endsAt: null,
-    };
-    expect((await temporary("review", { ...revoke, id: owner.id })).status).toBe(409);
-    expect((await temporary("review", { ...revoke, revision })).status).toBe(409);
-    const removal = await (await temporary("review", revoke)).json<{ binding: string }>();
-    expect(removal.binding).toBeTruthy();
-    flags.writes = false;
-    expect((await temporary("commit", { ...revoke, binding: removal.binding })).status).toBe(409);
-    flags.writes = true;
-    expect(await (await temporary("commit", { ...revoke, binding: removal.binding })).json()).toEqual({
-      state: "committed",
-    });
-    expect((await list()).grants.map((w) => w.id)).toEqual([source.id]);
-    expect(
-      (await sam.op("card.set_tags", { cardId: "app", tags: ["archived", "disabled"] }, undefined, "black"))
-        .status,
-    ).toBe(202);
-  },
-);
-
-scenario(
-  "temporary revocation requires the original login and explicit retry after approval",
-  async ({ admin, login, sql, snapshot }) => {
-    putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
-    putWire(sql, { ...owner, id: "share", targetKind: "card", targetId: "app", who: "jo", asks: "owner" });
-    const id = crypto.randomUUID();
-    putWire(sql, {
-      ...owner,
-      id,
-      targetKind: "card",
-      targetId: "app",
-      who: "sam",
-      endsAt: Date.now() + 600000,
-    });
-    const jo = await login("jo");
-    const second = await login("jo");
-    const change = {
-      viewer: "jo",
-      installation: "home",
-      id,
-      revision: (await snapshot()).revision,
-      requestId: crypto.randomUUID(),
-      endsAt: null,
-    };
-    const { binding } = await (
-      await jo.post("temporary", { ...change, action: "review" })
-    ).json<{ binding: string }>();
-    const commit = { ...change, binding, action: "commit" };
-    const status = { viewer: "jo", installation: "home", action: "status", requestId: change.requestId };
-    const pending = await (await jo.post("temporary", commit)).json<{ parent: string }>();
-    expect(pending.parent).toBeTruthy();
-    expect(await (await jo.post("temporary", status)).json()).toMatchObject({
-      state: "pending",
-      ready: false,
-    });
-    expect((await second.post("temporary", commit)).status).toBe(409);
-    const response = await admin.action(pending.parent, "approve");
-    expect((await admin.post("respond", { response })).status).toBe(200);
-    expect(await (await jo.post("temporary", status)).json()).toMatchObject({
-      state: "pending",
-      ready: true,
-    });
-    expect(await (await second.post("temporary", status)).json()).toEqual({ state: "stale" });
-    expect(await (await jo.post("temporary", commit)).json()).toEqual({ state: "committed" });
-    expect(await (await jo.post("temporary", status)).json()).toEqual({ state: "committed" });
   },
 );
 
@@ -2430,110 +2350,71 @@ scenario(
   },
 );
 
-for (const verifier of ["oauth", "proxy_token"] as const)
-  scenario(
-    "revoking the last " + verifier + " grant retires the credential atomically",
-    async ({ sql, admin, snapshot, flags }) => {
-      const who = "delegated";
-      putMember(sql, {
-        id: who,
-        kind: "leaf",
-        verifier,
-        externalId: verifier === "oauth" ? "connection" : "app:nonce",
-        body: {},
+scenario(
+  "revoking the last proxy_token grant retires the credential atomically",
+  async ({ sql, admin, snapshot, flags }) => {
+    const verifier = "proxy_token";
+    const who = "delegated";
+    putMember(sql, {
+      id: who,
+      kind: "leaf",
+      verifier,
+      externalId: "app:nonce",
+      body: {},
+    });
+    const wire = {
+      ...owner,
+      id: "restricted",
+      targetKind: "card",
+      targetId: "app",
+      who,
+      level: "use",
+      ops: ["proxy.call"],
+      endsAt: Date.now() + 3600000,
+    } as const;
+    putWire(sql, wire);
+
+    const review = async (edit: unknown) =>
+      admin.post("sharing/review", {
+        viewer: "owner",
+        requestId: crypto.randomUUID(),
+        revision: (await snapshot()).revision,
+        wires: [edit],
       });
-      const wire = {
-        ...owner,
-        id: "restricted",
-        targetKind: "card",
-        targetId: "app",
-        who,
-        level: "use",
-        ops: [verifier === "oauth" ? "card.read" : "proxy.call"],
-        endsAt: Date.now() + 3600000,
-      } as const;
-      putWire(sql, wire);
-      if (verifier === "oauth") {
-        putCard(sql, card("other"));
-        putWire(sql, { ...wire, id: "other-grant", targetId: "other" });
-        sql.exec(`INSERT INTO oauth_clients
-        (client_id,kind,client_name,redirect_uris,token_endpoint_auth_method,allows_refresh,metadata,created_at,last_used_at)
-        VALUES ('client','dcr','Example','["https://app.example/cb"]','none',1,'{}',1,1)`);
-        sql.exec(
-          `INSERT INTO oauth_connections
-        (id,client_id,client_name,redirect_host,issuer,resource,scope,allows_refresh,card_ids,member_id,granted_by,state,created_at,expires_at)
-        VALUES ('connection','client','Example','app.example','https://home.example','https://home.example/oauth/mcp',
-        'mcp:read',1,'["app","other"]','delegated','owner','connected',1,?)`,
-          wire.endsAt,
-        );
-        for (const kind of ["access", "refresh"])
-          sql.exec(
-            `INSERT INTO oauth_tokens
-          (token_hash,connection_id,kind,family_id,generation,issuer,resource,issued_at,expires_at)
-          VALUES (?,'connection',?,'family',1,'https://home.example','https://home.example/oauth/mcp',1,?)`,
-            (kind === "access" ? "a" : "b").repeat(64),
-            kind,
-            wire.endsAt,
-          );
-      }
-      const review = async (edit: unknown) =>
-        admin.post("sharing/review", {
-          viewer: "owner",
-          requestId: crypto.randomUUID(),
-          revision: (await snapshot()).revision,
-          wires: [edit],
-        });
-      const grant = {
-        who,
-        level: "use",
-        targetKind: "card",
-        targetId: "app",
-        ops: null,
-        endsAt: null,
-        requirements: [],
-      };
-      expect((await review({ ...grant, id: crypto.randomUUID() })).status).toBe(409);
-      expect((await review({ ...grant, id: wire.id, who: "sam" })).status).toBe(409);
-      if (verifier === "oauth") {
-        const first = await review({ id: "other-grant", delete: true });
-        expect(await (await admin.post("sharing/commit", await first.json())).json()).toEqual({
-          state: "committed",
-        });
-        expect(sql.exec("SELECT id FROM wires WHERE who=?", who).toArray()).toEqual([{ id: wire.id }]);
-        expect(sql.exec("SELECT state FROM oauth_connections").one().state).toBe("connected");
-        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(2);
-      }
-      const result = await review({ id: wire.id, delete: true });
-      expect(result.status).toBe(200);
-      const body = await result.json();
-      const commit = () => admin.post("sharing/commit", body);
-      flags.fail = true;
-      expect((await commit()).ok).toBe(false);
-      expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(1);
-      expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(1);
-      if (verifier === "oauth")
-        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(2);
-      flags.fail = false;
-      expect(await (await commit()).json()).toEqual({ state: "committed" });
-      expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(0);
-      // History names the credential, so Undo of an older change cannot miss that it went.
-      const [last] = sql
-        .exec<{ patch: string }>("SELECT patch FROM changes ORDER BY id DESC LIMIT 1")
-        .toArray();
-      expect(JSON.parse(last!.patch)).toMatchObject([
-        { table: "wires", id: wire.id, before: { who } },
-        { table: "members", id: who, before: { member: { id: who, verifier } } },
-      ]);
-      expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(0);
-      if (verifier === "oauth") {
-        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(0);
-        expect(sql.exec("SELECT state,member_id FROM oauth_connections").one()).toEqual({
-          state: "revoked",
-          member_id: null,
-        });
-      }
-    },
-  );
+    const grant = {
+      who,
+      level: "use",
+      targetKind: "card",
+      targetId: "app",
+      ops: null,
+      endsAt: null,
+      requirements: [],
+    };
+    expect((await review({ ...grant, id: crypto.randomUUID() })).status).toBe(409);
+    expect((await review({ ...grant, id: wire.id, who: "sam" })).status).toBe(409);
+
+    const result = await review({ id: wire.id, delete: true });
+    expect(result.status).toBe(200);
+    const body = await result.json();
+    const commit = () => admin.post("sharing/commit", body);
+    flags.fail = true;
+    expect((await commit()).ok).toBe(false);
+    expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(1);
+    expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(1);
+    flags.fail = false;
+    expect(await (await commit()).json()).toEqual({ state: "committed" });
+    expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(0);
+    // History names the credential, so Undo of an older change cannot miss that it went.
+    const [last] = sql
+      .exec<{ patch: string }>("SELECT patch FROM changes ORDER BY id DESC LIMIT 1")
+      .toArray();
+    expect(JSON.parse(last!.patch)).toMatchObject([
+      { table: "wires", id: wire.id, before: { who } },
+      { table: "members", id: who, before: { member: { id: who, verifier } } },
+    ]);
+    expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(0);
+  },
+);
 
 scenario(
   "enrollment is offered only for immediate member.set on a representable graph",
@@ -2622,10 +2503,11 @@ scenario(
   },
 );
 
-scenario("an ordinary request says which command strangers can start too", async ({ sql, login }) => {
+scenario("a request to one person says which command strangers can start too", async ({ sql, login }) => {
   opensToStrangers(sql, "owner");
   putWire(sql, { ...owner, id: "asks", who: "sam", asks: "owner" });
   const sam = await login("sam");
+  const reader = await login("owner");
   const who = KERNEL_SETS.signedIn.id;
   const grant = { targetKind: "card", targetId: "site", level: "use", ops: null, needsPasskey: false };
   for (const [name, input] of [
@@ -2633,8 +2515,9 @@ scenario("an ordinary request says which command strangers can start too", async
     ["wire.share", { ...grant, asks: null, endsAt: null, who: [{ memberId: who }] }],
   ] as const) {
     const asked = await (await sam.legacy("/op/" + name, input)).json<{ askId: AskId }>();
-    expect(asked.askId, name).toBeTypeOf("string");
-    expect(JSON.stringify(getAsk(sql, asked.askId)!.spec), name).toContain(SAYS);
+    expect(asked, name).toMatchObject({ identityRequest: true, askId: expect.any(String) });
+    const page = (await reader.inbox(asked.askId)).find(({ id }) => id === asked.askId);
+    expect(page?.effects.join("\n"), name).toContain(SAYS);
   }
 });
 
@@ -2653,9 +2536,10 @@ describe("a person whose share needs a passkey, at a command line", () => {
     const { sql, login } = f;
     putCard(sql, card("app", { roomId: "garden" }));
     putWire(sql, { ...owner, id: "sam", targetId: "garden", who: "sam", needsPasskey: true });
-    const terminal = await login("sam");
-    // Its own sign-in, so that signing the terminal out leaves the phone.
-    const phone = await login("sam", true, 5, Date.now() - 1000);
+    // Another sign-in than the terminal, so that signing that one out leaves the phone. A login counts in whole seconds.
+    const at = Date.now();
+    const terminal = await login("sam", false, 5, at);
+    const phone = await login("sam", true, 5, at - 1000);
     const call = async (name: string, body: object, parent?: string, from = terminal) =>
       (await from.op(name, body, parent, crypto.randomUUID())).json<Answer>();
     /** The passkey prompt on the phone. */
@@ -2720,6 +2604,106 @@ describe("a person whose share needs a passkey, at a command line", () => {
     await f.open();
     f.sql.exec("UPDATE verification_proofs SET issued=issued-600000");
     await f.asks("values.set", values("PORT"));
+  });
+
+  type World = Awaited<ReturnType<typeof world>>;
+  const HOUR = 3_600_000;
+  const verifies = (maxAgeMs: number | null) => ({
+    kind: "verification",
+    methods: ["access-passkey", "trusted-device"],
+    maxAgeMs,
+  });
+  /** sam holds the app only through these shares, by their ID. */
+  const only = (f: World, shares: Record<string, object>) => {
+    f.sql.exec("DELETE FROM wires WHERE id='sam'");
+    const base = {
+      targetKind: "card",
+      targetId: "app",
+      level: "control",
+      who: "sam",
+      ops: null,
+      endsAt: null,
+    };
+    const wires = Object.entries(shares).map(([id, row]) => ({ ...base, id, requirements: [row] }));
+    changeIdentity(
+      f.storage,
+      { revision: identitySnapshot(f.sql).revision, wires: wires as never },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  };
+  /** The phone is a trusted device, whose proof can count for longer than ten minutes, and signs as the app does. */
+  const device = async (f: World) => {
+    const algorithm = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+    const pair = (await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"])) as CryptoKeyPair;
+    const spki = (await crypto.subtle.exportKey("spki", pair.publicKey)) as ArrayBuffer;
+    const key = { algorithm: "ES256", spki: base64url.encode(new Uint8Array(spki)) } as const;
+    const id = fingerprint(key as never);
+    f.sql.exec(
+      "INSERT INTO verification_keys SELECT ?,member,authority,'native',?,0,0 FROM auth_sessions WHERE member='sam' LIMIT 1",
+      id,
+      JSON.stringify(key),
+    );
+    f.sql.exec(
+      "UPDATE auth_sessions SET device=? WHERE rowid=(SELECT max(rowid) FROM auth_sessions WHERE member='sam')",
+      id,
+    );
+    return async (request: string) => {
+      const challenge = { purpose: "key:" + id, response: await f.phone.action(request, "verify") };
+      const { nonce } = await (
+        await f.phone.post("challenge", { ...challenge, key })
+      ).json<{ nonce: string }>();
+      const signed = await crypto.subtle.sign(algorithm, pair.privateKey, base64url.decode(nonce));
+      const signature = base64url.encode(new Uint8Array(signed));
+      const reply = await f.phone.post("respond", { ...challenge, nonce, signature });
+      expect(await reply.json()).toEqual({ accepted: true });
+    };
+  };
+  /** A quarter of an hour goes by. Only the proof gets older, not the logins. */
+  const later = (f: World) => f.sql.exec("UPDATE verification_proofs SET issued=issued-900000");
+  const note = (f: World) => getCard(f.sql, "app")!.notes;
+  const write = { cardId: "app", notes: "one" };
+
+  cli("asks again after the ten minutes, also when the share takes a passkey of the last hour", async (f) => {
+    only(f, { hour: verifies(HOUR) });
+    const verify = await device(f);
+    const id = await f.asks("card.set_data", write);
+    const [view] = await f.phone.inbox(id);
+    expect(view!.rows.map(({ label }: { label: string }) => label).join()).not.toContain("hour");
+    await verify(id);
+    later(f);
+    // Whoever comes back late verifies once more, and does not run on the old passkey.
+    const again = await f.asks("card.set_data", write);
+    expect(note(f)).not.toBe("one");
+    await verify(again);
+    expect(await f.call("card.set_data", write, again)).toMatchObject({ ok: true });
+    expect(note(f)).toBe("one");
+    later(f);
+    const third = await f.asks("card.set_data", { ...write, notes: "two" });
+    expect(third).not.toBe(again);
+  });
+  for (const strict of ["a", "z"])
+    cli(
+      `verifies through a share that the ten minutes open, beside a stricter one (${strict})`,
+      async (f) => {
+        only(f, { [strict]: verifies(0), m: verifies(null) });
+        const verify = await device(f);
+        const id = await f.asks("card.set_data", write);
+        await verify(id);
+        const ran = await f.call("card.set_data", write, id);
+        expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
+        expect(note(f)).toBe("one");
+      },
+    );
+  cli("does not run without a proof of its own, and says where to go on", async (f) => {
+    const id = await f.asks("card.set_data", write);
+    await f.verify(id);
+    // The request says that it is ready, and the proof behind it does not count for the call.
+    const lately = vi.spyOn(proofs, "provedLately").mockReturnValue(null);
+    expect((await f.call("card.set_data", write, id)).error?.message).toContain("needs you in person");
+    expect(note(f)).not.toBe("one");
+    lately.mockRestore();
+    // Nothing of it is used up.
+    expect(await f.call("card.set_data", write, id)).toMatchObject({ ok: true });
   });
 
   cli("also for an operation that checks its caller itself", async (f) => {
@@ -2897,7 +2881,7 @@ describe("a person whose share needs a passkey, at a command line", () => {
     };
     expect(await f.call("ask.answer", answer)).toMatchObject({
       ok: false,
-      error: { code: "refused", message: expect.stringContaining("Do it in the map") },
+      error: { code: "refused", message: expect.stringContaining("Answer this request on its page") },
     });
     f.sql.exec("DELETE FROM wires WHERE id='jo'");
     f.share("garden", "jo", [{ kind: "approval", memberId: "sam", self: true }, approval]);
@@ -2966,11 +2950,13 @@ describe("a person whose share needs a passkey, at a command line", () => {
     const { askId, identityRequest } = await f.call("card.set_data", { cardId: "app", notes: "one" });
     expect([typeof askId, identityRequest]).toEqual(["string", true]);
     f.sql.exec("DELETE FROM request_parents");
-    expect(await f.call("jobs.list", { cardId: "app" })).toMatchObject({
-      ok: false,
-      error: { code: "refused", message: expect.stringContaining("Do it in the map") },
-    });
-    expect(f.sql.exec("SELECT 1 FROM request_parents").toArray()).toEqual([]);
+    // One request for a read as well, and the page verifies its caller.
+    for (const _ of [1, 2])
+      expect(await f.call("jobs.list", { cardId: "app" })).toMatchObject({
+        ok: false,
+        identityRequest: true,
+      });
+    expect(f.sql.exec("SELECT 1 FROM request_parents").toArray()).toHaveLength(1);
   });
 
   cli("asks nobody to verify for a call that a person makes on the spot", async (f) => {

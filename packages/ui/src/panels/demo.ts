@@ -4,6 +4,7 @@ import { demoJob } from "../rooms/demo-exec.ts";
 import {
   EVERYONE_MEMBER_ID,
   type CardId,
+  type ConnectedApp,
   type GraphInput,
   type JobKind,
   type JobView,
@@ -11,6 +12,8 @@ import {
   cardLook,
   isMachineCard,
   type Member,
+  QUIET_DEFAULT_HOURS,
+  type QuietHours,
 } from "@kitshn/core/client";
 import {
   categoriesOf,
@@ -31,6 +34,7 @@ import { demoCopies } from "./demo-copies.ts";
 import type { ReturnedSource } from "./returned.ts";
 import { demoStats } from "./demo-stats.ts";
 import { demoUsage } from "./demo-usage.ts";
+import type { PlanView } from "@kitshn/core/usage";
 import type {
   Change,
   IdentityStatus,
@@ -49,8 +53,40 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** A real start waits about two minutes for the machines. */
 const DEMO_IDENTITY_START_MS = 8000;
+const DEMO_OFF_ENDS = [
+  "These shares give no access until this is on again: Dana in Garden, Kim in recipes.",
+  "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
+  "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
+  "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+  "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+];
 const DEMO_VERSION = "3.0.0-demo";
 const LIBRARY_KINDS = new Set(["file", "site"]);
+
+const connectedApps = (now: number): readonly ConnectedApp[] => {
+  const app = (name: string, host: string | null, more: Partial<ConnectedApp> = {}): ConnectedApp => ({
+    memberId: `app-${host}` as MemberId,
+    name,
+    host,
+    connectedBy: "you",
+    cards: 2,
+    rooms: 0,
+    since: now - 2 * DAY,
+    endsAt: now + 5 * DAY,
+    lastUsedAt: now - 9 * MINUTE,
+    ended: null,
+    ...more,
+  });
+  return [
+    app("Notes assistant", "assistant.example.com"),
+    app("Editor", null, {
+      cards: 1,
+      connectedBy: "dana",
+      lastUsedAt: null,
+      ended: "Its time is over. Connect it again to go on.",
+    }),
+  ];
+};
 
 export interface DemoPanelsOptions {
   readonly wait: () => Promise<unknown>;
@@ -338,6 +374,7 @@ export function demoPanelsSource({
     },
   ];
   let mutes: NotificationFeed["mutes"] = {};
+  let quietHours: QuietHours = QUIET_DEFAULT_HOURS;
   let runs: WaitingRun[] = [
     {
       cardId: "riffle-gh" as CardId,
@@ -389,11 +426,16 @@ export function demoPanelsSource({
       job,
     }));
     const changeItems = changes(null).map((change): HistoryItem => {
+      const rows = graphDiff(
+        changeGraphs(change.id)?.before ?? graph(),
+        changeGraphs(change.id)?.after ?? graph(),
+      );
+      const wired = /^wire\.(set|delete)$/.test(changeOp(change.summary))
+        ? rows.find((entry) => entry.table === "wires")
+        : undefined;
+      const wire = wired?.after ?? wired?.before;
       const target =
-        graphDiff(
-          changeGraphs(change.id)?.before ?? graph(),
-          changeGraphs(change.id)?.after ?? graph(),
-        ).flatMap((entry) =>
+        rows.flatMap((entry) =>
           entry.table === "cards"
             ? [entry.id]
             : entry.table === "wires" && (entry.after ?? entry.before)?.targetKind === "card"
@@ -415,16 +457,38 @@ export function demoPanelsSource({
         undoneBy: change.undoneBy,
         undoable: change.undoneBy === null,
         linkedAsk: null,
+        ...(wire && {
+          share: {
+            whoName: graph().members.find(({ id }) => id === wire.who)?.name ?? wire.who,
+            targetKind: wire.targetKind,
+            targetId: wire.targetId,
+            before: wired?.before?.level ?? null,
+            after: wired?.after?.level ?? null,
+          },
+        }),
       };
     });
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
   };
 
-  let identity: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0 };
+  let plan: PlanView = { plan: "free", assumed: true };
+  let appsOn = true;
+  let apps = connectedApps(Date.now());
+  let identity: IdentityStatus = {
+    state: "off",
+    readyAt: null,
+    blockers: [],
+    suspendedWires: 0,
+    offEnds: DEMO_OFF_ENDS,
+  };
   const source: PanelsSource = {
     async usage() {
       await wait();
-      return demoUsage(now);
+      return demoUsage(now, plan);
+    },
+    async setPlan(next) {
+      await wait();
+      plan = { plan: next };
     },
     async diagnostics() {
       return {
@@ -647,6 +711,8 @@ export function demoPanelsSource({
         })),
         copies: copies.status(),
         github: [],
+        oldPrograms: [],
+        oldAddress: null,
       };
     },
     copies: copies.source,
@@ -659,8 +725,9 @@ export function demoPanelsSource({
           const face = cardFace(card);
           return {
             id: card.id,
-            kind: cardLook(card),
+            look: cardLook(card),
             name: face.title,
+            roomId: card.roomId,
             // A full-level `view` Wire of `everyone` on the card makes a library item public.
             public: graph().wires.some(
               (wire) =>
@@ -700,7 +767,12 @@ export function demoPanelsSource({
           },
         ],
         mutes,
+        quietHours,
       };
+    },
+    async quiet(hours) {
+      await wait();
+      quietHours = hours;
     },
     async mute(kind, until: MuteUntil | null) {
       await wait();
@@ -745,6 +817,28 @@ export function demoPanelsSource({
           state: enabled ? "starting" : "off",
           readyAt: enabled ? Date.now() + DEMO_IDENTITY_START_MS : null,
         };
+      },
+    },
+    apps: {
+      async list() {
+        await wait();
+        return {
+          enabled: appsOn,
+          canSwitch: true,
+          address: appsOn ? "https://home.example.com/oauth/mcp" : null,
+          waits: null,
+          apps,
+        };
+      },
+      async disconnect(memberId) {
+        await wait();
+        apps = apps.filter((app) => app.memberId !== memberId);
+      },
+      async set(enabled) {
+        await wait();
+        appsOn = enabled;
+        if (!enabled)
+          apps = apps.map((app) => ({ ...app, ended: "An owner turned connected apps off meanwhile." }));
       },
     },
     async waitingRuns() {

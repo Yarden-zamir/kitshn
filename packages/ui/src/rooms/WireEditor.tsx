@@ -38,7 +38,7 @@ import {
   requirementError,
   type IdentityEdit,
   type IdentitySharing,
-} from "./identity-sharing.ts";
+} from "../ask/identity-sharing.ts";
 import { nameOf, titleOf, lifetime } from "./sharing.ts";
 import { useState, type ReactNode } from "react";
 import { MenuPopover } from "../primitives/Menu.tsx";
@@ -50,15 +50,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { wireSetInput } from "./apply.ts";
 import type { ShareInput } from "./GuestShare.tsx";
-import {
-  isConnectedApp,
-  canAssignMember,
-  canJoin,
-  LEVEL_MARK,
-  holdsEveryone,
-  onTopRoom,
-  opensToAnyone,
-} from "./model.ts";
+import { canApprove, canAssignMember, LEVEL_MARK, holdsEveryone, onTopRoom, opensToAnyone } from "./model.ts";
 import type { Call } from "./source.ts";
 import { useDraftHold } from "../lib/reload.ts";
 import { UploadStarts } from "./UploadStarts.tsx";
@@ -77,6 +69,18 @@ export const EXPIRY_PRESETS = [
   { value: "7d", label: "7d", ms: 7 * 24 * 60 * MINUTE },
 ] as const;
 export const EXPIRY_OPTIONS = EXPIRY_PRESETS.map(({ value, label }) => ({ value, label }));
+/** A share for somebody who is not made yet. */
+export interface NewShare {
+  readonly target: Target;
+  readonly level: Level;
+  /** Empty: the full level. */
+  readonly ops: readonly string[];
+  readonly needsPasskey: boolean;
+  readonly asks: MemberId | null;
+  /** `custom`: it ends at `end`. */
+  readonly expiry: (typeof EXPIRY_PRESETS)[number]["value"] | "custom";
+  readonly end: number | null;
+}
 /** `keep`: an edit leaves the end time of the Wire as it is. */
 type Expiry = (typeof EXPIRY_PRESETS)[number]["value"] | "keep" | "custom" | (typeof EXTEND)[number]["label"];
 
@@ -435,7 +439,7 @@ export interface WireEditorProps {
   readonly onShare?: ((share: ShareInput) => void) | undefined;
   readonly onClose: () => void;
   /** Opens the New Member wizard with this target and level, from the end of the Who picker. */
-  readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
+  readonly onNewMember?: ((share: NewShare) => void) | undefined;
 }
 
 export function WireEditor(props: WireEditorProps) {
@@ -495,7 +499,7 @@ export function WireEditor(props: WireEditorProps) {
     )
     .sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => nameOf(graph, id);
-  const passkeyOk = who !== null && graph.members.has(who) && passkeyHelps(graph, who);
+  const passkeyOk = guest !== null || (who !== null && graph.members.has(who) && passkeyHelps(graph, who));
 
   /** A guest and their first Wire are one change, which cannot carry requirements of combined approvals. */
   const guestError =
@@ -537,9 +541,9 @@ export function WireEditor(props: WireEditorProps) {
         ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
         who: [{ create: { verifier: "person", externalId: guest } }],
         level,
-        ops: null,
-        needsPasskey: false,
-        asks: null,
+        ops: ops.length === 0 ? null : ops,
+        needsPasskey: !extended && needsPasskey,
+        asks: extended ? null : asks,
         endsAt,
         ...(timeZone && { timeZone }),
       });
@@ -637,11 +641,7 @@ export function WireEditor(props: WireEditorProps) {
         {holder?.kind === "leaf" && holder.verifier === "proxy_token" && (
           <p className="matrix-note">Remove this Wire to revoke the proxy token.</p>
         )}
-        {isConnectedApp(holder) && (
-          <p className="matrix-note">
-            This app’s access comes from its connection. Removing this Wire leaves its other Cards connected.
-          </p>
-        )}
+
         <div className="matrix-actions">{dismiss}</div>
       </div>
     );
@@ -723,9 +723,29 @@ export function WireEditor(props: WireEditorProps) {
               />
             )}
             {props.onNewMember && (
-              <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
+              <Button
+                size="sm"
+                disabled={invalidEnd || rows.length > 0}
+                onClick={() =>
+                  props.onNewMember?.({
+                    target,
+                    level,
+                    ops,
+                    needsPasskey: needsPasskey && (who === null || passkeyOk),
+                    asks,
+                    // Only an edit has the other choices.
+                    expiry: expiry as NewShare["expiry"],
+                    end,
+                  })
+                }
+              >
                 + Someone new…
               </Button>
+            )}
+            {props.onNewMember && rows.length > 0 && !guestError && (
+              <p className="matrix-note">
+                Somebody new starts without requirements. Add those to their Wire afterwards.
+              </p>
             )}
           </div>
         </>
@@ -885,7 +905,7 @@ export function WireEditor(props: WireEditorProps) {
               approvers={(picked, toggle) => (
                 <ApproverChips
                   members={[...graph.members.values()].filter(
-                    (m) => canJoin(m) && (hasPerson(graph, m.id) || picked.includes(m.id)),
+                    (m) => canApprove(m) && (hasPerson(graph, m.id) || picked.includes(m.id)),
                   )}
                   picked={picked}
                   toggle={toggle}
@@ -899,7 +919,7 @@ export function WireEditor(props: WireEditorProps) {
             <summary>Operations, approval and passkey</summary>
             <div className="wire-options">
               <OpsField graph={graph} ops={ops} sent={props.sent} onChange={setOps} />
-              <AsksPicker members={members.filter(canJoin)} asks={asks} onChange={setAsks} />
+              <AsksPicker members={members.filter(canApprove)} asks={asks} onChange={setAsks} />
 
               <Checkbox
                 label="Needs a passkey"

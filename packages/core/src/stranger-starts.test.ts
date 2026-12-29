@@ -4,7 +4,9 @@ import { KERNEL_SETS } from "./auto-sets.ts";
 import { EVERYONE_MEMBER_ID, buildGraph, type Graph, type GraphInput, type Level } from "./client.ts";
 import {
   HIDDEN_RUN,
+  limitsSaid,
   machineNames,
+  opensDoors,
   openUploads,
   recipeStartSaid,
   startSaid,
@@ -173,7 +175,7 @@ describe("a Site that strangers can fill", () => {
 
   it("is a new one with a share for strangers, or in a Room that is open to them", () => {
     const site = (who: readonly string[], onEdge = true): StartChange => ({
-      newSite: { cardId: "new", roomId: "files", onEdge, who },
+      newSite: { cardId: "new", roomId: "files", onEdge, who, unlimited: true },
     });
     const room = { targetKind: "room", targetId: "work" };
     expect(says(map(undefined), site([SIGNED_IN]))).toEqual([
@@ -198,6 +200,119 @@ describe("a Site that strangers can fill", () => {
     expect(says(map(LIMITED, open), uploads({ maxTotalBytes: 9 }))).toEqual([]);
     expect(says(map(ON, open), uploads())).toEqual([]);
     expect(says(map(LIMITED), uploads())).toEqual([]);
+  });
+});
+
+describe("a new row", () => {
+  const handler = (match?: object, subject: unknown = "trip", on = "site.submitted") =>
+    ({
+      on,
+      where: { subject, ...(match && { match }) },
+      handler: { kind: "command", run: "x" },
+      runOn: "box",
+    }) as UploadHandler;
+  const all = [
+    handler(),
+    handler({ collection: "inbox" }),
+    handler({ collection: "other" }),
+    handler(undefined, { room: "work" }),
+    handler({ collection: "inbox", rowId: "one" }),
+    handler(undefined, "trip", "site.uploaded"),
+  ];
+  /** The Site `trip`, and a Site on a machine, whose rows are events too. */
+  const site = (create: Record<string, string | undefined>, wires: Wires = [], uploads?: object) => {
+    const graph = map(uploads, wires);
+    const rules = (rule: string | undefined) => (rule === undefined ? {} : { rules: { create: rule } });
+    const collections = Object.fromEntries(Object.entries(create).map(([name, rule]) => [name, rules(rule)]));
+    const cards = [...graph.cards].map(([id, card]) => {
+      const config = { uploads, collections };
+      const data = { version: 1, config, grantedBy: null };
+      return [id, id === "box" ? card : { ...card, capabilities: { ...card.capabilities, data } }] as const;
+    });
+    return { ...graph, cards: new Map(cards) } as Graph;
+  };
+  const starts = (graph: Graph, change?: StartChange) =>
+    strangersStart(graph, NOW, () => all, change).map(
+      ({ cardId, who, handler }) => `${cardId} ${who} ${all.indexOf(handler)}`,
+    );
+  const rows = (create: object): StartChange => ({ rows: { cardId: "trip", create: create as never } });
+  const OPEN: Wires = [[EVERYONE_MEMBER_ID, "view"]];
+
+  it.each([
+    [
+      "use by default",
+      { inbox: undefined },
+      [[SIGNED_IN, "use"]],
+      ["signed-in 0", "signed-in 1", "signed-in 3", "signed-in 4"],
+    ],
+    ["view", { inbox: "view" }, OPEN, ["everyone 0", "everyone 1", "everyone 3", "everyone 4"]],
+    ["use, for whoever only opens it", { inbox: "use" }, OPEN, []],
+    ["control", { inbox: "control" }, [[SIGNED_IN, "use"]], []],
+    ["none", { inbox: "none" }, [[EVERYONE_MEMBER_ID, "use"]], []],
+    ["no collection", {}, [[EVERYONE_MEMBER_ID, "use"]], []],
+    ["only another collection", { inbox: "control", rest: "view" }, OPEN, ["everyone 0", "everyone 3"]],
+  ] as const)("starts what listens to its collection, with %s", (_, create, wires, found) => {
+    expect(starts(site(create, wires as Wires))).toEqual(found.map((each) => "trip " + each));
+  });
+
+  it("says each handler once, with the widest group", () => {
+    const wires: Wires = [
+      [EVERYONE_MEMBER_ID, "view"],
+      [SIGNED_IN, "use"],
+    ];
+    expect(starts(site({ inbox: "use", rest: "view" }, wires))).toEqual([
+      "trip everyone 0",
+      "trip everyone 3",
+      "trip signed-in 1",
+      "trip signed-in 4",
+    ]);
+  });
+
+  it("names only what a change opens", () => {
+    const opened = ["trip everyone 0", "trip everyone 1", "trip everyone 3", "trip everyone 4"];
+    expect(starts(site({}, OPEN), rows({ inbox: "view" }))).toEqual(opened);
+    expect(starts(site({ inbox: "control" }, OPEN), rows({ inbox: "view" }))).toEqual(opened);
+    expect(starts(site({ inbox: "view" }), grant(EVERYONE_MEMBER_ID, "view"))).toEqual(opened);
+    // What starts already is no news, also when another collection opens or the uploads change.
+    expect(starts(site({ inbox: "view" }, OPEN), rows({ inbox: "view", rest: "view" }))).toEqual([]);
+    expect(starts(site({ inbox: "view" }, OPEN), rows({ inbox: "view", other: "view" }))).toEqual([
+      "trip everyone 2",
+    ]);
+    const uploads: StartChange = { uploads: { cardId: "trip", create: "view" } };
+    expect(starts(site({ inbox: "view" }, OPEN), uploads)).toEqual(["trip everyone 5"]);
+    expect(starts(site({}, OPEN, { enabled: true, create: "view" }), rows({ inbox: "view" }))).toEqual(
+      opened,
+    );
+    expect(starts(site({}, OPEN), rows({ inbox: "control" }))).toEqual([]);
+    expect(starts(site({}, OPEN), { rows: { cardId: "gone", create: { inbox: "view" } } })).toEqual([]);
+  });
+
+  it("counts on a Site on a machine too, also for a command of its Room", () => {
+    const wires: Wires = [[EVERYONE_MEMBER_ID, "view", { targetId: "local" }]];
+    expect(starts(site({ inbox: "view" }, wires))).toEqual(["local everyone 3"]);
+  });
+
+  it("opens a door only where more people can add something", () => {
+    const doors = (graph: Graph, change: StartChange) => [...opensDoors(graph, NOW, change)];
+    expect(doors(site({}, OPEN), rows({ inbox: "view" }))).toEqual(["trip"]);
+    expect(doors(site({ inbox: "view" }, OPEN), rows({ inbox: "view" }))).toEqual([]);
+    expect(doors(site({ inbox: "view" }), grant(SIGNED_IN))).toEqual(["trip"]);
+    expect(doors(site({ inbox: "control" }), grant(SIGNED_IN))).toEqual([]);
+    expect(doors(map(ON), grant(SIGNED_IN))).toEqual(["trip"]);
+  });
+
+  it("has words of its own", () => {
+    const name: MachineName = () => ({ name: said`studio`, group: false });
+    const [row] = all as [UploadHandler];
+    expect(startSaid({ who: "signed-in", handler: row }, name).text).toBe(
+      "Anyone who signs in can start x on studio, with a row that they add.",
+    );
+    expect(startSaid({ who: "everyone", handler: row }, name, said`trip`).text).toBe(
+      "Anyone on the internet can start x on studio, with a row that they add to trip.",
+    );
+    expect(recipeStartSaid(row, name).text).toBe(
+      "A row that somebody adds to this Site can start x on studio.",
+    );
   });
 });
 
@@ -305,5 +420,41 @@ describe("the sentence", () => {
     expect(says({ kind: "command", run: HIDDEN_RUN })).toBe(UNSEEN);
     expect(says(command, "secret")).toBe(UNSEEN);
     expect(says(command, ["studio", "secret"])).toBe(UNSEEN);
+  });
+});
+
+describe("how much strangers can write", () => {
+  const says = (graph: Graph, change: StartChange) =>
+    limitsSaid(graph, NOW, change, () => null).map(({ text }) => text);
+  const usual = "One visitor: 30 writes a minute and 200 a day. All visitors together: 2,000 a day.";
+
+  it("stands at the change that first lets them", () => {
+    expect(says(map(ON), grant(EVERYONE_MEMBER_ID))).toEqual([`Anyone on the internet can write. ${usual}`]);
+    expect(says(map(ON), grant(SIGNED_IN))).toEqual([`Anyone who signs in can write. ${usual}`]);
+    expect(says(map(ON, [[EVERYONE_MEMBER_ID, "use"]]), grant(SIGNED_IN))).toEqual([]);
+    for (const nothing of [grant(EVERYONE_MEMBER_ID, "view"), grant("dana")])
+      expect(says(map(ON), nothing)).toEqual([]);
+    // A plain Site takes no writes.
+    expect(says(map(undefined), grant(EVERYONE_MEMBER_ID))).toEqual([]);
+  });
+
+  it("names the values of a new Site, and what no limit for a day means", () => {
+    const limits = { perMinute: 60, perDay: false, perVisitorPerDay: 5 } as const;
+    const site = (onEdge: boolean): StartChange => ({
+      newSite: {
+        cardId: "new",
+        roomId: "files",
+        onEdge,
+        who: [EVERYONE_MEMBER_ID],
+        unlimited: false,
+        limits,
+      },
+    });
+    const text =
+      "Anyone on the internet can write. One visitor: 60 writes a minute and 5 a day. All visitors together: unlimited a day.";
+    expect(says(map(ON), site(true))).toEqual([
+      `${text} Visitors can use up the writes that Cloudflare gives all of your kitshn for a day.`,
+    ]);
+    expect(says(map(ON), site(false))).toEqual([text]);
   });
 });

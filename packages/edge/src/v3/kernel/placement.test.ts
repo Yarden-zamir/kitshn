@@ -16,6 +16,7 @@ import {
   DeployAppKey,
   deriveAppCardId,
   findCardByRepoKey,
+  fittingPlaces,
   matchingPlaces,
   type PlaceRuntimeInfo,
 } from "./placement.ts";
@@ -71,6 +72,14 @@ describe("runsOn placement (K-610)", () => {
     id === "m-arm" ? { online: true, version: "3", os: "linux arm64" } : offline;
   const ids = (runsOn: Parameters<typeof matchingPlaces>[1]) =>
     matchingPlaces(graph, runsOn, status).map((place) => place.id);
+
+  it("passes over a Windows machine for a Site, and not for another app (K-624)", () => {
+    const os = (id: CardId): PlaceRuntimeInfo =>
+      id === "m-a" ? { online: true, version: "3", os: "win32 x64" } : status(id);
+    const fitting = (site: boolean) => fittingPlaces(graph, { site }, os).map((place) => place.id);
+    expect(fitting(true)).toEqual(["m-b", "m-arm"]);
+    expect(fitting(false)).toEqual(["m-a", "m-b", "m-arm"]);
+  });
 
   it("takes only machines of Deploy machines, by order, and every one of them with no runsOn", () => {
     expect(ids(undefined)).toEqual(["m-a", "m-b", "m-arm"]);

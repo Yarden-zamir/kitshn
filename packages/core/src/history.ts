@@ -9,6 +9,7 @@ import type {
   JobKind,
   JobState,
   JobView,
+  Level,
   Member,
   Room,
   Wire,
@@ -52,6 +53,9 @@ const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "member.delete",
   "member.repo",
   "member.attest",
+  "oauth.connect",
+  "oauth.disconnect",
+  "oauth.set",
   "machine.join",
   "machine.connect_again",
   "machine.cut_off",
@@ -112,6 +116,9 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "machine.connect_again": "Connected again",
   "machine.cut_off": "Cut off",
   "member.attest": "Identified caller",
+  "oauth.connect": "Connected app",
+  "oauth.disconnect": "Disconnected",
+  "oauth.set": "Turned",
   "place.set_ingress": "Set ingress",
   "place.set_mesh": "Set loopback mesh",
   "place.set_local_network": "Set local network",
@@ -282,6 +289,17 @@ export interface HistoryChangeItem extends HistoryBase {
   readonly undoable: boolean;
   /** The Ask that an `ask.answer` change approved, while the Ask row exists. */
   readonly linkedAsk: LinkedAsk | null;
+  /** What `wire.set` or `wire.delete` did to its share then, whatever became of the share since. */
+  readonly share?: ShareChange;
+}
+
+export interface ShareChange {
+  readonly whoName: string;
+  readonly targetKind: "card" | "room";
+  readonly targetId: string;
+  /** The levels. null: there was no share, or none is left. */
+  readonly before: Level | null;
+  readonly after: Level | null;
 }
 
 /** The `jobs.list` view of a Job, with the progress that a backup reports. */

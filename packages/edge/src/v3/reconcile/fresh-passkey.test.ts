@@ -1,3 +1,4 @@
+import { CfApiError } from "./engine.ts";
 import {
   KITSHN_ROOM_ID,
   buildGraph,
@@ -141,7 +142,7 @@ describe("syncFreshPasskey", () => {
     ]);
     expect(first).toEqual({
       known: { at: T0, id: "policy-1", emails: [email("alice2"), email("alice")] },
-      settled: true,
+      error: null,
     });
 
     cf.take();
@@ -155,7 +156,7 @@ describe("syncFreshPasskey", () => {
       { ...live(), include: [{ email: { email: "Bob@example.com" } }, ...rules("alice")] },
     ];
     const graph = world(["alice"], [wire("w", { card: "site" }, "bob", { needsPasskey: true })]);
-    expect((await sync(cf, graph, null)).settled).toBe(true);
+    expect((await sync(cf, graph, null)).error).toBeNull();
     expect(cf.take()).toEqual([]);
   });
 
@@ -170,8 +171,8 @@ describe("syncFreshPasskey", () => {
     const cf = new FakeCloudflare();
     cf.accessPolicies = [live("alice")];
     const known = { at: T0, id: "policy-1", emails: [email("alice")] };
-    expect(await sync(cf, world([]), known)).toEqual({ known, settled: true });
-    expect(await sync(cf, world([]), null)).toEqual({ known: null, settled: true });
+    expect(await sync(cf, world([]), known)).toEqual({ known, error: null });
+    expect(await sync(cf, world([]), null)).toEqual({ known: null, error: null });
     expect([cf.take(), cf.policyLists]).toEqual([[], 0]);
   });
 
@@ -179,7 +180,7 @@ describe("syncFreshPasskey", () => {
     const cf = new FakeCloudflare();
     const graph = world(["alice"]);
     const missing = await sync(cf, graph, null);
-    expect(missing).toEqual({ known: { at: T0, id: null, emails: null }, settled: true });
+    expect(missing).toEqual({ known: { at: T0, id: null, emails: null }, error: null });
     await sync(cf, graph, missing.known, T0 + FRESH_PASSKEY_MISSING_MS - 1);
     expect(cf.policyLists).toBe(1);
 
@@ -192,17 +193,17 @@ describe("syncFreshPasskey", () => {
     const cf = new FakeCloudflare();
     const known = { at: T0, id: "policy-1", emails: [email("bob")] };
     cf.fail(() => true, 500);
-    expect(await sync(cf, world(["alice"]), known)).toEqual({ known, settled: false });
+    expect(await sync(cf, world(["alice"]), known)).toEqual({ known, error: expect.any(CfApiError) });
     cf.heal();
     cf.fail(() => true, 404);
     const missing = await sync(cf, world(["alice"]), known);
-    expect(missing).toEqual({ known: null, settled: false });
+    expect(missing).toEqual({ known: null, error: expect.any(CfApiError) });
     expect(cf.calls.map((call) => call.id)).toEqual(["policy-1", "policy-1"]);
     expect(cf.take()).toEqual(["put access_policy", "put access_policy"]);
     cf.heal();
     cf.accessPolicies = [live("bob")];
     const next = await sync(cf, world(["alice"]), missing.known);
-    expect(next.settled).toBe(true);
+    expect(next.error).toBeNull();
     expect([cf.policyLists, cf.take()]).toEqual([1, ["put access_policy"]]);
   });
 });

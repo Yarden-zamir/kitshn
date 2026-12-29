@@ -6,14 +6,10 @@ import {
   lastsAnHour,
   LINE_KINDS,
   mayFold,
+  commandPage,
   isRecord,
-  commandLines,
-  programText,
-  scriptLines,
   nextPlainTime,
-  visibleText,
   labelOf,
-  storageText,
   type Access,
   type AskThing,
   type ThingKind,
@@ -37,6 +33,8 @@ export interface Must {
   readonly lines: readonly string[];
   /** Exact text, such as a command. */
   readonly mono?: boolean;
+  /** Each line starts with the button that it is about. */
+  readonly buttons?: boolean;
   /** What stands behind each line, one tap away. The line itself says that there is more. */
   readonly rows?: readonly Row[];
   /** After the title, such as what holds for all rows. */
@@ -205,6 +203,13 @@ export function warningsOf(decision: AskDecision): Must[] {
   return [
     { title: "Read this first", icon: "warn", tone: "warning", lines: unread },
     { title: "More than it seems", icon: "warn", tone: "coral", lines: linesOf(decision, "power") },
+    {
+      title: "Your choice",
+      icon: "check",
+      tone: "plain",
+      lines: linesOf(decision, "choice"),
+      buttons: true,
+    },
     { title: FINAL, icon: "warn", tone: "coral", lines: final },
     isOpen(linesOf(decision, "public")),
   ];
@@ -269,68 +274,28 @@ function nextFor(schedule: string, now: number): readonly string[] {
 }
 
 /** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
-export function commandMusts(
-  { argv, script, facts, variables, input, http, query, service, schedule }: Command,
-  caller: string,
-  now = Date.now(),
-): readonly Must[] {
-  // A query has no arguments to keep apart, so it needs no quotes around it.
-  // A script stands alone, as its file has it. The command that starts it follows.
-  const code = script ? scriptLines(argv[script.at] ?? "").join("\n") : query ? argv.join(" ") : null;
-  const lines = code === null ? commandLines(argv) : programText(code).split("\n");
-  const many = lines.length > 1 ? `, ${lines.length} lines` : "";
-  const [values, they] = variables.length === 1 ? ["its value", "it"] : ["their values", "they"];
-  const names = new Intl.ListFormat("en", { type: "conjunction" }).format(variables.map(visibleText));
+export function commandMusts(command: Command, caller: string, now = Date.now()): readonly Must[] {
+  const { query, schedule } = command;
+  const page = commandPage(command, caller);
   return [
-    {
-      title: "You do not see everything",
-      icon: "warn",
-      tone: "coral",
-      lines: [
-        ...(variables.length > 0
-          ? [
-              `${caller} set ${names}. You do not see ${values}, and ${they} can change what the command does.`,
-            ]
-          : []),
-        ...(typeof input === "object"
-          ? [
-              `${caller} sends a file of ${storageText(input.bytes)} to it. You do not see what is in the file.`,
-            ]
-          : []),
-        ...(input === "typed"
-          ? [`${caller} can type anything into it while it runs, and you do not see it.`]
-          : []),
-      ],
-    },
-    {
-      title: http ? "The call" : (script ? "The script" : query ? "The query" : "The command") + many,
-      icon: "command",
-      tone: "warning",
-      lines: [lines.join("\n")],
-      mono: true,
-    },
+    { title: "You do not see everything", icon: "warn", tone: "coral", lines: page.hidden },
+    { title: page.title, icon: "command", tone: "warning", lines: [page.program.join("\n")], mono: true },
     {
       title: "How the script starts",
       icon: "command",
       tone: "plain",
-      lines: script
-        ? [commandLines(argv.map((word, at) => (at === script.at ? script.name : word))).join("\n")]
-        : [],
+      lines: page.starts.length > 0 ? [page.starts.join("\n")] : [],
       mono: true,
     },
     {
-      title: query ? "The values in it" : service ? "How it runs" : "Where and with what",
+      title: page.factsTitle,
       icon: query ? "sliders" : "machine",
       tone: "plain",
       lines: [
         ...(schedule === undefined ? [] : nextFor(schedule, now)),
         // Marks around a value keep text that runs from right to left inside of it.
-        ...facts.map(
-          ({ label, value }) => `\u2068${visibleText(label)}\u2069 · \u2068${visibleText(value)}\u2069`,
-        ),
-        ...(typeof input === "object"
-          ? [`Input · ${storageText(input.bytes)}, exactly these: SHA-256 ${input.sha256.slice(0, 12)}`]
-          : []),
+        ...page.facts.map(({ label, value }) => `\u2068${label}\u2069 · \u2068${value}\u2069`),
+        ...page.input,
       ],
     },
   ];
@@ -376,16 +341,10 @@ export function sentenceOf(ask: AskView): { readonly text: string; readonly whol
 export function mustsOf(ask: AskView): Must[] {
   const { lines, ...text } = exactly(ask.op, ask.command, ask.decision);
   if (hasRows(ask.decision))
-    return [
-      inputsOf(ask.decision),
-      ...rowsOf(ask.decision, ask.op),
-      isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
-      ...careOf(ask.decision),
-    ];
+    return [inputsOf(ask.decision), ...rowsOf(ask.decision, ask.op), ...careOf(ask.decision)];
   return [
     differsOf(ask.decision),
     ...warningsOf(ask.decision),
-    isOpen(ask.caller.verifier === "everyone" ? ["Someone who did not sign in asks for this."] : []),
     { ...text, lines: ask.deploy || sentenceOf(ask).whole ? [] : lines },
     inputsOf(ask.decision),
   ];

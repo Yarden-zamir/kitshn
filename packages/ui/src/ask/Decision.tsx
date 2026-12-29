@@ -68,6 +68,8 @@ export interface DecisionProps {
     readonly name: ReactNode;
     readonly verifier?: Verifier | null;
     readonly from?: ReactNode;
+    /** One more line under the name, such as where an app is. */
+    readonly about?: ReactNode;
     readonly open?: (() => void) | null;
   };
   /** Goes back to where the person came from, without a decision. */
@@ -77,6 +79,8 @@ export interface DecisionProps {
   readonly lead?: string | null;
   /** Why the caller asks, in its own words. */
   readonly why?: string | null;
+  /** Says who wrote `why`, where that can surprise. */
+  readonly whyFrom?: string | null;
   readonly pills: ReactNode;
   readonly musts?: readonly Must[];
   readonly changes?: readonly string[];
@@ -85,6 +89,7 @@ export interface DecisionProps {
   readonly detailsLabel?: string;
   /** How long the approval counts: text, or the strip that picks it. null: nothing to approve here, or the button says it. */
   readonly counts: ReactNode;
+  readonly countsLabel?: string;
   /** What Approve asks for on top, such as a passkey. */
   readonly proof?: ReactNode;
   /** Of the people whose approval the request needs. */
@@ -95,6 +100,8 @@ export interface DecisionProps {
   readonly cannotApprove?: string | undefined;
   readonly notice?: ReactNode;
   readonly actions: readonly DecisionAction[];
+  /** Another way to answer, below the buttons. */
+  readonly below?: ReactNode;
   /** Takes the place of the buttons: sent, decided, expired or changed. `key` names the state. */
   readonly outcome?: {
     readonly key: string;
@@ -106,8 +113,10 @@ export interface DecisionProps {
 /** A line in pieces that fit on any screen, also a small one at 200 % zoom, so nothing counts as read at its first word. */
 /** Only in a line of kitshn. A command is whatever the caller sends. */
 const linkOf = ({ mono }: Must, line: string) => (mono ? null : compareLink(line));
-const piecesOf = (must: Must, line: string) => {
+const piecesOf = (must: Must, line: string): string[] => {
   if (must.render) return [line];
+  const button = must.buttons ? /^[^:]{1,20}:/.exec(line)?.[0] : undefined;
+  if (button) return [button, ...piecesOf({ ...must, buttons: false }, line.slice(button.length))];
   const link = linkOf(must, line);
   return [...((link?.words ?? line).match(/[^\n]{1,20}\n?|\n/gu) ?? []), ...(link ? [link.url] : [])];
 };
@@ -126,6 +135,8 @@ function MustLine({ must, index }: { readonly must: Must; readonly index: number
         <a href={url} target="_blank" rel="noreferrer">
           Compare on GitHub
         </a>
+      ) : must.buttons && at === 0 ? (
+        <strong>{piece}</strong>
       ) : (
         piece
       )}
@@ -451,6 +462,7 @@ export function Decision(props: DecisionProps) {
               <strong>{who.name}</strong>
             )}
             <small className="muted">{who.from ?? "asks"}</small>
+            {who.about}
           </div>
           {props.onClose && (
             <button type="button" className="decision-close" aria-label="Close" onClick={props.onClose}>
@@ -464,6 +476,7 @@ export function Decision(props: DecisionProps) {
         {props.lead && <p className="decision-lead">{props.lead}</p>}
         {props.why && (
           <blockquote className="decision-why" aria-label="Reason of the caller">
+            {props.whyFrom && <span className="why-from">{props.whyFrom} wrote:</span>}
             <bdi>{props.why}</bdi>
           </blockquote>
         )}
@@ -547,7 +560,7 @@ export function Decision(props: DecisionProps) {
               <div className="decision-counts">
                 {props.counts !== null && (
                   <>
-                    <span>Approval counts</span>
+                    <span>{props.countsLabel ?? "Approval counts"}</span>
                     {props.counts}
                   </>
                 )}
@@ -575,6 +588,7 @@ export function Decision(props: DecisionProps) {
                 </Button>
               ))}
             </div>
+            {props.below}
           </>
         )}
       </div>

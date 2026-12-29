@@ -1,6 +1,7 @@
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { opClient } from "kitshn/v3";
 import { daemonFetch } from "./daemon-fetch.ts";
 import { newDaemonAnswers } from "./machine-cli.ts";
 import type { LocalStatus } from "./protocol.ts";
@@ -34,7 +35,43 @@ const post = (body?: RequestInit["body"], signal?: AbortSignal): RequestInit => 
   signal: signal ?? null,
 });
 
+/** What a daemon of 27 Dec 2026 passes on. It refuses a call with any other header, and each update of the CLI meets it. */
+const OLD_DAEMON = [
+  "accept",
+  "content-type",
+  "x-kitshn-input",
+  "x-kitshn-request-id",
+  "x-kitshn-intent",
+  "x-kitshn-ask-duration",
+  "x-kitshn-no-ask",
+  "x-kitshn-repeat",
+  "x-kitshn-local-route",
+];
+
 describe("the fetch of the CLI through the daemon (forward)", () => {
+  it("sends a call of the present CLI in a form that a daemon from before takes", async () => {
+    const sent: string[] = [];
+    const path = await fakeDaemon((line, socket) => {
+      if (line["type"] === "forward") sent.push(...Object.keys(line["headers"] as object));
+      if (line["type"] !== "forward-end") return;
+      const data = Buffer.from('{"ok":true,"data":{}}').toString("base64");
+      reply(socket, { type: "forward-head", status: 200, contentType: "application/json" });
+      reply(socket, { type: "forward-data", data });
+      reply(socket, { type: "forward-end", error: null });
+    });
+    const server = "https://kit.example";
+    const client = opClient(
+      server,
+      async () => ({}),
+      daemonFetch(path, server, () => "a.b"),
+      { intent: "why" },
+    );
+    const options = { noAsk: true, repeats: true } as const;
+    expect(await client.call("room.create", {}, options)).toMatchObject({ ok: true });
+    expect(sent).toContain("x-kitshn-request-id");
+    expect(sent.filter((name) => !OLD_DAEMON.includes(name.toLowerCase()))).toEqual([]);
+  });
+
   it("fails when the daemon ends the answer with no status", async () => {
     const path = await fakeDaemon((line, socket) => {
       if (line["type"] === "forward-end") reply(socket, { type: "forward-end", error: null });

@@ -54,6 +54,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "machine_ssh",
   "machine_unguarded",
   "machine_disk",
+  "machine_marker",
   "app_health",
   "app_drift",
   "app_missing",
@@ -70,6 +71,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "proxy_backend_bypass",
   "public_proxy_spend",
   "wire_public",
+  "visitors_ask",
   "cloudflare_problem",
   "runtime_unconfigured",
   "reconcile_off",
@@ -84,6 +86,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "site_closed",
   "edge_plugin_off",
   "daemon_legacy",
+  "client_old",
   "usage_quota",
   "usage_anomaly",
 ] as const;

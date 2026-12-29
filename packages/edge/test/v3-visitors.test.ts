@@ -1,12 +1,8 @@
 // `access/signed-in`: the visitors of a Site for anyone who signs in. An owner sees and blocks them, and the day has a
 // share for each of them. All through the production Worker, with real Access tokens.
 import { runInDurableObject } from "cloudflare:test";
-import { KERNEL_SETS, type CardId } from "@kitshn/core/client";
-import {
-  MAX_SIGNED_IN_WRITES_PER_DAY,
-  MAX_SIGNED_IN_WRITES_PER_PERSON,
-  type ActiveConfig,
-} from "@kitshn/core/active-site";
+import { DEFAULT_VISITOR_LIMITS, KERNEL_SETS, type CardId } from "@kitshn/core/client";
+import type { ActiveConfig } from "@kitshn/core/active-site";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCard, putCard } from "../src/v3/db/store.ts";
 import { MAX_VISITORS_LIST } from "../src/v3/plugins/site-visitors.ts";
@@ -55,7 +51,9 @@ async function open(name: string, active: ActiveConfig = ACTIVE, everyone: "view
       new Request(`https://${host}${path}`, {
         method,
         headers: {
-          ...(who === null ? {} : { cookie: `CF_Authorization=${await accessToken(aud, { email: who })}` }),
+          ...(who === null
+            ? {}
+            : { cookie: `__Host-kitshn-login-token=${await accessToken(aud, { email: who })}` }),
           origin: `https://${host}`,
           "x-kitshn-requested": "1",
           "content-type": "application/json",
@@ -364,6 +362,7 @@ describe("the list of visitors", () => {
       ],
       blocked: [],
       more: false,
+      today: 5,
     });
     expect(JSON.stringify(answer).toLowerCase()).not.toContain("elsewhere");
 
@@ -441,6 +440,8 @@ describe("the entries of a collection", () => {
   });
 });
 
+const PER_DAY = DEFAULT_VISITOR_LIMITS.perDay as number;
+const PER_VISITOR = DEFAULT_VISITOR_LIMITS.perVisitorPerDay as number;
 describe("the share of the day", () => {
   const counts = (cardId: string) =>
     sqlOf(cardId, (sql) =>
@@ -460,25 +461,22 @@ describe("the share of the day", () => {
     const [eve, fred] = [await idOf(EVE), await idOf(FRED)];
     await add(EVE);
     expect(JSON.parse((await counts(cardId)).people)).toEqual({ [eve]: 1 });
-    await today(cardId, MAX_SIGNED_IN_WRITES_PER_PERSON - 1, { [eve]: MAX_SIGNED_IN_WRITES_PER_PERSON - 1 });
+    await today(cardId, PER_VISITOR - 1, { [eve]: PER_VISITOR - 1 });
     expect(await status(add(EVE))).toBe(201);
     const full = await add(EVE);
     expect([full.status, Number(full.headers.get("retry-after")) > 0]).toEqual([429, true]);
     expect(await full.json()).toMatchObject({
-      error: { code: "rate-limited", message: expect.stringContaining("one person") },
+      error: { code: "rate-limited", message: expect.stringContaining("visitorLimits.perVisitorPerDay") },
     });
     // On another route too, and a refused write counts for nobody.
     expect(await status(call(EVE, "/_kitshn/state", "PUT", 1))).toBe(429);
     expect(await status(call(EVE, "/_kitshn/state"))).toBe(200);
     expect(await status(add(FRED))).toBe(201);
     const { writes, people } = await counts(cardId);
-    expect([writes, JSON.parse(people)]).toEqual([
-      MAX_SIGNED_IN_WRITES_PER_PERSON + 1,
-      { [eve]: MAX_SIGNED_IN_WRITES_PER_PERSON, [fred]: 1 },
-    ]);
+    expect([writes, JSON.parse(people)]).toEqual([PER_VISITOR + 1, { [eve]: PER_VISITOR, [fred]: 1 }]);
     const member = "member-share@example.com";
     await wire(cardId, await person(member), "use");
-    await today(cardId, MAX_SIGNED_IN_WRITES_PER_DAY, { [eve]: MAX_SIGNED_IN_WRITES_PER_PERSON });
+    await today(cardId, PER_DAY, { [eve]: PER_VISITOR });
     expect(await status(add(FRED))).toBe(429);
     expect(await status(add(member))).toBe(201);
   });
@@ -487,7 +485,7 @@ describe("the share of the day", () => {
     const { cardId, idOf, add } = await open("share-next");
     const eve = await idOf(EVE);
     await add(EVE);
-    await today(cardId, MAX_SIGNED_IN_WRITES_PER_PERSON, { [eve]: MAX_SIGNED_IN_WRITES_PER_PERSON });
+    await today(cardId, PER_VISITOR, { [eve]: PER_VISITOR });
     expect(await status(add(EVE))).toBe(429);
     await sqlOf(cardId, (sql) => sql.exec("UPDATE site_receipts_signed_in SET day = '2020-01-01'").toArray());
     expect(await status(add(EVE))).toBe(201);
@@ -509,14 +507,14 @@ describe("the share of the day", () => {
         cursors.push(cursor);
         return cursor;
       }) as typeof sql.exec);
-      data.signedInDayFull(MAX_SIGNED_IN_WRITES_PER_DAY, { id: eve, max: 9 });
-      data.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY, eve);
+      data.visitorDay(eve);
+      data.countVisitorWrite(eve);
       return cursors.reduce((rows, cursor) => rows + cursor.rowsWritten, 0);
     });
     expect(cost).toBe(1);
   });
 
-  it("goes on in a database that has only the count of the day, and beside an older Worker", async () => {
+  it("goes on in a database that has only the count of the day", async () => {
     const { cardId, idOf, add } = await open("share-old");
     await add(EVE);
     const eve = await idOf(EVE);
@@ -524,9 +522,8 @@ describe("the share of the day", () => {
       const { sql } = state.storage;
       sql.exec("ALTER TABLE site_receipts_signed_in DROP COLUMN people");
       (instance as unknown as { store: SiteData }).store.reset();
-      // An older Worker names no person.
-      expect(await instance.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY)).toBe(true);
-      expect(await instance.signedInDayFull(2)).toBe(true);
+      sql.exec("UPDATE site_receipts_signed_in SET writes = 2");
+      expect(await instance.visitorDay(eve)).toEqual({ writes: 2, own: 0 });
     });
     expect(await status(add(EVE))).toBe(201);
     const { writes, people } = await counts(cardId);

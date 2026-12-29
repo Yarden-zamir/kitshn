@@ -171,7 +171,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "github.delete_run_logs": ["delete workflow logs of", "deleted workflow logs of"],
   "github.resolve_repo": REPO,
   "client.grant": ["connect an app to", "connected an app to", "connect an app to"],
-  "wire.set": ["change who can use", "changed who can use", "change who can use"],
+  "wire.set": ["share", "changed who can use", "share"],
   "wire.share": ["share", "shared", "add someone to"],
   "wire.delete": ["remove access to", "removed access to"],
   "room.create": ["create a Room in", "created a Room in"],
@@ -192,8 +192,15 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "copies.recovery_key": ["see the recovery key of", "saw the recovery key of"],
   "copies.machines": ["read which machine keeps the copies of", "read which machine keeps the copies of"],
   "copies.keep_on": ["choose the machine for the copies of", "chose the machine for the copies of"],
+  "diagnostics.set_plan": ["set the Cloudflare plan of", "set the Cloudflare plan of"],
   "identity.set": ["change how people approve in", "changed how people approve in"],
   "identity.status": ["read how people approve in", "read how people approve in"],
+  "oauth.review": ["read what an app asks for in", "read what an app asked for in"],
+  "oauth.grant": ["connect an app to", "connected an app to"],
+  "oauth.deny": ["say no to an app for", "said no to an app for"],
+  "oauth.list": ["list the connected apps of", "listed the connected apps of"],
+  "oauth.disconnect": ["disconnect an app from", "disconnected an app from"],
+  "oauth.set": ["choose whether apps connect to", "chose whether apps connect to"],
   "pause.set": ["pause or resume", "paused or resumed"],
   "change.undo": ["undo a change of", "undid a change of", "undo a change of"],
   "plugins.list": ["read the plugins of", "read the plugins of"],
@@ -211,25 +218,65 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "subscriptions.delete": ["end the automatic work for events of", "ended the automatic work for events of"],
 };
 
+/**
+ * What somebody can do who may call one of these as often as they like. The words of the operation do not say how far
+ * that goes. `can`: before the name of its target. `also`: at the end of the sentence.
+ */
+export const ANY_OF: Readonly<
+  Record<string, { readonly what: string; readonly can: string; readonly also?: string }>
+> = {
+  "exec.run": { what: "command", can: "run any command on" },
+  "exec.ssh": { what: "command", can: "open a terminal and run any command on" },
+  "jobs.attach": {
+    what: "running Job",
+    can: "join any running Job on",
+    also: ", and type any command into an open terminal",
+  },
+  "actions.configure": { what: "command", can: "set up any command as an Action of" },
+  "github.dispatch": {
+    what: "workflow",
+    can: "start any workflow of",
+    also: ", on any branch and with any input",
+  },
+  "site.configure": {
+    what: "setting",
+    can: "change any setting of",
+    also: ": who may read, add and upload there, and with it what strangers can start",
+  },
+};
+
 /** For an operation of an outside plugin: its name never shows. */
 const OTHER: OpWords = ["change", "changed"];
 
+/** What a yes to a new app gives it outside of its own card, `app.run.<card>` and `app.keys.<card>` (kernel/app-rights.ts). */
+const APP_RIGHTS: Readonly<Record<string, OpWords>> = {
+  "app.run.": ["run the code of one app on", "ran the code of one app on"],
+  // The machine was connected again since, so its next version asks.
+  "app.before.": ["ask to run the code of one app on", "asked to run the code of one app on"],
+  "app.keys.": ["give the builds of one app all keys of", "gave the builds of one app all keys of"],
+};
 /** Each Action is an operation of its own, `action.<name>`. */
-export const opWords = (op: string): OpWords =>
-  Object.hasOwn(OP_WORDS, op) ? OP_WORDS[op]! : op.startsWith("action.") ? ACTION : OTHER;
+export const opWords = (op: string): OpWords => {
+  if (Object.hasOwn(OP_WORDS, op)) return OP_WORDS[op]!;
+  if (op.startsWith("action.")) return ACTION;
+  return Object.entries(APP_RIGHTS).find(([right]) => op.startsWith(right))?.[1] ?? OTHER;
+};
 
 /** The card or Room that an approver answers for. */
 export interface RequestTarget {
   readonly kind: "card" | "room";
   /** The operation acts on something else, and this only takes part, such as the machine of a deploy. */
   readonly part?: boolean | undefined;
+  /** Several people decide. Such a change comes from the sharing editor and can also take access away. */
+  readonly several?: boolean | undefined;
 }
 
 /** The operations that act on a Room itself. Every other one only puts something into the Room that it names. */
 const ON_ROOM = /^(?:card\.create|organize|room|wire)\b/;
 
 /** What a request wants, before the name of its target: `deploy`, or `deploy an app to` for the Room of a new app. */
-export function wantWords(op: string, { kind, part }: RequestTarget): string {
+export function wantWords(op: string, { kind, part, several }: RequestTarget): string {
+  if (op === "wire.set" && several === true) return "change who can use";
   const [want, , into] = opWords(op);
   // Without words for its part, "use" is still true: the operation needs that card, and does not act on it.
   if (part === true) return into ?? "use";

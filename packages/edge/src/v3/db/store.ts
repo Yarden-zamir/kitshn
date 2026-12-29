@@ -19,6 +19,10 @@ import {
   type JsonObject,
   type LinkRelation,
   type ManagedBy,
+  NEW_PAUSES_AN_HOUR,
+  NEW_REQUESTS_AN_HOUR,
+  OPEN_FOR_A_PAGE,
+  type Refusal,
 } from "@kitshn/core/client";
 import type { JobCause } from "@kitshn/core/active-site";
 import type { KvKind, MetaKey } from "./moves.ts";
@@ -43,6 +47,7 @@ import {
   type TargetKind,
   sqlList,
   startedActivated,
+  NEWEST_FIRST,
 } from "./schema.ts";
 
 /**
@@ -351,16 +356,6 @@ function mapCards(rows: Pick<RawGraphRows, "cards" | "caps" | "links" | "tags">)
   return rows.cards.map((row) =>
     card(row, caps.get(row.id) ?? [], links.get(row.id) ?? [], tags.get(row.id) ?? []),
   );
-}
-
-export function listCards(sql: SqlStorage): readonly Card[] {
-  const { cards, caps, links, tags } = GRAPH_READS;
-  return mapCards({
-    cards: cards.rows(sql),
-    caps: caps.rows(sql),
-    links: links.rows(sql),
-    tags: tags.rows(sql),
-  });
 }
 
 /** Each relation by itself, because joining independent collections multiplies the rows. `of`: the tables it reads. */
@@ -1460,6 +1455,69 @@ export const expireAsks = (sql: SqlStorage, now: number): ReadonlyArray<Ask> =>
     .toArray()
     .map(ask);
 
+/** How many requests of this page wait for people now, for this visitor. */
+function openOfPage(sql: SqlStorage, caller: string, page: string, now: number): number {
+  const count = (query: string) => sql.exec<{ n: number }>(query, caller, now, page).one().n;
+  return (
+    count(
+      "SELECT count(*) AS n FROM asks WHERE state='pending' AND caller=? AND expires_at>? AND json_extract(spec,'$.page')=?",
+    ) +
+    (identityEnabled(sql)
+      ? count(
+          `SELECT count(*) AS n FROM request_parents WHERE closed IS NULL AND caller=? AND expires_at>? AND json_extract(frozen,'$.page')=?`,
+        )
+      : 0)
+  );
+}
+
+const HOUR = 60 * 60 * 1000;
+/** Each request to several people waits this long, so its end says when somebody made it. */
+const WAITS = 24 * HOUR;
+/**
+ * Why this caller can make no new request now, or null. It counts the ones of the last hour, of one person and of
+ * several, also those that were taken back. The ones for a Pause count apart, and so do the ones that a page made for its
+ * visitor (`page`), which can also have only a few open at once. The rows are there anyway, so a call writes nothing for this. It reads the open ones of the caller and
+ * what everybody asked or ended in that hour.
+ */
+export function askedTooOften(
+  sql: SqlStorage,
+  { caller, op, page }: { readonly caller: string; readonly op: string; readonly page?: string | undefined },
+  now: number,
+): Refusal | null {
+  if (page !== undefined && openOfPage(sql, caller, page, now) >= OPEN_FOR_A_PAGE)
+    return { reason: "page-asked-enough" };
+  const pause = op === "pause.set";
+  const same = pause ? "=" : "<>";
+  const since = now - HOUR;
+  const several = `caller=?2 AND expires_at>?1+?3 AND json_extract(frozen,'$.op')${same}'pause.set'
+    AND json_extract(frozen,'$.page') IS ?4`;
+  const times = [
+    // SQLite searches by the first bound of the two, so the hour stands first. The `+` keeps it on that index: a caller
+    // has many older requests.
+    ...sql.exec<{ at: number }>(
+      `SELECT created_at AS at FROM asks WHERE created_at>? AND ${NEWEST_FIRST} AND +caller=? AND shape${same}'pause.set'
+        AND json_extract(spec,'$.page') IS ?`,
+      since,
+      caller,
+      page ?? null,
+    ),
+    ...(identityEnabled(sql)
+      ? sql.exec<{ at: number }>(
+          `SELECT expires_at-?1 AS at FROM request_parents WHERE closed IS NULL AND ${several}
+           UNION ALL SELECT expires_at-?1 FROM request_parents WHERE closed_at>?3 AND ${several}`,
+          WAITS,
+          caller,
+          since,
+          page ?? null,
+        )
+      : []),
+  ].map(({ at }) => at);
+  const most = pause ? NEW_PAUSES_AN_HOUR : NEW_REQUESTS_AN_HOUR;
+  if (times.length < most) return null;
+  const until = times.sort((a, b) => b - a)[most - 1]! + HOUR;
+  return { reason: "asked-too-often", until, by: pause ? "pause" : page === undefined ? "you" : "page" };
+}
+
 /**
  * Section 2.3 anti-spam: returns the pending duplicate instead of a second Ask, and refuses an eleventh pending
  * Ask of one caller. It expires stale Asks first, so an expired one neither counts nor blocks the dedupe index.
@@ -1470,13 +1528,15 @@ export const createAsk = (sql: SqlStorage, value: NewAsk, now: number): CreateAs
   if (duplicate !== null) return { kind: "duplicate", ask: duplicate };
   const { pending } = sql
     .exec<{ pending: number }>(
-      "SELECT count(*) AS pending FROM asks WHERE state = 'pending' AND caller = ?",
+      "SELECT count(*) AS pending FROM asks WHERE state = 'pending' AND caller = ? AND json_extract(spec,'$.page') IS NULL",
       value.caller,
     )
     .one();
   // Nobody's other requests keep them from asking for a Pause.
   const places = PENDING_ASKS_PER_CALLER + (value.shape === "pause.set" ? 1 : 0);
-  if (pending >= places) return { kind: "capped" };
+  // `askedTooOften` counts the ones of a page.
+  const ofPage = isJsonObject(value.spec) && value.spec["page"] !== undefined;
+  if (!ofPage && pending >= places) return { kind: "capped" };
   const row = sql
     .exec<AskRow>(
       `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)
@@ -1643,6 +1703,15 @@ export const valueKeyKinds = (sql: SqlStorage, cardId: string) =>
     )
     .toArray()
     .map(({ key, encrypted }) => ({ key, encrypted: bool(encrypted) }));
+
+/** The names of the values of every card, without the values. */
+export const keyKindsOfAll = (sql: SqlStorage) =>
+  sql
+    .exec<{ card_id: string; key: string; encrypted: number }>(
+      `SELECT card_id, key, encrypted FROM "values" ORDER BY card_id, key`,
+    )
+    .toArray()
+    .map(({ card_id, key, encrypted }) => ({ cardId: card_id, key, encrypted: bool(encrypted) }));
 
 export const deleteValue = (sql: SqlStorage, cardId: string, key: string): void => {
   sql.exec(`DELETE FROM "values" WHERE card_id = ? AND key = ?`, cardId, key);

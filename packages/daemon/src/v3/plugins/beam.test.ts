@@ -91,7 +91,7 @@ describe("beam.send", () => {
     expect(readFileSync(join(inbox, "hi.txt"), "utf8")).toBe("hello");
     expect(files()).toEqual(["hi.txt"]);
     if (process.platform !== "win32") expect(statSync(inbox).mode & 0o777).toBe(0o700);
-    expect(notes).toEqual([["kitshn: file received", `hi.txt (5 bytes) from ${owner.externalId}`]]);
+    expect(notes).toEqual([["kitshn: file received", `hi.txt (5 bytes) from owner`]]);
   });
 
   it("takes an empty file and always notifies on the receiver side", async () => {
@@ -99,7 +99,7 @@ describe("beam.send", () => {
     const { result } = await send({ filename: "empty", size: 0 }, []);
     expect(result["bytes"]).toBe(0);
     expect(files()).toEqual(["empty"]);
-    expect(notes).toEqual([["kitshn: file received", `empty (0 bytes) from ${owner.externalId}`]]);
+    expect(notes).toEqual([["kitshn: file received", `empty (0 bytes) from owner`]]);
   });
 
   it("gives a taken name the next free -<n>, keeping the extension", async () => {

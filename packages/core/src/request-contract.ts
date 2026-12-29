@@ -9,6 +9,8 @@ export const RequestResponse = Schema.Struct({
   rowId: Schema.String,
   nonce: Schema.String,
   action: RequestAction,
+  /** Only with an approval that can last (`canSayOnce`): it is for once, and no share comes from it. */
+  without: Schema.optionalKey(Schema.Literal("shares")),
 });
 export type RequestResponse = typeof RequestResponse.Type;
 
@@ -98,7 +100,7 @@ export const RequestView = Schema.Struct({
    * with it, so that signing it out ends both. `minutes`: how long a verification opens every share of that login that
    * takes a passkey. Without it, a verification counts for this request only. `ended`: it is signed out or over.
    * `ports`: what signing it out does not close: a port for one IP address until its time, and a local port, with no
-   * `until`, until somebody stops it. `sites`: an Active Site asks this person to sign in, and that login stays too.
+   * `until`, until somebody stops it. `apps`: the names of the apps that it disconnects. `sites`: an Active Site asks this person to sign in, and that login stays too.
    */
   login: Schema.optionalKey(
     Schema.Struct({
@@ -117,6 +119,7 @@ export const RequestView = Schema.Struct({
           }),
         ),
       ),
+      apps: Schema.optionalKey(Schema.Array(Schema.String)),
       sites: Schema.optionalKey(Schema.Boolean),
     }),
   ),
@@ -124,6 +127,15 @@ export const RequestView = Schema.Struct({
   target: Schema.String,
   /** `caller` and `target` as people know them. Missing from an older installation, which sends only the ids. */
   names: Schema.optionalKey(Schema.Struct({ caller: Schema.String, target: Schema.String })),
+  /** A connected app asks (`AskingApp`). */
+  app: Schema.optionalKey(
+    Schema.Struct({
+      host: Schema.NullOr(Schema.String),
+      by: Schema.NullOr(Schema.String),
+      you: Schema.Boolean,
+      ends: Schema.Boolean,
+    }),
+  ),
   /** The person whose name it has said that they did not send it. */
   disowned: Schema.optionalKey(Schema.Literal(true)),
   /** A Pause ended it before it ran. Its state is `stale`, which an older reader knows. */
@@ -176,6 +188,10 @@ export const RequestView = Schema.Struct({
       validUntil: Schema.NullOr(Schema.Number),
       actions: Schema.Array(RequestAction),
       nonce: Schema.NullOr(Schema.String),
+      /** This approval leaves out the shares, so the new app gets none, whatever the others chose. */
+      without: Schema.optionalKey(Schema.Literal("shares")),
+      /** Somebody said yes here, and then everybody was signed out. So it does not count, and they can say it again. */
+      again: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
 });

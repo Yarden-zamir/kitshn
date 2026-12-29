@@ -46,6 +46,15 @@ export interface SiteTime {
   /** Starts the change and answers its number. The app closes, changes and opens again on its own. */
   start(cardId: CardId, change: TimeChange, memberId: MemberId): number;
   last(cardId: CardId, now: number): SiteLastChange | null;
+  /** The number of this very change, while it goes on for the same Member. */
+  goesOn(cardId: CardId, change: TimeChange, memberId: MemberId): number | null;
+}
+
+/** What `site.go_back` and `site.undo_go_back` ask for, or null for another operation. */
+export function timeChangeOf(op: string, input: unknown): TimeChange | null {
+  const { to, change } = (input ?? {}) as { readonly to?: unknown; readonly change?: unknown };
+  if (op === "site.go_back" && typeof to === "string") return { to: timeOf(to) };
+  return op === "site.undo_go_back" && typeof change === "number" ? { undo: change } : null;
 }
 
 export const CHANGES_TIME = "The app changes its time now. Try again when it is open.";
@@ -67,6 +76,10 @@ const ALWAYS: readonly AskLine[] = [
   line.change("What went out stays out. No mail or webhook goes out a second time."),
   line.change("Uploaded files are not part of it. A file that was deleted since then stays deleted."),
 ];
+/** Between the page and the last yes, people go on writing in the app. */
+const DAY = 24 * 60 * 60 * 1000;
+const UNTIL_THEN = line.change("That is also what people write in it from now on, until this runs.");
+const EACH_PROVES = line.detail("Each approver confirms with a passkey.");
 
 export function siteTimeOps(config: { readonly time: SiteTime }) {
   const { time } = config;
@@ -82,6 +95,10 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
       output: Schema.Struct({ change: Schema.Int }),
       ...onCard("control"),
       personPasskey: () => "asks",
+      already({ cardId, to }, memberId) {
+        const seq = time.goesOn(cardId, { to: timeOf(to) }, memberId);
+        return seq === null ? null : { change: seq };
+      },
       ask: { text: "take the data of {card} back to {to}" },
       headline: ({ to }) => `Take the data of an app back to ${utcTime(timeOf(to))}`,
       shows: {
@@ -94,8 +111,10 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
         check(cardId, { to: at });
         return [
           line.change(`Everything written in the app after ${utcTime(at)} leaves it.`),
+          UNTIL_THEN,
           line.change("Undo brings that back for 30 days, with the calls that wait now."),
           ...ALWAYS,
+          EACH_PROVES,
           line.final("After 30 days, what leaves the app now is gone for good."),
         ];
       },
@@ -112,6 +131,10 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
       output: Schema.Struct({ change: Schema.Int }),
       ...onCard("control"),
       personPasskey: () => "asks",
+      already({ cardId, change }, memberId) {
+        const seq = time.goesOn(cardId, { undo: change }, memberId);
+        return seq === null ? null : { change: seq };
+      },
       ask: { text: "undo going back in {card}" },
       headline: () => "Undo going back to an earlier time",
       shows: { cardId: TARGET, change: leftOut("A line of its own says which data comes back.") },
@@ -122,9 +145,19 @@ export function siteTimeOps(config: { readonly time: SiteTime }) {
         return [
           line.change(`The app gets the data back that it held on ${utcTime(last!.undo!.at)}.`),
           line.change(
-            "What people wrote since then leaves the app. To see it again, go back to a time before this Undo.",
+            `Everything written in the app after ${utcTime(last!.undo!.at)} leaves it. To see it again, go back to a time before this Undo.`,
           ),
+          UNTIL_THEN,
           ...ALWAYS,
+          EACH_PROVES,
+          // A request lives for a day (`ASK_TTL_MS`).
+          ...(last!.undo!.until < Date.now() + DAY
+            ? [
+                line.change(
+                  `This Undo works until ${utcTime(last!.undo!.until)}. Then this request ends too.`,
+                ),
+              ]
+            : []),
           line.final("After 30 days, what leaves the app now is gone for good."),
         ];
       },

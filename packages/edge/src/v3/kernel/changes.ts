@@ -12,7 +12,7 @@ import {
   getLeaf,
   isJsonObject,
   isGoneOp,
-  isRestrictedVerifier,
+  isStandardVerifier,
   principalOf,
   type JsonValue,
 } from "@kitshn/core";
@@ -31,6 +31,7 @@ import {
   type JsonObject,
 } from "@kitshn/core/client";
 import * as store from "../db/store.ts";
+import { wholeGraph } from "./graph.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement } from "./release-store.ts";
 import { canRestoreSite, trackSiteCard } from "./site-retention.ts";
@@ -119,6 +120,14 @@ const Patch = Schema.Array(RowPatch);
 
 export type RowPatch = typeof RowPatch.Type;
 
+/** The login of this person before a change, if it is another one now. A deleted person takes their apps along anyway. */
+export const movedLogin = (was: Login | null | undefined, is: Login | null | undefined): boolean =>
+  was?.kind === "leaf" &&
+  was.verifier === "person" &&
+  is?.kind === "leaf" &&
+  (is.verifier !== was.verifier || is.externalId !== was.externalId);
+type Login = { readonly kind: string; readonly verifier?: string; readonly externalId?: string };
+
 export function undoMoves(patch: readonly RowPatch[]) {
   const moves: [string, string | null][] = [];
   for (const entry of patch)
@@ -168,12 +177,15 @@ export class Writer {
   readonly #losers = new Set<string>();
   readonly #capabilities = new Map<string, { -readonly [K in keyof CapabilityPatch]: CapabilityPatch[K] }>();
   readonly #sql: SqlStorage;
+  /** The map before the first write, for `moreThanHeld`. null: nothing changed yet. */
+  before: Graph | null = null;
 
   constructor(sql: SqlStorage) {
     this.#sql = sql;
   }
 
   #record(entry: RowPatch) {
+    this.before ??= wholeGraph(this.#sql);
     const key = rowKey(entry);
     if (this.#seen.has(key)) return;
     this.#seen.add(key);
@@ -374,7 +386,9 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
       if (row.kind === "leaf") {
         const holder = store.leafIdOf(sql, row.verifier, row.externalId);
         if (holder !== null && holder !== row.id)
-          return `Member ${holder} holds ${row.verifier} ${row.externalId} now.`;
+          return row.verifier === "person"
+            ? `Somebody else has the address of ${store.labelOf(row)} now.`
+            : `Member ${holder} holds ${row.verifier} ${row.externalId} now.`;
       }
       const gone = memberIds.filter((id) => !member(id));
       if (gone.length > 0) return `The members ${gone.join(", ")} of ${row.kind} ${row.id} are gone.`;
@@ -407,12 +421,25 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
       return null;
     }
     case "cards": {
+      const { roomId, placeId } = entry.before;
+      if (store.getRoom(sql, roomId) === null) return `The Room ${roomId} of card ${entry.id} is gone.`;
+      if (placeId !== null && store.getCard(sql, placeId) === null)
+        return `The machine ${placeId} of card ${entry.id} is gone.`;
       const gone = entry.before.links.filter((link) => store.getCard(sql, link.toCardId) === null);
       return gone.length > 0
         ? `The cards ${gone.map((link) => link.toCardId).join(", ")} that card ${entry.id} links to are gone.`
         : null;
     }
-    case "rooms":
+    case "rooms": {
+      const parentId = entry.before.parentRoomId;
+      if (parentId === null) return null;
+      const parent = store.getRoom(sql, parentId);
+      if (parent === null) return `The Room ${parentId} that held ${entry.id} is gone.`;
+      if (parent.parentRoomId !== null) return `The Room ${parentId} that held ${entry.id} is a Folder now.`;
+      return sql.exec("SELECT 1 FROM rooms WHERE parent_room_id=? LIMIT 1", entry.id).toArray().length > 0
+        ? `The Room ${entry.id} holds Folders now, so it cannot be one.`
+        : null;
+    }
     case "card_capabilities":
       return null;
   }
@@ -573,7 +600,7 @@ export function answerable(
   const choices = approvals.map(({ memberId, self }) => ({
     self,
     ids: [...(graph.leavesOf.get(memberId) ?? [])].filter(
-      (id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier),
+      (id) => id !== EVERYONE_MEMBER_ID && isStandardVerifier(getLeaf(graph, id).verifier),
     ),
   }));
   if (recipients.length === 0) return distinctAssignment(choices.map(({ ids }) => ids.map(principal)));

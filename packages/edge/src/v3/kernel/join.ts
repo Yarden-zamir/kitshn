@@ -1,6 +1,8 @@
 // K-602, K-1706: machine joins. The op `machine.join` (op.ts) makes a one-time code, for a new machine or to connect an
 // existing one again. The machine trades it on a public route below the `/join` Access path, where the code itself is
 // the secret. `kitshn join` (packages/daemon/src/v3/setup-cli.ts) sends the request and reads `{ error }` on a refusal.
+import { MAX_JOIN_BYTES, memoryText } from "@kitshn/core/client";
+import { limitedRequest } from "../shared/read-limited.ts";
 import {
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
@@ -32,14 +34,16 @@ import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import { type AccountApi, carryIngress } from "./cloudflare.ts";
 import { forgetUpdate, placeMachines } from "./connect.ts";
-import { loadGraph } from "./graph.ts";
+import { type Giver, moreThanHeld } from "./gives.ts";
+import { loadGraph, withLogin } from "./graph.ts";
 import { decodeSpec } from "./asks.ts";
 import { isGone } from "./ask-state.ts";
-import { approvalLapsed, commit, pauseModeOf } from "./op.ts";
+import { approvalLapsed, behindCode, commit, pauseModeOf } from "./op.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS, inviteRows } from "./devices.ts";
 import { type Sees, named, places } from "./member-page.ts";
-import { hex, readBody, sha256Hex } from "./parity.ts";
+import { hex, readBody } from "./parity.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import { PASSKEY_PREFIX } from "./router.ts";
 
 export const JOIN_EXCHANGE_PATH = "/join/exchange";
@@ -170,13 +174,28 @@ export function sweep<R extends { readonly expiresAt: number }>(
   now: number,
   drop: (record: R) => boolean = () => false,
 ) {
-  for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
-    "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-    kind,
-  )) {
-    const record = decode(row.blob);
-    if (record.expiresAt <= now || drop(record)) store.deletePluginKv(sql, kind, row.scope_key);
-  }
+  for (const { hash, record } of codeRecords(sql, kind, decode))
+    if (record === null) dropUnread(sql, kind, hash);
+    else if (record.expiresAt <= now || drop(record)) store.deletePluginKv(sql, kind, hash);
+}
+/** The codes of one kind. null: kitshn cannot read it, so it lets nobody in. It must not hold up the others, or a Resume. */
+export const codeRecords = <R>(sql: SqlStorage, kind: string, decode: (blob: ArrayBuffer) => R) =>
+  sql
+    .exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+      kind,
+    )
+    .toArray()
+    .map(({ scope_key: hash, blob }) => {
+      try {
+        return { hash, record: decode(blob) };
+      } catch {
+        return { hash, record: null };
+      }
+    });
+function dropUnread(sql: SqlStorage, kind: string, hash: string) {
+  console.error(`v3 unused code of the kind ${kind} ended, because kitshn cannot read it`);
+  store.deletePluginKv(sql, kind, hash);
 }
 
 /** A new join code and its SHA-256 hash, made before the op transaction because hashing awaits. */
@@ -247,12 +266,12 @@ function dropJoin(sql: SqlStorage, hash: string, record: typeof JoinRecord.Type,
 
 /** The requests whose codes nobody used yet: of machines, and of phones and desktop apps. */
 export const codeRequests = (sql: SqlStorage): readonly string[] =>
-  codeRows(sql).flatMap(({ record }) => (record.request === undefined ? [] : [record.request]));
-/** Ends the unused codes that `ends` names, for good, and returns them. */
+  codeRows(sql).flatMap(({ record }) => (record?.request === undefined ? [] : [record.request]));
+/** Ends the unused codes that `ends` names, for good, and returns them. One that kitshn cannot read ends too. */
 export function endCodes(sql: SqlStorage, now: number, ends: (record: Unused) => boolean): readonly Unused[] {
-  const over = codeRows(sql).filter(({ record }) => ends(record));
+  const over = codeRows(sql).filter(({ record }) => record === null || ends(record));
   for (const { drop } of over) drop(now);
-  return over.map(({ record }) => record);
+  return over.flatMap(({ record }) => record ?? []);
 }
 /** What ends a code, whatever it lets in. */
 type Unused = Pick<
@@ -261,14 +280,17 @@ type Unused = Pick<
 >;
 const codeRows = (
   sql: SqlStorage,
-): readonly { readonly record: Unused; readonly drop: (now: number) => void }[] => [
+): readonly { readonly record: Unused | null; readonly drop: (now: number) => void }[] => [
   ...joinRows(sql).map(({ hash, record }) => ({
     record,
-    drop: (now: number) => dropJoin(sql, hash, record, now),
+    drop: (now: number) => (record ? dropJoin(sql, hash, record, now) : dropUnread(sql, JOIN_KIND, hash)),
   })),
   ...inviteRows(sql).map(({ hash, record }) => ({
-    record: { ...record, createdAt: record.expiresAt - DEVICE_INVITE_TTL_MS },
-    drop: () => store.deletePluginKv(sql, DEVICE_INVITE_KIND, hash),
+    record: record && { ...record, createdAt: record.expiresAt - DEVICE_INVITE_TTL_MS },
+    drop: () =>
+      record
+        ? store.deletePluginKv(sql, DEVICE_INVITE_KIND, hash)
+        : dropUnread(sql, DEVICE_INVITE_KIND, hash),
   })),
 ];
 /** Ends the unused code of this request. Whether there was one. */
@@ -307,23 +329,17 @@ export function codeHolds(
 export const codeOf = (sql: SqlStorage, request: string, now = Date.now()): "open" | "used" | "ended" =>
   usedIn(sql, request)
     ? "used"
-    : codeRows(sql).some(({ record }) => record.request === request && record.expiresAt > now)
+    : codeRows(sql).some(({ record }) => record?.request === request && record.expiresAt > now)
       ? "open"
       : "ended";
 
-const joinRows = (sql: SqlStorage) =>
-  sql
-    .exec<{ scope_key: string; blob: ArrayBuffer }>(
-      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-      JOIN_KIND,
-    )
-    .toArray()
-    .map((row) => ({ hash: row.scope_key, record: decodeJoin(row.blob) }));
+const joinRows = (sql: SqlStorage) => codeRecords(sql, JOIN_KIND, decodeJoin);
 
 /** Drops the join codes that ended and those of `placeId`, so their rows stay few and their service tokens go. */
 function sweepJoins(sql: SqlStorage, now: number, placeId: CardId | null = null) {
   for (const { hash, record } of joinRows(sql))
-    if (record.expiresAt <= now || record.placeId === placeId) dropJoin(sql, hash, record, now);
+    if (record === null) dropUnread(sql, JOIN_KIND, hash);
+    else if (record.expiresAt <= now || record.placeId === placeId) dropJoin(sql, hash, record, now);
 }
 
 /**
@@ -333,17 +349,12 @@ function sweepJoins(sql: SqlStorage, now: number, placeId: CardId | null = null)
 export function nextJoinDue(sql: SqlStorage): number | null {
   const times: number[] = [];
   for (const row of sql.exec<{ plugin_kind: string; blob: ArrayBuffer }>(
-    "SELECT plugin_kind, blob FROM plugin_kv WHERE plugin_kind IN (?, ?, ?)",
-    JOIN_KIND,
+    "SELECT plugin_kind, blob FROM plugin_kv WHERE plugin_kind IN (?, ?)",
     JOIN_ORPHAN_KIND,
     RETIRED_KIND,
-  )) {
-    if (row.plugin_kind !== JOIN_KIND) times.push(decodeEnding(row.plugin_kind, row.blob).retryAt);
-    else {
-      const record = decodeJoin(row.blob);
-      if (record.token !== undefined) times.push(record.expiresAt);
-    }
-  }
+  ))
+    times.push(decodeEnding(row.plugin_kind, row.blob).retryAt);
+  for (const { record } of joinRows(sql)) if (record?.token !== undefined) times.push(record.expiresAt);
   return times.length === 0 ? null : Math.min(...times);
 }
 
@@ -463,11 +474,31 @@ async function prewarmedToken(code: string, record: typeof JoinRecord.Type): Pro
 const retryOf = (record: typeof JoinRecord.Type) =>
   record.again ? "Press Connect again on its card for a new code." : "Make a new code with Add machine.";
 
+/** The map with a new machine in it. Its login joins all machines, and gets whatever is shared with them. */
+export const withMachine = (graph: Graph, name = "machine"): Graph =>
+  withLogin(
+    graph,
+    { kind: "leaf", id: "(machine)" as MemberId, name, verifier: "place", externalId: "(machine)" },
+    graph.members.has(KERNEL_SETS.machines.id) ? [KERNEL_SETS.machines.id] : [],
+  );
+const joiners = (sql: SqlStorage, record: typeof JoinRecord.Type): readonly Giver[] =>
+  behindCode(
+    sql,
+    { memberId: record.createdBy as MemberId, passkey: record.createdPasskey ?? true },
+    record.request,
+  );
+
 /**
  * Why a join code may not connect its machine now, or null. The code took the one rule when it was made; its maker must
  * still pass it (a Wire that asks counts only for a code that an approval made), and the Room or the card must exist.
  */
-function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number, holds: Holds): string | null {
+function joinRefusal(
+  sql: SqlStorage,
+  record: typeof JoinRecord.Type,
+  now: number,
+  holds: Holds,
+): string | null {
+  const graph = loadGraph(sql);
   const roomId = (record.roomId ?? null) as RoomId | null;
   const placeId = record.placeId as CardId;
   const retry = retryOf(record);
@@ -501,6 +532,13 @@ function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number, 
     return `The Member who made this join code no longer controls its ${record.again ? "machine" : "Room"}. ${retry}`;
   if (verdict?.verdict === "ask" && record.approved !== true)
     return `The Member who made this join code needs an approval now. ${retry}`;
+  // More can be shared with all machines since.
+  if (
+    !record.again &&
+    moreThanHeld(graph, withMachine(graph, record.name ?? undefined), joiners(sql, record), false, now)
+      .length > 0
+  )
+    return `The Member who made this join code does not have all the access that a new machine gets. ${retry}`;
   if (record.again && (machine?.clientId ?? null) !== record.again.clientId)
     return `Another computer took the place of this machine since. ${retry}`;
   return null;
@@ -522,7 +560,7 @@ function readCode(
   const record = decodeJoin(blob);
   let refusal: string | null;
   try {
-    refusal = record.expiresAt <= now ? null : joinRefusal(loadGraph(sql), record, now, holds);
+    refusal = record.expiresAt <= now ? null : joinRefusal(sql, record, now, holds);
   } catch (error) {
     // An error is no answer, so it ends no code.
     console.error("v3 request of a join code not checked", error);
@@ -607,7 +645,7 @@ export async function tradeOnce(
 export async function exchangeJoin(request: Request, context: JoinContext): Promise<JoinAnswer> {
   const { storage, account } = context;
   const sql = storage.sql;
-  const input = await readBody(request, ExchangeInput);
+  const input = await readBody(request, ExchangeInput, MAX_JOIN_BYTES);
   if (Option.isNone(input)) return answer(refuse(400, "Send the join code."));
   const publicKey = parsePublicKey(input.value.publicKey);
   if (publicKey === null)
@@ -749,7 +787,8 @@ function addMachine(
     member: { id: memberId, kind: "leaf", verifier: "place", externalId: placeId, body: { name } },
     memberIds: [],
   });
-  return commit(sql, writer, record.createdBy as MemberId, `machine.join ${name} ${placeId}`, now, null);
+  const by = { memberId: record.createdBy as MemberId, gives: joiners(sql, record) };
+  return commit(sql, writer, by, `machine.join ${name} ${placeId}`, now, null);
 }
 
 /** Whoever may run a command on this machine once it is there. The people of a group count one by one. */
@@ -907,8 +946,15 @@ export function routeJoin(
   stub: { publicJoin(request: Request): Promise<Response> },
 ): Promise<Response> | null {
   const path = new URL(request.url).pathname;
-  if (path === DEVICE_JOIN_PATH) return request.method === "POST" ? stub.publicJoin(request) : null;
+  if (path === DEVICE_JOIN_PATH) return request.method === "POST" ? join(request, stub) : null;
   if (path !== JOIN_EXCHANGE_PATH) return null;
   if (request.method !== "POST") return Promise.resolve(refuse(405, "Send the code with POST."));
-  return stub.publicJoin(request);
+  return join(request, stub);
+}
+/** The Worker reads the body, so the kernel gets no more than a code needs. */
+async function join(request: Request, stub: { publicJoin(request: Request): Promise<Response> }) {
+  const small = await limitedRequest(request, MAX_JOIN_BYTES);
+  return small
+    ? stub.publicJoin(small)
+    : refuse(413, `A join code and its key have at most ${memoryText(MAX_JOIN_BYTES)}.`);
 }

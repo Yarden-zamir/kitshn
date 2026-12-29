@@ -1,5 +1,6 @@
 // Requests go after 90 days, as changes do. One that something still reads stays: `stillNeeded` names each such reader.
 // A deleted request does not come back, so a new reader of an old request belongs in there first.
+import { STANDING } from "../db/identity-migration.ts";
 import { NEWEST_FIRST } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { answeredByChange } from "./history.ts";
@@ -83,9 +84,28 @@ function stillNeeded(sql: SqlStorage, cutoff: number): (ask: Old) => boolean {
   };
 }
 
+/**
+ * The requests of several people. While combined approvals are on, only the page of one is left a week after its end, and
+ * that goes with the changes (`requests/past.ts`). After somebody turned them off nothing does that, so those go here.
+ */
+function pruneSeveral(sql: SqlStorage, cutoff: number): boolean {
+  if (!store.identityEnabled(sql)) return false;
+  const gone = sql
+    .exec(
+      `DELETE FROM request_parents WHERE id IN (SELECT id FROM request_parents WHERE closed_at < ?
+         AND id NOT IN (SELECT parent FROM request_operation_refs WHERE ${STANDING}) ORDER BY closed_at LIMIT ?) RETURNING 1`,
+      cutoff,
+      ASKS_PER_RUN,
+    )
+    .toArray().length;
+  if (gone > 0) store.forgetAudiences(sql);
+  return gone === ASKS_PER_RUN;
+}
+
 /** Runs in the daily clean-up of History, oldest first. true: there is more to look at. */
 export function pruneAsks(sql: SqlStorage, now: number): boolean {
   const cutoff = now - store.CHANGES_KEPT_DAYS * 24 * 60 * 60_000;
+  const several = pruneSeveral(sql, cutoff);
   const [at, id] = JSON.parse(store.getMeta(sql, CURSOR) ?? '[0,""]') as [number, string];
   const old = sql
     .exec<Old>(
@@ -114,5 +134,5 @@ export function pruneAsks(sql: SqlStorage, now: number): boolean {
   const more = last !== undefined && (gone === ASKS_PER_RUN || old.length === LOOKS);
   if (more) store.putMeta(sql, CURSOR, JSON.stringify([last!.created_at, last!.id]));
   else if (id !== "") store.deleteMeta(sql, CURSOR);
-  return more;
+  return more || several;
 }

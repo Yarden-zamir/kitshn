@@ -288,7 +288,10 @@ export const defineOp = <I extends Schema.Top, O extends Schema.Top>(def: OpDef<
 /** Why an input has no line of its own: the lines that the Worker computes from it say more. */
 const IN_EFFECTS =
   "kitshn says what it does in its own lines, with names (`proposedEffects`, `memberLines`).";
-/** The one part that a Wire opens beyond its own target: a full one can let strangers start a command with an upload. */
+/**
+ * The one part that a Wire opens beyond its own target: a full one can let strangers start a command with an upload or a
+ * new row. The Site says at which level, so also one that only opens it.
+ */
 const OPENS_UPLOADS = always(
   parts(
     (
@@ -296,7 +299,7 @@ const OPENS_UPLOADS = always(
       { targetKind, targetId, level, ops, needsPasskey, asks }: Omit<Wire, "id" | "who" | "endsAt">,
       names,
     ) =>
-      level === "view" || ops !== null || needsPasskey || asks !== null
+      ops !== null || needsPasskey || asks !== null
         ? []
         : newStarts(
             {
@@ -321,7 +324,7 @@ const changedAddresses = ({ cardId, capability, config }: SetCapability, names: 
   addressChange(names.config(cardId, capability), config, names.hostnamesElsewhere(cardId, capability));
 /** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
 function capabilityLines(key: string, config: Settings, gone: readonly string[] = []): readonly AskLine[] {
-  const { hostname: _, hostnames: _all, lanPort, ...rest } = config;
+  const { hostname: _, hostnames: _all, lanPort, port, protocol, script, ...rest } = config;
   const words = (value: unknown) =>
     (Array.isArray(value) ? value : [value]).filter(
       (each): each is string | number => typeof each === "string" || typeof each === "number",
@@ -331,6 +334,14 @@ function capabilityLines(key: string, config: Settings, gone: readonly string[] 
     ...(addresses.length ? [deciding(said`Address: ${addresses}`)] : []),
     ...stopsAt(gone),
     ...words(lanPort).map((port) => deciding(said`Port on the local network: ${port}`)),
+    ...words(port).map((each) =>
+      deciding(
+        typeof protocol === "string"
+          ? said`Port of the machine: ${each} over ${protocol.toUpperCase()}`
+          : said`Port of the machine: ${each}`,
+      ),
+    ),
+    ...words(script).map((name) => deciding(said`Worker: ${name}`)),
     ...(typeof config["driver"] === "string" ? [detail(said`Runs as: ${config["driver"]}`)] : []),
     ...namesOf("Settings", rest).map((names) => detail(said`${names} (capability ${key})`)),
   ];
@@ -379,6 +390,8 @@ const AskStatus = Schema.Struct({
   job: Schema.NullOr(Schema.String),
   /** The approval was consumed. This does not confirm execution. */
   used: Schema.Boolean,
+  /** The change that the approval made. Missing where the caller sends its call itself, or nothing was left to change. */
+  changeId: Schema.optionalKey(ChangeId),
   /** What the caller does next, in plain words. */
   next: Schema.String,
   /** Only the requester can receive retryExact or resubmit. Older replies without guidance are observational. */
@@ -386,8 +399,11 @@ const AskStatus = Schema.Struct({
     Schema.Union([
       Schema.Struct({
         kind: Schema.Literal("wait"),
-        onApproval: Schema.Literals(["startJob", "returnToClient"]),
+        /** `takesEffect`: the approval makes the change itself. */
+        onApproval: Schema.Literals(["startJob", "takesEffect", "returnToClient"]),
       }),
+      /** The approval made the change (`changeId`). The same call again answers what it made and changes nothing. */
+      Schema.Struct({ kind: Schema.Literal("done") }),
       Schema.Struct({ kind: Schema.Literal("followJob"), cardId: CardId, jobId: Id }),
       Schema.Struct({ kind: Schema.Literal("returnToClient") }),
       Schema.Struct({ kind: Schema.Literal("retryExact") }),
@@ -486,9 +502,12 @@ export const kernelOps = {
       targets: Schema.Array(Schema.Struct({ cardId: CardId, name: Schema.String, local: Schema.Boolean })),
       state: Schema.Literals([...ClientStates, "waiting"]),
       expiresAt: Time,
+      /** Where the app goes on: while its time lasts, and unless it gave up itself. */
       returnUrl: Schema.NullOr(Schema.String),
       askId: Schema.NullOr(AskId),
       paused: Schema.Boolean,
+      /** Who ended a denied request, if it was the person who asked or the app itself. Missing: somebody else said no. */
+      endedBy: Schema.optionalKey(Schema.Literals(["you", "app"])),
     }),
   }),
   "client.preview": defineOp({
@@ -853,7 +872,7 @@ export const kernelOps = {
       link: Schema.String,
     }),
     description:
-      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, a machine by {machine: <its card ID>}, which gives access to whoever can run commands on it, or a person by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
+      'Share a Room or card with one or more people in one change and one approval. who names each by memberId, a machine by {machine: <its card ID>}, which gives access to whoever can run commands on it, or a person by create {verifier: person, externalId: email address} for an address that has no Member: that creates a guest, who holds only what is shared with them and leaves with their last share. Creating needs control on the top Room; without it, the Ask goes to somebody who has it. Send each returned invitation yourself. An approved share takes effect with its approval: read the Ask, and the same call again only answers what it made. The same share again writes nothing: it names the Wires that exist, and changeId is "0" when nothing changed.',
     ask: {
       text: "share the {targetKind} {targetId} with {people}: {level}, ops {ops}, asks {asks}, passkey {needsPasskey}, {end}",
     },
@@ -885,7 +904,8 @@ export const kernelOps = {
         ...memberFields,
         kind: Schema.Literal("leaf"),
         verifier: Schema.Literals(STANDARD_VERIFIERS),
-        externalId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320)),
+        /** Left out on an edit, the login stays. Whoever does not see an address can still rename its person. */
+        externalId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320))),
         /**
          * Only for a `token` leaf: the id of its Access service token, which Access policies name (K-402). Omitted on
          * an edit of the same client id, the stored one stays.
@@ -1047,7 +1067,7 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: AskStatus,
     description:
-      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",
+      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",
     read: "caller",
   }),
   "change.undo": defineOp({
@@ -1113,7 +1133,6 @@ export type OpResult<K extends OpName> =
   | {
       readonly ok: false;
       readonly askId: AskIdType;
-      readonly continuation?: string;
       readonly requestRecovery?: "unavailable";
     }
   | { readonly ok: false; readonly error: OpError };

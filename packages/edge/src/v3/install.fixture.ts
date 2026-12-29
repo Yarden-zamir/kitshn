@@ -22,6 +22,12 @@ export const ok = (result: unknown) => ({
   ...(Array.isArray(result) ? { result_info: pageInfo(result.length) } : {}),
 });
 
+/** The programs `sleep` and `date` of a run in which only its own waits take time: `sleep` sets the clock in the file $CLOCK. */
+export const CLOCK_PROGRAMS = {
+  sleep: `#!/bin/sh\necho $(($(cat "$CLOCK") + $1)) >"$CLOCK.$$"\nmv "$CLOCK.$$" "$CLOCK"\n`,
+  date: `#!/bin/sh\ncat "$CLOCK"\n`,
+};
+
 /** The version of the Worker that was uploaded last, with these secrets. The next upload keeps them. */
 export const latestVersion = (secrets: readonly string[]) => ({
   "GET /accounts/acc/workers/scripts/kitshn/versions": ok({ items: [{ id: "latest" }, { id: "earlier" }] }),

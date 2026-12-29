@@ -1,3 +1,4 @@
+import { CfApiError } from "./engine.ts";
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -66,8 +67,8 @@ const adminApp = (policies: readonly string[] = ["owner-policy", "machines-polic
 function setup() {
   const cf = new FakeCloudflare();
   cf.accessApps = [adminApp()];
-  const sync = (graph: Graph, known: AdminKnown | null, now = T0) =>
-    syncAdminApp({ host: HOST, people: adminPeople(graph), known, client: cf, now });
+  const sync = (graph: Graph, known: AdminKnown | null, now = T0, host = HOST) =>
+    syncAdminApp({ host, people: adminPeople(graph), known, client: cf, now });
   /** The policy ids of each PUT of the admin app. */
   const appPuts = () =>
     cf.calls.flatMap((call) =>
@@ -93,8 +94,8 @@ describe("syncAdminApp", () => {
     expect(appPuts()).toEqual([["owner-policy", "machines-policy", "access_policy-1"]]);
     expect(cf.take()).toEqual(["put access_policy", "put access_app"]);
     expect(first).toEqual({
-      known: { at: T0, appId: "admin-app", people: ["ana@example.com", "bob@example.com"] },
-      settled: true,
+      known: { host: HOST, at: T0, appId: "admin-app", people: ["ana@example.com", "bob@example.com"] },
+      error: null,
     });
     expect(await sync(world(), first.known)).toEqual(first);
     expect([cf.take(), cf.lists, cf.policyLists]).toEqual([[], 1, 1]);
@@ -141,8 +142,8 @@ describe("syncAdminApp", () => {
     ]);
     cf.take();
     // A graph with no person leaves the policy and the app as they are.
-    const known = { at: T0, appId: "admin-app", people: ["ana@example.com"] };
-    expect(await sync(world([], []), known)).toEqual({ known, settled: true });
+    const known = { host: HOST, at: T0, appId: "admin-app", people: ["ana@example.com"] };
+    expect(await sync(world([], []), known)).toEqual({ known, error: null });
     expect(cf.take()).toEqual([]);
   });
 
@@ -150,7 +151,7 @@ describe("syncAdminApp", () => {
     const { cf, sync } = setup();
     cf.accessApps = [];
     const missing = await sync(world(), null);
-    expect(missing).toEqual({ known: { at: T0, appId: null, people: null }, settled: true });
+    expect(missing).toEqual({ known: { host: HOST, at: T0, appId: null, people: null }, error: null });
     await sync(world(), missing.known, T0 + ADMIN_MISSING_MS - 1);
     expect([cf.take(), cf.lists]).toEqual([[], 1]);
     cf.accessApps = [adminApp()];
@@ -158,19 +159,32 @@ describe("syncAdminApp", () => {
     expect(cf.take()).toEqual(["put access_policy", "put access_app"]);
   });
 
+  it("looks for the application of the new host after a move, and lets the same people in", async () => {
+    const { cf, sync } = setup();
+    const people = ["ana@example.com", "bob@example.com"];
+    const moved = "new.example.com";
+    cf.accessApps = [adminApp(), { ...adminApp(["owner-policy"]), id: "new-app", domain: moved }];
+    // An older kitshn kept no host.
+    for (const old of [{ host: HOST }, {}]) {
+      const next = await sync(world(), { ...old, at: T0, appId: "admin-app", people }, T0, moved);
+      expect(next.known).toMatchObject({ host: moved, appId: "new-app" });
+      expect(cf.calls.at(-1)).toMatchObject({ kind: "access_app", id: "new-app" });
+    }
+  });
+
   it("keeps what it knows after a failed write, and reads again after a 404", async () => {
     const { cf, sync } = setup();
-    const known = { at: T0, appId: "admin-app", people: ["ana@example.com"] };
+    const known = { host: HOST, at: T0, appId: "admin-app", people: ["ana@example.com"] };
     cf.fail(() => true, 500);
-    expect(await sync(world(), known)).toEqual({ known, settled: false });
+    expect(await sync(world(), known)).toEqual({ known, error: expect.any(CfApiError) });
     cf.heal();
     cf.fail(() => true, 404);
     const missing = await sync(world(), known);
-    expect(missing).toEqual({ known: null, settled: false });
+    expect(missing).toEqual({ known: null, error: expect.any(CfApiError) });
     expect(cf.take()).toEqual(["put access_policy", "put access_policy"]);
     cf.heal();
     const next = await sync(world(), missing.known);
-    expect(next.settled).toBe(true);
+    expect(next.error).toBeNull();
     expect(cf.lists).toBe(3);
     expect(cf.take()).toEqual(["put access_policy", "put access_app"]);
   });

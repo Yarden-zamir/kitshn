@@ -201,6 +201,7 @@ export function watchTunnel(
 export interface TunnelWatch {
   readonly installed: () => boolean;
   readonly restart: () => Promise<{ readonly ok: boolean; readonly output: string }>;
+  readonly stop: () => Promise<unknown>;
   /** Restarts the tunnel with HTTP/2 in place of QUIC, or back. False: the service has a protocol of its owner. */
   readonly http2: (on: boolean) => Promise<boolean>;
   readonly policy: WatchPolicy;
@@ -215,10 +216,11 @@ export function serviceTunnelWatch(
   uid: number,
   runner: Runner,
 ): TunnelWatch {
-  const { recover, restart } = tunnelCommands(platform, file, uid);
+  const { recover, restart, stop } = tunnelCommands(platform, file, uid);
   return {
     installed: () => existsSync(file),
     restart: () => runRestart(runner, recover),
+    stop: () => runRestart(runner, { steps: stop, fallback: [] }),
     http2: async (on) => {
       const text = readService(platform, file);
       // The unit of Linux speaks of the flag in a comment too.

@@ -1,6 +1,7 @@
 // K-1601, K-1617: phone and desktop app invites. An owner makes a one-time code with `device.invite`. The app trades
 // it on the public `POST /join/device` for a new Access service token, whose `token` leaf joins a Member set, an
 // identity or both, so the Wires of those Members reach it. The app then reads `GET /device/machines` with that token. `device.revoke` removes it.
+import { MAX_JOIN_BYTES } from "@kitshn/core/client";
 import {
   roomTarget,
   KITSHN_ROOM_ID,
@@ -42,12 +43,24 @@ import {
   nameOf,
   serviceTokenIdOf,
   wholeGraph,
+  withLogin,
 } from "./graph.ts";
+import { publicName } from "./shown-members.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
-import { DEVICE_JOIN_PATH, type Holds, type JoinAnswer, noteUsed, sweep, tradeOnce } from "./join.ts";
+import {
+  codeRecords,
+  DEVICE_JOIN_PATH,
+  type Holds,
+  type JoinAnswer,
+  noteUsed,
+  sweep,
+  tradeOnce,
+} from "./join.ts";
 import { gainersOf, joinRows, memberLines, nameIn, withMembers, type Reads } from "./member-page.ts";
-import { commit, pauseModeOf } from "./op.ts";
-import { hex, readBody, sha256Hex } from "./parity.ts";
+import { type Giver, moreThanHeld } from "./gives.ts";
+import { behindCode, commit, pauseModeOf } from "./op.ts";
+import { hex, readBody } from "./parity.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import { DEVICE_MACHINES_PATH } from "./router.ts";
 
 export const DEVICE_PLUGIN = "device";
@@ -72,6 +85,8 @@ const InviteRecord = Schema.Struct({
   /** The identity that the device token joins. Missing on invites from before identities. */
   identityId: Schema.optionalKey(Schema.String),
   createdBy: Schema.String,
+  /** Whether they proved a passkey for it. Missing on older invites, as on a join code. */
+  createdPasskey: Schema.optionalKey(Schema.Boolean),
   /** The approval that made the code, and the login that got it, as for a join code (join.ts). */
   request: Schema.optionalKey(Schema.String),
   login: Schema.optionalKey(Schema.String),
@@ -81,14 +96,7 @@ const InviteRecord = Schema.Struct({
 type InviteRecord = typeof InviteRecord.Type;
 const decodeInvite = (blob: ArrayBuffer) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(InviteRecord))(new TextDecoder().decode(blob));
-export const inviteRows = (sql: SqlStorage) =>
-  sql
-    .exec<{ scope_key: string; blob: ArrayBuffer }>(
-      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-      DEVICE_INVITE_KIND,
-    )
-    .toArray()
-    .map((row) => ({ hash: row.scope_key, record: decodeInvite(row.blob) }));
+export const inviteRows = (sql: SqlStorage) => codeRecords(sql, DEVICE_INVITE_KIND, decodeInvite);
 const encodeInvite = (record: InviteRecord) =>
   new TextEncoder().encode(JSON.stringify(record)).buffer as ArrayBuffer;
 
@@ -328,6 +336,21 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           }
           return inviteGains(graph, memberId, home, Date.now());
         },
+        makes(input, memberId) {
+          const graph = loadGraph(sql);
+          try {
+            const { identity, set } = deviceHome(graph, memberId, input);
+            return invited(
+              graph,
+              input.name,
+              [identity, set].filter((home) => home !== null),
+            );
+          } catch (error) {
+            // The call itself says what is wrong, once its caller may know.
+            if (error instanceof PluginError) return null;
+            throw error;
+          }
+        },
         shows: {
           name: leftOut("The title names the device."),
           memberSetId: leftOut("A line of its own says what the device joins."),
@@ -338,7 +361,8 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           if (config.account() === null)
             throw new PluginError("internal", "kitshn has no Cloudflare API token here, so no app pairs.");
           if (!config.deviceApp()) throw new PluginError("internal", NO_DEVICE_APP);
-          const { identity, set } = deviceHome(loadGraph(sql), context.caller.memberId, input);
+          const graph = loadGraph(sql);
+          const { identity, set } = deviceHome(graph, context.caller.memberId, input);
           const { basis, login, signIn } = context.caller;
           const code = hex(crypto.getRandomValues(new Uint8Array(16)));
           const expiresAt = context.now + DEVICE_INVITE_TTL_MS;
@@ -353,6 +377,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
               memberSetId: set?.id ?? null,
               ...(identity === null ? {} : { identityId: identity.id }),
               createdBy: context.caller.memberId,
+              createdPasskey: context.caller.passkey === true,
               ...(basis && basis.kind !== "shares" ? { request: basis.id } : {}),
               ...(login === undefined ? {} : { login: login.login }),
               ...(signIn === undefined ? {} : { signIn }),
@@ -365,9 +390,9 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
             link: host === null ? null : `https://${host}${DEVICE_JOIN_PATH}#code=${code}`,
             name: input.name,
             memberSetId: set?.id ?? null,
-            memberSetName: set?.name ?? null,
+            memberSetName: set && publicName(graph, set.id),
             identityId: identity?.id ?? null,
-            identityName: identity?.name ?? null,
+            identityName: identity && publicName(graph, identity.id),
             expiresAt,
           };
         },
@@ -404,7 +429,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           if (approves.length > 0)
             throw new PluginError(
               "invalid",
-              `${leaf.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
+              `${publicName(graph, leaf.id)} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
             );
           const row = store.getMember(sql, leafId);
           if (row === null) throw new PluginError("not-found", `No member ${input.memberId}.`);
@@ -430,7 +455,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
             if (lost.length > 0)
               throw new PluginError(
                 "invalid",
-                `Without ${leaf.name}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
+                `Without ${publicName(graph, leaf.id)}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
               );
             if (deletes) forgetServiceToken(writer, leafId);
             return commit(
@@ -473,9 +498,31 @@ export interface DeviceExchangeContext {
   readonly prepare: () => Promise<unknown>;
 }
 
+/** The map with a device in this home, under an ID that nobody has. */
+const invited = (graph: Graph, name: string, homes: readonly Member[]): Graph =>
+  withLogin(
+    graph,
+    { kind: "leaf", id: NEW_DEVICE, name, verifier: "token", externalId: NEW_DEVICE },
+    homes.map(({ id }) => id),
+  );
+/** Whoever made the invite, and whoever approved it. */
+const inviters = (sql: SqlStorage, record: InviteRecord): readonly Giver[] =>
+  behindCode(
+    sql,
+    { memberId: record.createdBy as MemberId, passkey: record.createdPasskey ?? true },
+    record.request,
+  );
+
 /** Why this code lets no device in now, or null. It ends when its approval or the right of its maker does. */
-function inviteRefusal(graph: Graph, record: InviteRecord, now: number, holds: Holds): Response | null {
+function inviteRefusal(sql: SqlStorage, record: InviteRecord, now: number, holds: Holds): Response | null {
   const gone = refuse(410, "This invite ended. Ask for a new one.");
+  const graph = loadGraph(sql);
+  const homes = homesNow(graph, record);
+  // The group can have more access since.
+  if (homes !== null) {
+    const then = invited(graph, record.name, homes);
+    if (moreThanHeld(graph, then, inviters(sql, record), false, now).length > 0) return gone;
+  }
   if (record.request !== undefined) return holds(record.request, now) ? null : gone;
   if (!graph.members.has(record.createdBy as MemberId)) return gone;
   const requirements = [{ ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "device.invite" } as const];
@@ -495,7 +542,7 @@ function readInvite(sql: SqlStorage, hash: string, now: number, holds: Holds): I
   if (pauseModeOf(sql) !== "off") return refuse(423, "kitshn is paused. Try the invite again after Resume.");
   let refusal: Response | null;
   try {
-    refusal = inviteRefusal(loadGraph(sql), record, now, holds);
+    refusal = inviteRefusal(sql, record, now, holds);
   } catch (error) {
     // An error is no answer, so it ends no code.
     console.error("v3 approvals of an invite not checked", error);
@@ -525,7 +572,7 @@ function homesNow(graph: Graph, { identityId, memberSetId }: InviteRecord): read
 export async function exchangeDevice(request: Request, context: DeviceExchangeContext): Promise<JoinAnswer> {
   const { storage, now, account, holds } = context;
   const sql = storage.sql;
-  const input = await readBody(request, ExchangeInput);
+  const input = await readBody(request, ExchangeInput, MAX_JOIN_BYTES);
   const code = Option.isSome(input) ? input.value.code.trim().toLowerCase() : "";
   if (!CODE_PATTERN.test(code)) return answer(refuse(400, "This is not a kitshn invite code."));
   const said =
@@ -607,7 +654,8 @@ async function pair(
       // `said` comes from the anonymous caller, so History marks it as the app's own words.
       const where = homes.map((home) => home.name).join(" and ");
       const summary = `device.join ${record.name} in ${where}${said === "" ? "" : ` (the app says: ${said})`}`;
-      return { actor, changeId: commit(sql, writer, record.createdBy as MemberId, summary, now, null) };
+      const by = { memberId: record.createdBy as MemberId, gives: inviters(sql, record) };
+      return { actor, changeId: commit(sql, writer, by, summary, now, null) };
     });
   } catch (writeError) {
     await drop();

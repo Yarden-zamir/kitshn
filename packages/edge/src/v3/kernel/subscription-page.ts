@@ -153,7 +153,7 @@ const times = (count: number, one: string) => (count === 1 ? `one ${one}` : `${c
 
 /** How often one event can start it, and how many of its runs go on at once. */
 function limitsOf(spec: SubscriptionSpec) {
-  const { mode, limit = 1, key } = concurrencyOf(spec) ?? {};
+  const { mode, limit = 1, key, perMachine } = concurrencyOf(spec) ?? {};
   const each = key === undefined ? "" : ` for each ${key}`;
   const tries = spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   return [
@@ -167,12 +167,13 @@ function limitsOf(spec: SubscriptionSpec) {
     },
     {
       label: "At the same time",
-      value:
+      value: `${
         mode === undefined
           ? "any number of runs"
           : mode === "cancel-previous"
             ? `one run${each}. A new event stops it`
-            : `${times(limit, "run")}${each}. ${mode === "queue" ? "The next event waits" : "An event that comes then is skipped"}`,
+            : `${times(limit, "run")}${each}. ${mode === "queue" ? "The next event waits" : "An event that comes then is skipped"}`
+      }${perMachine === undefined ? "" : `. At most ${times(perMachine, "run")} on each machine`}`,
     },
   ];
 }

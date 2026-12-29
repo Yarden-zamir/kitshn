@@ -62,10 +62,9 @@ export const TABLE_FATES = {
   deliveries: "never",
   command_receipts: "never",
   client_connections: "never",
-  oauth_clients: "never",
+
   oauth_connections: "never",
   oauth_auth_requests: "never",
-  oauth_tokens: "never",
   past_requests: "never",
   request_history: "never",
   request_audiences: "never",
@@ -103,8 +102,12 @@ export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage
 export const META_FATES = {
   pause_mode: "moves",
   "notify_mutes:*": "moves",
+  "notify_quiet_hours:*": "moves",
+  notify_quiet: "never",
   /** "Sign out everybody" also holds after a return: an older login must not work again. */
   signed_out_at: "moves",
+  /** Only an "off": an owner wants no app here. */
+  oauth_apps: "moves",
   recovery_key_seen: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets
@@ -118,6 +121,8 @@ export const META_FATES = {
   copies_machine: "moves",
   /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
   "machine-policy:*": "moves",
+  /** What an owner said about the plan of the account. */
+  cloudflare_plan: "account",
   /** With the zone ids of the account. The names stay as Zone Cards. */
   publishing_zones: "account",
 
@@ -132,6 +137,7 @@ export const META_FATES = {
   asks_pruned_to: "again",
   operation_usage: "again",
   usage_state: "again",
+  outdated_calls: "again",
   access_seats: "again",
   sign_out_left: "again",
   token_waits: "again",
@@ -155,6 +161,8 @@ export const META_FATES = {
   v3_cf_access_apps: "again",
   v3_cf_fresh_passkey: "again",
   v3_cf_admin: "again",
+  v3_cf_waits: "again",
+  v3_cf_apps: "again",
 
   /** The keys that kitshn made for itself. */
   ask_binding_seed: "never",
@@ -193,6 +201,8 @@ export const KV_FATES = {
   "machine-site-ids": "moves",
   /** Whom an owner blocked on which Site. The IDs hold because their key moves too. */
   "site-block": "moves",
+  /** The agents of machines that somebody deleted (`isRemovedAgent`). Such a one gets the access of its group no more. */
+  "removed-agent": "moves",
   "cf-kv": "account",
   /** Until when Cloudflare keeps the data of a Site that moved to a machine. Another account has none. */
   "moved-sites": "account",
@@ -209,12 +219,15 @@ export const KV_FATES = {
   join: "never",
   "device-invites": "never",
   push: "never",
+  /** Until 28 December 2026. A kitshn from before it can still hold one row. */
   "issue-push-cooldown": "never",
   "address-takeover": "never",
   /** It names a moment of the one database of an app. */
   "site-go-back": "never",
   /** What a login has open outside of kitshn. Each ends by itself. */
   opened: "never",
+  /** The names of apps for History, which moves too. */
+  "app-name": "moves",
   /** The workflow runs that somebody allowed. Each ends by itself. */
   github: "never",
 } as const satisfies Record<string, Fate>;

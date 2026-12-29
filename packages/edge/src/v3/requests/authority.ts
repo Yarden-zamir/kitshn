@@ -10,11 +10,10 @@ export type Origin = {
   readonly principal: string;
   /** Keyed verifier/external identity, workflow, plugin, preview, site and cause binding. */
   readonly identity: string;
-  /** Ask hash including the anonymous continuation, if any. */
   readonly argsHash: string;
   readonly reference:
     | { readonly kind: "command"; readonly scope: string; readonly binding: string }
-    | { readonly kind: "exact" | "anonymous"; readonly binding: string };
+    | { readonly kind: "exact"; readonly binding: string };
 };
 
 /** `login` stays the same while its Access assertion renews. */
@@ -31,6 +30,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly paths: readonly string[];
     /** The login of the person who started it, kept apart from the attempt to verify. */
     readonly startedBy?: StartedBy;
+    /** The Site whose page asked for its visitor. Those have places of their own (`askedTooOften`). */
+    readonly page?: string;
     /**
      * Who had the Member of the caller then (`Sessions.holder`). An older request has none, and so has one of a token or
      * a repository.
@@ -38,6 +39,8 @@ export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
     readonly holder?: string;
     /** Whom History lists it for (`history-index.ts`). A request of an older kitshn has none. */
     readonly audience?: string;
+    /** An app waits for it, and gives up then. After that it takes no place of its caller, and the sweep closes it. */
+    readonly until?: number;
     /** That person said that they did not send it (`disown`). */
     readonly disowned?: true;
     /** A Pause ended it before it ran. */
@@ -58,8 +61,16 @@ export type Answer = {
   readonly validUntil: number;
   /** Who had this Member then (`Sessions.holder`). An older answer has none, and so has one of no person. */
   readonly holder?: string;
+  /** The moment of the answer. An older one has none. */
+  readonly at?: number;
+  readonly without?: "shares";
 };
-export type Row = Requirement & { readonly nonce: string; readonly answer: Answer | null };
+export type Row = Requirement & {
+  readonly nonce: string;
+  readonly answer: Answer | null;
+  /** A yes of before does not count any more, because everybody was signed out (`takenBack`). */
+  readonly again?: true;
+};
 export type Attempt = {
   readonly sessionRef: string;
   readonly attemptId: string;
@@ -94,6 +105,8 @@ export interface RequestAuthority {
   session(review: Review, sessionRef: string): "live" | "ended";
   /** Check every held grant, proof, expiry and provider against the frozen row. */
   valid(review: Review, row: Row, answer: Answer): boolean;
+  /** Whether signing out everywhere took this yes back. The same person can say it again. */
+  takenBack?(answer: Answer): boolean;
   /** Match the remaining rows with the supplied reservations fixed. */
   feasible(review: Review): boolean;
   /** Whether this is who asked. An owner can give the leaf to another person later, and that one did not. */

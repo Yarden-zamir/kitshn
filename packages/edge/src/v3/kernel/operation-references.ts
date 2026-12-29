@@ -1,16 +1,17 @@
+import type { AskedApp } from "./first-deploy.ts";
 import type { Part } from "../requests/authority.ts";
-import { deployOperations, isJsonObject, mapOperations } from "@kitshn/core";
+import { deployOperations, EVERYONE_MEMBER_ID, isJsonObject, mapOperations } from "@kitshn/core";
 import type { OpInput, OpName, CardId, MemberId, Requirement } from "@kitshn/core";
 import { storageKey } from "../db/cost.ts";
 import { getMember, identityEnabled } from "../db/store.ts";
-import type { Identity } from "../requests/planning.ts";
+import type { Identity, Instead } from "../requests/planning.ts";
 import type { AskSpec, Classified } from "./asks.ts";
 import type { Caller } from "./op.ts";
 import type { Run } from "./run-restarts.ts";
+import type { TimeChange } from "../plugins/site-time.ts";
 import type { StandingEnd } from "./standing.ts";
 
 type LocalName = (typeof mapOperations)[number];
-export type DeployName = (typeof deployOperations)[number];
 export const isMapOperation = (name: string) => mapOperations.some((op) => op === name);
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
   isMapOperation(call.op);
@@ -28,12 +29,20 @@ export interface Described {
   lent?: readonly Requirement[];
   /** Where a new app goes. */
   place?: CardId;
+  /** Whom it asks as if a share said so (`asIf` in requests/planning.ts). */
+  instead?: Instead | undefined;
+  /** It changes the time of a Site: `timeRests` as the page was written. Each approver verifies for it. */
+  time?: { readonly change: TimeChange; readonly rests: string };
 }
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
 export type Projection = {
   identity: Identity;
+  /** The Member itself asked. Missing: something that may do less asked for it, or kitshn does not know. */
+  asItself?: true;
   review: Described;
   run?: Omit<Run, "attempt">;
+  /** A repository that no share serves asks an owner for this app (first-deploy.ts). */
+  newApp?: AskedApp;
   /** Its verification opens every share of this login that takes a passkey, for as long as a passkey login counts. */
   window?: true;
   /** Which stored values a read got: their version, and a digest of their sources (`OpBase.readsValues`). */
@@ -48,6 +57,8 @@ export type Projection = {
     /** Whoever was deleted and comes back is somebody else (`memberGeneration`). Missing: from an older kitshn. */
     generation?: string | null;
   };
+  /** What a share by a call made, as the call answers it. */
+  made?: object;
   /** The Job that the request started. */
   job?: string;
   /** What proved the caller when they asked (`provenBy`): another computer is somebody else. */
@@ -58,7 +69,7 @@ export type Projection = {
   until?: number;
   /** `ports.open_door`: the IP address that the port is open for. */
   from?: string;
-  /** kitshn closed what ran on that look. */
+  /** kitshn closed what ran on that look, or the files of a copy (`COPY_OP`) need approvals again. */
   ended?: true;
   /** The Actions and subscriptions that run by themselves on its approvals, and how one of them ended (standing.ts). */
   stands?: readonly {
@@ -72,6 +83,8 @@ export type Projection = {
   }[];
   /** The recipe that the request changes. A newer one of the same caller takes its place. */
   recipe?: RecipePart;
+  /** Why the request ended, in words, where its state does not say it (same-computer.ts). */
+  why?: string;
   /** How all of them ended. */
   standsUntil?: StandingEnd;
   /** Who took the request back before it ran. */
@@ -79,13 +92,17 @@ export type Projection = {
   /** A computer used the join code that the request gave. */
   codeUsed?: true;
 };
+/** A call that shares, by an agent or a program. Its last approval makes the share. */
+export const isShareCall = (name: string) => ["wire.share", "wire.set", "wire.delete"].includes(name);
+/** Its files stay readable on its approvals for a day (`copied`). */
+export const COPY_OP = "site.export";
 /** The part of a recipe that a call sets: a deploy of one app says nothing about the others. */
 export interface RecipePart {
   readonly key: string;
   readonly names: readonly string[];
 }
 export const isDeploy = (name: string) => deployOperations.some((op) => op === name);
-/** Sharing and the verification settings have a review of their own. This kernel keeps every other request. */
+/** The editor of the map shares with a review of its own, and changes the verification settings. */
 export const isSharing = (name: string) => ["wire.set", "wire.delete", "identity.trust"].includes(name);
 
 export type Asker = Pick<
@@ -107,6 +124,8 @@ export function projectIdentity(caller: Asker): Identity {
 }
 
 export function currentIdentity(sql: SqlStorage, identity: Identity) {
+  // Whoever did not sign in cannot ask, and a request that one sent has ended.
+  if (identity.memberId === EVERYONE_MEMBER_ID) return null;
   const member = getMember(sql, identity.memberId);
   if (member?.kind !== "leaf" || identity.plugin || identity.preview || identity.cause || identity.siteButton)
     return null;

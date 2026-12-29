@@ -22,7 +22,7 @@ import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { kernelCall } from "./apply.ts";
 import { gateOptionsOf, gateOf, kernelGate } from "./impact.ts";
-import { titleOf } from "./sharing.ts";
+import { approverTrouble, limits, titleOf } from "./sharing.ts";
 
 export type ShareInput = OpInput<"wire.share">;
 type Shared = OpOutput<"wire.share">["wires"][number];
@@ -144,7 +144,7 @@ export function useGuestShare(props: {
       setStage({ ...request, error: answer.error.message });
     }
   };
-  /** Sends the same share again once it is approved. Sending it after a refusal would ask the approver again. */
+  /** Sends the same share again once it is approved, for the link and the text. After a refusal it would ask again. */
   const finish = async (now: Stage, askId: AskId) => {
     const ended = { askId: null, requestId: crypto.randomUUID() };
     const answer = await runCall({ name: "ask.read", input: { askId } });
@@ -159,7 +159,7 @@ export function useGuestShare(props: {
       return;
     }
     const { state, next, nextAction } = answer.data as OpOutput<"ask.read">;
-    if (nextAction?.kind === "retryExact") return send(now);
+    if (nextAction?.kind === "retryExact" || nextAction?.kind === "done") return send(now);
     const waits = state === "pending" || (nextAction?.kind === "verify" && nextAction.reason === "paused");
     if (!waits) remember(now.requestId);
     setStage({ ...now, ...(!waits && ended), error: next });
@@ -187,6 +187,7 @@ export function useGuestShare(props: {
     const { input, askId, lost, error } = now;
     const address = guestOf(input);
     const { waits, passkey } = gateFor(input);
+    const trouble = approverTrouble(graph, input, props.now, snapshot.admin);
     // A viewer who sees only a part of the map learns nothing here about an address that may be on it.
     const notes = snapshot.admin ? addressNotes(address, addressesOf(graph.members.values())) : [];
     return (
@@ -198,7 +199,9 @@ export function useGuestShare(props: {
           <p>
             {CAN[input.level]} <bdi>{titleOf(graph, input)}</bdi> {endText(input.endsAt, input.timeZone)}
           </p>
+          {limits(graph, input) && <p>{limits(graph, input)}</p>}
         </div>
+        {trouble && <p className="share-warning">{trouble}</p>}
         {notes.map((note) => (
           <p className="share-warning" key={note.kind + ("address" in note ? note.address : "")}>
             <AddressCheck address={address} note={note} />
@@ -208,8 +211,15 @@ export function useGuestShare(props: {
           A guest gets only what is shared with them, and leaves the map with their last share.
           {waits && !askId && " Somebody who controls the whole map must approve this first."}
         </p>
+        {waits && !askId && (
+          <p>If this person is here already, go back and choose their name. That needs no new person.</p>
+        )}
         {passkey && <p>Your passkey is required.</p>}
-        {askId && !lost && <p role="status">Waits for approval. Then choose Finish sharing.</p>}
+        {askId && !lost && (
+          <p role="status">
+            The access starts with the approval. Then choose Finish sharing for the text to send.
+          </p>
+        )}
         {error && (
           <p role="alert" className="share-warning">
             {error}
@@ -264,7 +274,9 @@ export function useGuestShare(props: {
       <div className="share-note" key={request.requestId}>
         <p>
           Share with <Address address={guestOf(request.input)} /> · {request.input.level} ·{" "}
-          {endText(request.input.endsAt, request.input.timeZone)}
+          {[endText(request.input.endsAt, request.input.timeZone), limits(graph, request.input)]
+            .filter(Boolean)
+            .join(" · ")}
           {request.lost && " · the reply was lost"}
         </p>
         <div className="share-line">

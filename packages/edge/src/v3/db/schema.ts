@@ -45,7 +45,13 @@ import {
   REQUEST_HISTORY_REPAIR,
 } from "./request-schema.ts";
 import { storageKey } from "./cost.ts";
-import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
+import {
+  APP_REQUESTS_OF_SEVERAL,
+  appRequestsEnd,
+  OAUTH_ADDITIONS,
+  OAUTH_TABLES,
+  OLD_OAUTH_TABLES,
+} from "./oauth-schema.ts";
 
 /**
  * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
@@ -798,6 +804,8 @@ function checkIdentitySchema(sql: SqlStorage) {
       "request_history_close",
       "request_history_delete",
       "past_request_delete",
+      "oauth_connection_ends_several",
+      "oauth_connection_goes_several",
     ])
       // Drain the cursor before workerd commits its transaction.
       sql.exec("EXPLAIN DROP TRIGGER " + trigger).toArray();
@@ -913,6 +921,7 @@ export type Addition =
  * name or drop it first.
  */
 export const ADDITIONS: readonly Addition[] = [
+  OLD_OAUTH_TABLES,
   ...Object.values(TABLES),
   `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
     VALUES ('${KERNEL_SETS.signedIn.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.signedIn.name })}',
@@ -959,10 +968,30 @@ export const ADDITIONS: readonly Addition[] = [
     BEGIN UPDATE commit_checks SET due = 0 WHERE run = OLD.id; END`,
   // Only a subscription with `startTimeout` or a fallback writes here.
   "CREATE INDEX IF NOT EXISTS deliveries_start_by ON deliveries (start_by) WHERE state = 'pending' AND start_by IS NOT NULL",
-  ...OAUTH_INDEXES,
-  `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
+  ...OAUTH_ADDITIONS,
+  // An app joins groups like every other Member. An older kitshn that comes back makes its trigger again by itself.
+  "DROP TRIGGER IF EXISTS member_edges_no_oauth",
+  `CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth_account BEFORE INSERT ON member_edges
     WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'oauth'
-    BEGIN ${fail("OAuth Members cannot join sets or identities")}; END`,
+      AND (SELECT identity FROM members WHERE id = NEW.set_id) = 1
+    BEGIN ${fail("OAuth Members cannot join an account")}; END`,
+  // A trigger, because `member.delete`, the end of a connection, Undo and a copy that returns all delete rows on their
+  // own way, and none of them may leave a token that works.
+  `CREATE TRIGGER IF NOT EXISTS members_oauth_delete BEFORE DELETE ON members WHEN OLD.verifier = 'oauth'
+    BEGIN
+      UPDATE oauth_connections SET state = 'revoked', refresh_hash = NULL, ended_reason = 'disconnected',
+          ended_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        WHERE member_id = OLD.id AND state = 'connected';
+    END`,
+  // However a connection ends: nobody approves something for an app that is gone. Only a new sign-in of the same app goes
+  // on with its Member, and so with its requests.
+  `CREATE TRIGGER IF NOT EXISTS oauth_connection_ends AFTER UPDATE OF state ON oauth_connections
+    WHEN OLD.state = 'connected' AND NEW.state != 'connected' AND NEW.ended_reason IS NOT 'signed in again'
+      AND NEW.member_id IS NOT NULL
+    BEGIN ${appRequestsEnd("NEW")} END`,
+  `CREATE TRIGGER IF NOT EXISTS oauth_connection_goes AFTER DELETE ON oauth_connections
+    WHEN OLD.state = 'connected' AND OLD.member_id IS NOT NULL
+    BEGIN ${appRequestsEnd("OLD")} END`,
   `CREATE TRIGGER IF NOT EXISTS members_no_oauth_conversion BEFORE UPDATE OF verifier, external_id ON members
     WHEN (OLD.verifier = 'oauth' OR NEW.verifier = 'oauth')
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
@@ -1111,6 +1140,10 @@ export const ADDITIONS: readonly Addition[] = [
   LOGIN_NAME,
   REQUEST_HISTORY_ADDITION,
   PAST_REQUESTS_ADDITION,
+  {
+    when: "SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_parents'",
+    run: APP_REQUESTS_OF_SEVERAL,
+  },
   REQUEST_HISTORY_REPAIR,
   REQUEST_STANDING,
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.

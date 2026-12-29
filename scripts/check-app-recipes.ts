@@ -34,14 +34,35 @@ const headers: Record<string, string> = {
   ...(token ? { authorization: `Bearer ${token}` } : {}),
 };
 
+/** What GitHub answers. A lost connection, a 429 and a 5xx often pass, so it asks up to four times within about 13 seconds. */
+async function ask(method: "GET" | "HEAD", url: string, headers: Record<string, string> = {}) {
+  for (let attempt = 1; ; attempt++) {
+    let said: string;
+    try {
+      const response = await fetch(url, { method, headers, signal: AbortSignal.timeout(30_000) });
+      const text = await response.text();
+      said = `answered ${response.status}${text && `: ${text}`}`;
+      if (response.status !== 429 && response.status < 500)
+        return { status: response.status, ok: response.ok, text, said: `${method} ${url} ${said}` };
+    } catch (error) {
+      const cause = error instanceof Error && error.cause !== undefined ? ` (${String(error.cause)})` : "";
+      said = `got no answer: ${String(error)}${cause}`;
+    }
+    if (attempt === 4) throw new Error(`${method} ${url} ${said}, also at attempt ${attempt}`);
+    const seconds = 3 ** (attempt - 1);
+    console.log(`${method} ${url} ${said}. It asks again in ${seconds} s.`);
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+  }
+}
+
 /** Every non-archived public repo of the owner (including forks, which may still hold a live app recipe). */
 async function publicRepos(owner: string): Promise<Repo[]> {
   const repos: Repo[] = [];
   for (let page = 1; ; page++) {
     const url = `https://api.github.com/users/${encodeURIComponent(owner)}/repos?type=owner&per_page=100&page=${page}`;
-    const response = await fetch(url, { headers });
-    if (!response.ok) throw new Error(`GET ${url} answered ${response.status}: ${await response.text()}`);
-    const batch = (await response.json()) as Repo[];
+    const answer = await ask("GET", url, headers);
+    if (!answer.ok) throw new Error(answer.said);
+    const batch = JSON.parse(answer.text) as Repo[];
     repos.push(...batch);
     if (batch.length < 100) break;
   }
@@ -58,10 +79,9 @@ async function hasFile(repo: Repo, path: string): Promise<boolean> {
   if (isCurrent(repo)) return existsSync(path);
   // raw.githubusercontent.com, not the contents API: it serves public files without spending the API rate limit.
   const url = `https://raw.githubusercontent.com/${repo.full_name}/HEAD/${path}`;
-  const response = await fetch(url, { method: "HEAD" });
-  if (response.status === 404) return false;
-  if (!response.ok) throw new Error(`HEAD ${url} answered ${response.status}`);
-  return true;
+  const answer = await ask("HEAD", url);
+  if (answer.status !== 404 && !answer.ok) throw new Error(answer.said);
+  return answer.ok;
 }
 
 // A clone runs no user git config or hooks (the global core.hooksPath included) and never waits on a password prompt.

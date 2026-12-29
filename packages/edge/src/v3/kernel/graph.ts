@@ -5,6 +5,7 @@ import {
   principalOf,
   VERIFIERS,
   buildGraph,
+  keepRequirements,
   getLeaf,
   hasCapability,
   showValue,
@@ -12,6 +13,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type LeafMember,
   type Member,
   type MemberId,
   type Room,
@@ -207,9 +209,6 @@ export const omittedWires = (graph: Graph) =>
 export const combinedRequirements = (graph: Graph, wireId: string) =>
   recordings.get(graph)?.requirements.get(wireId);
 
-/** Whether any Wire carries requirements that combined approvals check. */
-export const hasCombinedWires = (graph: Graph) => (recordings.get(graph)?.requirements.size ?? 0) > 0;
-
 const reviews = new WeakMap<Graph, Graph>();
 /**
  * The graph with every stored Wire, to show and to bind what a person reviews. It never decides: `asks` and
@@ -229,6 +228,56 @@ export function reviewGraph(graph: Graph): Graph {
   recordings.set(review, recorded);
   reviews.set(graph, review);
   return review;
+}
+
+/** The same map with each Member as `shown` gives it, for a reader who may not see all of them (`shownGraph`). */
+export function withMembers(graph: Graph, shown: (member: Member) => Member): Graph {
+  const members = new Map([...graph.members].map(([id, member]) => [id, shown(member)]));
+  const copy = { ...graph, members };
+  const recorded = recordings.get(graph);
+  if (recorded) recordings.set(copy, recorded);
+  const review = reviewGraph(graph);
+  if (review !== graph) reviews.set(copy, withMembers(review, shown));
+  return copy;
+}
+
+/** The map with this card on another machine, for a move that comes later. It never decides who may call. */
+export function withPlace(graph: Graph, card: Card, placeId: CardId): Graph {
+  const review = reviewGraph(graph);
+  const next = buildGraph({
+    rooms: [...review.rooms.values()],
+    cards: [...review.cards.values()].map((each) => (each.id === card.id ? { ...each, placeId } : each)),
+    members: [...review.members.values()],
+    wires: [...review.wires.values()],
+  });
+  const recorded = recordings.get(review);
+  if (recorded) recordings.set(next, recorded);
+  return next;
+}
+
+/** The map with one more login in these groups or accounts, for what a code lets in later. It never decides who may call. */
+export function withLogin(graph: Graph, login: LeafMember, homes: readonly MemberId[]): Graph {
+  const review = reviewGraph(graph);
+  const joins = homes.map((id) => review.members.get(id)!);
+  const next = buildGraph({
+    rooms: [...review.rooms.values()],
+    cards: [...review.cards.values()],
+    members: [
+      ...[...review.members.values()].filter((member) => !joins.includes(member)),
+      login,
+      ...joins.map((home): Member =>
+        home.kind === "set"
+          ? { ...home, memberIds: [...home.memberIds, login.id] }
+          : home.kind === "identity"
+            ? { ...home, leafIds: [...home.leafIds, login.id] }
+            : home,
+      ),
+    ],
+    wires: [...review.wires.values()],
+  });
+  const recorded = recordings.get(review);
+  if (recorded) recordings.set(next, recorded);
+  return next;
 }
 
 /**
@@ -264,21 +313,6 @@ export function namedGraph(
   const recorded = recordings.get(review);
   if (recorded) recordings.set(named, recorded);
   return named;
-}
-
-/** `reviewGraph` for lines that somebody reads who does not manage the Members: no address of a person. */
-export function withoutAddresses(graph: Graph): Graph {
-  const review = reviewGraph(graph);
-  const members = new Map(
-    [...review.members].map(([id, each]) => [
-      id,
-      each.kind === "leaf" && each.verifier === "person" ? { ...each, externalId: "" } : each,
-    ]),
-  );
-  const shown = { ...review, members };
-  const recorded = recordings.get(review);
-  if (recorded) recordings.set(shown, recorded);
-  return shown;
 }
 
 /**
@@ -329,12 +363,11 @@ function graphs(sql: SqlStorage) {
 
 function recordedGraph(rows: ReturnType<typeof store.graphRows>): Graph {
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
-  recordings.set(graph, {
-    wires: rows.recorded,
-    requirements: new Map(
-      rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
-    ),
-  });
+  const requirements = new Map(
+    rows.recorded.flatMap(({ id, requirements }) => (requirements ? [[id, requirements] as const] : [])),
+  );
+  recordings.set(graph, { wires: rows.recorded, requirements });
+  keepRequirements(graph, requirements);
   return graph;
 }
 

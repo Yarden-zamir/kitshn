@@ -83,6 +83,9 @@ const SAID_BY_SUMMARY: ReadonlySet<string> = new Set([
   "member.attest",
   "member.delete",
   "member.set",
+  "oauth.connect",
+  "oauth.disconnect",
+  "oauth.set",
   "organize.createRoomAndMove",
   "pause.set",
   "room.create",
@@ -124,7 +127,8 @@ function wanted(op: string, text: string, item: HistoryItem, graph: Graph): Part
   }
   if (op.startsWith("action."))
     return ["run ", actionPart(op.slice("action.".length), item, graph), " on ", object];
-  return [`${wantWords(op, { kind: item.cardId === null ? "room" : "card" })} `, object];
+  const several = item.kind === "ask" && item.several;
+  return [`${wantWords(op, { kind: item.cardId === null ? "room" : "card", several })} `, object];
 }
 
 function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
@@ -155,16 +159,27 @@ function changeParts(item: HistoryChangeItem, graph: Graph): Part[] {
       return ["let kitshn take ", { name: words[1]! }, " over from the Worker ", { name: words[2]! }];
     case "machine.reset-key":
       return ["reset the key of ", { name: words.slice(1).join(" ") }];
-    case "wire.set": {
-      const wire = graph.wires.get(words[1] as never);
-      if (wire === undefined) break;
+    case "wire.set":
+    case "wire.delete": {
+      if (item.share === undefined) break;
+      const { whoName, targetKind, targetId, before, after } = item.share;
+      const who = { name: whoName };
+      const on: Part =
+        targetKind === "card"
+          ? graph.cards.has(targetId as CardId)
+            ? { name: cardTitle(graph, targetId) }
+            : "a card that is gone"
+          : graph.rooms.has(targetId as RoomId)
+            ? { name: graph.rooms.get(targetId as RoomId)!.name }
+            : "a Room that is gone";
+      if (after === null) return ["took ", `${before} on `, on, " away from ", who];
+      if (before === null) return ["gave ", who, ` ${after} on `, on];
       return [
-        "gave ",
-        { name: memberName(graph, wire.who) },
-        ` ${wire.level} on `,
-        wire.targetKind === "card"
-          ? { name: cardTitle(graph, wire.targetId) }
-          : { name: graph.rooms.get(wire.targetId as RoomId)?.name ?? "a Room" },
+        "changed what ",
+        who,
+        " can do on ",
+        on,
+        ...(before === after ? [] : [` from ${before} to ${after}`]),
       ];
     }
   }

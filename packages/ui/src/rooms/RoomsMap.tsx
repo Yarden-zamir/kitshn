@@ -6,6 +6,7 @@ import {
   cardTarget,
   roomTarget,
   targetKey,
+  type AskId,
   type Card,
   type CardId,
   type Graph,
@@ -18,6 +19,7 @@ import {
   isMachineCard,
   workloadDriver,
 } from "@kitshn/core/client";
+import type { MovingRequest } from "../ask/use-identity.ts";
 import {
   useCallback,
   useEffect,
@@ -92,7 +94,7 @@ import {
 import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
-import { lodStep, lodText, lodWords, resolveLiveZoom } from "./lod.ts";
+import { lodStep, lodText, lodWords, phoneOverviewBelow, resolveLiveZoom } from "./lod.ts";
 import { VIEW_TOP, firstView, readMapPlace, restoredView, saveMapPlace } from "./map-place.ts";
 import {
   aimFromRect,
@@ -176,7 +178,8 @@ import { cardFace, cardTitle } from "./face.ts";
 import { checksAddress } from "./site-face.ts";
 import { movesOf, organize, organizeGate } from "./organize.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
-import { moveCards, type MoveOptions, type useRooms } from "./store.ts";
+import { moveCards, undoable, type MoveOptions, type useRooms } from "./store.ts";
+import type { NewShare } from "./WireEditor.tsx";
 import {
   accessPending,
   markText,
@@ -200,6 +203,7 @@ import {
   subjectName,
   type FlightMove,
   type PendingMove,
+  requestedMoves,
 } from "./pending-moves.ts";
 import type { AskAnswer, AskView } from "../ask/model.ts";
 import { alertsOf, healthOf } from "./health.ts";
@@ -387,6 +391,7 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
 const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
+const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
@@ -611,6 +616,14 @@ export interface RoomsMapProps {
   readonly asksToAnswer?: readonly AskView[];
   /** The pending Asks that the viewer made: a move among them draws on the map, and the viewer can cancel it. */
   readonly myAsks?: readonly AskView[];
+  /** The same moves among the requests of combined approvals. A tap opens one in the Inbox. */
+  readonly requested?:
+    | {
+        readonly mine: readonly MovingRequest[];
+        readonly toAnswer: readonly MovingRequest[];
+        readonly open: (id: AskId) => void;
+      }
+    | undefined;
   /** Answers an Ask from the map. Without it, the move dialog offers no Approve or Deny. */
   readonly askSource?: AskSource;
   /** An Ask was answered or cancelled from the map: re-read the Asks. */
@@ -628,7 +641,7 @@ export interface RoomsMapProps {
   /** Opens the Who panel on a Member: the highlight pill, the canvas menu and Member chips of the matrix. */
   readonly onInspectMember?: (memberId: MemberId | null) => void;
   /** Opens the New Member wizard from the Wire editor of the Access Matrix, with its target and level. */
-  readonly onNewMember?: (target: Target, level: Level) => void;
+  readonly onNewMember?: (share: NewShare) => void;
   readonly ref?: Ref<RoomsMapHandle>;
   /** The topbar slot of the lens menu (its Eye button); the map renders the menu there through a portal. */
   readonly lensHost?: HTMLElement | null;
@@ -688,6 +701,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onDrop,
     asksToAnswer: asksGiven,
     myAsks: myAsksGiven,
+    requested,
     askSource,
     onAsksChanged,
     onNewRoom,
@@ -875,6 +889,7 @@ export function RoomsMap(props: RoomsMapProps) {
     : new Set([...pickedRooms].filter((id) => graph.rooms.has(id)));
   /** The room that the phone pager names: the last room that a jump showed. */
   const [jump, setJump] = useState(0);
+  const jumpBoxRef = useRef<RoomBox | undefined>(undefined);
   /** Select: a left drag on empty canvas draws a marquee. Hand: it pans, for a mouse with one button. */
   const [mode, setMode] = useState<Mode>(() => readUiPrefs().defaultPanMode);
   const uiPrefs = useUiPrefs();
@@ -919,8 +934,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const { pendingOnMap, envAlerts } = uiPrefs;
   const overlays = useMemo(() => ({ pendingMoves: pendingOnMap, envAlerts }), [pendingOnMap, envAlerts]);
   const everyPending = useMemo(
-    () => pendingMoves(graph, asksToAnswer, myAsks, now),
-    [graph, asksToAnswer, myAsks, now],
+    () => [
+      ...pendingMoves(graph, asksToAnswer, myAsks, now),
+      ...requestedMoves(graph, requested?.toAnswer ?? NO_REQUESTS, requested?.mine ?? NO_REQUESTS, now),
+    ],
+    [graph, asksToAnswer, myAsks, now, requested?.mine, requested?.toAnswer],
   );
   const moves = pendingOnMap ? everyPending : NO_MOVES;
   const actions = actionsGiven ?? NO_ACTIONS;
@@ -991,6 +1009,8 @@ export function RoomsMap(props: RoomsMapProps) {
   }, [allMoves]);
   /** The Ask of the pending move whose dialog is open. */
   const [openMoveId, setOpenMoveId] = useState<AskView["id"] | null>(null);
+  const showMove = (id: AskView["id"]) =>
+    moves.some((move) => move.ask.id === id && move.view === null) ? requested?.open(id) : setOpenMoveId(id);
   const openMove = moves.find((move) => move.ask.id === openMoveId);
   /** The accent of each Room (model.ts). Private takes none: its lit cards bloom in the app accent. */
   const accents = roomColors(graph);
@@ -1285,13 +1305,21 @@ export function RoomsMap(props: RoomsMapProps) {
     [syncMatrixDom],
   );
 
+  /** The zoom below which names are lines now. */
+  const overviewZoom = useCallback(() => {
+    const [below, box, rect] = [overviewBelowRef.current, jumpBoxRef.current, viewportRectRef.current];
+    return phoneRef.current && box && rect
+      ? phoneOverviewBelow(below, mobileSnapView(box, rect.width).s)
+      : below;
+  }, []);
+
   /**
    * Sizes the text, drops the parts of the tiles and turns names into lines for the zoom (lod.ts). This restyles every
    * tile, so a wheel or pinch zoom does it once, when it ends and the map repaints sharp anyway.
    */
   const syncLod = useCallback(() => {
     const step = lodStep(viewRef.current.s);
-    const below = overviewBelowRef.current;
+    const below = overviewZoom();
     const overview = viewRef.current.s < below;
     const key = `${step} ${overview && below}`;
     if (key === lodRef.current || !viewport.current || !worldRef.current) return;
@@ -1303,7 +1331,7 @@ export function RoomsMap(props: RoomsMapProps) {
     viewport.current.dataset.tileLod = lodWords(tileStep);
     worldRef.current.style.setProperty("--tile-text", lodText(tileStep));
     worldRef.current.style.setProperty("--text-min", lodText(step));
-  }, []);
+  }, [overviewZoom]);
 
   const syncViewDom = useCallback(
     (next: View) => {
@@ -1331,7 +1359,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
       }
       // Live previews never mount in Overview mode.
-      const liveAbove = Math.max(liveAboveRef.current, overviewBelowRef.current);
+      const liveAbove = Math.max(liveAboveRef.current, overviewZoom());
       const live = resolveLiveZoom(next.s, liveAbove, liveZoomRef.current);
       if (live !== liveZoomRef.current) {
         liveZoomRef.current = live;
@@ -1339,7 +1367,7 @@ export function RoomsMap(props: RoomsMapProps) {
       }
       syncMatrixDom(next);
     },
-    [syncMatrixDom, syncLod],
+    [syncMatrixDom, syncLod, overviewZoom],
   );
 
   const applyView = useCallback(
@@ -1456,18 +1484,20 @@ export function RoomsMap(props: RoomsMapProps) {
     if (rect) glideTo(zoomAt(viewRef.current, factor, rect.width / 2, rect.height / 2));
   };
 
+  const jumpBox = boxes[Math.min(jump, boxes.length - 1)];
   useLayoutEffect(() => {
     boxesRef.current = boxes;
+    jumpBoxRef.current = jumpBox;
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
     snapRoomsRef.current = uiPrefs.snapRoomsToGrid;
     liveAboveRef.current = uiPrefs.livePreviewsAbove;
-    // A phone snaps to one Room, often below the threshold of a desktop, so it always shows the names.
-    overviewBelowRef.current = phone ? 0 : uiPrefs.overviewBelow;
+    overviewBelowRef.current = uiPrefs.overviewBelow;
     if (!fitted.current) openView();
     syncViewDom(viewRef.current);
   }, [
     boxes,
+    jumpBox,
     phone,
     matrixAnchor,
     matrixKey,
@@ -1478,7 +1508,6 @@ export function RoomsMap(props: RoomsMapProps) {
     syncViewDom,
   ]);
 
-  const jumpBox = boxes[Math.min(jump, boxes.length - 1)];
   const step = (delta: number) => {
     const box = boxes[(Math.min(jump, boxes.length - 1) + delta + boxes.length) % boxes.length];
     if (box) focusRoom(box);
@@ -1803,7 +1832,7 @@ export function RoomsMap(props: RoomsMapProps) {
     const at = (target: Target, level: Level) =>
       void store.runCall(newWireCall(target, who, level), { click: true }).then((result) => {
         if (result.ok)
-          store.setNotice(`${memberName} now has ${level} on ${targetName(target)}. Undo reverts it.`);
+          store.setNotice(undoable(`${memberName} now has ${level} on ${targetName(target)}.`, [result]));
       });
     switch (spot.kind) {
       case "room":
@@ -2903,7 +2932,7 @@ export function RoomsMap(props: RoomsMapProps) {
           open={openFolder === item.room.id}
           pendingMove={pendingFrom.get(item.rect.id)}
           pendingMark={marks.get(item.rect.id)}
-          onOpenMove={setOpenMoveId}
+          onOpenMove={showMove}
           lifted={drag?.kind === "folder" && drag.moved && drag.folder.room.id === item.room.id}
           landed={landed === item.rect.id}
           liftedCard={
@@ -2938,7 +2967,7 @@ export function RoomsMap(props: RoomsMapProps) {
         bloomed={bloomed.has(card.id)}
         pendingMove={pendingFrom.get(item.rect.id)}
         pendingMark={marks.get(item.rect.id)}
-        onOpenMove={setOpenMoveId}
+        onOpenMove={showMove}
         selected={chosen.has(card.id)}
         lifted={
           drag?.kind === "card" &&
@@ -3036,12 +3065,12 @@ export function RoomsMap(props: RoomsMapProps) {
   };
   const deleteRoom = async (room: Room) => {
     const deleted = await store.run("room.delete", { roomId: room.id });
-    if (deleted.ok) store.setNotice(`Deleted ${room.name}. Undo brings it back.`);
+    if (deleted.ok) store.setNotice(undoable(`Deleted ${room.name}.`, [deleted]));
   };
   const deleteCard = async (card: Card) => {
     setDeleting(null);
     const deleted = await store.run("card.delete", { cardId: card.id });
-    if (deleted.ok) store.setNotice(`Deleted ${cardFace(card).title}. Undo brings it back.`);
+    if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
   };
 
   const commitRename = () => {
@@ -3835,7 +3864,7 @@ export function RoomsMap(props: RoomsMapProps) {
             );
           })}
 
-          <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
+          <PendingMoveLayer places={pendingPlan.asks} onOpen={showMove} />
           <FlightMoveLayer places={pendingPlan.flights} />
           <PendingActionLayer
             arrivals={pendingPlan.arrivals}
@@ -3958,6 +3987,11 @@ export function RoomsMap(props: RoomsMapProps) {
         <p className="lens-sr" aria-live="polite">
           {resolved.announce}
         </p>
+        {spotlight == null && override?.cards.size === 0 && graph.cards.size > 0 && (
+          <p className="map-empty" role="status">
+            No card matches “{search.trim()}”.
+          </p>
+        )}
         {drag?.kind === "marquee" && drag.moved && (
           <div ref={marqueeRef} className="marquee" aria-hidden="true" style={marqueeStyle(drag)} />
         )}

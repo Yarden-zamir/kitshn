@@ -644,7 +644,7 @@ describe("its own repository", () => {
   });
 
   it("applies the trust settings of the card that is linked to the repository", async () => {
-    const trusted = async (id: string) => {
+    const trusted = async (id: string, sender = "ann") => {
       const request = {
         ...tag("777"),
         kind: "pr_synced",
@@ -654,9 +654,10 @@ describe("its own repository", () => {
         headRef: "x",
         headSha: SHA,
         fork: false,
-        author: "eve",
+        author: "ann",
         authorId: "99",
         headOwner: { login: "acme", id: "7" },
+        sender: { login: sender, id: "98" },
       } as unknown as WebhookFact;
       await stub(object).githubWebhook(id, request);
       return inDb(object, (sql) =>
@@ -675,11 +676,54 @@ describe("its own repository", () => {
     expect(await sync(object, run(2), [any])).toMatchObject({ ok: true });
     expect(await trusted("d-5")).toEqual([true]);
     await inDb(object, (sql) => {
-      const repo = { repo: "acme/shop", repoId: "777", blockedActors: ["eve"] };
+      const repo = {
+        repo: "acme/shop",
+        repoId: "777",
+        blockedActors: ["eve"],
+        previewTrust: "strict",
+        trustedActors: ["ann"],
+      };
       putCard(sql, card("code", { roomId: "team", capabilities: { repo } }));
     });
-    // One that is not trusted starts nothing.
-    expect(await trusted("d-6")).toEqual([true]);
+    // The commits of somebody whom the card does not trust start nothing, also in a pull request of ann.
+    expect(await trusted("d-6", "eve")).toEqual([true]);
+    expect(await trusted("d-7", "helper[bot]")).toEqual([true]);
+    expect(await trusted("d-8")).toEqual([true, true]);
+  });
+
+  it("says on the page of a token which machines run the code that it can change", async () => {
+    await wireRepo(object, "w-a", { targetKind: "card", targetId: "m-a", ops: ["events.run"] });
+    const page = async (permission: string) => {
+      await inDb(object, (sql) =>
+        putWire(sql, wire("w-bob", { who: "bob", targetKind: "card", targetId: CARD, asks: "ana" })),
+      );
+      const { askId } = await op(object, bob, "github.mint_token", { cardId: CARD, permission });
+      return shown((await view(object, askId!))!).join("\n");
+    };
+    expect(await page("write")).not.toContain("starts commands");
+    expect(await sync(object, run(2), [build({ secrets: undefined, runOn: "m-a" })])).toMatchObject({
+      ok: true,
+    });
+    for (const permission of ["write", "release"])
+      expect(await page(permission)).toContain(
+        "This repository starts commands on: m-a. Whoever changes its code can change what runs there.",
+      );
+    expect(await page("read")).not.toContain("starts commands");
+  });
+
+  it("names no machine on the page of a token that its approver does not see", async () => {
+    await wireRepo(object, "w-a", { targetKind: "card", targetId: "m-a", ops: ["events.run"] });
+    const dana = { verifier: "person", externalId: "dana@example.com" };
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "dana", kind: "leaf", ...dana, body: { name: "The dana" } });
+      putWire(sql, wire("w-dana", { who: "dana", targetKind: "card", targetId: CARD }));
+      putWire(sql, wire("w-bob", { who: "bob", targetKind: "card", targetId: CARD, asks: "dana" }));
+    });
+    await sync(object, run(2), [build({ secrets: undefined, runOn: "m-a" })]);
+    const { askId } = await op(object, bob, "github.mint_token", { cardId: CARD, permission: "write" });
+    const page = shown((await view(object, askId!, dana))!).join("\n");
+    expect(page).toContain("starts commands on: 1 machine that you do not see.");
+    expect(page).not.toContain("m-a");
   });
 
   it("lets only a deploy say which repository an app belongs to", async () => {
@@ -739,4 +783,60 @@ describe("its own repository", () => {
       });
       expect(ownRepoId(loadGraph(sql), "again" as MemberId, "by-name")).toBeNull();
     }));
+});
+
+it("stops for another owner on GitHub, until that repository gets the app and a yes to its builds", async () => {
+  await yes(object, await asks(object));
+  expect(await sync(object, run(2, 2))).toMatchObject({ ok: true, data: { changed: 1 } });
+  await runInDurableObject(stub(object), (instance) => {
+    instance.online.add("m-a" as CardId);
+  });
+  const given = { ...(tag("777") as object), repo: "other/shop", owner: "other" } as unknown as WebhookFact;
+  const heard = async (id: string) => {
+    await stub(object).githubWebhook(id, given);
+    // A machine asks for its work, and kitshn checks each build then.
+    const place = { verifier: "place", externalId: "m-a" };
+    for (let i = 0; i < 2; i++) await op(object, place, "deliveries.claim", { pinnedRecipes: true });
+    return inDb(object, (sql) =>
+      sql
+        .exec<{ state: string; error: string | null }>(
+          "SELECT state, error FROM deliveries WHERE event_id = ? ORDER BY state",
+          id,
+        )
+        .toArray(),
+    );
+  };
+  const stopped = {
+    state: "dead",
+    error: expect.stringContaining("another owner on GitHub now: other/shop"),
+  };
+  expect(await heard("t-1")).toEqual([stopped]);
+  const theirs = (id: number, attempt = 1) => ({
+    ...run(id, attempt),
+    externalId: "other/shop",
+    oidcOwner: "other",
+  });
+  const specs = [build({ recipe: { source: "other/shop", name: "mac" } })];
+  const resync = (who: object) =>
+    op(object, who, "subscriptions.replace", { source: "other/shop", expected: [], keep: [], specs });
+  expect(await deploy(object, theirs(3))).toEqual(refused("control"));
+  const share = {
+    targetKind: "card",
+    targetId: CARD,
+    who: "repo:other/shop",
+    level: "control",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  };
+  expect(await op(object, ana, "wire.set", { wireId: null, ...share })).toMatchObject({ ok: true });
+  expect(await deploy(object, theirs(4))).toMatchObject({ ok: true, data: { cardId: CARD } });
+  const { askId } = await resync(theirs(4));
+  await yes(object, askId!);
+  expect(await resync(theirs(4, 2))).toMatchObject({ ok: true, data: { changed: 1 } });
+  const both = await heard("t-2");
+  expect(both).toHaveLength(2);
+  expect(both).toContainEqual(stopped);
+  expect(both.filter(({ state }) => state !== "dead")).toHaveLength(1);
 });

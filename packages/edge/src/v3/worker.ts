@@ -2,7 +2,7 @@ import { noteOutside, TAIL_MS } from "./kernel/openers.ts";
 import { seenMembers } from "./kernel/state.ts";
 import { timingSafeEqual } from "node:crypto";
 import { LoginUnchecked, uncheckedResponse } from "./access-token.ts";
-import { dailyLimit, limitResponse } from "./plan-limit.ts";
+import { dailyLimit, limitResponse, noteRefusal } from "./plan-limit.ts";
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
@@ -10,6 +10,9 @@ import { identitySwitchedOn, type Blocker } from "./kernel/identity-switch.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
+import { appRoute } from "./oauth/http.ts";
+import { mcpInventory } from "./reconcile/mcp-inventory.ts";
+import { AUTHORIZE_PATH } from "./oauth/discovery.ts";
 import { siteNavigation } from "@kitshn/core/paths";
 import { staticRules } from "./static-rules.ts";
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
@@ -38,7 +41,8 @@ import { PROXY_ROUTE } from "./plugins/proxy.ts";
 import { CardIdSchema, PluginError } from "./plugins/contract.ts";
 import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
-import { authorOf, loadGraph, nameOf } from "./kernel/graph.ts";
+import { authorOf, loadGraph } from "./kernel/graph.ts";
+import { linkedFor } from "./kernel/state.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
 import { forVisitor, pages } from "./shared/visitor-page.ts";
@@ -55,6 +59,7 @@ import {
   type VerifyScope,
 } from "./kernel/router.ts";
 import {
+  ACCESS_JWT_HEADER,
   accessKeys,
   cfAccessPlugin,
   contentTokens,
@@ -91,6 +96,7 @@ import {
   ACTIVE_PREFIX,
   SDK_PATH,
   SITE_ANSWER_HEADER,
+  OLD_SITE_CALL_HEADER,
   SITE_CALL_HEADER,
   SITE_CALLS_PATH,
   SITE_FILE_KEY,
@@ -139,9 +145,11 @@ import {
 import { COPIES_PREFIX } from "./kernel/copies.ts";
 
 import { isRelease } from "../../../daemon/src/v3/protocol.ts";
-import { DAEMON_STAMP } from "./daemon-version.ts";
+import { DAEMON_STAMP, SUMS_STAMP, sumsOf } from "./daemon-version.ts";
 import { READS_DATA } from "./db/schema.ts";
 
+/** The checksums of the CLI of this release, and of the daemons that it names. */
+const { "kitshn.mjs": cliSum, ...daemonSums } = sumsOf(SUMS_STAMP);
 const daemonVersion = (env: V3Env) => (isRelease(DAEMON_STAMP) ? DAEMON_STAMP : env.KITSHN_VERSION);
 
 export interface V3Env {
@@ -471,6 +479,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               cards,
               app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
               runs,
+              linked: (viewer) => linkedFor(loadGraph(sql), viewer, Date.now()),
               linkRepo: (cardId, repo, memberId) => this.linkRepo(cardId, repo, memberId),
               verifierOf: (memberId) => {
                 const member = loadGraph(sql).members.get(memberId);
@@ -522,7 +531,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             brought: (caller, events) => this.brought(caller, events),
             noteBrought: (request, events) => this.noteBrought(request, events),
             landStart: (job) => this.landWorker(job),
-            nameOf: (member) => nameOf(loadGraph(sql), member),
+            nameOf: this.publicName,
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
@@ -680,6 +689,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     };
   }
 
+  protected override accessInventory(budget: number) {
+    return mcpInventory(this.env.CLOUDFLARE_API_TOKEN ?? "", this.env.CLOUDFLARE_ACCOUNT_ID ?? "", budget);
+  }
+
   protected override githubApp(): GitHubApp | null {
     const { GITHUB_APP_ID: id, GITHUB_APP_KEY: key } = this.env;
     return id && key ? { id, key } : null;
@@ -717,6 +730,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.BUCKET ?? null;
   }
 
+  protected override planBucket() {
+    return this.env.BUCKET ?? null;
+  }
+
   protected override releaseBucket() {
     return this.env.BUCKET ?? null;
   }
@@ -734,6 +751,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     };
   }
 
+  protected override workerEntries() {
+    return deployRepositories(this.env.DEPLOY_REPOSITORIES);
+  }
+
   protected override previewGateConfig() {
     const owners = ownerIds(this.env);
     if (owners.length === 0 && !deployRepositories(this.env.DEPLOY_REPOSITORIES).length) return null;
@@ -748,6 +769,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return {
       hosts: adminHosts(this.env),
       release: daemonVersion(this.env),
+      sums: daemonSums,
       workerVersion: this.env.KITSHN_VERSION,
       ...(this.env.CF_VERSION_METADATA && { kernel: this.env.CF_VERSION_METADATA.id }),
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
@@ -1018,6 +1040,7 @@ function teamKeys(domain: string) {
 }
 
 async function contentViewer(
+  request: Request,
   tokens: string[],
   url: URL,
   env: V3Env,
@@ -1036,7 +1059,8 @@ async function contentViewer(
       ctx,
     );
     const audiences = contentAudiences(env, library, auth.audiences);
-    return { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt };
+    const access = request.headers.get(ACCESS_JWT_HEADER);
+    return { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt, access };
   };
   const config = await configFrom(reuseAuth ? cache.auth : cache.freshAuth);
   const viewer = await verifyContentLogin(tokens, config);
@@ -1336,12 +1360,13 @@ export async function serveHost(
 
   if (host?.kind === "none") return serveOrigin(request, url.hostname);
 
-  const tokens = contentTokens(request);
+  const tokens = contentTokens(request, library !== null);
   // K-415: when choosing between different logins, a newly issued audience must win immediately.
   const reuseAuth = host?.kind === "private" && new Set(tokens).size === 1;
   // A login that kitshn cannot check opens what everybody can read, and nothing else says that it is no login.
   let unchecked: LoginUnchecked | null = null;
   const { viewer, service } = await contentViewer(
+    request,
     tokens,
     url,
     env,
@@ -1556,7 +1581,7 @@ export async function serveAssets(
   const framed = new Response(asset.body, asset);
   framed.headers.set("x-frame-options", "DENY");
   framed.headers.append("content-security-policy", "frame-ancestors 'none'");
-  if (joinPage || url.pathname.startsWith("/ask/client-")) {
+  if (joinPage || /^\/ask\/(?:client|oauth)-/.test(url.pathname)) {
     // The invite code is in the fragment, which no request carries; these keep the page out of caches and referrers.
     framed.headers.set("cache-control", "no-store");
     framed.headers.set("referrer-policy", "no-referrer");
@@ -1632,7 +1657,8 @@ async function handleMachineSite(
 ): Promise<Response> {
   const identity = await verify(request);
   if (identity?.verifier !== "token") return text("Only a machine's service token calls for a Site.", 403);
-  const header = Buffer.from(request.headers.get(SITE_CALL_HEADER) ?? "", "base64").toString();
+  const sent = request.headers.get(SITE_CALL_HEADER) ?? request.headers.get(OLD_SITE_CALL_HEADER) ?? "";
+  const header = Buffer.from(sent, "base64").toString();
   const call = Option.getOrNull(decodeSiteCall(header));
   if (request.method !== "POST" || call === null) return text("POST the call of a visitor.", 400);
   const { cardId, method, headers } = call;
@@ -1645,7 +1671,7 @@ async function handleMachineSite(
   const visitor = new Request(url, { method, headers, body });
   // The data of this Site is on its machine, so nothing may write any here.
   if (!(await atKitshn(visitor))) return text("The machine answers this itself.", 400);
-  const { viewer } = await contentViewer(contentTokens(visitor), url, env, null, stub, isolateSites);
+  const { viewer } = await contentViewer(visitor, contentTokens(visitor), url, env, null, stub, isolateSites);
   const site = (await stub.machineSite(
     identity.externalId,
     cardId,
@@ -2049,16 +2075,53 @@ export async function githubWebhook(
   return answer(202, { ok: true, data: published });
 }
 
+/** An update replaces the object of the kernel, and every call in it ends without an answer. */
+const startsAgain = (error: unknown) => {
+  if (!(error instanceof Error)) return false;
+  const { durableObjectReset, retryable, overloaded } = error as {
+    durableObjectReset?: unknown;
+    retryable?: unknown;
+    overloaded?: unknown;
+  };
+  return durableObjectReset === true || (retryable === true && overloaded !== true);
+};
+/**
+ * Nobody knows how far the call came, so this is no op result: a client then looks for the receipt of its call. An op
+ * error would say that nothing happened.
+ */
+const updating = (request: Request) =>
+  forVisitor(
+    request,
+    new Response("kitshn starts again, perhaps for an update. Try again in a few seconds.", {
+      status: 503,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "retry-after": "5",
+        "cache-control": "no-store",
+      },
+    }),
+    pages.updating(),
+  );
+
 // The runtime takes only handlers, functions and classes from this file. One exported text stops the local server.
 export default {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     try {
       return await routes.fetch(request, env, ctx);
     } catch (error) {
-      if (dailyLimit(error)) return limitResponse(request);
-      if (!(error instanceof LoginUnchecked)) throw error;
-      console.error("v3 login not checked", error.cause);
-      return uncheckedResponse(request);
+      if (dailyLimit(error)) {
+        const noted = noteRefusal(env.BUCKET, Date.now());
+        if (ctx) ctx.waitUntil(noted);
+        return limitResponse(request);
+      }
+      if (error instanceof LoginUnchecked) {
+        console.error("v3 login not checked", error.cause);
+        return uncheckedResponse(request);
+      }
+      // A page of a Site sends a change again after a 503, so only the addresses of kitshn itself say this.
+      if (!adminHosts(env).includes(new URL(request.url).hostname) || !startsAgain(error)) throw error;
+      console.error("v3 kernel starts again", error);
+      return updating(request);
     }
   },
   /** The daily trigger that the bootstrap makes. Cloudflare can still refuse for a moment after the reset. */
@@ -2067,11 +2130,45 @@ export default {
       try {
         return await env.KITSHN.getByName("kitshn").wakeAfterLimit();
       } catch (error) {
-        if (tries === WAKE_TRIES || !dailyLimit(error)) throw error;
+        if (!dailyLimit(error)) throw error;
+        if (tries === WAKE_TRIES) {
+          await noteRefusal(env.BUCKET, Date.now());
+          throw error;
+        }
         await scheduler.wait(WAKE_AGAIN_MS);
       }
   },
 } satisfies ExportedHandler<V3Env>;
+
+/** Where an app sends a person. It is behind the login of the map, and its answer never leaves this kitshn. */
+/** What a person reads who opens an address for apps in a browser. null: the answer is for a program, or it worked. */
+const appPage = (status: number) =>
+  status === 404
+    ? pages.missing(true)
+    : status === 405
+      ? pages.forApps()
+      : status === 503
+        ? pages.notNow()
+        : null;
+
+async function authorizeApp(
+  request: Request,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+): Promise<Response> {
+  const headers = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
+  const say = (message: string, status: number) => {
+    const answer = text(message, status);
+    for (const [name, value] of Object.entries(headers)) answer.headers.set(name, value);
+    return forVisitor(request, answer, pages.noConnection(message));
+  };
+  if (request.method !== "GET") return say("Open this address in a browser.", 405);
+  const identity = await verify(request);
+  if (identity?.verifier !== "person") return say("Sign in as a person to connect an app.", 401);
+  const answer = await stub.appAuthorize(toForwardedCaller(identity, false), request.url);
+  if (!answer.ok) return say(answer.message, answer.status);
+  return new Response(null, { status: 303, headers: { ...headers, location: "/ask/oauth-" + answer.id } });
+}
 
 /** What the installer waits for. It says no more than a state, because nobody can sign in yet. */
 const IMPORT_STATUS_PATH = "/join/import-status";
@@ -2105,11 +2202,23 @@ const routes = {
       if (!env.ACCESS_TEAM_DOMAIN) return text("Sign in as an owner.", 403);
       return stopRoute(request, env, teamKeys(env.ACCESS_TEAM_DOMAIN), audTags(env.ACCESS_ADMIN_AUD));
     }
-    if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
-      return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
+    const stub = env.KITSHN.getByName("kitshn");
+    const app = url.hostname === env.KITSHN_HOST ? mcpRoute(url.pathname) : null;
+    if (app !== null) {
+      const answer =
+        app === "reserved"
+          ? new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS })
+          : await appRoute(request, app, {
+              issuer: `https://${env.KITSHN_HOST}`,
+              masterKey: env.KITSHN_STORES_KEY || null,
+              kernel: stub,
+              now: Date.now,
+            });
+      const page = appPage(answer.status);
+      return page === null ? answer : forVisitor(request, answer, page);
+    }
     let verify = verifiers.get(env);
     if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
-    const stub = env.KITSHN.getByName("kitshn");
     if (adminHosts(env).includes(url.hostname) && url.pathname === IMPORT_STATUS_PATH)
       return Response.json(await stub.importStatus(env.KITSHN_IMPORT), {
         headers: { "cache-control": "no-store" },
@@ -2142,12 +2251,18 @@ const routes = {
       (url.pathname === "/join/version" || url.pathname === "/deploy/version") &&
       request.method === "GET"
     ) {
-      const version = url.pathname === "/join/version" ? daemonVersion(env) : env.KITSHN_VERSION;
-      return new Response(`${version}\n`, {
+      const join = url.pathname === "/join/version";
+      const sums = Object.entries(join ? daemonSums : cliSum === undefined ? {} : { "kitshn.mjs": cliSum });
+      const lines = [
+        join ? daemonVersion(env) : env.KITSHN_VERSION,
+        // Whoever asks without it reads the whole answer as the version.
+        ...(url.searchParams.has("sums") ? sums.map(([name, sum]) => `${sum}  ${name}`) : []),
+      ];
+      return new Response(lines.map((line) => `${line}\n`).join(""), {
         headers: {
           "content-type": "text/plain",
           "cache-control": "no-store",
-          ...(url.pathname === "/deploy/version"
+          ...(!join
             ? {
                 ...(passiveStateOps.includes("state.read") && { "x-kitshn-passive-state": "1" }),
                 "x-kitshn-passive-ops": passiveStateOps.filter((name) => name !== "state.read").join(","),
@@ -2196,6 +2311,8 @@ const routes = {
     // K-602: `kitshn join` trades a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;
+    if (url.hostname === env.KITSHN_HOST && url.pathname === AUTHORIZE_PATH)
+      return authorizeApp(request, stub, verify);
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
     return serveAssets(request, env.ASSETS, () => stub.identityUiEnabled());

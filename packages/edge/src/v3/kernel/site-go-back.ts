@@ -7,7 +7,8 @@
 //
 // An app opens only with data that went through its own `checking`. So an Undo that starts while the data does not open
 // and then fails goes back to `checking` of the change that it wanted to undo.
-import type { CardId, MemberId, SiteWait } from "@kitshn/core";
+import { PLACE_EDGE_ID, workloadDriver, type CardId, type MemberId, type SiteWait } from "@kitshn/core";
+import { activeConfigOf, hasActiveFeatures } from "@kitshn/core/active-site";
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { CHANGES_TIME, type SiteLastChange, type TimeChange } from "../plugins/site-time.ts";
@@ -93,6 +94,39 @@ const encode = (record: GoBackRecord) =>
   new TextEncoder().encode(JSON.stringify(record)).buffer as ArrayBuffer;
 const decode = (blob: ArrayBuffer) => JSON.parse(new TextDecoder().decode(blob)) as GoBackRecord;
 
+/** Why the data of this card has no earlier times here, or null. */
+export function noEarlierTimes(card: store.Card | null): string | null {
+  if (card === null || workloadDriver(card) !== "site") return "Only a Site can go back in time.";
+  if (card.placeId !== PLACE_EDGE_ID)
+    return "This app keeps its data on a machine. kitshn has no earlier times of it.";
+  return hasActiveFeatures(activeConfigOf(card)) ? null : "This Site keeps no data.";
+}
+/**
+ * What a request for this change rests on, or null once it cannot run any more. Any other change of the time gives another
+ * answer, also one that failed: whoever said yes before did not know of it.
+ */
+export function timeRests(sql: SqlStorage, cardId: CardId, change: TimeChange, now: number): string | null {
+  if (noEarlierTimes(store.getCard(sql, cardId)) !== null) return null;
+  const blob = store.getPluginKv(sql, KIND, cardId);
+  const record = blob === null ? null : decode(blob);
+  return timeProblem(record, change, now) === null ? String(record?.seq ?? 0) : null;
+}
+
+/** Why this change cannot start now, or null. */
+function timeProblem(record: GoBackRecord | null, change: TimeChange, now: number): string | null {
+  const closed = record !== null && CLOSED.has(record.state);
+  if ("undo" in change) {
+    if (record?.seq === change.undo && wayBack(record, now) !== null) return null;
+    return closed
+      ? CHANGES_TIME
+      : "There is nothing to undo here any more. Look at the last change of the app and try again.";
+  }
+  if (closed) return CHANGES_TIME;
+  if (change.to > now) return "Choose a time in the past.";
+  if (change.to <= now - HISTORY_MS) return "Cloudflare keeps 30 days. Choose a later time.";
+  return null;
+}
+
 /** What the steps need to know about the app as it is now. */
 export interface SiteNow {
   readonly shapes: Extract<GoBackStep, { step: "settle" }>["shapes"];
@@ -173,8 +207,9 @@ export function lastChange(
 }
 
 export class SiteGoBacks {
-  /** Tests that are about other steps shorten it. */
+  /** Tests that are about something else shorten both. */
   static admissionMs = ADMISSION_MS;
+  static retryMs: readonly number[] = RETRY_MS;
   readonly #deps: GoBackDeps;
   /** The apps with an unfinished change, read once per life of the object, so the hot paths cost no row. */
   #busy: Map<string, GoBackRecord> | null = null;
@@ -260,18 +295,18 @@ export class SiteGoBacks {
 
   /** Why the app cannot change its time now, or null. */
   problem(cardId: string, change: TimeChange, now: number): string | null {
+    return timeProblem(this.read(cardId), change, now);
+  }
+
+  /** The number of this very change, while it goes on for the same Member. */
+  goesOn(cardId: string, change: TimeChange, by: MemberId): number | null {
     const record = this.read(cardId);
-    const closed = record !== null && CLOSED.has(record.state);
-    if ("undo" in change) {
-      if (record?.seq === change.undo && wayBack(record, now) !== null) return null;
-      return closed
-        ? CHANGES_TIME
-        : "There is nothing to undo here any more. Look at the last change of the app and try again.";
-    }
-    if (closed) return CHANGES_TIME;
-    if (change.to > now) return "Choose a time in the past.";
-    if (change.to <= now - HISTORY_MS) return "Cloudflare keeps 30 days. Choose a later time.";
-    return null;
+    if (record === null || !CLOSED.has(record.state) || record.by !== by) return null;
+    const same =
+      "undo" in change
+        ? record.kind === "undo" && change.undo < record.seq
+        : record.kind === "back" && record.to === change.to;
+    return same ? record.seq : null;
   }
 
   /**
@@ -371,7 +406,7 @@ export class SiteGoBacks {
         console.warn(`v3 site ${cardId}: no answer while ${record.state}`, String(error));
     }
     if (this.#unfinished().get(cardId) !== sent) return;
-    const next = after(sent, reply, now(), SiteGoBacks.admissionMs);
+    const next = after(sent, reply, now(), SiteGoBacks.admissionMs, SiteGoBacks.retryMs);
     this.#deps.transaction(() => {
       store.putPluginKv(this.#deps.sql, KIND, cardId, encode(next));
       if (CLOSED.has(record.state) && !CLOSED.has(next.state)) this.#deps.ended(cardId, next);
@@ -424,6 +459,7 @@ export function after(
   reply: GoBackReply | null,
   now: number,
   admissionMs = ADMISSION_MS,
+  retryMs: readonly number[] = RETRY_MS,
 ): GoBackRecord {
   const move = (state: GoBackState, change: Partial<GoBackRecord> = {}): GoBackRecord => ({
     ...record,
@@ -434,7 +470,7 @@ export function after(
   });
   const again: GoBackRecord = {
     ...record,
-    retryAt: now + RETRY_MS[Math.min(record.tries, RETRY_MS.length) - 1]!,
+    retryAt: now + retryMs[Math.min(record.tries, retryMs.length) - 1]!,
   };
   switch (record.state) {
     case "closing":

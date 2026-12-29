@@ -11,7 +11,10 @@ import {
   PROBLEM_EFFECTS,
   UPDATE_WAITS,
   VERIFIERS,
+  type CardId,
+  type CardLook,
   type CopiesProblem,
+  type RoomId,
 } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
@@ -125,6 +128,14 @@ export interface InstallationRead {
    * to `url`, the page of GitHub where a person repairs it. null: there is no page, and `text` is whole.
    */
   readonly github: readonly { readonly text: string; readonly url: string | null }[];
+  /** Who goes on calling with a program that is older than this kitshn, for more than a day (kernel/outdated-calls.ts). */
+  readonly oldPrograms: readonly {
+    readonly memberId: string;
+    readonly program: "cli" | "desktop";
+    readonly at: number;
+  }[];
+  /** The address from before a move, and the last call to it. null: there is none, or nobody called since kitshn counts. */
+  readonly oldAddress: { readonly host: string; readonly usedAt: number | null } | null;
   /** The copies of kitshn itself (kernel/copies.ts). */
   readonly copies: {
     /** What this installation lacks to keep copies, or null. */
@@ -541,4 +552,16 @@ export interface Infrastructure {
   affected: string[];
   bindingVersion: string | null;
   zoneCheck?: { id: string; problem: ProviderProblem | null };
+}
+
+/** One entry of `GET /api/library`: a `site` card that the viewer reaches. */
+export interface LibraryItem {
+  readonly id: CardId;
+  readonly look: CardLook;
+  readonly name: string;
+  readonly roomId: RoomId;
+  readonly public: boolean;
+  /** null: the card has no hostname. */
+  readonly url: string | null;
+  readonly size: number | null;
 }

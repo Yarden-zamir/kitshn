@@ -1,5 +1,7 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
+import { buildReads } from "./app-rights.ts";
+import { publicName } from "./shown-members.ts";
 import type { Holds } from "./passes.ts";
 import { runsOn } from "./pubsub.ts";
 import {
@@ -44,6 +46,8 @@ import {
   type DeliveryView,
   namesCommit,
   type Printed,
+  steeringKeyText,
+  steersPrograms,
 } from "@kitshn/core";
 import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { checkView } from "./commit-checks.ts";
@@ -52,7 +56,7 @@ import { repoRunOf } from "./asks.ts";
 import { askForBuilds, buildsThatLack } from "./builds.ts";
 import { executionContext } from "./events.ts";
 import { unattendedGraph } from "./unattended.ts";
-import { loadGraph, nameOf } from "./graph.ts";
+import { loadGraph } from "./graph.ts";
 import { seenMembers } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -240,24 +244,24 @@ export async function runEventOp(
   // Each delivery runs under the subscriber's own Wires, which an op button of a page must never borrow.
   if (caller.siteButton !== undefined) throw refused("An Active Site op button runs no event op.");
   if (caller.memberId === EVERYONE_MEMBER_ID) throw refused(`${name} needs a signed-in Member.`);
-  if (caller.preview) throw refused(`A pull request run cannot call ${name}.`);
+  if (caller.preview) throw refused(caller.wrongRef ?? `A pull request run cannot call ${name}.`);
   const sql = storage.sql;
   const sets =
     name === "subscriptions.create" || name === "subscriptions.update" || name === "subscriptions.replace";
   const { engine } = runtime;
   const needsPeople =
     (sets &&
-      plugins.combined?.("any") != null &&
+      plugins.combined?.() != null &&
       needsApprovals(sql, engine, caller, input as Parameters<typeof changesOf>[2], now)) ||
     rests ||
     (name === "deliveries.credentials" &&
       engine.rests((input as EventOpInput<"deliveries.credentials">).deliveryId));
-  const combined = needsPeople ? plugins.combined?.("any") : null;
+  const combined = needsPeople ? plugins.combined?.() : null;
   // Until this ran, a share that needs a verification counts as not there. An ordinary run never waits for it.
   if (needsPeople) await inTime(combined?.prepare());
   const hash = sets ? await askBinding(plugins.askKey, name, rawInput) : "";
   const holds: Holds = (on, at) => combined?.holds(on, at) === true;
-  const graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
+  let graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && eventOps[name].read === undefined && eventOps[name].lowersAccess === undefined) {
     // A Pause halts dispatch: a machine claims nothing, and pending deliveries stay for after Resume.
@@ -303,8 +307,7 @@ export async function runEventOp(
         severalPeople(storage, graph, engine, caller, name, changes, gone, key, hash, now, plugins);
       if (gated && "outcome" in gated) return gated.outcome;
       approved = gated;
-      if (key !== undefined && approved === null)
-        older = () => plugins.combined?.("any")?.endRecipe(caller, key);
+      if (key !== undefined && approved === null) older = () => plugins.combined?.()?.endRecipe(caller, key);
     }
     const recipe = name === "subscriptions.replace" && (input as EventOpInput<"subscriptions.replace">);
     const askMore =
@@ -314,8 +317,10 @@ export async function runEventOp(
         caller,
         { ...recipe, specs: aloneOf(sql, engine, caller, recipe, approved) },
         now,
-        plugins.askKey,
+        plugins,
       ));
+    // An approval gave them their machines just now.
+    if (recipe) graph = loadGraph(sql);
     /** Several people let this caller stop what somebody else set up. */
     let stops: Allowed | null = null;
     if (name === "subscriptions.end" || name === "subscriptions.delete" || name === "deliveries.cancel") {
@@ -508,7 +513,7 @@ function severalPeople(
   // `run` refuses these in its own words.
   if (changes.some(({ spec }) => specProblem(spec) !== null)) return null;
   const several = severalOf(sql, name, graph, caller, plugins);
-  const combined = plugins.combined?.("any");
+  const combined = plugins.combined?.();
   if (!several || !combined) return null;
   const replaces = name === "subscriptions.replace";
   const asked = entriesOf(sql, graph, caller.memberId, changes, replaces, combined, now);
@@ -520,7 +525,7 @@ function severalPeople(
   if (entries.length > 1) asked.requireAll();
   const check = () => asked.check(engine);
   const [event, ...needs] = requirements;
-  const said = subscriptionPage(sql, graph, entries, nameOf(graph, caller.memberId), gone);
+  const said = subscriptionPage(sql, graph, entries, publicName(graph, caller.memberId), gone);
   const page = { ...said, needs, check };
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
   if (rule.verdict !== "refuse") return null;
@@ -600,11 +605,15 @@ async function credentials(
   const secretKeys = new Set<string>();
   // In order: a later card wins a key that two give, and with it whether the key is a secret.
   for (const cardId of lease.release === true ? [] : (spec.secrets ?? [])) {
-    const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
+    // `mayRun` below looks at the map again, once the keys are read.
+    const reads =
+      held.sub.request === undefined && buildReads(graph, owner, spec, cardId, now) ? runCovered : runAs;
+    const data = (await asSubscriber(reads ?? runAs, owner, "secrets.inject", { cardId, keys: null })) as {
       readonly values: Readonly<Record<string, string>>;
       readonly secretKeys: readonly string[];
     };
     for (const [key, value] of Object.entries(data.values)) {
+      if (steersPrograms(key)) throw refused(steeringKeyText(key, cardId));
       secrets[key] = value;
       secretKeys.delete(key);
     }
@@ -658,8 +667,11 @@ async function asksToRead(
   now: number,
   plugins: EventPlugins,
 ): Promise<Gated | null> {
-  const combined = plugins.combined?.("any");
+  const combined = plugins.combined?.();
   await combined?.prepare();
+  // The wait can be long, so the map and the time after it count.
+  graph = loadGraph(sql);
+  now = Date.now();
   const several = severalOf(sql, op, graph, caller, plugins);
   const requirements = [need];
   const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
@@ -705,8 +717,11 @@ async function stopsOther(
         !["pending", "leased"].includes(engine.delivery(input.deliveryId!)!.row.state) &&
         "This run is over already.";
   if (own && op === "subscriptions.end") return null;
-  const combined = plugins.combined?.("any");
+  const combined = plugins.combined?.();
   await combined?.prepare();
+  // The wait can be long, so the map and the time after it count.
+  graph = loadGraph(sql);
+  now = Date.now();
   const several = severalOf(sql, op, graph, caller, plugins);
   if (!several || !combined) return null;
   const requirements = [{ ...subjectTarget(sub.spec), level: "control", op } as const];

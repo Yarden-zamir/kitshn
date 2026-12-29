@@ -1,0 +1,151 @@
+// The same random shares, with combined approvals off and on: with one approver, a call asks the same people. The seed is
+// fixed, so each run tests the same sets.
+import { expect, it } from "vitest";
+import { runInDurableObject } from "cloudflare:test";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { addMemberEdge, getAsk, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { type Answer, type Fixture, HOUR, fixture, settings } from "./two-approvals.ts";
+
+const rng = (seed: number) => () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+for (const block of [1, 2, 3, 4])
+  it(`changes of the map, set ${block}`, { timeout: 60_000 }, () =>
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_o, state) => {
+      const f: Fixture = await fixture(state);
+      f.unshare();
+      for (const id of ["lee", "ann"])
+        putMember(f.sql, {
+          id,
+          kind: "leaf",
+          verifier: "person",
+          externalId: id + "@example.com",
+          body: {},
+        } as never);
+      putMember(f.sql, { kind: "set", id: "team", body: { name: "team" } });
+      for (const id of ["jo", "lee"]) addMemberEdge(f.sql, "team", id);
+      const r = rng(1000 + block);
+      const pick = <T>(of: readonly T[]) => of[Math.floor(r() * of.length)]!;
+      const flip = (on: boolean) => {
+        putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: on ? "on" : "off" }));
+        f.flags.enabled = on;
+        f.changed();
+      };
+      const PLACES = [
+        ["card", "app"],
+        ["room", "garden"],
+        ["room", "kitshn"],
+        ["room", "shed"],
+      ] as const;
+      const different: string[] = [];
+      let asked = 0;
+      for (let n = 0; n < 60; n++) {
+        f.sql.exec("DELETE FROM wires WHERE id<>'admin'");
+        const who = pick(["bot", "kim"]);
+        const wires: object[] = [];
+        const put = (wire: object) => {
+          wires.push(wire);
+          putWire(f.sql, wire as never);
+        };
+        for (const id of ["jo", "lee", "ann"])
+          put({
+            id: "h-" + id,
+            who: id,
+            targetKind: "room",
+            targetId: "kitshn",
+            level: "control",
+            ops: null,
+            asks: null,
+            needsPasskey: false,
+            endsAt: null,
+          });
+        const many = 1 + Math.floor(r() * 3);
+        for (let i = 0; i < many; i++) {
+          const [targetKind, targetId] = pick(PLACES);
+          put({
+            id: Math.floor(r() * 1e9).toString(36),
+            who,
+            targetKind,
+            targetId,
+            level: r() < 0.85 ? "control" : "use",
+            ops: r() < 0.8 ? null : pick([["card.*"], ["room.*"], ["card.set_data"]]),
+            asks: r() < 0.1 ? null : pick(["jo", "lee", "ann", "team", "owner"]),
+            needsPasskey: r() < 0.1,
+            endsAt: r() < 0.9 ? null : Date.now() + HOUR,
+          });
+        }
+        const [op, input] = pick([
+          ["card.set_data", { cardId: "app", name: "n" + n }],
+          ["card.move", { cardId: "app", toRoomId: "shed" }],
+          ["room.rename", { roomId: "garden", name: "g" + n }],
+        ] as const);
+        const way = who === "kim" && r() < 0.5 ? "own" : "op";
+        f.newLogin("kim");
+        const result = async (on: boolean) => {
+          flip(on);
+          f.sql.exec("DELETE FROM asks");
+          f.sql.exec("DELETE FROM request_parents");
+          f.newLogin("kim");
+          const a: Answer = await f[on ? way : "op"](who, op, input);
+          if (a.ok) {
+            await undo(a);
+            return "runs";
+          }
+          if (!a.askId)
+            return (
+              "no: " +
+              (a.error?.code === "passkey"
+                ? "passkey"
+                : a.error?.message.replace(/ on (card|room):\S+/g, "").slice(0, 60))
+            );
+          const old = getAsk(f.sql, a.askId as never);
+          const can: string[] = [];
+          if (old) {
+            const { spec } = f.sql.exec<{ spec: string }>("SELECT spec FROM asks").one();
+            for (const by of ["ann", "jo", "lee", "owner"]) {
+              if (
+                (
+                  await f.op(by, "ask.answer", {
+                    askId: a.askId,
+                    answer: "approve",
+                    duration: "once",
+                    targetScope: "card",
+                    opScope: "op",
+                  })
+                ).ok
+              )
+                can.push(by);
+              f.sql.exec("UPDATE asks SET state='pending', spec=?", spec);
+            }
+            return "asks " + old.approver + (can.length ? " (" + can.join() + ")" : " NOBODY");
+          }
+          for (const by of ["ann", "jo", "lee", "owner"])
+            if ((await f.view(by, a.askId))?.rows.some(({ actions }) => actions.includes("approve")))
+              can.push(by);
+          return (
+            "asks " +
+            f.sql
+              .exec<{ l: string }>(
+                "SELECT json_extract(requirement,'$.label') AS l FROM request_rows WHERE parent=? ORDER BY 1",
+                a.askId,
+              )
+              .toArray()
+              .map(({ l }) => l)
+              .join("+") +
+            " (" +
+            can.join() +
+            ")"
+          );
+        };
+        const undo = async (a: Answer) => {
+          await f.op("owner", "change.undo", { changeId: a.data?.changeId });
+        };
+        const [off, on] = [await result(false), await result(true)];
+        if (off.startsWith("asks")) asked++;
+        // Where nobody could answer before, or nobody was asked, there is nothing to keep.
+        if (off === on || off.endsWith("NOBODY") || off.startsWith("no:")) continue;
+        different.push([way, who, op, off + " => " + on, JSON.stringify(wires)].join(" | "));
+      }
+      expect(different).toEqual([]);
+      // Else it would compare nothing.
+      expect(asked).toBeGreaterThan(20);
+    }),
+  );

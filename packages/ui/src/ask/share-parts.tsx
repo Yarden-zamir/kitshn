@@ -12,11 +12,13 @@ function Person({ person, caller }: { readonly person: SharePerson; readonly cal
     <span className="share-person">
       {address === null ? <strong>{name}</strong> : <Address address={address} />}
       <small>
-        {state !== "member" && <Tag tone="violet">{state === "new-guest" ? "New guest" : "Guest"}</Tag>}
-        {state === "new-guest"
+        {(state === "new-guest" || state === "guest") && (
+          <Tag tone="violet">{state === "new-guest" ? "New guest" : "Guest"}</Tag>
+        )}
+        {state === "new-guest" || state === "unknown"
           ? `Typed by ${caller}`
           : address === null
-            ? "A name, not an email address"
+            ? "Already in kitshn"
             : name !== address && name}
       </small>
     </span>

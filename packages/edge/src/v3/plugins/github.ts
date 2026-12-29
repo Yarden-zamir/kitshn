@@ -5,7 +5,6 @@
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
-  capabilityConfig,
   cardTarget,
   roomTarget,
   type CardId,
@@ -20,9 +19,14 @@ import {
   addressText,
   decides,
   details,
+  joined,
   leftOut,
   pairsOf,
   said,
+  DEFAULT_DEPLOY_REFS,
+  DEPLOY_REFS,
+  refName,
+  refNames,
 } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
@@ -41,6 +45,7 @@ import {
   type GitHubApp,
   type ResolvedRepo,
 } from "./github-app.ts";
+import { settingsOf, type LinkedRepo } from "../kernel/repo-settings.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -75,26 +80,46 @@ const PRODUCTION_EVENTS: ReadonlySet<string> = new Set([
 /** The events that only a person with write access to the repo can start, so `same-repo` trusts their actor. */
 const WRITE_ACCESS_EVENTS: ReadonlySet<string> = new Set(["pull_request", "push", "workflow_dispatch"]);
 
-/**
- * H4: the refs whose runs act as the repo itself (production) when the `repo` card sets no `trustedRefs`. A run of any
- * other ref, such as a push to a feature branch, is a preview.
- */
-export const DEFAULT_TRUSTED_REFS = ["refs/heads/main", "refs/heads/master", "refs/tags/*"] as const;
-
 /** Whether `ref` matches one of `trustedRefs`: an exact ref, or a prefix that ends in `*`. */
 export function refTrusted(ref: string, trustedRefs: readonly string[]): boolean {
   if (ref === "") return false;
-  return trustedRefs.some((pattern) =>
-    pattern.endsWith("*") ? ref.startsWith(pattern.slice(0, -1)) : ref === pattern,
-  );
+  return trustedRefs.some((pattern) => refCovers(pattern, ref));
 }
+/** Whether `pattern` holds for this ref, or for each ref of another pattern. */
+export const refCovers = (pattern: string, ref: string): boolean =>
+  pattern.endsWith("*") ? ref.startsWith(pattern.slice(0, -1)) : ref === pattern;
 
 /** H4: a run is a preview unless a write-trusted production event ran on a trusted ref. */
 export const runIsPreview = (
   eventName: string,
   ref: string,
-  trustedRefs: readonly string[] = DEFAULT_TRUSTED_REFS,
+  trustedRefs: readonly string[] = DEFAULT_DEPLOY_REFS,
 ): boolean => !PRODUCTION_EVENTS.has(eventName) || pullNumber(ref) !== null || !refTrusted(ref, trustedRefs);
+
+/**
+ * Why this run deploys nothing although its event could, or null. It names the setting and its value, so that whoever
+ * reads the log knows what to change.
+ */
+export function refRefusal(
+  run: { readonly repo: string; readonly eventName: string; readonly ref: string },
+  refs: readonly string[],
+  linked: boolean,
+  /** The branch that `DEPLOY_REPOSITORIES` names for it. Nothing deploys while the card names another one. */
+  workerRef?: string,
+): string | null {
+  if (!PRODUCTION_EVENTS.has(run.eventName) || pullNumber(run.ref) !== null || refTrusted(run.ref, refs))
+    return null;
+  const from = run.ref === "" ? "no branch" : refName(run.ref);
+  return `This run is on ${from}, and “${DEPLOY_REFS}” of ${run.repo} is: ${refNames(refs)}. ${
+    workerRef === undefined
+      ? ""
+      : `DEPLOY_REPOSITORIES on the Worker names ${refName(workerRef)} for it, and both have to name the same branch. `
+  }${
+    linked
+      ? "Change it on the card of the repository"
+      : "That is the value until the repository has a card. Link it to one, then change it there"
+  }, on the map or with github.link_repo.`;
+}
 
 /**
  * How PR preview runs pass the actor gate:
@@ -110,7 +135,7 @@ export type PreviewTrustMode = (typeof PREVIEW_TRUST_MODES)[number];
 /** Per-repo preview policy stored optionally in the `repo` capability of a card. */
 export interface RepoPreviewPolicy {
   readonly previewTrust?: PreviewTrustMode;
-  /** H4: the refs whose runs act as the repo itself; default `DEFAULT_TRUSTED_REFS`. Any other ref runs as a preview. */
+  /** H4: the refs whose runs act as the repo itself; default `DEFAULT_DEPLOY_REFS`. Any other ref runs as a preview. */
   readonly trustedRefs?: readonly string[];
   readonly trustedActors?: readonly string[];
   readonly blockedActors?: readonly string[];
@@ -472,6 +497,8 @@ export interface GitHubAppClient {
   rerun(repo: RepoData, runId: string): Promise<void>;
   /** The repo `owner/name` as GitHub names it now. Throws `NotInstalled` when the App does not hold it. */
   resolveRepo(repo: string): Promise<ResolvedRepo>;
+  /** The same for the number of a repository, whatever its name is now. */
+  repoOfId(repoId: string): Promise<Pick<ResolvedRepo, "repo" | "repoId" | "defaultBranch">>;
   /** Creates or changes a Check Run, with a token of Checks: write only. */
   setCheckRun(repoId: string, request: CheckRunRequest): Promise<{ checkRunId: number; url: string }>;
   /** Starts a workflow with a `workflow_dispatch` trigger, with a token of Actions: write only. */
@@ -496,6 +523,10 @@ export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
     await rerunWorkflowRun(app, repo.repoId, runId);
   },
   resolveRepo: (repo) => resolveRepo(app, repo),
+  async repoOfId(repoId) {
+    const { name: repo, defaultBranch } = await repoIdToken(app, repoId, { metadata: "read" });
+    return { repo, repoId, defaultBranch };
+  },
   setCheckRun: (repoId, request) => writeCheckRun(app, repoId, request),
   async dispatch(repoId, workflow, ref, inputs) {
     const { run: _, ...started } = await dispatchWorkflow(app, repoId, ref, workflow, inputs);
@@ -518,6 +549,8 @@ export interface GithubConfig {
    * Writes the `repo` capability of a card as a recorded change (null removes it), in one transaction with its checks.
    * Returns the change id.
    */
+  /** The cards that name a repository, with its settings. */
+  readonly linked: (viewer: MemberId) => readonly (LinkedRepo & { readonly seen: boolean })[];
   readonly linkRepo: (cardId: CardId, repo: RepoData | null, memberId: MemberId) => Promise<string>;
   /** The verifier of a leaf Member (null for no leaf), so an op can refuse a `repo` caller. */
   readonly verifierOf: (memberId: MemberId) => Verifier | null;
@@ -593,6 +626,54 @@ function runLogsError(error: unknown, repo: string, runId: number): unknown {
 
 const moved = () =>
   new PluginError("refused", "That name now points to a different GitHub repository. Review it again.");
+type Named = readonly Pick<LinkedRepo & { readonly seen: boolean }, "cardId" | "repoId" | "seen">[];
+/** GitHub has another repository under a name that cards still use for an older one. */
+function madeAgain(name: string, cards: Named) {
+  const seen = cards.filter((each) => each.seen).map(({ cardId }) => cardId);
+  const hidden = cards.length - seen.length;
+  const which = [...seen, ...(hidden > 0 ? [`${hidden} that you do not see`] : [])].join(", ");
+  return new PluginError(
+    "refused",
+    `GitHub has another repository under the name ${name} now. Remove the old one from these cards first: ${which}. Then link the new one.`,
+  );
+}
+/**
+ * The repository that `name` means. One that cards name already is looked up by its number, so a rename at GitHub changes
+ * only its name. `cards`: those that use this name. `expected`: the number that the caller means.
+ */
+async function repositoryOf(
+  app: GitHubAppClient,
+  name: string,
+  expected: string | undefined,
+  cards: Named,
+): Promise<Pick<ResolvedRepo, "repo" | "repoId" | "defaultBranch">> {
+  const found = async <T>(lookup: Promise<T>) => {
+    try {
+      return await lookup;
+    } catch (error) {
+      if (error instanceof NotInstalled) return error;
+      throw error;
+    }
+  };
+  const [card] = cards;
+  const known = expected ?? card?.repoId;
+  const old =
+    known !== undefined && cards.some(({ repoId }) => repoId === known)
+      ? await found(app.repoOfId(known))
+      : null;
+  if (old !== null && !(old instanceof NotInstalled) && (expected !== undefined || sameName(old.repo, name)))
+    return old;
+  // It has another name now, or it is gone. Somebody else can have the old name.
+  const now = await found(app.resolveRepo(name));
+  if (now instanceof NotInstalled) {
+    if (old !== null && !(old instanceof NotInstalled)) return old;
+    throw new PluginError("not-found", now.message);
+  }
+  if (expected !== undefined && now.repoId !== expected) throw moved();
+  if (cards.length > 0 && !cards.some(({ repoId }) => repoId === now.repoId)) throw madeAgain(name, cards);
+  return now;
+}
+
 type LinkInput = {
   readonly repo: string | null;
   readonly cardId: string;
@@ -621,50 +702,83 @@ function tokenText(permissions: { readonly [K in keyof typeof TOKEN_PARTS]?: "re
   return said`Whoever asks can ${can} of the repository for an hour.`;
 }
 
+const sameName = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
 /**
- * The settings that a link keeps when the call names none: those of the same `owner/name`. The page of the request can
- * tell only the name, so the call goes by it too, and it refuses when GitHub has another repository there now.
+ * The settings belong to the repository. A link keeps those that it leaves out, also when another card has them, and only
+ * the first link of a repository starts with the defaults. So the page says what holds afterwards, and where else.
  */
-function keptPolicy(config: Readonly<Record<string, unknown>> | null | undefined, repo: string) {
-  const current = Option.getOrNull(decodeRepoPolicy(config ?? undefined));
-  return current?.repo?.toLowerCase() === repo.trim().toLowerCase() ? current : null;
-}
-/**
- * A link again of the same repository keeps what the call leaves out, and every other link starts with the defaults. So
- * the page says what holds afterwards, whoever set it.
- */
-function linkShows(fallback: PreviewTrustMode = "same-repo") {
+function linkShows({ previewTrust: fallback = "same-repo", repositories = [] }: GithubVerifyConfig) {
+  const everyone = (mode: PreviewTrustMode) =>
+    mode === "strict" ? said`the owner of the repository` : said`everyone who can push to the repository`;
   const setting =
     <K extends keyof RepoPreviewPolicy>(
       key: K,
-      show: (value: RepoPreviewPolicy[K] | undefined) => Said | null,
+      show: (value: RepoPreviewPolicy[K] | undefined, repo: string) => Said | null,
     ) =>
     (value: RepoPreviewPolicy[K] | undefined, { repo, cardId }: LinkInput, names: AskNames) => {
       if (repo === null) return null;
-      return show(value ?? keptPolicy(names.config(cardId, "repo"), repo)?.[key]);
+      return show(
+        value ??
+          (names.repository(cardId, repo.trim().toLowerCase()).settings as RepoPreviewPolicy | null)?.[key],
+        repo,
+      );
     };
   const list = (logins: readonly string[] | undefined) =>
     logins === undefined || logins.length === 0 ? null : said`${logins}`;
   return {
     cardId: TARGET,
-    repo: decides.line((repo: string | null) =>
-      repo === null
-        ? said`Removes the repository. Its workflows can no longer deploy the app.`
-        : said`Workflows of this repository can deploy the app: ${repo.trim()}`,
-    ),
+    repo: decides.line((repo: string | null, { cardId }: LinkInput, names) => {
+      const { settings, also, hidden } = names.repository(cardId, repo?.trim().toLowerCase() ?? "");
+      const others = [...also, ...(hidden > 0 ? [said`${hidden} that you do not see`] : [])];
+      const now = names.config(cardId, "repo")?.["repo"];
+      const own = names.repository(cardId, "");
+      const leaves = typeof now === "string" && repo !== null && !sameName(now, repo) ? now : null;
+      return repo === null
+        ? [
+            said`Removes the repository. Its workflows can no longer deploy the app.`,
+            ...(settings !== null && others.length === 0
+              ? [
+                  said`No other card has this repository, so its settings go too. Then only ${refNames(DEFAULT_DEPLOY_REFS)} deploys, and previews deploy without a question for ${everyone(fallback)}.`,
+                ]
+              : []),
+          ]
+        : [
+            said`Workflows of this repository can deploy the app: ${repo.trim()}`,
+            ...(leaves !== null && own.settings !== null && own.also.length + own.hidden === 0
+              ? [
+                  said`No other card has ${leaves}, so the settings of that repository go. Then only ${refNames(DEFAULT_DEPLOY_REFS)} of it deploys, and its previews deploy without a question for ${everyone(fallback)}.`,
+                ]
+              : []),
+            ...(settings === null
+              ? [
+                  said`If kitshn knows this repository under an older name, the settings that it has there stay.`,
+                ]
+              : []),
+            ...(others.length > 0
+              ? [said`These settings belong to the repository, so they change also on: ${others}`]
+              : []),
+          ];
+    }),
     previewTrust: decides(
       "Previews deploy without a question for",
-      setting("previewTrust", (mode) =>
-        (mode ?? fallback) === "strict"
-          ? said`the owner of the repository`
-          : said`everyone who can push to the repository`,
-      ),
+      setting("previewTrust", (mode) => everyone(mode ?? fallback)),
     ),
     trustedActors: decides("Previews also deploy without a question for", setting("trustedActors", list)),
     blockedActors: decides("Accounts whose previews always need a question", setting("blockedActors", list)),
     trustedRefs: decides(
-      "The app itself is deployed only from",
-      setting("trustedRefs", (refs) => said`${refs ?? DEFAULT_TRUSTED_REFS}`),
+      DEPLOY_REFS,
+      setting("trustedRefs", (refs, repo) =>
+        refs === undefined
+          ? ((entry) =>
+              entry
+                ? said`${refName(entry.ref)}`
+                : said`the default branch that the repository has at GitHub`)(
+              repositories.find(({ repository }) => sameName(repository, repo)),
+            )
+          : refs.length === 0
+            ? said`none`
+            : said`${refs.map(refName)}`,
+      ),
     ),
     expectedRepoId: details("Only when the repository has the ID"),
   };
@@ -716,7 +830,19 @@ export function githubPlugin(config: GithubConfig): Plugin {
         ],
         shows: {
           cardId: TARGET,
-          permission: decides.line((permission: TokenPermission) => tokenText(TOKEN_PERMISSIONS[permission])),
+          permission: decides.line(
+            (permission: TokenPermission, { cardId }: { readonly cardId: string }, names) => {
+              const machines = permission === "read" ? [] : names.builds(cardId);
+              return [
+                tokenText(TOKEN_PERMISSIONS[permission]),
+                ...(machines.length === 0
+                  ? []
+                  : [
+                      said`This repository starts commands on: ${joined(machines, ", ")}. Whoever changes its code can change what runs there.`,
+                    ]),
+              ];
+            },
+          ),
         },
         after: {
           undo: { lost: "Nothing ends the token before its hour is over." },
@@ -769,7 +895,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
           { ...roomTarget(KITSHN_ROOM_ID), level: "control" },
           { ...cardTarget(input.cardId), level: "control" },
         ],
-        shows: linkShows(config.verify.previewTrust),
+        shows: linkShows(config.verify),
         after: ({ repo }) => (repo === null ? BY_CALL : { undo: "call", access: "forever" }),
         beforeAsk: ({ repo }) => void (repo === null || nameOfRepo(repo)),
         async run(context, input) {
@@ -781,22 +907,17 @@ export function githubPlugin(config: GithubConfig): Plugin {
               repoId: null,
             };
           const name = nameOfRepo(input.repo);
-          let resolved: ResolvedRepo;
-          try {
-            resolved = await config.app.resolveRepo(name);
-          } catch (error) {
-            if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
-            throw error;
-          }
+          const cardsNow = () => config.linked(context.caller.memberId);
+          const named = () => cardsNow().filter(({ repo }) => sameName(repo, name));
+          const resolved = await repositoryOf(config.app, name, input.expectedRepoId, named());
           stillAllowed(context);
-          if (input.expectedRepoId !== undefined && input.expectedRepoId !== resolved.repoId) throw moved();
-          const card = config.cards.get(input.cardId);
-          const current = keptPolicy(card === null ? null : capabilityConfig(card, "repo"), name);
-          if (current?.repoId !== undefined && current.repoId !== resolved.repoId) throw moved();
-          const kept = current ?? {};
-          const setting = <K extends "previewTrust" | "trustedActors" | "blockedActors" | "trustedRefs">(
-            key: K,
-          ) => {
+          // Somebody can have linked a card meanwhile.
+          const same = named();
+          if (same.length > 0 && !same.some(({ repoId }) => repoId === resolved.repoId))
+            throw madeAgain(name, same);
+          const cards = cardsNow().filter(({ repoId }) => repoId === resolved.repoId);
+          const kept = settingsOf(cards.map(({ policy }) => policy)).policy;
+          const setting = <K extends "previewTrust" | "trustedActors" | "blockedActors">(key: K) => {
             const value = input[key] ?? kept[key];
             return value === undefined ? {} : { [key]: value };
           };
@@ -806,7 +927,11 @@ export function githubPlugin(config: GithubConfig): Plugin {
             ...setting("previewTrust"),
             ...setting("trustedActors"),
             ...setting("blockedActors"),
-            ...setting("trustedRefs"),
+            trustedRefs: input.trustedRefs ??
+              kept.trustedRefs ?? [
+                config.verify.repositories?.find(({ repoId }) => repoId === resolved.repoId)?.ref ??
+                  `refs/heads/${resolved.defaultBranch}`,
+              ],
           };
           return {
             changeId: await config.linkRepo(input.cardId, data, context.caller.memberId),

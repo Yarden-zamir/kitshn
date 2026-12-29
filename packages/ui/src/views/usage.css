@@ -38,6 +38,52 @@
   border-radius: var(--r-ctl);
 }
 
+.usage-plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+.usage-plan .usage-source {
+  font-weight: 400;
+}
+.usage-plan .usage-note {
+  flex: 1 1 100%;
+  font-weight: 400;
+}
+.usage-month {
+  min-width: 0;
+  font-size: 0.82rem;
+}
+.usage-month summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.usage-month table {
+  inline-size: 100%;
+  margin-block: 8px;
+  border-collapse: collapse;
+}
+.usage-month th,
+.usage-month td {
+  padding: 4px 6px;
+  text-align: end;
+  border-block-end: var(--bw) solid var(--hairline);
+  overflow-wrap: anywhere;
+}
+.usage-month :is(th:first-child) {
+  text-align: start;
+}
+.usage-month td {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+}
+.usage-month p {
+  margin: 0;
+}
+
 /* One bar per quota: two columns on a wide screen, one on a phone. */
 .usage-quotas {
   display: grid;

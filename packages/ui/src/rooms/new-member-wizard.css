@@ -255,6 +255,10 @@
   align-items: center;
   gap: 6px;
 }
+.nmw-limits {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .nmw-draft-target {
   display: inline-flex;
   flex: 1;

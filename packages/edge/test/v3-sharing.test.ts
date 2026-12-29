@@ -255,6 +255,33 @@ test("says in plain words who gets what, and never an internal id", async ({ api
   expect(gone.effects).toContain('Kim loses control on Room Garden, "Old shed".');
   expect(gone.effects).toContain('Kim keeps control through another share on "Trip planner".');
 });
+test("says that a group can grow, for whoever gets a share and for whoever approves it", async ({
+  api,
+  sql,
+  base,
+  wire,
+}) => {
+  for (const [id, name] of [
+    ["crew", "Crew"],
+    ["judges", "Judges"],
+  ] as const) {
+    putMember(sql, { kind: "set", id, body: { name } });
+    for (const each of ["ana", "bob"]) addMemberEdge(sql, id, each);
+  }
+  const approval = (memberId: string) => ({ kind: "approval", memberId, self: true });
+  const review = async (who: string, ...approvers: string[]) =>
+    (
+      await api.review({
+        ...base(),
+        wires: [{ ...wire, id: crypto.randomUUID(), who, requirements: approvers.map(approval) }],
+      })
+    ).effects.filter((text) => text.startsWith("Later members"));
+  expect(await review("crew", "ana", "bob")).toEqual(["Later members of Crew get this access too."]);
+  expect(await review("bob", "ana", "judges")).toEqual([
+    "Later members of Judges can approve its requests too.",
+  ]);
+  expect(await review("bob", "ana")).toEqual([]);
+});
 test("checks recipient capability again and reports lost external routes", async ({
   api,
   state,

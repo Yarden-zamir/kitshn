@@ -111,6 +111,8 @@ export function MemberEditor({
         }))
       : others.map((each) => ({ member: each, blocked: cycles(each.id) ? "holds this set" : null }));
 
+  /** This viewer may not see the login, so an empty field keeps it. */
+  const hidden = member.kind === "leaf" && member.externalId === "";
   const nameError = name.trim().length > MAX_NAME ? `At most ${MAX_NAME} characters.` : null;
   const externalError =
     externalId.trim().length > MAX_EXTERNAL ? `At most ${MAX_EXTERNAL} characters.` : null;
@@ -123,7 +125,7 @@ export function MemberEditor({
     nameError === null &&
     (kind === "set" ||
       kind === "identity" ||
-      (externalId.trim() !== "" && externalError === null && tokenIdError === null));
+      ((externalId.trim() !== "" || hidden) && externalError === null && tokenIdError === null));
 
   const input = (): OpInput<"member.set"> => {
     const common = { memberId: member.id, name: name.trim() };
@@ -134,7 +136,7 @@ export function MemberEditor({
       ...common,
       kind: "leaf",
       verifier: kind,
-      externalId: externalId.trim(),
+      ...(externalId.trim() === "" ? {} : { externalId: externalId.trim() }),
       ...(kind === "token" && tokenId !== "" ? { serviceTokenId: tokenId } : {}),
     };
   };
@@ -241,7 +243,7 @@ export function MemberEditor({
         ) : (
           <>
             <Field
-              label={EXTERNAL_LABEL[kind]}
+              label={hidden ? `${EXTERNAL_LABEL[kind]} (hidden, empty keeps it)` : EXTERNAL_LABEL[kind]}
               value={externalId}
               maxLength={MAX_EXTERNAL}
               error={externalError}

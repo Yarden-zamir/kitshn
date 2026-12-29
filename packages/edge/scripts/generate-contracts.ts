@@ -7,7 +7,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { Codegen, Schema } from "effect";
 import {
-  ActiveConfigSchema,
+  RECIPE_ACTIVE_FIELDS,
   HookConfigSchema,
   OpButtonConfigSchema,
   InboundConfigSchema,
@@ -29,7 +29,6 @@ import {
 import { tracks } from "../src/v3/kernel/commands.ts";
 import { machineOps } from "../../daemon/src/v3/driver-contracts.ts";
 import { contracts } from "./operations.ts";
-import { HOST_COMMAND_OPS } from "../src/v3/kernel/connect.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
 
 const { registry, edge, adapters, all } = contracts({} as never);
@@ -122,6 +121,8 @@ await emit(
   "packages/core/src/receipts.generated.ts",
   `// ${origin}
 export const receiptOperations: ReadonlySet<string> = new Set(${JSON.stringify(entries.map(([name]) => name).filter((name) => tracks(name, { registry })))});
+/** They change nothing, so whoever sends them can give up and send them again. */
+export const readOperations: ReadonlySet<string> = new Set(${JSON.stringify(descriptors.filter((tool) => tool.annotations.readOnlyHint).map((tool) => tool.name))});
 `,
 );
 await emit(
@@ -143,7 +144,7 @@ for (const [name, op] of entries) {
   const contract = Object.hasOwn(edge, name) ? edge[name] : undefined;
   const own = "level" in op ? [{ targetKind: "card", targetId: "card", level: op.level }] : [];
   if (
-    HOST_COMMAND_OPS.has(name) ||
+    "onHost" in op ||
     contract?.requirementOps ||
     (contract && !isDeepStrictEqual(contract.requires({ cardId: "card" }), own))
   )
@@ -195,7 +196,7 @@ const recipes = Object.entries({
   Outcome: OutcomeSchema,
   RecipeAction: Schema.Struct(actionFields),
   SiteConfig: Schema.Struct({
-    ...ActiveConfigSchema.fields,
+    ...RECIPE_ACTIVE_FIELDS,
     hooks: authored(HookConfigSchema.fields),
     ops: authored(OpButtonConfigSchema.fields),
     inbound: authored(InboundConfigSchema.fields),
@@ -235,7 +236,7 @@ export interface EventEnvelope<E extends EventType = EventType> extends EventFie
   readonly type:E;
   readonly data: EventPayloads[E];
 }
-const ACTIVE_KEYS = ${JSON.stringify(Object.keys(ActiveConfigSchema.fields))} as const satisfies readonly (keyof ActiveSite)[];
+const ACTIVE_KEYS = ${JSON.stringify(Object.keys(RECIPE_ACTIVE_FIELDS))} as const satisfies readonly (keyof ActiveSite)[];
 `;
 await emit(
   path,

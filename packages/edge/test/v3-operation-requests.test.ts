@@ -402,11 +402,16 @@ test("a verification cannot be discharged by caller.passkey, and people read the
   const frozen = sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one();
   expect(JSON.parse(frozen.frozen).text).toBe('change the card Apple: notes "private note"');
 });
-test("a legacy plain approval retains its duration gate", async ({ sql, run, grant, count }) => {
+test("an approval of one person counts once, however long its caller wants it", async ({
+  sql,
+  run,
+  grant,
+  count,
+}) => {
   store.putWire(sql, { ...grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: false });
   const id = pending(await run("sam", {}, { ask: { ...NO_ASK_HINT, requestedDuration: "1h" } }));
-  expect(store.getAsk(sql, id)?.spec).toMatchObject({ requestedDuration: "1h" });
-  expect(count("request_parents")).toBe(0);
+  expect(store.getAsk(sql, id)).toBeNull();
+  expect(count("request_parents")).toBe(1);
 });
 
 test("another default verification time keeps a single approval in combined approvals", async ({
@@ -432,32 +437,11 @@ test("another default verification time keeps a single approval in combined appr
   expect(room()).toBe("Orchard");
 });
 
-test("anonymous retry needs its own continuation even with the exact parent", async ({
-  run,
-  allow,
-  approve,
-  hooks,
-  sql,
-  room,
-}) => {
+test("whoever did not sign in makes no request", async ({ run, allow, count, room }) => {
   allow("everyone", approval);
-  const result = await run("everyone");
-  const id = pending(result);
-  if (!("continuation" in result) || !result.continuation) throw Error("Missing continuation");
-  const { continuation } = result;
-  const options = { identityRequest: { ...hooks, parentId: id } };
-  expect(
-    JSON.stringify(
-      sql.exec("SELECT * FROM request_operation_refs JOIN request_parents ON id=parent").toArray(),
-    ),
-  ).not.toContain(continuation);
-  approve(id);
-  expect(await run("everyone", options)).toMatchObject({ ok: false });
+  expect(await run("everyone")).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(count("request_parents")).toBe(0);
   expect(room()).toBe("Garden");
-  expect(
-    await run("everyone", options, {}, "room.rename", { ...input, _continuation: continuation }),
-  ).toMatchObject({ ok: true });
-  expect(room()).toBe("Orchard");
 });
 
 test("direct tags record a single change, a parent cannot start another, and denied notes never run", async ({
@@ -605,6 +589,14 @@ async function twoPeople(f: Awaited<ReturnType<typeof setup>>) {
     },
     { extendedWrites: true, supported: () => true, authorize: () => true },
   );
+  store.putWire(sql, {
+    ...grant,
+    id: "twigs",
+    who: "jo",
+    targetId: "corner",
+    asks: null,
+    needsPasskey: false,
+  });
   // As the Worker runs a call without the verified login of a page.
   const plain = { identityRequest: undefined, combined: () => deployRequests(hooks) } as object;
   const call = (op: string, args: unknown, who = "sam", requestId?: string) =>
@@ -654,6 +646,25 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   },
   "change.undo": {},
   "pause.set": { paused: true },
+  "wire.share": {
+    ...samples["wire.share"],
+    targetKind: "card",
+    targetId: "apple",
+    who: [{ memberId: "leavers" }],
+    endsAt: null,
+  },
+  "wire.set": {
+    wireId: null,
+    who: "leavers",
+    targetKind: "card",
+    targetId: "apple",
+    level: "view",
+    ops: null,
+    asks: null,
+    needsPasskey: false,
+    endsAt: null,
+  },
+  "wire.delete": { wireId: "twigs" },
 };
 // `card.look_end` needs the open look of somebody else ("a look inside" in v3-two-approvals-deploys.test.ts), and a Pause
 // stops what this test does next (v3-pause-approved.test.ts).
@@ -683,7 +694,8 @@ for (const [op, named] of mapOperations
     expect(written()).toBe(before + 1);
     // Used up: the same call never runs on these approvals again. Its request ID answers with the same result.
     const again = await send();
-    if (named || op === "organize.createRoomAndMove") expect(again).toEqual(done);
+    // A share that is there already needs nobody.
+    if (named || op === "organize.createRoomAndMove" || op.startsWith("wire.")) expect(again).toEqual(done);
     else expect(again).not.toMatchObject({ ok: true });
     expect(written()).toBe(before + 1);
   });
@@ -864,14 +876,10 @@ test("a request ends when its icon is gone, for two approvers and for one", asyn
   sql.exec("DELETE FROM wires WHERE id='grant'");
   store.putWire(sql, { ...grant, id: "one", who: "sam", asks: "owner", needsPasskey: false });
   const asked = pending(await change());
-  expect(count(sql, asked)).toBe("pending");
+  action("owner", asked, "approve");
   sql.exec("DELETE FROM card_icons");
-  const answer = { askId: asked, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(
-    await run("owner", { ...untracked, identityRequest: undefined } as never, {}, "ask.answer", answer),
-  ).toMatchObject({ ok: false, error: { message: expect.stringContaining("changed") } });
+  expect(() => action("owner", asked, "approve")).toThrow();
 });
-const count = (sql: SqlStorage, id: string) => store.getAsk(sql, id)?.state;
 
 test("a text names a Card only to people who see it, and shows nothing when nobody reads it", async ({
   sql,
@@ -909,16 +917,18 @@ async function people(f: Awaited<ReturnType<typeof setup>>, count: number) {
   if (count === 1) store.putWire(f.sql, { ...one, asks: "owner" });
   const send = (op: string, args: unknown, requestId?: string) =>
     call(op, args, count === 1 ? "svc" : "sam", requestId);
-  const page = (id: string): readonly string[] =>
-    count === 2
-      ? says(id).effects
-      : JSON.parse(f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", id).one().spec).effects;
+  /** An Undo and a new Room that make shares still ask one person in the old way. */
+  const old = (id: string) =>
+    store.getAsk(f.sql, id)?.spec as { effects: readonly string[]; access: unknown } | undefined;
+  const page = (id: string): readonly string[] => (old(id) ?? says(id)).effects;
   const approveAll = async (id: string) => {
-    if (count === 2) expect([yes("owner", id), yes("jo", id)]).toEqual([true, true]);
-    else {
+    if (old(id)) {
       const answer = { answer: "approve", duration: "once", targetScope: "card", opScope: "op", askId: id };
       expect(await call("ask.answer", answer, "owner")).toMatchObject({ ok: true });
+      return;
     }
+    expect(yes("owner", id)).toBe(true);
+    if (count === 2) expect(yes("jo", id)).toBe(true);
   };
   const own = async (op: string, args: unknown) => {
     const done = await call(op, args, "owner");
@@ -1087,9 +1097,7 @@ for (const count of [1, 2]) {
     const id = pending(await send("card.set_capability", set({ hostnames: [b, a], address: b })));
     expect(page(id)).toContain(`Address: ${b}, ${a}`);
     expect(page(id).join()).not.toContain("stops answering");
-    expect(
-      JSON.stringify(count === 2 ? says(id) : f.sql.exec("SELECT spec FROM asks WHERE id=?", id).one()),
-    ).toContain(`make ${b} the first address of the card app`);
+    expect(JSON.stringify(says(id))).toContain(`make ${b} the first address of the card app`);
     if (count === 2) expect(says(id).decision.headline).toBe(`Make ${b} the first address of app`);
   });
 
@@ -1133,9 +1141,8 @@ test("says nothing about access when Undo brings back a share whose time is over
   share(f, "old", { targetKind: "card", targetId: "apple", who: "repo", endsAt: now - 1000 });
   const id = pending(await send("change.undo", { changeId: await own("wire.delete", { wireId: "old" }) }));
   expect(page(id).join("\n")).not.toMatch(/gains|recipients/);
-  expect(f.sql.exec("SELECT json_extract(spec,'$.access') AS a FROM asks WHERE id=?", id).one()["a"]).toBe(
-    "none",
-  );
+  const access = "SELECT json_extract(projection,'$.review.spec.access') AS a FROM request_operation_refs";
+  expect(f.sql.exec(access + " WHERE parent=?", id).one()["a"]).toBe("none");
 });
 
 test("runs a new Room with several shares, whose ids are others with each try", async (f) => {
@@ -1198,26 +1205,6 @@ for (const requestId of ["first", undefined])
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(f.room()).toBe("Orchard");
   });
-
-test("the open request of a visitor survives another default verification time", async (f) => {
-  store.putWire(f.sql, { ...f.grant, id: "legacy", who: "everyone", asks: "owner", needsPasskey: false });
-  const first = await f.run("everyone");
-  if (!("continuation" in first) || first.continuation?.length !== 36)
-    throw Error("Expected ordinary request");
-  const { revision, trust } = identitySnapshot(f.sql);
-  changeIdentity(
-    f.storage,
-    { revision, trust: { ...trust, defaultAgeMs: 3_600_000 } },
-    { extendedWrites: true, supported: () => true, authorize: () => true },
-  );
-  const retry = await f.run("everyone", {}, {}, "room.rename", {
-    ...input,
-    _continuation: first.continuation,
-  });
-  expect(retry, JSON.stringify("error" in retry ? retry.error : retry.ok)).toMatchObject({
-    askId: first.askId,
-  });
-});
 
 for (const page of [true, false])
   test(`a change finds its approvals with another request ID, ${page ? "from a page" : "from the CLI"}`, async (f) => {
@@ -1389,10 +1376,8 @@ test("one approver gets the same request for a command as several", async (f) =>
     expect(await send()).toMatchObject({ ok: true, data: { kind: "done" } });
   }
   expect([state.started.length, jobs().length, f.count("asks")]).toEqual([2, 2, 0]);
-  // Nobody waits for this one, so its approval starts it, as before. Without combined approvals nothing changes.
   pending(await call({}, "detached"));
-  pending(await call({ detach: false, wait: true }, "off"));
-  expect([f.count("asks"), state.started.length]).toEqual([2, 2]);
+  expect(f.count("asks")).toBe(0);
 });
 
 test("a script shows whole, and its approvals count for exactly this one", async (f) => {
@@ -1805,6 +1790,7 @@ test("each input of a command changes what its request shows", async ({ sql }) =
     detach: true,
     notify: true,
     input: { bytes: 3, sha256: "0".repeat(64) },
+    allowKeys: ["NODE_OPTIONS"],
   };
   // The card is the machine of the page. The key belongs to one Session, and its Pass binds it. A script takes the place
   // of `argv`, and "a script shows whole" is its test.

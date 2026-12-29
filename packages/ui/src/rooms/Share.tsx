@@ -22,13 +22,13 @@ import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import { checksAddress } from "./site-face.ts";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
-import { WireEditor } from "./WireEditor.tsx";
+import { WireEditor, type NewShare } from "./WireEditor.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import {
   InvalidShare,
+  approverTrouble,
   conditions,
-  lifetime,
   nameOf,
   reviewDiff,
   reviewAccess,
@@ -43,7 +43,7 @@ import {
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
 import { useIdentityReview } from "./IdentityReview.tsx";
-import { matchesSource, type IdentitySharing } from "./identity-sharing.ts";
+import { matchesSource, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./share.css";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
@@ -56,7 +56,7 @@ interface Props {
   runCall: ReturnType<typeof useRooms>["runCall"];
   now: number;
   onClose: () => void;
-  onNewMember?: ((target: Target, level: Level) => void) | undefined;
+  onNewMember?: ((share: NewShare) => void) | undefined;
 }
 
 function SitePolicy({ site, graph }: { site: Lookup["site"]; graph: Graph }) {
@@ -127,6 +127,7 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
       if (proposed && grant.wireId === proposed.wireId) affected.add(grant.leafId);
   }
   const isPublic = publicGrant(review);
+  const trouble = proposed && approverTrouble(graph, proposed, now, !review.partial);
   return (
     <>
       <h3>{proposed ? (isPublic ? "Review public access" : "Review access") : "Remove this Wire?"}</h3>
@@ -144,6 +145,7 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
           {conditions(graph, proposed)}
         </p>
       )}
+      {trouble && <p className="share-warning">{trouble}</p>}
       {review.partial && target.targetKind === "room" && (
         <p>Only visible descendants appear here. Ask an owner to check the full impact.</p>
       )}
@@ -443,6 +445,7 @@ export function useSharing(props: Props) {
       const action = answer.data.nextAction;
       if (
         action?.kind === "stop" ||
+        action?.kind === "done" ||
         action?.kind === "resubmit" ||
         (action?.kind === "verify" && action.reason !== "paused")
       ) {
@@ -547,9 +550,9 @@ export function useSharing(props: Props) {
   const canInvite = lookup?.canInvite && !installation && !privateRoom && snapshot.pauseMode === "off";
   const enrollment =
     lookup?.canEnroll && onNewMember
-      ? (to: Target, level: Level) => {
+      ? (share: NewShare) => {
           onClose();
-          onNewMember(to, level);
+          onNewMember(share);
         }
       : undefined;
   const openAsk = pending?.askId ?? review?.pendingProposals?.[0];
@@ -773,7 +776,7 @@ export function useSharing(props: Props) {
                   : "Remove access"}{" "}
                 ·{" "}
                 {request.call.name === "wire.set"
-                  ? lifetime(request.call.input.endsAt)
+                  ? conditions(graph, request.call.input)
                   : nameOf(graph, request.before?.who ?? "")}
               </p>
               <div className="share-line">

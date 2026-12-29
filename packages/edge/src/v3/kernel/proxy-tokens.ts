@@ -2,7 +2,7 @@
 // is an HMAC-SHA256 under a key that HKDF derives from the Worker secret KITSHN_STORES_KEY with its own label, so the
 // Worker checks a token before it calls the Durable Object, and a forged token costs no Durable Object request. The
 // Durable Object then checks the token's Member, Wire and proxy (do.ts `proxyTokenCall`). Pure: no Worker binding.
-import { PROXY_TOKEN_PREFIX } from "@kitshn/core";
+import { base64url, PROXY_TOKEN_PREFIX } from "@kitshn/core";
 
 /** The domain of the MAC and the HKDF label of its key, so no other kitshn key or token ever passes as one. */
 export const PROXY_GRANT_DOMAIN = "kitshn-proxy-grant-v1";
@@ -15,27 +15,22 @@ const PART = /^[A-Za-z0-9_-]{8,64}$/;
 /** 32 bytes of HMAC-SHA256 in unpadded base64url. */
 const MAC = /^[A-Za-z0-9_-]{43}$/;
 
-const base64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-
 /** A new random nonce of one token: 24 bytes in base64url, 32 characters. */
 export const newProxyTokenNonce = () => base64url(crypto.getRandomValues(new Uint8Array(24)));
 
 const keys = new Map<string, Promise<CryptoKey>>();
 
-/** The HMAC key of proxy grant tokens, derived once per master key. */
-function grantKey(masterKey: string): Promise<CryptoKey> {
-  let key = keys.get(masterKey);
+/** The HMAC key of one kind of token, derived once per master key. `domain`: the HKDF label, one for each kind. */
+export function hmacKey(masterKey: string, domain: string): Promise<CryptoKey> {
+  const cached = `${domain}\n${masterKey}`;
+  let key = keys.get(cached);
   if (key === undefined) {
     key = (async () => {
       const base = await crypto.subtle.importKey("raw", encoder.encode(masterKey), "HKDF", false, [
         "deriveKey",
       ]);
       return crypto.subtle.deriveKey(
-        { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode(PROXY_GRANT_DOMAIN) },
+        { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode(domain) },
         base,
         { name: "HMAC", hash: "SHA-256", length: 256 },
         false,
@@ -43,8 +38,8 @@ function grantKey(masterKey: string): Promise<CryptoKey> {
       );
     })();
     // A rejected derivation must not stay cached.
-    key.catch(() => keys.delete(masterKey));
-    keys.set(masterKey, key);
+    key.catch(() => keys.delete(cached));
+    keys.set(cached, key);
   }
   return key;
 }
@@ -58,7 +53,7 @@ export async function proxyGrantMac(
 ): Promise<string> {
   const mac = await crypto.subtle.sign(
     "HMAC",
-    await grantKey(masterKey),
+    await hmacKey(masterKey, PROXY_GRANT_DOMAIN),
     encoder.encode(`${PROXY_GRANT_DOMAIN}\n${proxyCardId}\n${memberId}\n${nonce}`),
   );
   return base64url(new Uint8Array(mac));

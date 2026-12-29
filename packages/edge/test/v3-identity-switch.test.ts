@@ -7,9 +7,13 @@ import {
   dropManifest,
   line,
   type AskDecision,
+  type AskId,
   type MemberId,
+  type RequestView,
   type SiteDrop,
+  MEMBER_HEADER,
 } from "@kitshn/core";
+import { canonicalJson } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
@@ -19,12 +23,14 @@ import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3
 import {
   addMemberEdge,
   deleteWire,
+  getAsk,
   getMeta,
   identityEnabled,
   leafIdOf,
   putCard,
   putMember,
   putMeta,
+  putPluginKv,
   putRoom,
   getRoom,
   putWire,
@@ -32,7 +38,10 @@ import {
   type StoredPolicyWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { machineProjectionMode } from "../src/v3/kernel/external-projection.ts";
 import { COMPLETION_GRACE_MS, type IdentityStatus } from "../src/v3/kernel/identity-switch.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
@@ -141,7 +150,8 @@ async function fixture(object: object, state: DurableObjectState) {
     const passkey = path.startsWith("/op/passkey/");
     const token = await accessToken(passkey ? "step" : "admin", claims, {
       issuedAt: Math.floor(Date.now() / 1000) - age,
-      expiresAt: Math.floor(Date.now() / 1000) + 300,
+      // An approval never outlives the login that gave it.
+      expiresAt: Math.floor(Date.now() / 1000) + (passkey ? 600 : 3600),
     });
     return worker.fetch(
       new Request(origin + path, {
@@ -155,7 +165,55 @@ async function fixture(object: object, state: DurableObjectState) {
       bindings,
     );
   };
-  const op = async (name: string, input: unknown, { passkey = true, person = "owner", age = 0 } = {}) =>
+  const cookies = new Map<string, string>();
+  /** The page of a request in the new system, with a login of its own. */
+  const identity = async (person: string, path: string, body: object) => {
+    const post = (to: string, content: object, cookie?: string) =>
+      fetchAs(person, to, {
+        method: "POST",
+        body: JSON.stringify(content),
+        headers: { origin, ...(cookie && { cookie }) },
+      });
+    if (!cookies.has(person)) {
+      const login = await post("/api/identity/capabilities", { version: 1 });
+      cookies.set(person, login.headers.get("set-cookie")!.split(";")[0]!);
+    }
+    return post(path, body, cookies.get(person)!);
+  };
+  const view = async (person: string, id: string) =>
+    (
+      await (
+        await identity(person, "/api/identity/inbox", { opened: id })
+      ).json<{ requests?: RequestView[] }>()
+    ).requests?.find((each) => each.id === id);
+  /** Says yes to a request in the new system, and verifies where it has to. null: it is an ordinary request. */
+  const answersNew = async (person: string, passkey: boolean, askId: string): Promise<Answer | null> => {
+    if (getAsk(sql, askId as AskId)) return null;
+    const refused = { ok: false, error: { code: "refused", message: "Not for them." } } as const;
+    const row = (await view(person, askId))?.rows.find(({ actions }) => actions.includes("approve"));
+    if (!row) return refused;
+    const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "approve" };
+    const { requirements = [] } = await (
+      await identity(person, "/api/identity/requirements", { response })
+    ).json<{ requirements?: { id: string }[] }>();
+    let said = await identity(person, "/api/identity/respond", { response });
+    if (said.status === 409 && requirements[0] && passkey) {
+      const challenge = { response, requirement: requirements[0].id, purpose: "access" };
+      const { nonce } = await (
+        await identity(person, "/api/identity/challenge", challenge)
+      ).json<{ nonce: string }>();
+      await identity(person, "/op/passkey/identity/respond", { ...challenge, nonce });
+      // The page then sends its answer again.
+      said = await identity(person, "/api/identity/respond", { response });
+    }
+    return said.ok ? { ok: true, data: {} as IdentityStatus } : refused;
+  };
+  const op = async (
+    name: string,
+    input: unknown,
+    { passkey = true, person = "owner", age = 0 } = {},
+  ): Promise<Answer> =>
+    (name === "ask.answer" ? await answersNew(person, passkey, (input as { askId: string }).askId) : null) ??
     (
       await fetchAs(
         person,
@@ -163,6 +221,8 @@ async function fixture(object: object, state: DurableObjectState) {
         {
           method: "POST",
           body: JSON.stringify(input),
+          // An owner turns it off on the map.
+          ...(name === "identity.set" ? { headers: { origin } } : {}),
         },
         age,
       )
@@ -194,6 +254,7 @@ async function fixture(object: object, state: DurableObjectState) {
     storage: state.storage,
     op,
     status,
+    view,
     fetchAs,
     advance: (ms: number) => {
       offset += ms;
@@ -245,11 +306,17 @@ const place = (id: string) => card(id, { capabilities: { place: {} } });
 const codes = (status: IdentityStatus) => status.blockers.map((each) => each.code);
 
 scenario("starts, waits for the machine leases, and turns on by the alarm", async (f) => {
-  expect(await f.status()).toEqual({ state: "off", readyAt: null, blockers: [], suspendedWires: 0 });
+  expect(await f.status()).toEqual({
+    state: "off",
+    readyAt: null,
+    blockers: [],
+    offEnds: [],
+    suspendedWires: 0,
+  });
   const started = await f.set(true);
   expect(started).toEqual({
     ok: true,
-    data: { state: "starting", readyAt: expect.any(Number), blockers: [], suspendedWires: 0 },
+    data: { state: "starting", readyAt: expect.any(Number), blockers: [], offEnds: [], suspendedWires: 0 },
   });
   const readyAt = started.ok ? started.data.readyAt! : 0;
   // A retry keeps the deadline.
@@ -293,6 +360,8 @@ scenario("turns off at once, during a Pause too, and on again without a wait", a
   await f.map.alarm();
   const marked = () => f.fetchAs("owner", "/api/state", { headers: { "Kitshn-Identity": "1" } });
   expect((await marked()).status).toBe(200);
+  const stranger = await f.fetchAs("stranger", "/api/state", { headers: { "Kitshn-Identity": "1" } });
+  expect([stranger.status, stranger.headers.get(MEMBER_HEADER)]).toEqual([403, "none"]);
 
   expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
   expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
@@ -300,6 +369,8 @@ scenario("turns off at once, during a Pause too, and on again without a wait", a
   // An open tab learns that its page is stale. A page without the marker works.
   const stale = await marked();
   expect([stale.status, stale.headers.get("Kitshn-Identity")]).toEqual([403, "off"]);
+  // It is no sign that nothing is shared any more, so the map stays.
+  expect(stale.headers.get(MEMBER_HEADER)).toBeNull();
   expect((await f.fetchAs("owner", "/api/state")).status).toBe(200);
   expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
 
@@ -620,43 +691,40 @@ scenario("an approver's passkey counts for ten minutes on a combined Wire", asyn
   // The old answer runs nothing, and the bot asks again.
   expect(await approvedAfter("Shed", 11 * MINUTE)).toMatchObject({ ok: false, askId: expect.any(String) });
 
-  // An older Wire asks for the passkey once, at the answer.
+  // An older Wire that needs a passkey counts for ten minutes as well.
   f.share({ id: "sam", delete: true });
   putWire(f.sql, { ...admin, ...wire, id: "sam", needsPasskey: true });
-  expect(await approvedAfter("Path", 11 * MINUTE)).toMatchObject({ ok: true });
+  expect(await approvedAfter("Path", 9 * MINUTE)).toMatchObject({ ok: true });
+  expect(await approvedAfter("Hut", 11 * MINUTE)).toMatchObject({ ok: false, askId: expect.any(String) });
 });
 
-scenario("a caller's passkey counts for ten minutes, and a later one renews it", async (f) => {
-  await f.turnOn();
-  putCard(f.sql, place("place-a"));
-  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
-  const wire = { who: "sam", level: "control" as const };
-  f.share(
-    combined(["owner"], { ...wire, id: "room" }, true),
-    combined(["owner"], { ...wire, id: "machine", targetKind: "card", targetId: "place-a" }, true),
-  );
-  vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
-  const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockRejectedValue(new Error("stub"));
+scenario(
+  "a request from before, of somebody with a passkey and no login of kitshn, still runs",
+  async (f) => {
+    putCard(f.sql, place("place-a"));
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    const wire = { ...admin, who: "sam", asks: "owner", needsPasskey: true } as const;
+    putWire(f.sql, { ...wire, id: "room", targetId: "garden" } as never);
+    putWire(f.sql, { ...wire, id: "machine", targetKind: "card", targetId: "place-a" } as never);
+    const online = vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
+    const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockRejectedValue(new Error("stub"));
 
-  const create = () => f.op("room.create", { name: "Pond", parentRoomId: "garden" }, { person: "sam" });
-  const asked = await create();
-  f.advance(11 * MINUTE);
-  expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
-  expect(await create()).toMatchObject({ ok: true });
-
-  // An approval that starts a Job has no later login, so an old one starts nothing.
-  const run = (command: string) =>
-    f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
-  const late = await run("late");
-  f.advance(11 * MINUTE);
-  expect(await f.op("ask.answer", approve(late))).toMatchObject({
-    ok: false,
-    error: { message: expect.stringMatching(/Send it again/) },
-  });
-  expect(start).not.toHaveBeenCalled();
-  await f.op("ask.answer", approve(await run("soon")));
-  expect(start).toHaveBeenCalledTimes(1);
-});
+    const create = () => f.op("room.create", { name: "Pond", parentRoomId: "garden" }, { person: "sam" });
+    const run = (command: string) =>
+      f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
+    const [asked, soon] = [await create(), await run("soon")];
+    online.mockReturnValue(false);
+    expect(await f.set(true, { acceptOffline: ["place-a"] })).toMatchObject({ ok: true });
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    online.mockReturnValue(true);
+    await f.op("ask.answer", approve(soon));
+    expect(start).toHaveBeenCalledTimes(1);
+    f.advance(11 * MINUTE);
+    expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+    expect(await create()).toMatchObject({ ok: true });
+  },
+);
 
 scenario("a command runs with a passkey login", async (f) => {
   await f.turnOn();
@@ -825,7 +893,7 @@ scenario("Undo brings back the last recipient, also one that never got every app
   expect(f.shares()).toHaveLength(1);
 });
 
-scenario("a first deploy keeps what a lasting approval chose after its login is old", async (f) => {
+scenario("a first deploy asks again once the passkey of its approver is old", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
   putWire(f.sql, { ...admin, id: "bot", targetId: "garden", who: "bot", asks: "sam" as MemberId });
@@ -842,19 +910,15 @@ scenario("a first deploy keeps what a lasting approval chose after its login is 
       },
       { person: "bot", passkey: false },
     );
-  const answer = {
-    ...approve(await deploy()),
-    duration: "forever",
-    targetScope: "room",
-    opScope: "level",
-    wires: [],
-  };
-  expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+  const first = approve(await deploy());
+  expect(await f.op("ask.answer", first, { person: "sam" })).toMatchObject({ ok: true });
   f.advance(11 * MINUTE);
+  expect((await deploy()).ok).toBe(false);
+  const again = await deploy();
+  expect(again, JSON.stringify(again)).toMatchObject({ ok: false, askId: expect.any(String) });
+  expect(approve(again).askId).not.toBe(first.askId);
+  expect(await f.op("ask.answer", approve(again), { person: "sam" })).toMatchObject({ ok: true });
   expect(await deploy()).toMatchObject({ ok: true, data: { created: true } });
-  expect(f.sql.exec("SELECT who FROM wires WHERE target_id='app-x' AND who='everyone'").toArray()).toEqual(
-    [],
-  );
 });
 
 scenario(
@@ -890,17 +954,13 @@ scenario(
     expect(await next(unused.askId)).toMatchObject({ kind: "retryExact" });
     f.advance(11 * MINUTE);
     expect(await states("staged")).toEqual(["staging"]);
-    expect(await next(unused.askId)).toEqual({ kind: "stop", reason: "expired" });
+    expect(await next(unused.askId)).toEqual({ kind: "resubmit", reason: "changed" });
     // Retrying makes a new Ask instead of running on the old approval.
     expect(approve(await start("unused")).askId).not.toBe(unused.askId);
   },
 );
 
-it.each([
-  // The day approval holds after the login of the approver is old. A one-time approval does not.
-  ["24h", true],
-  ["once", false],
-] as const)("an approval of a page for %s, once the approver's login is old", (duration, holds) =>
+it("an approved page brings its first files, also once the approver's login is old, and its next version asks", () =>
   runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
     const f = await fixture(object, state);
     await f.turnOn();
@@ -925,7 +985,7 @@ it.each([
           },
           as,
         );
-      const answer = { ...approve(await create()), duration };
+      const answer = approve(await create());
       expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
       const { cardId } = ((await create()) as unknown as { data: { cardId: string } }).data;
       return { cardId, requestId, manifest: dropManifest(siteDrop) };
@@ -938,23 +998,21 @@ it.each([
     const staged = await page("staged");
     expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
     const waiting = await page("waiting");
+    const lost = await page("lost");
     f.advance(11 * MINUTE);
     // A release that already runs on its approval goes on.
     expect(await states(staged.requestId)).toEqual(["staging"]);
     expect(await start(staged)).toMatchObject({ ok: true, data: { state: "staging" } });
     const later = { ...staged, requestId: crypto.randomUUID() };
-    for (const input of [waiting, later])
-      expect(await start(input)).toMatchObject(
-        holds ? { ok: true, data: { state: "staging" } } : { ok: false, askId: expect.any(String) },
-      );
-    if (!holds) return;
+    // The approver said yes to exactly these files, with the page.
+    expect(await start(waiting)).toMatchObject({ ok: true, data: { state: "staging" } });
+    expect(await start(later)).toMatchObject({ ok: false, askId: expect.any(String) });
     // The approver still has to hold the share.
     f.share(combined([], { id: "sam", who: "sam", level: "view" }, true));
-    expect(await start({ ...staged, requestId: crypto.randomUUID() })).not.toMatchObject({ ok: true });
-  }),
-);
+    expect(await start(lost)).not.toMatchObject({ ok: true });
+  }));
 
-scenario("with two approvals, a deploy to a Site asks, and a new page says why not", async (f) => {
+scenario("with two approvals, a deploy to a Site and a new page ask", async (f) => {
   await f.turnOn();
   putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
   putCard(
@@ -972,14 +1030,11 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
   const siteDrop: SiteDrop = { requestId: crypto.randomUUID(), source: "folder", hostname: null, files };
   const capabilities = { workload: { driver: "site", hostname: null, name: "New" } };
   const page = { name: "New", roomId: "garden", placeId: null, capabilities, siteDrop };
-  const limit = expect.stringMatching(
-    /You hold a share here, but this call cannot ask for its approvals\. Ask an owner to do this\.$/,
-  );
-
   f.share(combined(["owner", "sam"], { level: "control" }));
-  expect(await f.op("card.create", page, as)).toEqual({
+  expect(await f.op("card.create", page, as)).toMatchObject({
     ok: false,
-    error: { code: "refused", message: limit },
+    identityRequest: true,
+    askId: expect.any(String),
   });
   expect(await release("two")).toMatchObject({
     ok: false,
@@ -987,7 +1042,6 @@ scenario("with two approvals, a deploy to a Site asks, and a new page says why n
     askId: expect.any(String),
   });
   expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
-  // The same share asks for one of the changes that the refusal names.
   expect(await f.op("room.rename", { roomId: "garden", name: "Orchard" }, as)).toMatchObject({
     ok: false,
     askId: expect.any(String),
@@ -1100,20 +1154,20 @@ scenario("an approver reads what a change does to combined access, and approves 
   const asked = [];
   for (const [name, input, effect] of cases) {
     const answer = approve(await f.op(name, input, { person: "sam", passkey: false }));
-    const { effects } = await (
-      await f.fetchAs("owner", `/api/asks/${answer.askId}`)
-    ).json<{ effects: string[] }>();
-    expect(effects, name).toContain(effect);
+    expect((await f.view("owner", answer.askId))!.effects, name).toContain(effect);
     asked.push(answer);
   }
   // The same access now needs another login, so no approver saw these terms.
   f.advance(1);
   share(5);
-  for (const answer of asked)
-    expect(await f.op("ask.answer", answer)).toMatchObject({
-      ok: false,
-      error: { message: expect.stringMatching(/decides on changed/) },
-    });
+  for (const [at, answer] of asked.entries()) {
+    await f.op("ask.answer", answer);
+    const [name, input] = cases[at]!;
+    const again = await f.op(name, input, { person: "sam", passkey: false });
+    // It runs nothing on that yes, and asks again with the new terms.
+    expect.soft(approve(again).askId, name).not.toBe(answer.askId);
+    expect.soft((await f.view("owner", approve(again).askId))?.effects.join(), name).toContain("last 5 min");
+  }
 });
 
 scenario("an approver reads how long combined access lasts, and all of what Undo gives back", async (f) => {
@@ -1135,8 +1189,12 @@ scenario("an approver reads how long combined access lasts, and all of what Undo
   );
   const decisionOf = async (name: string, input: object) => {
     const { askId } = approve(await f.op(name, input, { person: "sam", passkey: false }));
-    const view = await f.fetchAs("owner", `/api/asks/${askId}`);
-    return (await view.json<{ decision: AskDecision }>()).decision;
+    const seen = await f.view("owner", askId);
+    // An Undo that gives a share back still asks one person in the old way.
+    if (!seen)
+      return (await (await f.fetchAs("owner", `/api/asks/${askId}`)).json<{ decision: AskDecision }>())
+        .decision;
+    return seen.decision as AskDecision;
   };
   // Both shares name the owner first. The one of the garden still asks for less than the one that Bob holds.
   expect(await decisionOf("room.move", { roomId: "yard", toParentRoomId: "garden" })).toMatchObject({
@@ -1181,6 +1239,22 @@ scenario("an old daemon and an unaccepted offline machine stop the start", async
     ok: true,
     data: { state: "starting" },
   });
+});
+
+scenario("a start names the machines that may stay offline, and takes no other name", async (f) => {
+  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
+  putCard(f.sql, { ...place("place-gone"), name: "Old\nbox" });
+  const ask = (...acceptOffline: string[]) =>
+    f.op("identity.set", { enabled: true, acceptOffline }, { person: "bot", passkey: false });
+  expect(await ask("place-gone", "nowhere at all")).toMatchObject({
+    ok: false,
+    error: { code: "invalid", message: 'There is no machine with this ID: "nowhere at all"' },
+  });
+  const { askId } = approve(await ask("place-gone"));
+  const { effects } = await (await f.fetchAs("owner", `/api/asks/${askId}`)).json<{ effects: string[] }>();
+  expect(effects).toContain(
+    'These machines may stay offline and keep their current rules until they reconnect: "Old\\nbox".',
+  );
 });
 
 scenario("the wait covers the leases that were sent while Cloudflare answered", async (f) => {
@@ -1255,10 +1329,23 @@ scenario(
     expect(on.ask.needsPasskey).toBe(true);
     expect(on.result).toMatchObject({ ok: true, data: { state: "starting" } });
     const off = await change({ enabled: false });
-    const paused = "Shares that need combined approvals give no access until this is on again.";
     expect(off.ask.decision).toEqual({
       headline: "Turn off combined approvals and trusted devices",
-      lines: [line.change(paused), line.decides(says("off"))],
+      lines: [
+        line.change(
+          "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
+        ),
+        line.change(
+          "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
+        ),
+        line.change(
+          "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+        ),
+        line.change(
+          "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+        ),
+        line.decides(says("off")),
+      ],
       undo: "call",
       access: "none",
     });
@@ -1437,7 +1524,19 @@ scenario("shares with a new person the same way, and never on combined control",
   expect(await f.op("wire.share", share("dana"), { passkey: false })).toMatchObject({ ok: true });
   const before = dana()!;
   await f.op("member.delete", { memberId: before });
+  // A request from before, whose caller needs a passkey login of the last minutes too: they send the call again. The
+  // page never promises more.
+  putWire(f.sql, { ...admin, id: "sam-keyed", who: "sam", asks: "owner", needsPasskey: true } as never);
+  const sam = () => f.op("wire.share", share("eli"), { person: "sam" });
+  const keyed = await sam();
+  if (!("askId" in keyed)) throw new Error(JSON.stringify(keyed));
   await f.turnOn();
+  const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("ask.answer", { askId: keyed.askId, ...once })).toMatchObject({ ok: true });
+  expect(leafIdOf(f.sql, "person", "eli@example.com")).toBeNull();
+  expect(await sam()).toMatchObject({ ok: true });
+  expect(leafIdOf(f.sql, "person", "eli@example.com")).not.toBeNull();
+  f.sql.exec("DELETE FROM wires WHERE id='sam-keyed'");
 
   // The bot controls everything, but only with two approvals on each use. One approval must not be enough for a share.
   const bot = () => f.op("wire.share", share("dana"), { person: "bot", passkey: false });
@@ -1943,3 +2042,169 @@ scenario("nobody else resumes through the command line or MCP during a Pause", a
   await (await f.fetchAs("owner", "/mcp", { method: "POST", body })).text();
   expect(pauseModeOf(f.sql)).toBe("pause");
 });
+
+/** kim pressed a prepared button of a Site, and sam has to approve it. */
+async function pressWaits(f: Awaited<ReturnType<typeof fixture>>) {
+  const { sql } = f;
+  // The Sites of all tests share their data.
+  const panel = "panel" + crypto.randomUUID().slice(0, 8);
+  const button = {
+    cardId: panel,
+    op: "site.kv_set",
+    fixedInput: { key: "lamp" },
+    allowInputKeys: ["value"],
+    grantedBy: "owner",
+  };
+  putMember(sql, { kind: "leaf", id: "kim", verifier: "person", externalId: "kim@example.com", body: {} });
+  putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const kv = { workload: { driver: "site" }, data: { kv: true } } as never;
+  putCard(sql, card(panel, { roomId: "garden", capabilities: kv }));
+  const site = { workload: { driver: "site" }, data: { ops: { lamp: button } } } as never;
+  putCard(sql, card("site", { roomId: "garden", capabilities: site }));
+  const [kim, sam] = ["kim" as MemberId, "sam" as MemberId];
+  putWire(sql, { ...admin, id: "opens", targetKind: "card", targetId: "site", who: kim, level: "use" });
+  putWire(sql, { ...admin, id: "kims", targetId: "garden", who: kim, asks: sam });
+  putWire(sql, { ...admin, id: "sams", targetId: "garden", who: sam });
+  const press = { id: crypto.randomUUID(), config: canonicalJson(button) };
+  const person = { leafId: kim, passkey: false };
+  const { progress } = (await f.map.siteOpWithReceipt("site", "lamp", person, { value: "on" }, press)) as {
+    progress: { askId: string };
+  };
+  const written = async () => {
+    const read = await f.op("site.kv_get", { cardId: panel, key: "lamp" });
+    return (read as unknown as { data: { value: unknown } }).data.value === "on";
+  };
+  expect(await written()).toBe(false);
+  return {
+    written,
+    yes: async () => {
+      const answer = approve({ ok: false, askId: progress.askId });
+      const { ok } = await f.op("ask.answer", answer, { passkey: false, person: "sam" });
+      await vi.waitFor(() =>
+        expect(f.sql.exec("SELECT 1 FROM run_restarts WHERE due IS NOT NULL").toArray()).toEqual([]),
+      );
+      return ok;
+    },
+  };
+}
+scenario("a press from before the first start runs after its approval", async (f) => {
+  const press = await pressWaits(f);
+  await f.turnOn();
+  expect((await f.status()).state).toBe("on");
+  expect([await press.yes(), await press.written()]).toEqual([true, true]);
+});
+scenario("a press from before the first start ends with its person, also when they come back", async (f) => {
+  const press = await pressWaits(f);
+  await f.turnOn();
+  const gone = await f.op("member.delete", { memberId: "kim" });
+  expect(gone).toMatchObject({ ok: true });
+  const { changeId } = (gone as unknown as { data: { changeId: string } }).data;
+  expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
+  expect([await press.yes(), await press.written()]).toEqual([false, false]);
+});
+
+// T3 Code holds such grants on real installations, for a month at a time.
+for (const approved of [false, true])
+  scenario(
+    `an app that ${approved ? "somebody approved" : "a person connected alone"} before stays connected through the start and "off"`,
+    async (f) => {
+      f.machines.set("box", true);
+      putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+      putCard(f.sql, place("box"));
+      putMember(f.sql, {
+        id: "studio",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box",
+        body: {},
+      } as never);
+      const capabilities = { "external:studio": {} } as never;
+      putCard(f.sql, card("home", { roomId: "garden", placeId: "box", capabilities }));
+      const exposures = [
+        { cardId: "home", hostname: "studio.example.com", service: { kind: "port", port: 80 } },
+      ];
+      putPluginKv(
+        f.sql,
+        DAEMON_EXPOSURES_KIND,
+        "box/studio",
+        new TextEncoder().encode(JSON.stringify(exposures)).buffer as ArrayBuffer,
+      );
+      putWire(f.sql, {
+        ...admin,
+        id: "sees",
+        who: "sam",
+        targetKind: "card",
+        targetId: "home",
+        level: "view",
+      } as never);
+      const asks = approved ? "owner" : null;
+      putWire(f.sql, { ...admin, id: "sam", who: "sam", targetId: "garden", asks } as never);
+      const app = { memberId: "studio", plugin: { name: "studio", placeId: "box" } };
+      const plugin = async (op: string, input: object): Promise<any> => {
+        const as = {
+          ...app,
+          passkey: false,
+          preview: false,
+          ask: { intent: null, noAsk: false, labels: null },
+        };
+        const { result } = await f.map.op(as as never, op, input);
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return result.data;
+      };
+      const ref = { connectionId: crypto.randomUUID(), cardId: "home" };
+      const mode = {
+        op: "studio.mcp.full_access",
+        label: "Full access",
+        description: "Runs",
+        level: "control",
+      };
+      await plugin("client.propose", {
+        ...ref,
+        initiatorId: "sam",
+        clientName: "Orbit",
+        redirectHost: "orbit.example",
+        returnHost: "studio.example.com",
+        returnPath: "/continue",
+        modes: [mode],
+      });
+      const choice = { connectionId: ref.connectionId, cardIds: ["home"], op: mode.op, duration: "30d" };
+      const sam = { person: "sam", passkey: false };
+      const { data } = (await f.op("client.preview", choice, sam)) as { data: any };
+      const sent = (await f.op("client.grant", { ...choice, review: data.review }, sam)) as any;
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      if (approved) {
+        const review = (await f.op("client.review", { connectionId: ref.connectionId }, sam)) as {
+          data: any;
+        };
+        const once = { duration: "once", targetScope: "card", opScope: "op" };
+        const yes = { askId: review.data.askId, answer: "approve", ...once };
+        expect(await f.op("ask.answer", yes)).toMatchObject({ ok: true });
+      }
+      const seen = async () => ({
+        status: await plugin("client.status", ref),
+        // What the machine gets, and what `client-grants` of its socket reads there.
+        grants: [...clientGrants(f.sql, loadGraph(f.sql), "box" as never, Date.now()).values()].flat(),
+      });
+      const before = await seen();
+      expect(before.status).toMatchObject({
+        state: "approved",
+        cardIds: ["home"],
+        endsAt: expect.any(Number),
+      });
+      expect(before.grants).toMatchObject([{ connectionId: ref.connectionId, endsAt: before.status.endsAt }]);
+
+      await f.turnOn();
+      expect(await f.status()).toMatchObject({ state: "on" });
+      expect(await seen()).toEqual(before);
+      expect(await f.set(false)).toMatchObject({ ok: true });
+      expect(await f.status()).toMatchObject({ state: "off" });
+      expect(await seen()).toEqual(before);
+      await f.turnOn();
+      expect(await seen()).toEqual(before);
+
+      expect(await plugin("client.disconnect", ref)).toMatchObject({ ok: true });
+      const after = await seen();
+      expect(after.status).toMatchObject({ state: "revoked", cardIds: [], endsAt: null });
+      expect(after.grants).toEqual([]);
+    },
+  );

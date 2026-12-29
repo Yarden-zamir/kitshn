@@ -1,6 +1,7 @@
 // The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys and collection rows,
 // read-only SQL, export and import, and the log of its queued hook calls. A write of an agent goes through the same
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
+import { publicName } from "../kernel/shown-members.ts";
 import {
   PLACE_EDGE_ID,
   atLeast,
@@ -29,7 +30,6 @@ import {
   type JsonObject,
 } from "@kitshn/core";
 import { inputsOf } from "../kernel/ask-names.ts";
-import { nameOf } from "../kernel/graph.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
 import { entriesPage, entryRuns, hookName, siteEntries, standingEntries } from "../kernel/site-standing.ts";
 import { approvalSeen, approvalView, standsFor } from "../kernel/standing.ts";
@@ -45,7 +45,7 @@ import { CHANGES_TIME, siteTimeOps, type SiteTime } from "./site-time.ts";
 import { siteVisitorOps, type SiteBlocks } from "./site-visitors.ts";
 import type { UploadBucket } from "../shared/site-router.ts";
 import {
-  ActiveConfigSchema,
+  RECIPE_ACTIVE_FIELDS,
   DEFAULT_LIST_LIMIT,
   FIELD_PATTERN,
   HOOK_NAME_PATTERN,
@@ -392,7 +392,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and secrets.read of each secret that it reads; an op button needs use on its card.",
         input: Schema.Struct({
           cardId: CardIdSchema,
-          active: Schema.optionalKey(ActiveConfigSchema),
+          active: Schema.optionalKey(Schema.Struct(RECIPE_ACTIVE_FIELDS)),
           again: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
         }).check(
           Schema.makeFilter(({ active, again }) =>
@@ -455,7 +455,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
                   card,
                   next,
                   rests,
-                  nameOf(graph, memberId),
+                  publicName(graph, memberId),
                   names,
                   lines(names, titled),
                 ),

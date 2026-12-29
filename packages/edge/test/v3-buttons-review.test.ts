@@ -91,10 +91,7 @@ const approve = async (f: Fixture, way: Way, askId: string | undefined, duration
   const yes = { answer: "approve", duration, targetScope: "card", opScope: "op" };
   expect(await f.op("jo", "ask.answer", { askId, ...yes })).toMatchObject({ ok: true });
 };
-const pageOf = async (f: Fixture, way: Way, askId: string) => {
-  if (way === "several") return (await f.view("jo", askId))!;
-  return (await f.page("jo", askId)).json<{ ran?: string; why?: string }>();
-};
+const pageOf = async (f: Fixture, askId: string) => (await f.view("jo", askId))!;
 /** The approval is there, and kitshn stopped before it started anything. */
 const approvedOnly = async (f: Fixture, way: Way, askId: string | undefined) => {
   vi.spyOn(f.site() as unknown as { restartRuns(): void }, "restartRuns").mockImplementation(() => {});
@@ -154,7 +151,7 @@ for (const way of WAYS)
         }
         await approve(f, way, asked.askId);
         await f.settle();
-        const page = await pageOf(f, way, asked.askId!);
+        const page = await pageOf(f, asked.askId!);
         f.sites.wait = null;
         f.sites.gone = f.sites.offline = false;
         f.advance(60_000);
@@ -171,10 +168,11 @@ for (const way of WAYS)
       f.sites.wait.catch(() => {});
       await approve(f, way, askId);
       await f.settle();
-      const lost = await pageOf(f, way, askId!);
+      const lost = await pageOf(f, askId!);
       f.advance(HOUR);
       await f.settle();
-      expect(f.sites.calls).toHaveLength(1);
+      // The nightly backup can come in this hour.
+      expect(f.sites.calls.filter((name) => name !== "backup")).toHaveLength(1);
       expect(lost.ran).toBe("unsure");
     });
     scenario("keeps no value of a variable", async (f) => {
@@ -207,7 +205,7 @@ for (const way of WAYS)
       });
       f.changed();
       const { askId } = await prepared(f).submit();
-      const page = JSON.stringify(await pageOf(f, way, askId!));
+      const page = JSON.stringify(await pageOf(f, askId!));
       expect(page.replace(/"rows":.*/, "")).toMatch(/Olga (set|made)|set up by Olga/);
     });
     scenario("somebody else who knows the ID reads, starts and ends nothing", async (f) => {
@@ -354,7 +352,7 @@ for (const way of WAYS) {
     await approve(f, way, askId);
     await f.settle();
     expect(stored()).not.toContain("only-for-this-press");
-    expect(await pageOf(f, way, askId!)).toMatchObject({ ran: "well" });
+    expect(await pageOf(f, askId!)).toMatchObject({ ran: "well" });
   });
   scenario(`${way}: a press with a variable starts from its page, once`, async (f) => {
     const done = { code: 0, signal: null, stdout: "", stderr: "", truncated: false };

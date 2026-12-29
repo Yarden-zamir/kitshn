@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { PlanBoundary } from "./lib/PlanBoundary.tsx";
 import { AskApp } from "./ask/AskApp.tsx";
 import { animatePresses } from "./lib/press.ts";
-import { httpSource, type AskSource } from "./ask/source.ts";
+import { httpSource, keptAsRequest, type AskSource } from "./ask/source.ts";
 import { OpenPrompt } from "./primitives/OpenPrompt.tsx";
 import { ReloadPrompt } from "./primitives/ReloadPrompt.tsx";
 import "./styles/tokens.css";
@@ -39,16 +39,35 @@ const start = async () => {
     );
     return;
   }
+  if (fromPath?.startsWith("oauth-")) {
+    const id = fromPath.slice("oauth-".length);
+    const AppConsent = lazy(() => import("./ask/AppConsent.tsx"));
+    const source = demo ? (await import("./ask/demo-apps.ts")).demoApps() : undefined;
+    createRoot(root).render(
+      <PlanBoundary>
+        <Suspense fallback={<p className="ask-note">Loading app access…</p>}>
+          <ReloadPrompt />
+          <OpenPrompt />
+          <AppConsent requestId={id} {...(source && { source })} />
+        </Suspense>
+      </PlanBoundary>,
+    );
+    return;
+  }
   const source: AskSource = demo ? (await import("./ask/demo.ts")).demoSource() : httpSource;
   const requests = demo ? (await import("./ask/demo-requests.ts")).demoRequests() : null;
   const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "ask-deploy" : null) as AskId | null;
+  // An older link says it itself. Every other one is the same address, whichever way the request asks.
+  const several =
+    new URLSearchParams(location.search).get("request") === "1" ||
+    (askId !== null && !demo && (await keptAsRequest(askId)));
   createRoot(root).render(
     <PlanBoundary>
       <ReloadPrompt />
       <OpenPrompt />
       {askId === null ? (
         <p className="ask-note">This link has no request.</p>
-      ) : new URLSearchParams(location.search).get("request") === "1" ? (
+      ) : several ? (
         <main className="ask">
           <Suspense fallback={<p className="ask-note">Loading request…</p>}>
             {requests ? <RequestInbox source={requests} opened={askId} /> : <MobileInbox opened={askId} />}

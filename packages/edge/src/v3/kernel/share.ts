@@ -51,7 +51,7 @@ import {
 import { canText } from "./asks.ts";
 import { cardTitle, combinedRequirements } from "./graph.ts";
 import type { Writer } from "./changes.ts";
-import { canAnswer, mapHolders } from "./person-gate.ts";
+import { canAnswer, isPerson, mapHolders } from "./person-gate.ts";
 import { recipientProblem, recipientWriter } from "./suggest.ts";
 import { deployWireId } from "./preview-access.ts";
 
@@ -145,44 +145,65 @@ export interface RecipientView {
   readonly address: string | null;
   /** The name of the Member, never the address of a new guest. */
   readonly name: string | null;
-  readonly state: "new-guest" | "guest" | "member";
+  /** `unknown`: this reader may not see who has the address, or whether anybody does. */
+  readonly state: "new-guest" | "guest" | "member" | "unknown";
   readonly notes: readonly AddressNote[];
 }
 
-/** Who gets the share, for readers who may see every Member: an approver, or the holder of the whole map. */
-export const recipientViews = (graph: Graph, share: Share): RecipientView[] =>
-  share.who.map((who) => {
+/** `shownGraph` took the addresses out of this map. */
+const addressesHidden = (graph: Graph) =>
+  [...graph.members.values()].some(
+    (member) => member.kind === "leaf" && member.verifier === "person" && member.externalId === "",
+  );
+
+/** Who gets the share, for an approver or the holder of the whole map. */
+export const recipientViews = (graph: Graph, share: Share): RecipientView[] => {
+  const hidden = addressesHidden(graph);
+  return share.who.map((who) => {
     const id = holderOf(graph, who);
     const member = id === null ? undefined : graph.members.get(id);
     const address =
       "create" in who
         ? normalAddress(who.create.externalId)
-        : member?.kind === "leaf" && member.verifier === "person"
+        : member?.kind === "leaf" && member.verifier === "person" && member.externalId !== ""
           ? member.externalId
           : null;
     return {
       address,
       name: member?.name ?? id,
-      state: id === null ? "new-guest" : isGuest(member) ? "guest" : "member",
+      state: id === null ? (hidden ? "unknown" : "new-guest") : isGuest(member) ? "guest" : "member",
       notes:
         id === null && address !== null ? addressNotes(address, addressesOf(graph.members.values())) : [],
     };
   });
+};
 
 const targetName = (graph: Graph, share: Share) =>
   share.targetKind === "room"
     ? (graph.rooms.get(share.targetId)?.name ?? share.targetId)
     : cardTitle(graph.cards.get(share.targetId) ?? { id: share.targetId, name: "" });
 
-/** What the approver reads. The addresses stand whole, and the warnings come from the full map. */
-export function shareEffects(graph: Graph, share: Share, sees: Sees) {
+export const STARTS_WITH_CALL =
+  "This access does not start with your approval. It starts when the caller sends the call again, once.";
+
+/**
+ * What the approver reads. The addresses stand whole, and the warnings come from the full map. `applies`: the approval
+ * makes the Wires itself.
+ */
+export function shareEffects(graph: Graph, share: Share, sees: Sees, applies: boolean) {
   const views = recipientViews(graph, share);
   const labels = views.map((view) => showValue(view.address ?? view.name));
   const headline = `${labels.join(", ")} ${canText(graph, shareGrant(share))}.`;
   const lines: AskLine[] = [line.change(headline)];
   for (const [index, view] of views.entries()) {
     const label = labels[index]!;
-    if (view.state === "new-guest")
+    if (view.state === "unknown")
+      lines.push(
+        line.change(
+          `${label} gets this access. Whoever is not here yet becomes a guest, who gets only what is shared with them.`,
+        ),
+      );
+    else if (view.state === "new-guest")
       lines.push(
         line.change(
           `${label} is new here. They become a guest, who gets only what is shared with them and leaves with their last share.`,
@@ -206,7 +227,7 @@ export function shareEffects(graph: Graph, share: Share, sees: Sees) {
     const machine = machineLine(graph, id, sees);
     if (machine !== null) lines.push(machine);
   }
-  lines.push(line.change("Approval permits this share once."));
+  if (!applies) lines.push(line.change(STARTS_WITH_CALL));
   return { headline, lines, gained: share.who.map(() => ({ endsAt: share.endsAt })) };
 }
 
@@ -222,7 +243,7 @@ export function shareVerdict(
   graph: Graph,
   { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
   requirements: readonly Requirement[],
-  share: Share,
+  gives: WireGrant,
   now: number,
 ): Run | AskVerdict | Refuse {
   const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
@@ -232,7 +253,7 @@ export function shareVerdict(
     // The plain rule sees no help in a passkey when it still leaves the right to create people missing.
     if (!verdict.missing.every(({ requirement }) => isEnrollment(requirement)))
       return !passkey &&
-        shareVerdict(graph, { caller, passkey: true }, requirements, share, now).verdict !== "refuse"
+        shareVerdict(graph, { caller, passkey: true }, requirements, gives, now).verdict !== "refuse"
         ? { ...verdict, passkeyHelps: true }
         : verdict;
   }
@@ -245,15 +266,17 @@ export function shareVerdict(
           now,
         );
   const asking = others.verdict === "ask" ? others.pending : [];
-  const ask = { caller, passkey, requestedWire: shareGrant(share) };
+  const ask = { caller, passkey, requestedWire: gives };
   const answers = (approverId: MemberId) =>
     canAnswer(graph, leavesOf(graph, approverId), { ...ask, approverId }, [requirements], now);
   const named = (asking[0]?.approvers ?? []).filter((who) =>
     asking.every((entry) => entry.approvers.includes(who)),
   );
-  const [first] = [named, mapHolders(graph, now)]
-    .map((group) => group.filter(answers))
-    .filter(({ length }) => length > 0);
+  // An agent can control everything too, but a person has to say yes for somebody whom no share names.
+  const owners = mapHolders(graph, now).filter((id) =>
+    [...leavesOf(graph, id)].some((leaf) => isPerson(graph, leaf)),
+  );
+  const [first] = [named, owners].map((group) => group.filter(answers)).filter(({ length }) => length > 0);
   const missing = verdict.verdict === "refuse" ? verdict.missing.map(({ requirement }) => requirement) : [];
   const open = [...asking.map(({ requirement }) => requirement), ...missing];
   if (first === undefined)
@@ -330,6 +353,8 @@ export function writeShare(
   graph: Graph,
   share: Share,
   { host, key }: { readonly host: string | null; readonly key: Uint8Array },
+  /** Whether the caller may read the address of this Member. An address that the call named is theirs already. */
+  readsAddress: (id: MemberId) => boolean,
 ): Omit<Shared, "changeId"> {
   const recipient = recipientWriter(sql, writer, graph, key);
   // One person can be in a share twice, by address and by Member.
@@ -351,7 +376,7 @@ export function writeShare(
     const address =
       "create" in who
         ? normalAddress(who.create.externalId)
-        : member?.kind === "leaf" && member.verifier === "person"
+        : member?.kind === "leaf" && member.verifier === "person" && readsAddress(memberId)
           ? member.externalId
           : null;
     const invitation =

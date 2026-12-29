@@ -1,6 +1,8 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
 // "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
+import { MAX_SMALL_BODY_BYTES } from "@kitshn/core/client";
+import { readLimited } from "../shared/read-limited.ts";
 import {
   BUILT_IN_ISSUE_KINDS,
   ISSUE_KIND_PATTERN,
@@ -29,27 +31,39 @@ import {
   isMachineCard,
   targetKey,
   wantWords,
+  base64url,
+  unbase64url,
+  QUIET_HOURS,
+  jobExecution,
+  isPlaceCard,
 } from "@kitshn/core";
+import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
+import { goneApp } from "../oauth/connections.ts";
 import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
 import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
-import { askedAudience, askTarget, decodeSpec } from "./asks.ts";
+import { askedAudience, askTarget, decodeSpec, typedFor } from "./asks.ts";
+import { sha256Hex } from "../shared/sha256.ts";
 import { answerableAsks } from "./ask-state.ts";
+import { notChecked } from "./commit-checks.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { changeDetail, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
+import { changeDetail, goneNames, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
+import { shownGraph, shownText } from "./shown-members.ts";
 import { placeMachines } from "./connect.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
+import { Quiet, quietHours, ringing, timesSaid, type Thing, type Told } from "./quiet.ts";
+import type { LibraryItem } from "../shared/reads.ts";
 import { READ_MAP, canReadState, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
-import { seesCard } from "./stats.ts";
+import { cardIssuesOf, seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
 
 /** Whether a daemon of a place is connected now, and the version that it reported. */
@@ -75,9 +89,16 @@ export interface ParityContext {
 /** Reads answer bare JSON, like `/api/state`; actions answer `{ ok, data }`, like `PUT /api/layout`. */
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
 
-export async function readBody<S extends Schema.Decoder<unknown>>(request: Request, schema: S) {
+/** A small JSON body. None: it does not fit `schema` or passes `max`. */
+export async function readBody<S extends Schema.Decoder<unknown>>(
+  request: Request,
+  schema: S,
+  max = MAX_SMALL_BODY_BYTES,
+) {
   try {
-    return Schema.decodeUnknownOption(schema)(await request.json());
+    const bytes = await readLimited(request.body, max);
+    if (bytes === null) return Option.none();
+    return Schema.decodeUnknownOption(schema)(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
     return Option.none();
   }
@@ -123,12 +144,14 @@ export async function parityRoute(request: Request, path: string, context: Parit
       ...context,
       requests: context.requests?.() ?? null,
       includeChanges: holdsTopRoom(context.graph, context.viewer, "change.read", context.now),
+      shown: shownGraph(context.graph, context.viewer, context.now),
       reader: jobReader(context.graph, context.viewer, context.now),
     });
   if (path === "/api/jobs" && method === "GET") return jobs(request, context);
   if (path.startsWith(RUN_PREFIX) && method === "GET") return runOf(path.slice(RUN_PREFIX.length), context);
   if (path === "/api/notifications" && method === "GET") return notifications(context);
   if (path === "/api/notifications/mute" && method === "POST") return mute(request, context);
+  if (path === "/api/notifications/quiet" && method === "POST") return quiet(request, context);
   if (path === "/api/push" && method === "GET") return pushDevices(context);
   if (path === "/api/push/subscribe" && method === "POST") return subscribe(request, context);
   if (path.startsWith(PUSH_DELETE_PREFIX) && method === "DELETE")
@@ -164,7 +187,13 @@ function changes(request: Request, context: ParityContext): Response {
     .exec<{ id: number }>("SELECT id FROM changes ORDER BY id DESC LIMIT 1")
     .toArray();
   const after = cardId === null ? 0 : Math.min(before ?? Infinity, (newest?.id ?? 0) + 1) - HISTORY_LOOKS;
-  const rows = changeRows(context.sql, context.graph, { before, after, cardId, limit });
+  const rows = changeRows(context.sql, shownGraph(context.graph, context.viewer, context.now), {
+    before,
+    after,
+    cardId,
+    limit,
+    text: (text) => shownText(context.graph, text, context.viewer, context.now),
+  });
   const last = rows.at(-1);
   const older =
     after > 0 && context.sql.exec("SELECT 1 FROM changes WHERE id < ? LIMIT 1", after).toArray().length > 0;
@@ -188,6 +217,7 @@ export function changeRows(
     readonly after?: number;
     readonly cardId: string | null;
     readonly limit: number;
+    readonly text: (text: string) => string;
   },
 ) {
   const { before, after = 0, cardId, limit } = filter;
@@ -225,8 +255,8 @@ export function changeRows(
     id: String(row.id),
     at: row.at,
     member: row.member,
-    memberName: nameOf(graph, row.member),
-    summary: row.summary,
+    memberName: goneApp(sql, graph, row.member) ?? nameOf(graph, row.member),
+    summary: filter.text(row.summary),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy: row.undone_by === null ? null : String(row.undone_by),
   }));
@@ -250,10 +280,15 @@ function jobs(request: Request, context: ParityContext): Response {
       limit,
     )
     .toArray();
+  const { sql, graph, viewer, now } = context;
+  const shown = shownGraph(graph, viewer, now);
+  const gone = goneNames(sql, graph, viewer, now, holdsTopRoom(graph, viewer, "change.read", now));
   return Response.json({
     jobs: ids.flatMap(({ id }) => {
       const job = store.getJob(context.sql, id);
-      return job === null ? [] : [{ ...job, callerName: nameOf(context.graph, job.caller) }];
+      return job === null
+        ? []
+        : [{ ...job, callerName: shown.members.get(job.caller as MemberId)?.name ?? gone(job.caller) }];
     }),
   });
 }
@@ -397,6 +432,7 @@ function notifications(context: ParityContext): Response {
   const mutes = activeMutes(readMutes(sql, viewer), now);
   const muted = (kind: NotificationKind) => mutes[kind] !== undefined;
   const reach = reachableCards(context);
+  const shown = shownGraph(graph, viewer, now);
   const failed = sql
     .exec<{ id: string }>(
       `SELECT id FROM jobs WHERE state = 'failed' AND created_at > ? AND ${SHOWN_JOB}
@@ -422,7 +458,7 @@ function notifications(context: ParityContext): Response {
       kind: "ask",
       id: `ask:${ask.id}`,
       at: ask.createdAt,
-      title: askTitle(graph, ask, askTargetName(graph, ask, viewer, now)),
+      title: askTitle(shown, ask, askTargetName(graph, ask, viewer, now)),
       askId: ask.id,
       muted: muted("ask"),
     })),
@@ -438,7 +474,7 @@ function notifications(context: ParityContext): Response {
   ];
   // States that hold now first, then the newest events.
   events.sort((a, b) => (b.at ?? Number.MAX_SAFE_INTEGER) - (a.at ?? Number.MAX_SAFE_INTEGER));
-  return Response.json({ events, mutes });
+  return Response.json({ events, mutes, quietHours: quietHours(sql, viewer) });
 }
 
 async function mute(request: Request, context: ParityContext): Promise<Response> {
@@ -466,6 +502,18 @@ async function mute(request: Request, context: ParityContext): Promise<Response>
   store.putMeta(context.sql, mutesKey(context.viewer), JSON.stringify(storedMutes));
   const mutes = Object.fromEntries(Object.entries(storedMutes).filter(([k]) => isMuteKey(k)));
   return ok({ mutes });
+}
+
+const QuietInput = Schema.Struct({ hours: Schema.Literals(QUIET_HOURS) });
+/** After how long the same thing rings this person again (`notifications/quiet`). */
+async function quiet(request: Request, { sql, viewer, now }: ParityContext): Promise<Response> {
+  const input = await readBody(request, QuietInput);
+  if (Option.isNone(input))
+    return error(400, "invalid", `Send { hours: ${QUIET_HOURS.join(" | ")} }. 0 rings each time.`);
+  const state = new Quiet(sql, now);
+  state.setHours(viewer, input.value.hours);
+  state.save();
+  return ok({ quietHours: input.value.hours });
 }
 
 // ── Web Push devices (K-1907) ───────────────────────────────────────────────
@@ -518,9 +566,6 @@ export function writeDevices(sql: SqlStorage, viewer: string, devices: readonly 
 
 export const hex = (bytes: Uint8Array) =>
   [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-export const sha256Hex = async (text: string) =>
-  hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text))));
-
 const VapidJwk = Schema.Struct({
   kty: Schema.Literal("EC"),
   crv: Schema.Literal("P-256"),
@@ -536,13 +581,7 @@ const VapidJwk = Schema.Struct({
 function vapidPublicKey(jwkText: string | null): string | null {
   if (jwkText === null) return null;
   const { x, y } = Schema.decodeUnknownSync(Schema.fromJsonString(VapidJwk))(jwkText);
-  const bytes = (text: string) =>
-    Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
-  const point = new Uint8Array([4, ...bytes(x), ...bytes(y)]);
-  return btoa(String.fromCharCode(...point))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
+  return base64url(new Uint8Array([4, ...unbase64url(x), ...unbase64url(y)]));
 }
 
 const deviceView = ({ id, endpoint, label, createdAt }: PushDevice) => ({ id, endpoint, label, createdAt });
@@ -634,23 +673,25 @@ const PUSH_INTENT_MAX = 80;
  * the call.
  */
 export function askPushes(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): PushBatch[] {
-  const { intent, text, app } = decodeSpec(ask.spec);
-  const call = clip(text, PUSH_CALL_MAX);
+  const spec = decodeSpec(ask.spec);
   const id = `ask:${ask.id}`;
-  const byName = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) =>
-    askTargetName(graph, ask, viewer, now),
+  const said = (viewer: MemberId) => {
+    const told = typedFor(graph, ask, spec, viewer, now)({ text: spec.text, intent: spec.intent });
+    const call = clip(told.text, PUSH_CALL_MAX);
+    const title = askTitle(shownGraph(graph, viewer, now), ask, askTargetName(graph, ask, viewer, now));
+    const body = told.intent === null ? call : `${call}\nThey say: ${clip(told.intent, PUSH_INTENT_MAX)}`;
+    return { title: clip(title, PUSH_TITLE_MAX), body: clip(body, PUSH_BODY_MAX) };
+  };
+  const alike = Map.groupBy(askPushTargets(sql, graph, ask, now), ({ viewer }) =>
+    JSON.stringify(said(viewer)),
   );
-  return [...byName].map(([name, targets]) => ({
+  return [...alike.values()].map((targets) => ({
     targets,
     message: {
       id,
       // A newer request for the same app takes the place of the older one, also on a phone.
-      tag: app === undefined ? id : `ask:${app}`,
-      title: clip(askTitle(graph, ask, name), PUSH_TITLE_MAX),
-      body: clip(
-        intent === null ? call : `${call}\nThey say: ${clip(intent, PUSH_INTENT_MAX)}`,
-        PUSH_BODY_MAX,
-      ),
+      tag: spec.app === undefined ? id : `ask:${spec.app}`,
+      ...said(targets[0]!.viewer),
       path: `/ask/${encodeURIComponent(ask.id)}`,
     },
   }));
@@ -692,6 +733,8 @@ export interface PushBatch {
     readonly title: string;
     readonly body: string;
     readonly path: string;
+    /** It rings also where the last push with this tag still shows. */
+    readonly renotify?: true;
   };
 }
 
@@ -722,6 +765,65 @@ export function notifyTargets(
   const viewer = notifiedMember(graph, caller);
   if (viewer === null || activeMutes(readMutes(sql, viewer), now).job !== undefined) return [];
   return readDevices(sql, viewer).map((device) => ({ viewer, device }));
+}
+
+/** The same failure again: this kind of Job of this card or machine, and for an Action the same one. */
+export const failedThing = ({ kind, cardId, placeId, summary }: store.Job): string =>
+  `failed:${kind}:${cardId ?? placeId ?? ""}${kind === "action" ? `:${summary ?? ""}` : ""}`;
+
+/**
+ * Whether this person waits for exactly this Job: they asked to hear of its end, or started it themselves. A run that a
+ * schedule or an event starts repeats by itself, also when its Action says `on-fail`.
+ */
+export function waitsForJob(graph: Graph, job: store.Job, viewer: MemberId): boolean {
+  if (jobExecution(job).origin !== "request") return false;
+  if (notifyOf(job) !== "never" && notifiedMember(graph, job.caller as MemberId) === viewer) return true;
+  const member = graph.members.get(viewer);
+  return job.caller === viewer && member?.kind === "leaf" && member.verifier === "person";
+}
+
+/** The pushes of a failed Job. Whoever waits for exactly this one hears of it in any case. */
+export function failedJobPushes(
+  sql: SqlStorage,
+  graph: Graph,
+  job: store.Job,
+  quiet: Quiet,
+  now: number,
+): PushBatch[] {
+  const about = failedThing(job);
+  return jobPushes(sql, graph, job, now).flatMap((batch) => {
+    const waits = (viewer: MemberId) => waitsForJob(graph, job, viewer);
+    const theirs = batch.targets.filter(({ viewer }) => waits(viewer));
+    const others = { targets: batch.targets.filter(({ viewer }) => !waits(viewer)) };
+    return [
+      ...(theirs.length > 0 ? [{ ...batch, targets: theirs }] : []),
+      ...ringing({ ...others, message: { ...batch.message, id: about, tag: about } }, now, (viewer) =>
+        quiet.happened({ viewer, about, job: job.id }),
+      ),
+    ];
+  });
+}
+
+/**
+ * The newest Job that would fail in the same way, if it failed too. null: the last one went well. Of two Jobs of one
+ * millisecond the later row is the newer one: an ID is random, so it says nothing about time.
+ */
+export function failsStill(sql: SqlStorage, jobId: string): store.Job | null {
+  const job = store.getJob(sql, jobId);
+  if (job === null) return null;
+  const last = sql
+    .exec<{ id: string }>(
+      `SELECT id FROM jobs WHERE card_id IS ? AND kind = ? AND (kind <> 'action' OR summary IS ?)
+       AND ended_at IS NOT NULL AND (card_id IS NOT NULL OR place_id IS ?)
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      job.cardId,
+      job.kind,
+      job.summary,
+      job.placeId,
+    )
+    .toArray()[0];
+  const newest = last === undefined ? job : store.getJob(sql, last.id);
+  return newest !== null && FAILED_JOB_STATES.has(newest.state) ? newest : null;
 }
 
 /**
@@ -794,7 +896,7 @@ export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: n
 
 /**
  * The push of an Action that started failing (`recordHealth`), to the devices of the Member who defined it, unless that
- * Member muted Jobs. With a `jobId`, it takes the tag of that Job so it replaces that Job's own push on a device.
+ * Member muted Jobs. The tag names the Action, so a later push of it replaces this one.
  * K-1907: the message holds the titles only, never the error, the URL or any output.
  */
 export function actionFailingPush(
@@ -803,7 +905,6 @@ export function actionFailingPush(
   card: Card,
   actionTitle: string,
   owner: MemberId,
-  jobId: string | null,
   actionName: string,
   now: number,
 ): PushBatch | null {
@@ -811,7 +912,7 @@ export function actionFailingPush(
   const targets = readDevices(sql, owner).map((device) => ({ viewer: owner, device }));
   if (targets.length === 0) return null;
   const on = seesCard(graph, owner, card.id, now) ? ` on ${cardTitle(card)}` : "";
-  const id = jobId === null ? `action:${card.id}:${actionName}` : `job:${jobId}`;
+  const id = `action:${card.id}:${actionName}`;
   return {
     targets,
     message: {
@@ -870,7 +971,7 @@ function repoPush(
   );
   if (targets.length === 0) return null;
   const id = `delivery:${deliveryId}`;
-  const title = `${name} of ${cardTitle(card)} ${state === "succeeded" ? "passed" : "failed"}`;
+  const title = `${name} of ${cardTitle(card)} ${state === "succeeded" ? "passed" : notChecked(sql, deliveryId) ? "was not checked" : "failed"}`;
   return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" } };
 }
 
@@ -897,7 +998,8 @@ export function deliveryPush(
   const card = graph.cards.get(ended.subject);
   const on = card !== undefined && seesCard(graph, owner, card.id, now) ? ` on ${cardTitle(card)}` : "";
   const id = `delivery:${ended.deliveryId}`;
-  const how = ended.state === "succeeded" ? "ran" : "failed";
+  const how =
+    ended.state === "succeeded" ? "ran" : notChecked(sql, ended.deliveryId) ? "did not run" : "failed";
   return {
     targets,
     message: {
@@ -910,13 +1012,45 @@ export function deliveryPush(
   };
 }
 
-/** The push of a machine that stayed offline, to the people who reach its place card. A tap opens the map. */
-export function machinePush(sql: SqlStorage, graph: Graph, place: Card, now: number): PushBatch {
-  const id = `machine:${place.id}`;
-  return {
-    targets: reachPushTargets(sql, graph, "machine", now, (reach) => reach.has(place.id)),
-    message: { id, tag: id, title: clip(offlineTitle(place), PUSH_TITLE_MAX), body: "", path: "/" },
-  };
+/**
+ * The pushes of machines that are offline, one for each person: all those that they see and that ring them now. `told`:
+ * null for a machine that stays quiet for this person. A tap opens the map.
+ */
+export function machinePushes(
+  sql: SqlStorage,
+  graph: Graph,
+  places: readonly Card[],
+  now: number,
+  told: (viewer: MemberId, placeId: CardId) => Told | null,
+  still = false,
+): PushBatch[] {
+  const people = new Map<MemberId, { devices: PushDeviceTarget[]; seen: Card[] }>();
+  for (const place of places)
+    for (const target of reachPushTargets(sql, graph, "machine", now, (reach) => reach.has(place.id))) {
+      const person = people.get(target.viewer) ?? { devices: [], seen: [] };
+      if (!person.devices.some(({ device }) => device.id === target.device.id)) person.devices.push(target);
+      if (person.seen.at(-1) !== place) person.seen.push(place);
+      people.set(target.viewer, person);
+    }
+  const offline = still ? "still offline" : "offline";
+  return [...people].flatMap(([viewer, { devices, seen }]) => {
+    const ring = seen.flatMap((place) => {
+      const said = told(viewer, place.id);
+      return said === null ? [] : [{ place, times: timesSaid(said, now) }];
+    });
+    const [first] = ring;
+    if (first === undefined) return [];
+    const [id, title, body] =
+      ring.length === 1
+        ? [`machine:${first.place.id}`, `${cardTitle(first.place)} is ${offline}`, first.times]
+        : [
+            "machines",
+            `${ring.length} machines are ${offline}`,
+            ring.map(({ place, times }) => cardTitle(place) + (times === "" ? "" : ` (${times})`)).join(", "),
+          ];
+    const message = { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: clip(body, PUSH_BODY_MAX) };
+    return [{ targets: devices, message: { ...message, path: "/", renotify: true as const } }];
+  });
 }
 
 // ── Card issues (K-1907) ────────────────────────────────────────────────────
@@ -989,41 +1123,131 @@ export type SendPushBatch = (
   options: { readonly urgency: "normal" | "high"; readonly event: string },
 ) => Promise<unknown>;
 
-/** Cap Web Push batches per issue report and total target subrequests per message (K-406). */
-export const MAX_ISSUE_PUSH_BATCHES = 8;
+/** The most devices that hear of one report of issues (K-406). */
 export const MAX_ISSUE_PUSH_TARGETS = 40;
 
+const issueRank = ({ severity }: Pick<CardIssue, "severity">) => (severity === "critical" ? 1 : 0);
 /**
- * Pushes the issues of a card that show for the first time (`added` of `recordCardIssue` or `syncCardIssues`). A muted
- * issue pushes to no one who muted it. A critical issue goes with high urgency. Returns the batches that it sent.
+ * The pushes of the issues that show for the first time (`added` of `recordCardIssue` or `syncCardIssues`), to those whom
+ * they ring now. One that becomes critical rings at once. A muted issue pushes to no one who muted it.
  */
-export async function notifyCardIssues(
+export function issuePushes(
   sql: SqlStorage,
   graph: Graph,
-  cardId: CardId,
-  added: readonly CardIssue[],
+  entries: readonly { readonly cardId: CardId; readonly added: readonly CardIssue[] }[],
+  quiet: Quiet,
   now: number,
-  send: SendPushBatch,
-  budget: { remaining: number } = { remaining: MAX_ISSUE_PUSH_TARGETS },
-): Promise<number> {
-  let sent = 0;
-  for (const issue of added) {
-    if (sent >= MAX_ISSUE_PUSH_BATCHES || budget.remaining <= 0) break;
-    const batch = cardIssuePush(sql, graph, cardId, issue, now);
-    if (batch === null) continue;
-    const targets = batch.targets.slice(0, budget.remaining);
-    if (targets.length === 0) break;
-    budget.remaining -= targets.length;
-    await send(
-      { ...batch, targets },
-      {
-        urgency: issue.severity === "critical" ? "high" : "normal",
-        event: batch.message.tag,
-      },
-    );
-    sent += 1;
+): { readonly batch: PushBatch; readonly urgency: "normal" | "high" }[] {
+  let left = MAX_ISSUE_PUSH_TARGETS;
+  return entries.flatMap(({ cardId, added }) =>
+    added.flatMap((issue) => {
+      const batch = left > 0 ? cardIssuePush(sql, graph, cardId, issue, now) : null;
+      if (batch === null) return [];
+      const about = batch.message.tag;
+      const again = clip(`An issue on ${cardTitle(graph.cards.get(cardId)!)} is back`, PUSH_TITLE_MAX);
+      const rings = ringing(
+        { ...batch, targets: batch.targets.slice(0, left) },
+        now,
+        (viewer) => quiet.happened({ viewer, about }, issueRank(issue)),
+        again,
+      );
+      left -= rings.reduce((sum, { targets }) => sum + targets.length, 0);
+      return rings.map((ring) => ({
+        batch: ring,
+        urgency: issueRank(issue) > 0 ? ("high" as const) : ("normal" as const),
+      }));
+    }),
+  );
+}
+
+/**
+ * The reminders of what is still bad at the end of its quiet time, one for each person and thing. What is good again
+ * rings nobody. `offline`: whether the machine is offline now.
+ */
+export function reminders(
+  sql: SqlStorage,
+  graph: Graph,
+  quiet: Quiet,
+  now: number,
+  offline: (placeId: CardId) => boolean,
+): PushBatch[] {
+  const ended = quiet.ended();
+  const heard = new Set<Thing>();
+  const told = (thing: Thing | undefined) => {
+    if (thing === undefined) return null;
+    heard.add(thing);
+    return quiet.still(thing);
+  };
+  const machines = ended.filter(({ about }) => about.startsWith("machine:"));
+  const places = [...new Set(machines.map(({ about }) => about.slice("machine:".length) as CardId))].flatMap(
+    (id) => {
+      const place = graph.cards.get(id);
+      return place !== undefined && isPlaceCard(place) && offline(id) ? [place] : [];
+    },
+  );
+  const rings = machinePushes(
+    sql,
+    graph,
+    places,
+    now,
+    (viewer, id) => told(machines.find((each) => each.viewer === viewer && each.about === `machine:${id}`)),
+    true,
+  );
+  for (const thing of ended) {
+    const { viewer, about, job } = thing;
+    const [batch, title] = stillBad(sql, graph, about, job, viewer, now) ?? [];
+    if (batch === undefined || title === undefined) continue;
+    const mine = { ...batch, targets: batch.targets.filter((target) => target.viewer === viewer) };
+    const message = { ...mine.message, title: clip(title, PUSH_TITLE_MAX) };
+    rings.push(...ringing({ ...mine, message }, now, () => told(thing)));
   }
-  return sent;
+  for (const thing of ended) if (!heard.has(thing)) quiet.good(thing);
+  return rings;
+}
+
+/** The push of a thing that is still bad, with what its reminder says. Machines have their own. */
+function stillBad(
+  sql: SqlStorage,
+  graph: Graph,
+  about: string,
+  jobId: string | undefined,
+  viewer: MemberId,
+  now: number,
+): readonly [PushBatch, string] | null {
+  const last = about.lastIndexOf(":");
+  const name = about.slice(last + 1);
+  const cardOf = (type: string) => graph.cards.get(about.slice(type.length, last) as CardId);
+  if (jobId !== undefined) {
+    const job = failsStill(sql, jobId);
+    const batch =
+      job && jobPushes(sql, graph, job, now).find(({ targets }) => targets.some((t) => t.viewer === viewer));
+    return batch ? [batch, batch.message.title.replace(/ (failed|got lost)$/, " still fails")] : null;
+  }
+  if (about.startsWith("issue:")) {
+    const card = cardOf("issue:");
+    const issue = card && cardIssuesOf(sql, graph, [card])[card.id]?.find(({ kind }) => kind === name);
+    const batch = card && issue ? cardIssuePush(sql, graph, card.id, issue, now) : null;
+    return batch && card ? [batch, `An issue on ${cardTitle(card)} is still there`] : null;
+  }
+  if (about.startsWith("action:")) {
+    const card = cardOf("action:");
+    const action = card && capabilityConfig(card, "actions")?.[name];
+    const failing =
+      card &&
+      sql
+        .exec(
+          "SELECT 1 FROM action_schedules WHERE card_id = ? AND action_name = ? AND last_status = 'failing'",
+          card.id,
+          name,
+        )
+        .toArray().length > 0;
+    const batch =
+      card && failing && isRecord(action) && typeof action["title"] === "string"
+        ? actionFailingPush(sql, graph, card, action["title"], viewer, name, now)
+        : null;
+    return batch ? [batch, batch.message.title.replace(/ is failing$/, " still fails")] : null;
+  }
+  return null;
 }
 
 /**
@@ -1104,10 +1328,15 @@ export function noteMachineOffline(sql: SqlStorage, placeId: CardId, now: number
   store.putMeta(sql, OFFLINE_SINCE_KEY, JSON.stringify({ ...readOfflineSince(sql), [placeId]: now }));
 }
 
-/** The time when the first waiting place ends its grace time; null when none waits. */
+/** So long the first machine waits for others that went offline right after it, so that they make one push. */
+export const OFFLINE_TOGETHER_MS = 3 * 60 * 1000;
+
+/** When the first waiting place, and those that went right after it, end their grace time; null when none waits. */
 export function nextOfflineDue(sql: SqlStorage): number | null {
   const times = Object.values(readOfflineSince(sql));
-  return times.length === 0 ? null : Math.min(...times) + MACHINE_OFFLINE_GRACE_MS;
+  if (times.length === 0) return null;
+  const together = Math.min(...times) + OFFLINE_TOGETHER_MS;
+  return Math.max(...times.filter((since) => since <= together)) + MACHINE_OFFLINE_GRACE_MS;
 }
 
 /**
@@ -1115,17 +1344,16 @@ export function nextOfflineDue(sql: SqlStorage): number | null {
  * so one episode pushes at most once, also when the push fails.
  */
 export function takeOfflineDue(sql: SqlStorage, now: number): CardId[] {
+  const next = nextOfflineDue(sql);
+  if (next === null || now < next) return [];
   const waiting = Object.entries(readOfflineSince(sql));
-  const due = waiting.filter(([, since]) => since + MACHINE_OFFLINE_GRACE_MS <= now);
-  if (due.length > 0)
-    store.putMeta(
-      sql,
-      OFFLINE_SINCE_KEY,
-      JSON.stringify(
-        Object.fromEntries(waiting.filter(([, since]) => since + MACHINE_OFFLINE_GRACE_MS > now)),
-      ),
-    );
-  return due.map(([placeId]) => placeId as CardId);
+  const ended = ([, since]: readonly [string, number]) => since + MACHINE_OFFLINE_GRACE_MS <= now;
+  store.putMeta(
+    sql,
+    OFFLINE_SINCE_KEY,
+    JSON.stringify(Object.fromEntries(waiting.filter((each) => !ended(each)))),
+  );
+  return waiting.filter(ended).map(([placeId]) => placeId as CardId);
 }
 
 /** Removes one device that the push service no longer takes (404 or 410). */
@@ -1262,7 +1490,7 @@ const LibraryBody = Schema.Struct({
 function library(context: ParityContext): Response {
   const items = reachableCards(context)
     .filter((card) => workloadDriver(card) === "site")
-    .map((card) => {
+    .map((card): LibraryItem => {
       const body = Option.getOrElse(
         Schema.decodeUnknownOption(LibraryBody)(capabilityConfig(card, "workload")),
         () => ({}),

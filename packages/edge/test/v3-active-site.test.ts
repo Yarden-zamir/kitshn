@@ -3,7 +3,7 @@ import { drainSubmissions, nextSubmission, type SiteSubmission } from "../src/v3
 import type { RowWrite } from "@kitshn/core/active-site";
 import { testConfig, scenarios, checkSite } from "./site-conformance.ts";
 import { listDurableObjectIds, runInDurableObject } from "cloudflare:test";
-import { KERNEL_SETS, PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { DEFAULT_VISITOR_LIMITS, KERNEL_SETS, PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { CLAIM_STALE_MS, SiteAction } from "../src/v3/kernel/site-actions.ts";
@@ -17,7 +17,6 @@ import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import {
   DEFAULT_PUBLIC_RATE_LIMIT,
   HOOK_TOTAL_FACTOR,
-  MAX_SIGNED_IN_WRITES_PER_DAY,
   personalScope,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
@@ -46,6 +45,8 @@ import type { JsonObject } from "@kitshn/core";
 /** Active Sites slice 2: `/_kitshn/*` on a site host through the production Worker, with real Access tokens. */
 
 beforeEach(() => stubAccessCerts());
+
+const PER_DAY = DEFAULT_VISITOR_LIMITS.perDay as number;
 
 /** All boards share one kitshn, and everybody in it can open a public Site, so each board has an Ana of its own. */
 const anaOf = (board: string) => `Ana of ${board}`;
@@ -140,7 +141,10 @@ async function hostAud(host: string): Promise<string> {
 async function visit(host: string, path: string, who: Who, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   if (who !== null)
-    headers.set("cookie", `CF_Authorization=${await accessToken(await hostAud(host), { email: who })}`);
+    headers.set(
+      "cookie",
+      `__Host-kitshn-login-token=${await accessToken(await hostAud(host), { email: who })}`,
+    );
   return worker.fetch(new Request(`https://${host}${path}`, { ...init, headers }), v3Env);
 }
 
@@ -310,7 +314,7 @@ describe("a plain static site", () => {
     const other = await accessToken(aud, { email: "other@example.com" });
     const open = (token: string) =>
       worker.fetch(
-        new Request("https://" + host + "/", { headers: { cookie: "CF_Authorization=" + token } }),
+        new Request("https://" + host + "/", { headers: { cookie: "__Host-kitshn-login-token=" + token } }),
         v3Env,
       );
     const checked = async (name: string, input: object) => {
@@ -993,6 +997,40 @@ describe("an Active Site hook", () => {
     expect(seen).toHaveLength(2);
   });
 
+  it("says what a preview leaves out, and not that it does not exist", async () => {
+    const leftOut = {
+      "hook:contact": { cardId: "mailer", op: "site.hook" },
+      "webhook:paid": { cardId: "mailer", op: "secrets.read.PAY" },
+      "button:send": { cardId: "mailer", op: "action.run" },
+    };
+    const { host, cardId, emails } = await board("left-out", { kv: true, leftOut } as never);
+    const stored = (change?: object) =>
+      runInDurableObject(kernel(), (_, { storage }) => {
+        const card = getCard(storage.sql, cardId)!;
+        const data = card.capabilities["data"]!;
+        if (change)
+          putCard(storage.sql, {
+            ...card,
+            capabilities: { ...card.capabilities, data: { ...data, config: { ...data.config, ...change } } },
+          } as never);
+        return data.config;
+      });
+    // Only kitshn writes it, whatever a call says.
+    expect(await stored({ leftOut })).toEqual({ kv: true });
+    for (const [path, what] of [
+      ["hook/contact", "hook contact"],
+      ["in/paid", "webhook paid"],
+      ["op/send", "button send"],
+    ]) {
+      const answer = await json(await write(host, `/_kitshn/${path}`, emails.ana, "POST", {}));
+      expect(answer.status, path).toBe(403);
+      expect(JSON.stringify(answer.body), path).toContain(
+        `This preview has no ${what}, because it belongs to another card.`,
+      );
+    }
+    expect((await write(host, "/_kitshn/hook/other", emails.ana, "POST", {})).status).toBe(404);
+  });
+
   it("guards a hook call: unknown hook, method, CSRF, sign-in, level, hop loop, body cap and Pause", async () => {
     await appCard("app-guard");
     await hookToken("app-guard");
@@ -1414,10 +1452,9 @@ describe("an Active Site hook", () => {
     const limited = await anonymous("submit", "203.0.113.1");
     expect([limited.status, limited.headers.get("retry-after")]).toEqual([429, "60"]);
     expect((await anonymous("submit", "203.0.113.2")).status).toBe(200);
-    const counts = vi.spyOn(SiteDO.prototype, "rateLimit");
-    expect((await anonymous("free", "203.0.113.1")).status).toBe(200);
-    expect(counts).not.toHaveBeenCalled();
-    counts.mockRestore();
+    // `false` turns off the limit of the hook. The Site still has its limit for visitors, for all its hooks together.
+    expect((await anonymous("free", "203.0.113.1")).status).toBe(429);
+    expect((await anonymous("free", "203.0.113.3")).status).toBe(200);
     // One /64 is one visitor; another /64 is another.
     expect((await anonymous("one", "2001:db8:1:2::1")).status).toBe(200);
     expect((await anonymous("one", "2001:db8:1:2:ffff::9")).status).toBe(429);
@@ -2362,6 +2399,11 @@ describe("Active Site uploads", () => {
       body: chunked,
     });
     expect(noLength.status).toBe(411);
+    const empty = await send(host, emails.ana, bytesOf(""));
+    expect(await json(empty)).toEqual({
+      status: 400,
+      body: { error: { code: "invalid", message: "This file is empty." } },
+    });
     await setPause("pause");
     try {
       expect((await send(host, emails.ana, bytesOf("x"))).status).toBe(503);
@@ -3078,6 +3120,70 @@ const inbound = (host: string, name: string, body: unknown, headers: Record<stri
     v3Env,
   );
 
+describe("the depth of a value", () => {
+  /** Without `JSON.stringify`, which stops at some depth itself. */
+  const text = (levels: number) => `{"m":${"[".repeat(levels - 1)}${"]".repeat(levels - 1)}}`;
+  it("is at most 100 levels on each way into a Site", async () => {
+    const { host, cardId, emails } = await board("depth", {
+      state: true,
+      kv: true,
+      collections: { notes: { rules: { create: "view" } } },
+      inbound: {
+        row: { auth: "wire", target: { kind: "collection", collection: "notes" } },
+        key: { auth: "wire", target: { kind: "kv", key: "said" } },
+      },
+    } as never);
+    const send = (path: string, method: string, body: string) =>
+      visit(host, "/_kitshn/" + path, emails.ana, {
+        method,
+        body,
+        headers: { origin: `https://${host}`, "x-kitshn-requested": "1", "content-type": "application/json" },
+      });
+    const refused = { error: { code: "invalid", message: "A value nests at most 100 levels." } };
+    for (const [path, method] of [
+      ["data/notes", "POST"],
+      ["kv/one", "PUT"],
+      ["kv/me/one", "PUT"],
+      ["state", "PUT"],
+      ["in/row", "POST"],
+      ["in/key", "POST"],
+    ] as const) {
+      expect((await send(path, method, text(100))).ok, path).toBe(true);
+      for (const levels of [101, 5000, 100_000])
+        expect(await json(await send(path, method, text(levels))), path).toEqual({
+          status: 400,
+          body: refused,
+        });
+    }
+    // Objects of a patch have their smaller limit, and all of it has this one.
+    expect((await send("state", "PATCH", text(5000))).status).toBe(400);
+    const list = await json(
+      await visit(host, "/_kitshn/data/notes?where=" + encodeURIComponent('{"m":1}'), emails.ana),
+    );
+    expect(list).toMatchObject({ status: 200, body: { rows: [] } });
+
+    const value = JSON.parse(text(101)) as unknown;
+    const problem = { ok: false, error: { code: "invalid", message: "A value nests at most 100 levels." } };
+    expect(await op("site.kv_set", { cardId, key: "one", value })).toMatchObject(problem);
+    expect(
+      await op("site.rows_mutate", { cardId, collection: "notes", action: "create", data: value }),
+    ).toMatchObject(problem);
+    const entry = { scope: "shared", key: "one", value, version: 1, updatedAt: 1, updatedBy: null };
+    expect(await op("site.import", { cardId, snapshot: { version: 1, kv: [entry] } })).toMatchObject({
+      ok: false,
+      error: { message: "kv one: A value nests at most 100 levels." },
+    });
+    // A whole call has room for a value at its limit, and not for more.
+    expect(await op("site.kv_set", { cardId, key: "one", value: JSON.parse(text(100)) })).toMatchObject({
+      ok: true,
+    });
+    expect(await op("site.kv_set", { cardId, key: "one", value: JSON.parse(text(1000)) })).toMatchObject({
+      ok: false,
+      error: { message: "The body is not JSON, or it nests deeper than 128 levels." },
+    });
+  });
+});
+
 describe("an Active Site inbound webhook", () => {
   it("takes a bearer secret from its store, writes a row with no author, and broadcasts it live", async () => {
     const vaultId = await vault({ GH_SECRET: "s3cret-token" });
@@ -3172,7 +3278,7 @@ describe("an Active Site inbound webhook", () => {
     } as never);
     const { socket, messages } = await openLive(host, null);
     const cookie = async (email: string) => ({
-      cookie: `CF_Authorization=${await accessToken(await hostAud(host), { email })}`,
+      cookie: `__Host-kitshn-login-token=${await accessToken(await hostAud(host), { email })}`,
     });
     expect(await json(await inbound(host, "last", { sha: "abc" }, await cookie(emails.ana)))).toMatchObject({
       status: 200,
@@ -3584,7 +3690,12 @@ describe("the passkey login of an Active Site (K-415)", () => {
 
   const call = (host: string, path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
     worker.fetch(new Request(`https://${host}${path}`, { redirect: "manual", ...init, headers }), v3Env);
-  const cookie = async (aud: string, email: string, name = "CF_Authorization", issuedAt?: number) => ({
+  const cookie = async (
+    aud: string,
+    email: string,
+    name = "__Host-kitshn-login-token",
+    issuedAt?: number,
+  ) => ({
     cookie: `${name}=${await accessToken(aud, { email }, issuedAt === undefined ? {} : { issuedAt })}`,
   });
   const post = (
@@ -3702,7 +3813,7 @@ describe("the passkey login of an Active Site (K-415)", () => {
     // The audience decides, not the cookie name; and a passkey login wins over a newer plain one of the same person.
     expect(await meOf(host, await cookie(aud.passkey, dana))).toMatchObject({ level: "use" });
     const newerPlain = (
-      await cookie(await hostAud(host), dana, "CF_Authorization", Math.floor(Date.now() / 1000) + 30)
+      await cookie(await hostAud(host), dana, "__Host-kitshn-login-token", Math.floor(Date.now() / 1000) + 30)
     ).cookie;
     expect(await meOf(host, { cookie: `${step.cookie}; ${newerPlain}` })).toMatchObject({ level: "use" });
     // A signed-in passkey caller goes straight back from /_kitshn/login.
@@ -3744,7 +3855,7 @@ describe("the passkey login of an Active Site (K-415)", () => {
     const { host, dana, erin, aud } = await passkeySite("pk-switch");
     const now = Math.floor(Date.now() / 1000);
     const older = (await cookie(aud.passkey, dana, STEP, now - 60)).cookie;
-    const newer = (await cookie(await hostAud(host), erin, "CF_Authorization", now)).cookie;
+    const newer = (await cookie(await hostAud(host), erin, "__Host-kitshn-login-token", now)).cookie;
     expect(await meOf(host, { cookie: `${older}; ${newer}` })).toMatchObject({
       passkey: false,
       level: "view",
@@ -3752,8 +3863,8 @@ describe("the passkey login of an Active Site (K-415)", () => {
     expect((await meOf(host, { cookie: `${older}; ${newer}` }))["principalId"]).not.toBeNull();
     expect((await meOf(host, { cookie: older }))["passkey"]).toBe(true);
 
-    const danaFreshPlain = (await cookie(await hostAud(host), dana, "CF_Authorization", now)).cookie;
-    const erinMid = (await cookie(await hostAud(host), erin, "CF_Authorization", now - 30)).cookie;
+    const danaFreshPlain = (await cookie(await hostAud(host), dana, "__Host-kitshn-login-token", now)).cookie;
+    const erinMid = (await cookie(await hostAud(host), erin, "__Host-kitshn-login-token", now - 30)).cookie;
     // Order-independent: Dana's freshest token is newer than Erin's, so Dana keeps her passkey login regardless of order.
     for (const joined of [
       `${older}; ${erinMid}; ${danaFreshPlain}`,
@@ -3767,9 +3878,77 @@ describe("the passkey login of an Active Site (K-415)", () => {
     expect([out.status, out.headers.get("location")]).toEqual([302, "/cdn-cgi/access/logout"]);
     expect(out.headers.getSetCookie()).toEqual([
       `${STEP}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax`,
+      "__Host-kitshn-login-token=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax",
       "CF_Authorization=; Max-Age=0; Path=/_kitshn/login/passkey; Secure; HttpOnly; SameSite=Lax",
     ]);
     expect((await call(host, "/_kitshn/logout", {}, { method: "POST" })).status).toBe(405);
+  });
+
+  it("keeps a plain login in a host cookie, and takes it from there only", async () => {
+    const { host, dana, erin, aud } = await passkeySite("pk-plain", { plainOwner: true });
+    const now = Math.floor(Date.now() / 1000);
+    const token = await accessToken(await hostAud(host), { email: erin }, { issuedAt: now });
+    const back = await call(host, "/_kitshn/login?next=/room", { "cf-access-jwt-assertion": token });
+    expect([back.status, back.headers.get("location")]).toEqual([302, "/room"]);
+    const [set] = back.headers.getSetCookie();
+    expect(set).toMatch(
+      new RegExp(
+        `^__Host-kitshn-login-token=${token}; Max-Age=\\d+; Path=/; Secure; HttpOnly; SameSite=Lax$`,
+      ),
+    );
+    const own = set!.split(";")[0]!;
+    const mine = await meOf(host, { cookie: own });
+    expect(mine).toMatchObject({ signedIn: true, level: "view" });
+    // The cookie of Access itself counts for nobody on a public Site.
+    const other = await cookie(await hostAud(host), dana, "CF_Authorization", now + 30);
+    expect(await meOf(host, other)).toMatchObject({ signedIn: false });
+    const both = await meOf(host, { cookie: `${own}; ${other.cookie}` });
+    expect(both["principalId"]).toBe(mine["principalId"]);
+
+    // An older passkey login of the same person stays, and the new plain one gets a cookie of its own.
+    const passkey = await cookie(aud.passkey, dana, STEP, now - 60);
+    const plain = await accessToken(await hostAud(host), { email: dana }, { issuedAt: now });
+    const again = await call(host, "/_kitshn/login", { ...passkey, "cf-access-jwt-assertion": plain });
+    expect(again.headers.getSetCookie().map((each) => each.split(";")[0])).toEqual([
+      `__Host-kitshn-login-token=${plain}`,
+    ]);
+  });
+
+  it("takes no cookie whose name only looks like the one of the host", async () => {
+    const { host, dana, erin } = await passkeySite("pk-look", { plainOwner: true });
+    const now = Math.floor(Date.now() / 1000);
+    const own = await cookie(await hostAud(host), erin, "__Host-kitshn-login-token", now);
+    const mine = (await meOf(host, own))["principalId"];
+    const seen: Record<string, unknown> = {};
+    for (const space of ["\u2000", "\u00a0", "\u0085", "\ufeff", "\u3000"]) {
+      const other = (await cookie(await hostAud(host), dana, space + "__Host-kitshn-login-token", now + 30))
+        .cookie;
+      const got = (await call(host, "/_kitshn/me", { cookie: own.cookie + "; " + other }).then(
+        (r) => r.json(),
+        (e: Error) => ({ principalId: "refused: " + e.message }),
+      )) as { principalId: unknown };
+      seen[space.codePointAt(0)!.toString(16)] = got.principalId === mine ? "mine" : got.principalId;
+    }
+    expect(seen).toEqual({ "2000": "mine", a0: "mine", "85": "mine", feff: "mine", "3000": "mine" });
+  });
+
+  it("is the person whom Access names in the header, whatever cookie comes along", async () => {
+    const { host, dana, erin, aud } = await passkeySite("pk-header", { plainOwner: true });
+    const now = Math.floor(Date.now() / 1000);
+    const header = {
+      "cf-access-jwt-assertion": await accessToken(await hostAud(host), { email: erin }, { issuedAt: now }),
+    };
+    const { principalId } = await meOf(host, header);
+    for (const name of [STEP, "__Host-kitshn-login-token", "CF_Authorization"]) {
+      const newer = await cookie(name === STEP ? aud.passkey : await hostAud(host), dana, name, now + 30);
+      expect((await meOf(host, { ...header, ...newer }))["principalId"], name).toBe(principalId);
+    }
+    // A passkey login of the same person still counts.
+    const plain = {
+      "cf-access-jwt-assertion": await accessToken(await hostAud(host), { email: dana }, { issuedAt: now }),
+    };
+    const passkey = await cookie(aud.passkey, dana, STEP, now - 60);
+    expect(await meOf(host, { ...plain, ...passkey })).toMatchObject({ passkey: true });
   });
 
   it("sends a plain login of a private site to the passkey path when only a passkey opens it", async () => {
@@ -4079,7 +4258,10 @@ describe("the SiteDO submission outbox", () => {
       host,
       "orders",
       { n: 2 },
-      { cookie: "CF_Authorization=" + (await accessToken(await hostAud(host), { email: emails.ana })) },
+      {
+        cookie:
+          "__Host-kitshn-login-token=" + (await accessToken(await hostAud(host), { email: emails.ana })),
+      },
     );
     expect(hook.status).toBe(201);
     const created = await op("site.rows_mutate", {
@@ -4294,7 +4476,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
         .one();
       // On each route two of Eve and one of Mallory.
       expect(writes).toBe(3 * 3);
-      state.storage.sql.exec("UPDATE site_receipts_signed_in SET writes = ?", MAX_SIGNED_IN_WRITES_PER_DAY);
+      state.storage.sql.exec("UPDATE site_receipts_signed_in SET writes = ?", PER_DAY);
     });
     const full = await add(host, mallory!);
     expect(full.status).toBe(429);
@@ -4318,7 +4500,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
         return cursor;
       }) as typeof sql.exec);
       try {
-        data.countSignedInWrite(MAX_SIGNED_IN_WRITES_PER_DAY);
+        data.countVisitorWrite("ip:192.0.2.1");
         data.writeRow({
           collection: "asks",
           change: { kind: "create", id: null, data: { a: 1 } },
@@ -4336,7 +4518,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
       }
     });
     expect(cost).toBeGreaterThan(1);
-    expect(cost * MAX_SIGNED_IN_WRITES_PER_DAY).toBeLessThanOrEqual(25_000);
+    expect(cost * PER_DAY).toBeLessThanOrEqual(25_000);
   });
 
   it("limits a visitor also where the Site turned its own limit off, and on each recovery step", async () => {
@@ -4456,10 +4638,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     await share(cardId);
     expect((await add(host, eve!)).status).toBe(201);
     await runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) => {
-      state.storage.sql.exec(
-        "UPDATE site_receipts_signed_in SET writes = ?",
-        MAX_SIGNED_IN_WRITES_PER_DAY - 1,
-      );
+      state.storage.sql.exec("UPDATE site_receipts_signed_in SET writes = ?", PER_DAY - 1);
     });
     const nope = () => write(host, "/_kitshn/nope", eve!, "POST", {});
     expect(await upToLimit(cardId, DEFAULT_PUBLIC_RATE_LIMIT.max, nope)).toEqual([404, 404, 429]);
@@ -4472,7 +4651,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
     const { host, cardId } = await board("signed-in-uncounted", active);
     await share(cardId);
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const count = vi.spyOn(SiteDO.prototype, "countSignedInWrite").mockRejectedValue(new Error("restarted"));
+    const count = vi.spyOn(SiteDO.prototype, "countVisitorWrite").mockRejectedValue(new Error("restarted"));
     try {
       expect((await add(host, eve!)).status).toBe(201);
       expect(count).toHaveBeenCalledOnce();
@@ -4497,7 +4676,7 @@ describe("a Wire to Anyone who signs in (access/signed-in)", () => {
       host,
       "last",
       { sha: "abc" },
-      { cookie: `CF_Authorization=${await accessToken(await hostAud(host), { email: eve! })}` },
+      { cookie: `__Host-kitshn-login-token=${await accessToken(await hostAud(host), { email: eve! })}` },
     );
     expect(await errorCode(call)).toEqual([403, "refused"]);
   });

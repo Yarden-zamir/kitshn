@@ -1,10 +1,10 @@
 import { MapSharing } from "./MapSharing.tsx";
-import { RecoveryUnavailable } from "./sharing-client.ts";
+import { RecoveryUnavailable } from "../ask/sharing-client.ts";
 import { canonicalJson } from "@kitshn/core/client";
 import { useContext, useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
+import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "../ask/identity-sharing.ts";
 import { reasonFor, Refusal } from "../ask/identity.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 

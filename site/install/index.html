@@ -89,12 +89,13 @@
               <h3>Run setup</h3>
               <details class="platform" id="unix" open>
                 <summary>macOS or Linux · Terminal</summary>
-                <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | sh -s -- --interactive</code></pre></div>
+                <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://kitshn.com/install.sh | sh -s -- --interactive</code></pre></div>
               </details>
               <details class="platform" id="windows">
                 <summary>Windows 11 · PowerShell</summary>
-                <div class="code"><button type="button" class="copy">Copy</button><pre><code>&amp; ([scriptblock]::Create(([Net.WebClient]::new().DownloadString('https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.ps1'))))</code></pre></div>
+                <div class="code"><button type="button" class="copy">Copy</button><pre><code>&amp; ([scriptblock]::Create(([Net.WebClient]::new().DownloadString('https://kitshn.com/install.ps1'))))</code></pre></div>
               </details>
+              <p>Setup checks that GitHub built the release from the public code, if <a href="https://cli.github.com">gh</a> is on this computer and signed in. Without it, setup says that nobody checked.</p>
               <p>Press Enter for <code>workers.dev</code> or enter an active Cloudflare domain like <code>example.com</code>. Enter your email and token. Check the account and addresses before confirming.</p>
               <details><summary>What changes in my account?</summary>
                 <p>The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/edge/public/install">installer</a> sets up the Worker, Access apps and an R2 bucket if enabled. It enables email codes and passkeys for the team and expires inactive seats after a month.</p>
@@ -133,7 +134,7 @@
               <h3>Publish your page</h3>
               <p>Drag the lunch picker onto your map, or download it and use <strong>New → Put a page online → Choose file</strong>. Choose <strong>Active Site</strong> and an unused address.</p>
               <p>Check the Room and its Wires before choosing <strong>Deploy Active Site</strong>. Open your site.</p>
-              <p>To update that address, use <strong>Overview → Replace index.html</strong> on the same card.</p>
+              <p>To update that address, open the same card and choose your file under <strong>New version</strong>. Then select <strong>Publish new version</strong>.</p>
               <label class="tick done"><input type="checkbox" data-step="publish" data-optional /><span>I opened my site</span></label>
             </div>
             <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Active Site · Lunch</b><span>lunch.example.com</span></div></div></figure>

@@ -4,7 +4,7 @@ The `kitshn` CLI does more than deploy. It runs an app of your recipe locally, k
 
 ## Before you start
 
-Use `kitshn.mjs` or `kitshn.tgz` from an edge release, or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
+Use `kitshn.mjs` or `kitshn.tgz` from the [latest release](https://github.com/Yarden-zamir/kitshn/releases/latest), or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
 
 **Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags, duplicate input keys and flags the chosen command ignores. Use an HTTP or HTTPS URL without embedded credentials for `--server`. Repeat `--env` and `--arg` with distinct keys. Use `--` before child commands with flags. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
 
@@ -15,11 +15,21 @@ export KITSHN_SERVER=https://kitshn.example.com
 kitshn login
 ```
 
+Each call says that it comes from the command line, and the version of its calls. It says nothing about your computer. If somebody uses a command line that is too old for more than a day, **Health** names them for an owner until three days after their last such call.
+
 `kitshn skill show` prints the short agent guide. Add a task name, for example `kitshn skill show machines`. These public reads need no login. The joined binary defaults to the server in `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or GitHub Actions OIDC.
 
 ### Check the free plan
 
-If you control the top Room, open **Health → Cloudflare free plan** or run `kitshn usage`. The CLI lists each daily allowance and how much you have used. The top five activities show the caller type, requests and rows read and written today (UTC). Each activity ranks by its largest share of a daily allowance. Use `kitshn usage --json` for the full report. With the analytics of Cloudflare, the report also says which Durable Objects of the account used the rows: the control plane of kitshn, the data of your Sites, and other Workers. A line with "about" is an estimate from samples. If a large part of the control plane has no cause, the report says how much.
+If you control the top Room, open **Health** and find the Cloudflare plan at the end, or run `kitshn usage`. The CLI lists each daily allowance and how much you have used. The top five activities show the caller type, requests and rows read and written today (UTC). Each activity ranks by its largest share of a daily allowance. Use `kitshn usage --json` for the full report. With the analytics of Cloudflare, the report also says which Durable Objects of the account used the rows: the control plane of kitshn, the data of your Sites, and other Workers. A line with "about" is an estimate from samples. If a large part of the control plane has no cause, the report says how much.
+
+**If you have the paid Workers plan, tell kitshn.** Cloudflare does not say which plan an account has, so kitshn takes the free one. Choose **Paid** under **Health → Cloudflare plan of this account**, or run `kitshn usage --plan paid`. You need control of the top Room. Then:
+
+- kitshn no longer warns about the daily limits of the free plan. It still tells you when usage is far above your usual days.
+- Health and `kitshn usage` say in one line what a month like today costs above the $5 of the plan. This is an estimate for the whole account, and your bill can differ.
+- Events and builds may write 500,000 rows a day, not 50,000.
+
+The setting changes nothing at Cloudflare. If Cloudflare still refuses requests as on the free plan, Health says so and offers to change it back.
 
 In the JSON report, `operationUsage.since` gives the first UTC day of tracking. `operationUsage.lastUsed` lists each built-in operation and the last UTC day each source called it, including refusals. The sources are `map`, `cli`, `mcp`, `ci` and `kitshn` (including events, schedules and Site buttons). The first call from each source each UTC day is saved immediately. An empty object means no recorded call. A restore may still matter after months of silence.
 
@@ -87,7 +97,7 @@ kitshn ready release.activate menu revision-id --json
 
 **Ready to attempt** reserves nothing. Execution checks authority again. If a check fails or the answer is unknown, resolve the missing condition before acting. Repeating a check has no effect on the operation.
 
-For ordinary MCP clients, require the passive marker on `state.readiness` in `tools/list`. Send only the documented metadata. For example, use `{"_passive":true,"call":{"op":"exec.run","input":{"cardId":"kitchen"}}}`. Wire checks accept the normal `wire.set` or `wire.delete` input. Include the reviewed `impactId` beside `input` to detect a changed audience. A plugin without a check accepts only a Card ID and returns unknown for a visible Card. The connected-app catalog stays restricted.
+For ordinary MCP clients, require the marker `_meta["kitshn.com/passive"] === 1` in `tools/list` on `state.read` and `state.readiness`, each for itself. Send only the listed fields. For example, use `{"_passive":true,"call":{"op":"exec.run","input":{"cardId":"kitchen"}}}`. Wire checks accept the normal `wire.set` or `wire.delete` input. Include the reviewed `impactId` beside `input` to detect a changed audience. A plugin without a check accepts only a Card ID and returns unknown for a visible Card. The connected-app catalog stays restricted.
 
 Times are Unix milliseconds. `checkedAt` records the evaluation. A null `observedAt` means there is no target observation. Older servers can still offer passive target discovery. A missing readiness operation gives no evidence of permission.
 
@@ -123,10 +133,10 @@ To review someone else's request, use the request and row IDs from your inbox. C
 ```sh
 kitshn requests
 kitshn requests read request-123
-kitshn requests answer request-123 row-1 approve
+kitshn requests answer request-123 row-1 approve --confirm 3f9ab2c4d5e6f708
 ```
 
-Use `deny` to refuse the request. If the answer requires verification, follow the link and finish in your browser. Add `--json` for structured output. Acceptance confirms your answer only. Service tokens, machine credentials and GitHub workflows use their own approval paths.
+`read` prints what the page shows, with the whole command, and below it the command that approves exactly that. `--confirm` stands for what you read, in your login: nobody can read it for you, and if the request changes, read it again. Without it, `approve` prints the request and approves nothing. A script takes the value from `kitshn requests read <id> --json`, where each row has it as `confirm`. To say no, you need no value. If your version of kitshn does not know a part of the request, it says so and takes no approval. kitshn takes no approval of a command from an older command line, which does not show commands. Use `deny` to refuse the request. If the answer requires verification, follow the link and finish in your browser. Add `--json` for structured output. Acceptance confirms your answer only. Service tokens, machine credentials and GitHub workflows use their own approval paths.
 
 ## Call ops and handle approvals
 
@@ -146,7 +156,8 @@ kitshn asks cancel ask-123
 - For a [local Worker deploy with assets](deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval 120`. One approval covers the code and its files.
 - If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 0 on approval, 1 on denial or expiry, 2 for no such Ask, and 3 while pending or when it cannot read the Ask. A long wait checks less often, at most once a minute, so it can notice an answer up to a minute late. Then [read the next action](local-cli.md#read-the-next-action).
 - To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Replacing an existing Wire still requires you to hold the access yourself.
-- For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. If the reply includes `continuation`, keep it private. Send it as `_continuation` with the same input after approval. An anonymous approval works once.
+- For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. A visitor who did not sign in cannot ask for approval.
+- One call takes at most 32 MiB of JSON, and at most 1 MiB on `/public/op`, where nobody signs in. A larger one gets 413. A file goes as raw bytes and has its own limit.
 - For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. If the outcome is `ask`, use `kitshn asks wait <askId>` to check the decision before acting. For eligible Asks, the first eight distinct request IDs can recover the link. Save the link for file uploads, interactive sessions, machine joins and deployment onboarding. If `requestRecovery` is `unavailable`, keep the returned Ask link. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
 - For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, use the map. On older installations, you can also use `kitshn login --passkey` and `kitshn op ... --passkey`.
 
@@ -191,6 +202,8 @@ kitshn op ask.read '{"askId":"ask-123"}' | jq '{state,nextAction}'
 | Example answer | What to do |
 | --- | --- |
 | `{"state":"pending","nextAction":{"kind":"wait","onApproval":"startJob"}}` | Share the Ask link. Approval can start the Job. After a wait timeout, leave it pending. |
+| `{"state":"pending","nextAction":{"kind":"wait","onApproval":"takesEffect"}}` | Share the Ask link. The access starts with the approval. |
+| `{"state":"approved","nextAction":{"kind":"done"}}` | The access is in place, and `changeId` names the change. The same command again prints the text for each person and changes nothing. |
 | `{"state":"denied","nextAction":{"kind":"stop","reason":"denied"}}` | Stop. Do not retry the same request. |
 | `{"state":"approved","nextAction":{"kind":"followJob","cardId":"box","jobId":"job-123"}}` | Run `kitshn jobs logs box job-123 --follow`. |
 | `{"state":"approved","nextAction":{"kind":"returnToClient"}}` | Return to the app or workflow that started the request. |
@@ -254,6 +267,10 @@ kitshn vault run shared,personal -- npm run dev
 ```
 
 `vault run` injects every key into the command’s environment. Later stores win. It forwards Ctrl-C and exits with the command, even if a child still holds stdout. Pipes, files and CI logs mask secrets, including URL, base64 and JSON forms. Terminals, plain values and secrets under four non-space characters get no mask.
+
+`vault run` stops before the command when a store sets a variable that changes how programs start, such as `PATH`, `BASH_ENV`, `NODE_OPTIONS`, `LD_*` or `GIT_SSH_COMMAND`. It names the key. Credentials such as `GIT_TOKEN`, `SSH_PRIVATE_KEY` or `DOCKER_PASSWORD` pass. If you want such a key, name it: `kitshn vault run personal --allow NODE_OPTIONS -- npm test`.
+
+This stops names that kitshn knows. Any program can read a variable of its own, so whoever may write to a store is still somebody whom you trust with the commands that take it. The address of a package registry, such as `NPM_CONFIG_REGISTRY`, passes too, because a private registry needs it. So whoever may write to a store that a build takes chooses where its packages come from.
 
 ### Protect GitHub Actions logs
 

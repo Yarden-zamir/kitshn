@@ -1,7 +1,7 @@
 import { isRecord, methodLabel } from "@kitshn/core/client";
-import { TemporaryAccess } from "./TemporaryAccess.tsx";
+import { SharingClient } from "./sharing-client.ts";
 import { useEffect, useMemo, useState } from "react";
-import type { RequestResponse } from "@kitshn/core/client";
+import type { MemberId, RequestResponse } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -9,8 +9,9 @@ import { identityLogin, OpTransportError } from "../lib/op.ts";
 import { holdWhile } from "../lib/reload.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
-import { namesOf, requestWords, validThrough } from "./RequestPrompt.tsx";
+import { titleOf, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
+import { takeBack } from "./TakeBack.tsx";
 import { Identity, check, passkeyLogin, type Device, reasonFor } from "./identity.ts";
 import { enroll, prove, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
@@ -216,7 +217,7 @@ function Connected({
           show({
             action: response.action,
             signal: active,
-            operation: `${requestWords(request)} ${namesOf(request).target}`,
+            operation: titleOf(request),
             resolve,
             reject: () => attempt.abort(),
             access,
@@ -270,6 +271,26 @@ function Connected({
       reconnect: async () => {
         await identityLogin("session", signal);
         await client.refresh(signal);
+      },
+      forAWhile: {
+        offer: (request) => {
+          const { member: viewer, installation } = client.account;
+          return client.send("offer", { viewer, installation, request }, signal);
+        },
+        share: (revision) =>
+          new SharingClient(client, () => {}).editor(
+            {
+              viewer: client.account.member as MemberId,
+              revision,
+              extendedWrites: true,
+              manageTrust: false,
+            },
+            signal,
+          ),
+      },
+      takeBack: async (requestId) => {
+        await takeBack(requestId);
+        client.invalidate();
       },
       disown: async (requestId) => {
         const { message: done } = await client.send("disown", { requestId }, signal);
@@ -329,17 +350,6 @@ function Connected({
       {source && (
         <RequestInbox source={source} {...view}>
           <div className="request-inbox">
-            {controller && (
-              <TemporaryAccess
-                account={client.account}
-                subscribe={client.subscribe}
-                changed={client.invalidate}
-                send={async (body) => {
-                  await client.refresh(controller.signal);
-                  return client.send("temporary", body, controller.signal);
-                }}
-              />
-            )}
             <div className="request-row">
               <strong>
                 <RequestText value={client.account.email} />

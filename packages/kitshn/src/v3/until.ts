@@ -52,6 +52,12 @@ export const exactUntil = (typed: string | undefined, endsAt: number | null): st
     ? null
     : `with --until ${new Date(endsAt).toISOString()} instead of --until ${JSON.stringify(typed)}`;
 
+/** After a share: the same words later mean another time, and so a second share. */
+export const againHint = (typed: string | undefined, endsAt: number | null): string | null => {
+  const change = exactUntil(typed, endsAt);
+  return change && `To run this again without a second share, run the same command ${change}.`;
+};
+
 /** After an Ask, only the exact call fits its approval. */
 export const repeatHint = (typed: string | undefined, endsAt: number | null): string | null => {
   const change = exactUntil(typed, endsAt);

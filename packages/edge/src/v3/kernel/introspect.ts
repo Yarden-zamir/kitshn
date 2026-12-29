@@ -41,6 +41,7 @@ import {
   isGuest,
   PROBLEM_EFFECTS,
   unknownEffect,
+  type ProblemEffect,
   decides,
   details,
   said,
@@ -68,6 +69,10 @@ import type { PolicyMap } from "../sharing/map.ts";
 import { sampleSql } from "../db/cost.ts";
 import { mayPublish } from "./content.ts";
 import { siteHeads } from "./release-store.ts";
+import { ADMIN_PEOPLE_NAME } from "../reconcile/admin.ts";
+import { FRESH_PASSKEY_NAME } from "../reconcile/plan.ts";
+import type { Wait } from "../reconcile/waits.ts";
+import { cfWaits } from "./cloudflare.ts";
 import * as store from "../db/store.ts";
 import {
   CardIdSchema,
@@ -88,8 +93,13 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { approvedWorker } from "./takeover.ts";
 import { SHOWN_JOB, jobReader, shownJobArgs } from "./job-view.ts";
+import type { CloudflarePlan } from "@kitshn/core/usage";
+import { setPlan } from "./cloudflare-plan.ts";
 import { changeRows } from "./parity.ts";
-import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
+import { showsRepos, type RepoDefaults } from "./repo-settings.ts";
+import { READ_MAP, holdsTopRoom, seenMap, shownCard } from "./state.ts";
+import { MCP_ROWS } from "../reconcile/mcp-oauth.ts";
+import { shownGraph, shownText } from "./shown-members.ts";
 import { visibleDescendants } from "./descendants.ts";
 import { accessAudience, previewWire } from "./wire-preview.ts";
 
@@ -105,6 +115,8 @@ export interface Deployment {
 /** Everything the introspection ops read, from the Durable Object. */
 export interface IntrospectSource {
   readonly inspectRelease?: import("./release.ts").InspectRelease;
+  readonly repos?: () => RepoDefaults;
+  readonly planChanged?: (memberId: MemberId, plan: CloudflarePlan) => void;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
   readonly registry: () => Registry;
@@ -115,6 +127,8 @@ export interface IntrospectSource {
   readonly deployment: () => Deployment | null;
   /** The map with the shares that need several approvals, while combined approvals are on. */
   readonly map?: (viewer: MemberId, now: number) => PolicyMap | undefined;
+  /** The open requests that combined approvals keep (`openRequests`). */
+  readonly requests?: (viewer: MemberId) => Promise<Requests>;
   readonly flags: () => {
     readonly reconcileEnabled: boolean;
     readonly daemonUpgradeEnabled: boolean;
@@ -260,27 +274,28 @@ interface Scope {
   readonly wires: ReadonlyMap<string, readonly Wire[]>;
   /** The cards that the caller may see. */
   readonly cards: ReadonlySet<string>;
+  /** Shows the setting of the repository that counts (`showsRepos`). */
+  readonly repo?: (card: Card) => Card;
 }
 
 /** What the caller of `op` sees: the whole map when its Wire on the top Room covers that op, else what it reaches. */
 function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number, map?: PolicyMap) {
   const admin = holdsTopRoom(graph, viewer, op, now);
-  const visible =
-    map?.visible ??
-    (admin
-      ? {
-          rooms: [...graph.rooms.values()],
-          cards: [...graph.cards.values()],
-          wires: [...graph.wires.values()],
-          members: [...graph.members.values()],
-        }
-      : visibleGraph(graph, viewer, now));
+  const visible = map?.visible ?? seenMap(graph, viewer, op, now);
   const wires = new Map<string, Wire[]>();
   for (const wire of visible.wires) wires.set(targetKey(wire), [...(wires.get(targetKey(wire)) ?? []), wire]);
   const cards = new Set(visible.cards.map((card) => card.id));
   return {
     visible,
-    scope: { graph, viewer, admin, now, wires, cards, ...(map && { map }) } satisfies Scope,
+    scope: {
+      graph: shownGraph(graph, viewer, now),
+      viewer,
+      admin,
+      now,
+      wires,
+      cards,
+      ...(map && { map }),
+    } satisfies Scope,
   };
 }
 
@@ -330,7 +345,9 @@ function cardView(
       ? scope.map.projection.access(card.id, scope.now, pauseMode).bypass
       : everyoneViews(audience),
     capabilities: capabilityRecord(
-      scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now, scope.cards),
+      (scope.repo ?? ((each) => each))(
+        scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now, scope.cards),
+      ),
     ),
     links: card.links,
     tags: card.tags,
@@ -376,6 +393,7 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   wires: roomWires(scope, room),
 });
 
+type Requests = { readonly mine: StateSummary["myAsks"]; readonly toAnswer: StateSummary["asksToAnswer"] };
 const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId): typeof AskSummary.Type => {
   const view = askView(ask, graph, now, { viewer });
   return {
@@ -394,13 +412,14 @@ const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId)
 };
 
 export function readStateSummary(
-  source: Pick<IntrospectSource, "sql" | "registry" | "deployment" | "machine" | "update">,
+  source: Pick<IntrospectSource, "repos" | "sql" | "registry" | "deployment" | "machine" | "update">,
   graph: Graph,
   viewer: MemberId,
   now: number,
   map?: PolicyMap,
   /** What the old requests go by, which know no share with several approvals. */
   asking = graph,
+  requests: Requests = { mine: [], toAnswer: [] },
 ): StateSummary {
   const registry = source.registry();
   const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
@@ -418,13 +437,19 @@ export function readStateSummary(
         return [cardId, failed ? ("failed" as const) : ("waiting" as const)];
       }),
   );
+  const repo = showsRepos(
+    () => graph.cards.values(),
+    source.repos?.() ?? { previewTrust: "same-repo", entries: [] },
+  );
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
     pauseMode,
     rooms: visible.rooms.map((room) => roomView(scope, room)),
-    cards: visible.cards.map((card) => cardView(registry, { ...scope, heads, unapplied }, card, pauseMode)),
+    cards: visible.cards.map((card) =>
+      cardView(registry, { ...scope, heads, unapplied, repo }, card, pauseMode),
+    ),
     places: visible.cards
       .filter((card) => isMachineCard(card))
       .map((card) => {
@@ -442,15 +467,20 @@ export function readStateSummary(
       kind: member.kind,
       name: member.name,
       verifier: member.kind === "leaf" ? member.verifier : null,
-      externalId: member.kind === "leaf" ? member.externalId : null,
+      // An address that this reader may not see (`shownMembers`).
+      externalId: member.kind === "leaf" && member.externalId !== "" ? member.externalId : null,
       memberIds: [...childrenOf(member)],
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
       ...(isGuest(member) ? { guest: true as const } : {}),
     })),
-    asksToAnswer: answerableAsks(source.sql, asking, viewer, now).map((ask) =>
-      askSummary(ask, graph, now, viewer),
-    ),
-    myAsks: callerAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+    asksToAnswer: [
+      ...answerableAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+      ...requests.toAnswer,
+    ],
+    myAsks: [
+      ...callerAsks(source.sql, asking, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
+      ...requests.mine,
+    ],
   };
 }
 
@@ -566,6 +596,7 @@ const AccessResult = Schema.Union([
       "above-caller",
       "no-approver",
       "invalid-wire",
+      "invalid-approver",
       "invalid-expiry",
       "stale",
       "owner-lockout",
@@ -730,6 +761,50 @@ const cfView = (
   };
 };
 
+/** What waits and has no row of its own (`reconcile/waits.ts`). An old application lets people in, so it comes first. */
+function waitViews(sql: SqlStorage): (typeof CfObjectView.Type)[] {
+  const { admin, passkey, leftovers } = cfWaits(sql);
+  const view = (
+    wait: Wait | undefined,
+    of: Pick<typeof CfObjectView.Type, "kind" | "key"> & { readonly effect: ProblemEffect },
+  ): (typeof CfObjectView.Type)[] =>
+    wait === undefined
+      ? []
+      : [
+          {
+            ...of,
+            state: "error",
+            error: wait.message,
+            attempts: wait.attempts,
+            retryAt: wait.retryAt,
+            cardId: null,
+            since: wait.since,
+            quietUntil: quietUntil(
+              {
+                message: wait.message,
+                attempts: wait.attempts,
+                since: wait.since,
+                effect: of.effect,
+                ...(wait.refused ? { refused: true as const } : {}),
+              },
+              wait.retryAt,
+            ),
+            holder: null,
+            guard: null,
+            takeover: null,
+          },
+        ];
+  return [
+    ...view(leftovers, {
+      kind: "access_app",
+      key: "the applications from before the copy",
+      effect: "exposed",
+    }),
+    ...view(admin, { kind: "access_policy", key: ADMIN_PEOPLE_NAME, effect: "stale" }),
+    ...view(passkey, { kind: "access_policy", key: FRESH_PASSKEY_NAME, effect: "stale" }),
+  ];
+}
+
 const changeView = ({ id, at, memberName, summary, undoneBy }: ReturnType<typeof changeRows>[number]) => ({
   id,
   at,
@@ -815,13 +890,16 @@ function diagnoseCard(
         : machineInfo(place, source.machine(place.id), canCheckRoute(graph, viewer, place.id, now)),
     changes:
       full && changes
-        ? changeRows(source.sql, graph, { before: null, cardId: card.id, limit: DIAGNOSTIC_ROWS }).map(
-            changeView,
-          )
+        ? changeRows(source.sql, scope.graph, {
+            before: null,
+            cardId: card.id,
+            limit: DIAGNOSTIC_ROWS,
+            text: (text) => shownText(graph, text, viewer, now),
+          }).map(changeView)
         : [],
     jobs: jobViews(
       source.sql,
-      graph,
+      scope.graph,
       `SELECT id FROM jobs WHERE card_id = ? OR (place_id = ? AND ${SHOWN_JOB}) ORDER BY created_at DESC, id LIMIT ?`,
       card.id,
       card.id,
@@ -833,6 +911,7 @@ function diagnoseCard(
 
 const DAY = 24 * 60 * 60 * 1000;
 
+const APP_KEYS: ReadonlySet<string> = new Set(MCP_ROWS.map(([, key]) => key));
 /**
  * How many objects of each kind there are, and the failed or waiting ones, worst first, so the cap never drops the worst.
  * `more`: how many it dropped. One scan answers both, because a scan of this table reads several hundred rows.
@@ -852,7 +931,7 @@ function cfObjects(sql: SqlStorage, limit: number) {
     `SELECT kind, key, ${rank} AS rank FROM cf_objects ORDER BY kind, key`,
   )) {
     counts[kind] = (counts[kind] ?? 0) + 1;
-    if (found !== null) problems.push({ kind, key, rank: found });
+    if (found !== null && !APP_KEYS.has(key)) problems.push({ kind, key, rank: found });
   }
   // The sort is stable, so equal ones keep their order by kind and key.
   const shown = problems.sort((a, b) => a.rank - b.rank).slice(0, limit);
@@ -866,6 +945,7 @@ function cfObjects(sql: SqlStorage, limit: number) {
 /** The whole-system diagnosis of `diagnostics.read` without `cardId`, which `GET /api/diagnostics` also serves. */
 export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
+  const shown = shownGraph(graph, viewer, now);
   let hosts: ReadonlyMap<string, CardId> | undefined;
   /** An Access object names its card in its key, a record or route its host. A tunnel belongs to a machine. */
   const cardOf = ({ kind, key, desired }: store.CfObject): string | null => {
@@ -890,13 +970,18 @@ export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: M
     },
     cloudflare: {
       counts,
-      problems: failed.rows.map((row) => cfView(sql, now, row, cardOf(row))),
+      problems: [...waitViews(sql), ...failed.rows.map((row) => cfView(sql, now, row, cardOf(row)))],
       moreProblems: failed.more,
     },
-    changes: changeRows(sql, graph, { before: null, cardId: null, limit: DIAGNOSTIC_ROWS }).map(changeView),
+    changes: changeRows(sql, shown, {
+      before: null,
+      cardId: null,
+      limit: DIAGNOSTIC_ROWS,
+      text: (text) => shownText(graph, text, viewer, now),
+    }).map(changeView),
     failedJobs: jobViews(
       sql,
-      graph,
+      shown,
       "SELECT id FROM jobs WHERE state = 'failed' AND created_at > ? ORDER BY created_at DESC, id LIMIT ?",
       now - 7 * DAY,
       DIAGNOSTIC_ROWS,
@@ -960,9 +1045,10 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           read: "caller",
           passive: true,
           requires: () => [],
-          run: async (context) =>
-            sampleSql(sql, "state.read", (measured) => {
-              const { memberId } = context.caller;
+          run: async (context) => {
+            const { memberId } = context.caller;
+            const requests = await source.requests?.(memberId);
+            return sampleSql(sql, "state.read", (measured) => {
               const graph = wholeGraph(sql);
               const map = source.map?.(memberId, context.now);
               return readStateSummary(
@@ -972,14 +1058,17 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
                 context.now,
                 map,
                 graph,
+                requests,
               );
-            }),
+            });
+          },
         }),
       },
     },
     {
       kind: "diagnostics",
       ops: {
+        set_plan: setPlan(sql, (memberId, plan) => source.planChanged?.(memberId, plan)),
         read: callOp({
           description:
             "Diagnose one card (its Wires, Cloudflare objects, machine, changes and jobs), or without cardId the whole system (owners only).",

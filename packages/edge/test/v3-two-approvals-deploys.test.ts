@@ -10,6 +10,7 @@ import {
   isTerminal,
   notAsked,
 } from "@kitshn/core";
+import { DEPLOY_SET_ID } from "@kitshn/core/client";
 import { RELEASE_CHANGED } from "@kitshn/core/publish";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -59,6 +60,7 @@ import {
   scenario,
   send,
   settings,
+  origin,
 } from "./two-approvals.ts";
 
 const CHANGED = { ok: false, error: { code: "refused", message: RELEASE_CHANGED } };
@@ -344,6 +346,47 @@ describe.each([
   });
 });
 
+scenario("somebody who approves a move to a machine holds what its people get", async (f) => {
+  await f.approved(FILES, "run-1");
+  const { revision } = (await f.deploy(FILES, "run-1")).data;
+  await f.upload(revision);
+  expect(await f.activate(revision)).toMatchObject({ ok: true });
+  const before = f.requests().length;
+  const key = { kind: "public", publicKey: "x", fingerprint: "y" };
+  const place = { machine: { clientId: "studio.access", key, tunnelId: "tunnel" } };
+  putCard(f.sql, card("box", { roomId: "shed", capabilities: { place } }));
+  putMember(f.sql, { kind: "leaf", id: "studio", verifier: "place", externalId: "box", body: {} });
+  putMember(f.sql, { kind: "set", id: DEPLOY_SET_ID, body: { name: "Deploy machines" } } as never);
+  addMemberEdge(f.sql, DEPLOY_SET_ID, "studio");
+  f.awake.add("box");
+  const kernel = f.site() as unknown as { deployBridge(): object };
+  const real = kernel.deployBridge.bind(kernel);
+  kernel.deployBridge = () =>
+    Object.assign(real(), {
+      machineCall: async (_place: string, _card: string, op: string) =>
+        op === "site.releases" ? { staging: true, current: null } : {},
+      requireSiteCalls: () => {},
+    });
+  Object.assign(f.site(), { cloudflare: () => ({ tunnelOf: () => "tunnel", reservedHosts: new Set() }) });
+  // ann may move it there and holds nothing else of it. kim controls the machine.
+  putMember(f.sql, { kind: "leaf", id: "ann", verifier: "person", externalId: "ann@example.com", body: {} });
+  f.grant("kitshn", "ann", { id: "anns", ops: ["release.deploy", "card.set_place", "site.configure"] });
+  f.grant("box", "kim", { id: "kims", targetKind: "card" });
+  const moves = async (requirements: Parameters<typeof f.share>[0]) => {
+    f.unshare();
+    f.shareAll([{ id: "share", targetKind: "room", targetId: "kitshn", who: "bot", requirements }]);
+    f.changed();
+    const more = { runsOn: ["box"], hostnames: ["site.example.com"] };
+    return f.op("bot", "release.deploy", { cardId: "site", manifest: await manifestOf(FILES, more) });
+  };
+  const less = await moves([approval("ann")]);
+  expect(less.error?.message, JSON.stringify(less)).toContain(
+    "do not have all of the access that you want to give",
+  );
+  expect(f.requests()).toHaveLength(before);
+  expect(await moves([approval("ann"), approval("owner")])).toMatchObject({ askId: expect.any(String) });
+});
+
 scenario("a call that cannot verify says so, and nobody is asked", async (f) => {
   const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 } as const;
   f.share([...TWO, verify], { who: "kim" });
@@ -358,14 +401,23 @@ scenario("without a share, a Card that exists and one that does not read the sam
   const call = async (cardId: string, more: object = {}) =>
     f.op("kim", "release.deploy", { cardId, manifest: await manifestOf(FILES, { hostnames: [], ...more }) });
   const unknown = await call("nothing");
-  expect(unknown).toMatchObject({ error: { message: RELEASE_CHANGED } });
+  const noCard = (id: string) =>
+    `There is no Card ${id} that you can deploy to. Name the ID of an existing Card, ask its owner to share it with you with control, or leave out card in the recipe to get a new one.`;
+  expect(unknown).toEqual({ ok: false, error: { code: "refused", message: noCard("nothing") } });
   for (const more of [{}, { runsOn: ["studio"] }, { spa: true }])
-    expect(await call("site", more)).toEqual(unknown);
+    expect(await call("site", more)).toEqual({
+      ok: false,
+      error: { code: "refused", message: noCard("site") },
+    });
 });
 
 scenario("a release from before the update uses its approval up when it goes live", async (f) => {
   f.share([approval("owner")]);
-  const askId = await f.approved();
+  f.flags.enabled = false;
+  const askId = (await f.deploy()).askId!;
+  const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("owner", "ask.answer", yes)).toMatchObject({ ok: true });
+  f.flags.enabled = true;
   const { spec } = f.sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id=?", askId).one();
   const { revision } = (await f.deploy()).data;
   // Its request ended while the files arrived.
@@ -662,15 +714,7 @@ describe.each([
     putCard(f.sql, card("site", { roomId: "garden", placeId: "box", capabilities }));
     const site = f.releaseOf("site", { hostnames });
     const asked = await site.deploy();
-    if (asked.identityRequest) await both(f, asked.askId);
-    else if (asked.askId)
-      await f.op("owner", "ask.answer", {
-        askId: asked.askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      });
+    if (asked.askId) await f.everybody(asked.askId);
     const { revision } = (asked.ok ? asked : await site.deploy()).data;
     const { data } = await site.bundle(revision);
     f.restart();
@@ -682,17 +726,6 @@ describe.each([
   ["one approval", [approval("owner")]],
   ["two approvals", TWO],
 ] as const)("a Site on a machine under a share that needs %s", (_, requirements) => {
-  const agree = async (f: Fixture, asked: Answer) => {
-    if (asked.identityRequest) return both(f, asked.askId);
-    const answer = {
-      askId: asked.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    };
-    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
-  };
   const onMachine = (f: Fixture) => {
     f.share(requirements);
     const capabilities = { workload: { driver: "site", hostnames: ["site.example.com"] } };
@@ -704,7 +737,7 @@ describe.each([
     const site = onMachine(f);
     const asked = await site.deploy();
     expect(asked).toMatchObject(asks);
-    await agree(f, asked);
+    await f.everybody(asked.askId);
     const { revision } = (await site.deploy()).data;
     const first = (await site.bundle(revision)).data;
     const second = (await site.bundle(revision)).data;
@@ -724,7 +757,7 @@ describe.each([
   ] as const)
     scenario(`gives its machine nothing after ${name}`, async (f) => {
       const site = onMachine(f);
-      await agree(f, await site.deploy());
+      await f.everybody((await site.deploy()).askId);
       const { revision } = (await site.deploy()).data;
       const { data } = await site.bundle(revision);
       change(f);
@@ -736,7 +769,7 @@ describe.each([
   scenario("asks again after a rollback on the machine", async (f) => {
     const site = onMachine(f);
     const asked = await site.deploy();
-    await agree(f, asked);
+    await f.everybody(asked.askId);
     f.sites.current = "20261224100000-abc1234-1a2b";
     const again = await site.deploy();
     expect(again).toMatchObject(asks);
@@ -1919,9 +1952,9 @@ describe("a Compose app under a share that needs two approvals", () => {
                 if (done.identityRequest) {
                   log.push(
                     "names it: " +
-                      JSON.stringify((await f.view("jo", done.askId))!.decision).includes("welcome"),
+                      JSON.stringify((await f.view("owner", done.askId))!.decision).includes("welcome"),
                   );
-                  await both(f, done.askId);
+                  await f.everybody(done.askId);
                 } else {
                   log.push("names it: " + JSON.stringify(f.asks()).includes("welcome"));
                   await f.op("owner", "ask.answer", {
@@ -2857,7 +2890,8 @@ describe("a detached command that waits for its machine", () => {
       await back();
       await back(HOUR / 4);
       expect([started(), open()]).toEqual([0, 0]);
-      expect(f.sql.exec("SELECT 1 FROM jobs").toArray()).toEqual([]);
+      // Shortly before 03:00 UTC, the nightly backup comes in this time.
+      expect(f.sql.exec("SELECT 1 FROM jobs WHERE kind<>'backup'").toArray()).toEqual([]);
     });
 
   scenario("neither starts nor asks anew when somebody takes it back while kitshn starts it", async (f) => {
@@ -3388,7 +3422,7 @@ describe("a look inside for an hour", () => {
     },
   );
 
-  scenario("leaves an ordinary share its own way: each read asks, and a look asks nobody", async (f) => {
+  scenario("asks one approver for the hour as well, and only where combined approvals are on", async (f) => {
     for (const on of [true, false]) {
       f.unshare();
       if (!on) {
@@ -3397,7 +3431,9 @@ describe("a look inside for an hour", () => {
         f.restart();
       }
       f.grant("garden", "kim", { asks: "owner" });
-      expect((await look(f, ["jobs.list"], "kim")).askId).toBeUndefined();
+      const hour = await look(f, ["jobs.list"], "kim");
+      expect(hour.identityRequest).toBe(on ? true : undefined);
+      expect(hour.askId === undefined).toBe(!on);
       const asked = await f.op("kim", "jobs.list", { cardId });
       expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
       expect(f.asks().find(({ id }) => id === asked.askId)).toBeDefined();
@@ -3994,6 +4030,18 @@ describe("settings and Site data under a share that needs two approvals", () => 
       f.sql.exec("DELETE FROM wires WHERE id='jo'");
       return read("one");
     },
+    "a Pause that is over": async (f, { read }) => {
+      for (const paused of [true, false])
+        expect(await f.op("owner", "pause.set", { paused })).toMatchObject({ ok: true });
+      return read("one");
+    },
+    "combined approvals that went off and on": async (f, { read }) => {
+      const headers = { origin };
+      const off = await f.post("owner", "/op/identity.set", JSON.stringify({ enabled: false }), headers);
+      expect(await off.json()).toMatchObject({ ok: true });
+      f.flags.enabled = true;
+      return read("one");
+    },
     "a request that nobody approved yet": async (f, { files, read, take }) => {
       const { askId } = await take();
       return read("one", { copy: askId + files["one"]!.slice(files["one"]!.indexOf(".")) });
@@ -4368,7 +4416,7 @@ describe("the preview of a pull request, whose app asks one person", () => {
   });
   const hostname = "pr-12.example.com";
   const NOBODY = "Nobody approved this run for the preview";
-  /** The preview of this app that the owner approved for run 1. */
+  /** The preview of this app that the owner approved once, for run 1. */
   const approved = async (f: Fixture, cardId: string) => {
     f.unshare();
     f.grant("garden", "shop", { asks: "owner" });
@@ -4376,8 +4424,7 @@ describe("the preview of a pull request, whose app asks one person", () => {
     f.changed();
     const ensure = () => f.as(push("1"), "deploy.preview_ensure", { cardId, pr: 12, hostname });
     const { askId } = await ensure();
-    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect(await f.op("owner", "ask.answer", answer)).toMatchObject({ ok: true });
+    await f.approveOnce("owner", askId!);
     expect(await ensure()).toMatchObject({ ok: true });
   };
 

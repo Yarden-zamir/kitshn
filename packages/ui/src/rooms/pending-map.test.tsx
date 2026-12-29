@@ -14,6 +14,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
+import * as identity from "../ask/use-identity.ts";
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { demoPanelsSource } from "../panels/demo.ts";
 import { AccessMatrix } from "./AccessMatrix.tsx";
@@ -349,4 +350,51 @@ describe("the Wires of everyone in the Access Matrix", () => {
     expect(screen.getByLabelText("Blocked: Needs control on Games.")).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Door open" })).toHaveProperty("disabled", true);
   });
+});
+
+it("a move that combined approvals keep waits as a ghost, and a tap opens its request in the Inbox", async () => {
+  const request = {
+    id: "r1",
+    installation: "home",
+    caller: "claude",
+    names: { caller: "claude-laptop", target: "Docs" },
+    originDevice: null,
+    op: "card.move",
+    target: "card:docs",
+    movesTo: "home-lab",
+    text: "move the card Docs to the Room Home lab",
+    effects: [],
+    expiresAt: Date.now() + 600_000,
+    state: "pending",
+    rows: [
+      {
+        id: "a",
+        kind: "approval",
+        label: "you",
+        answered: false,
+        validUntil: null,
+        actions: ["approve"],
+        nonce: "n",
+      },
+    ],
+  };
+  // One list for all renders, as the hook gives it.
+  const requests = [request];
+  vi.spyOn(identity, "useIdentity").mockReturnValue({
+    state: "loading",
+    requests,
+    mine: [],
+    asked: [],
+    pending: ["r1"],
+    count: 1,
+    announce: false,
+    dismiss: () => {},
+    reconnect: async () => {},
+  } as never);
+  renderApp();
+  await userEvent.click(
+    await screen.findByRole("button", { name: /waits to move into .*claude-laptop asks you/ }),
+  );
+  expect(await screen.findByText("Inbox", { selector: "h2" })).toBeTruthy();
+  expect(screen.queryByText("Pending move")).toBeNull();
 });

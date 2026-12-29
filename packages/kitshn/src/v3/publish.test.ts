@@ -1,5 +1,6 @@
 // `kitshn publish` against a fake kitshn that keeps pages, requests and approvals, and can lose an answer after the
 // step took effect.
+import { filesProblem } from "@kitshn/core/paths";
 import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +20,8 @@ interface Request {
   readonly roomId: string;
   readonly host: string | null;
   files: Files;
+  /** What its first `release.deploy` sent. The request ID never takes another one. */
+  manifest?: string;
   readonly sent: Map<string, string>;
   state: "asked" | "staging" | "routing" | "confirmed" | "denied" | "changed" | "cancelled";
   version: number;
@@ -152,6 +155,8 @@ function answer(call: Recorded): Reply {
     }
     case "card.create": {
       const { requestId, hostname, files } = input.siteDrop;
+      const problem = filesProblem(files);
+      if (problem) return refuse(problem, "invalid");
       let request = find(requestId);
       const taken = [...cards, ...requests.filter((each) => each.state === "asked")].some(
         (each) => each.host === hostname && each !== request,
@@ -175,7 +180,8 @@ function answer(call: Recorded): Reply {
       } else expect(request.files).toEqual(files);
       const waits = gate(request);
       if (waits) return waits;
-      if (request.cardId) return refuse("This drop changed or was already accepted. Check Activity.");
+      // The receipt of the first call answers.
+      if (request.cardId) return run({ cardId: request.cardId, changeId: "c" });
       request.cardId = "card-" + (cards.length + 1);
       cards.push({
         id: request.cardId,
@@ -188,6 +194,8 @@ function answer(call: Recorded): Reply {
       return run({ cardId: request.cardId, changeId: "c" });
     }
     case "release.deploy": {
+      const problem = filesProblem(input.manifest.files);
+      if (problem) return refuse(problem, "invalid");
       let request = find(input.requestId);
       if (!request) {
         const card = cards.find((each) => each.id === input.cardId);
@@ -207,6 +215,9 @@ function answer(call: Recorded): Reply {
         };
         requests.push(request);
       }
+      request.manifest ??= JSON.stringify(input.manifest);
+      if (request.manifest !== JSON.stringify(input.manifest))
+        return refuse("This request ID already names a release with a different manifest.", "invalid");
       return gate(request) ?? run(report(request));
     }
     case "release.missing": {
@@ -228,14 +239,13 @@ function answer(call: Recorded): Reply {
       } else request.state = "confirmed";
       return run(report(request));
     }
-    case "ask.read":
+    case "ask.read": {
       if (readFailures.length) return readFailures.shift()!;
+      const state = requests.find((each) => each.askId === input.askId)?.state;
       return run(
-        askReply(
-          input.askId,
-          requests.find((each) => each.askId === input.askId)?.state === "denied" ? "denied" : "retryExact",
-        ),
+        askReply(input.askId, state === "denied" ? "denied" : state === "asked" ? "wait" : "retryExact"),
       );
+    }
     case "ask.cancel": {
       const request = requests.find((each) => each.askId === input.askId)!;
       if (request.state !== "asked") return refuse("The Ask is no longer pending.");
@@ -246,6 +256,8 @@ function answer(call: Recorded): Reply {
       return refuse("Unknown op " + name, "not-found");
   }
 }
+/** kitshn loses this answer for longer than a command waits. */
+const away = (name: string) => Array.from({ length: 40 }, () => name);
 const decide = (state: Request["state"]) => {
   for (const request of requests) if (request.state === "asked") request.state = state;
 };
@@ -357,19 +369,27 @@ describe("kitshn publish", () => {
     "release.upload",
     "release.activate",
     "release.inspect",
-  ])("makes one page when the answer of %s is lost", async (name) => {
-    files(REPORT);
-    if (name === "release.inspect") lose.push("card.create");
-    lose.push(name);
-    let code = await publish(["report"]);
-    // A lost upload repeats at once. Every other step continues with the next run.
-    if (name !== "release.upload") expect(err.at(-1)).toContain("Run the same command again.");
-    for (let runs = 0; code !== EXIT.ok && runs < 3; runs++) code = await publish(["report"]);
-    expect(code, err.join("\n")).toBe(EXIT.ok);
-    expect(out).toEqual(["https://report.example.com"]);
-    expect(cards).toHaveLength(1);
-    expect(live("card-1").map((request) => request.version)).toEqual([1]);
-  });
+  ])(
+    "makes one page when the answer of %s is lost, once and for longer than a command waits",
+    async (name) => {
+      files(REPORT);
+      if (name !== "release.inspect") {
+        lose.push(name);
+        expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
+        expect([cards.length, live("card-1").length]).toEqual([1, 1]);
+        cards.length = requests.length = 0;
+        rmSync(join(dir, "state"), { recursive: true });
+      }
+      lose = away(name === "release.inspect" ? "release.missing" : name);
+      expect(await publish(["report"])).toBe(EXIT.failed);
+      expect(err.at(-1)).toContain("Run the same command again.");
+      lose = name === "release.inspect" ? [name] : [];
+      expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
+      expect(out).toEqual(["https://report.example.com"]);
+      expect(cards).toHaveLength(1);
+      expect(live("card-1").map((request) => request.version)).toEqual([1]);
+    },
+  );
 
   it("asks once for a new page, continues after the approval and asks again for a new version", async () => {
     asks = true;
@@ -420,6 +440,7 @@ describe("kitshn publish", () => {
       files(REPORT);
       const waiting = publish(["report", "--wait-for-approval"]);
       while (!requests[0]?.askId) await new Promise((done) => setTimeout(done, 1));
+      await new Promise((done) => setTimeout(done, 60));
       decide("staging");
       expect(await waiting).toBe(EXIT.ok);
       expect(out).toEqual(["https://report.example.com"]);
@@ -626,6 +647,28 @@ describe("kitshn publish", () => {
     expect(requests[1]!.files.map((file) => file.path)).toEqual(["menu.txt"]);
   });
 
+  it.each([
+    ["capitals and digits", ["2024.jpg", "IMG_0001.JPG", "README.txt"]],
+    ["folders and emoji", ["a/b/c.txt", "a.txt", "z/😀.txt", "\ufb01.txt", "é.txt"]],
+    ["two folders of one start page", ["index.htm", "index/a.txt", "indexes.txt"]],
+  ])("publishes a folder without index.html whose names have %s", async (_, names) => {
+    files(Object.fromEntries(names.map((name) => [`photos/${name}`, name])));
+    expect(await publish(["photos"]), err.join("\n")).toBe(EXIT.ok);
+    expect([...requests[0]!.sent.keys()].sort()).toEqual([...names, "index.html"].sort());
+    files({ "photos/Another.txt": "new" });
+    expect(await publish(["photos"]), err.join("\n")).toBe(EXIT.ok);
+    expect(err[0]).toBe('Version 2 of "photos".');
+  });
+
+  it("names a folder that kitshn keeps for itself before it sends anything", async () => {
+    files({ "app/index.html": "one", "app/_uploads/a.png": "png" });
+    expect(await publish(["app"])).toBe(EXIT.failed);
+    expect(err).toEqual([
+      "kitshn: A Site cannot hold _uploads/a.png, because kitshn keeps the folder _uploads/ for itself. Rename it.",
+    ]);
+    expect(calls("card.create")).toEqual([]);
+  });
+
   it("takes the build folder of a project and names the page after the project", async () => {
     files({ "shop/dist/index.html": "built", "shop/src/main.ts": "source" });
     expect(await publish(["shop"])).toBe(EXIT.ok);
@@ -742,8 +785,9 @@ describe("kitshn publish", () => {
     files(REPORT);
     expect(await publish(["report"])).toBe(EXIT.asked);
     decide("staging");
-    lose.push("release.deploy");
+    lose = away("release.deploy");
     expect(await publish(["report"])).toBe(EXIT.failed);
+    lose = [];
     expect(cards).toHaveLength(1);
     // Its publisher only lost sight of it.
     hidden = true;
@@ -762,7 +806,7 @@ describe("kitshn publish", () => {
 
   it("says that the page is gone when kitshn still answers with its Card", async () => {
     files(REPORT);
-    lose = Array.from({ length: 9 }, () => "release.missing");
+    lose = away("release.missing");
     await publish(["report"]);
     lose = [];
     requests[0]!.state = "changed";
@@ -784,7 +828,7 @@ describe("kitshn publish", () => {
 
   it("keeps an address that somebody gave the page before it was live", async () => {
     files(REPORT);
-    lose = Array.from({ length: 9 }, () => "release.missing");
+    lose = away("release.missing");
     expect(await publish(["report"])).toBe(EXIT.failed);
     lose = [];
     cards[0]!.host = "chosen.example.com";
@@ -794,13 +838,27 @@ describe("kitshn publish", () => {
     expect(out).toEqual(["https://chosen.example.com"]);
   });
 
+  it("publishes the same files again after the page got another address", async () => {
+    files(REPORT);
+    await publish(["report"]);
+    for (const [host, version] of [
+      ["second.example.com", 2],
+      ["third.example.com", 2],
+    ] as const) {
+      cards[0]!.host = host;
+      expect(await publish(["report"]), err.join("\n")).toBe(EXIT.ok);
+      expect(out).toEqual([`https://${host}`]);
+      expect(live("card-1")).toHaveLength(version);
+    }
+    expect(err).toEqual(['No changes. Version 2 of "report".']);
+  });
+
   it.each([
     ["after its answer", "release.deploy"],
     ["and its answer got lost", "card.create"],
   ])("--new starts again when the page of an interrupted publish is deleted %s", async (_, lost) => {
     files(REPORT);
-    // Three tries, as the client repeats a call whose answer got lost.
-    lose = Array.from({ length: 9 }, () => lost);
+    lose = away(lost);
     expect(await publish(["report"])).toBe(EXIT.failed);
     lose = [];
     cards.length = 0;

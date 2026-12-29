@@ -1,7 +1,7 @@
-// Property test: on random graphs, the rule, the Access compiler, the daemon grant tables, the doors and K-105 agree
+// Property test: on random graphs, the rule, the Access compiler, the daemon grant tables and K-105 agree
 // with each other and with a naive oracle that reads the raw Wires without the audience engine.
 import { describe, expect, it } from "vitest";
-import { compileAccess, daemonGrants, doorProjection } from "./compile.ts";
+import { compileAccess, daemonGrants } from "./compile.ts";
 import { checkK105 } from "./k105.ts";
 import { buildGraph } from "./build.ts";
 import {
@@ -73,7 +73,7 @@ function oracle(input: GraphInput) {
         atLeast(w.level, need.level) &&
         (need.op === null ? w.ops === null : w.ops === null || w.ops.some((p) => patternCovers(p, need.op))),
     );
-  /** What the Wires alone give: Access, grant tables and doors follow this. */
+  /** What the Wires alone give: Access and grant tables follow this. */
   const audienceVerdict = (
     leaf: MemberId,
     need: Requirement,
@@ -91,7 +91,7 @@ function oracle(input: GraphInput) {
         leaves(w.asks).some((id) =>
           personOf(id) === personOf(leaf)
             ? w.self !== false && isPerson(id)
-            : !isRestrictedVerifier(verifierOf(id)),
+            : !isRestrictedVerifier(verifierOf(id)) && verifierOf(id) !== "oauth",
         ),
     )
       ? "ask"
@@ -173,17 +173,12 @@ describe("property: every consumer of the audience agrees", () => {
             ) === "run";
           const access = compileAccess(graph, card.id, now);
           const daemon = daemonGrants(graph, card.id, now);
-          const doors = doorProjection(graph, card.id, now);
           const publicView = runs(EVERYONE_MEMBER_ID, "view", false);
           seen.bypass += Number(access.bypass);
           seen.access += access.allow.length;
 
           // 2. Everyone viewing is one fact in every projection: a full-level `everyone` Wire.
-          same(
-            [access.bypass, daemon.public, doors.openToAll],
-            [publicView, publicView, publicView],
-            `${at} public`,
-          );
+          same([access.bypass, daemon.public], [publicView, publicView], `${at} public`);
 
           for (const leaf of leafIds) {
             // 3. Access holds a leaf exactly when its own Wires run the full level, and lets it in (an entry or
@@ -212,18 +207,10 @@ describe("property: every consumer of the audience agrees", () => {
                 `${at} daemon ${leaf} ${passkey}`,
               );
             }
-
-            // 5. Doors open for exactly the persons in Access, unless the card is public.
-            if (!doors.openToAll)
-              same(
-                doors.people.some((p) => p.leafId === leaf),
-                truth.isPerson(leaf) && any,
-                `${at} door ${leaf}`,
-              );
           }
         }
 
-        // 6. K-105 passes exactly when a person's own Wires still run `control` on the top Room after every timed
+        // 5. K-105 passes exactly when a person's own Wires still run `control` on the top Room after every timed
         // Wire ended. A Wire of `everyone` keeps nobody in: it is no person's.
         const k105 = checkK105(graph, now);
         const owners = leafIds.filter(

@@ -12,7 +12,9 @@ import type { Deployment } from "../src/v3/kernel/introspect.ts";
 import type { PlaceRuntimeInfo } from "../src/v3/kernel/placement.ts";
 import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
 import { placeMachines } from "../src/v3/kernel/connect.ts";
+import { NotInstalled } from "../src/v3/plugins/github-app.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { linkedFor } from "../src/v3/kernel/state.ts";
 import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
@@ -26,6 +28,7 @@ import { valuesPlugins } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
 import type { UsageAnalyticsConfig } from "../src/v3/kernel/usage.ts";
+import { digest } from "../src/v3/identity/session.ts";
 import { Background } from "./background.ts";
 
 /** The v3 kernel behind a stand-in verifier, with the edge plugins on fakes and a recording Cloudflare client. */
@@ -60,6 +63,7 @@ const verify: Verify = async (request) => {
   const header = request.headers.get(TEST_IDENTITY_HEADER);
   if (header === null) return null;
   const identity = Schema.decodeUnknownSync(TestIdentity)(header);
+  const token = request.headers.get("cf-access-jwt-assertion");
   // A person's token is fresh unless a test names its `iat` (K-110).
   return {
     ...identity,
@@ -67,6 +71,8 @@ const verify: Verify = async (request) => {
     ...(identity.verifier === "person" && identity.issuedAt === undefined
       ? { issuedAt: Math.floor(Date.now() / 1000) }
       : {}),
+    // As `verifyAccess` names the login of a token.
+    ...(identity.verifier === "person" && token !== null ? { login: digest(token) } : {}),
   };
 };
 
@@ -274,6 +280,8 @@ export class TestKitshnV3 extends KitshnV3 {
   readonly pushes: { endpoint: string; message: object }[] = [];
   /** The places whose daemon counts as connected; the kernel tests have no `/connect`. */
   readonly online = new Set<string>();
+  /** What a machine runs, such as `win32 x64`. */
+  readonly os = new Map<string, string>();
   /** The Cloudflare Tunnel of each place; a place with none has no tunnel. */
   readonly tunnels = new Map<string, string>();
   /** `<method> <path>` of each call of `cf-app` to the Workers API that is no read. */
@@ -362,7 +370,7 @@ export class TestKitshnV3 extends KitshnV3 {
   }
 
   protected override machineStatus(placeId: CardId): PlaceRuntimeInfo {
-    return { online: this.online.has(placeId), version: null, os: null };
+    return { online: this.online.has(placeId), version: null, os: this.os.get(placeId) ?? null };
   }
 
   /** An endpoint that holds `gone` answers 410, as a push service does for a subscription that ended. */
@@ -522,12 +530,20 @@ export class TestKitshnV3 extends KitshnV3 {
             });
           },
           rerun: unused,
-          resolveRepo: unused,
+          resolveRepo: (repo) => {
+            this.githubCalls.push(`resolve ${repo}`);
+            return Promise.resolve({ repo, repoId: "777", private: true, defaultBranch: "trunk" });
+          },
+          repoOfId: (repoId) =>
+            repoId === "777"
+              ? Promise.resolve({ repo: "acme/shop", repoId, defaultBranch: "trunk" })
+              : Promise.reject(new NotInstalled("gone")),
           setCheckRun: unused,
           deleteRunLogs: unused,
         },
         runs: { allow: () => {} },
-        linkRepo: unused,
+        linked: (viewer) => linkedFor(loadGraph(sql), viewer, Date.now()),
+        linkRepo: (id, repo, memberId) => this.linkRepo(id, repo, memberId),
         verifierOf: () => null,
         recordChange: () => "",
       }),
@@ -552,9 +568,25 @@ export class TestKitshnV3 extends KitshnV3 {
     ];
   }
 
-  offlineZones = false;
+  /** kitshn reads its settings of Cloudflare once, while it starts. A test changes these two later. */
+  private readonly zoneSettings = { offline: false, tunnel: null as string | null };
+  private setZones(change: Partial<TestKitshnV3["zoneSettings"]>) {
+    Object.assign(this.zoneSettings, change);
+    this.cloudflareOnce = undefined;
+  }
+  get offlineZones() {
+    return this.zoneSettings.offline;
+  }
+  set offlineZones(offline: boolean) {
+    this.setZones({ offline });
+  }
   /** The DNS zone of machines. null: only a daemon exposure gives a machine an address. */
-  tunnelZone: string | null = null;
+  get tunnelZone() {
+    return this.zoneSettings.tunnel;
+  }
+  set tunnelZone(tunnel: string | null) {
+    this.setZones({ tunnel });
+  }
   protected override createConnect() {
     return this.offlineZones
       ? {

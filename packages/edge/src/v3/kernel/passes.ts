@@ -14,7 +14,9 @@ import {
   type MemberId,
   type Requirement,
   type SessionGrant,
+  capabilityConfig,
   isRecord,
+  steersPrograms,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -27,9 +29,12 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import { lookStops, openLooks } from "./looks.ts";
+import { endAppsOpenedBy } from "../oauth/connections.ts";
 import { endCodes } from "./join.ts";
 import { opened, outsideOf, type Opener, type SignedOut } from "./openers.ts";
 import { stillCovered } from "./command-page.ts";
+import { buttonStopped } from "./action-needs.ts";
+import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   PASS_TTL_MS,
   jobSpecHash,
@@ -106,6 +111,8 @@ const PassContext = Schema.Struct({
   ...SessionGate.fields,
   stores: Schema.Array(Schema.String),
   preview: Schema.Boolean,
+  /** `allowKeys` of `exec.run`. */
+  allowKeys: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type PassContext = typeof PassContext.Type;
 
@@ -138,14 +145,28 @@ export interface StoreEnv {
 /**
  * The env of a process from its store values: an Action gets only store keys (A2), and a command's own variables win
  * over store keys of the same name. `secretKeys` names the keys that still hold a store secret, which the job-shim
- * masks in the output (K-1834); a key that the caller set itself is no secret of a store.
+ * masks in the output (K-1834); a key that the caller set itself is no secret of a store. A store sets no variable that
+ * changes how programs start (`steersPrograms`), unless the caller named it in `allowKeys`.
  */
 export function processEnv(
   spec: { readonly kind: "run" | "action"; readonly env: Readonly<Record<string, string>> },
   injected: StoreEnv,
+  allowKeys: readonly string[] = [],
 ): { readonly env: Readonly<Record<string, string>>; readonly secretKeys: readonly string[] } {
   const env = spec.kind === "action" ? actionEnv(injected.values) : { ...injected.values, ...spec.env };
   const own = spec.kind === "action" ? {} : spec.env;
+  const steering = Object.keys(injected.values).find(
+    (key) => steersPrograms(key) && !Object.hasOwn(own, key) && !allowKeys.includes(key),
+  );
+  if (steering !== undefined)
+    throw new OpFailure(
+      "invalid",
+      `The stores give ${steering}, which changes how programs start, so the command did not start. ${
+        spec.kind === "action"
+          ? "Give the key another name."
+          : `If you want that, run it with --allow ${steering} (allowKeys). If your kitshn command does not know --allow, update it first. Else give the key another name.`
+      }`,
+    );
   return {
     env,
     secretKeys: injected.secretKeys.filter((key) => Object.hasOwn(env, key) && !Object.hasOwn(own, key)),
@@ -384,6 +405,16 @@ export async function redeemPass(
     const job = store.getJob(sql, pass.jobId);
     if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
       return "The Job of this Pass is not running.";
+    if (spec.kind === "action") {
+      // The right that the button rests on can go between the press and this start.
+      const card = graph.cards.get(spec.cardId as CardId);
+      const name = isRecord(job.progress) ? job.progress["action"] : undefined;
+      const all = card && capabilityConfig(card, "actions");
+      const action = all && typeof name === "string" && Object.hasOwn(all, name) ? all[name] : undefined;
+      const why =
+        card && isRecord(action) ? buttonStopped(graph, card, action as unknown as RecipeAction, at) : null;
+      if (why !== null) return why;
+    }
     return job;
   };
   const early = check(loadGraph(sql), now);
@@ -396,7 +427,7 @@ export async function redeemPass(
         { memberId: context.caller as MemberId, preview: context.preview },
         context.stores as CardId[],
       );
-      env = processEnv(spec, injected);
+      env = processEnv(spec, injected, context.allowKeys);
     } catch (storeError) {
       if (storeError instanceof OpFailure || storeError instanceof PluginError)
         return refuse(storeError.message);
@@ -412,7 +443,7 @@ export async function redeemPass(
     if (store.getPass(sql, hash) === null) return false;
     if (pass.usedNonce === null && !store.usePass(sql, hash, message.nonce)) return false;
     // All of the Pass that says who may, so a new part of it cannot get lost here.
-    const { stores: _stores, preview: _preview, ...gate } = context;
+    const { stores: _stores, preview: _preview, allowKeys: _allowKeys, ...gate } = context;
     gate satisfies SessionGate;
     const sessions = sessionsOf(job.progress);
     if (!sessions.some((each) => JSON.stringify(each) === JSON.stringify(gate)))
@@ -499,14 +530,28 @@ export interface EndedAccess {
   readonly codes: readonly (string | null)[];
   /** Tails that Cloudflare still has to end, and doors that stay open until their time. */
   readonly outside: ReturnType<typeof outsideOf>;
+  /** The names of the apps that they connected. */
+  readonly apps: readonly string[];
 }
-export const NOTHING_ENDED: EndedAccess = { jobs: [], closes: [], looks: [], codes: [], outside: [] };
+export const NOTHING_ENDED: EndedAccess = {
+  jobs: [],
+  closes: [],
+  looks: [],
+  codes: [],
+  outside: [],
+  apps: [],
+};
 /**
  * Ends what these logins have open, in the transaction that signs them out: every Pass, so nothing starts any more, each
- * Session, and each hour inside. What runs without a client goes on, and so does a deploy that started, because a stop
+ * Session, each hour inside and each connected app. What runs without a client goes on, and so does a deploy that started, because a stop
  * could leave the app half replaced.
  */
-export function endAccess(sql: SqlStorage, who: SignedOut, now: number): EndedAccess {
+export function endAccess(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  who: SignedOut,
+  now: number,
+): EndedAccess {
+  const { sql } = storage;
   const list = JSON.stringify(who.logins);
   const requests = new Map<string, boolean>();
   /** Whether one of them sent this request, or used its approvals. One that names no login can be theirs. */
@@ -569,7 +614,8 @@ export function endAccess(sql: SqlStorage, who: SignedOut, now: number): EndedAc
   const codes = endCodes(sql, now, (code) => ends({ ...code, caller: code.createdBy })).map(
     ({ request }) => request ?? null,
   );
-  return { jobs, closes, looks, codes, outside: outsideOf(sql, who, now) };
+  const apps = endAppsOpenedBy(storage, who, now);
+  return { jobs, closes, looks, codes, outside: outsideOf(sql, who, now), apps };
 }
 
 const jobsWithSessions = (sql: SqlStorage) =>

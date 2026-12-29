@@ -1,7 +1,7 @@
 // The Data and Deliveries sections of an Active Site. Data: the collections and named queries of the config, the
 // shared state document, the rows of each collection, a read-only SQL console, and Export / Import. Deliveries: the
 // queued hook calls, with Replay.
-import { VISITOR_ID, type Card } from "@kitshn/core/client";
+import { VISITOR_ID, type Card, type Graph } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { downloadFile } from "../lib/download.ts";
 import { useAskedRead } from "../lib/asked-read.ts";
@@ -13,6 +13,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
 import { GateTag } from "../rooms/ActionGate.tsx";
 import { cardFace } from "../rooms/face.ts";
+import { UploadStarts } from "../rooms/UploadStarts.tsx";
 import { ago } from "../panels/history.ts";
 import {
   CREATE_RULES,
@@ -44,6 +45,8 @@ export interface ActiveSiteDataProps {
   /** The look that shows this, or the own shares. Another one shows other entries. */
   readonly seen: string;
   readonly card: Card;
+  readonly graph: Graph;
+  readonly now: number;
   readonly config: ActiveConfig;
   readonly editable: boolean;
   readonly save: Save;
@@ -54,6 +57,8 @@ export interface ActiveSiteDataProps {
 
 export function ActiveSiteData({
   card,
+  graph,
+  now,
   seen,
   config,
   editable,
@@ -79,7 +84,17 @@ export function ActiveSiteData({
         }}
         toForm={collectionForm}
         fromForm={collectionOf}
-        editor={(form, set) => <CollectionEditor form={form} set={set} />}
+        editor={(form, set, name) => (
+          <>
+            <CollectionEditor form={form} set={set} />
+            <UploadStarts
+              graph={graph}
+              now={now}
+              change={{ rows: { cardId: card.id, create: { ...addRules(config), [name]: form.create } } }}
+              lead="If you save this:"
+            />
+          </>
+        )}
         onSave={(name, entry, before) =>
           save(withKey(config, "collections", withEntry(config.collections, name, entry, before)))
         }
@@ -132,6 +147,14 @@ export function ActiveSiteData({
 
 type Rules = NonNullable<CollectionConfig["rules"]>;
 type RuleName = keyof Rules;
+/** Who may add a row, by collection. */
+const addRules = ({ collections }: ActiveConfig) =>
+  Object.fromEntries(
+    Object.entries(collections ?? {}).map(([name, { rules }]) => [
+      name,
+      rules?.create ?? DEFAULT_ROW_RULES.create,
+    ]),
+  );
 interface CollectionForm {
   readonly read: (typeof ROW_RULES)[number];
   readonly create: (typeof CREATE_RULES)[number];
@@ -257,6 +280,15 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
   useDraftHold(text, entry === null ? "" : entry.version === 0 ? "{}" : pretty(entry.value));
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const typed = useRef(text);
+  typed.current = text;
+  /** Shows the state of the Site, unless somebody typed since `before`. */
+  const show = (next: EntryView, before: string) => {
+    if (typed.current !== before) return false;
+    setEntry(next);
+    setText(next.version === 0 ? "{}" : pretty(next.value));
+    return true;
+  };
   const load = (call?: ReadCall) => {
     setBusy(true);
     setProblem(null);
@@ -264,8 +296,8 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
       .kvGet(card.id, STATE_KEY, call)
       .then(
         (value) => {
-          setEntry(value);
-          setText(value.version === 0 ? "{}" : pretty(value.value));
+          if (!show(value, text))
+            setProblem("You typed meanwhile, so your text stays. Reload shows the state.");
         },
         (error: unknown) => setProblem(message(error)),
       )
@@ -291,10 +323,8 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
         (entry && "revision" in entry ? entry.revision : undefined) ?? entry?.version,
       )
       .then(
-        (next) => {
-          setEntry(next);
-          setText(pretty(next.value));
-        },
+        // What somebody typed meanwhile is a change of the state that is saved now.
+        (next) => void (show(next, text) || setEntry(next)),
         (error: unknown) => setProblem(message(error)),
       )
       .finally(() => setBusy(false));

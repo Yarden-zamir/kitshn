@@ -1,6 +1,7 @@
 import { copiedRows } from "./copy.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
-import { publishSeed } from "./kernel.ts";
+import { publishSeed, usualPreviews } from "./kernel.ts";
+import type { TestKitshnV3 } from "./v3-kernel-worker.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { currentProjection, expiredForReconcile } from "../src/v3/kernel/external-projection.ts";
 import { freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
@@ -198,6 +199,7 @@ async function seed() {
   const name = crypto.randomUUID();
   await runInDurableObject(testEnv.KITSHN_V3.getByName(name), (_, state) => {
     const sql = state.storage.sql;
+    usualPreviews(sql, { app: "app", docs: "docs", parent: "parent", worker: "worker" });
     for (const id of ["owner", "team", "lab"]) putRoom(sql, { id, parentRoomId: null, name: id });
     const file = (id: string, roomId: string, hostname: string | null) =>
       putCard(
@@ -247,7 +249,6 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
   );
 
 interface OpAnswer {
-  continuation?: string;
   ok: boolean;
   data?: Record<string, unknown>;
   askId?: string;
@@ -523,7 +524,8 @@ describe("recovering a command", () => {
       outcome: "confirmed",
     });
     await preview("app");
-    expect((await read("app")).body.data?.wires).toEqual([]);
+    // The approval made the Wire, and the lost calls learn its ID.
+    expect((await read("app")).body.data?.wires).toHaveLength(1);
     const [a, b] = await Promise.all([write("app"), write("app")]);
     expect(a.ok).toBe(true);
     expect(b).toEqual(a);
@@ -1663,13 +1665,22 @@ describe("OAuth Members", () => {
   const id = "connection";
   async function connected() {
     const object = await seed();
-    await inDb(object, (sql) =>
-      putMember(sql, { id, kind: "leaf", verifier: "oauth", externalId: id, body: {} }),
-    );
+    await inDb(object, (sql) => {
+      putMember(sql, { id, kind: "leaf", verifier: "oauth", externalId: id, body: {} });
+      // Without a connection, the next alarm removes the app once its last Wire goes (`sweepConnections`).
+      sql.exec(
+        `INSERT INTO oauth_connections (id, client_id, client_name, redirect_host, member_id, granted_by, state,
+           generation, refresh_hash, renewed_at, created_at, expires_at)
+         VALUES ('c1', 'client-1', 'App', 'app.example', ?, 'ana', 'connected', 1, ?, 1, 1, ?)`,
+        id,
+        "b".repeat(64),
+        Date.now() + 6 * 60 * 60_000,
+      );
+    });
     return object;
   }
 
-  it("reads an OAuth Member without admitting it to the generic kernel", async () => {
+  it("shows a connected app on the map, and lets no generic route take its name", async () => {
     const object = await connected();
     const owner = await request(object, "ana", "/api/state");
     expect(owner.status).toBe(200);
@@ -1698,27 +1709,30 @@ describe("OAuth Members", () => {
         wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
       ),
     );
-    const grouping = await op(object, "agent", "member.set", {
-      memberId: null,
-      kind: "set",
-      name: "Team",
-      memberIds: [id],
-    });
+    const account = { memberId: null, kind: "identity", name: "Ana", leafIds: [id] };
+    const grouping = await op(object, "agent", "member.set", account);
     expect(grouping.body.error?.code).toBe("invalid");
     expect(grouping.body.askId).toBeUndefined();
-    const proposal = await op(object, "agent", "wire.set", { ...share("app"), who: id });
-    expect(proposal.body.error?.code).toBe("invalid");
-    expect(proposal.body.askId).toBeUndefined();
+    const approver = await op(object, "ana", "wire.set", { ...share("app"), who: "bob", asks: id });
+    expect(approver.body.error).toMatchObject({
+      code: "invalid",
+      message: "A connected app or a proxy token cannot approve requests.",
+    });
+    const input = { ...share("app"), who: "bob", asks: id };
+    const preview = { _passive: true, call: { op: "wire.set", input } };
+    expect((await op(object, "ana", "state.access", preview)).body.data).toMatchObject({
+      kind: "blocked",
+      reason: "invalid-approver",
+    });
   });
 
-  it("refuses manual creation, conversion in either direction, rebinding and membership", async () => {
+  it("refuses manual creation, conversion in either direction, rebinding, a new name and an account", async () => {
     const object = await connected();
     for (const input of [
       { ...leaf, memberId: null, externalId: "new" },
       { ...leaf, memberId: "bob", externalId: "new" },
       { ...leaf, memberId: id, verifier: "person", externalId: "app@example.com" },
       { ...leaf, memberId: id, externalId: "new" },
-      { memberId: null, name: "Group", kind: "set", memberIds: [id] },
       { memberId: null, name: "Identity", kind: "identity", leafIds: [id] },
     ]) {
       expect((await op(object, "ana", "member.set", input)).body.error?.code).toBe("invalid");
@@ -1729,73 +1743,39 @@ describe("OAuth Members", () => {
     });
   });
 
-  it("only narrows the existing finite Card grant and never restores it through Undo", async () => {
+  it("takes any Wire that a Member can take, joins a group, and Undo works for both", async () => {
     const object = await connected();
-    const grant = {
-      ...share("app"),
-      wireId: "consent",
-      who: id,
-      level: "use" as const,
-      targetKind: "card" as const,
-      ops: ["jobs.list", "jobs.get"],
-      endsAt: Date.now() + HOUR,
-      asks: "ana",
-      needsPasskey: true,
+    const change = async (name: string, input: unknown) => {
+      const { body } = await op(object, "ana", name, input);
+      expect(body, JSON.stringify(body)).toMatchObject({ ok: true });
+      return body.data!;
     };
-    const { wireId, ...fields } = grant;
-    await inDb(object, (sql) => putWire(sql, wire(wireId, fields)));
-    const preview = await op(object, "ana", "state.access", {
-      _passive: true,
-      call: { op: "wire.set", input: { ...grant, ops: null } },
+    const room = { ...share("team"), targetKind: "room", who: id, level: "use" };
+    const { wireId, changeId } = await change("wire.set", room);
+    await change("wire.set", { ...room, wireId, level: "control", ops: ["jobs.*"], asks: "ana" });
+    const gone = await change("wire.delete", { wireId });
+    await change("change.undo", { changeId: gone["changeId"] });
+    expect(await inDb(object, (sql) => getWire(sql, String(wireId)))).toMatchObject({ who: id, asks: "ana" });
+    expect(changeId).toBeTruthy();
+    const group = { memberId: null, kind: "set", name: "Helpers", memberIds: [id] };
+    const { memberId } = await change("member.set", group);
+    expect(await inDb(object, (sql) => membersOf(sql, String(memberId)))).toEqual([id]);
+  });
+
+  it("ends with its Member, for good: Undo brings neither the app nor its Wires back", async () => {
+    const object = await connected();
+    await op(object, "ana", "wire.set", { ...share("app"), who: id });
+    const gone = await op(object, "ana", "member.delete", { memberId: id });
+    const changeId = gone.body.data?.changeId;
+    expect((await op(object, "ana", "change.undo", { changeId })).body.error).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("Connect it again from the app"),
     });
-    expect(preview.body.data).toMatchObject({ kind: "blocked", reason: "invalid-wire" });
-    for (const edit of [
-      { wireId: null },
-      { who: "bob" },
-      { targetId: "vault" },
-      { targetKind: "room", targetId: "kitshn" },
-      { level: "control" },
-      { endsAt: null },
-      { endsAt: grant.endsAt + 1 },
-      { asks: null },
-      { needsPasskey: false },
-      { ops: null },
-      { ops: ["*"] },
-      { ops: ["secrets.read.KEY"] },
-      { ops: ["jobs.list", "jobs.get", "jobs.run"] },
-      { wireId: null, who: "bob", asks: id },
-    ]) {
-      expect((await op(object, "ana", "wire.set", { ...grant, ...edit })).body.error?.code).toBe("invalid");
-    }
-    expect(await inDb(object, (sql) => getWire(sql, wireId))).toEqual({ id: wireId, ...fields });
-    const narrowing = await op(object, "ana", "state.access", {
-      _passive: true,
-      call: { op: "wire.set", input: { ...grant, level: "view", ops: ["jobs.list"] } },
-    });
-    expect(narrowing.body.data?.effects).toEqual([
-      expect.stringContaining("Replace"),
-      expect.stringContaining("jobs.list"),
-    ]);
-    const reduce = async (name: string, input: unknown) => {
-      const result = await op(object, "ana", name, input);
-      expect(result.body.ok).toBe(true);
-      const undo = await op(object, "ana", "change.undo", { changeId: result.body.data?.changeId });
-      expect(undo.body.error?.code).toBe("refused");
-      return String(result.body.data?.changeId);
-    };
-    await reduce("wire.set", { ...grant, level: "view", ops: ["jobs.list"], endsAt: grant.endsAt - 1000 });
-    expect(await inDb(object, (sql) => getWire(sql, wireId))).toMatchObject({
-      level: "view",
-      ops: ["jobs.list"],
-    });
-    const changeId = await reduce("wire.delete", { wireId });
-    // Even a historical patch without the Undo marker cannot recreate the grant.
+    // Even a patch without that mark cannot make the Member again.
     await inDb(object, (sql) => {
-      sql.exec("UPDATE changes SET undo_blocked=NULL WHERE id=?", changeId);
+      sql.exec("UPDATE changes SET undo_blocked=NULL WHERE id=?", String(changeId));
     });
     expect((await op(object, "ana", "change.undo", { changeId })).body.error?.code).toBe("invalid");
-    expect(await inDb(object, (sql) => getWire(sql, wireId))).toBeNull();
-    await reduce("member.delete", { memberId: id });
     expect(await inDb(object, (sql) => getMember(sql, id))).toBeNull();
   });
 });
@@ -1824,11 +1804,17 @@ describe("wire.set grant cap", () => {
     const asked = await request();
     expect(asked.status).toBe(202);
     const askId = asked.body.askId!;
-    return { object, request, askId };
+    /** A request from before an approved share took effect by itself: its caller sends the call again. */
+    const fromBefore = (id: string) =>
+      inDb(object, (sql) => {
+        sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", id);
+      });
+    return { object, request, askId, fromBefore };
   };
 
   it("cancels only the caller's unused one-time Wire approval", async () => {
-    const { object, request, askId } = await requestAccess();
+    const { object, request, askId, fromBefore } = await requestAccess();
+    await fromBefore(askId);
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
     expect((await op(object, "bob", "ask.cancel", { askId })).body.ok).toBe(false);
     expect((await op(object, "agent", "ask.cancel", { askId })).body.ok).toBe(true);
@@ -1847,13 +1833,16 @@ describe("wire.set grant cap", () => {
     expect(await viewGrant(object, "ana", askId)).toMatchObject({
       oneUse: true,
       requestedDuration: "once",
-      effects: ["bob can use app.txt, with no end.", "Approval permits one creation of this Wire."],
+      effects: ["bob can use app.txt, with no end."],
     });
     expect((await request()).body.askId).toBe(askId);
     expect((await op(object, "ana", "ask.answer", { askId, ...once, duration: "1h" })).body.error?.code).toBe(
       "invalid",
     );
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    const wiresOfBob = () =>
+      inDb(object, (sql) => [...loadGraph(sql).wires.values()].filter((w) => w.targetId === "app"));
+    expect(await wiresOfBob()).toHaveLength(1);
     for (const change of [{ who: "agent" }, { targetId: "worker" }, { level: "control" }]) {
       const other = await op(object, "agent", "wire.set", { ...proposal, ...change });
       expect(other.status).toBe(202);
@@ -1870,9 +1859,17 @@ describe("wire.set grant cap", () => {
       ops: null,
       asks: null,
     });
-    expect((await request()).status).toBe(202);
+    // The same call again names that Wire and makes no second one.
+    expect((await request()).body.data).toEqual(granted.body.data);
+    expect(await wiresOfBob()).toHaveLength(1);
+    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({
+      changeId: granted.body.data?.changeId,
+      nextAction: { kind: "done" },
+    });
     expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
     expect(await inDb(object, (sql) => getWire(sql, id))).toBeNull();
+    // Without the Wire the same call is a new request.
+    expect((await request()).status).toBe(202);
   });
 
   it("shows public membership through nested sets and requires new consent after the set changes", async () => {
@@ -1962,6 +1959,10 @@ describe("wire.set grant cap", () => {
     const asked = await invoke("agent", "wire.set", input, now);
     if (!("askId" in asked.result)) throw Error("Expected a Wire request");
     const { askId } = asked.result;
+    const fromBefore = (id: string) =>
+      inDb(object, (sql) => {
+        sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", id);
+      });
     expect((await invoke("ana", "ask.answer", { askId, ...once }, input.endsAt)).result).toMatchObject({
       ok: false,
       error: { code: "invalid" },
@@ -1973,6 +1974,7 @@ describe("wire.set grant cap", () => {
     const second = { ...input, who: "stranger", endsAt: now + 2000 };
     const fresh = await invoke("bob", "wire.set", second, now + 1001);
     if (!("askId" in fresh.result)) throw Error("Expected a fresh request");
+    await fromBefore(fresh.result.askId);
     expect(
       (await invoke("ana", "ask.answer", { ...once, askId: fresh.result.askId }, now + 1002)).result.ok,
     ).toBe(true);
@@ -2009,6 +2011,10 @@ describe("wire.set grant cap", () => {
       putWire(sql, wire("w-extra", { who: "bob", level: "use", needsPasskey: true })),
     );
     const fresh = (await request()).body.askId!;
+    // The caller sends this one again, so that its approval can lapse before.
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", fresh);
+    });
     expect(await viewGrant(object, "bob", fresh)).toMatchObject({ needsPasskey: true });
     expect((await op(object, "bob", "ask.answer", { askId: fresh, ...once })).body.error?.code).toBe(
       "passkey",
@@ -4412,6 +4418,10 @@ describe("Cloudflare reconciler", () => {
       const client = new FakeCloudflare();
       const host = "kit.example.com";
       const settings = { adminHost: host, adminId: "admin", ownerEnabled: true, pauseMode: "off" as const };
+      const listing = {
+        apps: [{ id: "admin", name: "kitshn admin", domain: host, policies: [] }],
+        policies: [] as { id: string; name: string }[],
+      };
       const request = {
         client,
         budget: 4,
@@ -4422,10 +4432,7 @@ describe("Cloudflare reconciler", () => {
           inventory: {
             complete: true,
             fresh: true,
-            listing: {
-              apps: [{ id: "admin", name: "kitshn admin", domain: host, policies: [] }],
-              policies: [],
-            },
+            listing,
           },
         }),
       };
@@ -4437,11 +4444,16 @@ describe("Cloudflare reconciler", () => {
       await expect(mcpAccessReconciler(sqlCfObjectStore(sql))(request)).rejects.toThrow("stopped mid-create");
       const before = row();
       settings.ownerEnabled = false;
-      expect(await mcpAccessReconciler(sqlCfObjectStore(sql))(request)).toMatchObject({
-        status: "blocked",
-        calls: 0,
-      });
+      const again = () => mcpAccessReconciler(sqlCfObjectStore(sql))(request);
+      // It exists after all, and nobody can say who made it, so kitshn leaves it alone.
+      listing.policies.push({ id: "somebody", name: "kitshn mcp oauth bypass" });
+      expect(await again()).toMatchObject({ status: "blocked", reason: "unconfirmed Access ownership" });
       expect(row()).toEqual(before);
+      // A full list without it proves that nothing came of the lost call.
+      listing.policies.length = 0;
+      expect(await again()).toMatchObject({ status: "reconciled", settled: false });
+      expect(row()).toBeNull();
+      expect(await again()).toMatchObject({ status: "reconciled", settled: true });
     });
   });
   it.each(["kit.example.com", "kitshn.account.workers.dev"])(
@@ -4853,26 +4865,36 @@ describe("everyone", () => {
     expect([locked.status, locked.body.error?.code]).toEqual([423, "paused"]);
   });
 
-  it("isolates identical anonymous calls and spends only the original continuation once", async () => {
+  it("asks nobody for a visitor, and a signed-in member with the same share still asks", async () => {
     const object = await seed();
     await inDb(object, (sql) => putWire(sql, wire("public-ask", { who: "everyone", asks: "ana" })));
     const input = { cardId: "vault", notes: "anon" };
-    const call = (token?: string) => publicOp(object, "card.set_data", { ...input, _continuation: token });
-    const first = (await call()).body;
-    const second = (await call()).body;
-    expect(first.continuation).toHaveLength(36);
-    expect(second.askId).not.toBe(first.askId);
-    expect((await call(first.continuation)).body).toEqual(first);
-    expect(JSON.stringify(await inDb(object, (sql) => getAsk(sql, first.askId!)))).not.toContain(
-      first.continuation,
-    );
-    const approve = { askId: first.askId, answer: "approve", targetScope: "card", opScope: "op" };
-    expect((await op(object, "ana", "ask.answer", { ...approve, duration: "1h" })).status).toBe(400);
-    expect((await op(object, "ana", "ask.answer", { ...approve, duration: "once" })).status).toBe(200);
-    expect((await call(second.continuation)).status).toBe(202);
-    expect((await call()).status).toBe(202);
-    expect((await call(first.continuation)).status).toBe(200);
-    expect((await call(first.continuation)).status).toBe(403);
+    const refused = await publicOp(object, "card.set_data", input);
+    expect(refused).toMatchObject({
+      status: 403,
+      body: { error: { message: expect.stringContaining("Sign in") } },
+    });
+    // Whether there is such a share, another card without one, or no card at all: one answer.
+    for (const cardId of ["app", "no-such-card"])
+      expect(await publicOp(object, "card.set_data", { ...input, cardId })).toEqual(refused);
+    const secret = { ...input, _continuation: crypto.randomUUID() };
+    expect((await publicOp(object, "card.set_data", secret)).body.ok).toBe(false);
+    const asks = () => inDb(object, (sql) => sql.exec("SELECT caller FROM asks").toArray());
+    expect(await asks()).toEqual([]);
+    expect((await op(object, "bob", "card.set_data", input)).status).toBe(202);
+    expect(await asks()).toEqual([{ caller: "bob" }]);
+  });
+
+  it("ends the request of a visitor that an older kitshn let in", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => putWire(sql, wire("public-ask", { who: "everyone", asks: "ana" })));
+    const { askId } = (await op(object, "bob", "card.set_data", { cardId: "vault", notes: "x" })).body;
+    const read = async () => (await op(object, "ana", "ask.read", { askId })).body.data as { state: string };
+    expect((await read()).state).toBe("pending");
+    await inDb(object, (sql) => void sql.exec("UPDATE asks SET caller='everyone' WHERE id=?", askId!));
+    const approve = { askId, answer: "approve", targetScope: "card", opScope: "op", duration: "once" };
+    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(false);
+    expect((await read()).state).not.toBe("pending");
   });
 
   it("asks everyone: a signed-in member who holds the call reads and answers it, everyone never does", async () => {
@@ -4901,12 +4923,6 @@ describe("everyone", () => {
     expect((await publicOp(object, "ask.read", { askId })).status).toBe(403);
     expect((await publicOp(object, "ask.answer", { askId, answer: "deny" })).status).toBe(403);
     expect((await publicOp(object, "ask.cancel", { askId })).status).toBe(403);
-    // An anonymous Ask never appears in another visitor's `/public/op/state.read` `myAsks`.
-    const anonAsk = await publicOp(object, "card.set_data", { cardId: "vault", notes: "anon" });
-    expect(anonAsk.status).toBe(202);
-    const anonState = await publicOp(object, "state.read", {});
-    expect(anonState.status).toBe(200);
-    expect((anonState.body.data as { myAsks?: unknown[] })?.myAsks).toEqual([]);
     const other = await op(object, "bob", "card.set_data", { cardId: "app", notes: "no" });
     expect((await op(object, "ana", "ask.answer", { askId: other.body.askId, answer: "deny" })).body.ok).toBe(
       true,
@@ -5158,7 +5174,7 @@ describe("member.delete", () => {
     expect(remade.body.ok).toBe(true);
     expect(await undoCode(taken, bob.body.data?.changeId)).toMatchObject({
       code: "invalid",
-      message: expect.stringContaining("bob@example.com"),
+      message: expect.stringContaining("Somebody else has the address of bob now"),
     });
 
     // A member of the deleted set is gone.
@@ -5539,6 +5555,7 @@ describe("parity routes", () => {
           now: Date.now(),
           includeChanges: true,
           reader: { viewer: "ana" as MemberId, cards: null },
+          shown: graph,
         });
         expect(await response.json(), query).toEqual({
           items: [],
@@ -7009,6 +7026,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "state",
       "diagnostics",
       "identity",
+      "oauth",
       "deploy",
       "release",
       "device",
@@ -7021,6 +7039,14 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     expect(byName.get("identity")?.ops).toEqual([
       { name: "identity.status", level: "view", mode: "call" },
       { name: "identity.set", level: "control", mode: "call" },
+    ]);
+    expect(byName.get("oauth")?.ops).toEqual([
+      { name: "oauth.review", level: "view", mode: "call" },
+      { name: "oauth.grant", level: "control", mode: "call" },
+      { name: "oauth.deny", level: "control", mode: "call" },
+      { name: "oauth.list", level: "view", mode: "call" },
+      { name: "oauth.disconnect", level: "control", mode: "call" },
+      { name: "oauth.set", level: "control", mode: "call" },
     ]);
     expect(byName.get("proxy")).toMatchObject({
       enabled: true,
@@ -7493,7 +7519,22 @@ describe("deploy previews and OIDC isolation", () => {
 
     // Removing the preview deletes its Wire and its cached site metadata cleanly; /api/state (loadGraph) gives 200.
     await putSiteCache(object, "app-pr-42");
-    const removed = await op(object, pr42, "deploy.preview_remove", { cardId: "app", pr: 42 });
+    // Its last step fails once: the others are taken back, so the same call can come again.
+    const remove = () => op(object, pr42, "deploy.preview_remove", { cardId: "app", pr: 42 });
+    const rows = () =>
+      inDb(object, (sql) => [
+        sql.exec("SELECT id FROM cards WHERE id='app-pr-42'").toArray().length,
+        sql.exec("SELECT id FROM wires WHERE target_id='app-pr-42'").toArray().length,
+      ]);
+    const before = await rows();
+    expect(before[0]).toBe(1);
+    await inDb(object, (sql) =>
+      sql.exec("CREATE TRIGGER stop BEFORE DELETE ON plugin_kv BEGIN SELECT RAISE(ABORT,'stop'); END"),
+    );
+    expect((await remove()).status).not.toBe(200);
+    expect(await rows()).toEqual(before);
+    await inDb(object, (sql) => sql.exec("DROP TRIGGER stop"));
+    const removed = await remove();
     expect(removed.status).toBe(200);
     expect(removed.body).toEqual({ ok: true, data: { removed: true, cardId: "app-pr-42" } });
     expect(await siteCache(object, "app-pr-42")).toEqual([null, null]);
@@ -9081,11 +9122,21 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       oidcOwner: "example",
       oidcRef: ref,
     });
-    const setData = async (who: Identity) =>
-      (await op(object, who, "card.set_data", { cardId: "worker", notes: who.oidcRef ?? "" })).status;
+    const send = (who: Identity) =>
+      op(object, who, "card.set_data", { cardId: "worker", notes: who.oidcRef ?? "" });
+    const setData = async (who: Identity) => (await send(who)).status;
     // A feature branch is a preview, so it controls no card; main is the repo itself.
     expect(await setData(push("refs/heads/feature", true, "1"))).toBe(403);
     expect(await setData(push("refs/heads/main", false, "2"))).toBe(200);
+    // Whoever reads the log sees the setting, its value and where it is.
+    const tag = await send({ ...push("refs/tags/v1.2.0", false, "6"), oidcEvent: "release" });
+    expect([tag.status, tag.body.error?.message]).toEqual([
+      403,
+      "This run is on tag v1.2.0, and “Branches and tags that deploy” of example/app is: main. That is the value until the repository has a card. Link it to one, then change it there, on the map or with github.link_repo.",
+    ]);
+    expect((await send(push("refs/heads/master", false, "7"))).body.error?.message).toContain(
+      "This run is on master,",
+    );
     // The repo card trusts its release branches only: such a push acts as the repo, and a push to main is a preview.
     await inDb(object, (sql) =>
       putCard(
@@ -9099,7 +9150,9 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       ),
     );
     expect(await setData(push("refs/heads/release/2", true, "3"))).toBe(200);
-    expect(await setData(push("refs/heads/main", false, "4"))).toBe(403);
+    expect((await send(push("refs/heads/main", false, "4"))).body.error?.message).toBe(
+      "This run is on main, and “Branches and tags that deploy” of example/app is: release/*. Change it on the card of the repository, on the map or with github.link_repo.",
+    );
     // A comment event is a preview on any ref.
     expect(await setData({ ...push("refs/heads/release/2", false, "5"), oidcEvent: "issue_comment" })).toBe(
       403,
@@ -9143,6 +9196,10 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     });
     expect(response.status).toBe(200);
   };
+  const quiet = async (object: string, who: Who, hours: number) => {
+    const init = { method: "POST", body: JSON.stringify({ hours }) };
+    return (await request(object, who, "/api/notifications/quiet", init)).status;
+  };
   /** The pushes since the last call, as `<device> <title>`, in order of the device. */
   const takePushes = (object: string) =>
     runInDurableObject(stub(object), (instance) =>
@@ -9162,6 +9219,8 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
 
   it("pushes a failed job to the unmuted people who see it, and drops a device that is gone", async () => {
     const object = await seedPush();
+    // Who hears of what. The quiet time has a test of its own.
+    for (const who of ["ana", "stranger", "bob"] as const) await quiet(object, who, 0);
     // The stranger sees the machine `vps`, but snoozed its jobs.
     await mute(object, "stranger", "job", Date.now() + HOUR);
 
@@ -9181,6 +9240,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       (sql) => sql.exec<{ id: string }>("SELECT id FROM jobs WHERE state = 'failed'").one().id,
     );
     // No summary: it can hold daemon output, and a push shows on a lock screen.
+    // ana started it herself, so it rings in any case and under a tag of its own.
     const message = {
       id: `job:${jobId}`,
       tag: `job:${jobId}`,
@@ -9265,6 +9325,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
 
   it("pushes the Job of an agent to the person who joined its machine, once, and names only what they see", async () => {
     const object = await seedPush();
+    for (const who of ["ana", "stranger", "bob"] as const) await quiet(object, who, 0);
     const joined = (joinedBy: string | null) =>
       inDb(object, (sql) =>
         putCard(
@@ -9334,6 +9395,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
 
   it("pushes a machine that stays offline for the grace time, once per episode", async () => {
     const object = await seedPush();
+    for (const who of ["ana", "stranger"] as const) await quiet(object, who, 0);
     const GRACE = MACHINE_OFFLINE_GRACE_MS;
     const wentOffline = (at: number) =>
       runInDurableObject(stub(object), (instance) => instance.machineWentOffline("vps" as CardId, at));
@@ -9358,6 +9420,7 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
       title: "vps is offline",
       body: "",
       path: "/",
+      renotify: true,
     });
     expect(await takePushes(object)).toEqual([
       "ana-gone vps is offline",
@@ -9403,6 +9466,171 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     await inDb(object, (sql) => sql.exec("DELETE FROM cards WHERE id = 'vps'"));
     await alarmRuns(t0 + 14 * GRACE);
     expect(await takePushes(object)).toEqual([]);
+  });
+
+  describe("the quiet time (notifications/quiet)", () => {
+    const MINUTE = 60_000;
+    const kernelOf = <R>(object: string, body: (instance: TestKitshnV3) => R) =>
+      runInDurableObject(stub(object), (instance) => body(instance as never));
+    /** The pushes to ana since the last call: title, and what the body adds. */
+    const heard = (object: string) =>
+      kernelOf(object, (instance) =>
+        instance.pushes
+          .splice(0)
+          .filter(({ endpoint }) => endpoint.endsWith("/ana-phone"))
+          .map(({ message }) => {
+            const { title, body } = message as { title: string; body: string };
+            return body === "" ? title : `${title} | ${body}`;
+          }),
+      );
+    /** The machine goes offline at this time, stays so for the grace time, and comes back unless `stays`. */
+    const offline = async (object: string, at: number, ids = ["vps"], stays = false) => {
+      for (const id of ids) await kernelOf(object, (instance) => void instance.online.delete(id as never));
+      for (const [n, id] of ids.entries())
+        await kernelOf(object, (instance) => instance.machineWentOffline(id as CardId, at + n * MINUTE));
+      const end = at + (ids.length - 1) * MINUTE + MACHINE_OFFLINE_GRACE_MS;
+      await kernelOf(object, (instance) => instance.pushOfflineMachines(end));
+      if (!stays)
+        for (const id of ids) await kernelOf(object, (instance) => void instance.online.add(id as never));
+      return heard(object);
+    };
+    const remind = async (object: string, at: number) => {
+      await kernelOf(object, (instance) => instance.remindOfPushes(at));
+      return heard(object);
+    };
+    const t0 = Date.now();
+
+    it("rings once for a machine that comes and goes, and says next time how often", async () => {
+      const object = await seedPush();
+      expect(await offline(object, t0)).toEqual(["vps is offline"]);
+      for (const hour of [1, 2, 3]) expect(await offline(object, t0 + hour * HOUR)).toEqual([]);
+      // It is online at the end of the quiet time, so nobody hears anything.
+      expect(await remind(object, t0 + 7 * HOUR)).toEqual([]);
+      expect(await offline(object, t0 + 8 * HOUR)).toEqual(["vps is offline | 5 times in 8 hours"]);
+      // The next count starts there. A day without anything ends it.
+      expect(await remind(object, t0 + 15 * HOUR)).toEqual([]);
+      expect(await offline(object, t0 + 60 * HOUR)).toEqual(["vps is offline"]);
+    });
+
+    it("reminds once of what is still bad, and then waits until it was good again", async () => {
+      const object = await seedPush();
+      await offline(object, t0);
+      expect(await offline(object, t0 + 2 * HOUR, ["vps"], true)).toEqual([]);
+      const end = t0 + 6 * HOUR + MACHINE_OFFLINE_GRACE_MS;
+      expect(await remind(object, end - 1)).toEqual([]);
+      expect(await remind(object, end)).toEqual(["vps is still offline | 2 times in 6 hours"]);
+      for (const hour of [12, 18, 48]) expect(await remind(object, t0 + hour * HOUR)).toEqual([]);
+      // It was online and goes again.
+      expect(await offline(object, t0 + 49 * HOUR)).toEqual(["vps is offline"]);
+    });
+
+    it("makes one push of machines that go in the same minutes, with only those that a person sees", async () => {
+      const object = await seedPush();
+      await inDb(object, (sql) => {
+        for (const id of ["attic", "pi"])
+          putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
+      });
+      await kernelOf(object, (instance) => instance.machineWentOffline("vps" as CardId, t0));
+      // The first one waits for the others, so nothing goes out at the end of its own grace time.
+      await kernelOf(object, (instance) => instance.machineWentOffline("attic" as CardId, t0 + 2 * MINUTE));
+      await kernelOf(object, (instance) => instance.machineWentOffline("pi" as CardId, t0 + 9 * MINUTE));
+      const grace = MACHINE_OFFLINE_GRACE_MS;
+      await kernelOf(object, (instance) => instance.pushOfflineMachines(t0 + grace));
+      expect(await heard(object)).toEqual([]);
+      await kernelOf(object, (instance) => instance.pushOfflineMachines(t0 + 2 * MINUTE + grace));
+      const strangers = await kernelOf(object, (instance) =>
+        instance.pushes
+          .filter(({ endpoint }) => endpoint.endsWith("/stranger-phone"))
+          .map(({ message }) => (message as { title: string }).title),
+      );
+      expect(strangers).toEqual(["vps is offline"]);
+      expect(await heard(object)).toEqual(["2 machines are offline | vps, attic"]);
+      await kernelOf(object, (instance) => instance.pushOfflineMachines(t0 + 9 * MINUTE + grace));
+      expect(await heard(object)).toEqual(["pi is offline"]);
+    });
+
+    it("holds back a job that keeps failing for somebody else, and never one that a person started", async () => {
+      const object = await seedPush();
+      const fails = async (
+        caller: string,
+        state: Job["state"] = "failed",
+        progress: Job["progress"] = null,
+        at = Date.now(),
+      ) => {
+        const id = crypto.randomUUID();
+        await runInDurableObject(stub(object), (instance, durable) => {
+          const job = { id, placeId: "vps", cardId: "worker", kind: "backup", caller, state } as const;
+          putJob(durable.storage.sql, { ...job, progress, summary: null, createdAt: at, endedAt: at });
+          const event = { type: "job.updated", jobId: id, state, cardId: "worker", kind: "backup" } as const;
+          instance.publish([{ event: { ...event, progress: null }, to: "all" }]);
+          return instance.backgroundDone();
+        });
+        return heard(object);
+      };
+      expect(await fails("ci")).toEqual(["backup of worker failed"]);
+      expect(await fails("ci")).toEqual([]);
+      expect(await fails("ana")).toEqual(["backup of worker failed"]);
+      // Her schedule repeats by itself, also when it says that it tells her.
+      expect(await fails("ana", "failed", { origin: "schedule", notify: "on-fail" })).toEqual([]);
+      expect(await remind(object, Date.now() + 6 * HOUR)).toEqual([
+        "backup of worker still fails | 3 times in 6 hours",
+      ]);
+      // The next one goes well in the same millisecond, so there is nothing to remind of.
+      const same = Date.now();
+      expect(await fails("ci", "failed", null, same)).toEqual([]);
+      expect(await fails("ci", "succeeded", null, same)).toEqual([]);
+      expect(await remind(object, Date.now() + 20 * HOUR)).toEqual([]);
+      // The other way round, the failure is the newest.
+      const later = Date.now() + 1;
+      expect(await fails("ci", "succeeded", null, later)).toEqual([]);
+      expect(await fails("ci", "failed", null, later)).toEqual(["backup of worker failed"]);
+      expect(await remind(object, Date.now() + 6 * HOUR)).toEqual(["backup of worker still fails"]);
+    });
+
+    it("is a setting of each person, with 6 hours until they say something else", async () => {
+      const object = await seedPush();
+      const shown = async (who: Who) =>
+        ((await (await request(object, who, "/api/notifications")).json()) as { quietHours: number })
+          .quietHours;
+      expect(await shown("ana")).toBe(6);
+      expect(await quiet(object, "ana", 5)).toBe(400);
+      await offline(object, t0);
+      expect(await quiet(object, "ana", 1)).toBe(200);
+      expect([await shown("ana"), await shown("stranger")]).toEqual([1, 6]);
+      expect(await offline(object, t0 + 2 * HOUR)).toEqual(["vps is offline | 2 times in 2 hours"]);
+      // Each time: nothing is held back, and nothing is kept for this person.
+      expect(await quiet(object, "ana", 0)).toBe(200);
+      for (const hour of [3, 4]) expect(await offline(object, t0 + hour * HOUR)).toEqual(["vps is offline"]);
+      const row = await inDb(object, (sql) => getMeta(sql, "notify_quiet"));
+      expect(Object.keys(JSON.parse(row!) as object)).toEqual(["stranger"]);
+      // A mute goes before it.
+      await mute(object, "ana", "machine", "forever");
+      expect(await offline(object, t0 + 5 * HOUR)).toEqual([]);
+    });
+
+    it("costs one row for a long offline time, for all people together, and none for a short one", async () => {
+      const vps = "vps" as CardId;
+      /** The rows of an offline time, long or short. `hours`: the quiet time of ana and the stranger. */
+      const rows = async (hours: number, long: boolean) => {
+        const object = await seedPush();
+        await inDb(object, (sql) => writeDevices(sql, "ana", [device("ana-phone")]));
+        for (const who of ["ana", "stranger"] as const) await quiet(object, who, hours);
+        return runInDurableObject(stub(object), async (instance, state) => {
+          const count = () => state.storage.sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
+          const before = count();
+          const alarms = vi.spyOn(state.storage, "setAlarm");
+          instance.machineWentOffline(vps, t0);
+          if (!long) instance.online.add("vps");
+          await instance.pushOfflineMachines(t0 + MACHINE_OFFLINE_GRACE_MS);
+          await instance.backgroundDone();
+          // A time for the alarm is a row too. The reminder needs one only while nothing earlier is planned.
+          return count() - before - alarms.mock.calls.length;
+        });
+      };
+      // With "each time" kitshn does what it did before.
+      expect((await rows(6, true)) - (await rows(0, true))).toBe(1);
+      expect((await rows(6, false)) - (await rows(0, false))).toBe(0);
+    });
   });
 });
 
@@ -10939,6 +11167,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     author: "eve",
     authorId: "99",
     headOwner: { login: "eve", id: "99" },
+    sender: { login: "eve", id: "99" },
     ...overrides,
   });
   const deleteApp = { op: "files.delete", input: { cardId: "app", path: null } };
@@ -11420,6 +11649,15 @@ describe("external app consent", () => {
             .one().state,
       ),
     ).toBe("denied");
+  });
+  it("names who has to approve a connection without the address in their name", async () => {
+    const { object, propose, grant } = await setup("bob");
+    await inDb(object, (sql) => {
+      const ana = getMember(sql, "ana")!;
+      putMember(sql, { ...ana, body: { name: "ana@example.com" } });
+    });
+    await propose();
+    expect((await grant({ preview: true })).body.data).toMatchObject({ decision: "ask", approver: "ana" });
   });
   it("routes one Ask and commits an independent connection without a retry", async () => {
     const { object, propose, grant, review, table } = await setup("bob");

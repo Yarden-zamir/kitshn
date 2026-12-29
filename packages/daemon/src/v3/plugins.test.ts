@@ -17,6 +17,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { appSocketFolder } from "./apphost.ts";
 import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
+import { DOOR_REFUSAL } from "@kitshn/core/client";
 import { bundleFiles, OTHER_FILES, readTarGz } from "@kitshn/core/bundle";
 import { execFileSync } from "node:child_process";
 import { setComposeContainment } from "./plugins/compose-release.ts";
@@ -44,11 +45,21 @@ const CONFIG = {
   },
 };
 
+/** The first service publishes the port that the app gets, as an app with a port does. */
+const withPort = (config: typeof CONFIG, call: Call) => {
+  const published = call.options?.env?.["KITSHN_PORT"];
+  const ports = [{ host_ip: "127.0.0.1", target: 80, published }];
+  const { web } = config.services;
+  return published === undefined
+    ? config
+    : { ...config, services: { ...config.services, web: { ...web, ports } } };
+};
+
 /** A fake runner that answers `docker compose config` with `CONFIG`. */
 function composeRunner(answer: (command: string, call: Call) => Partial<Ran> | void = () => {}) {
   return fakeRunner((command, call) =>
     command.includes(" config ") && command.endsWith("--format json")
-      ? { stdout: JSON.stringify(CONFIG) }
+      ? { stdout: JSON.stringify(withPort(CONFIG, call)) }
       : answer(command, call),
   );
 }
@@ -390,6 +401,7 @@ describe("compose plugin", () => {
     ];
     const status = await deployComposeSession(
       {
+        caller: owner,
         data,
         runner,
         access: accessFor("app-tick3d-1404333575-prod"),
@@ -728,8 +740,8 @@ describe("ports plugin (K-2005)", () => {
     const left = Number(/198\.51\.100\.4 timeout (\d+)ms/.exec(lastScript())![1]);
     expect(left).toBeGreaterThan(50_000);
     expect(left).toBeLessThanOrEqual(60_000);
-    await expect(open(there)).rejects.toThrow("needs a current use grant");
-    await expect(open(here, { ...owner, externalId: "sam@example.com" })).rejects.toThrow("use grant");
+    await expect(open(there)).rejects.toThrow(DOOR_REFUSAL);
+    await expect(open(here, { ...owner, externalId: "sam@example.com" })).rejects.toThrow(DOOR_REFUSAL);
     // A second address does not keep the first one open.
     approved([here, 60_000], [there, 90_000]);
     await open(there);
@@ -988,7 +1000,7 @@ describe("compose.deploy_bundle", () => {
       const out: string[] = [];
       const header = new TextEncoder().encode('{"env":{}}\n');
       const status = await deployComposeSession(
-        { data, runner },
+        { caller: owner, data, runner },
         C("shop"),
         {
           file: "compose.yml",
@@ -1049,7 +1061,7 @@ describe("compose.deploy_bundle", () => {
     const run = async (...pieces: Uint8Array[]) => {
       const out: string[] = [];
       const status = await deployComposeSession(
-        { data, runner },
+        { caller: owner, data, runner },
         C("shop"),
         {
           file: "compose.yml",
@@ -1180,7 +1192,7 @@ describe("the data and the source of a Compose app (#868)", () => {
       const entries = Object.entries(files).map(([name, body]) => ({ name, body }));
       const linked = links.map(([name, link]) => ({ name: name!, type: "2", link: link! }));
       const { code } = await deployComposeSession(
-        { data, runner },
+        { caller: owner, data, runner },
         C(cardId),
         {
           file,
@@ -1281,6 +1293,8 @@ describe("the data and the source of a Compose app (#868)", () => {
       meshProxies: () => [],
       bridge: () => null,
       places: () => false,
+      portHolder: () => null,
+      sees: () => false,
     });
     onTestFinished(drop);
     await start(web("./media:/m", "./uploads:/u"));
@@ -1320,6 +1334,8 @@ describe("the data and the source of a Compose app (#868)", () => {
         meshProxies: () => [],
         bridge: () => null,
         places: () => false,
+        portHolder: () => null,
+        sees: () => false,
       }),
     );
     await start("./media.v1:/m");
@@ -1518,6 +1534,8 @@ configs: { extra: { file: conf/app.conf } }
         meshProxies: () => [],
         bridge: () => null,
         places: () => false,
+        portHolder: () => null,
+        sees: () => false,
       });
     const drop = allow(risks);
     for (let count = 0; count < 2; count++) expect(await start(outside)).toMatchObject({ code: 0 });

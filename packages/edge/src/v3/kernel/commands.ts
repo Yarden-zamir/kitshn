@@ -162,7 +162,7 @@ export class Command {
   id: string = crypto.randomUUID();
   private dispatched = false;
   private linkedAsk: string | undefined;
-  /** The same call goes on with the deploy that it started, so its receipt starts again too. */
+  /** The same call goes on with the deploy that it started, or may run again (`runsAgain`), so its receipt starts again too. */
   private goesOn = false;
   constructor(
     private readonly sql: SqlStorage,
@@ -171,6 +171,7 @@ export class Command {
     private readonly binding: string,
     private readonly now: number,
     private readonly askRecovery: "no-id" | "eligible" | "unavailable",
+    private readonly runsAgain = false,
   ) {}
 
   /**
@@ -188,7 +189,7 @@ export class Command {
       this.linkedAsk = record.id;
       return;
     }
-    this.goesOn = row.result === null && row.id === start;
+    this.goesOn = row.result === null && (row.id === start || this.runsAgain);
     if (this.goesOn) {
       this.id = row.id;
       return;
@@ -233,6 +234,11 @@ export class Command {
   /** Whether an earlier try of this request made an Ask, which decides it. */
   get asked() {
     return this.linkedAsk !== undefined;
+  }
+
+  /** The request that an earlier try of this command made. */
+  get askId() {
+    return this.linkedAsk;
   }
 
   legacyAsk() {
@@ -315,7 +321,6 @@ export class Command {
     if (
       !result.ok &&
       "askId" in result &&
-      !result.continuation &&
       this.askRecovery !== "no-id" &&
       !outcome.storedAskReference &&
       this.linkedAsk !== result.askId
@@ -381,7 +386,7 @@ export async function prepareCommand(
     !op?.unbound?.length &&
     plugins.body === null;
   const recovery = !hasId ? "no-id" : recoverAsk ? "eligible" : "unavailable";
-  return new Command(sql, scope, name, binding, now, recovery);
+  return new Command(sql, scope, name, binding, now, recovery, op?.runsAgain === true);
 }
 
 const DAY = 86_400_000;

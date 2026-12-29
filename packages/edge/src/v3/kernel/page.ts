@@ -115,9 +115,13 @@ export function pageFiles(files: readonly SiteArtifactFile[]): readonly AskLine[
   ];
 }
 
-/** What the approval of a page binds and what the approver reads. The caller's own words stay in quotes. */
+/**
+ * What the approval of a page binds, from the whole map, and what the approver reads, in the names of `shown`. The
+ * caller's own words stay in quotes.
+ */
 export function pageAsk(
   graph: Graph,
+  shown: Graph,
   caller: MemberId,
   page: PageRequest,
   now: number,
@@ -145,11 +149,11 @@ export function pageAsk(
         ? line.open("Anyone on the internet can open it.")
         : line.change(
             viewers.size
-              ? `Who can open it: ${namesOf(graph, viewers.values())}.`
+              ? `Who can open it: ${namesOf(shown, viewers.values())}.`
               : "Nobody can open it yet.",
           ),
       ...(added.length
-        ? [line.change(`New since the live version was approved: ${namesOf(graph, added)}.`)]
+        ? [line.change(`New since the live version was approved: ${namesOf(shown, added)}.`)]
         : []),
     ],
     // New files give nobody access. A new page opens to everybody who can open its Room.
@@ -254,27 +258,35 @@ export function pageConsent(
   return approvalsOf(sql, caller.memberId, cardId).find((id) => covers(store.getAsk(sql, id))) ?? null;
 }
 
-/** A page card that another page is about to take the address of, until its Ask ends or a day passes. */
+/**
+ * What holds this address for another page, until its request ends or a day passes: `ask` is that request, or null when
+ * nobody was asked yet.
+ */
 export const reservedAddress = (
   sql: SqlStorage,
   host: string,
   own: { readonly caller: MemberId; readonly requestId: string },
   now: number,
-) =>
+): { readonly ask: string | null } | undefined =>
   sql
-    .exec(
-      `SELECT 1 FROM site_drops d LEFT JOIN asks a ON a.id=d.ask_id
+    .exec<{ ask: string | null }>(
+      `SELECT d.ask_id AS ask FROM site_drops d LEFT JOIN asks a ON a.id=d.ask_id
        WHERE d.draft IS NOT NULL AND d.created>? AND json_extract(d.draft,'$.siteDrop.hostname')=?
          AND NOT (d.caller=? AND d.request_id=?)
          AND (d.card_id IS NULL OR EXISTS (SELECT 1 FROM cards WHERE id=d.card_id))
-         AND (a.id IS NULL OR (a.state IN ('pending','approved') AND a.expires_at>?)) LIMIT 1`,
+         AND (a.id IS NULL OR (a.state IN ('pending','approved') AND a.expires_at>?))
+         ${
+           store.identityEnabled(sql)
+             ? "AND NOT EXISTS (SELECT 1 FROM request_parents WHERE id=d.ask_id AND closed IS NOT NULL AND closed<>'consumed')"
+             : ""
+         } LIMIT 1`,
       now - DAY_MS,
       host,
       own.caller,
       own.requestId,
       now,
     )
-    .toArray().length > 0;
+    .toArray()[0];
 
 /** Lockdown ends every day approval. The published versions stay. */
 export const endDayApprovals = (sql: SqlStorage) =>

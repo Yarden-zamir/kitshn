@@ -311,13 +311,13 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       break;
     }
     case "wire.share":
-      // `wire.share <card|room>:<id> <people>`.
-      if (parts.length === 3)
-        return [
-          "Shared ",
-          parseExplicitKey(parts[1]!, graph) ?? parts[1]!,
-          ` with ${parts[2]} ${parts[2] === "1" ? "person" : "people"}`,
-        ];
+      // `wire.share <card|room>:<id> <people> [<memberId>]`: one person goes by name, if the reader sees them.
+      if (parts.length === 3 || parts.length === 4) {
+        const one = parts[3] === undefined ? null : resolveKey("member", parts[3], graph);
+        const shared = ["Shared ", parseExplicitKey(parts[1]!, graph) ?? parts[1]!];
+        if (one) return [...shared, " with ", one];
+        return [...shared, ` with ${parts[2]} ${parts[2] === "1" ? "person" : "people"}`];
+      }
       break;
     case "wire.delete":
       return ["Removed access grant"];
@@ -326,6 +326,22 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       break;
     case "member.set":
       if (parts.length >= 2) return ["Updated Member ", memberPart(parts[1]!)];
+      break;
+    case "oauth.disconnect":
+      // `oauth.disconnect <memberId> <name>`: the Member is gone, so its name comes from the summary.
+      if (parts.length >= 3) return ["Disconnected ", parts.slice(2).join(" ")];
+      break;
+    case "oauth.set":
+      if (parts.length === 2) return [`Turned connected apps ${parts[1]}`];
+      break;
+    case "oauth.connect":
+      // `oauth.connect <memberId> <cards> <name>`. A disconnected app is no Member any more.
+      if (parts.length >= 4)
+        return [
+          "Connected app ",
+          resolveKey("member", parts[1]!, graph) ?? parts.slice(3).join(" "),
+          ` with ${parts[2]} ${parts[2] === "1" ? "card" : "cards"}`,
+        ];
       break;
     case "member.delete":
       // `member.delete <id> <name>`: the Member is gone, so its name comes from the summary.

@@ -3,6 +3,7 @@
 // card holds one. `actions.configure` writes the `actions` key of the card body as a recorded change;
 // `card.create` and `card.set_data` refuse that key, and Undo never restores it (kernel/op.ts). A Compose deploy writes
 // the Actions of its card too, with the same checks (`checkActions`).
+import { publicName } from "../kernel/shown-members.ts";
 import {
   capabilityConfig,
   EVERYONE_MEMBER_ID,
@@ -24,6 +25,7 @@ import {
   againAction,
   checkActions,
   newWebhookNonce,
+  ofItsApp,
   stampActions,
   stillRuns,
   standingActions,
@@ -35,7 +37,6 @@ import {
 } from "../kernel/schedules.ts";
 import type { ReservedTargets } from "../kernel/http-action.ts";
 import { inputsOf } from "../kernel/ask-names.ts";
-import { nameOf } from "../kernel/graph.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
 import { standingPage } from "../kernel/standing-page.ts";
 import { approvalSeen, standsFor } from "../kernel/standing.ts";
@@ -75,7 +76,7 @@ export const ApprovalViewSchema = Schema.Struct({
   ended: Schema.NullOr(
     Schema.Struct({
       at: Schema.Number,
-      why: Schema.Literals(["pause", "share", "end", "copy"]),
+      why: Schema.Literals(["pause", "off", "share", "end", "copy"]),
       by: Schema.optionalKey(Schema.String),
     }),
   ),
@@ -212,7 +213,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             return {
               ...standingPage(config.sql, card, placeId, changed, {
                 user: placeId === null ? null : config.userOf(placeId),
-                who: nameOf(config.graph(), memberId),
+                who: publicName(config.graph(), memberId),
                 lines,
                 gone,
               }),
@@ -237,16 +238,17 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             context.now,
             request === undefined ? undefined : [],
           );
+          const ofApp = ofItsApp(graph, card, context.now);
           if (input.again !== undefined) {
             if (stillRuns(config.sql, graph, card, input.again, context.now)) return { changeId: NO_CHANGE };
-            const next = againAction(card, input.again, memberId, request);
+            const next = againAction(card, input.again, memberId, request, ofApp);
             stands(request, card, next);
             return { changeId: await config.configure(card.id, { ...actionsOf(card), ...next }, memberId) };
           }
           if (input.append !== undefined) {
             // Read through the graph and commit synchronously before yielding. Preserve even blocked
             // schedules and their original authority. A name collision must never replace a definition.
-            const next = { ...all, ...stampActions(actions, memberId, {}, () => false, request) };
+            const next = { ...all, ...stampActions(actions, memberId, {}, () => false, request, ofApp) };
             stands(request, card, next);
             return { changeId: await config.configure(card.id, next, memberId) };
           }
@@ -259,6 +261,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
                   actionsOf(card),
                   definerHolds(graph, card, context.now),
                   request,
+                  ofApp,
                 );
           stands(request, card, stamped ?? {});
           const stopped = stoppedOf(card, actions);

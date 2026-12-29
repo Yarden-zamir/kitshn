@@ -1,8 +1,17 @@
 import { createHash } from "node:crypto";
+import { OPERATION_LEVELS } from "@kitshn/core";
 import { MAX_MODULE_CHARS, REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,6 +112,34 @@ it("says what is known once a daily limit is passed, and not that requests fail"
   // Storage only costs money.
   await cli(["usage"], () => ({ json: { ...json, quotas: [{ ...passed, daily: false }] } }));
   expect(out.filter((line) => line.startsWith("Over the free"))).toHaveLength(1);
+});
+it("names the plan of the account, and then estimates the month", async () => {
+  expect(await cli(["usage", "--plan", "paid"], () => ({ json: { ok: true, data: { plan: "paid" } } }))).toBe(
+    EXIT.ok,
+  );
+  expect(server.calls.map(({ path }) => path)).toEqual(["/op/diagnostics.set_plan"]);
+  expect(out).toEqual(["kitshn now takes the paid plan."]);
+  expect(await cli(["usage", "--plan", "business"], () => ({ json: {} }))).toBe(EXIT.usage);
+
+  const quota = {
+    key: "doRequests",
+    daily: true,
+    label: "Durable Object requests",
+    unit: "requests",
+    used: 75_000,
+    limit: 33_333,
+    percent: 225,
+    tier: 0,
+  };
+  const json = { day: "2026-12-27", causes: [], quotas: [quota], plan: { plan: "paid", refusedAt: 0 } };
+  await cli(["usage"], () => ({ json }));
+  expect(out.slice(1, 6)).toEqual([
+    "Paid plan · 2026-12-27 UTC",
+    "Durable Object requests · 75,000 / 33,333 (225%)",
+    expect.stringMatching(/^The paid plan counts by month, .* Passing one stops nothing\.$/),
+    "A month like today costs about $0.19 above the $5 of the paid plan. Some numbers are missing.",
+    expect.stringMatching(/^Cloudflare refused requests .* Change it with kitshn usage --plan free\.$/),
+  ]);
 });
 it("shows where the rows went, and says when an amount is an estimate or has no cause", async () => {
   const causes = [
@@ -618,6 +655,39 @@ export default defineApps({
     expect(err.join("\n")).toContain("docs is a site app: kitshn deploy");
   });
 
+  it("starts a service with no key of a whole store that changes how programs start, unless its env names it", async () => {
+    const apply = async (env: string) => {
+      files({
+        "kitshn.recipe.ts": recipe(`{ sync: service({ command: ["x"], stores: ["flags"], ${env} }) }`),
+      });
+      return cli(
+        ["apply", "--machine", "box"],
+        ({ path }) => {
+          if (path === "/op/state.read")
+            return run({
+              places: [{ placeId: "box", name: "box", connected: true, protocol: "4.2.0" }],
+              rooms: [],
+              cards: [],
+              myAsks: [],
+              asksToAnswer: [],
+            });
+          if (path === "/op/card.create") return run({ cardId: "new-1" });
+          const values = { MODE: "fast", NODE_OPTIONS: "--no-warnings" };
+          if (path === "/op/secrets.inject") return run({ values, secretKeys: [] });
+          return run(path === "/op/stores.env" ? { values: {}, missing: [], problems: [] } : {});
+        },
+        { GITHUB_REPOSITORY: "" },
+      );
+    };
+    expect(await apply("")).toBe(EXIT.failed);
+    expect(op("service.apply")).toBeUndefined();
+    expect(err.join()).toContain("The store flags gives NODE_OPTIONS");
+    expect(await apply("env: { NODE_OPTIONS: value.string() }")).toBe(EXIT.ok);
+    expect(op("service.apply")?.input).toMatchObject({
+      env: { MODE: "fast", NODE_OPTIONS: "--no-warnings" },
+    });
+  });
+
   it("never takes over a card of another kind that shares the name of an app without card", async () => {
     files({
       "kitshn.recipe.ts": `import { defineApps, service } from "kitshn";
@@ -687,6 +757,17 @@ describe("kitshn deploy", () => {
     return run({});
   };
 
+  it("names the buttons that run on the machine of a new service", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { action, defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn:"Linux", command:["web"], actions: { sync: action({ title: "Sync now", level: "use", run: () => ["sync"] }), ping: action({ kind: "http", title: "Ping", level: "use", url: "https://example.com/" }) } }) });',
+    });
+    await cli(["deploy"], (call) =>
+      call.path === "/op/deploy.ensure_card" ? run({ cardId: "placed" }) : run({}),
+    );
+    expect(op("deploy.ensure_card")!.input).toMatchObject({ buttons: true, commands: ["Sync now"] });
+  });
+
   it("uses the placed service card on a first runsOn deploy", async () => {
     files({
       "kitshn.recipe.ts":
@@ -702,7 +783,7 @@ describe("kitshn deploy", () => {
     expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
   });
 
-  it("tells the first deploy what each upload of a Site starts, and nothing of other handlers", async () => {
+  it("tells the first deploy what each upload and each new row of a Site starts, and nothing of other handlers", async () => {
     const site = (more: string) =>
       files({
         "kitshn.recipe.ts": `import { defineApps, site, subscribe } from "kitshn"; export default defineApps({ web: site({ output: "dist", ${more} subscriptions: {
@@ -724,6 +805,12 @@ describe("kitshn deploy", () => {
     site("");
     expect(await sent()).toMatchObject({ key: "web" });
     expect(await sent()).not.toHaveProperty("uploads");
+    site("collections: { guests: {} },");
+    expect(await sent()).toMatchObject({
+      uploads: [
+        { on: "site.submitted", where: {}, runOn: "box", handler: { kind: "command", run: "print" } },
+      ],
+    });
   });
 
   it("tells the first deploy that whoever may use the Site can fill it", async () => {
@@ -743,6 +830,11 @@ describe("kitshn deploy", () => {
       "live: true",
     ])
       expect(await sent(other), other).not.toHaveProperty("unlimitedUploads");
+    // The same page says how much visitors can write, with the defaults filled in.
+    expect(await sent("live: true, visitorLimits: { perMinute: 60 }")).toMatchObject({
+      visitorLimits: { perMinute: 60, perDay: 2_000, perVisitorPerDay: 200 },
+    });
+    expect(await sent("")).not.toHaveProperty("visitorLimits");
   });
 
   describe("LAN ingress", () => {
@@ -1065,6 +1157,13 @@ describe("kitshn deploy", () => {
       expect(op("service.apply")!.input).toMatchObject({ actions: { sync: { run: ["sync"] } } });
       expect(op("actions.configure")).toBeUndefined();
       expect(err.join("\n")).toContain("sync does not run by itself");
+    });
+
+    it("leaves the buttons out where the app was approved once, and ends well", async () => {
+      recipe(withAction);
+      expect(await cli(["deploy"], () => run({ leftOut: "once" }))).toBe(EXIT.ok);
+      expect(op("actions.configure")).toBeUndefined();
+      expect(err.join("\n")).toContain("the buttons of web were left out, because the app was approved once");
     });
 
     it("sends its subscriptions with the start, and compares them afterwards", async () => {
@@ -1420,8 +1519,12 @@ export default defineApps({
   };
   it.each([true, false])("resolves a sibling before Site release planning (preview %s)", async (preview) => {
     const event = sibling();
-    const code = await cli(["deploy"], deploySibling, preview ? event : {});
+    const leftOut = ["the button send (starts an Action of mailer)"];
+    const deployed = (call: Recorded) =>
+      preview && call.path === "/op/release.deploy" ? run({ leftOut }) : deploySibling(call);
+    const code = await cli(["deploy"], deployed, preview ? event : {});
     expect(code, err.join("\n")).toBe(EXIT.ok);
+    expect(err.join("\n").includes(`Left out in previews: ${leftOut[0]}.`)).toBe(preview);
     expect(op("release.deploy")?.input).toMatchObject({
       cardId: preview ? "board-review-7" : "board-prod",
       manifest: {
@@ -1563,6 +1666,57 @@ export default defineApps({
     expect(err.join("\n")).toContain("Deploy the full recipe");
     expect(op("release.deploy")).toBeUndefined();
   });
+  it("goes on with the other apps when the build of one fails, and ends with 1", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{
+        a,
+        b: site({ card: "b", output: "dist" }),
+        c: site({ card: "c", output: "dist", needs: [a] }),
+        d: cfApp({ card: "d", main: "worker.js", compatibilityDate: "2026-10-20", hostname: "d", build: "exit 8" }),
+      }`).replace(
+        "export default",
+        'const a = site({ card: "a", output: "dist", build: "exit 7" });\nexport default',
+      ),
+      "dist/index.html": "ok",
+      "worker.js": "export default {}",
+    });
+    expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
+    expect(err).toEqual(
+      expect.arrayContaining([
+        "kitshn: [a] the build failed with exit code 7.",
+        "kitshn: [c] not deployed, because it needs a, which did not deploy (K-820).",
+        "kitshn: [d] the build failed with exit code 8.",
+      ]),
+    );
+    const deployed = server.calls.filter((call) => call.path === "/op/release.deploy");
+    expect(deployed.map((call) => call.input)).toMatchObject([{ cardId: "b" }]);
+  });
+
+  it.each([
+    ["site", `site({ card: "docs", output: "out" })`, "the site folder out is outside the repo."],
+    ["file", `file({ card: "docs", path: "page.html" })`, "the file page.html is outside the repo."],
+    [
+      "compose",
+      `compose({ card: "docs", file: "compose.yaml", hostname: "docs" })`,
+      "the file compose.yaml is outside the repo.",
+    ],
+  ])("follows no link of a %s app out of the repo", async (_, app, says) => {
+    const outside = mkdtempSync(join(tmpdir(), "kitshn-outside-"));
+    try {
+      writeFileSync(join(outside, "index.html"), "private");
+      writeFileSync(join(outside, "compose.yaml"), "services: {}\n");
+      files({ "kitshn.recipe.ts": recipe(`{ docs: ${app} }`) });
+      symlinkSync(outside, join(dir, "out"));
+      symlinkSync(join(outside, "index.html"), join(dir, "page.html"));
+      symlinkSync(join(outside, "compose.yaml"), join(dir, "compose.yaml"));
+      expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
+      expect(err).toContain(`kitshn: ${says}`);
+      expect(server.calls.some((call) => /deploy\.start|release/.test(call.path))).toBe(false);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("stops before activation when a Site upload fails", async () => {
     files({
       "kitshn.recipe.ts": recipe('{ docs: site({ card: "docs", output: "dist" }) }'),
@@ -2109,14 +2263,20 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
                   }
                 : { op: deploy, outcome: "committed", result: null },
             );
-          if (call.path === "/op/cf-app.deploy")
-            return op(deploy) === call ? ask(deploy) : run({ script: "worker" });
+          if (call.path === "/op/cf-app.deploy") {
+            if (op(deploy) === call) return ask(deploy);
+            // The kernel knows the call by its request ID.
+            return calls(deploy).length > 2
+              ? refuse("The command committed. Its private result cannot be replayed.")
+              : run({ script: "worker" });
+          }
           return answer(call);
         });
         expect(lost).toBe(true);
         expect(code, err.join("\n")).toBe(observed ? 0 : EXIT.failed);
-        expect(calls(deploy)).toHaveLength(2);
+        expect(calls(deploy)).toHaveLength(observed ? 2 : 3);
         const requestId = calls(deploy)[1]!.headers[REQUEST_HEADER];
+        expect(calls(deploy).at(-1)!.headers[REQUEST_HEADER]).toBe(requestId);
         expect(calls("command.status").map((call) => call.input)).toEqual([{ requestId }]);
         expect(calls("ask.read")).toHaveLength(1);
         if (observed) {
@@ -2126,7 +2286,8 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
           expect(out.join("\n")).toContain("deployed web");
           return;
         }
-        expect(err.join("\n")).toContain("verify the target before retrying");
+        // Nobody saw which version is live, so the deploy does not say it.
+        expect(err.join("\n")).toContain("The command committed.");
         expect(out.join("\n")).not.toContain("deployed web");
       },
     );
@@ -2369,6 +2530,36 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     );
     expect(err.join("\n")).not.toContain("#card/");
     expect(op("deploy.start")).toBeUndefined();
+  });
+
+  it("uses no card but the preview of each app when it deploys a pull request", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web", file: "compose.yml", hostname: "web", previews: true, stores: ["flags"], env: { A: secret.string() } }), api: cfApp({ card: "api", main: "api.js", hostname: "api", compatibilityDate: "2026-10-20", previews: true, stores: ["flags"], env: { B: secret.string() } }), docs: site({ card: "docs", output: "dist", hostname: "docs", previews: true, kv: true }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+      "api.js": "export default { fetch: () => new Response('hi') };",
+      "dist/index.html": "<h1>hi</h1>",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 42 } }));
+    await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/deploy.preview_ensure"
+          ? run({ cardId: (call.input as { cardId: string }).cardId + "-pr-42", skipped: [] })
+          : call.path === "/op/stores.env"
+            ? run({ values: { A: "1", B: "2" }, missing: [], reasons: {}, problems: [] })
+            : run({ values: {}, secretKeys: [] }),
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
+    );
+    const used = server.calls.flatMap(({ path, input }) =>
+      OPERATION_LEVELS[path.slice("/op/".length)] === "use"
+        ? [`${path} ${(input as { cardId?: string }).cardId}`]
+        : [],
+    );
+    expect(used.sort()).toEqual(["/op/stores.env api-pr-42", "/op/stores.env web-pr-42"]);
+    expect(op("release.deploy")?.input, err.join("\n")).toMatchObject({ cardId: "docs-pr-42" });
   });
 
   it("tells the server which keys the params and the bags give, so the card of the app gives only the rest", async () => {
@@ -2660,13 +2851,14 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist", build: "exit 7", hostname: "web" }) }`),
     });
     writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
-    await expect(
-      cli(["deploy"], () => run({}), {
+    expect(
+      await cli(["deploy"], () => run({}), {
         GITHUB_EVENT_NAME: "push",
         GITHUB_REF: "refs/heads/main",
         GITHUB_EVENT_PATH: eventFile,
       }),
-    ).rejects.toThrow("exit 7");
+    ).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("the build failed with exit code 7.");
     expect(op("deploy.ensure_card")).toBeUndefined();
 
     // 2. The pull request that switches the recipe to site() skips its preview with the note, and its check stays green.

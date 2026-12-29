@@ -27,6 +27,7 @@ import {
   NOT_APPROVED,
   DELIVERIES_KEPT_MS,
   EVENT_ROWS_PER_DAY,
+  EVENT_ROWS_PER_DAY_PAID,
   EventEngine,
   EventError,
   FALLBACK_AFTER_MS,
@@ -229,6 +230,22 @@ describe("publishing", () => {
       const tomorrow = NOW + 24 * 60 * 60_000;
       expect(world.publish({}, tomorrow).deliveries).toBe(1);
       expect(store.getMeta(world.sql, "event_rows:2026-12-10")).toBeNull();
+    }));
+
+  it("has ten times the budget on the paid plan, and work that waited starts", () =>
+    withWorld((world) => {
+      world.subscribe({});
+      world.publish({ id: "a" });
+      store.putMeta(world.sql, "event_rows:2026-12-10", String(EVENT_ROWS_PER_DAY));
+      expect(world.engine.budgetSpent(NOW)).toBe(true);
+      expect(claim(world, MAC)).toBeNull();
+      store.putMeta(world.sql, "cloudflare_plan", JSON.stringify({ plan: "paid", at: NOW }));
+      expect(world.engine.budgetSpent(NOW)).toBe(false);
+      expect(world.engine.wakePlaces(NOW, () => loadGraph(world.sql))).toEqual(new Set([MAC]));
+      expect(claim(world, MAC)).not.toBeNull();
+      store.putMeta(world.sql, "event_rows:2026-12-10", String(EVENT_ROWS_PER_DAY_PAID));
+      expect(world.engine.budgetSpent(NOW)).toBe(true);
+      expect(() => world.publish({ id: "b" })).toThrow("its 500000 event rows of today");
     }));
 
   it("dead-letters an event that a chain of handlers made 4 deep", () =>
@@ -2079,6 +2096,41 @@ describe("a command as a Job", () => {
       expect(asked).toHaveLength(2);
     }));
 
+  it("hands out no key that changes how programs start, and says which one it is", () =>
+    withWorld(async (world) => {
+      const capabilities = { repo: { repo: "ann/site", repoId: "42" } };
+      store.putCard(world.sql, fixture("app", { roomId: "team", capabilities }));
+      build(world, { secrets: ["app"] });
+      world.publish(tagged());
+      const run = claim(world, MAC)!;
+      world.sql.exec("UPDATE deliveries SET lease_until = ?", Date.now() + LEASE_MS);
+      let values: Record<string, string> = {};
+      const token = { token: "t0k", expiresAt: "x", repo: "ann/site" };
+      const credentials = () =>
+        runEventOp(
+          world.storage,
+          subscriberCaller("leaf-mac" as MemberId),
+          "deliveries.credentials",
+          leaseOf(run),
+          NOW,
+          {
+            askKey: new Uint8Array(32),
+            events: {
+              engine: world.engine,
+              isOnline: world.isOnline,
+              runAs: async (_member, op) => {
+                const data = op === "secrets.inject" ? { values, secretKeys: Object.keys(values) } : token;
+                return { result: { ok: true, data }, events: [] };
+              },
+            },
+          },
+        );
+      values = { GIT_TOKEN: "one", NODE_ENV: "test" };
+      expect((await credentials()).result).toMatchObject({ ok: true, data: { secrets: values } });
+      values = { ...values, BASH_ENV: "two" };
+      await expect(credentials()).rejects.toThrow("The key BASH_ENV of app changes how programs start");
+    }));
+
   it("ends with the release of its files, or as failed when they are not in it", () =>
     withWorld((world) => {
       build(world, { files: ["release/*.dmg"] });
@@ -2589,7 +2641,7 @@ describe("a run that no machine takes", () => {
       world.publish(tagged());
       const row = only(world);
       expect(row).toMatchObject({ state: "failed", error: "No machine is online that can run it." });
-      expect(told(world, row.id)).toBe("No machine could run it");
+      expect(told(world, row.id)).toBe("Not checked");
       expect(world.engine.takeEnded()).toMatchObject([{ deliveryId: row.id, state: "failed" }]);
     }));
 
@@ -2763,7 +2815,7 @@ describe("a run that no machine takes", () => {
       world.online.clear();
       const third = again(world, second, NOW + 3);
       expect(world.row(third)).toMatchObject({ state: "failed" });
-      expect(told(world, third)).toBe("No machine could run it");
+      expect(told(world, third)).toBe("Not checked");
       build(world, FALLBACK);
       expect(world.row(again(world, third, NOW + 3))["target"]).toBe("edge-fallback");
       build(world, { where: { subject: "app", match: { tag: "w*" } } });

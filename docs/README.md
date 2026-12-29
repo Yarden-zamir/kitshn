@@ -7,18 +7,21 @@
 | Handle a refusal, approval or lost response | [Choose the next action](user/agent-guide.md) |
 | Ship an app or recover a deploy | [Recipes and GitHub Actions](user/deploy-app.md) |
 | Manage resources, access and keys | [Cards and capabilities](user/cards.md) |
+| Install kitshn on a phone and get notifications | [Notifications on your phone](user/cards.md#get-notifications-on-your-phone) |
 | Add a publishing domain or repair Site storage | [Infrastructure](user/infrastructure.md) |
 | Keep a copy of kitshn, or bring it back after a loss | [Copies](user/infrastructure.md#keep-a-copy-of-kitshn) · [Bring it back](user/infrastructure.md#bring-kitshn-back-from-a-copy) |
 | Join, verify or retire a machine | [Machine setup and access](user/machines.md) · [Optional Windows builder](operations/windows-builder.md) |
 | Choose a machine or the edge | [Places and ingress](user/places.md) |
 | Add data and live updates to a Site | [Active Sites](user/active-sites.md) |
+| Limit how much visitors write to a Site | [Visitor limits](user/visitor-limits.md) |
 | Put files into a Site without a browser, or copy a Site | [Copy a Site](user/copy-site.md) |
 | Add Google sign-in to the map | [Google login](user/google-login.md) |
-| Require several approvals or a trusted device | [Combined approvals](user/combined-approvals.md) |
+| Connect an app that speaks MCP and OAuth | [Connected apps](user/connected-apps.md) |
+| Require several approvals or a trusted device | [Combined approvals](user/combined-approvals.md) · [What each approval covers](user/approval-details.md) |
 | Identify visitors | [App identity](user/app-identity.md) |
 | Call an API without sharing its key, from a machine, a container or outside kitshn | [Proxies](user/proxies.md) |
 | Run a named task by hand or on a schedule | [Actions](user/actions.md) |
-| React to a change | [Events and subscriptions](user/events.md) |
+| React to a change | [Events and subscriptions](user/events.md) · [Build commits on your machines](user/commit-builds.md) |
 | Work from a terminal or agent | [CLI, vault and MCP](user/local-cli.md) · [Command coverage](reference/commands.md) |
 
 On a joined machine, run `kitshn skill install` to install the [app guide](../packages/kitshn/skill/SKILL.md) for coding agents.

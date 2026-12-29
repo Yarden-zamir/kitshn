@@ -9,7 +9,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
-import { ageLabel, methodLabel, methodLimit, type IdentitySharing } from "./identity-sharing.ts";
+import { ageLabel, methodLabel, methodLimit, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./requirements.css";
 
 export function Duration({

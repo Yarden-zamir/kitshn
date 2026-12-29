@@ -2,12 +2,14 @@
 // app covers only `/op/passkey`, and the Access token transfer of the CLI runs at the host root. So `kitshn login
 // --passkey` starts a handoff with its plain login, the person approves it on `/op/passkey/cli` behind the passkey app,
 // and the CLI polls with its plain login until it gets the passkey token of that approval.
+import { MAX_SMALL_BODY_BYTES } from "@kitshn/core/client";
+import { limitedRequest } from "../shared/read-limited.ts";
 import { base64url } from "@kitshn/core/client";
 import type { OpError, Verifier } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { sha256Hex } from "./asks.ts";
-import { escapeHtml } from "./html.ts";
+import { escapeHtml } from "@kitshn/core/publish";
 import { PASSKEY_CLI_API_PATH, PASSKEY_CLI_PATH, PASSKEY_CLI_POLL_PATH } from "./router.ts";
 
 /**
@@ -151,7 +153,8 @@ async function start(url: URL, { storage, caller, now }: PasskeyCliContext): Pro
 }
 
 async function poll(request: Request, { storage, caller, now }: PasskeyCliContext): Promise<Response> {
-  const body = PollBody(await request.text());
+  const small = await limitedRequest(request, MAX_SMALL_BODY_BYTES);
+  const body = PollBody((await small?.text()) ?? "");
   if (Option.isNone(body)) return json(400, failure("invalid", "Send { id, pollToken } as JSON."));
   const key = await keyOf(body.value.id);
   const pollHash = await sha256Hex(body.value.pollToken);
@@ -242,8 +245,9 @@ async function confirm(request: Request, url: URL, { storage, caller, now }: Pas
       confirmBody(caller.externalId, found.userCode, found.createdAt, code, csrf),
     );
   }
-  // A body that is no form reads as empty, which no handoff matches.
-  const form = await request.formData().catch(() => new FormData());
+  // A body that is no form, or a large one, reads as empty, which no handoff matches.
+  const small = await limitedRequest(request, MAX_SMALL_BODY_BYTES);
+  const form = (await small?.formData().catch(() => null)) ?? new FormData();
   const field = (name: string) => {
     const value = form.get(name);
     return typeof value === "string" ? value : "";

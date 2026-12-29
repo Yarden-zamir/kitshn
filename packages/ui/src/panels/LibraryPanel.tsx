@@ -7,6 +7,7 @@ import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
+import { lookName } from "../rooms/face.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { Loaded, messageOf, useLoad } from "./load.tsx";
 import type { LibraryItem, PanelsSource } from "./source.ts";
@@ -72,7 +73,7 @@ export function LibraryPanel({ source, graph, nav, onOpenCard, deleteCard, onClo
         <Loaded state={state} what="the Library" onRetry={reload}>
           {(items) => {
             const shown = items.filter((item) =>
-              `${item.name} ${item.kind} ${item.url ?? ""}`.toLowerCase().includes(needle),
+              `${item.name} ${lookName(item.look)} ${item.url ?? ""}`.toLowerCase().includes(needle),
             );
             return shown.length === 0 ? (
               <p className="muted">No file or site matches.</p>
@@ -90,7 +91,7 @@ export function LibraryPanel({ source, graph, nav, onOpenCard, deleteCard, onClo
                             <strong className="clip">{item.name}</strong>
                           )}
                         </span>
-                        <Tag>{item.kind}</Tag>
+                        <Tag>{lookName(item.look)}</Tag>
                         {item.public && <Tag tone="green">PUBLIC</Tag>}
                         {item.size !== null && <span className="muted mono">{storageText(item.size)}</span>}
                       </div>

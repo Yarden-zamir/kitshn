@@ -34,7 +34,7 @@ async function page(name: string, active: ActiveConfig = UPLOADS) {
       new Request(`https://${host}${path}`, {
         ...init,
         headers: {
-          cookie: `CF_Authorization=${await accessToken(aud, { email: ana })}`,
+          cookie: `__Host-kitshn-login-token=${await accessToken(aud, { email: ana })}`,
           origin: `https://${host}`,
           "x-kitshn-requested": "1",
           ...(init.headers as Record<string, string>),

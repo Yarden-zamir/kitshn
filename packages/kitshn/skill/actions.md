@@ -57,7 +57,7 @@ Run the example with `kitshn do nas backup`. Use `kitshn op actions.schedules '{
 | `trigger` | What else starts it: `login` (the daemon of its machine starts), `wake` (the machine connects to kitshn again) or `webhook` (a `POST` with the token of `actions.webhook_token`). A triggered Action takes no params. |
 | `concurrency` | While its last scheduled or triggered run still runs: `forbid` (default) skips the new run, `replace` stops the last run first. |
 | `timeoutMs` | Stops the program after this long, from 1 s to 1 day: TERM, then KILL. |
-| `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. |
+| `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. The same Action that keeps failing by itself rings once in the quiet time of each person, 6 hours unless they change it in **Settings → Notifications**. |
 | `cwd` | The folder of a host Action. An Action with a `service` takes no `cwd`. |
 | `secrets` | Up to 10 cards whose keys the process gets as variables, secrets and plain values alike. |
 | `hidden` | No button on the card. It still runs by name, and its schedule and Jobs still show. Use it for Actions that only a schedule or a script needs, such as a test of a key. |
@@ -204,7 +204,7 @@ The route sits below the public Access path `/join`: the token, not an Access lo
 kitshn op actions.schedules '{"cardId":"nas"}'
 ```
 
-Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:ended` (its [approvals](combined-approvals.md) ended, which counts as no failure), `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
+Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:ended` (its [approvals](approval-details.md#actions-that-run-by-themselves) ended, which counts as no failure), `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
 
 On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, the method and host of an `http` call, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
 

@@ -9,6 +9,7 @@ import {
   details,
   hostAccessText,
   inside,
+  joined,
   isRecord,
   line,
   newAppPage,
@@ -18,6 +19,7 @@ import {
   wireText,
   type AskLine,
   type AskNames,
+  type CardId,
   type ThingFacts,
   type InputLine,
   type NewApp,
@@ -25,6 +27,7 @@ import {
   type Place,
   type Said,
   type Shows,
+  refNames,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { bundleShows } from "../../../../daemon/src/v3/driver-contracts.ts";
@@ -174,8 +177,23 @@ export interface SettledApp extends NewApp {
   readonly hostnames: readonly string[];
   readonly skipped: readonly string[];
   readonly lan: boolean;
-  /** Whether a deploy to the new app needs an approval. */
-  readonly asksAgain: boolean;
+  /** Whether the deployer can keep control of the new app. "already": they control its Room without an approval. */
+  readonly keeps: boolean | "already";
+  readonly deployer: Said;
+  /** The deployer is a repository: its branches and tags that deploy. Whoever can push to them decides what runs. */
+  readonly repo: readonly string[] | null;
+  readonly several: boolean;
+  readonly service: boolean;
+  /** Its recipe has Actions. */
+  readonly buttons: boolean;
+  /** The titles of those that run a command on the machine. */
+  readonly commands: readonly string[];
+  /** What its builds get with it. `left`: nobody who says yes can give these, so the builds ask for them later. */
+  readonly builds: {
+    readonly machines: readonly CardId[];
+    readonly keys: readonly CardId[];
+    readonly left: readonly CardId[];
+  } | null;
 }
 export function settledAppLines(app: SettledApp, names: AskNames): readonly AskLine[] {
   const { opens, reaches, gets } = newAppPage(app, names);
@@ -192,13 +210,96 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
     ...opens.map(line.open),
     ...gets,
     ...app.skipped.map((what) => line.change(`Left out: ${what.replace(/\.$/, "")}.`)),
-    ...(app.asksAgain
+    ...(app.keeps === "already"
       ? [
-          "This makes the app without files. Its first deploy asks again, for the files.",
-          "The deployer gets no share of its own. The shares of the Room cover the new app.",
+          line.change(
+            "The deployer controls the Room already, so it can deploy to the new app without asking again.",
+          ),
         ]
-      : ["The deployer controls the Room already, so it can deploy to the new app without asking again."]
-    ).map(line.change),
+      : [
+          ...(app.keeps ? keepsLines(app, names) : []),
+          onceSays(
+            `makes the app and lets one deploy go live within a day. It gives ${app.buttons ? "no shares and no buttons" : "no shares"}${app.builds ? ", and starts no builds" : ""}`,
+          ),
+        ]),
+  ];
+}
+
+/** How somebody takes a yes that lasts back. */
+export const forGood = line.choice(
+  "Approve: for good. Take it back on the card of the app, under Who has access. What runs already goes on.",
+);
+
+/** What "Approve once" does. */
+export const onceSays = (does: string) => line.choice(`Approve once: ${does}.`);
+/** The code of a service on its machine. `repo`: whose code it is. */
+export const runsSay = (repo: Said | null, machine: Said) =>
+  line.power(
+    said`Each new version of ${repo ? said`the code of ${repo}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`
+      .text,
+  );
+/** The buttons of a service run on its machine too, by the same right. */
+export const buttonsSay = (titles: readonly string[]) =>
+  line.power(
+    (titles.length === 0
+      ? said`Buttons that later versions bring run there too.`
+      : said`Its buttons run there too: ${titles}. Also buttons that later versions bring.`
+    ).text,
+  );
+/** `refs`: only these branches and tags count. Missing: each push counts, as for a build or a preview. */
+export const pushersSay = (repo: Said, can: Said, refs?: readonly string[]) =>
+  line.power(
+    said`Everyone who can push to ${refs ? said`${refNames(refs)} of ${repo}` : repo} can ${can}.`.text,
+  );
+export const severalSay = (deployer: Said) =>
+  line.power(said`After this, ${deployer} deploys this app without asking any of you.`.text);
+
+/** The code of an app on a machine, and the keys that its builds get, in the words of each page. */
+export function buildLines(
+  { machines, keys }: { readonly machines: readonly CardId[]; readonly keys: readonly CardId[] },
+  names: AskNames,
+): readonly Said[] {
+  const cards = (ids: readonly CardId[], between: string) =>
+    joined(
+      ids.map((id) => names.card(id)),
+      between,
+    );
+  return [
+    ...(machines.length === 0
+      ? []
+      : [
+          said`Each new version is built on ${machines.length === 1 ? said`the machine` : said`one of these machines:`} ${cards(machines, ", ")}, as the user of kitshn. Its code can do there what that user can.`,
+        ]),
+    ...(keys.length === 0 ? [] : [said`Its builds get all keys of: ${cards(keys, " and ")}`]),
+  ];
+}
+
+/** What a yes that lasts gives whoever deploys. None of it may fold away, so nobody says yes to what they did not see. */
+function keepsLines(
+  { deployer, several, service, repo, placeId, builds, commands }: SettledApp,
+  names: AskNames,
+): AskLine[] {
+  return [
+    line.power(
+      said`${deployer} gets control of this one app, for good. It deploys new versions, runs commands in it, reads its keys, shares it and removes it, without asking.`
+        .text,
+    ),
+    ...(repo ? [pushersSay(deployer, said`do all of this`, repo)] : []),
+    ...(several ? [severalSay(deployer)] : []),
+    ...(service ? [runsSay(repo ? deployer : null, names.card(placeId)), buttonsSay(commands)] : []),
+    ...(builds ? buildLines(builds, names).map(({ text }) => line.power(text)) : []),
+    ...(repo && builds ? [pushersSay(deployer, said`change what its builds run`)] : []),
+    ...(builds && builds.left.length > 0
+      ? [
+          line.power(
+            said`Its builds ask for these later, because whoever says yes here cannot give them: ${joined(
+              builds.left.map((id) => names.card(id)),
+              ", ",
+            )}`.text,
+          ),
+        ]
+      : []),
+    forGood,
   ];
 }
 

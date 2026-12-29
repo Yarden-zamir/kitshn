@@ -6,6 +6,7 @@ import { allow } from "../identity/session.ts";
 import { ASK_TTL_MS } from "../kernel/asks.ts";
 import { forgetAudiences } from "../db/store.ts";
 import { audienceOf, joinAudience, listRequest } from "./history-index.ts";
+import { withoutLines } from "./past.ts";
 import type {
   Actor,
   Answer,
@@ -18,6 +19,7 @@ import type {
   Review,
   Row,
 } from "./authority.ts";
+import { canSayOnce } from "@kitshn/core/client";
 import type { RequestAction, RequestResponse, RequestState, RequestView } from "@kitshn/core/client";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
@@ -26,6 +28,8 @@ type Snapshot = { review: Review; closed: Closed | null; closedAt: number | null
 type Proof = Pick<Answer, "evidenceRef" | "validUntil">;
 type Login = Pick<Attempt, "sessionRef" | "device">;
 
+/** Whoever verified does it again without a word. A person who said yes reads why it does not count. */
+const again = (row: Row) => (row.kind === "approval" ? { again: true as const } : {});
 const complete = (row: Row) => row.answer !== null;
 const verifies = (row: Row) => row.kind === "verification";
 const state = ({ review, closed }: Snapshot) => closed ?? (review.rows.every(complete) ? "ready" : "pending");
@@ -78,6 +82,8 @@ interface Disowned {
 }
 const GONE = { refusal: { reason: "request-gone" } } as const;
 
+/** `?1`: now. Some requests are over before their day, because nobody waits for them any more (`FrozenAsk.until`). */
+const WAITS_STILL = "expires_at>?1 AND coalesce(json_extract(frozen,'$.until'),expires_at)>?1";
 function check(ok: boolean): asserts ok {
   if (ok !== true) throw new Error("Request unavailable");
 }
@@ -164,7 +170,7 @@ export class Requests {
     return this.storage.transactionSync(() => {
       check(Number.isSafeInteger(ask.expiresAt) && ask.expiresAt > now && ask.expiresAt <= now + ASK_TTL_MS);
       const { origin } = ask;
-      check((origin.caller === EVERYONE_MEMBER_ID) === (origin.reference.kind === "anonymous"));
+      check(origin.caller !== EVERYONE_MEMBER_ID);
       check(origin.reference.kind !== "command" || !!origin.reference.scope);
       check(ask.paths.length > 0);
       check(
@@ -182,16 +188,19 @@ export class Requests {
       );
       check(requirements.length > 0 && requirements.length <= 64 && requirements.every((r) => !!r.id));
       const holder = this.authority.holder?.(origin.caller);
+      // What a page asks for its visitor has places of its own (`askedTooOften`).
       const { full } = this.sql
         .exec<{ full: number }>(
           `SELECT
-        EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND expires_at>?1 LIMIT 1 OFFSET ?2)
-        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=?3 AND expires_at>?1 LIMIT 1 OFFSET ?4)
+        EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND ${WAITS_STILL} LIMIT 1 OFFSET ?2)
+        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=?3 AND ${WAITS_STILL}
+          AND json_extract(frozen,'$.page') IS NULL LIMIT 1 OFFSET ?4) AND ?5 IS NULL
         AS full`,
           now,
           OPEN_REQUESTS - (holder ? 0 : FOR_PEOPLE) - (ask.op === "pause.set" ? 0 : FOR_A_PAUSE) - 1,
           origin.caller,
           ask.op === "pause.set" ? OPEN_FOR_ONE : OPEN_FOR_ONE - 1,
+          ask.page ?? null,
         )
         .one();
       allow(full === 0, { reason: "too-many-requests" });
@@ -216,6 +225,8 @@ export class Requests {
         paths,
         completion,
         startedBy,
+        page,
+        until,
       } = ask;
       const frozen: FrozenAsk = {
         id,
@@ -229,6 +240,8 @@ export class Requests {
         paths,
         completion,
         ...(startedBy ? { startedBy } : {}),
+        ...(page === undefined ? {} : { page }),
+        ...(until === undefined ? {} : { until }),
         origin: exactOrigin(origin),
       };
       const review: Review = { ...frozen, rows, attempt, now, started: false };
@@ -377,6 +390,7 @@ export class Requests {
     for (const row of review.rows) {
       const answer = row.answer;
       if (verifies(row) && session === "ended") reset.push(row.id);
+      else if (answer && this.authority.takenBack?.(answer)) reset.push(row.id);
       else if (
         answer &&
         (!(answer.validUntil > review.now) || this.authority.valid(review, row, answer) !== true)
@@ -389,14 +403,17 @@ export class Requests {
       review = {
         ...review,
         attempt: session === "ended" ? null : review.attempt,
-        rows: review.rows.map((row) => (reset.includes(row.id) ? { ...row, answer: null } : row)),
+        rows: review.rows.map((row) =>
+          reset.includes(row.id) ? { ...row, answer: null, ...again(row) } : row,
+        ),
       };
     else if (reset.length) {
       for (const rowId of reset) {
         this.sql.exec("DELETE FROM request_answers WHERE parent=? AND row_id=?", review.id, rowId);
         this.sql.exec(
-          "UPDATE request_rows SET nonce=? WHERE parent=? AND id=?",
+          "UPDATE request_rows SET nonce=?, requirement=json_patch(requirement,?) WHERE parent=? AND id=?",
           crypto.randomUUID(),
+          JSON.stringify(again(review.rows.find(({ id }) => id === rowId)!)),
           review.id,
           rowId,
         );
@@ -460,6 +477,8 @@ export class Requests {
           validUntil: row.answer?.validUntil ?? null,
           actions: choices,
           nonce: choices.length ? row.nonce : null,
+          ...(row.answer?.without && { without: row.answer.without }),
+          ...(row.again && !complete(row) && !closed && { again: true as const }),
         };
       });
       // The lines are for whoever decides. The caller of an ordinary request does not read them either.
@@ -480,9 +499,7 @@ export class Requests {
         ...(review.disowned ? { disowned: true as const } : {}),
         ...(review.endedByPause ? { endedByPause: true as const } : {}),
         effects: decides ? review.effects : [],
-        ...(decision
-          ? { decision: decides ? decision : { ...decision, headline: null, lines: [], access: null } }
-          : {}),
+        ...(decision ? { decision: decides ? decision : withoutLines(decision) } : {}),
         expiresAt: review.expiresAt,
         state: state(snapshot),
         rows,
@@ -515,6 +532,8 @@ export class Requests {
       if (row && complete(row)) return no("already-answered");
       if (!row || row.nonce !== response.nonce) return no("request-changed");
       if (verifies(row) && response.action === "verify" && !canVerify(review)) return no("approvals-first");
+      if (response.without && (response.action !== "approve" || !canSayOnce(review)))
+        return no("request-changed");
       if (!this.allowed(review, row, actor, response.action)) return no("not-an-approver");
       return { value: visit(review, row) };
     });
@@ -538,6 +557,8 @@ export class Requests {
         evidenceRef: proof.evidenceRef,
         validUntil: Math.min(review.expiresAt, proof.validUntil),
         ...(holder && { holder }),
+        at: now,
+        ...(response.without && { without: response.without }),
       };
       if (
         !(answer.validUntil > now) ||
@@ -778,7 +799,7 @@ export class Requests {
     this.storage.transactionSync(() => {
       const due = this.sql
         .exec<{ id: string }>(
-          "SELECT id FROM request_parents WHERE closed IS NULL AND expires_at<=? ORDER BY expires_at LIMIT 32",
+          `SELECT id FROM request_parents WHERE closed IS NULL AND NOT (${WAITS_STILL}) ORDER BY expires_at LIMIT 32`,
           now,
         )
         .toArray();

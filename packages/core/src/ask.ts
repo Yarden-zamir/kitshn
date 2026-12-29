@@ -48,9 +48,19 @@ export const lost = (what: string) => ({ undo: { lost: what }, access: "none" })
  * What one effect line of an Ask tells the approver. `final`: something goes or happens for good. `public`: something
  * opens to people who did not sign in. `decides`: an input of the call that the decision depends on, such as a command.
  * `detail`: any other input, which only Details show. `differs`: what nobody can know yet of something that runs later.
- * `power`: somebody gets more than the change seems to give, such as the right to approve. `change`: anything else.
+ * `power`: somebody gets more than the change seems to give, such as the right to approve. `choice`: what each
+ * way to say yes does. `change`: anything else.
  */
-export const LINE_KINDS = ["change", "public", "final", "decides", "detail", "differs", "power"] as const;
+export const LINE_KINDS = [
+  "change",
+  "public",
+  "final",
+  "decides",
+  "detail",
+  "differs",
+  "power",
+  "choice",
+] as const;
 /** Whether a line says what the call sends. Any other line says what kitshn found about the change. */
 export const isInputLine = (kind: LineKind | undefined) => kind === "decides" || kind === "detail";
 export type LineKind = (typeof LINE_KINDS)[number];
@@ -129,6 +139,7 @@ export const line = {
   detail: (text: string): AskLine => ({ text, kind: "detail" }),
   differs: (text: string): AskLine => ({ text, kind: "differs" }),
   power: (text: string): AskLine => ({ text, kind: "power" }),
+  choice: (text: string): AskLine => ({ text, kind: "choice" }),
 };
 
 /** What the decision screen shows. null: the Worker does not know, so the screen must not look harmless. */
@@ -166,8 +177,6 @@ export const NO_ASK_HEADER = "x-kitshn-no-ask";
  * approvals can be gone by then, as after another window used them. An older kitshn does not know it.
  */
 export const REPEAT_HEADER = "x-kitshn-repeat";
-/** Resend this opaque token alongside the exact input on an anonymous retry. */
-export const CONTINUATION_ARG = "_continuation";
 /** The longest intent, on every route. */
 export const INTENT_MAX_CHARS = 500;
 
@@ -470,6 +479,9 @@ export function askResubmits(data: unknown): { readonly askId: string | null } |
 export function approvalDecision(data: unknown, askId: string, op: string, now = Date.now()) {
   if (!record(data) || data["askId"] !== askId || data["op"] !== op) return "verify";
   if (data["state"] === "pending") return "pending";
+  // The approval made the change. The same call again only reads what it made.
+  if (data["state"] === "approved" && record(data["nextAction"]) && data["nextAction"]["kind"] === "done")
+    return "done";
   if (data["job"] !== null || data["used"] !== false) return "verify";
   if (askResubmits(data)) return "resubmit";
   if (data["state"] === "denied" || data["state"] === "expired") return data["state"];
@@ -484,3 +496,16 @@ export function approvalDecision(data: unknown, askId: string, op: string, now =
     ? "retryExact"
     : "verify";
 }
+
+/** Whether a yes gives something that stays after the call. When nobody knows, the button must not promise less. */
+export const givesAccess = (access: Access | null | undefined): boolean =>
+  access !== "none" && access !== undefined;
+
+/** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, of a service on a machine that
+ * was connected again, or of a preview. */
+export const canSayOnce = (request: {
+  readonly op: string;
+  readonly decision?: { readonly access: unknown } | undefined;
+}): boolean =>
+  request.op === "deploy.preview_ensure" ||
+  (["deploy.ensure_card", "service.publish"].includes(request.op) && request.decision?.access === "forever");

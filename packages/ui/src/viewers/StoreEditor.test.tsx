@@ -1,12 +1,13 @@
 import { buildGraph, type CardId } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/reads";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import { DEMO_KEY_ACTIONS } from "../rooms/demo-keys.ts";
 import type { RunAction } from "../rooms/actions.ts";
 import { presetAction, presetOf, type PresetDraft } from "./key-health.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import type { StoreList } from "./stores.ts";
 import { StoreEditor, type AddRequest } from "./StoreEditor.tsx";
 
@@ -267,6 +268,128 @@ describe("Store editor consumers", () => {
     expect(read).not.toHaveBeenCalled();
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() => expect(set).toHaveBeenCalledWith("flags", "MAX_UPLOAD", "25", false, false));
+  });
+});
+
+describe("What somebody typed", () => {
+  const adding = () => within(screen.getByRole("form", { name: "Add a key" }));
+  const typeNew = async (name: string, value: string) => {
+    await userEvent.type(adding().getByLabelText("Key"), name);
+    await userEvent.type(adding().getByLabelText("Value"), value);
+  };
+  /** A save that waits for the test. */
+  const held = () => {
+    const wait: { resolve: () => void; reject: (error: Error) => void } = {} as never;
+    const save = () => new Promise<void>((resolve, reject) => Object.assign(wait, { resolve, reject }));
+    return { save, wait };
+  };
+
+  it("says at once that a key which steers programs keeps whole-store runs from starting", async () => {
+    renderStore("secrets");
+    await key("API_KEY").catch(() => null);
+    await typeNew("GIT_TOKEN", "x");
+    expect(adding().queryByRole("note")).toBeNull();
+    await userEvent.clear(adding().getByLabelText("Key"));
+    await typeNew("BASH_ENV", "x");
+    expect(adding().getByRole("note").textContent).toContain("BASH_ENV changes how programs start");
+    expect(adding().getByRole("button", { name: "Add key" })).toHaveProperty("disabled", false);
+  });
+
+  it("never replaces a key that is there: the form leads to Edit, with the value", async () => {
+    const { set } = renderStore("secrets");
+    await key("CF_API_TOKEN");
+    await typeNew("CF_API_TOKEN", "new");
+    expect(adding().getByText("This card has CF_API_TOKEN already. Use Edit to change it.")).toBeTruthy();
+    expect(adding().getByRole("button", { name: "Add key" }).matches(":disabled")).toBe(true);
+    await userEvent.type(adding().getByLabelText("Value"), "{Enter}");
+    expect(set).not.toHaveBeenCalled();
+    await userEvent.click(adding().getByRole("button", { name: "Edit CF_API_TOKEN" }));
+    const edit = within(await screen.findByRole("group", { name: "Edit CF_API_TOKEN" }));
+    expect((edit.getByLabelText("Value") as HTMLInputElement).value).toBe("new");
+    expect((adding().getByLabelText("Key") as HTMLInputElement).value).toBe("");
+    await userEvent.click(edit.getByRole("button", { name: "Save" }));
+    expect(set.mock.calls).toEqual([["secrets", "CF_API_TOKEN", "new", false, true]]);
+  });
+
+  it("says so where the keys are not to be seen", async () => {
+    renderStore("secrets", undefined, () => {
+      throw new Error("no");
+    });
+    await screen.findByText(/Could not list the keys/);
+    await typeNew("CF_API_TOKEN", "new");
+    expect(adding().getByText(/If it has CF_API_TOKEN, this replaces it/)).toBeTruthy();
+  });
+
+  it("asks before a secret goes, also one that no app reads", async () => {
+    const { del } = renderStore("secrets", (answer) => ({ ...answer, consumers: [], all: [] }));
+    const token = await key("CF_API_TOKEN");
+    await userEvent.click(within(token).getByRole("button", { name: "Edit" }));
+    await userEvent.click(within(token).getByRole("button", { name: "Delete key" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete CF_API_TOKEN?" });
+    expect(dialog.textContent).toContain("Nobody can bring a deleted secret back.");
+    expect(del).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("secrets", "CF_API_TOKEN", false, true));
+  });
+
+  it("stays in the form until it is saved, and is sent once", async () => {
+    const { set } = renderStore("secrets");
+    const token = await key("CF_API_TOKEN");
+    const { save, wait } = held();
+    set.mockImplementation(save);
+    await userEvent.click(within(token).getByRole("button", { name: "Edit" }));
+    const edit = within(token);
+    await userEvent.type(edit.getByLabelText("Value"), "long secret");
+    await userEvent.click(edit.getByRole("button", { name: "Save" }));
+    await userEvent.click(edit.getByRole("button", { name: "Saving…" }));
+    expect(set).toHaveBeenCalledOnce();
+    wait.reject(new Error("Passkey confirmation cancelled."));
+    await screen.findByText("Passkey confirmation cancelled.");
+    expect((edit.getByLabelText("Value") as HTMLInputElement).value).toBe("long secret");
+    await userEvent.click(edit.getByRole("button", { name: "Save" }));
+    wait.resolve();
+    await waitFor(() => expect(edit.queryByLabelText("Value")).toBeNull());
+  });
+
+  it("keeps the preview value when only that one was refused", async () => {
+    const { set } = renderStore("secrets");
+    const token = within(await key("CF_API_TOKEN"));
+    set.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("no"));
+    await userEvent.click(token.getByRole("button", { name: "Edit" }));
+    await userEvent.type(token.getByLabelText("Value"), "one");
+    await userEvent.type(token.getByLabelText(/^Preview value/), "two");
+    await userEvent.click(token.getByRole("button", { name: "Save" }));
+    await screen.findByText("no");
+    expect((token.getByLabelText("Value") as HTMLInputElement).value).toBe("");
+    expect((token.getByLabelText(/^Preview value/) as HTMLInputElement).value).toBe("two");
+  });
+
+  it("leaves the form when it goes on by itself after its approvals", async () => {
+    const { set } = renderStore("secrets");
+    const token = within(await key("CF_API_TOKEN"));
+    set.mockRejectedValueOnce(
+      new PluginOpRefused("This waits for an approval.", false, null, { askId: "a", combined: true }),
+    );
+    await userEvent.click(token.getByRole("button", { name: "Edit" }));
+    await userEvent.type(token.getByLabelText("Value"), "one");
+    await userEvent.click(token.getByRole("button", { name: "Save" }));
+    await screen.findByText("This waits for an approval.");
+    expect(token.queryByLabelText("Value")).toBeNull();
+  });
+
+  it("adds a new key once, however often somebody presses", async () => {
+    const { set } = renderStore("secrets");
+    await key("CF_API_TOKEN");
+    const { save, wait } = held();
+    set.mockImplementation(save);
+    await typeNew("NEW_ONE", "v");
+    const add = adding().getByRole("button", { name: "Add key" });
+    fireEvent.click(add);
+    fireEvent.submit(screen.getByRole("form", { name: "Add a key" }));
+    expect(set).toHaveBeenCalledOnce();
+    expect((adding().getByLabelText("Key") as HTMLInputElement).value).toBe("NEW_ONE");
+    wait.resolve();
+    await waitFor(() => expect((adding().getByLabelText("Key") as HTMLInputElement).value).toBe(""));
   });
 });
 

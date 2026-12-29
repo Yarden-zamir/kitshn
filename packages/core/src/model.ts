@@ -102,7 +102,10 @@ export const opPatternCovers = (pattern: string, op: string) =>
   pattern === EVERY_OP ||
   (pattern === EVERY_EVENT && op.startsWith(EVENT_PREFIX)) ||
   // `card.*` covers the ops that start with `card.`, and `event:github.*` the events that start with `event:github.`.
-  (pattern.endsWith(NAMESPACE_SUFFIX) && op.startsWith(pattern.slice(0, -"*".length)));
+  (pattern.endsWith(NAMESPACE_SUFFIX) &&
+    op.startsWith(pattern.slice(0, -"*".length)) &&
+    // The rights of one app on a machine or a card with keys (kernel/app-rights.ts). Whoever shares `app.*` does not mean them.
+    !(pattern === "app.*" && /^app\.(run|before|keys)\./.test(op)));
 
 /**
  * The built-in place of the Cloudflare edge, beside the `everyone` Member and the `kitshn` Room. It holds the `place`
@@ -207,7 +210,7 @@ export type Wire = Target & {
  */
 export const EVERYONE_MEMBER_ID = "everyone" as MemberId;
 
-/** Restricted verifiers (`oauth`, `proxy_token`) have no ordinary caller authority, including public grants. */
+/** A restricted verifier (`proxy_token`) has no ordinary caller authority, including public grants. */
 export function callerLeaves(graph: Graph, caller: MemberId): ReadonlySet<MemberId> {
   const member = graph.members.get(caller);
   if (member?.kind !== "leaf" || isRestrictedVerifier(member.verifier)) return new Set();

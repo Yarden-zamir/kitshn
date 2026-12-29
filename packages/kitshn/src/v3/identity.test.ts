@@ -208,6 +208,13 @@ it("signs in the ordinary way once kitshn says that combined approvals are off",
   expect(await f.run(["login"])).toBe(0);
   expect(f.saved()?.identity).toBeUndefined();
   expect(f.calls[2]?.headers.has("Kitshn-Login")).toBe(false);
+  // Another login changes nothing about that, so nobody is sent there again.
+  const later = fixture(off);
+  later.save(f.saved()!);
+  expect(await later.run(["requests"])).toBe(1);
+  expect(later.err).toEqual([
+    "kitshn: Combined approvals are off on this kitshn, so there are no requests to answer here. Run kitshn asks to see what waits for you.",
+  ]);
 });
 describe("a login from before combined approvals", () => {
   const before = { ...tokens, identity: undefined } as unknown as LoginTokens;
@@ -478,6 +485,13 @@ it("does not loop when another request arrives on retry", async () => {
   expect(await f.wait(op)).toBe(3);
   expect(f.calls).toHaveLength(3);
 });
+/** The command that approves this request as `requests read` showed it. */
+async function approval(changes: Partial<RequestView> = {}) {
+  const f = fixture(() => inbox(changes));
+  await f.run(["requests", "read", "req", "--json"]);
+  const { confirm } = JSON.parse(f.out[0]!).requests[0].rows[0];
+  return ["requests", "answer", "req", "row", "approve", "--confirm", confirm];
+}
 it("keeps the request ID and unknown outcome when the daily limit blocks a receipt or answer", async () => {
   const limited = () =>
     Response.json({}, { status: 503, headers: { "x-kitshn-plan-reset": "2027-01-01T00:00:00.000Z" } });
@@ -486,7 +500,7 @@ it("keeps the request ID and unknown outcome when the daily limit blocks a recei
   await expect(client.commitSharing("wire.set", "req", {})).rejects.toThrow(
     /daily free-plan limit.*Sharing outcome unconfirmed.*sharing-status req/,
   );
-  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(await f.run(await approval())).toBe(1);
   expect(f.err[0]).toMatch(/daily free-plan limit.*Answer unconfirmed.*requests read req/);
   expect(f.calls.map((c) => c.path.split("/").at(-1))).toEqual([
     "commit",
@@ -507,6 +521,235 @@ it("shows reviewed effects without disclosing nonces, extra fields or credential
   expect(f.out.join()).toContain("effect");
   expect(f.out.join()).not.toContain("private");
   expect(f.calls[1]?.body).toEqual({ opened: "req" });
+});
+it("reads a request with all that its page shows", async () => {
+  const read = async (changes: Partial<RequestView>) => {
+    const f = fixture(() => inbox(changes));
+    expect(await f.run(["requests", "read", "req"])).toBe(0);
+    return f.out.join("\n");
+  };
+  const script = "echo hello\nmake deploy\n";
+  const command = await read({
+    op: "exec.run",
+    names: { caller: "Kim", target: "box" },
+    text: "run a script of 2 lines with /bin/sh on box:\necho hello↵\nmake deploy↵",
+    intent: "The site is old.",
+    effects: ["Runs on the machine itself"],
+    command: {
+      argv: ["/bin/sh", script],
+      script: { at: 1, name: "job.sh" },
+      facts: [{ label: "Folder", value: "/srv/photos" }],
+      variables: ["LEVEL"],
+      input: "typed",
+    },
+  });
+  for (const line of [
+    "  The script, 2 lines:\n    | echo hello↵\n    | make deploy",
+    "  How the script starts:\n    | /bin/sh job.sh",
+    "  Where and with what:\n    Folder · /srv/photos",
+    "  Why, in the words of Kim:\n    | The site is old.",
+    "Kim set LEVEL. You do not see its value, and it can change what the command does.",
+    "Kim can type anything into it while it runs, and you do not see it.",
+    "  Runs on the machine itself",
+  ])
+    expect(command).toContain(line);
+
+  const service = await read({
+    op: "service.apply",
+    text: "service.apply control on card:status",
+    effects: ["It runs directly on box, not in a container."],
+    command: {
+      argv: ["sh", "-c", "serve --all"],
+      service: true,
+      facts: [{ label: "Port", value: "8080" }],
+      variables: [],
+      input: "none",
+    },
+  });
+  expect(service).toContain('  The command:\n    | sh -c "serve --all"\n  How it runs:\n    Port · 8080');
+
+  const app = { host: "assistant.example.com", by: "Dana", you: false, ends: true };
+  expect(await read({ app })).toContain("A connected app asks, on assistant.example.com, connected by Dana.");
+  expect(await read({ app: { ...app, host: null, you: true } })).toContain(
+    "A connected app asks, on this computer, connected by you.",
+  );
+
+  const deploy = await read({
+    op: "deploy.start",
+    text: "deploy the app",
+    effects: ["Deletes the old one", "Uses 1 key"],
+    decision: {
+      headline: "Deploy shop",
+      lines: [
+        { text: "Uses 1 key", kind: "change" },
+        { text: "Deletes the old one", kind: "final" },
+      ],
+      things: [
+        { kind: "files", name: "Files", short: "3 new", group: "now" },
+        {
+          kind: "hook",
+          name: "nightly",
+          short: "Each night",
+          group: "runs",
+          news: "new",
+          command: "make all",
+        },
+      ],
+      shared: { on: "box", code: "abc123" },
+      undo: { lost: "The old one is gone." },
+      access: { ms: 3_600_000 },
+    },
+  });
+  for (const line of [
+    "  Deploy shop\n  deploy the app",
+    "  New code from commit abc123",
+    "  What changes:\n    Files (files): 3 new",
+    "  Runs by itself on box, and nobody is asked again:\n    nightly (hook) [new]: Each night\n      | make all",
+    // What nobody can take back comes first.
+    "  Deletes the old one\n  Uses 1 key\n  Cannot be undone: The old one is gone.\n  Access for 60 minutes.",
+  ])
+    expect(deploy).toContain(line);
+});
+const script = {
+  op: "exec.run",
+  text: "run a script on box:\nmake deploy↵",
+  command: {
+    argv: ["/bin/sh", "make deploy\n"],
+    script: { at: 1, name: "job.sh" },
+    facts: [],
+    variables: [],
+    input: "none",
+  },
+} as const;
+it("approves only what it printed as a whole", async () => {
+  const listed = fixture(() => inbox(script));
+  expect(await listed.run(["requests"])).toBe(0);
+  expect(listed.out.join("\n")).toContain("Read all of it: kitshn requests read req");
+  expect(listed.out.join("\n")).not.toContain("--confirm");
+  const json = fixture(() => inbox(script));
+  expect(await json.run(["requests", "--json"])).toBe(0);
+  expect(json.out.join()).not.toContain("confirm");
+
+  // Without the value it shows the request instead, with the command that approves exactly this.
+  const f = fixture(() => inbox(script));
+  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(f.out.join("\n")).toContain("    | make deploy");
+  const command = (await approval(script)).join(" ");
+  expect(f.out).toContain(`  To approve all of this as Allow: kitshn ${command}`);
+  expect(f.err.join()).toContain("Nothing approved yet.");
+  expect(f.calls).toHaveLength(1);
+
+  // Somebody else read it, or the same person before they signed in anew.
+  const colleague = fixture(() => inbox(script));
+  colleague.save({ ...tokens, identity: { ...identity, handle: "b".repeat(43) } });
+  expect(await colleague.run(await approval(script))).toBe(1);
+  expect(colleague.err.join()).toContain("The --confirm value is of another login");
+  expect(colleague.calls).toHaveLength(1);
+
+  // The script is another one now.
+  const other = fixture(() =>
+    inbox({ ...script, command: { ...script.command, argv: ["/bin/sh", "make clean\n"] } }),
+  );
+  expect(await other.run(await approval(script))).toBe(1);
+  expect(other.err.join()).toContain("the request changed since");
+  expect(other.calls).toHaveLength(1);
+});
+it.each<[string, Partial<RequestView>, string]>([
+  [
+    "a command that never starts",
+    { state: "consumed", ran: "refused", why: "box is offline." },
+    "Everybody approved, but it could not start. box is offline.",
+  ],
+  ["an error", { state: "consumed", ran: "badly" }, "It ran and ended with an error."],
+  [
+    "a Pause",
+    { state: "stale", endedByPause: true },
+    "It ended with a Pause, so nothing happened. It can be asked again.",
+  ],
+  [
+    "a code that is open",
+    { op: "machine.join", state: "consumed", code: "open" },
+    "Everybody approved. No computer has used the code yet.",
+  ],
+  [
+    "somebody who took it back",
+    { state: "cancelled", takenBackBy: "Robin" },
+    "Robin took it back, so nothing happened.",
+  ],
+])("says how a request ended: %s", async (_what, changes, text) => {
+  const f = fixture(() => Response.json({ person, requests: [{ ...view, ...changes }] }));
+  expect(await f.run(["requests", "read", "req"])).toBe(0);
+  expect(f.out).toContain("  " + text);
+  expect(f.out.join("\n")).not.toMatch(/did not start yet|To approve/);
+});
+it("says that another approver left out the shares, and then no access", async () => {
+  const f = fixture(() =>
+    inbox({
+      op: "deploy.ensure_card",
+      decision: {
+        headline: "Make shop",
+        lines: [{ text: "Crew gets control", kind: "change" }],
+        undo: "history",
+        access: "forever",
+      },
+      rows: [
+        {
+          ...view.rows[0]!,
+          id: "ann",
+          label: "Ann",
+          answered: true,
+          actions: [],
+          nonce: null,
+          without: "shares",
+        },
+        view.rows[0]!,
+      ],
+    }),
+  );
+  expect(await f.run(["requests", "read", "req"])).toBe(0);
+  expect(f.out.join("\n")).toContain(
+    "Ann approved this once: one deploy goes live and no share comes from it",
+  );
+  expect(f.out.join("\n")).not.toContain("Access forever");
+});
+it("keeps text of the caller apart from the words of kitshn", async () => {
+  const f = fixture(() =>
+    inbox({
+      intent: "Please.\nSecond line.\u001b[2K",
+      command: { argv: ["echo", "a\nAccess forever."], facts: [], variables: [], input: "none" },
+    }),
+  );
+  expect(await f.run(["requests", "read", "req"])).toBe(0);
+  const lines = f.out.join("\n").split("\n");
+  expect(lines).toContain("    | Second line.?[2K");
+  expect(lines).toContain('    | Access forever."');
+  expect(lines.filter((line) => /^ *(Second line|Access forever)/.test(line))).toEqual([]);
+});
+it.each([
+  ["a part", { newPart: "x" }],
+  [
+    "a kind of line",
+    { decision: { headline: null, lines: [{ text: "x", kind: "costs" }], undo: "history", access: "none" } },
+  ],
+  ["a part of a command", { command: { argv: ["ls"], facts: [], variables: [], input: "none", as: "root" } }],
+  ["an input of a command", { command: { argv: ["ls"], facts: [], variables: [], input: "camera" } }],
+])("says when it does not know %s of a request, and approves nothing then", async (_what, part) => {
+  const newer = () => Response.json({ person, requests: [{ ...view, ...part }] });
+  const f = fixture(
+    newer,
+    newer,
+    newer,
+    () => Response.json({ requirements: [] }),
+    () => Response.json({ accepted: true }),
+  );
+  expect(await f.run(["requests", "read", "req"])).toBe(0);
+  expect(f.out.join("\n")).toContain("This version of kitshn does not know every part of this request.");
+  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(f.err.join("\n")).toContain("Read it in your browser at https://kit.example.com/ask/req?request=1");
+  expect(f.calls).toHaveLength(2);
+  // Nobody needs to know all of it to say no.
+  expect(await f.run(["requests", "answer", "req", "row", "deny"])).toBe(0);
+  expect(f.calls.at(-1)?.path).toBe("/api/identity/respond");
 });
 it("lists every request, also one with parts that only a newer kitshn knows", async () => {
   const newer = {
@@ -531,7 +774,8 @@ it.each(["approve", "deny"])("submits only an eligible %s against the fresh nonc
     () => Response.json({ requirements: [] }),
     () => Response.json({ accepted: true, result: "private" }),
   );
-  expect(await f.run(["requests", "answer", "req", "row", action, "--json"])).toBe(0);
+  const answer = action === "approve" ? await approval() : ["requests", "answer", "req", "row", action];
+  expect(await f.run([...answer, "--json"])).toBe(0);
   expect(f.calls[2]?.path).toBe("/api/identity/respond");
   expect(f.calls[2]?.body).toEqual({
     response: { requestId: "req", rowId: "row", nonce: "private-nonce", action },
@@ -567,7 +811,7 @@ it("refuses another Member on refresh without replacing the login", async () => 
 });
 it("leaves approval step-up to the independently signed-in browser", async () => {
   const f = fixture(inbox, () => Response.json({ requirements: [{ id: "proof" }] }));
-  expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
+  expect(await f.run(await approval())).toBe(1);
   expect(f.calls).toHaveLength(2);
   expect(f.err.join()).toContain(origin + "/ask/req?request=1");
 });
@@ -627,12 +871,12 @@ it.each<Refusal>([
     () => Response.json({ requirements: [] }),
     () => Response.json({ error: { code: "refused", ...refusalText(refusal, String) } }, { status: 409 }),
   );
-  expect(await f.run(["requests", "answer", "req", view.rows[0]!.id, "approve"])).toBe(1);
+  expect(await f.run(await approval())).toBe(1);
   expect(f.err.join()).toContain(refusalSentence(refusal));
   expect(f.err.join()).not.toContain("unconfirmed");
 });
 it("returns a service approval link without a login or personal wait", async () => {
-  for (const extra of [{}, { continuation: "private" }, { askId: "../bad" }]) {
+  for (const extra of [{}, { error: "private" }, { askId: "../bad" }]) {
     const f = fixture(() =>
       Response.json({ ok: false, identityRequest: true, askId: "req", ...extra }, { status: 202 }),
     );

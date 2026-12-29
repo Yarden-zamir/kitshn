@@ -14,7 +14,7 @@ import { exact, machineOf, type AccessCommand } from "./access.ts";
 import { UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
 import { AskedError, dataOf, EXIT, safeText, type CliIo } from "./common.ts";
 import type { readState } from "./remote.ts";
-import { exactUntil, repeatHint } from "./until.ts";
+import { againHint, exactUntil, repeatHint } from "./until.ts";
 
 type Share = Extract<AccessCommand, { kind: "share" }>;
 type Recipient = OpInput<"wire.share">["who"][number];
@@ -27,7 +27,10 @@ interface ShareFlags {
 /** An address that the caller can see goes by its Member, which needs no right to add people. */
 function recipientOf(state: State, who: string): Recipient {
   const machine = machineOf(who);
-  if (machine !== null) return { machine: exact(state, "card", machine) as CardId };
+  if (machine !== null) {
+    const missing = `You see no machine with the ID or the name ${machine}. List them with kitshn ls --kind machine.`;
+    return { machine: exact(state, "card", machine, missing) as CardId };
+  }
   if (!who.includes("@")) return { memberId: exact(state, "member", who) as MemberId };
   const member = state.members.find((each) => each.address === who);
   return member ? { memberId: member.id as MemberId } : { create: { verifier: "person", externalId: who } };
@@ -139,7 +142,12 @@ export async function shareAccess(
     if (!(error instanceof AskedError)) throw error;
     throw error.with(
       [
-        "One approval covers the people and their access. Nothing is shared yet.",
+        "One approval covers the people and their access. Nothing is shared yet, and the access starts with the approval.",
+        ...(command.who.some((who) => who.includes("@"))
+          ? [
+              "If somebody is here already, share by their name instead of their address. That needs no new person.",
+            ]
+          : []),
         repeatHint(flags.until, input.endsAt) ??
           "Run the same command again after the approval, or add --wait-for-approval to wait here.",
       ],
@@ -153,6 +161,8 @@ export async function shareAccess(
       ? `Shared ${end}. Undo takes back what this command shared (change ${shared.changeId}).`
       : `Nothing changed. This share is already there, ${end}.`,
   );
+  const again = changed ? againHint(flags.until, input.endsAt) : null;
+  if (again !== null) line(again);
   for (const [index, { address, memberId, created, existing, invitation }] of shared.wires.entries()) {
     const machine = recipients[index]?.machine === undefined ? null : recipients[index].name;
     line("");

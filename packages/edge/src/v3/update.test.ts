@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { HOST, freshRoutes, migratedRoutes, ok } from "./install.fixture.ts";
+import { CLOCK_PROGRAMS, HOST, freshRoutes, migratedRoutes, ok } from "./install.fixture.ts";
 
 // An update that breaks something goes back by itself. The real installer runs with the real curl against a Cloudflare
 // that keeps its versions, their secrets and its deployments. Only `sleep` and `date` are fakes, so a minute costs
@@ -237,6 +237,8 @@ interface Run {
   readonly env?: Record<string, string>;
   /** The oldest reader of its data that the bundle names. */
   readonly needs?: string | null;
+  /** The `gh` of this computer. Without one, nobody is signed in. */
+  readonly gh?: string;
   /** Another `jq`, which gets the path of the real one. */
   readonly jq?: (real: string) => string;
   /** Runs it in a terminal, which joins both outputs. */
@@ -254,7 +256,7 @@ const terminalOf = (command: string) =>
     : ["script", "-qec", command, "/dev/null"];
 async function update(
   cloud: Cloudflare,
-  { env = {}, needs = "19", jq, terminal = false, windows = false }: Run = {},
+  { env = {}, needs = "19", jq, gh = "#!/bin/sh\nexit 1\n", terminal = false, windows = false }: Run = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-update-"));
   const clock = join(dir, "clock");
@@ -306,8 +308,9 @@ async function update(
       program("jq.exe", `#!/bin/sh\nexec ${path("jq")} "$@"\n`);
       program("start.sh", `${windowsFunction("curl")}\n${windowsFunction("jq")}\n. "$INSTALLER"\n`);
     }
-    program("sleep", `#!/bin/sh\necho $(($(cat "$CLOCK") + $1)) >"$CLOCK.$$"\nmv "$CLOCK.$$" "$CLOCK"\n`);
-    program("date", `#!/bin/sh\ncat "$CLOCK"\n`);
+    program("gh", gh);
+    program("sleep", CLOCK_PROGRAMS.sleep);
+    program("date", CLOCK_PROGRAMS.date);
     if (jq) program("jq", `#!/bin/sh\n${jq(path("jq"))}\n`);
     const bundle = join(dir, "bundle");
     mkdirSync(bundle);
@@ -918,6 +921,39 @@ describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
       env: { KITSHN_BUNDLE: "https://bundle.example.com/kitshn" },
     });
     expect(bundle.limits.at(-1)).toEqual(["300", "https://bundle.example.com/kitshn"]);
+  });
+
+  /** A `gh` that knows a login, or a signature, or neither. */
+  const gh = (login: boolean, signed: boolean) => `#!/bin/sh
+case "$*" in
+"auth token --hostname github.com") ${login} ;;
+"attestation verify --help") ;;
+"attestation verify "*" -R Yarden-zamir/kitshn --cert-identity https://github.com/Yarden-zamir/kitshn/.github/workflows/edge.yml@refs/heads/main") ${signed} ;;
+*) exit 9 ;;
+esac
+`;
+  it.each([
+    ["confirmed", [true, true], false, "ok:      GitHub confirms that the release workflow"],
+    ["not confirmed", [true, false], false, null],
+    [
+      "not confirmed, of a release that somebody names",
+      [true, false],
+      true,
+      "not confirmed: GitHub knows no",
+    ],
+    ["without a login", [false, false], false, "not checked: who made this bundle."],
+  ] as const)("asks GitHub who made the bundle: %s", async (_, [login, signed], named, says) => {
+    const cloud = cloudflare();
+    const { status, out, err } = await update(cloud, {
+      env: { KITSHN_BUNDLE: named ? "https://bundle.example.com/kitshn" : "" },
+      gh: gh(login, signed),
+    });
+    if (says !== null) return expect(out).toContain(says);
+    expect(status).toBe(1);
+    expect(err).toContain("so nothing changed");
+    expect(cloud.calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/query"))).toEqual(
+      [],
+    );
   });
 });
 

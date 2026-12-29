@@ -3,13 +3,12 @@ import { SharingReceipts } from "../rooms/MapSharing.tsx";
 // window, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
 import type { AskId, Graph, GraphInput, RequestView } from "@kitshn/core/client";
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
 import { WebInbox } from "../ask/WebInbox.tsx";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { RequestInbox } from "../ask/RequestInbox.tsx";
 import { capital } from "../ask/consequences.ts";
-import { namesOf, requestWords } from "../ask/RequestPrompt.tsx";
+import { askedBy, namesOf, titleOf, waitsFor } from "../ask/RequestPrompt.tsx";
 import { RequestText } from "../ask/RequestText.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
@@ -18,12 +17,12 @@ import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
-import { Toast } from "../primitives/Toast.tsx";
+import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 
 /** The request that a notification named. */
 export interface OpenedAsk {
   readonly id: AskId;
-  /** A request of the account (`?request=1`), not an approval of a card or Room. */
+  /** Combined approvals keep it. Its address does not say so, so this can come with `read`. */
   readonly account: boolean;
   /** The queue was read after the tap, so a request that is not in it is closed. */
   readonly read: boolean;
@@ -48,15 +47,16 @@ export interface InboxPanelProps {
 
 /** Requests of the demo, which has no sign-in. */
 function useDemoRequests(source: AskSource["requests"]) {
-  const [requests, set] = useState<readonly RequestView[]>([]);
+  const [all, set] = useState<readonly RequestView[]>([]);
   useEffect(() => {
     if (!source) return;
-    const read = () =>
-      void source.load().then(({ requests: all }) => set(all.filter((item) => item.state === "pending")));
+    const read = () => void source.load().then(({ requests }) => set(requests));
     read();
     return source.subscribe(read);
   }, [source]);
-  return requests;
+  const asked = askedBy(source?.member ?? "", all, Date.now());
+  const requests = all.filter((item) => item.state === "pending" && !asked.includes(item));
+  return { requests, asked };
 }
 
 /** One list of everything that waits for this person, whichever way it is approved. */
@@ -69,7 +69,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
     hasRoom: (id) => graph.rooms.has(id),
   };
   const demo = useDemoRequests(identity ? undefined : source.requests);
-  const requests = identity?.requests ?? demo;
+  const { requests, asked } = identity ?? demo;
   const waiting = asks.filter((ask) => ask.state.status === "pending");
   const items = [
     ...waiting.map((ask) => ({
@@ -85,7 +85,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
       account: true,
       by: item.caller,
       name: namesOf(item).caller,
-      title: `${requestWords(item)} ${namesOf(item).target}`,
+      title: titleOf(item),
       until: item.expiresAt,
     })),
   ].sort((a, b) => b.until - a.until);
@@ -93,9 +93,10 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
   const [picked, pick] = useState<{ readonly id: string; readonly account: boolean } | null>(
     () => opened ?? (items.length === 1 ? items[0]! : null),
   );
+  const account = picked?.account || (picked?.id === opened?.id && opened?.account);
   const others = items.filter((item) => item.id !== picked?.id).length;
   const reading =
-    picked !== null && !picked.account && opened?.read === false && !asks.some((ask) => ask.id === picked.id);
+    picked !== null && !account && opened?.read === false && !asks.some((ask) => ask.id === picked.id);
   const back = () => pick(null);
 
   return (
@@ -115,7 +116,26 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
                 </span>
               </Button>
             ))}
-            {items.length === 0 && <p className="muted ask-note">Nothing waits for you.</p>}
+            {items.length === 0 && <p className="muted ask-note">Nothing waits for your answer.</p>}
+            {asked.length > 0 && (
+              <section className="inbox-asked" aria-label="You asked">
+                <span className="label">You asked</span>
+                {asked.map((item) => (
+                  <Button
+                    key={item.id}
+                    className="request-pick"
+                    onClick={() => pick({ id: item.id, account: true })}
+                  >
+                    <span>
+                      <RequestText value={titleOf(item)} />
+                      <small className="muted">
+                        <RequestText value={waitsFor(item)} />
+                      </small>
+                    </span>
+                  </Button>
+                ))}
+              </section>
+            )}
             {identity ? (
               <WebInbox connection={identity} only="account" />
             ) : (
@@ -129,7 +149,7 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
                 ‹ All requests ({others} more)
               </Button>
             )}
-            {picked.account ? (
+            {account ? (
               identity ? (
                 <WebInbox
                   key={picked.id}
@@ -180,18 +200,19 @@ export function AskToast({
   readonly onOpen: () => void;
   readonly onDismiss: () => void;
 }) {
-  return createPortal(
-    <div className="ask-toasts" aria-live="polite">
-      <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
-        {ask ? (
-          <>
-            <span className="label">New request</span> {askLine(ask)}
-          </>
-        ) : (
-          "A request needs your review."
-        )}
-      </Toast>
-    </div>,
-    document.body,
+  return (
+    <ToastRegion>
+      <div className="ask-toasts">
+        <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
+          {ask ? (
+            <>
+              <span className="label">New request</span> {askLine(ask)}
+            </>
+          ) : (
+            "A request needs your review."
+          )}
+        </Toast>
+      </div>
+    </ToastRegion>
   );
 }

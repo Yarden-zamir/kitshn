@@ -1,5 +1,12 @@
 // The free-plan usage of the demo map: Durable Object requests past 90%, rows written past 80%, and a runaway Site.
-import { USAGE_QUOTAS, tierOf, utcDay, type UsageMetric, type UsageSummary } from "@kitshn/core/usage";
+import {
+  quotasOf,
+  tierOf,
+  utcDay,
+  type PlanView,
+  type UsageMetric,
+  type UsageSummary,
+} from "@kitshn/core/usage";
 
 const USED: Readonly<Record<UsageMetric, number>> = {
   workerRequests: 61_240,
@@ -11,13 +18,15 @@ const USED: Readonly<Record<UsageMetric, number>> = {
   accessSeats: 9,
 };
 
-export function demoUsage(now: number): UsageSummary {
+export function demoUsage(now: number, plan: PlanView = { plan: "free", assumed: true }): UsageSummary {
   return {
     day: utcDay(now),
     now,
     flushedAt: now - 6 * 60_000,
     analytics: { status: "ok", message: null, polledAt: now - 6 * 60_000, zones: "ok" },
-    quotas: USAGE_QUOTAS.map((quota) => {
+    plan,
+    ...(plan.plan === "paid" ? { yesterday: { ...USED, sqlRowsWritten: 61_000 } } : {}),
+    quotas: quotasOf(plan.plan).map((quota) => {
       const used = USED[quota.key];
       return {
         key: quota.key,
@@ -27,7 +36,7 @@ export function demoUsage(now: number): UsageSummary {
         daily: quota.daily,
         used,
         percent: Math.round((used / quota.limit) * 1000) / 10,
-        tier: tierOf(used, quota.limit),
+        tier: plan.plan === "paid" && quota.daily ? 0 : tierOf(used, quota.limit),
         // Cloudflare reports rows later than requests, so the first hours of a day show both sources.
         source: quota.key.startsWith("sql") ? "local" : "cloudflare",
       };
@@ -40,15 +49,18 @@ export function demoUsage(now: number): UsageSummary {
         { id: "trip-video", bytes: 610_000_000 },
       ],
     },
-    anomalies: [
-      {
-        id: "runaway:doRequests:card:trek-site",
-        kind: "runaway",
-        metric: "doRequests",
-        culprit: { kind: "card", id: "trek-site" },
-        reason: "52% of today's durable object requests (47,750 of 91,830).",
-      },
-    ],
+    anomalies:
+      plan.plan === "paid"
+        ? []
+        : [
+            {
+              id: "runaway:doRequests:card:trek-site",
+              kind: "runaway",
+              metric: "doRequests",
+              culprit: { kind: "card", id: "trek-site" },
+              reason: "52% of today's durable object requests (47,750 of 91,830).",
+            },
+          ],
     cards: [
       { id: "trek-site", hits: 47_750, rowsRead: 1_210_000, rowsWritten: 41_300, httpRequests: 38_900 },
       { id: "riffle", hits: 9_310, rowsRead: 212_000, rowsWritten: 6_020, httpRequests: 7_400 },

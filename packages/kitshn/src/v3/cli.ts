@@ -2,7 +2,11 @@
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import {
+  CLOUDFLARE_PLANS,
   OVER_FREE_LIMIT,
+  PAID_SHARE,
+  monthLine,
+  planRefused,
   causeLabel,
   estimateNote,
   overFreeLimit,
@@ -37,7 +41,10 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   DRIVERS,
+  steersPrograms,
+  visitorLimitsOf,
 } from "@kitshn/core/client";
+import { hasActiveFeatures, type ActiveConfig } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type WorkerFile, sendWorkerFiles, workerFiles } from "../assets.ts";
@@ -48,11 +55,13 @@ import { showSkill, skillText } from "../skill.ts";
 
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
+  READ_LIMIT_MS,
   checkPlan,
   credentials,
   hasOidc,
   serviceToken,
   opClient,
+  plainError,
   stripAmbientCredentials,
   type CallOptions,
   type OpClient,
@@ -90,6 +99,7 @@ import {
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
 import { approvalWait, withApprovals } from "./approval.ts";
+import { throughUpdate } from "./through-update.ts";
 import { SessionError, sessionKey as newSessionKey } from "./session.ts";
 import { uploadSiteFiles } from "./site-upload.ts";
 import { stats, windowOf } from "./stats.ts";
@@ -128,6 +138,7 @@ import { listReadiness, ready } from "./ready.ts";
 import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { address } from "./address.ts";
+import { limits } from "./limits.ts";
 import { publish } from "./publish.ts";
 import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, withDefaults, type Scope } from "./commands.ts";
@@ -473,6 +484,11 @@ async function storeValues(
     for (const secretKey of Array.isArray(named) ? named : Object.keys(data["values"]))
       secretKeys.add(String(secretKey));
     for (const [key, value] of Object.entries(data["values"])) {
+      // A service starts on the machine itself, so only its recipe says how.
+      if (app.service !== undefined && steersPrograms(key) && !Object.hasOwn(app.env ?? {}, key))
+        return fail(
+          `The store ${cardId} gives ${key}, which changes how programs start. If the service needs it, name it in its env. Else give the key another name.`,
+        );
       // Two stores with one key would leave the app with whichever came last.
       if (from.has(key)) return fail(`The stores ${from.get(key)} and ${cardId} both give ${key}.`);
       from.set(key, cardId);
@@ -483,9 +499,8 @@ async function storeValues(
 }
 
 const readRepoFile = (dir: string, path: string) => {
-  const file = join(dir, path);
-  if (!existsSync(file)) return fail(`${path} does not exist.`);
-  return readFileSync(file, "utf8");
+  if (!existsSync(join(dir, path))) return fail(`${path} does not exist.`);
+  return readFileSync(insideRepo(dir, path, "the file"), "utf8");
 };
 
 const composeNeedsBuild = (compose: NonNullable<App["compose"]>, text: string) =>
@@ -546,6 +561,7 @@ function prepareArtifact(
 ) {
   if (artifact === null) return;
   const output = resolve(dir, folderPath);
+  if (existsSync(output)) insideRepo(dir, folderPath, "the assets folder");
   const artifactPath = artifact.path;
   if (artifactPath && (artifactPath.startsWith("/") || artifactPath.split("/").includes("..")))
     fail(`the artifact path ${artifactPath} must be a folder inside the repo.`);
@@ -576,8 +592,12 @@ type PreviewLimitsField = { readonly previewLimits?: NonNullable<NonNullable<App
  * over it (one JSON line with the env, then the tar.gz), and prints the output of the machine. The bundle holds the
  * source, or only the Compose file of an app that builds nothing. No copy rests in kitshn.
  */
+/** Somebody approved this new app once, and that gives no buttons. */
+const isOnce = (answer: unknown) => isRecord(answer) && answer["leftOut"] === "once";
 /** Says which Actions of the recipe do not run by themselves any more. A deploy never starts one again. */
 function saysStopped(io: Pick<CliIo, "err">, cardId: string, answer: unknown) {
+  if (isOnce(answer))
+    io.err(`kitshn: the buttons of ${cardId} were left out, because the app was approved once.`);
   const stopped = isRecord(answer) && Array.isArray(answer["stopped"]) ? answer["stopped"] : [];
   for (const name of stopped)
     io.err(
@@ -877,7 +897,7 @@ async function deployService(
     const shown = [...settings.command, ...settings.hostnames, settings.recipeKey, settings.environment];
     if (holdsSecret(shown, env, secretKeys))
       return fail(
-        "Pass the secrets of a service only through env. Its command and settings would show one to others.",
+        "Pass the secrets of a service only through env. Its command and settings would show one to others. Let the program read the variable, or a file in the folder of the service.",
       );
     await withBundle("service", dir, undefined, async (bundle) => {
       const sessionKey = await newSessionKey();
@@ -909,7 +929,7 @@ async function deployService(
     const { cardId } = input;
     const call = { cardId, actions: app.actions };
     // An ordinary approval of the start does not cover them, so they ask by themselves.
-    if (!isRecord(answer) || answer["bringsActions"] !== true)
+    if (!isOnce(answer) && (!isRecord(answer) || answer["bringsActions"] !== true))
       answer = await callData(client, "actions.configure", call).catch((error: unknown) => {
         target.io.err(
           `kitshn: ${cardId} is live, but its Actions are not set up yet. To finish: kitshn op actions.configure '${JSON.stringify(call)}'`,
@@ -1038,10 +1058,29 @@ async function ensureCard(
       ? normalizeComposeProxies(app.compose.proxies).map((each) => each.cardId)
       : [];
   const composeHostAccess = field === "compose" ? (app.compose?.hostAccess ?? []) : [];
-  const takes = app.site?.active?.uploads;
-  const uploads = takes?.enabled
-    ? Object.values(app.subscriptions ?? {}).filter(({ on }) => on === "site.uploaded")
+  const active = app.site?.active;
+  const takes = active?.uploads;
+  const { collections = {} } = active ?? {};
+  // What a visitor can start: with a file, or with a row of a collection.
+  const uploads = Object.values(app.subscriptions ?? {}).filter(({ on, where }) => {
+    if (on === "site.uploaded") return takes?.enabled;
+    const collection = where?.match?.["collection"];
+    return (
+      on === "site.submitted" &&
+      Object.keys(collections).some((name) => collection === undefined || collection === name)
+    );
+  });
+  // One yes to a new app covers what its builds need too, so its page names them.
+  const builds = inActions
+    ? Object.values(app.subscriptions ?? {}).filter(
+        ({ handler, where }) => handler.kind !== "op" && where.subject === undefined,
+      )
     : [];
+  // The buttons of a service run on its machine too, so its page names them.
+  const commands =
+    field === "service"
+      ? Object.values(app.actions ?? {}).flatMap(({ kind, title }) => (kind === "http" ? [] : [title]))
+      : [];
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
@@ -1052,8 +1091,14 @@ async function ensureCard(
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
     ...(uploads.length > 0 ? { uploads } : {}),
+    ...(builds.length > 0 ? { builds } : {}),
+    ...(Object.keys(app.actions ?? {}).length > 0 ? { buttons: true } : {}),
+    ...(commands.length > 0 ? { commands } : {}),
     ...(takes?.enabled && takes.create !== "control" && takes.maxTotalBytes === undefined
       ? { unlimitedUploads: true }
+      : {}),
+    ...(active && hasActiveFeatures(active as ActiveConfig)
+      ? { visitorLimits: visitorLimitsOf(active) }
       : {}),
     ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
     ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
@@ -1116,7 +1161,7 @@ function buildSite(
 ): { readonly folder: string; readonly paths: string[] } {
   prepareArtifact(dir, key, label, site.output, site.build !== undefined, artifact, io.env, io);
   if (site.build !== undefined && artifact === null) runBuild(dir, site.build);
-  const folder = join(dir, site.output);
+  const folder = insideRepo(dir, site.output, "the site folder");
   const paths = siteFiles(folder);
   if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
   // Explicit cards keep their placement. Check their actual destination when the plan arrives.
@@ -1271,7 +1316,10 @@ async function deployApp(
     field === "site" && !(preview && gh.action === "closed")
       ? buildSite(dir, key, label, app.site!, cardOf(key, app) !== null, artifact, io)
       : app.file
-        ? { folder: join(dir, dirname(app.file.path)), paths: [basename(app.file.path)] }
+        ? {
+            folder: dirname(insideRepo(dir, app.file.path, "the file")),
+            paths: [basename(app.file.path)],
+          }
         : null;
   const files = built?.paths.map((path) => ({
     path,
@@ -1480,6 +1528,7 @@ async function deployApp(
         return fail(
           `${key} asks for LAN ingress, but release.deploy plans ${targetCardId} on place-edge. kitshn sent no files.`,
         );
+      if (plan.leftOut) io.err(`kitshn: ${label}Left out in previews: ${plan.leftOut.join(", ")}.`);
       const ref = { cardId: targetCardId, revision: plan.revision };
       if (plan.state === "staging") {
         if (plan.placeId === PLACE_EDGE_ID) {
@@ -1624,7 +1673,7 @@ async function deployApp(
  * the apps that need it do not deploy.
  */
 async function deploy(asking: remote.Remote, dir: string, only: string | null): Promise<number> {
-  const direct = inWorkflow(asking.io) ? { ...asking, approvalMs: null } : asking;
+  const direct = throughUpdate(inWorkflow(asking.io) ? { ...asking, approvalMs: null } : asking);
   const { client, io } = withApprovals(direct, { resumes: true });
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
   const deployParams = readDeployParams(io);
@@ -1685,9 +1734,9 @@ async function deploy(asking: remote.Remote, dir: string, only: string | null): 
       }
       results.set(key, "done");
     } catch (error) {
-      if (!(error instanceof CliError)) throw error;
-      if (!(error instanceof AskedError)) failed = true;
-      io.err(`kitshn: ${label}${error.message}`);
+      const known = plainError(error, client.server);
+      if (!(known instanceof AskedError)) failed = true;
+      io.err(`kitshn: ${label}${known instanceof CliError ? known.message : errorText(known)}`);
       results.set(key, "failed");
     }
   }
@@ -1966,6 +2015,7 @@ async function op(
       unknownOp(
         name,
         tools.map((tool) => tool.name),
+        io.scope,
       ),
     );
   }
@@ -2001,6 +2051,7 @@ export const OPTIONS = {
   intent: { type: "string" },
   port: { type: "string" },
   env: { type: "string", multiple: true },
+  allow: { type: "string", multiple: true },
   check: { type: "boolean" },
   upstream: { type: "string" },
   sites: { type: "boolean" },
@@ -2013,6 +2064,7 @@ export const OPTIONS = {
   detach: { type: "boolean" },
   notify: { type: "boolean" },
   json: { type: "boolean" },
+  plan: { type: "string" },
   sh: { type: "string" },
   script: { type: "string" },
   timeout: { type: "string" },
@@ -2026,6 +2078,9 @@ export const OPTIONS = {
   release: { type: "string" },
   rebuild: { type: "boolean" },
   ttl: { type: "string" },
+  "per-minute": { type: "string" },
+  "per-day": { type: "string" },
+  "per-visitor": { type: "string" },
   room: { type: "string" },
   machine: { type: "string" },
   public: { type: "boolean" },
@@ -2182,6 +2237,8 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
   let command: string | undefined;
   let sub: string | undefined;
   let json = false;
+  /** Where the calls of this command go. */
+  let server: string | undefined;
   try {
     const loose = parseArgs({
       args: [...own],
@@ -2244,9 +2301,12 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       return EXIT.ok;
     }
     const dir = resolve(io.cwd, values.dir ?? ".");
+    if (values.dir !== undefined && !statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+      return usage(`The --dir folder ${dir} does not exist.`);
     // `check`, `types` and `try` stay local unless --server names a kitshn; KITSHN_SERVER alone does not.
     const localClient = () => {
       if (values.server === undefined) return null;
+      server = values.server;
       if (!URL.canParse(values.server)) return usage("--server takes the address of a kitshn.");
       const fetcher = io.fetch ?? fetch;
       const login = io.login ?? systemStore(io.env);
@@ -2296,13 +2356,13 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
     const {
-      server,
       fetcher,
       store,
       auth,
       target: direct,
       identity,
     } = serverOf(values.server, io, call, approvalWait(values["wait-for-approval"], io.env), values.json);
+    server = direct.client.server;
     const secrets = (values.secrets ?? [])
       .flatMap((value) => value.split(","))
       .filter((value) => value !== "");
@@ -2335,6 +2395,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       cwd: values.cwd ?? null,
       env: envOf(values.env ?? []),
       secrets,
+      allowKeys: values.allow ?? [],
       stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
       ...(values.stdin ? {} : { stdinByDefault: io.stdinFile ? "refuse" : "drop" }),
       ...(values["stdin-file"] === undefined ? {} : { stdinFile: resolve(io.cwd, values["stdin-file"]) }),
@@ -2347,12 +2408,20 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
     };
     switch (command) {
       case "usage": {
-        if (rest.length) return usage("Use kitshn usage [--json].");
+        if (rest.length) return usage("Use kitshn usage [--plan free|paid] [--json].");
+        if (values.plan !== undefined) {
+          const plan = CLOUDFLARE_PLANS.find((each) => each === values.plan);
+          if (plan === undefined) return usage("--plan takes free or paid.");
+          const data = await callData(withApprovals(direct).client, "diagnostics.set_plan", { plan });
+          io.out(values.json ? JSON.stringify(data) : `kitshn now takes the ${plan} plan.`);
+          return EXIT.ok;
+        }
         const response = await fetcher(new URL("/api/usage", server), {
           method: "GET",
           headers: await auth(),
           redirect: "error",
           credentials: "omit",
+          signal: AbortSignal.timeout(READ_LIMIT_MS),
         });
         const body: unknown = await response.json().catch(() => null);
         checkPlan(response, body);
@@ -2364,7 +2433,8 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         if (values.json) io.out(JSON.stringify(report));
         else {
           const count = (n: number) => n.toLocaleString("en-US");
-          io.out(`Free plan · ${safeText(report.day)} UTC`);
+          const paid = report.plan?.plan === "paid";
+          io.out(`${paid ? "Paid" : "Free"} plan · ${safeText(report.day)} UTC`);
           for (const quota of report.quotas) {
             if (!quota.daily) continue;
             const used = quota.used === null ? "not measured" : count(quota.used);
@@ -2373,7 +2443,18 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
               `${safeText(quota.label)} · ${used} / ${count(quota.limit)}${quota.unit === "GB-s" ? " GB-s" : ""}${share}`,
             );
           }
-          if (overFreeLimit(report)) io.out(OVER_FREE_LIMIT);
+          const month = monthLine(report);
+          if (month !== null) {
+            io.out(PAID_SHARE);
+            io.out(month);
+          }
+          const refused = planRefused(report);
+          if (refused !== null) io.out(`${refused} Change it with kitshn usage --plan free.`);
+          if (overFreeLimit(report)) {
+            io.out(OVER_FREE_LIMIT);
+            if (report.plan?.assumed)
+              io.out("If this account has the paid plan, run kitshn usage --plan paid.");
+          }
           io.out("Top causes counted by kitshn");
           if (!report.causes.length) io.out("Nothing counted yet today.");
           for (const row of report.causes) {
@@ -2444,6 +2525,17 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         });
       case "address":
         return await address(asking, rest[0] ?? "", rest[1] ?? "", { json });
+      case "limits":
+        return await limits(
+          target,
+          rest[0] ?? "",
+          {
+            perMinute: values["per-minute"],
+            perDay: values["per-day"],
+            perVisitorPerDay: values["per-visitor"],
+          },
+          { json },
+        );
       case "share": {
         const port = portOf(rest[0] ?? "") ?? usage(SHARE_FILE);
         if (values.card !== undefined)
@@ -2458,7 +2550,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         });
       }
       case "vault":
-        return await vault(target, rest, tail, values.raw ?? false);
+        return await vault(target, rest, tail, { raw: values.raw ?? false, allow: values.allow ?? [] });
       case "clip":
       case "paste": {
         if (rest.length > 0)
@@ -2581,7 +2673,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       }
       case "requests":
         if (!identity) return fail("Requests need a personal login. Remove service or workflow credentials.");
-        await identity.command(rest, values.json ?? false);
+        await identity.command(rest, values.json ?? false, values.confirm);
         return EXIT.ok;
       case "asks": {
         if (rest[0] === undefined) return (await remote.asks(target, values.json ?? false)) ?? EXIT.ok;
@@ -2599,11 +2691,15 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         if (values.input === "-" && values.body === "-")
           return usage("--input - reads stdin, so --body - cannot: give --body a file path.");
         const json = values.input === undefined ? rest[1] : await inputText(io, values.input);
-        const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
+        const file = values.body === undefined ? undefined : resolve(io.cwd, values.body);
+        if (file !== undefined && !statSync(file, { throwIfNoEntry: false })?.isFile())
+          return usage(`The --body file ${file} does not exist.`);
+        const body = file === undefined ? undefined : await openAsBlob(file);
         return await op(client, mcp, io, name, json, body === undefined ? {} : { body });
       }
     }
-  } catch (error) {
+  } catch (caught) {
+    const error = plainError(caught, server);
     if (!(error instanceof CliError)) throw error;
     // A bad argument shows the synopsis of its command, not the whole overview.
     const hint =

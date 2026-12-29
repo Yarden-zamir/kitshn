@@ -132,10 +132,10 @@ const open = (object: string, who: string, extra: object = {}, caller: object = 
 const share = (object: string, who: string, extra: object = {}) =>
   op(object, agent, "wire.share", { ...grant, who: [{ memberId: who }], ...extra });
 /** What `site.configure` leaves behind. `v3-request-shows.test.ts` sends it as a request. */
-const settings = (object: string, uploads: object) =>
+const settings = (object: string, uploads: object, more: object = {}) =>
   inDb(object, (sql) => {
     const card = getCard(sql, "site")!;
-    const data = { version: 1, config: { uploads }, grantedBy: null };
+    const data = { version: 1, config: { uploads, ...more }, grantedBy: null };
     putCard(sql, { ...card, capabilities: { ...card.capabilities, data } } as never);
   });
 const sorts = { on: "site.uploaded", where: {}, runOn: "box", handler: { kind: "command", run: RUN } };
@@ -275,7 +275,7 @@ describe("the line", () => {
     expect(await starts(object, await open(object, ANYONE), eli)).toEqual([HIDDEN]);
   });
 
-  it("ends the request when a handler comes in between, and also an approval that nobody used", async () => {
+  it("ends the request when a handler comes in between, and keeps the share once somebody approved it", async () => {
     const calls = {
       wire: (object: string) => open(object, ANYONE),
       share: (object: string) => share(object, ANYONE),
@@ -292,13 +292,10 @@ describe("the line", () => {
       expect(await starts(object, again), name).toEqual([SIGNED_IN]);
 
       expect((await approve(object, again.askId)).ok, name).toBe(true);
+      // The approval made the share, so nothing waits for a later handler. Whoever adds one needs no approval for it.
       const handler = { kind: "command", run: "another" };
       await handle(object, { where: { subject: { room: "work" } }, handler });
-      const third = await call(object);
-      expect(third.ok, name).toBe(false);
-      expect(await starts(object, third), name).toHaveLength(2);
-      // The page that its approver reads now is the one that counts.
-      expect((await approve(object, third.askId)).ok, name).toBe(true);
+      expect((await page(object, again.askId)).state, name).toBe("approved");
       expect((await call(object)).ok, name).toBe(true);
       expect((await op(object, ana, "subscriptions.delete", { subscriptionId: first })).ok).toBe(true);
     }
@@ -364,6 +361,62 @@ describe("the line", () => {
   });
 });
 
+describe("a new row", () => {
+  const PRINT = "print-badge";
+  const row = (who: string, to = "") => `${who} can start ${PRINT} on studio, with a row that they add${to}.`;
+  const rows = (object: string, more: object = {}) =>
+    handle(object, { on: "site.submitted", handler: { kind: "command", run: PRINT }, ...more });
+  const collections = (object: string, create: string) =>
+    inDb(object, (sql) => {
+      const card = getCard(sql, "site")!;
+      const config = { collections: { inbox: { rules: { create } } } };
+      const data = { version: 1, config, grantedBy: null };
+      putCard(sql, { ...card, capabilities: { ...card.capabilities, data } } as never);
+    });
+
+  it("is on the page of a Wire and of a share, also for whoever only opens the Site", async () => {
+    const object = await seed({ enabled: false });
+    await collections(object, "view");
+    await rows(object, { where: { subject: "site", match: { collection: "inbox" } } });
+    await rows(object, { where: { subject: "site", match: { collection: "rest" } } });
+    for (const level of ["view", "use"]) {
+      const asked = await open(object, EVERYONE_MEMBER_ID, { level });
+      expect(await starts(object, asked), level).toEqual([row("Anyone on the internet")]);
+    }
+    expect(await starts(object, await share(object, ANYONE))).toEqual([row("Anyone who signs in")]);
+    expect(await starts(object, await open(object, "eli"))).toEqual([]);
+    await collections(object, "control");
+    expect(await starts(object, await share(object, ANYONE))).toEqual([]);
+  });
+
+  it("names the Site in a Room, beside what its uploads start", async () => {
+    const object = await seed();
+    await settings(object, ON);
+    await inDb(object, (sql) => {
+      const card = getCard(sql, "site")!;
+      const config = { uploads: ON, collections: { inbox: {} } };
+      const data = { version: 1, config, grantedBy: null };
+      putCard(sql, { ...card, capabilities: { ...card.capabilities, data } } as never);
+    });
+    await handle(object, { where: { subject: { room: "work" } } });
+    await rows(object, { where: { subject: { room: "work" } } });
+    const asked = await open(object, EVERYONE_MEMBER_ID, { targetKind: "room", targetId: "work" });
+    expect((await starts(object, asked)).toSorted()).toEqual(
+      [INTERNET.replace("upload.", "upload to Trip."), row("Anyone on the internet", " to Trip")].toSorted(),
+    );
+  });
+
+  it("ends the request when its handler comes in between", async () => {
+    const object = await seed({ enabled: false });
+    await collections(object, "use");
+    const asked = await open(object, ANYONE);
+    expect(await starts(object, asked)).toEqual([]);
+    await rows(object);
+    expect((await page(object, asked.askId)).state).toBe("expired");
+    expect(await starts(object, await open(object, ANYONE))).toEqual([row("Anyone who signs in")]);
+  });
+});
+
 describe("the first deploy of a recipe", () => {
   /** What the page says first about uploads, whoever may upload. */
   const says = async (object: string, extra: object = {}) =>
@@ -387,7 +440,14 @@ describe("the first deploy of a recipe", () => {
         handler: { kind: "op", op: "github.dispatch", input: {} },
       },
       { ...sorts, where: { subject: "site" }, handler: { kind: "command", run: "of another Site" } },
-      { ...sorts, on: "site.submitted", handler: { kind: "command", run: "of another event" } },
+      { ...sorts, on: "site.submitted", handler: { kind: "command", run: "print" } },
+      {
+        ...sorts,
+        on: "site.submitted",
+        where: { subject: "site" },
+        handler: { kind: "command", run: "of another Site" },
+      },
+      { ...sorts, on: "app.event", handler: { kind: "command", run: "of another event" } },
     ];
     await inDb(object, (sql) =>
       putMember(sql, {
@@ -401,6 +461,7 @@ describe("the first deploy of a recipe", () => {
     expect(await says(object, { cardId: "app", uploads: more })).toEqual([
       LINE,
       "A file that somebody uploads to this Site can start the operation github.dispatch in kitshn.",
+      "A row that somebody adds to this Site can start print on studio.",
     ]);
     expect(await says(object, { key: "four", uploads: [] })).toEqual([]);
   });
@@ -444,4 +505,21 @@ describe("the first deploy of a recipe", () => {
     const next = await deploy(object, { uploads: undefined, ofALaterVersion: { any: "thing" } });
     expect(next.askId).toBe(old.askId);
   });
+});
+
+it("says how much strangers can write in a request that opens a Site to them, with the values of the Site", async () => {
+  const object = await seed({ ...ON, maxTotalBytes: 5 });
+  const limits = async (asked: Answer) =>
+    (await page(object, asked.askId)).decision.lines.flatMap(({ text, kind }) =>
+      text.includes("writes a minute") ? [[kind, text]] : [],
+    );
+  const says = (who: string, day: string) => [
+    [
+      "public",
+      `${who} can write. One visitor: 30 writes a minute and 200 a day. All visitors together: ${day} a day.`,
+    ],
+  ];
+  expect(await limits(await open(object, ANYONE))).toEqual(says("Anyone who signs in", "2,000"));
+  await settings(object, { ...ON, maxTotalBytes: 5 }, { visitorLimits: { perDay: 500 } });
+  expect(await limits(await open(object, EVERYONE_MEMBER_ID))).toEqual(says("Anyone on the internet", "500"));
 });

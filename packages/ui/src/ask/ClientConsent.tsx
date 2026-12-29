@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
-import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import {
@@ -15,10 +14,16 @@ import {
   type RevokeCard,
   type Selection,
 } from "./client-access.ts";
-import "../styles/controls.css";
-import "./client-consent.css";
+import {
+  AppFacts,
+  AppPage,
+  Choice,
+  messageOf as message,
+  untilOver,
+  useReadAgain,
+  type AppFact,
+} from "./app-parts.tsx";
 import { useDraftHold, useHold } from "../lib/reload.ts";
-import { whenVisible } from "../lib/visible.ts";
 
 const durationOptions = (Object.keys(durations) as Selection["duration"][]).map((value) => ({
   value,
@@ -32,11 +37,17 @@ const titles = {
   expired: "Access request expired",
   revoked: "Access revoked",
 };
-const message = (error: unknown) => (error instanceof Error ? error.message : "Could not check access.");
 const date = (time: number) => new Date(time).toLocaleString();
 
+const titleOf = ({ state, endedBy }: Review) =>
+  state !== "denied" || !endedBy
+    ? titles[state]
+    : { you: "You cancelled this request", app: "The app stopped waiting" }[endedBy];
+
+const isOpen = ({ state }: Review) => state === "pending" || state === "waiting";
+/** Only once the request ended: the app would send the browser back to an open one. */
 function returnAddress(review: Review) {
-  if (review.state !== "approved" || !review.returnUrl || review.paused) return null;
+  if (isOpen(review) || !review.returnUrl || review.paused) return null;
   const url = URL.parse(review.returnUrl, location.origin);
   return url && (url.protocol === "https:" || (url.protocol === "http:" && url.origin === location.origin))
     ? url.href
@@ -54,6 +65,12 @@ function cardName(review: Review, id: string) {
   return review.targets.some((t) => t.name === name && t.cardId !== id) ? name + " (" + id + ")" : name;
 }
 
+const factsOf = ({ clientName, redirectHost, entryName }: Review): AppFact[] => [
+  { icon: "globe", name: redirectHost, mono: true, text: "Gets access to what you pick." },
+  { icon: "plug", name: `“${clientName}”`, short: true, text: "Name chosen by the app." },
+  { icon: "card", name: entryName, text: "The app signs in through this card." },
+];
+
 export default function ClientConsent({ connectionId }: { connectionId: string }) {
   const [review, setReview] = useState<Review>();
   const [error, setError] = useState("");
@@ -68,10 +85,10 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
       if (!(await changeAccess(current, action, resumed))) return;
       const next = await reviewAccess(connectionId);
       setReview(next);
-      if (action.kind === "grant") {
-        if (next.state === "pending") setError("Kitshn has not confirmed the grant. Check access again.");
-        else returnToEntry(next);
-      }
+      if (action.kind === "grant" && next.state === "pending")
+        setError("Kitshn has not confirmed the grant. Check access again.");
+      // To revoke access is management, and the app waits for nothing then.
+      else if (isOpen(current)) returnToEntry(next);
     } catch (e) {
       setError("Could not confirm the change. " + message(e));
     } finally {
@@ -96,88 +113,46 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
     return () => controller.abort();
   }, [connectionId]);
 
-  // Only an active wait or the user's grant can continue to the app. A later visit stays on management.
-  useEffect(() => {
-    if (!review || busy || error || (review.state !== "waiting" && review.state !== "pending")) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const delay =
-      review.state === "waiting" || review.paused
-        ? 3000
-        : Math.min(2_147_483_647, Math.max(3000, review.expiresAt - Date.now()));
-    const read = whenVisible(async () => {
-      try {
-        const next = await reviewAccess(connectionId, signal);
-        if (signal.aborted) return;
-        setReview(next);
-        if (review.state === "waiting") returnToEntry(next);
-      } catch (e) {
-        if (!signal.aborted) setError(message(e));
-      }
-    });
-    const timer = setTimeout(read.run, delay);
-    return () => {
-      clearTimeout(timer);
-      read.cancel();
-      controller.abort();
-    };
-  }, [review, connectionId, busy, error]);
+  // Only the page of an open request goes back to the app, once it ended. A later visit stays here.
+  const waiting = review?.state === "waiting";
+  const waits = review && !busy && !error && (waiting || review.state === "pending");
+  useReadAgain(review, waits ? (waiting ? 3000 : untilOver(review)) : null, async (signal) => {
+    try {
+      const next = await reviewAccess(connectionId, signal);
+      if (signal.aborted) return;
+      setReview(next);
+      if (waiting) returnToEntry(next);
+    } catch (e) {
+      if (!signal.aborted) setError(message(e));
+    }
+  });
 
   const revoke = (cardId: RevokeCard) => {
     if (review) void submit(review, { kind: "revoke", cardId });
   };
   const disabled = busy || !!error;
   return (
-    <main className="client-page dots">
-      <article className="client-panel">
-        <header className="client-head">
-          <img src="/favicon.svg" width="32" height="32" alt="" />
-          <strong>kitshn</strong>
-          <Tag tone="violet">App access</Tag>
-        </header>
-        {!review && !error && <p role="status">Loading app access…</p>}
-        {review && (
-          <>
-            <section className="client-intro">
-              <h1 aria-live="polite">{titles[review.state]}</h1>
-              <p>
-                <span className="muted">Name supplied by app</span>{" "}
-                <strong>
-                  <bdi>{review.clientName}</bdi>
-                </strong>
-              </p>
-              <p>
-                <span className="muted">Return domain</span> <bdi className="mono">{review.redirectHost}</bdi>
-              </p>
-              <p>
-                <span className="muted">Entry Card</span> <strong>{review.entryName}</strong>
-              </p>
-            </section>
-            {review.paused && (
-              <p className="ask-empty">Kitshn is paused. You can still deny a request or revoke access.</p>
-            )}
-            {review.state === "pending" ? (
-              <Request
-                review={review}
-                disabled={disabled}
-                restored={restored}
-                onSubmit={(action) => void submit(review, action)}
-                onDeny={() => revoke(null)}
-              />
-            ) : (
-              <Outcome review={review} disabled={disabled} revoke={revoke} />
-            )}
-          </>
-        )}
-        {busy && <p role="status">Checking the decision…</p>}
-        {error && (
-          <div role="alert" className="client-problem">
-            <p>{error}</p>
-            <Button onClick={() => location.reload()}>Reload access</Button>
-          </div>
-        )}
-      </article>
-    </main>
+    <AppPage title={review ? titleOf(review) : null} busy={busy} error={error}>
+      {review && (
+        <>
+          <AppFacts facts={factsOf(review)} />
+          {review.paused && (
+            <p className="ask-empty">Kitshn is paused. You can still deny a request or revoke access.</p>
+          )}
+          {review.state === "pending" ? (
+            <Request
+              review={review}
+              disabled={disabled}
+              restored={restored}
+              onSubmit={(action) => void submit(review, action)}
+              onDeny={() => revoke(null)}
+            />
+          ) : (
+            <Outcome review={review} disabled={disabled} revoke={revoke} />
+          )}
+        </>
+      )}
+    </AppPage>
   );
 }
 
@@ -260,18 +235,21 @@ function Request({
               }
             />
           ))}
-          {!review.targets.length && <p>No app Cards are available.</p>}
+          {!review.targets.length && (
+            <p>
+              No app Cards are available. If your share needs several approvals, an owner can connect the app,
+              or somebody whose share asks one person at most.
+            </p>
+          )}
         </div>
       </section>
-      <section className="client-section">
-        <h2 className="label">Access mode</h2>
-        <Segmented
-          label="Access mode"
-          options={review.modes.map((m) => ({ value: m.op, label: m.label }))}
-          value={op}
-          disabled={disabled}
-          onChange={(op) => setSelection({ ...selection, op })}
-        />
+      <Choice
+        label="Access mode"
+        options={review.modes.map((m) => ({ value: m.op, label: m.label }))}
+        value={op}
+        disabled={disabled}
+        onChange={(op) => setSelection({ ...selection, op })}
+      >
         <p className="ask-effects" aria-live="polite">
           {mode ? (
             <>
@@ -283,17 +261,14 @@ function Request({
             "No access modes are available."
           )}
         </p>
-      </section>
-      <section className="client-section">
-        <h2 className="label">Duration</h2>
-        <Segmented
-          label="Duration"
-          options={durationOptions}
-          value={duration}
-          disabled={disabled}
-          onChange={(duration) => setSelection({ ...selection, duration })}
-        />
-      </section>
+      </Choice>
+      <Choice
+        label="Duration"
+        options={durationOptions}
+        value={duration}
+        disabled={disabled}
+        onChange={(duration) => setSelection({ ...selection, duration })}
+      />
       <section className="client-section" aria-live="polite">
         {mode && cards.length > 0 && (
           <strong>
@@ -351,7 +326,14 @@ function Outcome({
   revoke: (id: RevokeCard) => void;
 }) {
   const { state, op, cardIds, endsAt, expiresAt } = review;
-  if (state === "denied" || state === "expired") return <p>Start a new request in the app to try again.</p>;
+  if (state === "denied") return <p>Start a new request in the app to try again.</p>;
+  if (state === "expired")
+    return (
+      <p>
+        {expiresAt <= Date.now() ? "Its time is over." : "Something that it needs changed."} Start the sign-in
+        in the app again.
+      </p>
+    );
   if (state === "revoked") return <p>Kitshn withdrew this grant. Work that already started can continue.</p>;
   const mode = review.modes.find((m) => m.op === op);
   return (

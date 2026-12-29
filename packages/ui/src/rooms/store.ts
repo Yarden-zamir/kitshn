@@ -25,6 +25,7 @@ import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
+import { cardFace } from "./face.ts";
 import { kernelGate, worstGate } from "./impact.ts";
 import { emptiedFolders } from "./model.ts";
 import {
@@ -57,7 +58,9 @@ export type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
   /** The last map stays on the screen, with every draft in its panels. `auth` marks an expired Access session: only a top-level navigation signs the viewer in again. */
-  | { readonly status: "failed"; readonly message: string; readonly auth: boolean };
+  | { readonly status: "failed"; readonly message: string; readonly auth: boolean }
+  /** kitshn does not know the viewer any more: their last share ended, or somebody deleted them. */
+  | { readonly status: "nothing" };
 
 /** What the map says when its read answers 401. */
 export const MAP_SESSION_EXPIRED = "Your session expired. Sign in again to continue.";
@@ -222,14 +225,29 @@ async function sendCalls(
   return results;
 }
 
-/** What an `ask.read` says about a command that waits. Only `retryExact` permits another send. */
+/**
+ * What an `ask.read` says about a command that waits. `retryExact` permits another send. After `done` the same call only
+ * answers what its approval made.
+ */
 function nextOf(result: OpResult<"ask.read">): "wait" | "send" | "closed" {
   // Any other failure says nothing about the Ask.
   if (!result.ok) return "error" in result && result.error.code === "not-found" ? "closed" : "wait";
   const { state, nextAction: next } = result.data;
-  if (next?.kind === "retryExact") return "send";
+  if (next?.kind === "retryExact" || next?.kind === "done") return "send";
   return state === "pending" || (next?.kind === "verify" && next.reason === "paused") ? "wait" : "closed";
 }
+
+/** A message about a change that is done, with the changes that the Undo button beside it takes back. */
+export interface UndoNotice {
+  readonly message: string;
+  readonly undo: readonly ChangeId[];
+}
+
+/** `message` with the Undo of all that `results` changed. */
+export const undoable = (message: string, results: readonly OpResult<OpName>[]): UndoNotice => ({
+  message,
+  undo: results.flatMap((result) => (result.ok ? (changeIdOf(result.data) ?? []) : [])),
+});
 
 /** The session Undo stack after `call` answered `result`. */
 function undoAfter(
@@ -251,7 +269,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
-  const [notice, rawSetNotice] = useState<string | UploadNotice | null>(null);
+  const [notice, rawSetNotice] = useState<string | UploadNotice | UndoNotice | null>(null);
   const [live, rawSetLive] = useState<LiveStatus>("connecting");
   /**
    * Whether the hook is still mounted. A batch (`runBatch`), a load (`refresh`) or a socket event (`handle`) that
@@ -365,6 +383,21 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
   };
 
+  /**
+   * Nothing is shared with the viewer any more, so the map goes. The socket goes on trying, and its first message after
+   * a new share loads the map again.
+   */
+  const lostAccess = (error: unknown) => {
+    if (!(error instanceof KernelReadError) || !error.noMember) return false;
+    latestSnapshot.current = null;
+    if (mounted.current) {
+      setSnapshot(null);
+      setNotice(null);
+      setLoad({ status: "nothing" });
+    }
+    return true;
+  };
+
   /** Loads the snapshot. Marks stale when a newer load started meanwhile, so neither answer nor error overwrites it. */
   const loadLatest = async (): Promise<
     | {
@@ -391,13 +424,19 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 
   const startLoad = () => (latestLoad.current = loadLatest());
+  /** Waits for the load that no other one overtakes. Whether it shows the map. */
+  const newestLoad = async () => {
+    let result = await latestLoad.current;
+    while (result?.status === "stale") result = await latestLoad.current;
+    return result?.status === "ok";
+  };
   const refresh = async (initial = false) => {
     let result = await startLoad();
     while (!initial && result.status === "stale" && latestLoad.current) result = await latestLoad.current;
     if (result.status === "stale") return;
     if (result.status === "error") {
       const { error } = result;
-      if (error instanceof PlanLimitError) return;
+      if (error instanceof PlanLimitError || lostAccess(error)) return;
       const auth = isSessionExpired(error);
       const blank = latestSnapshot.current === null;
       // The reload prompt already says why, and another try cannot work.
@@ -554,21 +593,23 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             }
           }
           const reloaded =
-            loaded.status === "ok"
-              ? {
-                  next: loaded.snapshot,
-                  seq: loaded.seq,
-                  startedLiveSeq: loaded.startedLiveSeq,
-                  failure: null,
-                }
-              : loaded.status === "error"
+            loaded.status === "error" && lostAccess(loaded.error)
+              ? { next: null, seq: null, startedLiveSeq: 0, failure: null }
+              : loaded.status === "ok"
                 ? {
-                    next: null,
-                    seq: null,
-                    startedLiveSeq: 0,
-                    failure: `${RELOAD_FAILED}: ${message(loaded.error)}`,
+                    next: loaded.snapshot,
+                    seq: loaded.seq,
+                    startedLiveSeq: loaded.startedLiveSeq,
+                    failure: null,
                   }
-                : { next: null, seq: null, startedLiveSeq: 0, failure: null };
+                : loaded.status === "error"
+                  ? {
+                      next: null,
+                      seq: null,
+                      startedLiveSeq: 0,
+                      failure: `${RELOAD_FAILED}: ${message(loaded.error)}`,
+                    }
+                  : { next: null, seq: null, startedLiveSeq: 0, failure: null };
           const commit = () => {
             // The snapshot and the end of the action land in one render, so a moved card replaces its ghost in place.
             if (reloaded.next !== null && reloaded.seq !== null) {
@@ -579,6 +620,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             endAction(staleLoad ? calls.filter((_, index) => results[index]?.ok === true) : [], landedSeq);
             within?.onEnd(staleLoad && results.some((result) => result.ok) ? landedSeq : null);
             if (reloaded.next !== null && mounted.current) options.onCommit?.(results);
+            // Another load started meanwhile, and its answer is the one that shows the change.
+            if (staleLoad && stale)
+              void newestLoad().then((shown) => {
+                if (shown && mounted.current) startTransition(() => options.onCommit?.(results));
+              });
             const lastResult = results.at(-1);
             // The page that follows a request says whom it waits for, and stops saying so with the wait.
             const followed =
@@ -741,6 +787,26 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     if (changeId !== undefined) void run("change.undo", { changeId });
   };
 
+  /** Takes back the changes of one message, such as the moves of several cards, and says what stays. */
+  const undoChanges = async (changes: readonly ChangeId[]) => {
+    // The newest first. A change that somebody took back meanwhile needs nothing.
+    const held = changes.filter((changeId) => undo.includes(changeId)).toReversed();
+    if (held.length === 0) return setNotice("That is taken back already.");
+    const results = await runBatch(
+      held.map((changeId) => ({ name: "change.undo", input: { changeId } })),
+      { click: true },
+    );
+    const back = results.filter((result) => result.ok).length;
+    // A batch stops at the first refusal, and its own message says why. Alone, that says it all.
+    const last = results.at(-1);
+    if (back === held.length || held.length === 1 || last === undefined) return;
+    const why = resultNotice(last);
+    setNotice({
+      message: `Took back ${back} of ${held.length} changes. The rest stays${why === null ? "." : `: ${why}`}`,
+      undo: held.slice(back).toReversed(),
+    });
+  };
+
   /**
    * Runs a change of several batches as one pending action, such as a grant on several cards: the map
    * draws `steps` from the start to the end, with no gap between the batches. `work` sends its ops through the store
@@ -840,6 +906,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     runCall,
     runBatch,
     undo: undoLast,
+    undoChanges,
     canUndo: undo.length > 0,
     notice,
     setNotice,
@@ -869,7 +936,7 @@ export interface RoomsStore {
    */
   readonly snapshot?: RoomsSnapshot | null;
   readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
-  readonly setNotice: (notice: string | null) => void;
+  readonly setNotice: (notice: string | UndoNotice | null) => void;
   readonly trackAction: TrackAction;
 }
 
@@ -909,8 +976,17 @@ export async function moveCards(
   if (!movesLanded(results)) return { ok: false, dismantled: [] };
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
-  if (gone.length === 1) store.setNotice(`Folder ${names} was empty, so it is gone. Undo brings it back.`);
-  if (gone.length > 1)
-    store.setNotice(`Folders ${names} were empty, so they are gone. Undo brings them back.`);
+  const [moved] = cards.filter((card) => card.roomId !== toRoomId);
+  if (moved === undefined) return { ok: true, dismantled: [] };
+  const what = moves.length === 1 ? cardFace(moved).title : `${moves.length} cards`;
+  const folder =
+    gone.length === 0
+      ? ""
+      : gone.length === 1
+        ? ` Folder ${names} was empty, so it is gone.`
+        : ` Folders ${names} were empty, so they are gone.`;
+  store.setNotice(
+    undoable(`Moved ${what} to ${graph.rooms.get(toRoomId)?.name ?? toRoomId}.${folder}`, results),
+  );
   return { ok: true, dismantled: gone.map((folder) => folder.id) };
 }

@@ -5,10 +5,19 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 ## Find a change
 
 - Use **Map** to see relationships and permissions. Create a Room or Folder with its selected cards and Wires in one change. If a step fails, the map stays as it was. One Undo covers the whole change.
-- Use **Inbox** to review requests. **Approvals** holds what agents and Jobs ask for. **Account** holds requests that need you as a signed-in person. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. Wait for the result after you answer, then press **Next**.
+- Use **Inbox** to review requests. **Approvals** holds what agents and Jobs ask for. **Account** holds requests that need you as a signed-in person. **You asked** holds your own: whom each waits for, and which one everybody approved, so that you do it again. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. Wait for the result after you answer, then press **Next**.
 - Use **Activity** to see who did what. Select a row for its request, its output and what to do next. **Undo** shows on the changes that kitshn can take back. It cannot reverse an external action.
 - Use **Activity → Deploys** to see which apps are live. A label shows only when something is off. Select an app for the version that its target reported. Restart it or roll it back from its card. Check the route before you retire an old app.
 - Use **Health** to see what needs you. **Fix now** holds what somebody notices today: an app that is down, a page that does not answer, more access than the map says, or a limit that stops everything. The number on the tab counts exactly these. The rest is under **Can wait**. When a Worker outside kitshn holds the address of a card, **Take over…** shows an owner which Worker loses it before anything changes. Open a row for the error, the raw names and **Ignore**. Health says when a check did not run.
+
+## Get notifications on your phone
+
+kitshn can tell your phone about new requests, failed Jobs and offline machines. A tap opens the page that it is about.
+
+- **Android:** open kitshn in Chrome, then **Settings → Install app**. If the button is missing, use **Install app** in the menu of Chrome. Open **Settings → Push notifications** in the app, select **Subscribe this browser** and allow notifications. This also works in Chrome without the app.
+- **iPhone and iPad:** open kitshn in Safari, tap **Share**, then **Add to Home Screen**. Open kitshn from the Home Screen and sign in again if it asks. Then select **Subscribe this browser** as above. Notifications work only in that app.
+
+Under **Notifications** you can mute each kind or snooze it for an hour. To stop them on one device, select **Remove** beside it. The app needs a connection, because kitshn stores no pages on the phone.
 
 ## Drop a page on the map
 
@@ -39,6 +48,24 @@ For a group, agent or scoped Wire, choose **+** beside a level. Search long list
 
 Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
 
+### You can give only what you have
+
+A share gives no more than you hold there yourself: not a higher level, not more operations, and no later end. If yours asks for a passkey or an approval, so does the one you give, unless you just confirmed with that passkey.
+
+The same holds for every other change that gives access:
+
+- **Move a Card or Room** to a Room that other people reach.
+- **Move an app to a machine** that other people control. Whoever may run commands or services there, open its ports or use SSH reaches all that the app keeps on it.
+- **Undo** a change that took access away.
+- **Change people:** add somebody to a group or an account, or give a Member another login.
+- **Let a device or a machine in,** which then gets what its group has.
+
+If you may make the change but do not hold what it gives, kitshn asks one owner. They read who gets what, and their yes counts for this one change. An Undo asks as a whole. An event, a Site button or a pull request run cannot ask, so kitshn refuses there. A deploy that moves an app to such a machine is refused too, before it sends any file. Whoever controls all of kitshn for good is never asked.
+
+kitshn knows only its own shares. Whoever has an account on the computer itself, and an agent that runs there, can read the files of its apps without any share. Keys that a deploy or a build brings to a machine that you share are not covered by this rule either.
+
+An agent with every operation (`*`) on all of kitshn holds operations and not the full level. So it asks when it moves a Card into a Room that is shared with a person. It asks nobody when it makes a new Card there.
+
 ### When a public page closes
 
 Public static Sites and files with their own address can stay online for up to 48 hours after Kitshn reaches its daily limit. Timed access still ends on time. Active Sites and pages that need a login require Kitshn to be available.
@@ -62,8 +89,9 @@ kitshn access grant menu dana@example.com --level view --until friday
 ```
 
 - **The person becomes a guest.** A guest opens only what is shared with them. They are not in **All people** (`all:people`) or in any group, and they approve nothing. They leave the map with their last share: when it ends, when you remove it or when you undo it.
-- **One approval covers all of it.** Adding a person needs control of the whole map. If you do not have it, the command prints one Ask link. After the approval, run the command with the exact end that it printed, or add `--wait-for-approval` to wait in the terminal. The approver sees each full address. Check it letter by letter.
-- **Send the invitation yourself.** The answer holds a text for each person, with the link and the address to sign in with. `--json` has it as `people[].invitation`. kitshn sends no email.
+- **One approval covers all of it.** Adding a person needs control of the whole map. If you do not have it, the command prints one Ask link. The access starts with the approval. For the text to send, run the command again with the exact end that it printed, or add `--wait-for-approval` to wait in the terminal. The approver sees each full address. Check it letter by letter.
+- **Addresses are private.** Only that person and whoever manages all Members see an email address. If you control only some cards, share with somebody who is already here by their name or Member ID from `kitshn access <card>`. That asks nobody. An address that you type asks an owner. While that request waits, whoever can approve it reads the address whole. Somebody who can only deny it reads "somebody at example.com" instead. Once it is over, everybody but you and whoever manages all Members reads only "somebody".
+- **Send the invitation yourself.** The answer holds a text for each person whose address you typed or may see, with the link and the address to sign in with. `--json` has it as `people[].invitation`. kitshn sends no email.
 - **`--until` takes** `3d`, `friday`, `"friday 18:00"` or an exact time such as `2099-01-01T12:00Z`. A day means the end of that day on your machine. The answer shows the date, the time and the time zone.
 - **Name several people** in one command to share with all of them. One Undo takes everything back.
 - **Running it twice does no harm.** The same command with the same end changes nothing and prints the invitation again. A guest who comes back later finds what they wrote in an Active Site.
@@ -104,10 +132,10 @@ This recovery path covers every new page and file from the map. A **new version*
 ## Review a request for a new Wire
 
 Check the recipient, access level, card or Room and expiry before you approve.
-**Approve once** authorizes one change. A permanent Wire stays in effect until someone removes it.
+A share that you approve stays in effect until its end, or until someone removes it. So its button says **Approve**. **Approve once** covers only one call.
 Follow [`ask.read.nextAction`](local-cli.md#read-the-next-action). Only `retryExact` and `resubmit` tell the original client to repeat the unchanged call. With `verify` or no guidance, check current access without resubmitting.
 
-A request to create a Room says what the creator may do in it. An agent that must ask also asks for each change in a Room that it makes after **Approve once**. If you approve for longer, it controls the Rooms that it makes in that time without asking. Rooms from before this rule keep their Wires. To make the agent ask there too, edit such a Wire on the map and choose an approver.
+A request to create a Room says what the creator may do in it. An agent that must ask also asks for each change in a Room that it makes if you approve once. If you approve for longer, it controls the Rooms that it makes in that time without asking. Rooms from before this rule keep their Wires. To make the agent ask there too, edit such a Wire on the map and choose an approver.
 
 A set can include **Everyone**, even through another set. The request then shows **Open to the internet**. **Approve** works only after those lines were on screen.
 The first example gives one person edit access. The second gives public read access through a set.
@@ -152,7 +180,7 @@ Open **+ Add capability**. Unavailable choices explain what the card needs. Choo
 | Group | What you can do |
 | --- | --- |
 | Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
-| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. |
+| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. Its card then shows [which branches and tags deploy](deploy-app.md#choose-which-branches-and-tags-deploy). |
 | Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
 | Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
 | Integrate | Check T3 Code registration in Machines, inspect installed plugins or [join a machine](machines.md). Plugins register their own capabilities. Joining creates a separate card. |
@@ -161,12 +189,12 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 - A section has **Remove** when `card.remove_capability` may remove that capability and no other capability of the card needs it. The panel asks first before it removes a capability that Undo cannot restore, such as a workload, and before it removes a preview policy that keeps the keys of the card out of previews.
 - Changes need `control` on the card. A Wire can require an approval or a passkey.
-- A vault’s `values_meta` controls preview access per card and per key. The keys live separately. If you remove this policy, the card keeps the keys. See [places](places.md#which-machine-a-deploy-picks-sets-and-runson) for machine sets.
+- A vault’s `values_meta` controls preview access per card and per key. When you share a vault with a repository, the page of the share says if its pull requests can read keys too. The keys live separately. If you remove this policy, the card keeps the keys. See [places](places.md#which-machine-a-deploy-picks-sets-and-runson) for machine sets.
 - A workload keeps its driver: to turn a site into a Compose app, remove the workload, then add the new one.
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
+Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'

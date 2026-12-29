@@ -1,10 +1,12 @@
 import { runInDurableObject } from "cloudflare:test";
-import { NO_RECIPE_RUNTIME } from "@kitshn/core";
+import { NO_RECIPE_RUNTIME, checkK105 } from "@kitshn/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { putCard } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { SILENT_MS } from "../src/v3/kernel/connect.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { stubAccessCerts } from "./access.ts";
 import { machine, opThrough } from "./machine.ts";
 import { dev, kernel } from "./worker.ts";
@@ -360,13 +362,20 @@ describe("a machine that falls silent with its connection open", () => {
     const daemon = await box.daemon(V3_PROTOCOL);
     status(daemon);
     await ping(daemon);
+    // An owner has a phone, or there would be nobody to tell.
+    await runInDurableObject(kernel(), (_, { storage: { sql } }) => {
+      const top = checkK105(loadGraph(sql), Date.now());
+      const phone = { endpoint: "https://push.example.com/phone", keys: { p256dh: "p", auth: "a" } };
+      if (top.ok) writeDevices(sql, top.owners[0]!, [{ id: "phone", ...phone, label: null, createdAt: 1 }]);
+    });
     const deliver = await inside((instance) =>
       vi.spyOn(instance, "deliverPush").mockResolvedValue(undefined),
     );
     /** The machines of the other tests are away too. */
     const pushes = () =>
       deliver.mock.calls.filter(
-        (call: unknown[]) => (call[2] as { event: string }).event === `machine:${box.id}`,
+        // Several machines make one push, which names each of them.
+        (call: unknown[]) => JSON.stringify(call[1]).includes("push"),
       ).length;
     ahead = 16 * 60_000;
     expect(await statusOf(box.id)).toEqual(silent);

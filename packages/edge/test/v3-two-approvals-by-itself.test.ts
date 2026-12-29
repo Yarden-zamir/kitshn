@@ -1,4 +1,5 @@
 // What needs the approvals of several people, part three: events, hooks, webhooks and buttons that run by themselves.
+import { planOf } from "../src/v3/kernel/cloudflare-plan.ts";
 import {
   KITSHN_ROOM_ID,
   CARD_OPERATIONS,
@@ -26,6 +27,7 @@ import { SiteDO } from "../src/v3/site/do.ts";
 import { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { manifestOf } from "./site.ts";
 import {
+  kimVerifies,
   RECIPE,
   type Answer,
   FILES,
@@ -2646,20 +2648,13 @@ describe("the builds of a repository, for several people and for one", () => {
         specs,
       },
     });
-  const one = (f: Fixture, askId: string) =>
-    f.op("owner", "ask.answer", {
-      askId,
-      answer: "approve",
-      duration: "forever",
-      targetScope: "card",
-      opScope: "op",
-    });
+  const one = (f: Fixture, askId: string) => f.approve("owner", askId);
 
-  scenario("no share at all: one person is asked once, as before", async (f) => {
+  scenario("no share at all: one person is asked once", async (f) => {
     setup(f, false);
     const asked = await send(f, "1", [build("a", ["box"]), build("b", ["attic"])]);
     expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect(f.requests()).toEqual([]);
+    expect(f.requests()).toEqual([null]);
     await one(f, asked.askId!);
     expect(await send(f, "1", [build("a", ["box"]), build("b", ["attic"])])).toMatchObject({ ok: true });
     expect(await send(f, "2", [build("a", ["box"], "make new"), build("b", ["attic"])])).toMatchObject({
@@ -2681,7 +2676,6 @@ describe("the builds of a repository, for several people and for one", () => {
     expect(await send(f, "1", [build("a", ["box"])])).toMatchObject({ ok: true });
     const second = await send(f, "2", [build("a", ["box"]), build("b", ["attic"])]);
     expect(second.askId).toBeDefined();
-    expect(second.identityRequest).toBeUndefined();
     await one(f, second.askId!);
     const done = await send(f, "2", [build("a", ["box"]), build("b", ["attic"])]);
     expect(done).toMatchObject({ ok: true, data: { changed: 1 } });
@@ -3429,7 +3423,7 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     expect(await f.as({ memberId: "everyone" }, "site.approvals", { cardId })).toMatchObject({ ok: false });
   });
 
-  scenario("one approver on an ordinary share opens no webhook, as on main", async (f) => {
+  scenario("one approver on an ordinary share opens a webhook, as several do", async (f) => {
     await ready(f);
     f.unshare();
     f.grant("garden", "bot", { asks: "jo" });
@@ -3438,8 +3432,8 @@ describe("what the hooks and webhooks of a Site keep to", () => {
     const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
     expect(await f.op("jo", "ask.answer", answer)).toMatchObject({ ok: true });
     expect(await set(f, only)).toMatchObject({ ok: true });
-    expect(stored(f).inbound.ci).not.toHaveProperty("approval");
-    expect(await calls(f)).toBe(false);
+    expect(stored(f).inbound.ci).toMatchObject({ approval: askId });
+    expect(await calls(f)).toBe(true);
   });
 
   const release = async (f: Fixture, config: object, who = "bot") => {
@@ -4011,6 +4005,29 @@ describe("what the buttons of a Site keep to", () => {
     // The token of an agent with a share of its own.
     expect(f.requests()).toHaveLength(1);
   });
+  for (const more of [
+    { asks: "jo" },
+    {
+      requirements: [
+        approval("jo"),
+        { kind: "verification", methods: ["access-passkey"], maxAgeMs: 600_000 } as const,
+      ],
+    },
+  ])
+    scenario(`a visitor whose share needs a passkey and an approval: ${Object.keys(more)[0]}`, async (f) => {
+      await ready(f);
+      await passed(f, () => set(f));
+      const share = { targetKind: "card", level: "use" } as const;
+      if ("asks" in more) f.grant("panel", "kim", { ...share, ...more, needsPasskey: true });
+      else f.shareAll([{ id: "panel", who: "kim", targetId: "panel", ...share, ...more }]);
+      f.changed();
+      const pressed = await press(f, "kim");
+      expect(pressed, JSON.stringify(pressed)).toMatchObject({ status: "error" });
+      if ("asks" in more)
+        expect(JSON.stringify(pressed)).toContain("Nobody was asked. Do the same on the map of kitshn.");
+      expect(f.requests().filter((state) => state !== "consumed")).toEqual([]);
+      expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
+    });
   scenario("a visitor whose share asks one person, or needs a passkey", async (f) => {
     await ready(f);
     await passed(f, () => set(f));
@@ -4539,7 +4556,6 @@ describe("what the buttons of a Site keep to", () => {
   const shares: Record<string, object> = {
     "one approver": { asks: "jo" },
     "a passkey": { needsPasskey: true },
-    "a passkey and an approver": { asks: "jo", needsPasskey: true },
     "a limit in time": { endsAt: Date.now() + 40 * 60 * 60 * 1000 },
     "one approver and a limit in time": { asks: "jo", endsAt: Date.now() + 40 * 60 * 60 * 1000 },
     "only use": { level: "use" },
@@ -4561,7 +4577,7 @@ describe("what the buttons of a Site keep to", () => {
       );
     const send = () => as("release.deploy", { cardId, manifest });
     let answer = await send();
-    if (answer.askId && !answer.identityRequest) {
+    if (answer.askId) {
       const yes = {
         askId: answer.askId,
         answer: "approve",
@@ -4583,6 +4599,17 @@ describe("what the buttons of a Site keep to", () => {
     for (const [key, value] of Object.entries({ CI: "x", URL: "https://hooks.example.org/x" }))
       await f.op("owner", "secrets.set", { cardId: "vault", key, value, preview: false });
   };
+  scenario(
+    "a passkey and an approver: with the feature on, the deploy needs a login of kitshn",
+    async (f) => {
+      await ready(f);
+      await keys(f);
+      f.grant("garden", "kim", { asks: "jo", needsPasskey: true });
+      f.changed();
+      expect(await deploys(f, recipes["button"]!, "one")).toContain("has no login of kitshn");
+      expect(f.requests()).toEqual([]);
+    },
+  );
   for (const [share, more] of Object.entries(shares))
     scenario(`${share}: the same with the feature on and off, twice, and from before`, async (f) => {
       await ready(f);
@@ -6486,6 +6513,34 @@ describe("a deploy of a Site brings what runs by itself", () => {
     });
   }
   scenario(
+    "a Site whose own share needs the passkey asks once for all, also for its functions",
+    async (f) => {
+      await ready(f);
+      kimDeploys(f, { requirements: [...TWO, VERIFY] });
+      f.shareAll([
+        { id: "share", targetId: "garden", who: "kim", requirements: [...TWO, VERIFY] },
+        { id: "keys", targetId: "attic", who: "kim", requirements: [...TWO, VERIFY] },
+      ]);
+      f.changed();
+      const config = { collections: { notes: {} } };
+      const send = async () =>
+        f.own("kim", "release.deploy", { cardId, manifest: await manifest(config), subscriptions });
+      const asked = await send();
+      expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+      const { lines } = (await f.view("jo", asked.askId!))!.decision!;
+      expect(lines).not.toContainEqual({ kind: "decides", text: APART });
+      await both(f, asked.askId);
+      await kimVerifies(f, asked.askId!);
+      const { revision } = (await send()).data;
+      for (const [path, text] of Object.entries(FILES))
+        await f.own("kim", "release.upload", { cardId, revision, path }, { body: text });
+      const live = { cardId, revision, manifest: await manifest(config) };
+      expect(await f.own("kim", "release.activate", live)).toMatchObject({ ok: true });
+      expect(await views(f)).toHaveProperty("welcome");
+      expect(f.requests()).toEqual(["consumed"]);
+    },
+  );
+  scenario(
     "a hook that needs a passkey of the deployer names site.configure, which asks for it",
     async (f) => {
       await ready(f);
@@ -6762,9 +6817,7 @@ describe("what the page of a request shows without a tap", () => {
     f.shareWith("bot", { id: "bot-box", targetId: "box", level: "control" });
     f.shareWith("bot", { id: "bot-vault", targetId: "vault", level: "control" });
     const asked = await f.op("bot", "actions.configure", { cardId: "nas", actions: { every, hand } });
-    expect(without((await f.op("owner", "ask.read", { askId: asked.askId })).data.decision)).toMatch(
-      /every key of vault/,
-    );
+    expect(without((await f.view("owner", asked.askId!))!.decision)).toMatch(/every key of vault/);
   });
   scenario("the page says somewhere who can start an Action that also runs by itself", async (f) => {
     nas(f);
@@ -7347,6 +7400,23 @@ describe("looking at who uses the keys of a card", () => {
     expect((await read({ candidate: { key: "TOKEN", value: "x" } })).ok).toBe(false);
     expect((await f.op("bot", "secrets.read", { cardId: "vault", key: "TOKEN" })).data).toBeUndefined();
   });
+});
+
+scenario("two people approve which plan the Cloudflare account has", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "jo");
+  f.shareAll([{ id: "share", targetId: KITSHN_ROOM_ID, who: "bot", requirements: TWO }]);
+  f.changed();
+  const say = () => f.op("bot", "diagnostics.set_plan", { plan: "paid" });
+  const asked = await say();
+  expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+  const { lines } = (await f.view("jo", asked.askId!))!.decision!;
+  expect(lines.map(({ text }) => text).join()).toContain("its events may write ten times as many rows a day");
+  expect(planOf(f.sql)).toBe("free");
+  await both(f, asked.askId);
+  expect(await say()).toMatchObject({ ok: true, data: { plan: "paid" } });
+  expect(planOf(f.sql)).toBe("paid");
+  // Each change needs its own approvals.
+  expect(await say()).toMatchObject(asks);
 });
 
 describe("reading what no look covers", () => {

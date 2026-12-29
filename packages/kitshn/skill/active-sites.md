@@ -41,6 +41,7 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
 | `contact` | none | An email address or an `https://` link that a person reads [while sign-in is closed](active-sites.md#let-anyone-sign-in). It turns no feature on. |
+| `visitorLimits` | none | How much people who are no Members can write. The defaults hold while you set nothing. See [Limit what visitors write](visitor-limits.md). |
 
 For owner-only editing, check who actually holds `control`, including inherited grants. A collection with `rules: { read: "view", create: "control", update: "control", delete: "control" }` allows all controllers to edit. Hiding the editor does not restrict writes. Test a valid same-origin write on a test Site. A signed-out visitor should get 401, a signed-in reader without permission should get 403 or a passkey challenge, and an authorized controller should succeed.
 
@@ -65,7 +66,7 @@ Kitshn checks existing rows before applying a shape. A large collection can requ
 
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
-`site.configure` needs `control` on the site. A hook needs `use` on its target for both configuration and `site.hook`. Each secret it reads requires `control` for `secrets.read.<KEY>`. Delivery runs unattended, so these permissions must work without an Ask or passkey each time. Under a share with several approvals, people [approve a hook or webhook once](combined-approvals.md) instead. Inbound webhooks also require permission to read each configured secret. For an op button, `site.configure` checks `use` on the target card. At each press, the Member who configured it must hold its op without an Ask or passkey. A delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
+`site.configure` needs `control` on the site. A hook needs `use` on its target for both configuration and `site.hook`. Each secret it reads requires `control` for `secrets.read.<KEY>`. Delivery runs unattended, so these permissions must work without an Ask or passkey each time. Under a share with several approvals, people [approve a hook or webhook once](approval-details.md#the-hooks-webhooks-and-buttons-of-a-site) instead. Inbound webhooks also require permission to read each configured secret. For an op button, `site.configure` checks `use` on the target card. At each press, the Member who configured it must hold its op without an Ask or passkey. A delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
 
 To share temporary picks, enable **Visitor choices** on the Active Site tab or set `visitorChoices: true` in your Site recipe. A visitor needs VIEW. Use one fixed 32-character lowercase hexadecimal table ID to put everyone on the Site at the same table, as the [lunch picker](https://kitshn.com/install/lunch.html) does. For separate tables, generate a random ID for each and share it in the link’s fragment. Open the table WebSocket from the Site’s own origin. A table ID groups visitors and grants no access.
 
@@ -87,7 +88,7 @@ site({
 ```
 
 - Each visitor gets 3 attempts per 60 seconds. All visitors together get ten times that limit per collection. A visitor is a principal or, for guests, an IP address (one IPv6 /64 counts as one address).
-- Authorized `POST` attempts count before the body check, including requests with `?id=`. Excess attempts return 429 with `Retry-After`. Counters live in memory and can reset on restart or eviction. Omit `createRateLimit` or set it to `false` for no rate limit.
+- Authorized `POST` attempts count before the body check, including requests with `?id=`. Excess attempts return 429 with `Retry-After`. Counters live in memory and can reset on restart or eviction. Omit `createRateLimit` or set it to `false` for no limit of the collection. This does not turn off `visitorLimits.perMinute` for people who are no Members. See [Limit what visitors write](visitor-limits.md).
 - `maxCreateBodyBytes` limits the request body in bytes, up to 256 KiB. Larger bodies return 413. Both settings apply only to direct collection creates. Edits and inbound webhooks keep their own limits.
 
 ### Let anyone sign in
@@ -98,7 +99,7 @@ By default only people of your kitshn can sign in to a Site. Access refuses ever
 kitshn access grant board all:signed-in --level use --permanent
 ```
 
-On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: { kind: "member", name: "Anyone who signs in" }`. The Site needs rows with an owner rule, for example:
+On the map, open the Site, add a Wire and pick **Anyone who signs in**. A recipe can suggest it for the first deploy with `who: "Anyone who signs in"`. The Site needs rows with an owner rule, for example:
 
 ```ts
 site({
@@ -112,9 +113,10 @@ site({
 - **Who gets in.** Anyone who proves an email with a login method of your kitshn, such as an email code or GitHub. They get the level of the Wire on this Site and nothing anywhere else. A Member who signs in keeps a higher level that they already hold.
 - **What the Wire can give.** Full `view` or full `use`, on a Site that runs on Cloudflare. It cannot give `control` or single ops, and it cannot ask for a passkey or an approval. A Room or a machine cannot have such a Wire.
 - **Public or private.** With an `everyone` Wire of `view`, anyone reads the Site and a login adds the level of this Wire. Without one, visitors sign in before they see any page.
+- **Where they sign in.** A public Site knows nobody until they sign in there, so give it a button that calls `kitshn.login()`, or a link to `/_kitshn/login?next=/guestbook`. Until then, what somebody writes has no author. The login lasts up to 24 hours. A private Site signs people in before its first page.
 - **What opens.** Every route that the level allows, such as shared state, KV writes, hooks and queries with `level: "use"`. Give owner-only data the rule `control`. Op buttons and inbound webhooks still need a Member.
 - **Who they are.** `/_kitshn/me` gives `kind: "visitor"`, `name: null` and a random-looking `principalId`. It is the same at each login on this Site and differs on other Sites. The page gets no email, so ask for a contact in your form. The owner of the Cloudflare account can see the emails in Zero Trust. If you add the person as a Member later, their earlier rows stay under the visitor ID.
-- **How much they can write.** Each person gets 30 writes a minute on each route. A `createRateLimit` or hook limit of your own replaces that, but `false` does not turn it off for them. One person gets 200 writes a day on each Site, and all of them together get 2,000. So a busy person has to wait until the next day (UTC), and the others go on. Only a write that the Site accepted counts for the day. Members have no such limit.
+- **How much they can write.** As much as visitors without a login. See [Limit what visitors write](visitor-limits.md).
 - **Sign-in seats.** Cloudflare counts each new person as one of the 50 seats of the free plan. At 40 seats in use, kitshn closes these Sites to new logins without a Member until seats are free. People who are in stay in. When their session ends, they cannot come back until the Site opens, although they already hold a seat. That keeps seats for your own people. While you have such a Site, **Health** shows the count, and says when and why the Sites are closed. A seat becomes free when the person stays away for a month, or when you remove them in Cloudflare Zero Trust. The Cloudflare token from the installer can count the seats. Without a count, the Sites stay closed.
 - **What people read while it is closed.** The login page of Cloudflare says: "This Site takes no new people at the moment. If you were here before, try again later." Add a contact with `contact: "ask@example.com"` in the recipe, or on the map under **Active Site**, **Visitors**. It is an email address or an `https://` link. kitshn fills in nothing by itself. If the recipe sets features of the Site, put the contact there, because the next deploy replaces what you set on the map.
 - **Block one person.** On the map, open the Site and choose **Active Site**, then **Visitors**. You see an ID for each person who left something, the busiest first, with the number of their rows and files. **Block** closes the Site for that person at their next request and ends their open live updates. Their rows stay until you delete them. **Unblock** takes it back. History shows both. Their entries under **Data** have the same buttons.
@@ -125,7 +127,7 @@ site({
   - Members are not in this list. Change their Wires instead.
   - An agent with `control` uses `site.visitors`, `site.block_visitor` and `site.unblock_visitor`. The buttons of a Site can never run them.
 - **When it stops.** At the end time of the Wire, when you remove it, and in Lockdown. A Pause closes a private Site and stops the writes on a public one.
-- **Uploads that start work.** If [an upload to the Site starts a command](events.md#work-on-an-uploaded-file), a stranger can start it too. The map and an agent's request name the command before you open that.
+- **Uploads and rows that start work.** If [an upload to the Site](events.md#work-on-an-uploaded-file) or a new row starts a command, a stranger can start it too. The map and an agent's request name the command before you open that.
 
 To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
@@ -134,8 +136,16 @@ To disable an Active Site from its recipe after removing all other Active Site f
 Start with the [notes board](https://github.com/Yarden-zamir/kitshn/blob/main/examples/active-sites/react-board/README.md) or add the same kitshn release package you use for recipes to a Vite app. React is an optional peer. Plain TypeScript needs only `kitshn/site`.
 
 ```sh
-pnpm add https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn.tgz
+pnpm add https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz
 pnpm exec kitshn types --sites
+```
+
+pnpm does not check who made this package. To check it, download it and ask GitHub with [`gh`](https://cli.github.com/). Then run `pnpm add ./kitshn.tgz`:
+
+```sh
+curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz
+gh attestation verify kitshn.tgz -R Yarden-zamir/kitshn \
+  --cert-identity https://github.com/Yarden-zamir/kitshn/.github/workflows/edge.yml@refs/heads/main
 ```
 
 Review the recipe first. `--sites` runs it and adds `KitshnSites` to `kitshn-env.d.ts`. Include that file in your app's TypeScript project. Run the command again after editing the recipe. Use Node 22.16 or later for SQLite column names. Plain `kitshn types` replaces the file with recipe declarations only.
@@ -284,7 +294,7 @@ See [Five kinds of Active Site](site-examples.md).
 - Every write sends `X-Kitshn-Requested: 1` from a page of the same origin. The SDK does it. No route sends CORS headers, so no other site reads an answer.
 - A Pause refuses every write and hook call. Reads and open live sockets keep working.
 - On `GET`, `PATCH`, and `DELETE`, a caller who may touch only the rows or files that it wrote (an `author` rule) gets the same refusal for a missing id as for an id of someone else, so reads and edits never probe ids (a `POST ?id=` create still reports `exists` if an id is taken).
-- On a public site where `everyone` holds `use`, each hook allows each visitor 30 calls in 60 s by default. Notify allows 10 calls in 60 s on every site. Set `rateLimit` to change a limit, or `false` to turn it off. A hook can also ask for Cloudflare Turnstile with `turnstile: { secretStore }`.
+- On a public site where `everyone` holds `use`, each hook allows each Member 30 calls in 60 s by default. For everybody else, [`visitorLimits`](visitor-limits.md) hold. Notify allows 10 calls in 60 s on every site. Set `rateLimit` to change a limit, or `false` to turn it off. `false` does not turn off `visitorLimits.perMinute`. A hook can also ask for Cloudflare Turnstile with `turnstile: { secretStore }`.
 - A hook call that goes through other hooks stops after 3 hops (`X-Kitshn-Hop`), so hooks cannot loop.
 - A named query runs one read-only `SELECT` or `WITH` statement over `rows`, `kv` and `uploads` with `:name` parameters. The transaction always rolls back. It returns at most 500 rows. Check the query’s own level and filters before making a Site public. Its default `view` audience can read everything the SQL returns, even from author-only collections.
 - `site.export` returns the keys, the rows and the list of uploads as JSON, at most 16 MiB (some 60,000 files alone fill that). `site.import` replaces the keys or rows that its input holds, all or nothing. `site.upload_add` stores one file and `site.upload_read` reads one, without a browser. To move or copy a whole Site with a script, see [Copy a Site with its files](copy-site.md).
@@ -301,7 +311,7 @@ After a wrong delete, take the data of an app back to any time of the last 30 da
 - Schedules follow the settings of now. Runs that were missed do not happen.
 - If the app does not open again, its card says since when it is closed. kitshn keeps trying, and Undo opens the app with its data from before. After five minutes Health names it too.
 - A second change replaces the Undo of the first. You can still go back to a time before it.
-- An agent with `control` can ask with `site.go_back` and `site.undo_go_back`. A person approves it with a passkey. `site.time` shows how it goes. History names who asked, and the result once the app is open again.
+- An agent with `control` can ask with `site.go_back` and `site.undo_go_back`. Each approver is a person who confirms this one request with a passkey. The request ends after 24 hours, or when the time of the app changes in another way. `site.time` shows how it goes. History names who asked, and the result once the app is open again.
 - An app on a machine cannot do this, because `site.db` keeps no history. Use a [backup of the machine](places.md) there.
 
 While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Retry-After: 5`. Its page files still open. Afterwards, an action that a page submitted before the change reads as `unknown`. Read the data again before you send it once more.
@@ -311,7 +321,7 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 | What | Limit |
 | --- | --- |
 | Keys | 500 per scope (shared, and each person); a key name has at most 128 characters and no `/` |
-| Value or row | 256 KiB of JSON |
+| Value or row | 256 KiB of JSON; at most 100 levels of lists and objects inside each other |
 | Collections | 32 per site, 10,000 rows each, 8 single-field indexes each and 4 compound indexes per Site |
 | List | 50 rows by default, 200 at most; `where` matches at most 8 fields exactly |
 | Queries | 32 per site, 500 rows per answer |
@@ -319,6 +329,7 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 | Hooks | 32 per site; 256 KiB body by default, 1 MiB at most |
 | Op buttons, inbound webhooks, crons | 32, 16 and 16 per site |
 | Queue | 200 waiting calls per site |
+| Writes of visitors | Your own [`visitorLimits`](visitor-limits.md): by default 30 a minute and 200 a day for one visitor, and 2,000 a day for all of them |
 
 ## Cost on the Cloudflare Free plan
 

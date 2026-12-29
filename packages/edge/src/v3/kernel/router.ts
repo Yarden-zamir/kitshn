@@ -117,6 +117,8 @@ export const ForwardedCaller = Schema.Struct({
   oidcScopedRef: Schema.optionalKey(Schema.String),
   /** K-110: `iat` of a person's Access token, in seconds. A token from before the last sign-out acts as no one. */
   issuedAt: Schema.optionalKey(Schema.Number),
+  /** The digest of that token. A login that signed out acts as no one, before its token ends too. */
+  login: Schema.optionalKey(Schema.String),
 });
 
 /** Packs a verified Worker identity into the `ForwardedCaller` header/RPC shape for the Durable Object. */
@@ -139,6 +141,7 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
     ...(identity.oidcScopedRef === undefined ? {} : { oidcScopedRef: identity.oidcScopedRef }),
     ...(identity.oidcRef === undefined ? {} : { oidcRef: identity.oidcRef }),
     ...(identity.issuedAt === undefined ? {} : { issuedAt: identity.issuedAt }),
+    ...(identity.login === undefined ? {} : { login: identity.login }),
   };
 }
 
@@ -349,11 +352,12 @@ function authStart(request: Request, url: URL, popupHtml: string): Response {
       },
     });
   }
-  const client = url.searchParams.get("client");
-  const path =
-    url.pathname === PASSKEY_START_PATH && client && /^[a-f0-9-]{36}$/.test(client)
-      ? "/ask/client-" + client
-      : "/";
+  // A page that asked for the passkey goes on where it was.
+  const back = ["client", "oauth"].flatMap((kind) => {
+    const id = url.searchParams.get(kind);
+    return id && /^[a-f0-9-]{36}$/.test(id) ? [`/ask/${kind}-${id}`] : [];
+  });
+  const path = (url.pathname === PASSKEY_START_PATH && back[0]) || "/";
   return new Response(null, {
     status: 302,
     headers: { location: new URL(path, url.origin).toString(), "cache-control": "no-store" },

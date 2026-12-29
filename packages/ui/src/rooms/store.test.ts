@@ -1,12 +1,12 @@
 import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { getJson } from "../lib/kernel.ts";
+import { getJson, KernelReadError } from "../lib/kernel.ts";
 import { OpTransportError } from "../lib/op.ts";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
-import { moveCards, useRooms } from "./store.ts";
+import { moveCards, RELOAD_FAILED, useRooms, type UndoNotice } from "./store.ts";
 
 const MOVED = ["docs", "pr-412", "pr-415"];
 
@@ -25,6 +25,39 @@ function held<T>() {
 }
 
 describe("useRooms", () => {
+  it("gives the message of a move the Undo of all its cards, and says what stays when a part fails", async () => {
+    const { source, hook } = await mountDemo();
+    const store = () => hook.result.current;
+    const graph = buildGraph(store().snapshot!.graph);
+    const cards = ["pi", "studio"].map((id) => graph.cards.get(id as CardId)!);
+    const rooms = () =>
+      cards.map((card) => store().snapshot!.graph.cards.find((each) => each.id === card.id)!.roomId);
+    await act(async () => void (await moveCards(store(), graph, cards, "games" as RoomId)));
+    expect(rooms()).toEqual(["games", "games"]);
+    const said = () => store().notice as UndoNotice;
+    expect([said().message, said().undo.length]).toEqual(["Moved 2 cards to Games.", 2]);
+    // The passkey for the second one gets cancelled.
+    const send = source.call;
+    let calls = 0;
+    vi.spyOn(source, "call").mockImplementation(async (name, input) => {
+      calls += 1;
+      return calls === 2
+        ? { ok: false, error: { code: "refused", message: "You cancelled it." } }
+        : send(name, input);
+    });
+    const { undo } = said();
+    await act(async () => store().undoChanges(undo));
+    expect(rooms()).toEqual(["games", "machines"]);
+    expect(said().message).toBe("Took back 1 of 2 changes. The rest stays: You cancelled it.");
+    expect(said().undo).toEqual([undo[0]]);
+    await act(async () => store().undoChanges(said().undo));
+    expect(rooms()).toEqual(["machines", "machines"]);
+    expect([store().notice, store().canUndo]).toEqual([null, false]);
+    await act(async () => store().undoChanges(undo));
+    expect(store().notice).toBe("That is taken back already.");
+    vi.restoreAllMocks();
+  });
+
   it("follows a winning refresh and distinguishes a same-origin Access redirect", async () => {
     const { source, hook } = await mountDemo();
     const first = held<RoomsSnapshot>();
@@ -140,6 +173,23 @@ describe("useRooms", () => {
       await first;
     });
     expect(hook.result.current.snapshot?.admin).toBe(false);
+  });
+
+  it("clears the map once nothing is shared any more, and shows it again with the next load that works", async () => {
+    const { source, hook } = await mountDemo();
+    const load = vi
+      .spyOn(source, "load")
+      .mockRejectedValueOnce(new KernelReadError("/api/state", 403, null, true));
+    await act(async () => hook.result.current.reload());
+    expect(hook.result.current).toMatchObject({ snapshot: null, load: { status: "nothing" }, notice: null });
+    // Another failure keeps the last map, as before.
+    load.mockRestore();
+    await act(async () => hook.result.current.reload());
+    expect(hook.result.current.load.status).toBe("ready");
+    vi.spyOn(source, "load").mockRejectedValueOnce(new KernelReadError("/api/state", 500));
+    await act(async () => hook.result.current.reload());
+    expect(hook.result.current.snapshot).not.toBeNull();
+    expect(hook.result.current.notice).toContain(RELOAD_FAILED);
   });
 
   it("ignores a stale snapshot load failure after a newer load succeeded", async () => {
@@ -732,6 +782,49 @@ describe("moveCards", () => {
       "machines",
     );
     expect(hook.result.current.flights).toEqual([]);
+  });
+
+  it("hears once that a move landed when a newer load overtakes the one of the move", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(hook.result.current.snapshot!.graph);
+    const load = source.load.bind(source);
+    const [slow, fast] = [held<void>(), held<void>()];
+    vi.spyOn(source, "load")
+      .mockImplementationOnce(() => slow.promise.then(load))
+      .mockImplementationOnce(() => fast.promise.then(load));
+    /** The Room of the card on the screen when the drop saves its slot. */
+    const landed = vi.fn();
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = moveCards(
+        hook.result.current,
+        graph,
+        [graph.cards.get("docs" as CardId)!],
+        "machines" as RoomId,
+        {
+          onLanded: landed,
+        },
+      );
+    });
+    await waitFor(() => expect(source.load).toHaveBeenCalledTimes(1));
+    let newer: Promise<void> = Promise.resolve();
+    act(() => {
+      newer = hook.result.current.reload();
+    });
+    // The load of the move ends first, but a newer one is on its way.
+    slow.release();
+    await act(async () => {
+      await done;
+    });
+    expect(landed).not.toHaveBeenCalled();
+    fast.release();
+    await act(async () => {
+      await newer;
+    });
+    expect(landed).toHaveBeenCalledOnce();
+    expect(hook.result.current.snapshot?.graph.cards.find(({ id }) => id === "docs")?.roomId).toBe(
+      "machines",
+    );
   });
 
   it("clears a landed batch's flight and updates the snapshot while another batch stays in flight", async () => {

@@ -101,6 +101,18 @@ async function askView(object: string, who: Identity, askId: string) {
   return (await response.json()) as Record<string, unknown> & { deploy: Record<string, unknown> | null };
 }
 
+const PREVIEW = "web-pr-5";
+/** The preview of `web` for the pull request of `shopPreview`, as its deploy makes it. */
+async function previewOfWeb(object: string, bindings?: object) {
+  await inDb(object, (sql) => {
+    const capabilities = { workload: { driver: "compose" } };
+    const links = [{ relation: "preview_of", toCardId: "web", config: { pr: 5 } }] as const;
+    putCard(sql, card(PREVIEW, { roomId: "team", name: "web #5", capabilities, links }));
+    putWire(sql, wire("w-shop-pr", { targetKind: "card", targetId: PREVIEW, who: "repo:acme/shop" }));
+  });
+  if (bindings) await data(object, ana, "stores.set_bindings", { cardId: PREVIEW, bindings });
+}
+
 /**
  * Rooms owner, team and Deployments; ana owns kitshn; bob views the app card `web`. The repo `acme/shop` controls
  * `web` and uses the stores of team. Stores: `web-secrets` (the convention store of `web`), `shared` and `shared2`
@@ -358,7 +370,8 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
         expect.objectContaining({ key: "AMB" }),
       ]),
     );
-    const preview = await data(object, shopPreview, "stores.env", { cardId: "web", env, previewStores });
+    await previewOfWeb(object, BINDINGS);
+    const preview = await data(object, shopPreview, "stores.env", { cardId: PREVIEW, env, previewStores });
     expect(preview["values"]).toMatchObject({ AMB: "amb-two-secret" });
     expect(preview["problems"]).not.toContainEqual(expect.objectContaining({ key: "AMB" }));
     // A pattern that backtracks without bound never reaches the Worker's RegExp.
@@ -431,9 +444,11 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
       reasons: {},
       problems: [],
     });
+    await previewOfWeb(object, { ...BINDINGS, pins: { AMB: "shared" } });
     const preview = await data(object, shopPreview, "stores.env", {
-      cardId: "web",
-      env,
+      cardId: PREVIEW,
+      // Its own card has other convention stores, so the recipe names this one.
+      env: { ...env, PREV: { ...ENV.PREV, from: "web-secrets" } },
       previewStores: { shared: null },
     });
     // previews.stores drops shared: MAIL goes to the params fallback, and AMB comes from the other wired store.
@@ -594,30 +609,22 @@ describe("a key on the card of the app itself", () => {
       OVER: { ...secret, preview: "override" },
       OFF: { ...secret, preview: "block" },
     };
-    const answer = await env(object, shopPreview, { env: keys });
+    const refused = await op(object, shopPreview, "stores.env", { cardId: "web", env: keys });
+    expect(refused.body.error?.message).toContain("can use only its own preview card, not web");
+    await previewOfWeb(object);
+    const answer = await env(object, shopPreview, { cardId: PREVIEW, env: keys });
     expect(answer["values"]).toEqual({});
     expect(answer["missing"]).toEqual(["TOKEN", "OVER"]);
     expect(JSON.stringify(answer)).not.toContain(OWN);
-    expect((answer["reasons"] as Record<string, string>)["TOKEN"]).toContain(
-      "a preview takes no key from web, the card of the production app",
-    );
     // `from` is the way to share the key, with the rules that it has today.
     const named = await env(object, shopPreview, {
+      cardId: PREVIEW,
       env: { NAMED: { ...secret, from: "web" }, OVER: { ...keys.OVER, from: "web" } },
     });
     expect(named["values"]).toEqual({ NAMED: OWN });
     expect(named["problems"]).toEqual([{ key: "OVER", message: "needs preview:OVER in web" }]);
 
-    // The preview has a card of its own, whose keys are for the preview.
-    await inDb(object, (sql) => {
-      const preview = card("web-pr-5", {
-        roomId: "team",
-        name: "web #5",
-        capabilities: { workload: { driver: "compose" } },
-      });
-      putCard(sql, { ...preview, links: [{ relation: "preview_of", toCardId: "web", config: {} }] });
-      putWire(sql, wire("w-shop-pr", { targetKind: "card", targetId: "web-pr-5", who: "repo:acme/shop" }));
-    });
+    // The keys of its own card are for the preview.
     for (const key of ["TOKEN", "OVER", "OFF"])
       await data(object, ana, "secrets.set", { cardId: "web-pr-5", key, value: `pr-${key}`, preview: false });
     const own = await env(object, shopPreview, { cardId: "web-pr-5", env: keys });
@@ -1925,5 +1932,110 @@ describe("Worker deployment through a phone decision", () => {
         sql.exec("SELECT kind, caller, state FROM jobs WHERE card_id = ?", cardId).toArray(),
       ),
     ).toEqual([{ kind: "deploy", caller: "bob", state: "succeeded" }]);
+  });
+});
+
+describe("a suggested address (state/addresses)", () => {
+  it("a suggested address says to nobody without the right whether somebody has it", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putMember(sql, {
+        id: "carol",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "carol@example.com",
+        body: { name: "Carol" },
+      }),
+    );
+    const input = (email: string, key: string) => ({
+      key,
+      driver: "cf-worker",
+      hostnames: [key + ".example.com"],
+      suggest: { room: "team", wires: [{ who: { kind: "email", email }, level: "view" }] },
+      envSummary: [],
+    });
+    const seen = [];
+    for (const [email, key] of [
+      ["carol@example.com", "one"],
+      ["nobody@example.com", "two"],
+    ] as const) {
+      const asked = await op(object, shop, "deploy.ensure_card", input(email, key));
+      const askId = asked.body.askId!;
+      const mine = await askView(object, shop, askId);
+      const read = await op(object, shop, "ask.read", { askId });
+      seen.push({
+        status: asked.status,
+        wires: mine.deploy?.["wires"],
+        read: JSON.stringify(read.body).slice(0, 1500),
+      });
+    }
+    const [hit, miss] = seen.map(({ wires }) =>
+      (wires as { memberId: string | null }[] | undefined)?.map(({ memberId }) => memberId),
+    );
+    expect(hit).toEqual(miss);
+  });
+});
+
+describe("a suggested address, on the page and in the answer", () => {
+  it("neither who controls one Room nor the agent that asks them learns who has a suggested address", async () => {
+    const object = await seed();
+    const bobs = { verifier: "person", externalId: "bobby@example.com" };
+    const bot = { verifier: "token", externalId: "bot-x" };
+    await inDb(object, (sql) => {
+      putMember(sql, {
+        id: "carol",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "carol@example.com",
+        body: { name: "Carol" },
+      });
+      putMember(sql, { id: "bobby", kind: "leaf", ...bobs, body: { name: "Bobby" } } as never);
+      putMember(sql, { id: "botx", kind: "leaf", ...bot, body: { name: "botx" } } as never);
+      const w = {
+        targetKind: "room",
+        targetId: "team",
+        level: "control",
+        ops: null,
+        needsPasskey: false,
+        endsAt: null,
+      } as const;
+      putWire(sql, { ...w, id: "w-bobby", who: "bobby", asks: null });
+      putWire(sql, { ...w, id: "w-botx", who: "botx", asks: "bobby" });
+    });
+    const input = (email: string, key: string) => ({
+      key,
+      cardId: "app-" + key,
+      driver: "cf-worker",
+      hostnames: [],
+      suggest: { room: "team", wires: [{ who: { kind: "email", email }, level: "view" }] },
+      envSummary: [],
+    });
+    const out = [];
+    for (const [email, key] of [
+      ["carol@example.com", "one"],
+      ["nobody@example.com", "two"],
+    ] as const) {
+      const asked = await op(object, bot as never, "deploy.ensure_card", input(email, key));
+      const direct = await op(object, bobs as never, "deploy.ensure_card", input(email, key + "d"));
+      const askId = asked.body.askId;
+      const page = askId ? await askView(object, bobs as never, askId) : null;
+      out.push({
+        asked: asked.body,
+        direct: direct.body,
+        wires: page?.deploy?.["wires"],
+        effects: (page as { effects?: unknown } | null)?.effects,
+      });
+    }
+    const plain = (value: unknown) =>
+      JSON.stringify(value)
+        .replaceAll("carol", "#")
+        .replaceAll("nobody", "#")
+        .replace(/app-(one|two)d?/g, "app")
+        .replace(/"(one|two)d?/g, '"key')
+        .replace(/\\"(one|two)d?\\"/g, "key")
+        .replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "id")
+        .replace(/[0-9a-f]{40,}/g, "digest");
+    expect(out[0]!.asked.askId).toBeTruthy();
+    expect(plain(out[0])).toBe(plain(out[1]));
   });
 });

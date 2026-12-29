@@ -6,14 +6,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
 import { holdCount, resetReload, viewHeld } from "../lib/reload.ts";
-import { demoRoomsSource } from "./demo.ts";
-import type { IdentitySharing } from "./identity-sharing.ts";
+import { demoGraph, demoRoomsSource } from "./demo.ts";
+import type { IdentitySharing } from "../ask/identity-sharing.ts";
 import { IdentitySettings } from "./IdentitySettings.tsx";
 import { AccessMatrix } from "./AccessMatrix.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { checksAddress } from "./site-face.ts";
 import { httpRoomsSource } from "./source.ts";
-import type { ReadAccess } from "./sharing.ts";
+import { approverTrouble, type ReadAccess } from "./sharing.ts";
 import type { useRooms } from "./store.ts";
 
 beforeEach(() => {
@@ -745,7 +745,7 @@ it("says what a share allows before anyone saves requirements that only combined
   // The share of bob gives no control, and everything below that works.
   expect(limit()).toBeUndefined();
   await click("CTRL");
-  expect(limit()).toMatch(/going back in time/);
+  expect(limit()).toMatch(/the live logs of a Worker/);
   expect(screen.getByText(/Limited by requirements/)).toBeTruthy();
   await click("Review access");
   await click("Back");
@@ -1120,6 +1120,47 @@ it("invites an address that nobody has as a guest, in the review of the same cha
   expect(read.mock.calls.slice(reads).some(([query]) => "call" in query)).toBe(false);
 });
 
+it("shares with a new address under exactly the limits that the review names", async () => {
+  const { open, click, runCall } = fixture();
+  open();
+  await click("Share");
+  await typeAddress("dana@example.com{Enter}");
+  await userEvent.click(screen.getByText("Operations, approval and passkey"));
+  await click("+ exec.run");
+  await userEvent.click(screen.getByLabelText("Needs a passkey"));
+  const [approver] = within(screen.getByRole("group", { name: "Asks" }))
+    .getAllByRole("button")
+    .slice(1);
+  await userEvent.click(approver!);
+  await click("Review access");
+  expect(document.querySelector(".share-guest")?.textContent).toMatch(
+    /exec\.run · Approval by .+ · Passkey$/,
+  );
+  runCall.mockResolvedValueOnce(guestAnswer("Hello"));
+  await click(/^(Share|Request approval)$/);
+  expect(runCall.mock.calls[0]?.[0].input).toMatchObject({
+    ops: ["exec.run"],
+    needsPasskey: true,
+    asks: expect.any(String),
+  });
+});
+
+describe("an approver", () => {
+  const graph = buildGraph(demoGraph(Date.now()));
+  const share = { targetKind: "room", targetId: "games", level: "use", ops: null } as const;
+  const trouble = (asks: string, more: object = {}, complete = true) =>
+    approverTrouble(graph, { ...share, asks, ...more }, Date.now(), complete);
+  it("needs the access that the share gives", () => {
+    expect(trouble("dana")).toBeNull();
+    // Whoever needs an approval there cannot give one.
+    expect(trouble("you")).toBe("you has less access here than this share gives, so they cannot approve it.");
+    expect(trouble("you", { ops: ["exec.run"] })).toContain("you has less access");
+    // Whoever sees a part of the map cannot know that.
+    expect(trouble("you", {}, false)).toBeNull();
+    expect(approverTrouble(graph, { ...share, asks: null }, 0, true)).toBeNull();
+  });
+});
+
 const review = () => screen.getByRole("button", { name: /^Review access/ });
 
 it("takes a whole address as it is typed, and drops it with the next letter that changes it", async () => {
@@ -1292,7 +1333,7 @@ it("keeps a guest that waits for approval, and sends it again only once it is ap
   });
   runCall
     .mockResolvedValueOnce(read("pending", "wait"))
-    .mockResolvedValueOnce(read("approved", "retryExact"))
+    .mockResolvedValueOnce(read("approved", "done"))
     .mockResolvedValueOnce(guestAnswer("Hello"));
   await click("Finish sharing");
   expect(await screen.findByText("It is pending.")).toBeTruthy();

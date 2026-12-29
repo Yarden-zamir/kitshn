@@ -18,11 +18,15 @@ export interface LanDoor {
   readonly port: number;
   /** Why the door is closed; null while it listens. */
   readonly problem: string | null;
+  /** Another card has the port, so the door stays closed until one of the two changes. */
+  readonly held?: true;
 }
 
 export interface LanDoorOptions {
   /** Where the card listens on this machine now (`PluginHost.localService`). Read for each connection. */
   readonly localService: (cardId: CardId) => Service | null;
+  /** Another card whose program has this port of the machine, or null (K-824). */
+  readonly holder?: (port: number, cardId: CardId) => CardId | null;
   readonly log: (text: string) => void;
   /** The address that a door binds; every address of the machine by default. */
   readonly host?: string;
@@ -54,6 +58,8 @@ function closeDoor(door: Open): Promise<void> {
 
 export class LanDoors {
   readonly #open = new Map<CardId, Open>();
+  /** The doors that stay closed, because another card has their port. */
+  #held: readonly LanDoor[] = [];
   readonly #options: LanDoorOptions;
   /** The sync that runs now: each one waits for the one before, so two never bind the same port. */
   #syncing: Promise<void> = Promise.resolve();
@@ -86,15 +92,28 @@ export class LanDoors {
       }
     await Promise.all(closing);
     if (this.#stopped) return;
+    const missing = [...wanted].filter(([cardId]) => !this.#open.has(cardId));
+    const before = this.#held;
+    this.#held = missing.flatMap(([cardId, port]) => {
+      const holder = this.#options.holder?.(port, cardId) ?? null;
+      if (holder === null) return [];
+      const problem = `the port ${port} of the machine belongs to ${holder}. Choose another lanPort`;
+      if (!before.some((each) => each.cardId === cardId && each.problem === problem))
+        this.#options.log(`the LAN door of ${cardId} stays closed: ${problem}`);
+      return [{ cardId, port, problem, held: true as const }];
+    });
     await Promise.all(
-      [...wanted]
-        .filter(([cardId]) => !this.#open.has(cardId))
+      missing
+        .filter(([cardId]) => !this.#held.some((each) => each.cardId === cardId))
         .map(([cardId, port]) => this.#listen(cardId, port)),
     );
   }
 
   list(): readonly LanDoor[] {
-    return [...this.#open].map(([cardId, door]) => ({ cardId, port: door.port, problem: door.problem }));
+    return [
+      ...[...this.#open].map(([cardId, door]) => ({ cardId, port: door.port, problem: door.problem })),
+      ...this.#held,
+    ];
   }
 
   stop(): void {

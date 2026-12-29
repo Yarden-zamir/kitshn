@@ -95,6 +95,7 @@ export class SiteAction {
       if (state === "pending") return { status: "pending", askId, url: askUrl(this.host, askId) };
       if (state !== "approved") return { status: state, askId };
       const spec = decodeSpec(ask.spec);
+      if (spec.applied) return { ...approval, status: "completed" };
       if (!spec.run) {
         if (spec.usedAt !== null || spec.superseded || spec.revoked)
           return { ...approval, status: "unknown" };

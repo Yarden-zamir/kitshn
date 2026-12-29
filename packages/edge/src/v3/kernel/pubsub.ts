@@ -34,6 +34,7 @@ import {
   type Card,
   namesUpload,
   roomTarget,
+  spanText,
   secretReadOp,
   valueReadOp,
   type CardId,
@@ -85,6 +86,8 @@ import { sampleSql } from "../db/cost.ts";
 import { NEWEST_FIRST, sqlList } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
+import { appOfBuild, buildRuns } from "./app-rights.ts";
+import { planOf } from "./cloudflare-plan.ts";
 import {
   commitOf,
   editsOf,
@@ -127,6 +130,8 @@ export const WAITING_READ = 100;
  * of a table or of an index: `cursor.rowsWritten` counts both, and the engine adds up that real count (`spend`).
  */
 export const EVENT_ROWS_PER_DAY = 50_000;
+/** The same on the paid plan. A loop of events still ends, long before it costs much. */
+export const EVENT_ROWS_PER_DAY_PAID = 500_000;
 /**
  * What one new delivery costs before the engine can count it: the row, its key, the inbox UNIQUE index, the pending
  * index and the subscription index (5), plus the budget row in `meta`. The guard refuses a fan-out that this estimate
@@ -265,6 +270,14 @@ const startBy = (spec: SubscriptionSpec, from: number): number | null => {
   return wait === undefined ? null : from + wait;
 };
 
+/** What a run says that no machine took. The check of its commit shows it, so it names no machine. */
+const NOBODY_ONLINE = "No machine is online that can run it.";
+const tookTooLong = (spec: SubscriptionSpec | undefined) =>
+  `No machine took it${spec?.startTimeout === undefined ? " in time" : ` within ${spanText(spec.startTimeout).text}`}, the longest time that it may wait (startTimeout).`;
+/** Whether this is one of those words. */
+export const saysNobody = (error: string) =>
+  error === NOBODY_ONLINE || /^No machine took it .*\(startTimeout\)\.$/.test(error);
+
 const targetOf = (row: DeliveryRow, sub: Subscription) =>
   row.subscription_version === sub.version
     ? deliveryTarget(row.target, sub.spec, JSON.parse(row.event) as EventEnvelope)
@@ -320,7 +333,21 @@ function rowProblem(
   // Somebody can link the card to another repository while its run waits or goes on.
   return oneChance(sub.spec) && card !== undefined && repoIdOf(card) !== repoId
     ? `${event.subject} belongs to another repository now, and this event is from ${repo}.`
-    : privateProblem(graph, sub.owner, event, now, approved);
+    : (ownerProblem(graph, sub, repo) ?? privateProblem(graph, sub.owner, event, now, approved));
+}
+
+/**
+ * Whoever said yes to the builds of a repository said it to its owner on GitHub. The number of a repository stays when
+ * somebody gives it away, and its new owner decides what the code is.
+ */
+function ownerProblem(graph: Graph, { owner, spec }: Subscription, repo: unknown): string | null {
+  const member = graph.members.get(owner);
+  if (typeof repo !== "string" || member?.kind !== "leaf" || appOfBuild(graph, owner, spec) === null)
+    return null;
+  const [was, is] = [member.externalId, repo].map((name) => name.split("/")[0]!.toLowerCase());
+  return was === is
+    ? null
+    : `${member.externalId} has another owner on GitHub now: ${repo}. Its builds stop. Share the app with ${repo} and deploy it from there, and it asks for them again.`;
 }
 
 /** The end of a build without its commit, for a subscriber who may not see the commits of the app (`events/unlinked-app`). */
@@ -683,7 +710,7 @@ export function authorizedPlaces(
   let passkeyProblem: string | null = null;
   for (const place of home === null ? resolved.places : [home]) {
     const problem = ruleProblem(graph, owner, [runNeed(place)], now, approved);
-    if (problem === null) places.push(place);
+    if (problem === null || buildRuns(graph, owner, spec, place, now)) places.push(place);
     else if (passkeyProblem === null && problem.includes("needs a passkey")) passkeyProblem = problem;
   }
   return places.length > 0
@@ -861,10 +888,12 @@ type Attempt = Pick<
   readonly why?: string;
   /** The machine still gets the code, and that takes long. */
   readonly gettingCode?: true;
+  /** The build said itself that this machine cannot run it (`NOT_HERE_EXIT`). So this attempt says nothing about the commit. */
+  readonly gaveBack?: true;
 };
 const attemptsOf = (row: DeliveryRow): Attempt[] => JSON.parse(row.attempts) as Attempt[];
 const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => {
-  const { publishes: _publishes, why: _why, gettingCode: _code, ...shown } = attempt;
+  const { publishes: _publishes, why: _why, gettingCode: _code, gaveBack: _back, ...shown } = attempt;
   return {
     id: deliveryExecutionId(row.id, attempt.attempt),
     origin: "event",
@@ -876,7 +905,7 @@ const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => {
   };
 };
 // Keep the complete automatic retry window (20 attempts and 50 snoozes), even with repeated manual replays.
-const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number, why?: string) => {
+const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number, { code, why }: JobEnd) => {
   const attempts = attemptsOf(row);
   const last = attempts.at(-1);
   if (last && last.endedAt === null)
@@ -885,6 +914,7 @@ const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number,
       state,
       endedAt: state === "stopping" ? null : now,
       ...(why && { why }),
+      ...(code === NOT_HERE_EXIT && { gaveBack: true as const }),
     };
   return JSON.stringify(attempts);
 };
@@ -1070,11 +1100,16 @@ type SubscriptionRow = {
  * A newer version may have written a subscription that this one cannot read, such as one on an event that it does not
  * know. It stays in the table with its waiting deliveries, takes no event, and never stops the others.
  */
-function* readSubscriptions(sql: SqlStorage, type: EventType | null): Generator<Subscription> {
+function* readSubscriptions(
+  sql: SqlStorage,
+  type: EventType | null,
+  or: EventType | null = type,
+): Generator<Subscription> {
   for (const row of sql.exec<SubscriptionRow>(
     `SELECT id, owner, spec, json_extract(spec,'$.approval') AS approval, version, created_at, updated_at FROM event_subscriptions
-     WHERE retired_at IS NULL AND (?1 IS NULL OR event_type = ?1) ORDER BY created_at, id`,
+     WHERE retired_at IS NULL AND (?1 IS NULL OR event_type IN (?1, ?2)) ORDER BY created_at, id`,
     type,
+    or,
   ))
     try {
       yield {
@@ -1090,8 +1125,19 @@ function* readSubscriptions(sql: SqlStorage, type: EventType | null): Generator<
       console.error(`v3 subscription ${row.id} skipped: this version cannot read it`);
     }
 }
-/** The handlers of uploads, for a request that opens a Site to strangers. */
 export const uploadHandlers = (sql: SqlStorage) => [...readSubscriptions(sql, "site.uploaded")];
+/** Of uploads and of new rows, for a request that opens a Site to strangers. */
+export const visitorHandlers = (sql: SqlStorage) => [
+  ...readSubscriptions(sql, "site.uploaded", "site.submitted"),
+];
+
+/** What the code of a repository starts on machines: a command or a function, by a push, a tag or a pull request. */
+export const codeHandlers = (sql: SqlStorage) =>
+  [...readSubscriptions(sql, null)].filter(
+    ({ spec: { on, handler } }) =>
+      handler.kind !== "op" &&
+      (on === "github.pushed" || on === "github.tagged" || on === "github.pr_synced"),
+  );
 
 /** What to say of a card whose new files start nothing in its Room, or null. */
 export const missedIn = (sql: SqlStorage, graph: Graph, card: Card) =>
@@ -1201,7 +1247,7 @@ export class EventEngine {
             ).rows,
       );
     }
-    return finishAttempt(row, state, now, how.why);
+    return finishAttempt(row, state, now, how);
   }
 
   /** Notes the end of a delivery when its subscription's `notify` (default `on-fail`) pushes it. */
@@ -1265,6 +1311,13 @@ export class EventEngine {
   rowsToday(now: number): number {
     return Number(store.getMeta(this.#sql, `${BUDGET_PREFIX}${utcDay(now)}`) ?? 0);
   }
+
+  /** The most rows of a day on the plan of the account. */
+  #budget(): number {
+    return planOf(this.#sql) === "paid" ? EVENT_ROWS_PER_DAY_PAID : EVENT_ROWS_PER_DAY;
+  }
+  /** Whether `used` rows pass the budget. A usual day asks nobody for the plan. */
+  #over = (used: number): boolean => used > EVENT_ROWS_PER_DAY && used > this.#budget();
 
   /** Counts rows written, and drops the counts of earlier days. */
   #spend(now: number, rows: number): void {
@@ -1623,18 +1676,18 @@ export class EventEngine {
       .map((sub) => ({ sub, shown: shownTo(graph, sub.owner, event, now) }))
       .filter(({ sub, shown }) => matches(sub.spec, shown.data));
     if (taking.length === 0) return { deliveries: 0, skipped: 0 };
-    if (this.rowsToday(now) + taking.length * ROWS_PER_DELIVERY > EVENT_ROWS_PER_DAY) {
+    if (this.#over(this.rowsToday(now) + taking.length * ROWS_PER_DELIVERY)) {
       console.error(
         JSON.stringify({
           event: "v3-event-budget",
           type: event.type,
           used: this.rowsToday(now),
-          limit: EVENT_ROWS_PER_DAY,
+          limit: this.#budget(),
         }),
       );
       throw new EventError(
         "budget",
-        `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it delivers no event until midnight UTC.`,
+        `kitshn wrote its ${this.#budget()} event rows of today (UTC), so it delivers no event until midnight UTC.`,
       );
     }
     const cause = origin ?? this.#cause(event);
@@ -1842,9 +1895,7 @@ export class EventEngine {
       );
       nextAt = now + debounce.period;
     }
-    return nobody
-      ? insert("failed", null, "No machine is online that can run it.")
-      : insert("pending", nextAt, null);
+    return nobody ? insert("failed", null, NOBODY_ONLINE) : insert("pending", nextAt, null);
   }
 
   /** Whether `drop` lets one more run in. `cancel-previous` makes room for it. `queue` counts only leases, at the claim. */
@@ -1880,7 +1931,7 @@ export class EventEngine {
 
   /** Whether the day's row budget is spent: then no new work starts, and leased work still ends. */
   budgetSpent(now: number): boolean {
-    return this.rowsToday(now) >= EVENT_ROWS_PER_DAY;
+    return this.#over(this.rowsToday(now) + 1);
   }
 
   /**
@@ -1931,6 +1982,7 @@ export class EventEngine {
       if (!onEdge) {
         const resolved = resolveRunOn(graph, sub.spec.runOn, null, "without");
         if (!("places" in resolved) || !resolved.places.includes(placeId)) continue;
+        if (this.isFull(sub, placeId)) continue;
       }
       const approved = this.#approved(sub);
       // `dropEnded` ends what waits.
@@ -1996,7 +2048,7 @@ export class EventEngine {
       if (row.place_id === null) {
         const eligible = needsRuntime(sub.spec) ? canRunRecipes : isOnline;
         const online = machines.places.filter(
-          (place) => place === placeId || (eligible(place) && takesRuns(place)),
+          (place) => place === placeId || (eligible(place) && takesRuns(place) && !this.isFull(sub, place)),
         );
         const once = oneChance(sub.spec);
         const had = once ? hadIt(row) : new Set([row.last_place_id]);
@@ -2113,6 +2165,26 @@ export class EventEngine {
           keyOf((JSON.parse(event) as EventEnvelope).data, spec.concurrency?.key) === row.concurrency_key,
       ).length;
     return stops + runs("state = 'leased'") + (waitsForStarted(row, spec) ? runs(STARTED_AND_WAITS) : 0);
+  }
+
+  /**
+   * Whether this machine has as many runs of this subscription as `concurrency.perMachine` allows. One that somebody
+   * stopped counts until its machine says that it is gone.
+   */
+  isFull({ id, spec }: Subscription, placeId: CardId): boolean {
+    const most = spec.concurrency?.perMachine;
+    if (most === undefined) return false;
+    const [row] = this.#sql
+      .exec<{ runs: number }>(
+        `SELECT (SELECT count(*) FROM deliveries INDEXED BY deliveries_queue
+             WHERE subscription_id = ?1 AND state = 'leased' AND target = 'machine' AND place_id = ?2)
+           + (SELECT count(*) FROM deliveries INDEXED BY deliveries_stopping
+             WHERE ${STILL_STOPPING} AND subscription_id = ?1 AND target = 'machine' AND place_id = ?2) AS runs`,
+        id,
+        placeId,
+      )
+      .toArray();
+    return row!.runs >= most;
   }
 
   /** Whether an older run still has the room of this one: its `queue` is full, or the release of its tag is taken. */
@@ -2677,11 +2749,11 @@ export class EventEngine {
    * keeps them for later.
    */
   report(graph: Graph, placeId: CardId, runs: readonly ReportedRun[], now: number): ReportResult[] {
-    if (this.rowsToday(now) + runs.length * ROWS_PER_DELIVERY > EVENT_ROWS_PER_DAY)
+    if (this.#over(this.rowsToday(now) + runs.length * ROWS_PER_DELIVERY))
       throw new EventError(
         "budget",
         // A daemon before 4.17 knows this refusal by the words "event rows of today".
-        `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it records no offline run until midnight UTC.`,
+        `kitshn wrote its ${this.#budget()} event rows of today (UTC), so it records no offline run until midnight UTC.`,
       );
     const results: ReportResult[] = [];
     const mark = this.#ended.length;
@@ -2894,11 +2966,11 @@ export class EventEngine {
         else if (spec?.fallback !== undefined) this.#toGitHub(exec, row, now);
         else
           exec(
-            `UPDATE deliveries SET state = ?, next_at = NULL, error = 'No machine took it before startTimeout.',
-               updated_at = ?
+            `UPDATE deliveries SET state = ?, next_at = NULL, error = ?, updated_at = ?
              WHERE id = ? AND state = 'pending' AND attempt = ?`,
             // A commit without its build is no success, also not by silence.
             spec !== undefined && oneChance(spec) ? "failed" : "dropped",
+            tookTooLong(spec),
             now,
             row.id,
             row.attempt,

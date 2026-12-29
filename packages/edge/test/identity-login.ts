@@ -3,7 +3,7 @@
 import "../src/v3/identity/browser-ceremony.ts";
 import { Refused } from "../src/v3/identity/session.ts";
 import { type PushTarget } from "../src/v3/kernel/push.ts";
-import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
+import { CLIENT_HEADER, CLIENT_VERSION, KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
 import type { HistoryResponse } from "@kitshn/core/history";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -129,15 +129,21 @@ export async function fixture(state: DurableObjectState) {
     const r = await post("capabilities", { version: 1 });
     expect(r.status).toBe(200);
     if (browser) headers.cookie = r.headers.get("set-cookie")!.split(";")[0]!;
-    else headers["Kitshn-Login"] = (await r.json<{ handle: string }>()).handle;
+    else {
+      headers["Kitshn-Login"] = (await r.json<{ handle: string }>()).handle;
+      headers[CLIENT_HEADER] = `cli/${CLIENT_VERSION}`;
+    }
     const op = (name: string, body: unknown, parent?: string, request = "first") =>
       post("/op/" + name, body, {
         "Kitshn-Identity": "1",
         "x-kitshn-request-id": request,
         ...(parent ? { "x-kitshn-request-parent": parent } : {}),
       });
-    const inbox = async (opened?: string) =>
-      (await (await post("inbox", { opened })).json<{ requests: RequestView[] }>()).requests;
+    const inbox = async (opened?: string) => {
+      const answer = await (await post("inbox", { opened })).json<{ requests?: RequestView[] }>();
+      if (!answer.requests) throw new Error(`The Inbox of ${id} answers ${JSON.stringify(answer)}`);
+      return answer.requests;
+    };
     async function action(requestId: string, action: "approve" | "deny" | "verify") {
       const view = (await inbox(requestId)).find((v) => v.id === requestId)!;
       const row = view.rows.find((r) => r.actions.includes(action))!;

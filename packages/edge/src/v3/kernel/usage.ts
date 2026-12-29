@@ -6,6 +6,7 @@ import { isRecord } from "@kitshn/core";
 import {
   FREE_PLAN_REFUSES,
   USAGE_QUOTAS,
+  quotasOf,
   anomaliesToNotify,
   detectAnomalies,
   quotaOf,
@@ -14,6 +15,8 @@ import {
   topCulprit,
   utcDay,
   type AnalyticsStatus,
+  type CloudflarePlan,
+  type PlanView,
   type StorageParts,
   type UsageAnomaly,
   type UsageCaller,
@@ -648,9 +651,11 @@ export function anomaliesOf(
   totals: UsageTotals,
   cards: readonly UsageRow[],
   ops: readonly UsageRow[],
+  plan: CloudflarePlan = "free",
 ): UsageAnomaly[] {
   const source = cloudMask(state.cloud);
   return detectAnomalies({
+    plan,
     samples: state.samples.map(([at, sample, from]) => [at, sameSource(sample, from, source)] as const),
     history: state.history.map(([, day, from]) => sameSource(day, from, source)),
     totals,
@@ -668,11 +673,14 @@ export function usageSummary(
   r2Bytes: number | null,
   analyticsConfigured: boolean,
   storage: StorageParts | null = null,
+  view: PlanView = { plan: "free", assumed: true },
 ): UsageSummary {
+  const { plan } = view;
   const state = rollDay(stored, now, r2Bytes);
   const merged = pending === null ? state : mergePending(state, pending, hostCards);
   const totals = totalsOf(merged, null, r2Bytes);
-  const quotas: UsageQuotaView[] = USAGE_QUOTAS.map((quota) => {
+  const [lastDay, last] = merged.history.at(-1) ?? [];
+  const quotas: UsageQuotaView[] = quotasOf(plan).map((quota) => {
     const used = totals[quota.key];
     return {
       key: quota.key,
@@ -682,7 +690,8 @@ export function usageSummary(
       daily: quota.daily,
       used: used ?? null,
       percent: used === undefined ? null : Math.round((used / quota.limit) * 1000) / 10,
-      tier: used === undefined ? 0 : tierOf(used, quota.limit),
+      // No limit of a day exists on the paid plan, so nothing warns.
+      tier: used === undefined || (plan === "paid" && quota.daily) ? 0 : tierOf(used, quota.limit),
       source: totals.sources[quota.key] ?? "none",
     };
   });
@@ -704,10 +713,14 @@ export function usageSummary(
       zones: analytics.zones,
     },
     quotas,
+    plan: view,
+    ...(plan === "paid" && last !== undefined && lastDay === utcDay(now - 24 * 60 * 60_000)
+      ? { yesterday: last }
+      : {}),
     causes: causes.slice(0, 5),
     spaces: merged.spaces,
     unexplained: unexplainedOf(merged, causes),
-    anomalies: anomaliesOf(merged, plainTotals(totals), cards, ops),
+    anomalies: anomaliesOf(merged, plainTotals(totals), cards, ops, plan),
     cards,
     ops,
   };
@@ -738,8 +751,10 @@ export function usageTick(input: {
   readonly now: number;
   readonly r2Bytes: number | null;
   readonly analytics?: AnalyticsResult | null;
+  /** The paid plan has no limit of a day, so none of them notifies. */
+  readonly plan?: CloudflarePlan;
 }): { readonly state: UsageState; readonly alerts: readonly UsageAlert[] } {
-  const { now, r2Bytes, hostCards } = input;
+  const { now, r2Bytes, hostCards, plan = "free" } = input;
   let state = mergePending(rollDay(input.state, now, r2Bytes), input.pending, hostCards);
   if (input.analytics) state = applyAnalytics(state, input.analytics, now, hostCards);
   const totals = totalsOf(state, null, r2Bytes);
@@ -755,7 +770,7 @@ export function usageTick(input: {
   const tiers: Partial<Record<UsageMetric, UsageTier>> = { ...state.tiers };
   for (const quota of USAGE_QUOTAS) {
     const used = plain[quota.key];
-    if (used === undefined) continue;
+    if (used === undefined || (plan === "paid" && quota.daily)) continue;
     // A level that fell below the tier it notified notifies that tier again when it climbs back.
     if (!quota.daily && tierOf(used, quota.limit) < (tiers[quota.key] ?? 0))
       tiers[quota.key] = tierOf(used, quota.limit);
@@ -771,7 +786,7 @@ export function usageTick(input: {
       culprit: topCulprit(cards, ops, quota.key),
     });
   }
-  const due = anomaliesToNotify(anomaliesOf(state, plain, cards, ops), state.cooldowns, now);
+  const due = anomaliesToNotify(anomaliesOf(state, plain, cards, ops, plan), state.cooldowns, now);
   for (const anomaly of due.notify) alerts.push({ kind: "anomaly", anomaly });
   return { state: { ...state, tiers, cooldowns: due.cooldowns }, alerts };
 }

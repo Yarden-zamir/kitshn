@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { buildGraph, validateGraph } from "./build.ts";
-import { addressNotes, addressNoteText, endText, invitationText, isAddress, isTimeZone } from "./guest.ts";
+import {
+  addressNotes,
+  addressNoteText,
+  endsIn,
+  endText,
+  invitationText,
+  isAddress,
+  isTimeZone,
+} from "./guest.ts";
 import { kernelRequirements } from "./rule.ts";
 import { decodeOpInput } from "./ops.ts";
 import { leaf, set, world } from "./testkit.ts";
@@ -51,6 +59,16 @@ it("takes no address with a character that nobody sees", () => {
   expect(isAddress("dana@example.com")).toBe(true);
   for (const bad of ["dana", "da\u200bna@example.com", "dana\u202e@example.com", "dana\u00a0@example.com"])
     expect(isAddress(bad)).toBe(false);
+});
+
+it("reads an end that kitshn wrote in UTC in the zone of the reader, and leaves all other text", () => {
+  const text = `Kim can use Blog, ${endText(Date.parse("2026-12-25T22:59:00Z"))}. Sam, with no end.`;
+  expect(endsIn(text, "Asia/Tokyo")).toBe(
+    "Kim can use Blog, until Saturday 26 December 2026, 07:59 (Asia/Tokyo). Sam, with no end.",
+  );
+  expect(endsIn(text, undefined)).toBe(text);
+  const odd = "until Someday 99 Never 2026, 10:00 (UTC)";
+  expect(endsIn(odd, "Asia/Tokyo")).toBe(odd);
 });
 
 it("writes the end in the zone of the caller, across a change of the clocks too", () => {

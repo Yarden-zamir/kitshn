@@ -126,6 +126,8 @@ struct Answer {
     row_id: String,
     nonce: String,
     action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    without: Option<String>,
 }
 fn review(inbox: &Inbox, reviewed: &Request, response: &Answer) -> Result<()> {
     if response.request_id == reviewed.id
@@ -264,28 +266,6 @@ async fn connect(state: tauri::State<'_, Desktop>, site: String) -> Result<Accou
     let id = Uuid::new_v4();
     store::save(&state.dir, id, &l)?;
     Ok(l.account(id))
-}
-// One fixed authenticated endpoint. The authority reconstructs the exact edit and
-// requires the review binding before commit. Never accept a URL from the webview.
-#[tauri::command]
-async fn temporary(
-    state: tauri::State<'_, Desktop>,
-    id: Uuid,
-    version: Uuid,
-    body: Value,
-) -> Result<Value> {
-    enabled()?;
-    let lock = state.locks.lock().await.entry(id).or_default().clone();
-    let _guard = lock.lock().await;
-    let l = store::load(&state.dir, id)?;
-    if l.version != version || l.signing_out || l.expires_at <= now() {
-        return Err(RECONNECT.into());
-    }
-    let inbox = l.snapshot().await?;
-    if inbox.bound.is_some() && inbox.bound != l.key.as_ref().map(Device::fingerprint) {
-        return Err(RECONNECT.into());
-    }
-    l.call("temporary", body).await
 }
 #[tauri::command]
 async fn act(
@@ -526,7 +506,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
-            accounts, connect, act, temporary, browser, notify
+            accounts, connect, act, browser, notify
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -620,7 +600,7 @@ fn review_rejects_changes_and_duplicate_answers() {
         "rows":[{"id":"a","kind":"approval","label":"review","answered":false,"actions":["approve"],"nonce":"n"}]});
     let mut inbox:Inbox=serde_json::from_value(json!({
         "person":{"origin":"https://home.example","installation":"i","member":"m","email":"a@example.org","kind":"person"},
-        "requests":[request],"devices":[],"temporary":[],"sessions":[],
+        "requests":[request],"devices":[],"sessions":[],
         "token":"must not reach renderer"
     })).unwrap();
     assert!(!serde_json::to_string(&inbox)

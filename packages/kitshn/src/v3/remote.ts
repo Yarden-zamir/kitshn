@@ -59,6 +59,7 @@ import {
   askLink,
   credentials,
   hasOidc,
+  isRedirect,
   opClient,
   serviceToken,
   type CallOptions,
@@ -320,8 +321,8 @@ export async function readState(
       name: text(member["name"]),
       /** `person`, or what else it is. null: a group. */
       kind: text(member["verifier"]) || null,
-      /** The email address of a person. */
-      address: member["verifier"] === "person" ? text(member["externalId"]) : null,
+      /** The email address of a person. Only that person and whoever manages all Members read it. */
+      address: member["verifier"] === "person" ? text(member["externalId"]) || null : null,
     })),
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
@@ -819,6 +820,8 @@ export interface RunFlags {
   readonly cwd: string | null;
   readonly env: Readonly<Record<string, string>>;
   readonly secrets: readonly string[];
+  /** Keys of `secrets` that the command takes although they change how programs start. */
+  readonly allowKeys: readonly string[];
   /** Send this process's stdin to the command, over the Session. */
   readonly stdin: boolean;
   /** Nobody named it, so a command that waits for approvals runs without it, or not at all if it holds a file. */
@@ -922,6 +925,7 @@ async function runInput(flags: RunFlags) {
     ...(flags.cwd === null ? {} : { cwd: flags.cwd }),
     ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
     ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
+    ...(flags.allowKeys.length === 0 ? {} : { allowKeys: flags.allowKeys }),
     stdin: session && (flags.stdin || file !== null),
     ...(file
       ? { input: { bytes: file.byteLength, sha256: createHash("sha256").update(file).digest("hex") } }
@@ -1044,6 +1048,13 @@ export async function run(remote: Remote, target: string, argv: readonly string[
   return finishRun(remote, "exec.run", cardId, data, key, route, flags, file, hint);
 }
 
+/** Whether no machine runs this Action. An unknown one too, so that kitshn says that it is not there. */
+async function runsWithoutMachine(client: OpClient, cardId: string, action: string): Promise<boolean> {
+  const card = (await readState(client)).cards.find(({ id }) => id === cardId);
+  const found = card && configOf(card, "actions")[action];
+  return card !== undefined && (!isRecord(found) || found["kind"] === "http");
+}
+
 /** `kitshn do <card> <action> [name=value...]`: `action.<name>`, with the argv that the card body holds. */
 export async function doAction(
   remote: Remote,
@@ -1063,8 +1074,13 @@ export async function doAction(
     params[pair.slice(0, equals)] = pair.slice(equals + 1);
   }
   const name = `action.${action}`;
-  const route = flags.json || flags.detach ? null : await sessionRoute(remote);
-  const { input, key, file } = await runInput(flags);
+  const session = !flags.json && !flags.detach;
+  const route = session ? await availableSessionRoute(remote) : null;
+  // kitshn itself calls the address of an `http` Action, so that one needs no login for a machine.
+  const here = session && route === null;
+  if (here && !(await runsWithoutMachine(remote.client, cardId, action)))
+    return fail(sessionLoginMessage(remote.client.server));
+  const { input, key, file } = await runInput(here ? { ...flags, json: true, timeoutMs: null } : flags);
   const data = await callData(remote.client, name, { cardId, params, ...input });
   return finishRun(remote, name, cardId, data, key, route, flags, file);
 }
@@ -1392,15 +1408,19 @@ export async function connect(remote: Remote, target: string, local: number | nu
 // ── cp ──────────────────────────────────────────────────────────────────────
 
 type CpEnd =
-  | { readonly kind: "local"; readonly path: string }
+  | { readonly kind: "local"; readonly path: string; readonly typed: string }
   | { readonly kind: "remote"; readonly target: string; readonly path: string };
 
 /** `<machine>:<path>`, or a local path. A one-letter name before `:` is a Windows drive, not a machine. */
 export function cpEnd(arg: string, cwd: string): CpEnd {
   const target = remoteEndpoint(arg);
   if (target !== null) return { kind: "remote", target, path: arg.slice(target.length + 1) || "." };
-  return { kind: "local", path: resolve(cwd, arg) };
+  return { kind: "local", path: resolve(cwd, arg), typed: arg };
 }
+
+/** Whether the path itself says that it is a folder: it ends with `/`, `.` or `..`. */
+const saysFolder = (path: string, windows: boolean) =>
+  (windows ? /(^|[/\\:])\.{0,2}$/ : /(^|\/)\.{0,2}$/).test(path);
 
 /** A path that only Windows reads: it starts with a drive (`C:`) or holds a backslash. */
 export const isWindowsPath = (path: string) => /^[A-Za-z]:/.test(path) || path.includes("\\");
@@ -1414,7 +1434,8 @@ export function tarCreate(path: string, windows = isWindowsPath(path)): string[]
   // `parse` handles POSIX roots (`/`), Windows drive roots (`C:\`, `C:`) and UNC share roots (`\\server\share`):
   // all have an empty `base`, so tar packs the whole folder with `.`.
   const { dir, base } = paths.parse(path);
-  return ["tar", "-cf", "-", "-C", dir || ".", base || "."];
+  // `./` keeps a name that starts with `-` from being an option.
+  return ["tar", "-cf", "-", "-C", dir || ".", base.startsWith("-") ? `./${base}` : base || "."];
 }
 
 /** A remote command, and the variables that it reads. */
@@ -1543,7 +1564,7 @@ function valueOf<T>(result: PromiseSettledResult<T>): T {
 // The source identifies folders before a receiver starts. Each regular-file endpoint runs once,
 // under its own fresh Pass. Only a successful source exit becomes EOF at the receiver.
 async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: SessionRoute, file: FileCopy) {
-  const { COPY_COMMAND, copyEndpoint } = await import("./send.ts");
+  const { COPY_COMMAND, UNKNOWN_COPY_ROLE, copyEndpoint } = await import("./send.ts");
   /** After a break, kitshn or the machine can be away for a moment too. */
   const passing = async <T>(call: Promise<T>) => {
     try {
@@ -1602,6 +1623,10 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
       if (session.local && !abort.signal.aborted) file.tunnelOnly = true;
       throw error;
     });
+    if (exit.error === UNKNOWN_COPY_ROLE)
+      throw new CliError(
+        `${place.name} runs an older kitshn, which copies a file only into a folder. Update kitshn on it, or end the path with / to name a folder.`,
+      );
     if (exit.code !== 0 || exit.error !== undefined)
       throw new CliError(
         exit.error ?? "The file copy failed. Check that the machine runs a current kitshn daemon.",
@@ -1645,7 +1670,12 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
     }
     const sinkPlace = await placeOf(sink);
     abort.signal.throwIfAborted();
-    write = run(sinkPlace, [COPY_COMMAND, "write", sink.path, name, binding], data, async (bytes) => {
+    const folder =
+      sink.kind === "local"
+        ? saysFolder(sink.typed, process.platform === "win32")
+        : saysFolder(sink.path, onWindows(sinkPlace!, sink.path));
+    const role = folder ? "write" : "write-to";
+    write = run(sinkPlace, [COPY_COMMAND, role, sink.path, name, binding], data, async (bytes) => {
       awaitingOffset = true;
       await reply.push(bytes);
       reply.end();
@@ -1736,7 +1766,7 @@ const wayOf = (session: Session, route: SessionRoute) =>
 /**
  * `kitshn cp <from> <to>`: copies a verified file, or falls back to tar for a folder or link. Each tar side is one
  * `exec.run` Session. When the side that unpacks ends first, the side that packs stops, and only the code of the side
- * that unpacks counts. Known limit: from one machine to another, the bytes pass through this client; revisit with a
+ * that unpacks counts. A file goes where `cp` puts it, and a folder always goes into the folder `<to>`. Known limit: from one machine to another, the bytes pass through this client; revisit with a
  * direct stream between the two machines if large copies need it.
  */
 export async function cp(remote: Remote, from: string, to: string) {
@@ -1863,11 +1893,6 @@ const OUTPUT_READ_MS = 60_000;
 
 /** The op errors that another read can get past. */
 const PASSING: ReadonlySet<OpError["code"]> = new Set(["internal", "paused", "offline"]);
-
-export const isRedirect = (error: unknown) =>
-  error instanceof TypeError &&
-  (Reflect.get(error, "code") === "UnexpectedRedirect" ||
-    (error.cause instanceof Error && error.cause.message === "unexpected redirect"));
 
 /** Why a read (`callData`) failed, and whether another read can get past that. */
 function readProblem(io: CliIo, error: unknown): { readonly problem: string; readonly again: boolean } {
@@ -2111,7 +2136,7 @@ export async function asks(remote: Remote, json: boolean) {
     return;
   }
   const line = (ask: AskRef) =>
-    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${askLine(ask.text)}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
+    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${askLine(ask.text)}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + safeText(line)).join("")}`;
   remote.io.out(myAsks.length === 0 ? "Your Asks: none" : "Your Asks:");
   for (const ask of myAsks) remote.io.out(`  ${line(ask)}`);
   remote.io.out(asksToAnswer.length === 0 ? "To answer: none" : "To answer:");
@@ -2180,7 +2205,10 @@ function nextCommand(data: Record<string, unknown>): string {
   if (kind === "wait")
     return isRecord(next) && next["onApproval"] === "startJob"
       ? "Share the link with an approver. The last approval starts it, so do not send it again."
-      : "Share the link with an approver. Run the same command again after the approval.";
+      : isRecord(next) && next["onApproval"] === "takesEffect"
+        ? "Share the link with an approver. The access starts with the approval."
+        : "Share the link with an approver. Run the same command again after the approval.";
+  if (kind === "done") return "It is done: the access started with the approval.";
   if (kind === "retryExact") return "Run the same command again now. It runs once.";
   if (kind === "verify" && isRecord(next) && next["reason"] === "grants")
     return "The approval counts for a time. Run the same command again.";

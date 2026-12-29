@@ -14,7 +14,6 @@ import {
   preservesRequirements,
   requirementKey,
   supportsVerification,
-  verificationExpiry,
   unionRequirements,
   type VerificationRow,
   type WireRequirement,
@@ -54,6 +53,93 @@ const call: PolicyCall = {
 };
 const policy = (...wires: PolicyWire[]) => buildWirePolicy({ ...world(), wires }, settings);
 const direct = wire("direct", work, "team", { level: "control" });
+
+it("looks no further once nobody can be asked instead of the people that it found", () => {
+  // Two people can give the Room, and only a third one the machine, so no single one is enough.
+  const base = world();
+  const one = base.cards.find(({ id }) => id === "doc")!;
+  /** How often it looks at `gains`: for each choice of shares that it tries, once for each person. */
+  const looks = (parts: number) => {
+    const docs = Array.from({ length: parts }, (_, i) => "d" + i);
+    const input = {
+      ...base,
+      members: [...base.members, ...["p1", "p2", "p3"].map((id) => leaf(id, "person"))],
+      cards: [...base.cards, ...docs.map((id) => ({ ...one, id: id as never }))],
+      wires: [
+        ...["p1", "p2"].flatMap((id) => [
+          extended("h" + id, id, [], work),
+          extended("s" + id, "ci", [approval(id)], work),
+        ]),
+        extended("hp3", "p3", [], onCard("box")),
+        extended("sp3", "ci", [approval("p3")], onCard("box")),
+      ],
+    };
+    const requirements = [...docs.map(onCard), onCard("box")].map((target) => ({
+      ...target,
+      level: "control" as const,
+      op: "files.read",
+    }));
+    let count = 0;
+    const counted: PolicyCall = {
+      ...call,
+      requirements,
+      get gains() {
+        count++;
+        return undefined;
+      },
+    };
+    expect(buildWirePolicy(input, settings).evaluate(counted, 0)).toMatchObject({
+      verdict: "pending",
+      rows: [approval("p1"), approval("p3")],
+    });
+    return count;
+  };
+  const [five, ten] = [looks(5), looks(10)];
+  // It grows with the parts, about twice as many here, and not with all their combinations, which are 32 times as many.
+  expect(ten).toBeLessThan(five * 4);
+});
+
+describe("several shares for each part of a call", () => {
+  const both: PolicyCall = {
+    ...call,
+    requirements: [
+      { ...app, level: "view", op: "files.read" },
+      { ...doc, level: "view", op: "files.read" },
+    ],
+  };
+  const holders = [
+    wire("alices", top, "alice", { level: "control" }),
+    wire("bobs", top, "bob", { level: "control" }),
+  ];
+  const whom = (...wires: PolicyWire[]) => {
+    const decision = policy(...holders, ...wires).evaluate(both, 0);
+    return "rows" in decision
+      ? decision.rows
+          .map((row) => ("memberId" in row ? row.memberId : ""))
+          .toSorted((a, b) => (a < b ? -1 : 1))
+      : decision;
+  };
+  it("asks the one person who can say yes to all parts, whatever the shares are called", () => {
+    for (const [first, second] of [
+      ["a", "b"],
+      ["b", "a"],
+    ]) {
+      const app1 = extended("app-" + first, "ci", [approval("alice")]);
+      const app2 = extended("app-" + second, "ci", [approval("bob")]);
+      expect(whom(app1, app2, extended("doc", "ci", [approval("bob")], doc))).toEqual(["bob"]);
+      expect(whom(app1, app2, extended("doc", "ci", [approval("alice")], doc))).toEqual(["alice"]);
+      // Either of them could, and one is asked for both parts.
+      const doc1 = extended("doc-" + second, "ci", [approval("alice")], doc);
+      const doc2 = extended("doc-" + first, "ci", [approval("bob")], doc);
+      expect(whom(app1, app2, doc1, doc2)).toHaveLength(1);
+    }
+  });
+  it("still asks two where nobody can say yes to all", () => {
+    expect(
+      whom(extended("app", "ci", [approval("alice")]), extended("doc", "ci", [approval("bob")], doc)),
+    ).toEqual(["alice", "bob"]);
+  });
+});
 
 describe("Wire conditions", () => {
   it("normalizes both old flags and keeps the legacy decoder closed", () => {
@@ -115,20 +201,10 @@ describe("Wire conditions", () => {
     ])
       expect(() => parseWireRequirements(bad)).toThrow();
   });
-  it("caps Access at its signed expiry and every-time at the action", () => {
-    const proof = { validUntil: 601000, freshForAction: false };
-    expect(verificationExpiry(verify(), access, 600000, proof, 1000)).toBe(601000);
-    expect(verificationExpiry(verify(), access, 600000, proof, 601000)).toBeNull();
-    expect(verificationExpiry(verify(), access, 600000, proof, 999)).toBeNull();
+  it("takes an Access login only with confirmed bounds and for a window that it can prove", () => {
+    expect(supportsVerification(verify(), access, 600000)).toBe(true);
     expect(supportsVerification(verify(), { ...access, boundsConfirmed: false }, 600000)).toBe(false);
     for (const age of [0, 60000]) expect(supportsVerification(verify(age), access, 600000)).toBe(false);
-    expect(verificationExpiry(verify(60000), device, 0, proof, 1000)).toBeNull();
-    const timed = { ...proof, verifiedAt: 1000 };
-    expect(verificationExpiry(verify(60000), device, 0, timed, 999)).toBeNull();
-    expect(verificationExpiry(verify(60000), device, 0, timed, 60999)).toBe(61000);
-    expect(verificationExpiry(verify(60000), device, 0, timed, 61000)).toBeNull();
-    expect(verificationExpiry(verify(0), device, 0, timed, 1000)).toBeNull();
-    expect(verificationExpiry(verify(0), device, 0, { ...timed, freshForAction: true }, 1000)).toBe(601000);
   });
   it("matches distinct restrictions structurally and discharges only verified rows", () => {
     const held = explicit(approval("team"), check, verify());
@@ -248,14 +324,14 @@ describe("one complete path per target", () => {
       "refuse",
     );
   });
-  it("keeps restricted and anonymous leaves out of approvals", () => {
-    const input = world([], { members: [leaf("restricted", "oauth")] });
+  it("keeps apps, proxy tokens and anonymous leaves out of approvals", () => {
+    const input = world([], { members: [leaf("restricted", "proxy_token"), leaf("app-login", "oauth")] });
     const p = buildWirePolicy(
       { ...input, wires: [extended("ask", "ci", [approval("everyone")]), wire("public", app, "everyone")] },
       settings,
     );
     expect(p.evaluate({ ...call, caller: M("restricted") }, 0).verdict).toBe("refuse");
-    for (const id of ["everyone", "restricted"])
+    for (const id of ["everyone", "restricted", "app-login"])
       expect(
         p.evaluate({ ...call, frozen: [W("ask")], answers: new Map([[M("everyone"), M(id)]]) }, 0).verdict,
       ).toBe("refuse");

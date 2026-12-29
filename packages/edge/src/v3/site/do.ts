@@ -285,6 +285,12 @@ export class SiteDO extends DurableObject {
       wake: () => this.schedule(),
       bucket: (env as { BUCKET?: R2Bucket }).BUCKET ?? null,
     });
+    if (this.flattens) this.store.flatten();
+    if (this.flattens && !this.time.closed)
+      void ctx.blockConcurrencyWhile(() =>
+        // Without an alarm the next start goes on, and the Site opens now.
+        this.schedule().catch((error: unknown) => console.error("v3 site: older values wait", error)),
+      );
     // Plain `"ping"` keepalives answer `"pong"` without waking a hibernated DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -293,6 +299,11 @@ export class SiteDO extends DurableObject {
   private get data(): SiteData {
     if (this.time.closed) throw new Error(SITE_CLOSED);
     return this.store;
+  }
+
+  /** Values from before a limit are left to change (`SiteData.flatten`). A Site that moves keeps its data as it is. */
+  private get flattens(): boolean {
+    return this.store.deep && this.move === null;
   }
 
   /** The data for a change. */
@@ -518,12 +529,12 @@ export class SiteDO extends DurableObject {
     return this.open.importSite(snapshot);
   }
 
-  async signedInDayFull(max: number, person?: { readonly id: string; readonly max: number }) {
-    return this.data.signedInDayFull(max, person);
+  async visitorDay(visitor: string) {
+    return this.data.visitorDay(visitor);
   }
 
-  async countSignedInWrite(max: number, person?: string): Promise<boolean> {
-    return this.data.countSignedInWrite(max, person);
+  async countVisitorWrite(visitor: string): Promise<void> {
+    this.data.countVisitorWrite(visitor);
   }
 
   async visitors(blocked: readonly string[], limit: number): Promise<SiteVisitors> {
@@ -885,6 +896,10 @@ export class SiteDO extends DurableObject {
   override async alarm(): Promise<void> {
     // A step of going back plans the next alarm when the app opens again.
     if (this.time.closed) return;
+    if (this.flattens) {
+      this.store.flatten();
+      return this.schedule();
+    }
     if (this.move !== null && this.move.askAt <= Date.now()) await this.settleMove();
     const siteId = this.dueSite(Date.now());
     if (siteId === null) return this.schedule();
@@ -927,7 +942,7 @@ export class SiteDO extends DurableObject {
   }
 
   /**
-   * K-1302: one alarm for the next due hook, submission or cron. A call
+   * K-1302: one alarm for the next due hook, submission or cron, and for values that are left to change. A call
    * under way keeps its due time, so a restart in the middle of an attempt tries it again (at least once, never lost);
    * while one runs, a safety alarm stays.
    */
@@ -948,9 +963,14 @@ export class SiteDO extends DurableObject {
       .exec<{ next: number | null }>("SELECT MIN(next_run_at) AS next FROM cron_state")
       .toArray();
     const submission = nextSubmission(this.ctx.storage.sql);
-    const times = [waiting, safety, cron?.next ?? null, submission, this.move?.askAt ?? null].filter(
-      (time): time is number => time !== null,
-    );
+    const times = [
+      waiting,
+      safety,
+      cron?.next ?? null,
+      submission,
+      this.move?.askAt ?? null,
+      this.flattens ? Date.now() : null,
+    ].filter((time): time is number => time !== null);
     const next = times.length === 0 ? null : Math.min(...times);
     if (next === null) {
       if (current !== null) await this.ctx.storage.deleteAlarm();
@@ -1182,9 +1202,9 @@ export function cloudflareSiteBackend(
     | "abandonUpload"
     | "attachment"
     | "bindOp"
-    | "countSignedInWrite"
+    | "countVisitorWrite"
     | "visitors"
-    | "signedInDayFull"
+    | "visitorDay"
     | "issueRequest"
     | "createdRow"
     | "runQuery"
@@ -1201,8 +1221,8 @@ export function cloudflareSiteBackend(
   return {
     read: (scope, key) => stub.read(scope, key),
     write: (write) => stub.write(write),
-    signedInDayFull: (max, person) => stub.signedInDayFull(max, person),
-    countSignedInWrite: (max, person) => stub.countSignedInWrite(max, person),
+    visitorDay: (visitor) => stub.visitorDay(visitor),
+    countVisitorWrite: (visitor) => stub.countVisitorWrite(visitor),
     visitors: (blocked, limit) => stub.visitors(blocked, limit),
     rateLimit: (buckets, windowSec) => stub.rateLimit(buckets, windowSec),
     delivery: (id) => stub.delivery(id),

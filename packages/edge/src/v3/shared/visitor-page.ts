@@ -1,6 +1,6 @@
 import { ACCESS_LOGOUT_PATH, LOGOUT_PATH } from "@kitshn/core/active-site";
 import { fetchesPage } from "@kitshn/core/paths";
-import { escapeHtml } from "../kernel/html.ts";
+import { escapeHtml } from "@kitshn/core/publish";
 
 /** Marks a page that kitshn wrote itself, so that nobody takes its title or its icon for those of the Site. */
 export const VISITOR_PAGE_HEADER = "x-kitshn-page";
@@ -78,6 +78,14 @@ export const pages = {
     says: "Another account does not change that. Try again later.",
     steps: [again()],
   }),
+  updating: (): VisitorPage => ({
+    kind: "updating",
+    light: "warning",
+    tag: "Starts again",
+    title: "kitshn starts again",
+    says: "This takes a few seconds, for example after an update. If you changed something, check whether it is there.",
+    steps: [again()],
+  }),
   oldLogin: (url: URL, account: string | null, how?: SignOut): VisitorPage => ({
     kind: "old-login",
     light: "warning",
@@ -148,6 +156,24 @@ export const pages = {
     title: "The kitchen is closed",
     says,
     steps: [again("Knock again")],
+  }),
+  /** The address for apps, when a person opens it. */
+  forApps: (): VisitorPage => ({
+    kind: "for-apps",
+    light: "stone",
+    tag: "For apps",
+    title: "This address is for apps",
+    says: "Add it in an app that speaks MCP. The app then opens a page of kitshn, where you choose what it gets.",
+    steps: [{ label: "Open kitshn", href: "/" }],
+  }),
+  /** An app sent this person here, and it cannot be connected. */
+  noConnection: (says: string): VisitorPage => ({
+    kind: "no-connection",
+    light: "coral",
+    tag: "App access",
+    title: "This app cannot connect",
+    says,
+    steps: [{ label: "Open kitshn", href: "/" }],
   }),
   /** `start`: the address has a start page. */
   missing: (start: boolean): VisitorPage => ({

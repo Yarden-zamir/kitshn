@@ -6,7 +6,15 @@ import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
-import { namesOf, RequestPrompt, RequestTitle, useRequestClock, validThrough } from "./RequestPrompt.tsx";
+import { type ForAWhile, useAccessForAWhile } from "./AccessForAWhile.tsx";
+import {
+  namesOf,
+  readOf,
+  RequestPrompt,
+  RequestTitle,
+  useRequestClock,
+  validThrough,
+} from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 
 interface Account {
@@ -25,7 +33,11 @@ export interface RequestSource extends Account {
   readonly verify: (response: RequestResponse) => Promise<void>;
   /** The person did not start this request: close it if it is open, and sign its login out. Gives what happened, in words. */
   readonly disown: (requestId: string) => Promise<string>;
+  /** Ends a request of this person that did not run yet, with every approval so far. */
+  readonly takeBack: (requestId: string) => Promise<void>;
   readonly reconnect: () => Promise<void>;
+  /** Missing: this host offers no share on a request. */
+  readonly forAWhile?: ForAWhile;
 }
 
 interface Props {
@@ -48,10 +60,6 @@ function trusted(source: RequestSource) {
   );
 }
 
-/** What a person decides on. An answer of somebody else changes nothing about it. */
-const readOf = (request: RequestView) =>
-  JSON.stringify({ ...request, rows: request.rows.filter((row) => row.actions.length > 0) });
-
 export function RequestInbox({ source, opened, only, onClose, children }: Props) {
   if (!trusted(source)) return <p role="alert">Connect to a verified Kitshn account to review requests.</p>;
   return (
@@ -67,7 +75,7 @@ export function RequestInbox({ source, opened, only, onClose, children }: Props)
   );
 }
 
-type Snapshot = "loading" | "offline" | "mismatch" | readonly RequestView[];
+type Status = "loading" | "offline" | "mismatch" | "read";
 
 function Inbox({ source, opened, only, onClose, children }: Props) {
   const [selected, setSelected] = useState(opened);
@@ -75,7 +83,9 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
   const [seen, see] = useState<string | null>(null);
   /** The screen follows a tap here, so its buttons rest first. */
   const [moved, setMoved] = useState(false);
-  const [snapshot, setSnapshot] = useState<Snapshot>("loading");
+  const [status, setStatus] = useState<Status>("loading");
+  /** The last list. It stays while it loads again, so an open request that did not change stays as it is. */
+  const [list, setList] = useState<readonly RequestView[]>([]);
   const [notice, setNotice] = useState("");
   /** What the person just did. The request itself says it, together with what happens now. */
   const [did, setDid] = useState("");
@@ -111,28 +121,34 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
         data.requests.some((request) => request.installation !== source.installation) ||
         new Set(data.requests.map((request) => request.id)).size !== data.requests.length
       ) {
-        setSnapshot("mismatch");
+        setList([]);
+        setStatus("mismatch");
         return;
       }
-      setSnapshot(data.requests);
+      setList(data.requests);
+      setStatus("read");
       setQuiet(!data.requests.some((item) => item.state === "pending"));
       return data.requests;
     } catch {
-      if (token === generation.current) setSnapshot("offline");
+      if (token === generation.current) setStatus("offline");
     }
   }
 
   function refresh(reconnect = false) {
-    setSnapshot("loading");
+    setStatus("loading");
     void read(++generation.current, reconnect);
   }
 
   useEffect(() => {
-    const reload = () => refresh();
+    // Nobody here asked for it, so what is on screen stays until the answer is there.
+    const reload = () => {
+      setStatus((status) => (status === "read" ? status : "loading"));
+      void read(++generation.current);
+    };
     const disconnect = () => {
       connection.current++;
       generation.current++;
-      setSnapshot("offline");
+      setStatus("offline");
     };
     const unseen = whenVisible(reload);
     const unsubscribe = source.subscribe(unseen.run);
@@ -140,7 +156,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
     window.addEventListener("online", unseen.run);
     window.addEventListener("offline", disconnect);
     window.addEventListener("pageshow", reload);
-    reload();
+    refresh();
     return () => {
       connection.current++;
       generation.current++;
@@ -153,12 +169,17 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
     };
   }, [source, opened]);
 
-  const list = typeof snapshot === "string" ? [] : snapshot;
   const review = list.find((item) => item.id === selected);
   const pending = list.filter((item) => item.state === "pending" && now < item.expiresAt);
   const text = review && readOf(review);
-  if (text && seen === null) see(text);
+  if (status === "read" && text && seen === null) see(text);
   const others = pending.filter((item) => item.id !== selected);
+  const again = useAccessForAWhile(source.forAWhile, review, (done) => {
+    setNotice(done);
+    see(null);
+    setMoved(true);
+    refresh();
+  });
   const next = others[0] && { count: others.length, go: () => select(others[0]!.id) };
   const needsRefresh = pending.some((item) => now >= validThrough(item));
   useEffect(() => {
@@ -183,7 +204,8 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
       attempted = true;
       const result =
         response.action === "verify" ? await source.verify(response) : await source.respond(response);
-      if (result === "verified") setNotice("Verified. Look at the request once more, and then answer.");
+      if (result === "verified")
+        setNotice("Verified, and nothing is approved yet. Look at the request once more, and then answer.");
       else
         setDid(
           { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
@@ -245,28 +267,33 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
         only !== "account" && <div className="request-account">{who}</div>
       )}
       {notice && <div role="status">{notice}</div>}
-      {snapshot === "offline" || snapshot === "mismatch" ? (
+      {status === "offline" || status === "mismatch" ? (
         <>
           <div role="alert">
-            {snapshot === "offline"
+            {status === "offline"
               ? "Could not refresh requests."
               : "Account or installation changed. Reconnect to the account above."}
           </div>
           <div className="request-actions">
-            {snapshot === "offline" && <Button onClick={() => refresh()}>Retry</Button>}
+            {status === "offline" && <Button onClick={() => refresh()}>Retry</Button>}
             <Button onClick={() => refresh(true)}>Reconnect</Button>
           </div>
         </>
-      ) : snapshot === "loading" || sending ? (
+      ) : status === "loading" || sending ? (
         <div role="status">{sending ? "Checking your response…" : "Refreshing requests…"}</div>
       ) : selected ? (
         <>
-          {review ? (
+          {again.page ? (
+            again.page
+          ) : review ? (
             <RequestPrompt
+              // Another version is read from its start, and its buttons rest first.
+              key={text}
+              below={again.note}
               onMap
               request={review}
               {...(did && { notice: did })}
-              arriving={moved}
+              arriving={moved || (seen !== null && seen !== text)}
               next={next ?? null}
               onLookAgain={
                 seen === null || seen === text
@@ -279,6 +306,16 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
               onClose={onClose ?? (() => select(undefined))}
               onRespond={(response) => answer(review, response)}
               onDisown={() => disown(review)}
+              onTakeBack={
+                review.caller === source.member
+                  ? async () => {
+                      await source.takeBack(review.id);
+                      // Our own press changed it.
+                      see(null);
+                      refresh();
+                    }
+                  : undefined
+              }
             />
           ) : (
             <Gone

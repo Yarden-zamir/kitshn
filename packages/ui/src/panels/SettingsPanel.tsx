@@ -2,11 +2,12 @@ import { IdentitySettings } from "../rooms/IdentitySettings.tsx";
 import { useSharingSurface } from "../rooms/MapSharing.tsx";
 import { IdentitySwitch } from "./IdentitySwitch.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
+import { ConnectedApps } from "./ConnectedApps.tsx";
 import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
-import type { CardId, PauseMode } from "@kitshn/core/client";
+import { QUIET_HOURS, type CardId, type MemberId, type PauseMode, unbase64url } from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
@@ -22,6 +23,8 @@ import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
+import { forgetDrafts } from "../lib/drafts.ts";
+import { needsHomeScreen, useInstall } from "../lib/install.ts";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import {
   NOTIFICATION_KINDS,
@@ -59,12 +62,9 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
   // `public/sw.js` shows the pushes and opens the `/ask/<askId>` of a new Ask on a tap.
   const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
   await navigator.serviceWorker.ready;
-  const key = Uint8Array.from(atob(vapidPublicKey.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
-    c.charCodeAt(0),
-  );
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
-    applicationServerKey: key,
+    applicationServerKey: unbase64url(vapidPublicKey),
   });
   const { endpoint, keys } = subscription.toJSON();
   if (endpoint === undefined || keys?.p256dh === undefined || keys.auth === undefined)
@@ -92,14 +92,16 @@ export interface SettingsPanelProps {
   readonly theme: Theme;
   readonly onTheme: (theme: Theme) => void;
   readonly pauseMode: PauseMode;
-  /** Opens the Pause dialog. */
-  readonly onPause: () => void;
+  /** Opens the Pause dialog. Missing: the viewer may not pause or resume. */
+  readonly onPause?: (() => void) | undefined;
   /** The name of a card on the map. */
   readonly cardName: (cardId: CardId) => string;
   readonly onBackups: () => void;
   readonly onInspectPlugins: () => void;
   /** How this browser subscribes. Tests pass a fake. */
   readonly subscribeBrowser?: (vapidPublicKey: string) => Promise<NewPushDevice>;
+  /** Opens a Member in Who; null when the viewer does not see it there. */
+  readonly openMember?: ((memberId: MemberId) => (() => void) | null) | undefined;
   readonly onClose: () => void;
 }
 
@@ -134,9 +136,11 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <MapIdentitySettings />
         <DisplaySection theme={theme} onTheme={onTheme} />
         {(admin || props.owner) && <Installation {...props} onInfrastructure={() => setInfra(true)} />}
+        <InstallSection />
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
         {props.canSwitchIdentity && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
+        <ConnectedApps source={source.apps} openMember={props.openMember} />
         <section className="ops-group" aria-label="Security and sessions">
           <h3>Security & sessions</h3>
           <div className="settings-row">
@@ -147,14 +151,16 @@ export function SettingsPanel(props: SettingsPanelProps) {
               </strong>
               .
             </span>
-            <Button
-              size="sm"
-              variant={pauseMode === "off" ? "danger" : "primary"}
-              aria-haspopup="dialog"
-              onClick={onPause}
-            >
-              {pauseMode === "off" ? "Pause or lock down…" : "Resume…"}
-            </Button>
+            {onPause && (
+              <Button
+                size="sm"
+                variant={pauseMode === "off" ? "danger" : "primary"}
+                aria-haspopup="dialog"
+                onClick={onPause}
+              >
+                {pauseMode === "off" ? "Pause or lock down…" : "Resume…"}
+              </Button>
+            )}
           </div>
           {admin && <SignOut source={source} />}
         </section>
@@ -285,6 +291,22 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
   );
 }
 
+function InstallSection() {
+  const install = useInstall();
+  if (!install) return null;
+  return (
+    <section className="ops-group" aria-label="App">
+      <h3>App</h3>
+      <div className="settings-row">
+        <span>Open kitshn in its own window.</span>
+        <Button size="sm" variant="primary" onClick={install}>
+          Install app
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 function PushSection({
   source,
   subscribeBrowser,
@@ -293,7 +315,9 @@ function PushSection({
 }) {
   const { state, reload } = useLoad(source.push);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const attempt = async (run: () => Promise<void>, done: string) => {
+    setBusy(true);
     try {
       await run();
       setNotice(done);
@@ -301,6 +325,7 @@ function PushSection({
     } catch (error) {
       setNotice(messageOf(error));
     }
+    setBusy(false);
   };
   return (
     <section className="ops-group" aria-label="Push notifications">
@@ -310,11 +335,17 @@ function PushSection({
           <>
             {vapidPublicKey === null ? (
               <p className="muted">This kitshn has no push key, so no browser can subscribe.</p>
+            ) : needsHomeScreen() ? (
+              <p>
+                Notifications work here once kitshn is on your Home Screen. Tap <strong>Share</strong>, then{" "}
+                <strong>Add to Home Screen</strong>. Open kitshn from there and come back to this page.
+              </p>
             ) : (
               <div className="ops-row">
                 <Button
                   size="sm"
                   variant="primary"
+                  disabled={busy}
                   onClick={() =>
                     void attempt(
                       async () => source.subscribePush(await subscribeBrowser(vapidPublicKey)),
@@ -340,6 +371,7 @@ function PushSection({
                     </div>
                     <Button
                       size="sm"
+                      disabled={busy}
                       onClick={() => void attempt(() => source.removePush(device.id), "Removed the device.")}
                     >
                       Remove
@@ -360,6 +392,12 @@ function PushSection({
   );
 }
 
+const QUIET_OPTIONS = QUIET_HOURS.map((hours) => ({
+  value: String(hours),
+  label: hours === 0 ? "Each time" : `${hours} h`,
+  ariaLabel: hours === 0 ? "Each time" : `After ${hours} ${hours === 1 ? "hour" : "hours"}`,
+}));
+
 /** `Snoozed until 15:00`, `Muted` or `On`. */
 const muteText = (until: MuteUntil | undefined) =>
   until === undefined ? "On" : until === "forever" ? "Muted" : `Snoozed until ${when(until)}`;
@@ -367,20 +405,24 @@ const muteText = (until: MuteUntil | undefined) =>
 function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" | "now">) {
   const { state, reload } = useLoad(source.notifications);
   const [notice, setNotice] = useState<string | null>(null);
-  const mute = async (kind: NotificationKind, until: MuteUntil | null) => {
+  const [busy, setBusy] = useState(false);
+  const change = async (run: () => Promise<void>) => {
+    setBusy(true);
     try {
-      await source.mute(kind, until);
+      await run();
       setNotice(null);
       reload();
     } catch (error) {
       setNotice(messageOf(error));
     }
+    setBusy(false);
   };
+  const mute = (kind: NotificationKind, until: MuteUntil | null) => change(() => source.mute(kind, until));
   return (
     <section className="ops-group" aria-label="Notifications">
       <h3>Notifications</h3>
       <Loaded state={state} what="the notifications" onRetry={reload}>
-        {({ events, mutes }) => (
+        {({ events, mutes, quietHours }) => (
           <>
             <ul className="ops-list" aria-label="Notification kinds">
               {NOTIFICATION_KINDS.map((kind) => (
@@ -391,21 +433,38 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
                   </div>
                   {mutes[kind] === undefined ? (
                     <>
-                      <Button size="sm" onClick={() => void mute(kind, now + HOUR)}>
+                      <Button size="sm" disabled={busy} onClick={() => void mute(kind, now + HOUR)}>
                         Snooze 1h
                       </Button>
-                      <Button size="sm" onClick={() => void mute(kind, "forever")}>
+                      <Button size="sm" disabled={busy} onClick={() => void mute(kind, "forever")}>
                         Mute
                       </Button>
                     </>
                   ) : (
-                    <Button size="sm" onClick={() => void mute(kind, null)}>
+                    <Button size="sm" disabled={busy} onClick={() => void mute(kind, null)}>
                       Unmute
                     </Button>
                   )}
                 </li>
               ))}
             </ul>
+            <div className="label">Ring again about the same thing</div>
+            <Segmented
+              label="Ring again about the same thing"
+              options={QUIET_OPTIONS}
+              value={String(quietHours)}
+              disabled={busy}
+              onChange={(value) => {
+                const hours = QUIET_HOURS.find((each) => String(each) === value);
+                if (hours !== undefined) void change(() => source.quiet(hours));
+              }}
+            />
+            <p className="muted">
+              {quietHours === 0
+                ? "Your phone rings each time, also when the same machine comes and goes all day."
+                : `A machine that comes and goes, or a job that keeps failing, rings your phone once in ${quietHours} ${quietHours === 1 ? "hour" : "hours"}. The next push says how often it happened. If it is still bad then, you get one reminder.`}{" "}
+              Requests that wait for you ring at once. Health and the card always show the state at once.
+            </p>
             {events.length === 0 ? (
               <p className="muted">Nothing needs you.</p>
             ) : (
@@ -446,7 +505,9 @@ function SignOut({ source }: Pick<SettingsPanelProps, "source">) {
   const signOut = async () => {
     setState({ status: "sending" });
     try {
-      setState({ status: "done", result: await source.signOutAll() });
+      const result = await source.signOutAll();
+      forgetDrafts();
+      setState({ status: "done", result });
     } catch (error) {
       setState({ status: "failed", message: messageOf(error) });
     }

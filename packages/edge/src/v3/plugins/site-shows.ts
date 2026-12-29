@@ -2,8 +2,10 @@
 // or address a hook calls, and what starts by itself stand on the first screen. A call that changes a site shows what
 // differs (`differenceOf`). Limits and storage details of a new feature stand in Details.
 import {
+  noDayLimit,
   Said,
   addressText,
+  canonicalJson,
   deciding,
   fieldsOf,
   hiddenText,
@@ -19,8 +21,11 @@ import {
   sorted,
   spanText,
   targetOf,
+  visitorLimitsOf,
+  visitorLimitsSaid,
   type InputLine,
   type AskNames,
+  type VisitorLimits,
 } from "@kitshn/core";
 import {
   DEFAULT_HOOK_BODY_BYTES,
@@ -29,6 +34,7 @@ import {
   DEFAULT_PUBLIC_RATE_LIMIT,
   MAX_BODY_BYTES,
   envelopeOf,
+  hasActiveFeatures,
   queryLevel,
   rulesOf,
   MACHINE_VISITORS,
@@ -46,7 +52,14 @@ import {
   type RateLimit,
   type UploadsConfig,
 } from "@kitshn/core/active-site";
-import { buttonName, hookName, keptOf, siteEntries, webhookName } from "../kernel/site-standing.ts";
+import {
+  buttonName,
+  hookName,
+  keptOf,
+  leftOutText,
+  siteEntries,
+  webhookName,
+} from "../kernel/site-standing.ts";
 import { valuesText } from "../kernel/things.ts";
 import { differenceOf, part, stays, type Kind, type Part } from "./entry-shows.ts";
 
@@ -151,7 +164,7 @@ const hooks: Kind<HookConfig> = {
     ],
     rateLimit: limit(
       said`Calls of one visitor at most`,
-      said`${rate(DEFAULT_PUBLIC_RATE_LIMIT)} while Everyone may use the app`,
+      said`the limits of visitors, and ${rate(DEFAULT_PUBLIC_RATE_LIMIT)} for a Member while Everyone may use the app`,
     ),
     maxBodyBytes: size(said`Data at most`, ({ maxBodyBytes = DEFAULT_HOOK_BODY_BYTES }) => maxBodyBytes),
     turnstile: [
@@ -556,7 +569,24 @@ const FEATURES: { readonly [K in keyof ActiveConfig]-?: Feature<K> } = {
           ],
           same: [],
         },
+  leftOut: (before, after, names) => {
+    const all = leftOutText(after, (id) => names.card(id));
+    return all.length === 0 || canonicalJson(before) === canonicalJson(after)
+      ? { lines: [], same: [] }
+      : { lines: [deciding(said`Left out in previews: ${all}`)], same: [] };
+  },
+  visitorLimits: (before = {}, after = {}) => {
+    const [was, is] = [before, after].map((visitorLimits) => visitorLimitsOf({ visitorLimits }));
+    return canonicalJson(was) === canonicalJson(is)
+      ? { lines: [], same: Object.keys(after).length === 0 ? [] : [said`the limits of visitors`] }
+      : { lines: [limitsLine(is!, was)], same: [] };
+  },
 };
+/** How much visitors can write now, and before. */
+const limitsLine = (is: VisitorLimits, was?: VisitorLimits) =>
+  opens(
+    said`${visitorLimitsSaid(is)}${is.perDay === false ? said` ${noDayLimit}` : said``}${was ? said` Before: ${visitorLimitsSaid(was)}` : said``}`,
+  );
 
 /** The features as kitshn stores them (`siteGrants`): each entry with whoever sends the call, or as it was. */
 function stored(before: ActiveConfig, active: ActiveConfig, by: string): ActiveConfig {
@@ -590,10 +620,20 @@ export function featureChanges(
   const before = names.features(cardId);
   const after = active === undefined ? before : stored(before, active, names.caller());
   const { lines, same } = changesOf(before, after, names);
+  // They hold from the first feature on, also when nobody set them.
+  if (!hasActiveFeatures(before) && hasActiveFeatures(after) && names.uses(cardId)) {
+    const now = visitorLimitsOf(after);
+    if (canonicalJson(now) === canonicalJson(visitorLimitsOf(before))) lines.push(limitsLine(now));
+  }
   if (after.uploads?.enabled === true) {
     const { maxTotalBytes } = after.uploads;
     const { create } = uploadRulesOf(after.uploads);
     lines.push(...newStarts({ uploads: { cardId, create, maxTotalBytes } }, names));
+  }
+  const collections = Object.entries(after.collections ?? {});
+  if (collections.length > 0) {
+    const create = Object.fromEntries(collections.map(([name, each]) => [name, rulesOf(each).create]));
+    lines.push(...newStarts({ rows: { cardId, create } }, names));
   }
   // The page of a first deploy says it too, before anybody knows the features.
   if (!visitorsReachKitshn(before) && visitorsReachKitshn(after) && names.onMachine(cardId))

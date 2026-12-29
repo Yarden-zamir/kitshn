@@ -7,12 +7,16 @@ import {
   MAX_KEYS_PER_SCOPE,
   MAX_QUERY_ROWS,
   MAX_ROWS_PER_COLLECTION,
+  MAX_VALUE_BYTES,
+  MAX_VALUE_DEPTH,
   PatchDepthError,
   compileQuery,
+  depthProblem,
   encodeValue,
   importProblem,
   meets,
   mergePatch,
+  nestsDeeper,
   personalScope,
   receives,
   rowData,
@@ -53,7 +57,7 @@ import {
 } from "@kitshn/core/active-site";
 import { compoundFilter, syncIndexes } from "./site-indexes.ts";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { VISITOR_ID, canonicalJson } from "@kitshn/core/client";
 import { utcDay } from "@kitshn/core/usage";
 import { RECEIPT_SCHEMAS, actorKey, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
@@ -162,10 +166,38 @@ export const DATA_SCHEMAS = [
     BEGIN SELECT RAISE(ABORT,'A row still references this upload'); END`,
   // `access/signed-in`: the one day counter. It must outlive the object, unlike the rate windows. The name keeps it from
   // the SQL of a named query, as the staging table. `people` (see `#open`) holds the writes of each caller in the same
-  // row, so the share of a person costs no row of its own.
+  // row, so the share of a person costs no row of its own. Whoever did not sign in stands there as `dayName`.
   "CREATE TABLE IF NOT EXISTS site_receipts_signed_in (id INTEGER PRIMARY KEY CHECK(id = 1), day TEXT NOT NULL, writes INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
+  // The values that `flatten` looks for. Any other value has no entry, so a write costs nothing more.
+  "CREATE INDEX IF NOT EXISTS site_deep_rows ON rows (id) WHERE NOT json_valid(data_json)",
+  "CREATE INDEX IF NOT EXISTS site_deep_kv ON kv (key) WHERE NOT json_valid(value_json)",
 ] as const;
+
+/** So many values one run of `flatten` changes. */
+const FLATTEN_PART = 250;
+
+/**
+ * The JSON text of a value, with each part that stands below `MAX_VALUE_DEPTH` as the text of its JSON. Nothing else of
+ * the value changes, also where the text of the whole gets larger than a value may be.
+ */
+function flatJson(value: Json): string {
+  const flat = (cut?: number) => {
+    const part = (each: Json, left: number): Json => {
+      if (typeof each !== "object" || each === null) return each;
+      if (left === 0) return JSON.stringify(each).slice(0, cut);
+      return Array.isArray(each)
+        ? each.map((one: Json) => part(one, left - 1))
+        : Object.fromEntries(Object.entries(each).map(([name, one]) => [name, part(one as Json, left - 1)]));
+    };
+    return JSON.stringify(part(value, MAX_VALUE_DEPTH));
+  };
+  const fits = (json: string) => UTF8.encode(json).byteLength <= MAX_VALUE_BYTES;
+  const whole = flat();
+  if (fits(whole)) return whole;
+  const short = flat(1000);
+  return fits(short) ? short : whole;
+}
 
 const MAX_PENDING_UPLOADS = 32;
 /**
@@ -181,6 +213,20 @@ const MAX_STAGED_PER_VISITOR = 4;
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 /** How far ahead of the clock a burst of new rows may date itself (`#createdAt`). */
 const MAX_CREATED_AHEAD_MS = 1000;
+/**
+ * The visitors of one day that a Site counts one by one. Each counted write reads and writes their row again, which this
+ * keeps below 300 KB (`v3-visitor-limits.test.ts`), whatever `perDay` is.
+ */
+export const MAX_DAY_VISITORS = 5_000;
+/**
+ * The name of a visitor in the counter of a day. The ID of a login names nobody already. An address becomes a hash, and
+ * the next day has another secret, so nobody can follow it from day to day.
+ */
+const dayName = (visitor: string, secret: string) =>
+  VISITOR_ID.test(visitor)
+    ? visitor
+    : `ip-${createHmac("sha256", secret).update(visitor).digest("base64url").slice(0, 16)}`;
+
 /** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
 const MAX_RATE_WINDOWS = 10_000;
 /** Abuse caps of the live sockets of one site: in all, per principal, and anonymous. */
@@ -313,6 +359,8 @@ export interface SiteVisitors {
   readonly blocked: readonly SiteVisitor[];
   /** There are more than `visitors` holds. */
   readonly more: boolean;
+  /** The writes of this UTC day by all of them, also by people without a login. */
+  readonly today: number;
 }
 
 export class SiteData {
@@ -323,6 +371,7 @@ export class SiteData {
   /** The last attachment answer of each polled upload, keyed by the connection's change count. */
   readonly #attachments = new Map<string, { changes: number; answer: "attached" | "unattached" }>();
   #policy: ShapeChange | null = null;
+  #deep = true;
 
   readonly sql: SiteSql;
   /** Open live sockets at the time of each event. */
@@ -356,6 +405,10 @@ export class SiteData {
       !this.sql.all("PRAGMA table_info(site_receipts_signed_in)").some((field) => field["name"] === "people")
     )
       this.sql.all("ALTER TABLE site_receipts_signed_in ADD COLUMN people TEXT NOT NULL DEFAULT '{}'");
+    if (
+      !this.sql.all("PRAGMA table_info(site_receipts_signed_in)").some((field) => field["name"] === "secret")
+    )
+      this.sql.all("ALTER TABLE site_receipts_signed_in ADD COLUMN secret TEXT");
     // K-414: a call queued before the body kind was kept has none, so it is sent as `raw`.
     if (!this.sql.all("PRAGMA table_info(hook_deliveries)").some((field) => field["name"] === "envelope"))
       this.sql.all("ALTER TABLE hook_deliveries ADD COLUMN envelope TEXT");
@@ -372,6 +425,67 @@ export class SiteData {
           `CREATE TRIGGER IF NOT EXISTS site_${table}_revision_${event.split(" ")[0]} AFTER ${event} ON ${table} WHEN ${condition} BEGIN UPDATE ${table} SET revision='r'||lower(hex(randomblob(16))) WHERE rowid=NEW.rowid; END`,
         );
     }
+  }
+
+  /**
+   * Values from before `MAX_VALUE_DEPTH`: the deep part of one becomes text, and its owner reads or deletes it as any
+   * other. It takes `FLATTEN_PART` of them at a time, so a start ends however many there are. Whether more are left.
+   */
+  flatten(): boolean {
+    let found = 0;
+    let done = 0;
+    this.sql.transaction(() => {
+      for (const [table, column] of [
+        ["rows", "data_json"],
+        ["kv", "value_json"],
+      ] as const) {
+        // The numbers first, in one read: each changed value leaves this index.
+        const deep = this.sql.all<{ at: number }>(
+          `SELECT rowid AS at FROM ${table} INDEXED BY site_deep_${table} WHERE NOT json_valid(${column}) LIMIT ?`,
+          FLATTEN_PART - found,
+        );
+        found += deep.length;
+        for (const { at } of deep)
+          try {
+            this.#flattenOne(table, column, at);
+            done++;
+          } catch (error) {
+            // The Site opens anyway.
+            console.error(`v3 site: a value of ${table} stays as it was`, error);
+          }
+      }
+    });
+    // Without progress another part would only fail again. The next start tries once more.
+    return (this.#deep = found === FLATTEN_PART && done > 0);
+  }
+  /** Whether `flatten` has more to do, or did not run yet. The owner of the database starts it. */
+  get deep(): boolean {
+    return this.#deep;
+  }
+  #flattenOne(table: string, column: string, at: number) {
+    const [found] = this.sql.all<{ json: string }>(
+      `SELECT ${column} AS json FROM ${table} WHERE rowid=?`,
+      at,
+    );
+    const json = flatJson(JSON.parse(found!.json) as Json);
+    const save = () =>
+      this.sql.all(`UPDATE ${table} SET ${column}=?, version=version+1 WHERE rowid=?`, json, at);
+    try {
+      save();
+    } catch {
+      this.#dropFieldIndexes();
+      save();
+    }
+  }
+
+  /** An index is made again at its next use, and a compound one at the next configuration. */
+  #dropFieldIndexes() {
+    this.#indexed.clear();
+    for (const { name } of this.sql.all<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='rows'
+        AND (name GLOB 'site_compound_*' OR (name GLOB 'idx_rows_*' AND name<>'idx_rows_col_created'))`,
+    ))
+      this.sql.all("DROP INDEX " + name);
   }
 
   // ── KV ────────────────────────────────────────────────────────────────────
@@ -416,6 +530,8 @@ export class SiteData {
           message: `This scope already holds the maximum of ${MAX_KEYS_PER_SCOPE} keys.`,
         };
     }
+    if (change.kind === "patch" && nestsDeeper(change.patch, MAX_VALUE_DEPTH))
+      return { ok: false, reason: "invalid", message: depthProblem() };
     let value: Json;
     try {
       value = change.kind === "put" ? change.value : mergePatch(current?.value, change.patch);
@@ -423,8 +539,9 @@ export class SiteData {
       if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
       throw error;
     }
-    const encoded = encodeValue(value);
-    if ("problem" in encoded) return { ok: false, reason: "too-large", message: encoded.problem };
+    // What a patch brings keeps its level, so a deeper part was there before and stays.
+    const encoded = encodeValue(value, change.kind === "patch" ? Infinity : undefined);
+    if ("problem" in encoded) return { ok: false, reason: encoded.reason, message: encoded.problem };
     const entry = {
       revision: revision(),
       value,
@@ -557,7 +674,7 @@ export class SiteData {
       for (const stored of this.sql.iterate("SELECT data_json FROM rows WHERE collection = ?", collection)) {
         const data = stored["data_json"];
         if (typeof data !== "string") return `An existing row in ${collection} has no JSON text.`;
-        const checked = rowData(JSON.parse(data), shape);
+        const checked = rowData(JSON.parse(data), shape, Infinity);
         const problem = "problem" in checked ? checked.problem : null;
         if (problem) return `An existing row in ${collection} does not match. ${problem}`;
       }
@@ -846,6 +963,8 @@ export class SiteData {
       );
       return { ok: true, row: null };
     }
+    if (nestsDeeper(change.patch, MAX_VALUE_DEPTH))
+      return { ok: false, reason: "invalid", message: depthProblem() };
     let value: Json;
     try {
       value = mergePatch(current.data, change.patch);
@@ -853,7 +972,7 @@ export class SiteData {
       if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
       throw error;
     }
-    const data = rowData(value, write.shape);
+    const data = rowData(value, write.shape, Infinity);
     if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
     const invalid = this.#shapeProblem(collection, data.data);
     if (invalid) return { ok: false, reason: "invalid", message: invalid };
@@ -1249,8 +1368,8 @@ export class SiteData {
   }
 
   /** Replaces the KV keys and the rows that the snapshot holds, all or nothing. Open pages read again. */
-  importSite(snapshot: SiteImport): { readonly problem: string } | null {
-    const problem = importProblem(snapshot);
+  importSite(snapshot: SiteImport, depth?: number): { readonly problem: string } | null {
+    const problem = importProblem(snapshot, depth);
     if (problem !== null) return { problem };
     for (const row of snapshot.rows ?? []) {
       const problem = this.#shapeProblem(row.collection, row.data);
@@ -1316,36 +1435,37 @@ export class SiteData {
   }
 
   /** The writes of this UTC day by callers with no Member, in all and of each of them. */
-  #signedInDay() {
+  #visitorDay() {
     const day = utcDay(Date.now());
-    const [row] = this.sql.all<{ writes: number; people: string }>(
-      "SELECT writes, people FROM site_receipts_signed_in WHERE id = 1 AND day = ?",
+    const [row] = this.sql.all<{ writes: number; people: string; secret: string | null }>(
+      "SELECT writes, people, secret FROM site_receipts_signed_in WHERE id = 1 AND day = ?",
       day,
     );
-    // At most one entry for each write of the day.
     const people = JSON.parse(row?.people ?? "{}") as Record<string, number>;
-    return { day, writes: row?.writes ?? 0, people };
+    return { day, writes: row?.writes ?? 0, people, secret: row?.secret ?? null };
   }
 
-  signedInDayFull(max: number, person?: { readonly id: string; readonly max: number }): boolean | "person" {
-    const { writes, people } = this.#signedInDay();
-    if (writes >= max) return true;
-    return person !== undefined && (people[person.id] ?? 0) >= person.max ? "person" : false;
+  visitorDay(visitor: string): { writes: number; own: number } {
+    const { writes, people, secret } = this.#visitorDay();
+    return { writes, own: people[dayName(visitor, secret ?? "")] ?? 0 };
   }
 
-  /** Past the limit it changes no row. */
-  countSignedInWrite(max: number, person?: string): boolean {
-    const { day, writes, people } = this.#signedInDay();
-    if (writes >= max) return false;
-    if (person !== undefined) people[person] = (people[person] ?? 0) + 1;
+  countVisitorWrite(visitor: string): void {
+    const { day, writes, people, secret: known } = this.#visitorDay();
+    const secret = known ?? randomBytes(16).toString("base64url");
+    const name = dayName(visitor, secret);
+    // Past the limit a new visitor counts for the whole Site only, so the row stays small.
+    if (name in people || Object.keys(people).length < MAX_DAY_VISITORS)
+      people[name] = (people[name] ?? 0) + 1;
     this.sql.all(
-      `INSERT INTO site_receipts_signed_in (id, day, writes, people) VALUES (1, ?, ?, ?)
-        ON CONFLICT (id) DO UPDATE SET day = excluded.day, writes = excluded.writes, people = excluded.people`,
+      `INSERT INTO site_receipts_signed_in (id, day, writes, people, secret) VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET day = excluded.day, writes = excluded.writes, people = excluded.people,
+          secret = excluded.secret`,
       day,
       writes + 1,
       JSON.stringify(people),
+      secret,
     );
-    return true;
   }
 
   /**
@@ -1367,7 +1487,8 @@ export class SiteData {
         `SELECT created_by AS id, COUNT(*) AS n FROM ${table} WHERE created_by GLOB 'visitor-*' GROUP BY created_by`,
       ))
         of(id)[field] = n;
-    for (const [id, n] of Object.entries(this.#signedInDay().people)) of(id).today = n;
+    const day = this.#visitorDay();
+    for (const [id, n] of Object.entries(day.people)) if (VISITOR_ID.test(id)) of(id).today = n;
     const kept = blocked.map(of);
     const shut = new Set(blocked);
     const weight = (each: SiteVisitor) => each.rows + each.files + each.today;
@@ -1375,7 +1496,7 @@ export class SiteData {
       // An import can bring any author, also an address.
       .filter(({ id }) => VISITOR_ID.test(id) && !shut.has(id))
       .sort((a, b) => weight(b) - weight(a) || (a.id < b.id ? -1 : 1));
-    return { visitors: open.slice(0, limit), blocked: kept, more: open.length > limit };
+    return { visitors: open.slice(0, limit), blocked: kept, more: open.length > limit, today: day.writes };
   }
 
   #startWindow(key: string, now: number, ms: number): void {
@@ -1564,10 +1685,9 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   abstract readonly live: ActiveSiteBackend["live"];
   read = async (scope: string, key: string) => this.data.read(scope, key);
   write: ActiveSiteBackend["write"] = async (write) => this.data.write(write);
-  countSignedInWrite: ActiveSiteBackend["countSignedInWrite"] = async (max, person) =>
-    this.data.countSignedInWrite(max, person);
-  signedInDayFull: ActiveSiteBackend["signedInDayFull"] = async (max, person) =>
-    this.data.signedInDayFull(max, person);
+  visitorDay: ActiveSiteBackend["visitorDay"] = async (visitor) => this.data.visitorDay(visitor);
+  countVisitorWrite: ActiveSiteBackend["countVisitorWrite"] = async (visitor) =>
+    this.data.countVisitorWrite(visitor);
   rateLimit: ActiveSiteBackend["rateLimit"] = async (buckets, windowSec) =>
     this.data.rateLimit(buckets, windowSec);
   getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.data.getRow(collection, id);

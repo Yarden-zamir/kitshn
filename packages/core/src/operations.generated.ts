@@ -35,6 +35,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       } | null;
       readonly append?: {
@@ -67,6 +68,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       };
       readonly again?: string;
@@ -95,7 +97,7 @@ export type AdapterOperations = {
           readonly people: number;
           readonly ended: {
             readonly at: number;
-            readonly why: "pause" | "share" | "end" | "copy";
+            readonly why: "pause" | "off" | "share" | "end" | "copy";
             readonly by?: string;
           } | null;
         } | null;
@@ -229,6 +231,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -515,6 +518,7 @@ export type AdapterOperations = {
           readonly mode: "queue" | "cancel-previous" | "drop";
           readonly limit?: number;
           readonly key?: string;
+          readonly perMachine?: number;
         };
         readonly debounce?: { readonly key?: string; readonly period: number };
         readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -542,7 +546,65 @@ export type AdapterOperations = {
               readonly input: { readonly [x: string]: Schema.Json };
             };
       }>;
+      readonly builds?: globalThis.ReadonlyArray<{
+        readonly on:
+          | "place.login"
+          | "place.wake"
+          | "place.boot"
+          | "job.ended"
+          | "service.crashed"
+          | "github.pushed"
+          | "github.pr_synced"
+          | "github.tagged"
+          | "site.submitted"
+          | "site.uploaded"
+          | "app.event"
+          | "action.failed"
+          | "action.recovered"
+          | "value.expiring"
+          | "value.expired";
+        readonly runOn?:
+          string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
+        readonly concurrency?: {
+          readonly mode: "queue" | "cancel-previous" | "drop";
+          readonly limit?: number;
+          readonly key?: string;
+          readonly perMachine?: number;
+        };
+        readonly debounce?: { readonly key?: string; readonly period: number };
+        readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
+        readonly retry?: { readonly maxAttempts?: number };
+        readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
+        readonly catchUp?: boolean;
+        readonly startTimeout?: number;
+        readonly timeout?: number;
+        readonly offline?: boolean;
+        readonly files?: globalThis.ReadonlyArray<string>;
+        readonly prerelease?: boolean;
+        readonly notify?: "on-fail" | "always" | "never";
+        readonly fallback?: string;
+        readonly secrets?: true | globalThis.ReadonlyArray<string>;
+        readonly where: {
+          readonly subject?: string | { readonly room: string };
+          readonly match?: { readonly [x: string]: string | number | boolean | null };
+        };
+        readonly handler:
+          | { readonly kind: "command"; readonly run: string }
+          | { readonly kind: "recipe"; readonly export: string }
+          | {
+              readonly kind: "op";
+              readonly op: string;
+              readonly input: { readonly [x: string]: Schema.Json };
+            };
+      }>;
+      readonly buttons?: boolean;
+      readonly commands?: globalThis.ReadonlyArray<string>;
       readonly unlimitedUploads?: boolean;
+      readonly visitorLimits?: {
+        readonly perMinute: false | number;
+        readonly perDay: false | number;
+        readonly perVisitorPerDay: false | number;
+      };
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
       readonly existingPlace?: string;
@@ -683,6 +745,7 @@ export type AdapterOperations = {
           readonly grantedBy?: string;
           readonly webhookNonce?: string;
           readonly approval?: string;
+          readonly ofApp?: true;
         };
       };
       readonly subscriptions?: {
@@ -727,6 +790,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -771,6 +835,7 @@ export type AdapterOperations = {
           };
           readonly machine: string;
           readonly stopped?: globalThis.ReadonlyArray<string>;
+          readonly leftOut?: "once";
         }
       | { readonly running: { readonly since: number; readonly jobId?: string } };
   };
@@ -1218,6 +1283,10 @@ export type AdapterOperations = {
           }>;
         };
   };
+  readonly "diagnostics.set_plan": {
+    readonly input: { readonly plan: "free" | "paid" };
+    readonly output: { readonly plan: "free" | "paid" };
+  };
   readonly "files.delete": {
     readonly input: { readonly cardId: string; readonly path: string | null };
     readonly output: {};
@@ -1330,6 +1399,7 @@ export type AdapterOperations = {
         readonly message: string;
         readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
+      readonly offEnds: globalThis.ReadonlyArray<string>;
       readonly suspendedWires: number;
     };
   };
@@ -1352,6 +1422,7 @@ export type AdapterOperations = {
         readonly message: string;
         readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
+      readonly offEnds: globalThis.ReadonlyArray<string>;
       readonly suspendedWires: number;
     };
   };
@@ -1360,6 +1431,80 @@ export type AdapterOperations = {
     readonly output: { readonly online: boolean };
   };
   readonly "localhost.stop": { readonly input: { readonly cardId: string }; readonly output: null };
+  readonly "oauth.deny": {
+    readonly input: { readonly requestId: string };
+    readonly output: { readonly returnUrl: string };
+  };
+  readonly "oauth.disconnect": {
+    readonly input: { readonly memberId: string };
+    readonly output: { readonly changeId: string };
+  };
+  readonly "oauth.grant": {
+    readonly input: {
+      readonly requestId: string;
+      readonly cardIds: globalThis.ReadonlyArray<string>;
+      readonly mode: "see" | "ask";
+      readonly days: 1 | 7 | 30;
+    };
+    readonly output: { readonly returnUrl: string };
+  };
+  readonly "oauth.list": {
+    readonly input: {};
+    readonly output: {
+      readonly enabled: boolean;
+      readonly canSwitch: boolean;
+      readonly address: string | null;
+      readonly waits: string | null;
+      readonly apps: globalThis.ReadonlyArray<{
+        readonly memberId: string;
+        readonly name: string;
+        readonly host: string | null;
+        readonly connectedBy: string;
+        readonly cards: number;
+        readonly rooms: number;
+        readonly since: number;
+        readonly endsAt: number;
+        readonly lastUsedAt: number | null;
+        readonly ended: string | null;
+      }>;
+    };
+  };
+  readonly "oauth.review": {
+    readonly input: { readonly requestId: string };
+    readonly output: {
+      readonly requestId: string;
+      readonly state: "pending" | "approved" | "denied" | "expired";
+      readonly clientName: string;
+      readonly returnHost: string;
+      readonly thisComputer: boolean;
+      readonly paused: boolean;
+      readonly expiresAt: number;
+      readonly cards: globalThis.ReadonlyArray<{
+        readonly cardId: string;
+        readonly name: string;
+        readonly roomName: string;
+        readonly days: {
+          readonly see: globalThis.ReadonlyArray<1 | 7 | 30>;
+          readonly ask: globalThis.ReadonlyArray<1 | 7 | 30>;
+        };
+        readonly others: boolean;
+      }>;
+      readonly everyoneSees: number;
+      readonly person: { readonly name: string; readonly address: string };
+      readonly keeps: {
+        readonly names: globalThis.ReadonlyArray<string>;
+        readonly more: number;
+        readonly until: number | null;
+        readonly asks: boolean;
+        readonly ended: "twice" | "over" | null;
+      } | null;
+      readonly namesake: string | null;
+    };
+  };
+  readonly "oauth.set": {
+    readonly input: { readonly enabled: boolean };
+    readonly output: { readonly enabled: boolean };
+  };
   readonly "plugins.list": {
     readonly input: {};
     readonly output: {
@@ -1664,6 +1809,11 @@ export type AdapterOperations = {
             };
           };
           readonly contact?: string;
+          readonly visitorLimits?: {
+            readonly perMinute?: false | number;
+            readonly perDay?: false | number;
+            readonly perVisitorPerDay?: false | number;
+          };
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -1802,6 +1952,11 @@ export type AdapterOperations = {
             };
           };
           readonly contact?: string;
+          readonly visitorLimits?: {
+            readonly perMinute?: false | number;
+            readonly perDay?: false | number;
+            readonly perVisitorPerDay?: false | number;
+          };
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -1940,6 +2095,11 @@ export type AdapterOperations = {
             };
           };
           readonly contact?: string;
+          readonly visitorLimits?: {
+            readonly perMinute?: false | number;
+            readonly perDay?: false | number;
+            readonly perVisitorPerDay?: false | number;
+          };
         };
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
@@ -1988,6 +2148,7 @@ export type AdapterOperations = {
             readonly mode: "queue" | "cancel-previous" | "drop";
             readonly limit?: number;
             readonly key?: string;
+            readonly perMachine?: number;
           };
           readonly debounce?: { readonly key?: string; readonly period: number };
           readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
@@ -2203,7 +2364,7 @@ export type AdapterOperations = {
           readonly people: number;
           readonly ended: {
             readonly at: number;
-            readonly why: "pause" | "share" | "end" | "copy";
+            readonly why: "pause" | "off" | "share" | "end" | "copy";
             readonly by?: string;
           } | null;
         };
@@ -2330,6 +2491,11 @@ export type AdapterOperations = {
           };
         };
         readonly contact?: string;
+        readonly visitorLimits?: {
+          readonly perMinute?: false | number;
+          readonly perDay?: false | number;
+          readonly perVisitorPerDay?: false | number;
+        };
       };
       readonly again?: string;
     };
@@ -2654,6 +2820,7 @@ export type AdapterOperations = {
         readonly at: number;
       }>;
       readonly more: boolean;
+      readonly today: number | null;
     };
   };
   readonly "ssh-agent.identities": {
@@ -3159,6 +3326,7 @@ export type AdapterOperations = {
             | "above-caller"
             | "no-approver"
             | "invalid-wire"
+            | "invalid-approver"
             | "invalid-expiry"
             | "stale"
             | "owner-lockout"
@@ -3998,6 +4166,7 @@ export type AdapterOperations = {
         | "above-caller"
         | "no-approver"
         | "invalid-wire"
+        | "invalid-approver"
         | "invalid-expiry"
         | "stale"
         | "owner-lockout"

@@ -347,7 +347,8 @@ export function CapabilityPicker({
               />
               <p>
                 Kitshn will verify this repository with GitHub and use its ID for deployment identity. Linking
-                requires control of this card and the top Room.
+                requires control of this card and the top Room. Its default branch then deploys. You can
+                change that on this card afterwards.
               </p>
             </>
           ) : vault ? (

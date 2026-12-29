@@ -41,13 +41,14 @@ function verifyAdvice({ devices, passkey }: CannotVerify): string {
   return add ?? (edit ? edit[0]!.toUpperCase() + edit.slice(1) : "Choose another way to verify.");
 }
 
-type Closed = "denied" | "cancelled" | "stale" | "paused" | "expired" | "consumed";
+type Closed = "denied" | "cancelled" | "stale" | "paused" | "off" | "expired" | "consumed";
 const CLOSED: Record<Closed, string> = {
   denied: "Somebody denied this request.",
   cancelled: "This request was cancelled.",
   stale: "Something that this request decides on changed, so nobody can approve it any more.",
   paused:
     "This request ended with a Pause, and nothing ran. Whoever asked can ask again once kitshn goes on.",
+  off: "Somebody turned combined approvals off, and that ended this request.",
   expired: "This request expired.",
   consumed: "This request already ran.",
 };
@@ -55,6 +56,14 @@ const CLOSED: Record<Closed, string> = {
 /** One that never was, one that the reader does not see and one that kitshn deleted all read the same. */
 export const NO_REQUEST =
   "kitshn knows no such request, or you can't see it. It keeps requests for 90 days, so an older one is gone.";
+/**
+ * For each caller, whoever decides them. A request that is there already is no new one. What a page asks for its visitor
+ * counts apart, for each page, and so does a Pause: nobody runs out of their own requests by the others.
+ */
+export const NEW_REQUESTS_AN_HOUR = 60;
+export const NEW_PAUSES_AN_HOUR = 10;
+/** The open requests that one page made for one visitor. They take none of the visitor's own places. */
+export const OPEN_FOR_A_PAGE = 5;
 
 const REASONS = {
   hidden: says("This depends on access that you can't see.", "Ask an owner of this kitshn."),
@@ -94,9 +103,40 @@ const REASONS = {
     "Try again. If it repeats, trust the device again.",
   ),
   "verification-expired": says("This verification took too long, or it was used already.", "Start it again."),
+  // One that does not say its version can be Kitshn Desktop, which shows the command.
+  "old-program": own<{ readonly link: string; readonly unnamed: boolean }>(({ link, unnamed }) => ({
+    message: unnamed
+      ? "This program is too old to approve a command."
+      : "This version of kitshn does not show the whole command that this request is about.",
+    next: `Update ${unnamed ? "Kitshn Desktop or kitshn" : "kitshn"} on this computer, or open ${link} in your browser.`,
+  })),
   "method-not-allowed": says("This share doesn't accept that way to verify.", "Choose another way."),
   "this-login": says("This request comes from the login that you use now.", "Sign out here instead."),
   "session-gone": says("That login has ended already.", null),
+  "asked-too-often": own<{ readonly until: number; readonly by: "you" | "pause" | "page" }>(
+    ({ until, by }) => {
+      // The next whole minute, so that it is true then.
+      const time = `${new Date(Math.ceil(until / 60_000) * 60_000).toISOString().slice(11, 16)} UTC`;
+      if (by === "page")
+        return {
+          message: `This page made ${NEW_REQUESTS_AN_HOUR} new requests as you in the last hour, and kitshn takes no more than that from it.`,
+          next: `Press again after ${time}. Your own requests do not count here.`,
+        };
+      return by === "pause"
+        ? {
+            message: `You made ${NEW_PAUSES_AN_HOUR} new requests for a Pause in the last hour, and kitshn takes no more than that.`,
+            next: `Ask again after ${time}.`,
+          }
+        : {
+            message: `You made ${NEW_REQUESTS_AN_HOUR} new requests in the last hour, and kitshn takes no more than that.`,
+            next: `Ask again after ${time}. You can still ask for a Pause.`,
+          };
+    },
+  ),
+  "page-asked-enough": says(
+    `This page already has ${OPEN_FOR_A_PAGE} open requests as you, and kitshn takes no more than that from it.`,
+    "Take one of them back, or wait for an answer. Your own requests do not count here.",
+  ),
   "too-many-requests": says("Too many requests are open.", "Answer or cancel some, then try again."),
   "request-gone": says(NO_REQUEST, "Go back to the Inbox."),
   "request-changed": says("This request changed.", "Look at it again before you answer."),
@@ -213,6 +253,31 @@ const REASONS = {
     message: `You hold a share here, but with its requirements kitshn refuses ${what}: ${why}. Nobody was asked.`,
     next: "Ask an owner for a share that needs one approval or none.",
   })),
+  "nothing-to-look-at": says(
+    "A look at this card does not open that, so nobody was asked.",
+    "Ask an owner for a share that needs no approval.",
+  ),
+  "look-by-button": says(
+    "A button of a page cannot ask for a look at this, so nobody was asked.",
+    "Do the same on the map of kitshn.",
+  ),
+  "no-live-logs": says(
+    "Nobody can be asked for the live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.",
+    "Ask for a look at it instead. That opens its older lines for an hour.",
+  ),
+  "no-login-to-verify": own<{ readonly from: "browser" | "button" | "program" }>(({ from }) => ({
+    message: {
+      browser:
+        "This browser has no login of kitshn yet, and this needs an approval and your passkey together.",
+      button: "This needs an approval and your passkey together, and a button of a page cannot ask for both.",
+      program: "This program has no login of kitshn, and this needs an approval and your passkey together.",
+    }[from].concat(" Nobody was asked."),
+    next: {
+      browser: "Open the Inbox on the map, then try again.",
+      button: "Do the same on the map of kitshn.",
+      program: "Update kitshn on this computer, then run kitshn login.",
+    }[from],
+  })),
   "share-asks-to-verify": says(
     "Your share here asks for a passkey, which only a person can give.",
     "Ask an owner for a share that needs only approvals, or none.",
@@ -244,6 +309,11 @@ const REASONS = {
   "more-than-you-hold": says(
     "You can't give more access than you have.",
     "Lower the level, or keep the conditions of your own share.",
+  ),
+  "gives-more-than-held": says("You can't give more access than you have.", "An owner can make this change."),
+  "approvers-hold-less": says(
+    "The people who approve this do not have all of the access that you want to give, so nobody was asked.",
+    "Ask for less, or ask an owner to share this.",
   ),
   "cannot-verify-here": says(
     "Your own share here asks you to verify, and this call can't do that.",

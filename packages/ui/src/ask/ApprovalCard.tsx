@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
-import { refusalText, type CardId } from "@kitshn/core/client";
+import { refusalText, runText, type CardId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Icon } from "../primitives/Icons.tsx";
@@ -18,6 +18,7 @@ import {
   undoable,
   type Must,
 } from "./consequences.ts";
+import { AppOrigin, EndApp } from "./AskingApp.tsx";
 import { Decision, Pill } from "./Decision.tsx";
 import { shareParts } from "./share-parts.tsx";
 import {
@@ -29,7 +30,6 @@ import {
   effectiveChoice,
   initialChoice,
   runNeedsYou,
-  runText,
   statusAt,
   targetName,
   wirePreview,
@@ -329,6 +329,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         : runText(run)}
                   </p>
                 )}
+                {status === "denied" && ask.app?.ends && (
+                  <EndApp memberId={ask.caller.id} name={ask.caller.name} />
+                )}
               </>
             ),
             actions: (revocable || newer || openRun || nextButton) && (
@@ -367,7 +370,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
               and to <Tag>{ask.placeRunsOn}</Tag>
             </>
           )}
-          .{ask.lan && " A LAN app needs one that finished its join."} It shows here at once.
+          .{ask.lan && " A LAN app needs one that finished its join."}
+          {ask.site && " A Site needs a Mac or Linux machine."} It shows here at once.
         </p>
       ) : (
         <PlacePicker
@@ -394,15 +398,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const whole = aboutAll(ask.op, ask.card === null ? ask.room?.id : null);
   const ends = exactEnd(lasts);
   /** The button says all of it. */
-  const nothingToChoose = fixed || ask.oneUse === true || ask.caller.verifier === "everyone";
+  const nothingToChoose = fixed || ask.oneUse === true;
 
   const screen = (parts: DecisionParts) => (
     <Decision
       key={seen.looks}
       arriving={props.arriving === true || seen.looks > 0}
-      who={{ ...ask.caller, open: openCaller }}
+      who={{ ...ask.caller, open: openCaller, ...(ask.app && { about: <AppOrigin app={ask.app} /> }) }}
       title={parts.title ?? <Title op={ask.op}>{sentenceOf(ask).text}</Title>}
       why={ask.intent}
+      whyFrom={ask.app ? ask.caller.name : null}
       pills={
         <>
           {/* The lines name each machine and key. One of them, or its level alone, would say too little and too much. */}

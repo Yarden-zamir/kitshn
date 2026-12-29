@@ -44,9 +44,11 @@ import type { PolicyMap } from "../sharing/map.ts";
 import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./ask-state.ts";
-import { READ_MAP, holdsTopRoom, topRoomGrants } from "./top-room.ts";
+import { READ_MAP, holdsTopRoom } from "./top-room.ts";
+import { shownMembers } from "./shown-members.ts";
 import { pageStatus } from "./public-pages.ts";
 import { pauseModeOf } from "./op.ts";
+import { linkedRepos, showsRepos, type RepoDefaults } from "./repo-settings.ts";
 import { digest } from "../identity/session.ts";
 import { passiveEnvInputs } from "../plugins/stores.ts";
 import { envStoreIds } from "../shared/store-env.ts";
@@ -139,6 +141,13 @@ export function seesTarget(graph: Graph, viewer: MemberId, target: Target, now: 
   const leaves = callerLeaves(graph, viewer);
   return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
+
+/** The cards that name a repository (`linkedRepos`), with whether this Member sees the card, for a text that names cards. */
+export const linkedFor = (graph: Graph, viewer: MemberId, now: number) =>
+  linkedRepos(graph.cards.values()).map((each) => ({
+    ...each,
+    seen: seesTarget(graph, viewer, cardTarget(each.cardId), now),
+  }));
 
 /** Whom this Member sees on the map. */
 export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>
@@ -373,6 +382,19 @@ function looksFor(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number):
   return looks.length > 0 ? { looks } : {};
 }
 
+/** The whole map for a reader of it by `op`, else what the viewer reaches. Each Member as the viewer may see it. */
+export function seenMap(graph: Graph, viewer: MemberId, op: string, now: number) {
+  const seen = holdsTopRoom(graph, viewer, op, now)
+    ? {
+        rooms: [...graph.rooms.values()],
+        cards: [...graph.cards.values()],
+        wires: [...graph.wires.values()],
+        members: [...graph.members.values()],
+      }
+    : visibleGraph(graph, viewer, now);
+  return { ...seen, members: shownMembers(graph, seen.members, viewer, now) };
+}
+
 export function readState(
   sql: SqlStorage,
   graph: Graph,
@@ -380,19 +402,10 @@ export function readState(
   now: number,
   liveOf?: (placeId: CardId) => PlaceLive | null,
   map?: PolicyMap,
+  repos: RepoDefaults = { previewTrust: "same-repo", entries: [] },
 ): V3State {
-  const grants = topRoomGrants(graph, viewer, READ_MAP, now);
-  const admin = grants.length > 0;
-  const { rooms, cards, wires, members } =
-    map?.visible ??
-    (admin
-      ? {
-          rooms: [...graph.rooms.values()],
-          cards: [...graph.cards.values()],
-          wires: [...graph.wires.values()],
-          members: [...graph.members.values()],
-        }
-      : visibleGraph(graph, viewer, now));
+  const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
+  const { rooms, cards, wires, members } = map?.visible ?? seenMap(graph, viewer, READ_MAP, now);
   const shown = new Set(members.map((member) => member.id));
   const pauseMode = pauseModeOf(sql);
   // Known limit: a layout body is opaque grid data that names cards and Rooms, so only a reader of the whole map gets it. Revisit
@@ -404,7 +417,9 @@ export function readState(
       if (body !== null) uiLayout[scope] = body;
     }
   const cardIds = new Set<string>(cards.map((card) => card.id));
-  const shownCards = admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now, cardIds));
+  const shownCards = (admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now, cardIds))).map(
+    showsRepos(() => graph.cards.values(), repos),
+  );
   const liveMachines: Record<string, PlaceLive> = {};
   if (liveOf !== undefined) {
     for (const card of shownCards) {

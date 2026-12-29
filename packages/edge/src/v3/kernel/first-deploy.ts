@@ -93,7 +93,7 @@ export function changedAnswer(
       deploy?.roomId,
       deploy?.missingRoom,
       sorted(suggestedWires(deploy?.wires ?? [])),
-      placeCriteria && { ...placeCriteria, lan: undefined },
+      placeCriteria && { ...placeCriteria, lan: undefined, site: undefined },
     ]);
     if (decided.has(suggestion)) continue;
     const changes = changesOf(spec, first.placeId);
@@ -297,7 +297,7 @@ export function newAppRefusal(
   { placeCriteria, what = "this new app" }: Pick<AskSpec, "placeCriteria"> & { readonly what?: string },
 ): string {
   const why = {
-    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run ${what}. ${addMachineText(placeCriteria?.lan)}`,
+    "no-machine": `no machine of ${DEPLOY_SET_NAME} for runsOn ${runOnText(placeCriteria?.runsOn)} can run ${what}. ${addMachineText(placeCriteria)}`,
     named: `a Wire of this repository names an approver for ${what}, and that approver cannot say yes to everything that it needs. An owner can give the approver what is missing, or remove that Wire.`,
     nobody: `no person here can say yes to everything that ${what} needs. An owner can check who controls the Room kitshn.`,
   }[reason];
@@ -369,11 +369,35 @@ export function newerRequest(sql: SqlStorage, ask: store.Ask): store.Ask | null 
   return row === undefined || row.id === ask.id ? null : store.ask(row);
 }
 
+/** What a request to an owner remembers of its app, so that their no holds for the next push. */
+export interface AskedApp {
+  readonly key: string;
+  readonly asked: string;
+  readonly runId: string;
+  readonly attempt: number;
+}
+const appRequests = "FROM request_parents JOIN request_operation_refs ON parent=id WHERE caller=?";
+const SAID = "json_extract(projection,'$.newApp.key')=? AND json_extract(projection,'$.newApp.asked')=?";
+
+/** `askRefusal` for a request to an owner in the place of a share. */
+export function ownerSaidNo(sql: SqlStorage, caller: MemberId, app: RepoApp): string | null {
+  const [last] = sql
+    .exec<{ closed: string | null }>(
+      `SELECT closed ${appRequests} AND ${SAID} AND (closed IS NULL OR closed IN ('denied','consumed'))
+        ORDER BY expires_at DESC, request_parents.rowid DESC LIMIT 1`,
+      caller,
+      app.key,
+      app.asked,
+    )
+    .toArray();
+  return last?.closed === "denied" && !byHand(sql, app, caller).since ? `Refused: ${NO_HOLDS}` : null;
+}
+
 /**
  * Which attempts of this run somebody started by hand since the app last asked in it: all that kitshn did not start
  * itself after an approval, for this request or another one of the same run. `now`: the attempt that calls is one.
  */
-function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp) {
+function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp, caller?: MemberId) {
   const attempt = run.attempt ?? 1;
   const requests = sql
     .exec<{ app: string | null; attempt: number; started: number | null }>(
@@ -383,6 +407,16 @@ function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp) {
       run.runId,
     )
     .toArray();
+  if (caller)
+    requests.push(
+      ...sql.exec<(typeof requests)[number]>(
+        `SELECT json_extract(projection,'$.newApp.key') AS app, json_extract(projection,'$.newApp.attempt') AS attempt,
+           (SELECT json_extract(restart,'$.attempt') FROM run_restarts WHERE request=id) AS started
+           ${appRequests} AND json_extract(projection,'$.newApp.runId')=?`,
+        caller,
+        run.runId,
+      ),
+    );
   const asked = Math.max(0, ...requests.filter(({ app }) => app === key).map((row) => row.attempt));
   const own = new Set(requests.map((row) => row.started));
   const hand = (each: number) => each > asked && (each === 1 ? dispatched : !own.has(each));
