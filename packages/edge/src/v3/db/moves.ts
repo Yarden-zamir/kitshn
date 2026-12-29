@@ -102,6 +102,8 @@ export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage
 export const META_FATES = {
   pause_mode: "moves",
   "notify_mutes:*": "moves",
+  "notify_quiet_hours:*": "moves",
+  notify_quiet: "never",
   /** "Sign out everybody" also holds after a return: an older login must not work again. */
   signed_out_at: "moves",
   /** Only an "off": an owner wants no app here. */
@@ -198,6 +200,8 @@ export const KV_FATES = {
   "machine-site-ids": "moves",
   /** Whom an owner blocked on which Site. The IDs hold because their key moves too. */
   "site-block": "moves",
+  /** The agents of machines that somebody deleted (`isRemovedAgent`). Such a one gets the access of its group no more. */
+  "removed-agent": "moves",
   "cf-kv": "account",
   /** Until when Cloudflare keeps the data of a Site that moved to a machine. Another account has none. */
   "moved-sites": "account",
@@ -214,6 +218,7 @@ export const KV_FATES = {
   join: "never",
   "device-invites": "never",
   push: "never",
+  /** Until 28 December 2026. A kitshn from before it can still hold one row. */
   "issue-push-cooldown": "never",
   "address-takeover": "never",
   /** It names a moment of the one database of an app. */

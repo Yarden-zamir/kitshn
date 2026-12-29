@@ -1,6 +1,11 @@
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SITE_ANSWER_HEADER, SITE_CALL_HEADER, type SiteCall } from "@kitshn/core/active-site";
+import {
+  OLD_SITE_CALL_HEADER,
+  SITE_ANSWER_HEADER,
+  SITE_CALL_HEADER,
+  type SiteCall,
+} from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core/client";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { putCard, putCfObject, putWire } from "../src/v3/db/store.ts";
@@ -72,18 +77,18 @@ async function site(name: string, active: object) {
     path: string,
     login: string | null,
     body: unknown = {},
-    { from = box, method = "POST", cardId = name } = {},
+    { from = box, method = "POST", cardId = name, header = SITE_CALL_HEADER } = {},
   ) => {
     const headers: Record<string, string> = {
       origin: `https://${host}`,
       "x-kitshn-requested": "1",
       "content-type": "application/json",
-      ...(login === null ? {} : { cookie: `CF_Authorization=${login}` }),
+      ...(login === null ? {} : { cookie: `__Host-kitshn-login-token=${login}` }),
     };
     const passed: SiteCall = { cardId, url: `https://${host}/_kitshn/${path}`, method, headers };
     const response = await from.send("/connect/site", {
       method: "POST",
-      headers: { [SITE_CALL_HEADER]: btoa(JSON.stringify(passed)) },
+      headers: { [header]: btoa(JSON.stringify(passed)) },
       body: JSON.stringify(body),
     });
     const text = await response.text();
@@ -136,6 +141,14 @@ describe("a Site on a machine", () => {
     await runAlarm(object("ms-hooks"));
     await runAlarm(object("ms-hooks"));
     expect(seen).toHaveLength(before + 1);
+  });
+
+  it("answers a machine that was not updated yet and names the call in the old way", async () => {
+    const board = await site("ms-header", { state: true });
+    const login = await board.token(board.laptop);
+    for (const header of [SITE_CALL_HEADER, OLD_SITE_CALL_HEADER])
+      expect((await board.call("hook/none", login, {}, { header })).answered, header).toBe(true);
+    expect((await board.call("hook/none", login, {}, { header: "x-other" })).answered).toBe(false);
   });
 
   it("gives nothing to the machine of another Site, a forged login or one that ended", async () => {

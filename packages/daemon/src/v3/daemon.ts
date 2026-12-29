@@ -38,6 +38,7 @@ import { bindMetricsPort, isTunnelRemoved } from "../tunnel.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
 import { skillUpdates } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
+import { CloudflaredRenewal } from "./cloudflared.ts";
 import {
   type BackupEnv,
   backup,
@@ -128,7 +129,13 @@ import {
   servePlugins,
   socketAccess,
 } from "./socket.ts";
-import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
+import {
+  PLUGIN_NAME,
+  SESSION_EXPOSURE_PLUGIN,
+  type Service,
+  type UpdateCommand,
+  V3_PROTOCOL,
+} from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
 import { TlsHelper } from "./tls-helper.ts";
@@ -138,13 +145,13 @@ import { UpdateHub, type UpdateSessions, UpdateWatch, nodeUpdateIo, selfUpdater 
 export function jobRunner(
   host: PluginHost,
   env: BackupEnv,
-  update: (version: string) => Promise<{ ok: boolean; output: string }>,
+  update: (version: string, sums: UpdateCommand["sums"]) => Promise<{ ok: boolean; output: string }>,
 ): JobRunner {
   return {
     async run(command) {
       switch (command.kind) {
         case "update":
-          return update(command.version);
+          return update(command.version, command.sums);
         case "backup": {
           const report = await backup(env, command, await host.backupHook(command.cardId));
           return {
@@ -166,7 +173,11 @@ export interface DaemonOptions {
   /** The private data folder of the daemon (mode 0700). */
   readonly data: string;
   readonly publicAddresses: () => Promise<PublicAddresses>;
-  readonly update: (version: string, sessions: UpdateSessions) => Promise<{ ok: boolean; output: string }>;
+  readonly update: (
+    version: string,
+    sessions: UpdateSessions,
+    sums?: UpdateCommand["sums"],
+  ) => Promise<{ ok: boolean; output: string }>;
   /** Resolves once the last update counts (`UpdateWatch`). Missing: none waits for that. */
   readonly updateConfirmed?: Promise<void>;
   readonly log: (text: string) => void;
@@ -211,6 +222,8 @@ export interface DaemonOptions {
   readonly sshAgentUpstream?: string | null;
   /** Restarts a stuck tunnel service (tunnel-watchdog.ts). Missing: no restart, as in a dev `kitshn run`. */
   readonly tunnelWatch?: TunnelWatch;
+  /** Keeps the cloudflared of that service at the version that this kitshn names. */
+  readonly cloudflared?: (watch: TunnelWatch) => Pick<CloudflaredRenewal, "due" | "run">;
   /** How often the daemon checks direct Sessions and the tunnel. Missing: every minute. */
   readonly sessionCheckMs?: number;
   /** How long a request waits for the first policy, `OPENING_MS` when missing. */
@@ -580,8 +593,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   );
 
   const until = opening(options.openingMs);
+  /** Another card of this machine that has the port. The record of a deleted card holds nothing. */
+  const portHolder = (port: number, cardId: CardId) =>
+    host.portHolder(port, (id) => id !== cardId && grants.has(id));
   const lanDoors = new LanDoors({
     allows: (id, port) => grants.get(id)?.lanPort === port,
+    holder: (port, id) => portHolder(port, id),
     localService: (cardId) => host.localService(cardId),
     log,
     until,
@@ -773,6 +790,15 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     recheck = setTimeout(() => void checkSessions(), watch.recheckMs);
     recheck.unref?.();
   };
+  const cloudflared = tunnelWatch && options.cloudflared?.(tunnelWatch);
+  const renewCloudflared = async () => {
+    restarting = true;
+    try {
+      await cloudflared?.run();
+    } finally {
+      restarting = false;
+    }
+  };
   const places = osProbes(runner);
   let boot: Promise<string | null> | undefined;
   const large =
@@ -864,7 +890,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         };
         const step = watchTunnel(watchState, facts, tunnelWatch.policy);
         watchState = step.state;
-        if (step.restart && (tunnel === "down" || tunnel === "stopped"))
+        // The restart of the tunnel ends each Session, so a new version waits for them, as an update of kitshn does.
+        const now = { ready: tunnel === "ready", open: sessions.size > 0 };
+        if (facts.installed && !facts.removed && cloudflared?.due(now)) void renewCloudflared();
+        else if (step.restart && (tunnel === "down" || tunnel === "stopped"))
           void restartTunnel(tunnelWatch, step.state.restarts, tunnel);
         else void large?.look(tunnelStatus(factsForSession) === "ready" && connection?.accepted === true);
       }
@@ -1099,6 +1128,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     hostAccess: (cardId) => grants.get(cardId)?.hostAccess ?? [],
     meshProxies: (cardId) => grants.get(cardId)?.meshProxies ?? [],
     bridge: (cardId) => cardMesh.bridgeInfo(cardId),
+    portHolder,
+    sees: (cardId, { verifier, externalId }) =>
+      (verifier === "person" || verifier === "token" || verifier === "place") &&
+      grants.check(cardId, { verifier, externalId, passkey: false }, "view").allowed,
     places: (cardId) => grants.has(cardId),
   });
   const gate = await tunnelGate(
@@ -1155,7 +1188,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       const wanted = wantedDoors(grants.all());
       void tellLocal();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
-      if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
+      // One that stays closed because its port belongs to another card is no failure of the policy.
+      if (lanDoors.list().some((door) => door.problem !== null && !door.held))
+        throw new Error("A LAN door did not open.");
       if (
         process.platform !== "win32" &&
         grants
@@ -1218,7 +1253,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       access,
       states,
       exposures,
-      jobs: jobRunner(host, env, (version) => options.update(version, updates.admission())),
+      jobs: jobRunner(host, env, (version, sums) => options.update(version, updates.admission(), sums)),
       jobHub: updates,
       acknowledge: (id) => jobs.acknowledge(id),
       policy,
@@ -1463,6 +1498,17 @@ export async function startMachine(
     ...(ownsTunnel
       ? {
           tunnelWatch: serviceTunnelWatch(config.os, paths.tunnelService, ownUid(), bunRunner),
+          cloudflared: (watch) =>
+            new CloudflaredRenewal({
+              platform: config.os,
+              arch: process.arch,
+              paths,
+              runner: bunRunner,
+              log,
+              stop: watch.stop,
+              restart: watch.restart,
+              ready: async () => (await probeTunnel(paths.data)).state === "ready",
+            }),
         }
       : {}),
   });

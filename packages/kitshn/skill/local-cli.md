@@ -4,7 +4,7 @@ The `kitshn` CLI does more than deploy. It runs an app of your recipe locally, k
 
 ## Before you start
 
-Use `kitshn.mjs` or `kitshn.tgz` from an edge release, or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
+Use `kitshn.mjs` or `kitshn.tgz` from the [latest release](https://github.com/Yarden-zamir/kitshn/releases/latest), or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
 
 **Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags, duplicate input keys and flags the chosen command ignores. Use an HTTP or HTTPS URL without embedded credentials for `--server`. Repeat `--env` and `--arg` with distinct keys. Use `--` before child commands with flags. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
 
@@ -97,7 +97,7 @@ kitshn ready release.activate menu revision-id --json
 
 **Ready to attempt** reserves nothing. Execution checks authority again. If a check fails or the answer is unknown, resolve the missing condition before acting. Repeating a check has no effect on the operation.
 
-For ordinary MCP clients, require the passive marker on `state.readiness` in `tools/list`. Send only the documented metadata. For example, use `{"_passive":true,"call":{"op":"exec.run","input":{"cardId":"kitchen"}}}`. Wire checks accept the normal `wire.set` or `wire.delete` input. Include the reviewed `impactId` beside `input` to detect a changed audience. A plugin without a check accepts only a Card ID and returns unknown for a visible Card. The connected-app catalog stays restricted.
+For ordinary MCP clients, require the marker `_meta["kitshn.com/passive"] === 1` in `tools/list` on `state.read` and `state.readiness`, each for itself. Send only the listed fields. For example, use `{"_passive":true,"call":{"op":"exec.run","input":{"cardId":"kitchen"}}}`. Wire checks accept the normal `wire.set` or `wire.delete` input. Include the reviewed `impactId` beside `input` to detect a changed audience. A plugin without a check accepts only a Card ID and returns unknown for a visible Card. The connected-app catalog stays restricted.
 
 Times are Unix milliseconds. `checkedAt` records the evaluation. A null `observedAt` means there is no target observation. Older servers can still offer passive target discovery. A missing readiness operation gives no evidence of permission.
 
@@ -267,6 +267,10 @@ kitshn vault run shared,personal -- npm run dev
 ```
 
 `vault run` injects every key into the command’s environment. Later stores win. It forwards Ctrl-C and exits with the command, even if a child still holds stdout. Pipes, files and CI logs mask secrets, including URL, base64 and JSON forms. Terminals, plain values and secrets under four non-space characters get no mask.
+
+`vault run` stops before the command when a store sets a variable that changes how programs start, such as `PATH`, `BASH_ENV`, `NODE_OPTIONS`, `LD_*` or `GIT_SSH_COMMAND`. It names the key. Credentials such as `GIT_TOKEN`, `SSH_PRIVATE_KEY` or `DOCKER_PASSWORD` pass. If you want such a key, name it: `kitshn vault run personal --allow NODE_OPTIONS -- npm test`.
+
+This stops names that kitshn knows. Any program can read a variable of its own, so whoever may write to a store is still somebody whom you trust with the commands that take it. The address of a package registry, such as `NPM_CONFIG_REGISTRY`, passes too, because a private registry needs it. So whoever may write to a store that a build takes chooses where its packages come from.
 
 ### Protect GitHub Actions logs
 

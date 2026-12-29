@@ -150,6 +150,7 @@ import {
   isRecord,
   LOCAL_ROUTE_HEADER,
   atLeast,
+  DEFAULT_DEPLOY_REFS,
 } from "@kitshn/core";
 import { ACCESS_WINDOW_MS, type CopiesForMachine } from "@kitshn/core/client";
 import { NOT_REGISTERED } from "@kitshn/core/discovery";
@@ -214,9 +215,9 @@ import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } f
 import { isLibraryCard, singleFileKey } from "./library.ts";
 import { pullRequestTrusted, type AuthorTrust, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
-  DEFAULT_TRUSTED_REFS,
   evaluatePreviewTrust,
   repoPolicyFromBody,
+  refRefusal,
   runIsPreview,
   type RepoData,
   type PreviewTrustMode,
@@ -490,6 +491,7 @@ import {
   type LiveEvent,
 } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph, omittedWires, threadName, wholeGraph } from "./graph.ts";
+import { linkedRepos, settingsOf, type RepoDefaults, type WorkerEntry } from "./repo-settings.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { askingApp } from "../oauth/asking.ts";
@@ -559,6 +561,7 @@ import {
   startGoesOn,
   ownRepoOf,
   noAsk,
+  isRemovedAgent,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -580,19 +583,15 @@ import type { DeployedWorker } from "../plugins/cf-app.ts";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import {
   VAPID_META_KEY,
-  MAX_ISSUE_PUSH_BATCHES,
   MAX_ISSUE_PUSH_TARGETS,
   actionFailingPush,
   askPushes,
   deliveryPush,
   devicesOf,
   jobEndPush,
-  notifyCardIssues,
   ownerIssueTargets,
   ownersPush,
-  jobPushes,
   keyExpiryPush,
-  machinePush,
   nextOfflineDue,
   noteMachineOffline,
   parityRoute,
@@ -600,7 +599,13 @@ import {
   signOutAll,
   takeOfflineDue,
   type PushDeviceTarget,
+  failedJobPushes,
+  issuePushes,
+  machinePushes,
+  reminders,
+  type PushBatch,
 } from "./parity.ts";
+import { Quiet, nextQuietEnd, ringing } from "./quiet.ts";
 import {
   pushTopic,
   sendPush,
@@ -751,6 +756,9 @@ const APPS_CLOSED: TokenAnswer = {
   status: 503,
   body: { error: "temporarily_unavailable", error_description: "No app can connect to this kitshn now." },
 };
+
+/** A caller that `admit` let in. For a run of a repository also what its refs may do, by the card of the repository. */
+type AdmittedCaller = typeof ForwardedCaller.Type & Pick<Caller, "deploysFrom" | "wrongRef">;
 
 /**
  * Who calls `/op`, `/mcp` or an Ask read: the leaf, the labels of an attested subject, and the plugin of a bare
@@ -1535,7 +1543,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker: one GitHub webhook delivery that the Worker proved with its signature (K-2118). It publishes the
    * fact as a typed event about each card that the repo of the delivery deploys or that is linked to it: by the numeric
    * id only, so a rename, a transfer or a new repo with an old name reaches no card. A pull request says whether its
-   * author passes the trust rules of that card, else those of another card that is linked to the repo. The delivery id
+   * author and whoever pushed pass the trust rules of that card, else those of another card that is linked to the repo. The delivery id
    * of GitHub is the event id, so a redelivery reaches no subscriber twice. Returns the cards that it reached and the
    * deliveries that it wrote.
    */
@@ -1601,11 +1609,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   headSha: fact.headSha,
                   fork: fact.fork,
                   author: fact.author,
+                  ...(fact.sender && { sender: fact.sender.login }),
                   trusted: pullRequestTrusted(
                     fact,
                     this.authorTrust(),
-                    repoPolicyFromBody(capabilityConfig(card, "repo"), repo) ??
-                      this.repoPolicy(this.ctx.storage.sql, repo),
+                    this.repoPolicy(this.ctx.storage.sql, repo),
                   ),
                 },
                 null,
@@ -1617,7 +1625,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The trust rules of kitshn for the author of a pull request (K-2118): `DEPLOY_PREVIEW_TRUST` and
+   * The trust rules of kitshn for the people of a pull request (K-2118): `DEPLOY_PREVIEW_TRUST` and
    * `DEPLOY_TRUSTED_ACTORS` apply also on a kitshn with no `DEPLOY_OWNER_IDS`, where the preview gate is off.
    */
   protected authorTrust(): AuthorTrust | null {
@@ -1766,15 +1774,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             card,
             action.title,
             owner,
-            jobId,
             actionName,
             Date.now(),
           );
           if (batch !== null)
-            await this.deliverPush(batch.targets, batch.message, {
-              urgency: "normal",
-              event: jobId === null ? `action:${card.id}:${actionName}` : `job:${jobId}`,
-            });
+            await this.sendRinging((quiet, now) =>
+              ringing(batch, now, (viewer) => quiet.happened({ viewer, about: batch.message.tag })),
+            );
         });
     } else if (change.kind === "recovered")
       this.publishKernelEvent(
@@ -2040,11 +2046,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async pushDelivery(ended: EndedDelivery): Promise<void> {
     const sql = this.ctx.storage.sql;
     const batch = deliveryPush(sql, pushGraph(sql), ended, Date.now());
-    if (batch !== null)
-      await this.deliverPush(batch.targets, batch.message, {
+    if (batch === null) return;
+    // Somebody asked to hear of these runs. The others hear of a failure only because nobody said anything.
+    if (ended.asked)
+      return void (await this.deliverPush(batch.targets, batch.message, {
         urgency: "normal",
         event: `delivery:${ended.deliveryId}`,
-      });
+      }));
+    const about = `handler:${ended.subscriptionId}`;
+    const message = { ...batch.message, id: about, tag: about };
+    await this.sendRinging((quiet, now) =>
+      ringing({ ...batch, message }, now, (viewer) => quiet.happened({ viewer, about })),
+    );
   }
 
   /**
@@ -2701,17 +2714,28 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** Whether this one login signed out. Its token stays valid for Cloudflare until it ends. */
+  loginEnded(login: string | undefined): boolean {
+    const { sql } = this.ctx.storage;
+    return (
+      login !== undefined &&
+      store.identityEnabled(sql) &&
+      sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", login).toArray().length > 0
+    );
+  }
+
   /**
    * The caller as the kernel trusts it, for every route and RPC that takes a verified caller. K-110: a person token
-   * from before the last "Sign out everywhere" acts as no one. H4: a GitHub run is a preview unless its event and ref
-   * are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_TRUSTED_REFS`). Then the PR preview actor gate.
+   * from before the last "Sign out everywhere" acts as no one, and so does a login that signed out. H4: a GitHub run is
+   * a preview unless its event and ref are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_DEPLOY_REFS`).
+   * Then the PR preview actor gate.
    */
   private admit(
     sql: SqlStorage,
     caller: typeof ForwardedCaller.Type,
     discovery = false,
   ):
-    | { readonly ok: true; readonly caller: typeof ForwardedCaller.Type }
+    | { readonly ok: true; readonly caller: AdmittedCaller }
     | { readonly ok: false; readonly status: 401 | 403; readonly message: string } {
     // Recognizing a stored connection or proxy token must never admit it to generic routes or RPCs.
     if (caller.verifier === "oauth" || caller.verifier === "proxy_token")
@@ -2726,23 +2750,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         status: 401,
         message: "This login is older than the last sign-out everywhere. Sign in again.",
       };
+    if (this.loginEnded(caller.login)) return { ok: false, status: 401, message: "Sign in again." };
     if (caller.verifier !== "repo") return { ok: true, caller };
     const moved = this.repoIdRefusal(sql, caller, discovery);
     if (moved !== null) return { ok: false, status: 403, message: moved };
     const policy = this.repoPolicy(sql, { repoId: caller.oidcRepoId ?? "", repo: caller.externalId });
-    const admitted =
-      caller.oidcEvent == null
+    const { oidcEvent: event, oidcRef: ref } = caller;
+    const deploysFrom =
+      policy?.trustedRefs ?? (caller.oidcScopedRef ? [caller.oidcScopedRef] : DEFAULT_DEPLOY_REFS);
+    const wrongRef =
+      event == null
+        ? null
+        : refRefusal(
+            { repo: caller.externalId, eventName: event, ref: ref ?? "" },
+            deploysFrom,
+            policy !== null,
+            caller.oidcScopedRef,
+          );
+    const admitted: AdmittedCaller =
+      event == null
         ? caller
         : {
             ...caller,
-            preview: runIsPreview(
-              caller.oidcEvent,
-              caller.oidcRef ?? "",
-              policy?.trustedRefs ?? (caller.oidcScopedRef ? [caller.oidcScopedRef] : DEFAULT_TRUSTED_REFS),
-            ),
+            preview: runIsPreview(event, ref ?? "", deploysFrom),
+            deploysFrom,
+            ...(wrongRef === null ? {} : { wrongRef }),
           };
     const blocked = this.checkPreviewGate(sql, admitted, policy);
-    return blocked === null ? { ok: true, caller: admitted } : { ok: false, status: 403, message: blocked };
+    return blocked === null
+      ? { ok: true, caller: admitted }
+      : { ok: false, status: 403, message: wrongRef ?? blocked };
   }
 
   /**
@@ -2819,11 +2856,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** The preview policy of the `repo` card of a GitHub repository (`repoPolicyFromBody`), or null with none. */
+  /** The settings of a GitHub repository from its cards (`settingsOf`), or null with no card. */
   private repoPolicy(
     sql: SqlStorage,
     repo: { readonly repoId: string; readonly repo: string },
   ): RepoPreviewPolicy | null {
+    const numbered: RepoPreviewPolicy[] = [];
+    let unnumbered: RepoPreviewPolicy | null = null;
     for (const row of sql.exec<{ config: string }>(
       "SELECT config FROM card_capabilities WHERE capability = 'repo'",
     )) {
@@ -2834,9 +2873,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         continue;
       }
       const found = repoPolicyFromBody(parsed, repo);
-      if (found !== null) return found;
+      if (found === null) continue;
+      if (isRecord(parsed) && parsed["repoId"] !== undefined) numbered.push(found);
+      else unnumbered = found;
     }
-    return null;
+    return numbered.length > 0 ? settingsOf(numbered).policy : unnumbered;
   }
 
   /** Enforces the PR preview actor gate for verified GitHub Actions OIDC preview callers. Returns refusal text or null. */
@@ -3268,11 +3309,40 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
     if (job === null || !FAILED_JOB_STATES.has(job.state)) return;
+    await this.sendRinging((quiet, now) => failedJobPushes(sql, pushGraph(sql), job, quiet, now));
+  }
+
+  /** Sends the pushes that `make` lets through the quiet time (quiet.ts), which it writes before the first one goes out. */
+  private async sendRinging(
+    make: (quiet: Quiet, now: number) => readonly PushBatch[],
+    urgency: (batch: PushBatch) => PushOptions["urgency"] = () => "normal",
+    now = Date.now(),
+  ): Promise<void> {
+    const quiet = new Quiet(this.ctx.storage.sql, now);
+    const batches = make(quiet, now);
+    // Its end needs an alarm, for the reminder.
+    if (quiet.save()) this.planInBackground(null);
     await Promise.all(
-      jobPushes(sql, pushGraph(sql), job, Date.now()).map(({ targets, message }) =>
-        this.deliverPush(targets, message, { urgency: "normal", event: `job:${jobId}` }),
+      batches.map((batch) =>
+        this.deliverPush(batch.targets, batch.message, { urgency: urgency(batch), event: batch.message.tag }),
       ),
     );
+  }
+
+  /** Reminds each person of what is still bad at the end of its quiet time. The alarm calls it; tests choose the time. */
+  async remindOfPushes(now: number): Promise<void> {
+    const { sql } = this.ctx.storage;
+    if ((nextQuietEnd(sql) ?? Infinity) > now) return;
+    await this.sendRinging(
+      (quiet) => reminders(sql, pushGraph(sql), quiet, now, (id) => this.isGone(id)),
+      undefined,
+      now,
+    );
+  }
+  /** Its connection closed. One that is only silent sleeps, perhaps. */
+  private isGone(placeId: CardId): boolean {
+    const { online, silent } = this.machineStatus(placeId);
+    return !online && !silent;
   }
 
   /** Pushes the end of a Job to its caller or the person behind it, when the run asked for it (`jobEndPush`). */
@@ -3317,19 +3387,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   async pushOfflineMachines(now: number): Promise<void> {
     const sql = this.ctx.storage.sql;
-    const due = takeOfflineDue(sql, now).filter((placeId) => {
-      const { online, silent } = this.machineStatus(placeId);
-      return !online && !silent;
-    });
+    const due = takeOfflineDue(sql, now).filter((placeId) => this.isGone(placeId));
     if (due.length === 0) return;
     const graph = pushGraph(sql);
-    await Promise.all(
-      due.map(async (placeId) => {
-        const place = graph.cards.get(placeId);
-        if (place === undefined || !isPlaceCard(place)) return;
-        const { targets, message } = machinePush(sql, graph, place, now);
-        await this.deliverPush(targets, message, { urgency: "normal", event: `machine:${placeId}` });
-      }),
+    const places = due.flatMap((placeId) => {
+      const place = graph.cards.get(placeId);
+      return place !== undefined && isPlaceCard(place) ? [place] : [];
+    });
+    await this.sendRinging(
+      (quiet) =>
+        machinePushes(sql, graph, places, now, (viewer, id) =>
+          quiet.happened({ viewer, about: `machine:${id}` }),
+        ),
+      undefined,
+      now,
     );
   }
 
@@ -3461,7 +3532,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (to.length === 0) continue;
       const message = alertMessage(alert, title);
       try {
-        await this.deliverPush(to, message, { urgency: alertUrgency(alert), event: message.tag });
+        // Each step of a quota warns once a day already (`usageTick`).
+        if (alert.kind === "quota")
+          await this.deliverPush(to, message, { urgency: alertUrgency(alert), event: message.tag });
+        else
+          await this.sendRinging(
+            (quiet, at) =>
+              ringing({ targets: to, message }, at, (viewer) =>
+                quiet.happened({ viewer, about: message.tag }),
+              ),
+            () => alertUrgency(alert),
+          );
       } catch (pushError) {
         console.error(`v3 usage push ${message.id} failed`, pushError);
       }
@@ -3876,6 +3957,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private introspectSource(): IntrospectSource {
     return {
+      repos: () => this.repoDefaults(),
       sql: this.ctx.storage.sql,
       registry: () => this.registry(),
       off: () => this.offOnce,
@@ -4233,66 +4315,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               (entries) => {
                 if (pauseModeOf(this.ctx.storage.sql) !== "off") return;
                 this.pushLater(`issues on ${entries.length} card(s)`, async () => {
-                  const sql = this.ctx.storage.sql;
-                  const graph = pushGraph(sql);
-                  const now = Date.now();
-                  // Persisted in `plugin_kv` so the 15-minute push cooldown survives DO hibernation.
-                  const cooldownKind = "issue-push-cooldown";
-                  const cooldownKey = "all";
-                  const readCooldown = (): Record<string, number> => {
-                    const rawBlob = store.getPluginKv(sql, cooldownKind, cooldownKey);
-                    const map: Record<string, number> = {};
-                    if (rawBlob === null) return map;
-                    try {
-                      const parsed = JSON.parse(new TextDecoder().decode(rawBlob)) as Record<string, unknown>;
-                      for (const [k, v] of Object.entries(parsed)) {
-                        if (typeof v === "number" && v > now) map[k] = v;
-                      }
-                    } catch {
-                      // Ignore malformed cooldown row.
-                    }
-                    return map;
-                  };
-                  const cooldown = readCooldown();
-                  const sentKeys: string[] = [];
-                  // K-406: share one target subrequest budget across every card of a single daemon report/sync.
-                  const budget = { remaining: MAX_ISSUE_PUSH_TARGETS };
-                  for (const { cardId, added } of entries) {
-                    if (budget.remaining <= 0) break;
-                    let cardBatches = 0;
-                    for (const issue of added) {
-                      if (cardBatches >= MAX_ISSUE_PUSH_BATCHES || budget.remaining <= 0) break;
-                      const key = `${cardId}\u0000${issue.kind}\u0000${issue.slotId ?? ""}`;
-                      if ((cooldown[key] ?? 0) > now) continue;
-                      const pushed = await notifyCardIssues(
-                        sql,
-                        graph,
-                        cardId,
-                        [issue],
-                        now,
-                        (batch, options) => this.deliverPush(batch.targets, batch.message, options),
-                        budget,
-                      );
-                      if (pushed > 0) {
-                        cardBatches += pushed;
-                        cooldown[key] = now + 15 * 60_000;
-                        sentKeys.push(key);
-                      }
-                    }
-                  }
-                  if (sentKeys.length > 0) {
-                    // Re-read before writing so concurrent push batches merge rather than clobbering each other.
-                    const merged = readCooldown();
-                    for (const key of sentKeys) {
-                      merged[key] = Math.max(merged[key] ?? 0, now + 15 * 60_000);
-                    }
-                    store.putPluginKv(
-                      sql,
-                      cooldownKind,
-                      cooldownKey,
-                      new TextEncoder().encode(JSON.stringify(merged)).buffer as ArrayBuffer,
-                    );
-                  }
+                  const { sql } = this.ctx.storage;
+                  const critical = new Set<PushBatch>();
+                  await this.sendRinging(
+                    (quiet, now) =>
+                      issuePushes(sql, pushGraph(sql), entries, quiet, now).map(({ batch, urgency }) => {
+                        if (urgency === "high") critical.add(batch);
+                        return batch;
+                      }),
+                    (batch) => (critical.has(batch) ? "high" : "normal"),
+                  );
                 });
               },
               {
@@ -5378,7 +5410,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return changeId;
   }
 
-  /** `github.link_repo`: the `repo` capability of a card (null removes it), as a recorded change. */
+  /** What `DEPLOY_REPOSITORIES` names. */
+  protected workerEntries(): readonly WorkerEntry[] {
+    return [];
+  }
+  private repoDefaults(): RepoDefaults {
+    return { previewTrust: this.authorTrust()?.defaultTrust ?? "same-repo", entries: this.workerEntries() };
+  }
+
+  /**
+   * `github.link_repo`: the `repo` capability of a card (null removes it), as a recorded change. Its settings belong to
+   * the repository, so each other card of the repository gets them in the same change. Whoever may call this holds
+   * `control` of the top Room for it, and so of each card.
+   */
   protected async linkRepo(cardId: CardId, repo: RepoData | null, memberId: MemberId): Promise<string> {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() => {
@@ -5389,7 +5433,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (card.capabilities.repo === undefined)
           throw new PluginError("invalid", `Card ${cardId} has no repo.`);
         removeCapability(sql, writer, cardId, "repo");
-      } else setCapability(sql, writer, cardId, "repo", { config: repo as JsonObject, grantedBy: null });
+      } else {
+        const others = linkedRepos(loadGraph(sql).cards.values()).filter(
+          (each) => each.repoId === repo.repoId && each.cardId !== cardId,
+        );
+        for (const id of [cardId, ...others.map((each) => each.cardId)])
+          setCapability(sql, writer, id, "repo", { config: repo as JsonObject, grantedBy: null });
+      }
       if (!writer.patch.length) return NO_CHANGE;
       return commit(
         sql,
@@ -5679,13 +5729,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const leaf = await this.attestedLeaf(payload, false);
     if (leaf === "paused") return null;
     if (leaf !== null) return { graph, memberId: leaf };
-    if (payload.group === undefined) return null;
+    const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    if (payload.group === undefined || isRemovedAgent(this.ctx.storage.sql, externalId)) return null;
     const groupId = await attestedGroupId(payload.placeId, payload.plugin, payload.group);
-    return withVirtualLeaf(
-      graph,
-      groupId,
-      attestedExternalId(payload.placeId, payload.plugin, payload.subject),
-    );
+    return withVirtualLeaf(graph, groupId, externalId);
   }
 
   /**
@@ -6185,6 +6232,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now,
         (placeId) => bridge?.live(placeId) ?? null,
         map,
+        this.repoDefaults(),
       );
       return json({
         ...state,
@@ -6448,14 +6496,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!store.identityEnabled(sql))
         remember = { key, changes, until: store.nextWireExpiry(sql) ?? Infinity };
     }
-    // A login handle is optional on legacy operations. A signed-out Access
-    // assertion stays signed out even when the client omits the handle.
-    const jwt = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
-    const signedOut = () =>
-      jwt !== null &&
-      store.identityEnabled(sql) &&
-      sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
-    if (signedOut()) return error(401, "refused", "Sign in again.");
+    // A login handle is optional on legacy operations. A signed-out Access assertion stays signed out even when the client
+    // omits the handle. `admit` says it too, but some answers below come before it.
+    // A Worker from before an update names no login yet, so the token says it.
+    const token = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
+    if (this.loginEnded(forwarded.value.login ?? (token === null ? undefined : digest(token))))
+      return error(401, "refused", "Sign in again.");
     if (url.pathname === STATE_PATH) {
       try {
         const gate = await control(this.releaseBucket() ?? undefined);
@@ -6496,7 +6542,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
     const olderPasskey = () => {
-      if (jwt === null || !forwarded.value.passkey) return false;
+      if (forwarded.value.login === undefined || !forwarded.value.passkey) return false;
       // Without combined approvals no login of kitshn is left to come with it.
       if (!store.identityEnabled(sql) || this.identityBindings()?.runtime?.enabled() !== true) return false;
       if (pausesNow(sql, tool?.name ?? opName, tool?.arguments ?? Option.getOrNull(input))) return false;
@@ -6666,7 +6712,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         const caller: Caller = {
           memberId: member as MemberId,
           login: runtime.sessions.starter(actor.id),
-          ...(jwt === null ? {} : { signIn: digest(jwt) }),
+          ...(forwarded.value.login === undefined ? {} : { signIn: forwarded.value.login }),
           preview: false,
           passkey: false,
           plugin: null,
@@ -6846,7 +6892,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     let caller: Caller = {
       memberId,
       current: () =>
-        !signedOut() &&
         !olderPasskey() &&
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
@@ -6865,13 +6910,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ? {}
         : { oidcRunAttempt: forwardedCaller.oidcRunAttempt }),
       ...(forwardedCaller.oidcSha === undefined ? {} : { oidcSha: forwardedCaller.oidcSha }),
+      ...(forwardedCaller.deploysFrom === undefined ? {} : { deploysFrom: forwardedCaller.deploysFrom }),
+      ...(forwardedCaller.wrongRef === undefined ? {} : { wrongRef: forwardedCaller.wrongRef }),
       ask: { ...hint, labels, noAsk: passive || hint.noAsk },
       plugin,
     };
     const now = Date.now();
-    if (jwt !== null && !passive && (postOp || tool !== null)) {
+    const { login: signIn } = forwardedCaller;
+    if (signIn !== undefined && !passive && (postOp || tool !== null)) {
       const { sessions } = this.identityRuntime() ?? {};
-      const signIn = digest(jwt);
       const login = sessions?.sender(memberId, namedLogin(request.headers), signIn);
       // The passkey login has a sign-in of its own, so only the named login says which device this is.
       const unnamed =
@@ -7354,7 +7401,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       });
       return {
         memberId: leafId,
-        changeId: commit(sql, writer, leafId, `member.repo ${externalId}`, Date.now(), null),
+        changeId: commit(
+          sql,
+          writer,
+          { memberId: leafId, gives: "member.repo" },
+          `member.repo ${externalId}`,
+          Date.now(),
+          null,
+        ),
       };
     });
     if (created.changeId !== null) {
@@ -7372,9 +7426,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * The `place` leaf of an attested subject. Its first call makes it, with a History entry by the machine, so Asks and
    * the Who panel name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
    * of that group (`attestedGroupId`), which the first such leaf makes. Only the first call does this, so a leaf that
-   * an owner took out of the set stays out. A read (`create` false) makes no leaf and gets null; a pause makes none
-   * either (K-1504), as a new Member can raise access. Known limit: the leaf stays after its last token expires; an
-   * owner deletes it like any other Member.
+   * an owner took out of the set stays out, and so does one that somebody deleted (`isRemovedAgent`). A read (`create`
+   * false) makes no leaf and gets null; a pause makes none either (K-1504), as a new Member can raise access. Known
+   * limit: the leaf stays after its last token expires; an owner deletes it like any other Member.
    */
   private async attestedLeaf(payload: AttestPayload, create: boolean): Promise<MemberId | null | "paused"> {
     const sql = this.ctx.storage.sql;
@@ -7427,7 +7481,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         },
         memberIds: [],
       });
-      if (found === null && groupId !== null && group !== undefined) {
+      if (found === null && groupId !== null && group !== undefined && !isRemovedAgent(sql, externalId)) {
         const set = store.getMember(sql, groupId);
         if (set !== null && set.kind !== "set") throw new Error(`member ${groupId} of a group is no set`);
         writer.member(groupId, {
@@ -7441,7 +7495,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       const now = Date.now();
       const label = thread ? threadName(cardTitle(place), title) : name;
-      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${label}`, now, null) };
+      return {
+        memberId,
+        changeId: commit(
+          sql,
+          writer,
+          { memberId: machineLeaf, gives: "member.attest" },
+          `member.attest ${label}`,
+          now,
+          null,
+        ),
+      };
     });
     if (created.changeId !== null)
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
@@ -8370,7 +8434,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
     let offline: number | null = null;
     try {
-      offline = nextOfflineDue(sql);
+      const times = [nextOfflineDue(sql), nextQuietEnd(sql)].filter((time) => time !== null);
+      offline = times.length === 0 ? null : Math.min(...times);
     } catch (offlineError) {
       console.error("v3 offline episodes not read", offlineError);
     }
@@ -8836,6 +8901,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } else this.unconfirmedLive = live.length > 0;
       try {
         await this.pushOfflineMachines(now);
+        await this.remindOfPushes(now);
       } catch (offlineError) {
         console.error("v3 offline pushes failed", offlineError);
       }

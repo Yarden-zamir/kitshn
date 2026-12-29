@@ -641,7 +641,7 @@ async function visit(
     new Request(`https://${host}/_kitshn/${path}`, {
       method,
       headers: {
-        cookie: `CF_Authorization=${await accessToken(aud, { email })}`,
+        cookie: `__Host-kitshn-login-token=${await accessToken(aud, { email })}`,
         ...(method === "GET"
           ? {}
           : { origin: `https://${host}`, "x-kitshn-requested": "1", "content-type": "application/json" }),

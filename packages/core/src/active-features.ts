@@ -27,4 +27,5 @@ export const hasActiveFeatures = (config: ActiveConfig | null | undefined): conf
     Object.keys(config.ops ?? {}).length > 0 ||
     Object.keys(config.inbound ?? {}).length > 0 ||
     config.notify?.enabled === true ||
-    Object.keys(config.crons ?? {}).length > 0);
+    Object.keys(config.crons ?? {}).length > 0 ||
+    Object.keys(config.leftOut ?? {}).length > 0);

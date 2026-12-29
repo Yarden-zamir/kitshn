@@ -41,7 +41,7 @@ On Linux and macOS a command, an Action on the machine itself, a service and an 
 
 Right after a join, a machine is connected some seconds before Cloudflare has its address. `run`, `ssh`, `cp` and every other command that opens a Session then wait up to 30 seconds and say so once on stderr. When a connected machine does not answer for another reason, they wait up to 10 seconds. This wait counts for `--timeout`. Nothing starts twice: kitshn repeats only a connection that no machine answered.
 
-With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
+With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. As with [`vault run`](local-cli.md#keep-secrets-off-your-disk-kitshn-vault), a key that changes how programs start stops the command, unless you name it with `--allow`. Avoid secrets in arguments.
 
 `run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. `jobs logs --follow` prints the output until the Job ends and exits with the code of the command. It waits while the machine or the connection is away, and goes on where it stopped. Without `--follow`, a machine that does not answer for 30 seconds ends the command with an error, and you can run it again. 255 means that kitshn refused or cannot tell the end, and 3 that it needs an approval.
 
@@ -179,14 +179,16 @@ An Action is a command that a recipe or `actions.configure` gave a card, such as
 
 ## Resume a regular file with `kitshn cp`
 
-`kitshn cp archive.zip box:/srv/backups` copies one file into a folder. When the connection breaks, or the machine updates or restarts, the copy waits a moment and goes on by itself from the last verified byte. Each try checks access again, and never asks for a new approval. After six tries in a row that bring nothing new, about a minute, it stops and says why. Repeat the same command later to go on from there. Use a current daemon on each machine.
+`kitshn cp archive.zip box:/srv/backups/` copies one file into a folder, and `kitshn cp a.txt box:/tmp/b.txt` makes the file `b.txt`, as `cp` does. A `/` at the end always means a folder. Without it, the file goes into a folder that is there already, else it gets this path. kitshn makes missing folders. A folder that you copy always goes into the folder that you name.
+
+When the connection breaks, or the machine updates or restarts, the copy waits a moment and goes on by itself from the last verified byte. Each try checks access again, and never asks for a new approval. After six tries in a row that bring nothing new, about a minute, it stops and says why. Repeat the same command later to go on from there. Use a current daemon on each machine.
 
 A connection can also go silent without breaking. The copy notices that after 90 to 120 seconds.
 
 At the end you see the size, the time, the speed and the route:
 
 ```text
-Copied archive.zip -> box:/srv/backups (1.2 GB in 98.4 s, 12.2 MB/s, through the tunnel)
+Copied archive.zip -> box:/srv/backups/ (1.2 GB in 98.4 s, 12.2 MB/s, through the tunnel)
 ```
 
 The receiver keeps partial files in a private `.kitshn-cp-v1` folder beside the destination. The sender checks the partial file’s SHA-256 against the same bytes in the source. A matching prefix saves sending those bytes again. A changed file or damaged prefix starts a fresh copy. The receiver checks the full length and SHA-256 before replacing the destination atomically. If the final reply was lost, repeating the command verifies an already complete file.

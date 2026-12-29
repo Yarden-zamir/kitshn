@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "./Button.tsx";
 
@@ -26,12 +26,17 @@ export function Toast({ children, action, onDismiss }: ToastProps) {
   );
 }
 
-/** The fixed, polite live region that holds the toasts. */
+/** The one fixed, polite live region of the page, so two toasts stand above each other and none covers another. */
+function region(): HTMLElement {
+  const found = document.querySelector<HTMLElement>("body > .toasts");
+  if (found) return found;
+  const made = document.createElement("div");
+  made.className = "toasts";
+  made.setAttribute("aria-live", "polite");
+  return document.body.appendChild(made);
+}
+
 export function ToastRegion({ children }: { readonly children: ReactNode }) {
-  return createPortal(
-    <div className="toasts" aria-live="polite">
-      {children}
-    </div>,
-    document.body,
-  );
+  const [host] = useState(region);
+  return createPortal(children, host);
 }

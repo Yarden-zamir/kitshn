@@ -3,7 +3,6 @@ import { SharingReceipts } from "../rooms/MapSharing.tsx";
 // window, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
 import type { AskId, Graph, GraphInput, RequestView } from "@kitshn/core/client";
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
 import { WebInbox } from "../ask/WebInbox.tsx";
 import type { IdentityState } from "../ask/use-identity.ts";
@@ -18,7 +17,7 @@ import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
-import { Toast } from "../primitives/Toast.tsx";
+import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 
 /** The request that a notification named. */
 export interface OpenedAsk {
@@ -201,18 +200,19 @@ export function AskToast({
   readonly onOpen: () => void;
   readonly onDismiss: () => void;
 }) {
-  return createPortal(
-    <div className="ask-toasts" aria-live="polite">
-      <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
-        {ask ? (
-          <>
-            <span className="label">New request</span> {askLine(ask)}
-          </>
-        ) : (
-          "A request needs your review."
-        )}
-      </Toast>
-    </div>,
-    document.body,
+  return (
+    <ToastRegion>
+      <div className="ask-toasts">
+        <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
+          {ask ? (
+            <>
+              <span className="label">New request</span> {askLine(ask)}
+            </>
+          ) : (
+            "A request needs your review."
+          )}
+        </Toast>
+      </div>
+    </ToastRegion>
   );
 }

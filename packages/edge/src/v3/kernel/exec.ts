@@ -1782,6 +1782,7 @@ interface LaunchInput {
     readonly detach?: boolean;
     readonly notify?: boolean;
     readonly key?: string;
+    readonly allowKeys?: readonly string[];
   };
   /** The notify policy of an Action, which wins over `options.notify`. */
   readonly notify?: ActionNotify;
@@ -1868,6 +1869,7 @@ function launchPlan(input: LaunchInput): Plan {
       summary: input.summary,
       keyThumbprint: options.key,
       stores: options.secrets,
+      ...(options.allowKeys === undefined ? {} : { allowKeys: options.allowKeys }),
       notify,
       ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
       job: null,
@@ -1961,7 +1963,7 @@ function launchPlan(input: LaunchInput): Plan {
           !dispatchAllowed({ ...input, computer }, caller, basis, holds)
         )
           throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
-        const { env, secretKeys } = processEnv(input.spec, injected);
+        const { env, secretKeys } = processEnv(input.spec, injected, options.allowKeys);
         // Another daemon can have connected since the plan. An older one drops the script and starts its program alone.
         const problem =
           input.spec.script && runtime.connected(placeId) ? runtime.scriptProblem(placeId) : null;
@@ -2032,6 +2034,7 @@ interface SessionInput {
   readonly keyThumbprint: string;
   readonly command?: Plan["command"] | undefined;
   readonly stores?: readonly CardId[];
+  readonly allowKeys?: readonly string[];
   readonly notify?: ActionNotify;
   /** The Action of an `action` Job. */
   readonly actionName?: string;
@@ -2112,6 +2115,7 @@ function sessionPlan(input: SessionInput): Plan {
             requirements: input.requirements,
             passkey: caller.passkey,
             stores: input.stores ?? [],
+            ...(input.allowKeys === undefined ? {} : { allowKeys: input.allowKeys }),
             preview: caller.preview,
           },
         },

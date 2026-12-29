@@ -46,6 +46,8 @@ import {
   type DeliveryView,
   namesCommit,
   type Printed,
+  steeringKeyText,
+  steersPrograms,
 } from "@kitshn/core";
 import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { checkView } from "./commit-checks.ts";
@@ -242,7 +244,7 @@ export async function runEventOp(
   // Each delivery runs under the subscriber's own Wires, which an op button of a page must never borrow.
   if (caller.siteButton !== undefined) throw refused("An Active Site op button runs no event op.");
   if (caller.memberId === EVERYONE_MEMBER_ID) throw refused(`${name} needs a signed-in Member.`);
-  if (caller.preview) throw refused(`A pull request run cannot call ${name}.`);
+  if (caller.preview) throw refused(caller.wrongRef ?? `A pull request run cannot call ${name}.`);
   const sql = storage.sql;
   const sets =
     name === "subscriptions.create" || name === "subscriptions.update" || name === "subscriptions.replace";
@@ -611,6 +613,7 @@ async function credentials(
       readonly secretKeys: readonly string[];
     };
     for (const [key, value] of Object.entries(data.values)) {
+      if (steersPrograms(key)) throw refused(steeringKeyText(key, cardId));
       secrets[key] = value;
       secretKeys.delete(key);
     }

@@ -35,7 +35,7 @@ const CHANGED = refusalText({ reason: "settings-changed" }, () => null).message;
 /** The seconds before each look whether the new address connects. */
 const LOOKS = [1, 2, 4, 8];
 /** The app key that `kitshn publish` and a drop on the map give a page. Any other one is an app of a recipe. */
-const PAGE_KEY = "site";
+export const PAGE_KEY = "site";
 
 const isName = (host: string) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host);
 const urlOf = (text: string) => (/^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text) : null);

@@ -4,9 +4,12 @@ import type { CardId, Graph } from "@kitshn/core";
 import { KEEPALIVE_MS } from "@kitshn/core/client";
 import { approvedOf, authorizedPlaces, type EventEngine, hadIt, type IsOnline } from "./pubsub.ts";
 
-export type RunWait = "nobody" | "silent" | "busy";
+export type RunWait = "nobody" | "silent" | "full" | "busy";
 
-/** `silent`: the first machine still has its turn, but its last ping is late. It loses the turn a moment later. */
+/**
+ * `full`: `concurrency.perMachine` holds it back on each machine. `silent`: the first machine still has its turn, but its
+ * last ping is late. It loses the turn a moment later.
+ */
 export function runWait(
   sql: SqlStorage,
   graph: Graph,
@@ -26,6 +29,7 @@ export function runWait(
   if (there.length === 0) return "nobody";
   const heard = heardAt(there[0]!);
   if (heard !== null && now - heard > 1.5 * KEEPALIVE_MS) return "silent";
+  if (there.every((place) => engine.isFull(sub, place))) return "full";
   const busy = new Set(
     sql
       .exec<{ place_id: string }>(

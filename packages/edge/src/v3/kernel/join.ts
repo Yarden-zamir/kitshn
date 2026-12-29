@@ -34,10 +34,11 @@ import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import { type AccountApi, carryIngress } from "./cloudflare.ts";
 import { forgetUpdate, placeMachines } from "./connect.ts";
-import { loadGraph } from "./graph.ts";
+import { type Giver, moreThanHeld } from "./gives.ts";
+import { loadGraph, withLogin } from "./graph.ts";
 import { decodeSpec } from "./asks.ts";
 import { isGone } from "./ask-state.ts";
-import { approvalLapsed, commit, pauseModeOf } from "./op.ts";
+import { approvalLapsed, behindCode, commit, pauseModeOf } from "./op.ts";
 import { changeReference, operationReference } from "./operation-references.ts";
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS, inviteRows } from "./devices.ts";
 import { type Sees, named, places } from "./member-page.ts";
@@ -473,11 +474,31 @@ async function prewarmedToken(code: string, record: typeof JoinRecord.Type): Pro
 const retryOf = (record: typeof JoinRecord.Type) =>
   record.again ? "Press Connect again on its card for a new code." : "Make a new code with Add machine.";
 
+/** The map with a new machine in it. Its login joins all machines, and gets whatever is shared with them. */
+export const withMachine = (graph: Graph, name = "machine"): Graph =>
+  withLogin(
+    graph,
+    { kind: "leaf", id: "(machine)" as MemberId, name, verifier: "place", externalId: "(machine)" },
+    graph.members.has(KERNEL_SETS.machines.id) ? [KERNEL_SETS.machines.id] : [],
+  );
+const joiners = (sql: SqlStorage, record: typeof JoinRecord.Type): readonly Giver[] =>
+  behindCode(
+    sql,
+    { memberId: record.createdBy as MemberId, passkey: record.createdPasskey ?? true },
+    record.request,
+  );
+
 /**
  * Why a join code may not connect its machine now, or null. The code took the one rule when it was made; its maker must
  * still pass it (a Wire that asks counts only for a code that an approval made), and the Room or the card must exist.
  */
-function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number, holds: Holds): string | null {
+function joinRefusal(
+  sql: SqlStorage,
+  record: typeof JoinRecord.Type,
+  now: number,
+  holds: Holds,
+): string | null {
+  const graph = loadGraph(sql);
   const roomId = (record.roomId ?? null) as RoomId | null;
   const placeId = record.placeId as CardId;
   const retry = retryOf(record);
@@ -511,6 +532,13 @@ function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number, 
     return `The Member who made this join code no longer controls its ${record.again ? "machine" : "Room"}. ${retry}`;
   if (verdict?.verdict === "ask" && record.approved !== true)
     return `The Member who made this join code needs an approval now. ${retry}`;
+  // More can be shared with all machines since.
+  if (
+    !record.again &&
+    moreThanHeld(graph, withMachine(graph, record.name ?? undefined), joiners(sql, record), false, now)
+      .length > 0
+  )
+    return `The Member who made this join code does not have all the access that a new machine gets. ${retry}`;
   if (record.again && (machine?.clientId ?? null) !== record.again.clientId)
     return `Another computer took the place of this machine since. ${retry}`;
   return null;
@@ -532,7 +560,7 @@ function readCode(
   const record = decodeJoin(blob);
   let refusal: string | null;
   try {
-    refusal = record.expiresAt <= now ? null : joinRefusal(loadGraph(sql), record, now, holds);
+    refusal = record.expiresAt <= now ? null : joinRefusal(sql, record, now, holds);
   } catch (error) {
     // An error is no answer, so it ends no code.
     console.error("v3 request of a join code not checked", error);
@@ -759,7 +787,8 @@ function addMachine(
     member: { id: memberId, kind: "leaf", verifier: "place", externalId: placeId, body: { name } },
     memberIds: [],
   });
-  return commit(sql, writer, record.createdBy as MemberId, `machine.join ${name} ${placeId}`, now, null);
+  const by = { memberId: record.createdBy as MemberId, gives: joiners(sql, record) };
+  return commit(sql, writer, by, `machine.join ${name} ${placeId}`, now, null);
 }
 
 /** Whoever may run a command on this machine once it is there. The people of a group count one by one. */

@@ -1,6 +1,7 @@
 // The Visitors section of a Site for anyone who signs in.
 import {
   KERNEL_SETS,
+  noDayLimit,
   buildGraph,
   type CardId,
   type GraphInput,
@@ -52,9 +53,10 @@ const open = async () => {
 };
 
 describe("the visitors of a Site", () => {
-  it("show only to control, and only while anyone who signs in gets in", () => {
+  it("show only to control, and the list only while anyone who signs in gets in", () => {
     const { visitors } = show(demoGraph(Date.now()));
-    expect(tab()).toBeNull();
+    // A Site that stores something has limits also without them.
+    expect(tab()).not.toBeNull();
     document.body.replaceChildren();
     // dana views the Room of the Site.
     show(undefined, "dana");
@@ -161,6 +163,46 @@ describe("an entry in Data", () => {
   it("offers neither when kitshn does not say who is blocked", async () => {
     const { rows } = await data("");
     expect(words(rows)).toEqual([["Delete"], ["Delete"]]);
+  });
+});
+
+describe("the limits of visitors", () => {
+  const field = (name: RegExp) => screen.getByRole<HTMLInputElement>("textbox", { name });
+  const limits = async (input?: GraphInput) => {
+    const calls = show(input);
+    await userEvent.click(tab()!);
+    return calls;
+  };
+
+  it("show their values while nobody changed them, with the writes of today, on a Site without sign-in too", async () => {
+    await limits(demoGraph(Date.now()));
+    expect(field(/^One visitor, a minute \(default\)/).value).toBe("30");
+    expect(field(/^One visitor, a day \(default\)/).value).toBe("200");
+    expect(field(/^All visitors, a day \(default\)/).value).toBe("2000");
+    expect(await screen.findByText(/^Today: [\d,]+ of 2,000 writes$/)).toBeTruthy();
+    // Only a login has an ID and finds sign-in closed.
+    expect(screen.queryByRole("region", { name: "Visitors" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "When sign-in is closed" })).toBeNull();
+  });
+
+  it("save what changed with the whole config, and an empty field as no limit", async () => {
+    const { configure } = await limits();
+    const save = screen.getByRole("button", { name: "Save limits" });
+    expect(save).toHaveProperty("disabled", true);
+    await userEvent.clear(field(/^One visitor, a minute/));
+    await userEvent.type(field(/^One visitor, a minute/), "0");
+    expect(save).toHaveProperty("disabled", true);
+    await userEvent.clear(field(/^One visitor, a minute/));
+    await userEvent.type(field(/^One visitor, a minute/), "60");
+    await userEvent.clear(field(/^All visitors, a day/));
+    expect(screen.getByRole("note").textContent).toBe(noDayLimit.text);
+    await userEvent.click(save);
+    const [, sent] = configure.mock.calls[0]!;
+    expect(sent).toMatchObject({ state: true, visitorLimits: { perMinute: 60, perDay: false } });
+    expect(sent.visitorLimits).not.toHaveProperty("perVisitorPerDay");
+    expect(
+      await screen.findByRole("textbox", { name: /^One visitor, a minute \(default 30\)/ }),
+    ).toBeTruthy();
   });
 });
 

@@ -19,6 +19,7 @@ import {
   type CardAlone,
   type CardId,
   type Level,
+  type Graph,
   type MemberId,
   type OpError,
   type Requirement,
@@ -91,6 +92,8 @@ export type VerifiedIdentity = Identity & {
   readonly oidcScopedRef?: string;
   /** K-110: `iat` of a person's Access token, in seconds; 0 when the token has none. */
   readonly issuedAt?: number;
+  /** The digest of a person's Access token: the name of this one login. A login that signed out acts as no one. */
+  readonly login?: string;
 };
 
 /** Returns null for a request that carries no valid credential of this verifier. */
@@ -204,6 +207,10 @@ export interface PluginCaller {
   readonly oidcRunId?: string | null;
   /** Which attempt of that run this is: "1", and one more each time that somebody starts the run again. */
   readonly oidcRunAttempt?: string | null;
+  /** `Caller.deploysFrom` */
+  readonly deploysFrom?: readonly string[];
+  /** `Caller.wrongRef` */
+  readonly wrongRef?: string;
   /** The delivery of an `op` handler that makes this call, for an event that the op publishes (K-2106). */
   readonly cause?: { readonly deliveryId: string; readonly depth: number };
   /** A subscription of a repository calls about its own card: the GitHub number of that repository (`ownRepoId`). */
@@ -372,6 +379,11 @@ interface OpBase<I extends Schema.Top> {
   /** The op with `starts` whose open deploy on this card the call belongs to. Whoever may start it may call this. */
   readonly continues?: string;
   /**
+   * Twice is the same as once: it finds what it would make, or only opens a Session, and nothing runs before somebody
+   * uses that. The receipt holds no answer, so a repeat with the same request ID passes every check again and runs.
+   */
+  readonly runsAgain?: true;
+  /**
    * It belongs to a deploy of the same workflow run, whose approval covers it (`deployCovers`). It asks nobody: `input`
    * is the part that people approved, or null, and `kept` names what stays as it was.
    */
@@ -448,6 +460,16 @@ interface OpBase<I extends Schema.Top> {
   joins?(input: I["Type"], memberId: MemberId): readonly MemberId[];
   /** Who gets more by the call. They cannot approve it themselves. */
   gains?(input: I["Type"], memberId: MemberId): readonly MemberId[];
+  /** The map as this call makes it later, such as with a login that a code lets in. Nobody gives more than they hold by it. */
+  makes?(input: I["Type"], memberId: MemberId): Graph | null;
+  /**
+   * Somebody who needs no approval for this call asks the closest person who fully holds its target, and what `holds`
+   * names. The yes counts once, and `lines` say why. null: nobody is asked.
+   */
+  asksPerson?(
+    input: I["Type"],
+    caller: PluginCaller,
+  ): { readonly lines: readonly AskLine[]; readonly holds: readonly Requirement[] } | null;
   /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.

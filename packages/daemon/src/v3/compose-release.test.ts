@@ -30,7 +30,7 @@ import {
   stopProxy,
   withMeshMount,
 } from "./plugins/compose-release.ts";
-import type { MeshProxyTarget } from "@kitshn/core/client";
+import type { CardId, MeshProxyTarget } from "@kitshn/core/client";
 import type { BridgeInfo } from "./mesh.ts";
 import type { Caller } from "./protocol.ts";
 import type { Ran } from "./run.ts";
@@ -40,13 +40,16 @@ const at = (cardId: string, input: unknown, caller: Caller = owner) => ({ cardId
 const digest = (char: string) => `sha256:${char.repeat(64)}`;
 
 /** What `docker compose config` gives: interpolated, or with `${VAR}` lines left (`--no-interpolate`). */
-const config = (project: string, interpolate: boolean, external = false) => ({
+const config = (project: string, interpolate: boolean, external = false, port?: string) => ({
   name: project,
   services: {
     web: {
       build: { context: "." },
       environment: { TOKEN: interpolate ? "s3cret" : "${TOKEN}" },
       volumes: [{ type: "volume", source: "db", target: "/data" }],
+      ...(port === undefined
+        ? {}
+        : { ports: [{ host_ip: "127.0.0.1", target: 80, published: port, protocol: "tcp" }] }),
     },
   },
   volumes: {
@@ -66,6 +69,10 @@ const deployInput = {
   commit: "abcdef1234567",
 };
 
+/** The name of an image of `shop`, which has a part that only this machine knows. */
+const ownImage = (data: string, name: string) =>
+  `kitshn-rel/shop:${JSON.parse(readFileSync(join(data, "apps", "shop", "image-key.json"), "utf8"))}-${name}`;
+
 const servers: Server[] = [];
 const containments: Array<() => void> = [];
 afterEach(() => {
@@ -78,6 +85,8 @@ function containment(
   data: string,
   options: {
     readonly hostAccess?: readonly string[];
+    readonly portHolder?: (port: number, cardId: CardId) => CardId | null;
+    readonly sees?: (cardId: CardId) => boolean;
     readonly proxies?: readonly MeshProxyTarget[];
     readonly bridge?: BridgeInfo | null;
     readonly platform?: NodeJS.Platform;
@@ -91,6 +100,8 @@ function containment(
       meshProxies: () => options.proxies ?? [],
       bridge: () => options.bridge ?? null,
       places: (cardId) => options.places?.includes(cardId) ?? false,
+      portHolder: options.portHolder ?? (() => null),
+      sees: options.sees ?? (() => false),
       ...(options.platform === undefined ? {} : { platform: options.platform }),
     }),
   );
@@ -114,7 +125,14 @@ function docker(
     const project = call.argv[3] ?? "";
     if (command.includes(" config ") && command.endsWith("--format json"))
       return {
-        stdout: JSON.stringify(config(project, !command.includes("--no-interpolate"), options.external)),
+        stdout: JSON.stringify(
+          config(
+            project,
+            !command.includes("--no-interpolate"),
+            options.external,
+            call.options?.env?.["KITSHN_PORT"],
+          ),
+        ),
       };
     if (command.includes(" up ")) {
       if (options.upCode !== undefined) return { code: options.upCode, stderr: "pull failed" };
@@ -163,6 +181,288 @@ function dockerWith(runs: readonly string[], stuck: ReadonlySet<string> = new Se
 const upOf = (calls: readonly Call[]) => calls.filter((call) => call.argv.includes("up"));
 const commandsOf = (calls: readonly Call[]) => calls.map((call) => call.argv.join(" "));
 
+describe("what belongs to another app on the machine (K-824)", () => {
+  const web = (more: object, top: object = {}) => ({
+    services: { web: { image: "nginx", ...more } },
+    ...top,
+  });
+  const published = (port: number | string) => ({
+    ports: [{ host_ip: "127.0.0.1", target: 80, published: String(port) }],
+  });
+  /** Docker with one image and one volume that Compose made for the project `notes`. */
+  const deploys = async (
+    settings: object,
+    more: object = {},
+    approved: Parameters<typeof containment>[1] = {},
+    cardId = "shop",
+  ) => {
+    const data = tempFolder();
+    containment(data, approved);
+    const { runner, calls } = fakeRunner((command) => {
+      if (command.includes(" config ")) return { stdout: JSON.stringify(settings) };
+      if (command.startsWith("docker ps -a") && command.endsWith("project=notes")) return { stdout: "cid\n" };
+      const kind = /^docker (image|volume) inspect/.exec(command)?.[1];
+      if (kind === undefined) return;
+      const name = command.split(" ").at(-1)!;
+      if (/^(notes-web|shop_api_db)$/.test(name))
+        return { stdout: JSON.stringify({ "com.docker.compose.project": "notes" }) };
+      return name === "broken"
+        ? { code: 1, stderr: "permission denied" }
+        : { code: 1, stderr: `Error: No such ${kind}: ${name}` };
+    });
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const said = await deployApp(host, at(cardId, { ...deployInput, ...more })).then(
+      () => "runs",
+      (error: Error) => error.message,
+    );
+    expect(upOf(calls)).toHaveLength(said === "runs" ? 1 : 0);
+    return { said, calls };
+  };
+
+  it("needs an approval for a port that it does not publish, or that another card has", async () => {
+    const port = { port: 8080 };
+    expect((await deploys(web(published(8080)), port)).said).toBe("runs");
+    expect((await deploys(web(published("8000-8090")), port, { hostAccess: ["ports"] })).said).toBe("runs");
+    expect((await deploys(web({}), port)).said).toContain("(K-818): port:8080.");
+    expect((await deploys(web({}), port, { hostAccess: ["port:8080"] })).said).toBe("runs");
+    const portHolder = (asked: number, cardId: CardId) =>
+      asked === 8080 && cardId === "shop" ? C("notes") : null;
+    const taken = web(published(8080));
+    const hidden = (await deploys(taken, port, { portHolder })).said;
+    expect(hidden).toContain("(K-818): port:8080.");
+    expect(hidden).not.toContain("notes");
+    const sees = (cardId: CardId) => cardId === "notes";
+    expect((await deploys(taken, port, { portHolder, sees })).said).toContain(
+      "The card notes has this port.",
+    );
+    expect((await deploys(taken, port, { portHolder, hostAccess: ["port:8080"] })).said).toBe("runs");
+  });
+
+  it("needs an approval for an image or a volume that Compose made for another app", async () => {
+    expect((await deploys(web({ image: "notes-web" }))).said).toContain("(K-818): image:notes-web.");
+    const volume = web({}, { volumes: { api_db: { name: "shop_api_db" } } });
+    expect((await deploys(volume)).said).toContain("(K-818): volume:shop_api_db.");
+    const hostAccess = ["image:notes-web", "volume:shop_api_db"];
+    const both = web({ image: "notes-web" }, { volumes: { api_db: { name: "shop_api_db" } } });
+    expect((await deploys(both, {}, { hostAccess })).said).toBe("runs");
+    // The app that they were made for.
+    expect((await deploys(web({ image: "notes-web" }), {}, {}, "notes")).said).toBe("runs");
+    // Docker did not say whose it is.
+    expect((await deploys(web({ image: "broken" }))).said).toContain(
+      "cannot look at the Docker image broken",
+    );
+  });
+
+  it("gives what it builds a name that no other app can know, whatever the Compose file says (K-825)", async () => {
+    const settings = {
+      services: {
+        web: { build: { context: ".", tags: ["shop-web:old"] }, image: "shop-web" },
+        api: { build: { context: "./api" } },
+        worker: { image: "shop-web:latest" },
+        job: { image: "shop-api" },
+        db: { image: "postgres:17" },
+      },
+    };
+    const { said, calls } = await deploys(settings);
+    expect(said).toBe("runs");
+    const { services } = JSON.parse(upOf(calls)[0]!.options!.stdin!);
+    const { image } = services.web;
+    expect(image).toMatch(/^kitshn-rel\/shop:[0-9a-f]{32}-build-app-web$/);
+    expect(services.worker.image).toBe(image);
+    expect(services.api.image).toBe(image.replace(/web$/, "api"));
+    expect(services.job.image).toBe(services.api.image);
+    expect(services.db.image).toBe("postgres:17");
+    expect(services.web.build).toEqual({ context: "." });
+    const other = JSON.parse(upOf((await deploys(settings)).calls)[0]!.options!.stdin!).services.web.image;
+    expect(other).not.toBe(image);
+  });
+
+  describe("a service that builds on the image of another one of the same file (K-825)", () => {
+    const from = (inline: string, more: object = {}) => ({
+      build: { context: ".", dockerfile_inline: inline, ...more },
+    });
+    const settings = {
+      services: {
+        web: from("ARG BASE=shop-base\nFROM node:24 AS deps\nFROM ${BASE}:latest\nCOPY --from=deps /a /a\n"),
+        "shop-base": { ...from("FROM shop-root:1 AS shop-tools\nFROM shop-tools\n"), image: "shop-base" },
+        root: { ...from("FROM node:24\n"), image: "shop-root:1" },
+        api: from("FROM scratch\nCOPY --from=shop-base /b /b\n", {
+          additional_contexts: { "shop-base": "./own" },
+        }),
+      },
+    };
+    const deploysOn = async (version: string, given: object = settings) => {
+      const data = tempFolder();
+      containment(data);
+      const { runner, calls } = fakeRunner((command) =>
+        command.includes(" config ")
+          ? { stdout: JSON.stringify(given) }
+          : command.includes("compose version")
+            ? { stdout: version }
+            : undefined,
+      );
+      const host = new PluginHost([composePlugin({ data, runner })]);
+      const said = await deployApp(host, at("shop", deployInput)).then(
+        () => "runs",
+        (error: Error) => error.message,
+      );
+      return { said, calls };
+    };
+
+    it("builds the shared ones first and points at them by their new name", async () => {
+      const { said, calls } = await deploysOn("2.17.3\n", { services: { ...settings.services } });
+      expect(said).toBe("runs");
+      const steps = calls.filter(({ argv }) => argv.includes("build") || argv.includes("up"));
+      expect(steps.map(({ argv }) => argv.slice(argv.indexOf("-") + 1).slice(0, 2))).toEqual([
+        ["build", "root"],
+        ["build", "shop-base"],
+        ["up", "-d"],
+      ]);
+      const { services } = JSON.parse(steps.at(-1)!.options!.stdin!);
+      expect(services.web.build.additional_contexts).toEqual({
+        "shop-base": `docker-image://${services["shop-base"].image}`,
+      });
+      expect(services["shop-base"].build.additional_contexts).toEqual({
+        "shop-root:1": `docker-image://${services.root.image}`,
+      });
+      // What the Compose file says itself stays.
+      expect(services.api.build.additional_contexts).toEqual({ "shop-base": "./own" });
+      expect(services.root.build.additional_contexts).toBeUndefined();
+    });
+
+    it("says before anything starts that the Docker Compose of the machine is too old for it", async () => {
+      const { said, calls } = await deploysOn("v2.16.0");
+      expect(said).toContain("needs Docker Compose 2.17, and this machine has v2.16.0");
+      expect(calls.some(({ argv }) => argv.includes("build") || argv.includes("up"))).toBe(false);
+      // Every other app builds there as before, and nobody asks for the version.
+      const plain = await deploysOn("v2.16.0", { services: { web: from("FROM node:24\n") } });
+      expect(plain.said).toBe("runs");
+      expect(plain.calls.some(({ argv }) => argv.includes("version"))).toBe(false);
+    });
+  });
+
+  it("gives a proxy or a certificate of the app to its containers, and not to the Docker program", async () => {
+    const env = { HTTPS_PROXY: "http://proxy:$1", SSL_CERT_FILE: "/ca.pem", TOKEN: "s3cret" };
+    const settings = web({
+      image: undefined,
+      environment: { HTTPS_PROXY: null, TOKEN: null },
+      build: { context: ".", args: { SSL_CERT_FILE: null, OWN: "x" } },
+    });
+    const { said, calls } = await deploys(settings, { env });
+    expect(said).toBe("runs");
+    const { options } = upOf(calls)[0]!;
+    expect(Object.keys(options!.env!)).toContain("TOKEN");
+    expect(Object.keys(options!.env!)).not.toContain("HTTPS_PROXY");
+    expect(Object.keys(options!.env!)).not.toContain("SSL_CERT_FILE");
+    const sent = JSON.parse(options!.stdin!).services.web;
+    expect(sent.environment).toMatchObject({ HTTPS_PROXY: "http://proxy:$$1", TOKEN: null });
+    expect(sent.build.args).toEqual({ SSL_CERT_FILE: "/ca.pem", OWN: "x" });
+  });
+});
+
+describe("what an app keeps, and what stays with another one (K-824, K-825)", () => {
+  /** Docker where an image can have a label of Compose, and a tag takes the labels along. */
+  const machine = (
+    settings: () => object,
+    labels: Record<string, string>,
+    approved: Parameters<typeof containment>[1] = {},
+    contained: readonly string[] = [],
+  ) => {
+    const data = tempFolder();
+    containment(data, approved);
+    const { runner, calls } = fakeRunner((command) => {
+      if (command.includes(" config ")) {
+        const file = /-f (\S+)/.exec(command)?.[1];
+        if (file?.includes("/releases/")) return { stdout: readFileSync(file, "utf8") };
+        return { stdout: JSON.stringify(settings()) };
+      }
+      if (command.startsWith("docker ps -a -q --filter"))
+        return { stdout: contained.some((each) => command.endsWith("project=" + each)) ? "cid\n" : "" };
+      if (command.includes(" ps -a -q")) return { stdout: "one\n" };
+      if (command.startsWith("docker inspect")) return { stdout: `web ${digest("1")}\n` };
+      if (command.includes(" up "))
+        return {
+          stdout:
+            "naming to docker.io/" +
+            JSON.parse(calls.at(-1)?.options?.stdin ?? "{}").services?.web?.image +
+            " done\n",
+        };
+      const kind = /^docker (image|volume) inspect/.exec(command)?.[1];
+      if (kind === undefined) return;
+      const name = command.split(" ").at(-1)!;
+      const made = name.startsWith("kitshn-rel/") ? labels["kept"] : labels[name];
+      return made === undefined
+        ? { code: 1, stderr: `Error: No such ${kind}: ${name}` }
+        : { stdout: JSON.stringify({ "com.docker.compose.project": made }) };
+    });
+    return { data, calls, host: new PluginHost([composePlugin({ data, runner })]) };
+  };
+  const result = (work: Promise<unknown>) =>
+    work.then(
+      () => "runs",
+      (error: Error) => error.message,
+    );
+
+  it("goes on with an image that a build server made with Compose, and rolls back to it", async () => {
+    const image = "ghcr.io/acme/web:1";
+    const { host } = machine(() => ({ services: { web: { image } } }), { [image]: "acme", kept: "acme" });
+    expect.soft(await result(deployApp(host, at("shop", deployInput)))).toBe("runs");
+    const later = machine(() => ({ services: { web: { image } } }), { kept: "acme" });
+    // Its first deploy pulls the image, so nothing was there to look at.
+    expect.soft(await result(deployApp(later.host, at("shop", deployInput)))).toBe("runs");
+    expect.soft(await result(deployApp(later.host, at("shop", deployInput)))).toBe("runs");
+    expect.soft(await result(later.host.call("compose.rollback", at("shop", { env: {} })))).toBe("runs");
+  });
+
+  it("rolls back to a release with an approved image of another app", async () => {
+    const { host } = machine(
+      () => ({ services: { web: { image: "notes-web" } } }),
+      { "notes-web": "notes", kept: "notes" },
+      { hostAccess: ["image:notes-web"] },
+      ["notes"],
+    );
+    expect(await result(deployApp(host, at("shop", deployInput)))).toBe("runs");
+    expect(await result(deployApp(host, at("shop", deployInput)))).toBe("runs");
+    expect(await result(host.call("compose.rollback", at("shop", { env: {} })))).toBe("runs");
+  });
+
+  it("takes no port that its containers do not have where visitors arrive", async () => {
+    const ports = (more: object, service: object = {}) => ({
+      services: {
+        web: {
+          image: "nginx",
+          ports: [{ host_ip: "127.0.0.1", target: 80, published: "8080", protocol: "tcp", ...more }],
+          ...service,
+        },
+      },
+    });
+    const said = (settings: object) =>
+      result(deployApp(machine(() => settings, {}).host, at("shop", { ...deployInput, port: 8080 })));
+    expect.soft(await said(ports({}))).toBe("runs");
+    expect.soft(await said(ports({ protocol: "udp" }))).toContain("port:8080");
+    expect.soft(await said(ports({ host_ip: "::1" }))).toContain("port:8080");
+    expect.soft(await said(ports({}, { deploy: { replicas: 0 } }))).toContain("port:8080");
+    expect.soft(await said(ports({}, { scale: 0 }))).toContain("port:8080");
+  });
+
+  it("counts the app shop-b as another app than shop", async () => {
+    const { host } = machine(
+      () => ({ services: { web: { image: "shop-b-web" } } }),
+      { "shop-b-web": "shop-b" },
+      { places: ["shop-b"] },
+    );
+    expect(await result(deployApp(host, at("shop", deployInput)))).toContain("image:shop-b-web");
+  });
+
+  it("does not say the name of what it built", async () => {
+    const { host, data } = machine(() => ({ services: { web: { build: { context: "." } } } }), {});
+    const { out } = await deployApp(host, at("shop", deployInput));
+    const key = JSON.parse(readFileSync(join(data, "apps", "shop", "image-key.json"), "utf8"));
+    expect(out).toContain("naming to docker.io/kitshn-rel/shop:");
+    expect(out).not.toContain(key);
+  });
+});
+
 describe("compose releases", () => {
   it("keeps a release of a recreate deploy with no value on disk, and reports it", async () => {
     const data = tempFolder();
@@ -172,12 +472,12 @@ describe("compose releases", () => {
     const tag = result.deploy.releaseTag;
     expect(tag).toMatch(/^\d{14}-abcdef1-[0-9a-f]{4}$/);
     expect(result.deploy).toMatchObject({ strategy: "recreate", slot: null, retainedReleases: [tag] });
-    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} kitshn-rel/shop:${tag}-web`);
+    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} ${ownImage(data, `${tag}-web`)}`);
     const kept = readFileSync(join(data, "apps", "shop", "releases", tag, "compose.yaml"), "utf8");
     expect(kept).not.toContain("s3cret");
     const settings = JSON.parse(kept) as { services: { web: Record<string, unknown> }; volumes: object };
     expect(settings.services.web).toMatchObject({
-      image: `kitshn-rel/shop:${tag}-web`,
+      image: ownImage(data, `${tag}-web`),
       pull_policy: "never",
       environment: { TOKEN: "${TOKEN}" },
     });
@@ -206,13 +506,11 @@ describe("compose releases", () => {
     const result = await deployApp(host, at("shop", deployInput));
     const tag = result.deploy.releaseTag;
     expect(commandsOf(calls)).toContain("docker compose -p shop ps -a -q");
-    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} kitshn-rel/shop:${tag}-migrate`);
+    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} ${ownImage(data, `${tag}-migrate`)}`);
     expect(
       releaseSettings(
         { services: { web: { build: "." }, debug: { build: "./debug", profiles: ["debug"] } } },
-        C("shop"),
-        "t1",
-        new Set(["web"]),
+        new Map([["web", "kitshn-rel/shop:t1-web"]]),
       ),
     ).toEqual({
       services: {
@@ -369,7 +667,7 @@ describe("compose releases", () => {
       const removed = (kind: string) =>
         commandsOf(fake.calls).filter((command) => command.startsWith(`docker ${kind} rm`));
       expect(removed("volume")).toEqual([`docker volume rm --force shop-b_db shop-b_old ${nameless}`]);
-      expect(removed("image")).toEqual(["docker image rm shop-b-web:latest"]);
+      expect([...new Set(removed("image"))]).toEqual(["docker image rm shop-b-web:latest"]);
     });
 
     it("removes only the link of a folder that a person moved to another disk", async () => {
@@ -428,7 +726,9 @@ describe("compose releases", () => {
       await deployApp(host, at("shop-b", deployInput));
       await deployApp(host, at("shop", deployInput));
       await plugin.backup?.(C("shop"));
-      const listed = commandsOf(calls).filter((command) => command.startsWith("docker volume ls"));
+      const listed = commandsOf(calls).filter(
+        (command) => command.startsWith("docker volume ls") && !command.includes(" inspect "),
+      );
       expect(listed.map((command) => command.split("project=")[1])).toEqual(["shop", "shop-g"]);
     });
 
@@ -627,7 +927,7 @@ describe("compose releases", () => {
       const images = commandsOf(fake.calls).filter((command) => /docker image (rm|prune)/.test(command));
       // Never by force: Docker keeps an image that a container uses.
       expect(images).toEqual([
-        `docker image rm ${project}-web:latest`,
+        `docker image rm ${ownImage(data, `build-${strategy === "recreate" ? "app" : "b"}-web`)}`,
         `docker image prune --force --filter label=com.docker.compose.project=${project}`,
       ]);
     },
@@ -770,7 +1070,7 @@ describe("compose releases", () => {
         tags.push((await deployApp(host, at("shop", deployInput))).deploy.releaseTag);
       expect(readRecord(data, C("shop"))?.releases).toEqual([tags[2], tags[1]]);
       expect(existsSync(join(data, "apps", "shop", "releases", tags[0]!))).toBe(false);
-      expect(commandsOf(calls)).toContain(`docker image rm kitshn-rel/shop:${tags[0]}-web`);
+      expect(commandsOf(calls)).toContain(`docker image rm ${ownImage(data, `${tags[0]}-web`)}`);
     } finally {
       delete process.env["KITSHN_KEEP_RELEASES"];
     }
@@ -867,7 +1167,9 @@ describe("compose releases", () => {
     expect(commandsOf(calls).filter((call) => call.includes(" down"))).toEqual(
       ["shop", "shop-b", "shop-g"].map((project) => `docker compose -p ${project} down --remove-orphans`),
     );
-    expect(commandsOf(calls).filter((call) => call.includes("volume"))).toEqual([]);
+    expect(
+      commandsOf(calls).filter((call) => call.includes("volume") && !call.includes(" inspect ")),
+    ).toEqual([]);
   });
 
   it("removes every slot, the kept images and the releases, and keeps volumes", async () => {
@@ -886,7 +1188,9 @@ describe("compose releases", () => {
     for (const project of ["shop", "shop-b", "shop-g"])
       expect(commandsOf(calls)).toContain(`docker compose -p ${project} down --remove-orphans`);
     expect(commandsOf(calls)).toContain("docker image ls --format {{.Repository}}:{{.Tag}} kitshn-rel/shop");
-    expect(commandsOf(calls).filter((call) => call.includes("volume"))).toEqual([]);
+    expect(
+      commandsOf(calls).filter((call) => call.includes("volume") && !call.includes(" inspect ")),
+    ).toEqual([]);
     expect(existsSync(join(data, "apps", "shop", "releases"))).toBe(false);
   });
 });
@@ -1253,9 +1557,7 @@ describe("compose settings", () => {
     expect(
       releaseSettings(
         { name: "shop-b", services: { web: { build: ".", image: "x" } } },
-        C("shop"),
-        "t1",
-        new Set(["web"]),
+        new Map([["web", "kitshn-rel/shop:t1-web"]]),
       ),
     ).toEqual({
       services: { web: { image: "kitshn-rel/shop:t1-web", pull_policy: "never" } },

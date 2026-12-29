@@ -24,7 +24,7 @@ import {
 import { join } from "node:path";
 import { type Connection, JobHub, type JobOutcome, type JobRunner, type recoveryFiles } from "./connect.ts";
 import type { SessionServer } from "./sessions.ts";
-import type { JobCommand, WaitingUpdate } from "./protocol.ts";
+import type { JobCommand, UpdateCommand, WaitingUpdate } from "./protocol.ts";
 import { writeJsonFile } from "./job-shim.ts";
 import { readJson } from "./plugins/common.ts";
 import { isRelease } from "./protocol.ts";
@@ -72,6 +72,7 @@ function waiting(version: string, count: number) {
 interface Attempt {
   readonly id: number;
   readonly version: string;
+  readonly command: UpdateCommand;
   readonly stop: AbortController;
   /**
    * When the wait began. A newer release does not start it again, else a terminal that is open for days would always
@@ -186,7 +187,7 @@ export class UpdateHub extends JobHub {
     this.#waiting?.stop.abort();
     const { version } = command;
     const since = this.#waiting?.since ?? Date.now();
-    const attempt: Attempt = { id, version, stop: new AbortController(), since, opened: false };
+    const attempt: Attempt = { id, version, command, stop: new AbortController(), since, opened: false };
     this.#waiting = attempt;
     let saved = true;
     try {
@@ -208,7 +209,7 @@ export class UpdateHub extends JobHub {
    * stops the wait.
    */
   #whenIdle(jobs: JobRunner, attempt: Attempt) {
-    const { id, version, stop } = attempt;
+    const { id, version, command, stop } = attempt;
     attempt.opened = false;
     if (this.sessions.size) this.report(waiting(version, this.sessions.size));
     void this.confirmed
@@ -226,7 +227,7 @@ export class UpdateHub extends JobHub {
               stop.signal.aborted ? { ok: false, output: "Update superseded." } : jobs.run(cmd),
           },
           id,
-          { kind: "update", version },
+          command,
           () => {
             const again = attempt.opened && !stop.signal.aborted;
             if (again) this.#whenIdle(jobs, attempt);
@@ -239,31 +240,43 @@ export class UpdateHub extends JobHub {
 }
 
 /**
- * K-612, K-617, K-629: the `update` job. It downloads the daemon of `edge-<version>`, checks it against the release's
- * SHA256SUMS, swaps it in through `installUpdate` (start check, marker, previous binary kept), and restarts.
+ * K-612, K-617, K-629: the `update` job. It downloads the daemon of `edge-<version>`, checks it against the
+ * checksum that kitshn sent, swaps it in through `installUpdate` (start check, marker, previous binary kept), and restarts.
  * `pending` says that the last update waits for its confirmation, so its way back stays.
  */
 export function selfUpdater(
   io: UpdateIo,
   target: UpdateTarget,
   pending: () => boolean,
-): (version: string, sessions?: UpdateSessions) => Promise<JobOutcome> {
+): (version: string, sessions?: UpdateSessions, sums?: UpdateCommand["sums"]) => Promise<JobOutcome> {
   const failed = (output: string): JobOutcome => ({ ok: false, output });
   /** True from the start of a download until the restart, so two updates never share the `.new` file. */
   let busy = false;
 
   let reserved = false;
-  async function install(version: string, sessions?: UpdateSessions): Promise<JobOutcome> {
+  async function install(
+    version: string,
+    sessions?: UpdateSessions,
+    sums?: UpdateCommand["sums"],
+  ): Promise<JobOutcome> {
     const name = `${releaseAsset(target.os, target.arch)}.gz`;
-    const download = await io.download(version, ["SHA256SUMS", name]);
+    const named = sums?.[name];
+    if (sums !== undefined && named === undefined)
+      return failed(`kitshn names no checksum of ${name} of edge-${version}, so nothing was installed.`);
+    // A kitshn from before it sent checksums, as after it went back to its previous version. Then those of the release.
+    const download = await io.download(version, named === undefined ? ["SHA256SUMS", name] : [name]);
     if (!download.ok) return failed(download.reason);
-    const [sums, packed] = download.files;
-    if (sums === undefined || packed === undefined)
+    const packed = download.files.at(-1);
+    if (packed === undefined || download.files.length !== (named === undefined ? 2 : 1))
       throw new Error("the download answered fewer files than it was asked for.");
-    const expected = expectedHash(new TextDecoder().decode(sums), name);
+    const expected = named ?? expectedHash(new TextDecoder().decode(download.files[0]), name);
     const actual = createHash("sha256").update(packed).digest("hex");
-    if (expected === null || expected !== actual)
-      return failed(`${name} of edge-${version} does not match its SHA256SUMS.`);
+    if (expected !== actual)
+      return failed(
+        named === undefined
+          ? `${name} of edge-${version} does not match its SHA256SUMS.`
+          : `${name} of edge-${version} at GitHub is not the file that kitshn names (SHA-256 ${named}), so nothing was installed. This machine goes on with edge-${target.version}. Look who changed that release, then release kitshn again.`,
+      );
     // A long answer, such as the one of a language model, gets time to end. New requests still go through.
     await io.rest?.();
     // A Session may have arrived during the download. Do not start the marker clock or touch the
@@ -299,7 +312,7 @@ export function selfUpdater(
     };
   }
 
-  return async (version, sessions) => {
+  return async (version, sessions, sums) => {
     if (!isRelease(version)) return failed(`kitshn named no valid release (${version}).`);
     // A daemon run from source has the runtime as its binary; replacing that would break the runtime.
     if (target.version === "dev") return failed("This daemon runs from source; update it from the repo.");
@@ -308,7 +321,7 @@ export function selfUpdater(
     if (pending()) return failed("The last update of this daemon waits for its confirmation.");
     busy = true;
     try {
-      const outcome = await install(version, sessions);
+      const outcome = await install(version, sessions, sums);
       // After a swap the daemon restarts, so it stays busy until it exits.
       if (!outcome.ok) busy = false;
       return outcome;

@@ -41,7 +41,10 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   DRIVERS,
+  steersPrograms,
+  visitorLimitsOf,
 } from "@kitshn/core/client";
+import { hasActiveFeatures, type ActiveConfig } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type WorkerFile, sendWorkerFiles, workerFiles } from "../assets.ts";
@@ -96,6 +99,7 @@ import {
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
 import { approvalWait, withApprovals } from "./approval.ts";
+import { throughUpdate } from "./through-update.ts";
 import { SessionError, sessionKey as newSessionKey } from "./session.ts";
 import { uploadSiteFiles } from "./site-upload.ts";
 import { stats, windowOf } from "./stats.ts";
@@ -134,6 +138,7 @@ import { listReadiness, ready } from "./ready.ts";
 import { discover, registering } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { address } from "./address.ts";
+import { limits } from "./limits.ts";
 import { publish } from "./publish.ts";
 import { commandHelp, overview, unknownCommand, unknownOp, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, withDefaults, type Scope } from "./commands.ts";
@@ -479,6 +484,11 @@ async function storeValues(
     for (const secretKey of Array.isArray(named) ? named : Object.keys(data["values"]))
       secretKeys.add(String(secretKey));
     for (const [key, value] of Object.entries(data["values"])) {
+      // A service starts on the machine itself, so only its recipe says how.
+      if (app.service !== undefined && steersPrograms(key) && !Object.hasOwn(app.env ?? {}, key))
+        return fail(
+          `The store ${cardId} gives ${key}, which changes how programs start. If the service needs it, name it in its env. Else give the key another name.`,
+        );
       // Two stores with one key would leave the app with whichever came last.
       if (from.has(key)) return fail(`The stores ${from.get(key)} and ${cardId} both give ${key}.`);
       from.set(key, cardId);
@@ -1048,8 +1058,9 @@ async function ensureCard(
       ? normalizeComposeProxies(app.compose.proxies).map((each) => each.cardId)
       : [];
   const composeHostAccess = field === "compose" ? (app.compose?.hostAccess ?? []) : [];
-  const takes = app.site?.active?.uploads;
-  const { collections = {} } = app.site?.active ?? {};
+  const active = app.site?.active;
+  const takes = active?.uploads;
+  const { collections = {} } = active ?? {};
   // What a visitor can start: with a file, or with a row of a collection.
   const uploads = Object.values(app.subscriptions ?? {}).filter(({ on, where }) => {
     if (on === "site.uploaded") return takes?.enabled;
@@ -1085,6 +1096,9 @@ async function ensureCard(
     ...(commands.length > 0 ? { commands } : {}),
     ...(takes?.enabled && takes.create !== "control" && takes.maxTotalBytes === undefined
       ? { unlimitedUploads: true }
+      : {}),
+    ...(active && hasActiveFeatures(active as ActiveConfig)
+      ? { visitorLimits: visitorLimitsOf(active) }
       : {}),
     ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
     ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
@@ -1514,6 +1528,7 @@ async function deployApp(
         return fail(
           `${key} asks for LAN ingress, but release.deploy plans ${targetCardId} on place-edge. kitshn sent no files.`,
         );
+      if (plan.leftOut) io.err(`kitshn: ${label}Left out in previews: ${plan.leftOut.join(", ")}.`);
       const ref = { cardId: targetCardId, revision: plan.revision };
       if (plan.state === "staging") {
         if (plan.placeId === PLACE_EDGE_ID) {
@@ -1658,7 +1673,7 @@ async function deployApp(
  * the apps that need it do not deploy.
  */
 async function deploy(asking: remote.Remote, dir: string, only: string | null): Promise<number> {
-  const direct = inWorkflow(asking.io) ? { ...asking, approvalMs: null } : asking;
+  const direct = throughUpdate(inWorkflow(asking.io) ? { ...asking, approvalMs: null } : asking);
   const { client, io } = withApprovals(direct, { resumes: true });
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
   const deployParams = readDeployParams(io);
@@ -2036,6 +2051,7 @@ export const OPTIONS = {
   intent: { type: "string" },
   port: { type: "string" },
   env: { type: "string", multiple: true },
+  allow: { type: "string", multiple: true },
   check: { type: "boolean" },
   upstream: { type: "string" },
   sites: { type: "boolean" },
@@ -2062,6 +2078,9 @@ export const OPTIONS = {
   release: { type: "string" },
   rebuild: { type: "boolean" },
   ttl: { type: "string" },
+  "per-minute": { type: "string" },
+  "per-day": { type: "string" },
+  "per-visitor": { type: "string" },
   room: { type: "string" },
   machine: { type: "string" },
   public: { type: "boolean" },
@@ -2376,6 +2395,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       cwd: values.cwd ?? null,
       env: envOf(values.env ?? []),
       secrets,
+      allowKeys: values.allow ?? [],
       stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
       ...(values.stdin ? {} : { stdinByDefault: io.stdinFile ? "refuse" : "drop" }),
       ...(values["stdin-file"] === undefined ? {} : { stdinFile: resolve(io.cwd, values["stdin-file"]) }),
@@ -2505,6 +2525,17 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         });
       case "address":
         return await address(asking, rest[0] ?? "", rest[1] ?? "", { json });
+      case "limits":
+        return await limits(
+          target,
+          rest[0] ?? "",
+          {
+            perMinute: values["per-minute"],
+            perDay: values["per-day"],
+            perVisitorPerDay: values["per-visitor"],
+          },
+          { json },
+        );
       case "share": {
         const port = portOf(rest[0] ?? "") ?? usage(SHARE_FILE);
         if (values.card !== undefined)
@@ -2519,7 +2550,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         });
       }
       case "vault":
-        return await vault(target, rest, tail, values.raw ?? false);
+        return await vault(target, rest, tail, { raw: values.raw ?? false, allow: values.allow ?? [] });
       case "clip":
       case "paste": {
         if (rest.length > 0)

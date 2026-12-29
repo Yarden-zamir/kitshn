@@ -185,7 +185,7 @@ export const addMachineText = ({ lan, site }: { readonly lan?: boolean; readonly
 
 // ── Deterministic app card IDs (matches all existing migrated v2 app cards) ──
 
-const cleanSlug = (text: string): string =>
+export const cleanSlug = (text: string): string =>
   text
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")

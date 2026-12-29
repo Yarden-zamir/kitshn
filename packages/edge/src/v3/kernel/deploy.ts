@@ -84,6 +84,7 @@ import {
   refusalSentence,
   said,
   withHostnames,
+  DEFAULT_DEPLOY_REFS,
 } from "@kitshn/core";
 import { MACHINE_VISITORS } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
@@ -183,6 +184,7 @@ import {
   deployWireId,
   previewWires,
 } from "./preview-access.ts";
+import { addressAsks, keepsItsAddress } from "./preview-address.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -675,6 +677,24 @@ const ONLY_A_RUN = "Only a GitHub Actions deploy of a repo stores its recipe.";
 export function deployPlugin(config: DeployPluginConfig): Plugin {
   const { sql, storage, bridge, publish } = config;
 
+  /** Throws where the preview of this app may not have this address. */
+  function claimsAddress(
+    { cardId, pr, hostname }: { readonly cardId: CardId; readonly pr: number; readonly hostname: string },
+    { memberId, passkey = false }: Pick<PluginCaller, "memberId" | "passkey">,
+    now: number,
+  ) {
+    const parent = store.getCard(sql, cardId);
+    if (parent === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    const claimant = {
+      memberId,
+      passkey,
+      op: `${DEPLOY_PLUGIN}.preview_ensure`,
+      now,
+      previewOf: cardId,
+    };
+    const edge = workloadDriver(parent) === "site" && (parent.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
+    config.validateHostnames?.(previewCardId(cardId, pr), [hostname], claimant, undefined, memberId, edge);
+  }
   function checkPrMatch(pr: number, caller: { readonly preview: boolean; readonly oidcPr?: number | null }) {
     if (!caller.preview) return;
     const tokenPr = caller.oidcPr ?? null;
@@ -855,6 +875,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const { memberId, passkey = false } = caller;
     const claimant = app ? { memberId, passkey, op: START_OP, now, previewOf: app } : undefined;
     config.validateHostnames?.(input.cardId, input.hostnames, claimant, undefined, memberId);
+    if (caller.preview) keepsItsAddress(card, input.hostnames);
     const hostProblem = hostAccessProblem(card, input.hostAccess);
     if (hostProblem !== null) throw new PluginError("refused", hostProblem);
     for (const name of Array.isArray(input.bundle["envNames"]) ? input.bundle["envNames"] : []) {
@@ -1146,6 +1167,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     kind: DEPLOY_PLUGIN,
     ops: {
       ensure_card: callOp({
+        runsAgain: true,
         description:
           "Find or create the app card of a deploy, by app key and hostnames. Creating a card can need approval to place it on a machine.",
         input: Schema.Struct({
@@ -1188,6 +1210,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
+          /** The new Site is an Active Site: how much its visitors can write. Only that page reads it too. */
+          visitorLimits: Schema.optionalKey(
+            Schema.Struct({
+              perMinute: Schema.Union([Schema.Literal(false), Schema.Int]),
+              perDay: Schema.Union([Schema.Literal(false), Schema.Int]),
+              perVisitorPerDay: Schema.Union([Schema.Literal(false), Schema.Int]),
+            }),
+          ),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
           /**
            * `lan`: the app gets no Cloudflare DNS record, Tunnel route or Access application, even on a machine with
@@ -1353,7 +1383,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (caller.preview)
             throw new PluginError(
               "refused",
-              "Deploy the main branch first to create the app card before opening previews.",
+              caller.wrongRef ??
+                "Deploy the main branch first to create the app card before opening previews.",
             );
           // Before the gate, so a retry during a pause never uses up a one-time approval.
           const refusePaused = () => {
@@ -1500,6 +1531,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               : on === "site.uploaded" &&
                 (typeof subject === "string" ? subject === cardId : onEdge || handler.kind === "op"),
           );
+          const { unlimitedUploads: unlimited = false, visitorLimits: limits } = input;
+          const filled = unlimited || limits !== undefined;
           /** What uploads start, and that strangers can fill the Site with these Wires or through its Room. */
           const uploadsSaid = (wires: readonly ApprovedWire[]) => (names: AskNames) => {
             const who = wires.flatMap(({ who, level, ops, needsPasskey, asks }) =>
@@ -1511,13 +1544,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...[...new Set(starts.map((each) => recipeStartSaid(each, names.machine).text))].map(
                 line.decides,
               ),
-              ...(input.unlimitedUploads === true
-                ? newStarts({ newSite: { cardId, roomId, onEdge, who } }, names)
+              ...(filled
+                ? newStarts({ newSite: { cardId, roomId, onEdge, who, unlimited, limits } }, names)
                 : []),
             ];
           };
           const suggestedUploads =
-            input.driver === "site" && (starts.length > 0 || input.unlimitedUploads === true)
+            input.driver === "site" && (starts.length > 0 || filled)
               ? { inputs: uploadsSaid(defaultWires(suggestion.wires)) }
               : {};
           const candidates = onEdge ? [] : fittingPlaces(graph, criteria, config.machineStatus);
@@ -1822,7 +1855,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime, key }));
             if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
-            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
+            commit(
+              sql,
+              writer,
+              { memberId: caller.memberId, gives: "deploy.ensure_card" },
+              `${ENSURE_OP} ${cardId}`,
+              writeTime,
+              null,
+            );
             if (approvalId) keepApprovals(sql, current, approvalId, key, writeTime);
             return placed;
           };
@@ -2007,7 +2047,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     lan,
                     keeps,
                     deployer: names.member(caller.memberId),
-                    repo: repoRun !== undefined,
+                    repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
                     several: one === null,
                     service: input.driver === "service",
                     buttons: input.buttons === true,
@@ -2176,6 +2216,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       preview_ensure: callOp({
+        runsAgain: true,
         description: "Create or update the pull request preview card of an app card, on its own hostname.",
         input: Schema.Struct({
           cardId: CardIdSchema,
@@ -2195,6 +2236,21 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
         },
         after: BY_CALL,
+        asksPerson(input, caller) {
+          const { cardId, pr, hostname } = input;
+          const from = {
+            repo: callerRepo(loadGraph(sql), caller.memberId),
+            zone: config.context?.().zone ?? null,
+          };
+          const lines = addressAsks(sql, previewCardId(cardId, pr), input, from);
+          if (lines === null) return null;
+          // Nobody is asked for an address that the preview cannot have.
+          claimsAddress(input, caller, Date.now());
+          // The app that has an address there already lends nothing.
+          const claim = { cardId: null, hostnames: [hostname] };
+          const holds = config.zoneRequirements?.(claim, `${DEPLOY_PLUGIN}.preview_ensure`) ?? [];
+          return { lines, holds };
+        },
         async run(context, input) {
           checkPrMatch(input.pr, context.caller);
           const parent = store.getCard(sql, input.cardId);
@@ -2214,16 +2270,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (existingParent !== input.cardId)
               throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           }
-          const claimant = {
-            memberId: context.caller.memberId,
-            passkey: context.caller.passkey ?? false,
-            op: `${DEPLOY_PLUGIN}.preview_ensure`,
-            now: context.now,
-            previewOf: input.cardId,
-          };
-          const edge = driver === "site" && (parent.placeId ?? PLACE_EDGE_ID) === PLACE_EDGE_ID;
-          const { memberId } = claimant;
-          config.validateHostnames?.(previewId, [input.hostname], claimant, undefined, memberId, edge);
+          claimsAddress(input, context.caller, context.now);
           if (existing && existing.placeId !== parent.placeId) {
             const problem = moveProblem(sql, existing, parent.placeId);
             if (problem) throw new PluginError("refused", problem);
@@ -2397,7 +2444,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             commit(
               sql,
               writer,
-              context.caller.memberId,
+              { memberId: context.caller.memberId, gives: "deploy.preview_ensure" },
               `deploy.preview_ensure ${previewId}`,
               context.now,
               null,
@@ -2456,6 +2503,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       start: callOp({
+        runsAgain: true,
         opens: true,
         description:
           'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline. While a deploy of the app runs, it starts nothing and answers `running`: read jobs.output of its jobId when it is the same deploy, else send the call again later.',

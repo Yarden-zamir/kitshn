@@ -22,7 +22,7 @@ export interface UiPrefs {
   readonly snapRoomsToGrid: boolean;
   /** What a left drag on empty canvas does when the map opens. */
   readonly defaultPanMode: PanMode;
-  /** The names of cards turn into lines below this zoom factor (`0` = Off). Phones always show the names. */
+  /** The names of cards turn into lines below this zoom factor (`0` = Off). A phone keeps the names of the one Room that it shows. */
   readonly overviewBelow: OverviewZoom;
   /** Mount live `<iframe>` previews only at or above this zoom factor (`0` = Always). */
   readonly livePreviewsAbove: LivePreviewZoom;

@@ -46,13 +46,18 @@ export function siteVisitorOps(config: {
   return {
     visitors: callOp({
       description:
-        "List the visitors of a Site that are no Members and left something in it, the busiest first: an ID, never an email, with the number of rows, files and writes of today. Also the blocked ones, the newest first. At most 50 of each.",
+        "List the visitors of a Site that are no Members and left something in it, the busiest first: an ID, never an email, with the number of rows, files and writes of today. Also the blocked ones, the newest first. At most 50 of each. `today` counts the writes of all people who are no Members, also without a login.",
       input: Schema.Struct({ cardId: CardIdSchema }),
       output: Schema.Struct({
         visitors: Schema.Array(Schema.Struct(Visitor)),
         blocked: Schema.Array(Schema.Struct({ ...Visitor, at: Schema.Number })),
         /** There are more than this answer holds. */
         more: Schema.Boolean,
+        /**
+         * The writes of this day (UTC) that count for `visitorLimits.perDay`, also of people without a login. null: the
+         * Site runs on a machine, which counts them itself.
+         */
+        today: Schema.NullOr(Schema.Int),
       }),
       ...onCard("control"),
       read: "rule",
@@ -61,18 +66,20 @@ export function siteVisitorOps(config: {
       async run(_context, { cardId }) {
         const all = config.blocks.list(cardId);
         const backend = config.backend(cardId);
-        const { visitors, blocked, more } = (await backend?.visitors(
+        const { visitors, blocked, more, today } = (await backend?.visitors(
           all.map(({ id }) => id),
           MAX_VISITORS_LIST,
         )) ?? {
           visitors: [],
           blocked: all.map(({ id }) => ({ id, rows: 0, files: 0, today: 0 })),
           more: false,
+          today: null,
         };
         return {
           visitors: [...visitors],
           blocked: blocked.slice(0, MAX_VISITORS_LIST).map((each, i) => ({ ...each, at: all[i]!.at })),
           more: more || all.length > MAX_VISITORS_LIST,
+          today,
         };
       },
     }),

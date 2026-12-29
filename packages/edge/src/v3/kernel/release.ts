@@ -5,7 +5,7 @@ import { approvedOnce, endOnce } from "./preview-access.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { allOf } from "./passes.ts";
-import { olderConfigs, standingEntries, entriesPage } from "./site-standing.ts";
+import { entriesPage, forPreview, leftOutText, olderConfigs, standingEntries } from "./site-standing.ts";
 import { requestNeeds, standsAlso, standsFor } from "./standing.ts";
 import { eachEnds, RUNS_STAY } from "./standing-page.ts";
 import type { BroughtEvent } from "./brought-events.ts";
@@ -35,6 +35,8 @@ import {
   workloadIngress,
   previewLink,
   previewOf,
+  type Refusal,
+  refusalSentence,
   roomTarget,
   showValue,
   siteFile,
@@ -61,7 +63,7 @@ import {
 import {
   activeConfigOf,
   hasActiveFeatures,
-  ActiveConfigSchema,
+  RECIPE_ACTIVE_FIELDS,
   SiteSpaSchema,
   machineDataProblem,
   MAX_EXPORT_BYTES,
@@ -101,7 +103,8 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import type { SiteDO } from "../site/do.ts";
 import { type DeployRequests, lender, lends } from "./operation-requests.ts";
 import { askState, replacedBy } from "./ask-state.ts";
-import { loadGraph, daemonCaller } from "./graph.ts";
+import { loadGraph, daemonCaller, withPlace } from "./graph.ts";
+import { approversOfGifts, type Giver, moreThanHeld } from "./gives.ts";
 import { operationReference } from "./operation-references.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import {
@@ -114,11 +117,14 @@ import {
   pageText,
 } from "./page.ts";
 import { libraryAddress } from "./library.ts";
+import { keepsItsAddress } from "./preview-address.ts";
 import {
   askableVerdict,
   cardLabel,
   commit,
   askedBefore,
+  behindCode,
+  pickApprover,
   gateDeployEnsure,
   refusal,
   PAUSED_MESSAGE,
@@ -166,7 +172,7 @@ const Manifest = Schema.Struct({
   files: Schema.Array(File).check(Schema.isMinLength(1)),
   hostnames: Schema.optionalKey(Schema.Array(SiteHostnameSchema).check(Schema.isMaxLength(5))),
   runsOn: Schema.optionalKey(RunOnTargetSchema),
-  active: Schema.optionalKey(ActiveConfigSchema),
+  active: Schema.optionalKey(Schema.Struct(RECIPE_ACTIVE_FIELDS)),
   spa: Schema.optionalKey(SiteSpaSchema),
   autoindex: Schema.optionalKey(Schema.Boolean),
   headers: Schema.optionalKey(
@@ -238,6 +244,8 @@ interface Plan {
   events?: readonly BroughtEvent[];
   preview: boolean;
   repoId: string | null;
+  /** The hooks, webhooks and buttons that a preview has not. */
+  leftOut?: readonly string[];
 }
 /** The zones that nobody but the approver of this page has to give. `[]`: somebody else decides about them. */
 function lentBy(
@@ -285,6 +293,7 @@ interface ReleaseConfig extends DeployPluginConfig {
   ) => Promise<number>;
 }
 
+const refusedFor = (why: Refusal) => new PluginError("refused", refusalSentence(why));
 function changed(): never {
   throw new PluginError("refused", RELEASE_CHANGED);
 }
@@ -308,14 +317,19 @@ const within = <T>(work: Promise<T>, until: number): Promise<T> =>
 const hostlessStatic = (plan: Plan) =>
   plan.placeId === PLACE_EDGE_ID && !plan.hostnames.length && !plan.retire && !plan.managesData;
 const planOf = (row: Pick<ReleaseRow, "plan">) => storedPlan(row) as unknown as Plan;
+/** The manifest as the card takes it. The digest of a release names the one that the client sends. */
+const asTheCard = (graph: Graph, card: Card, manifest: Manifest): Manifest =>
+  manifest.active && previewOf(card) !== null
+    ? { ...manifest, active: forPreview(graph, card.id, manifest.active) }
+    : manifest;
 const identity = (row: ReleaseRow) => ({
   revision: row.revision,
   manifestDigest: row.manifest,
   artifactDigest: planOf(row).artifactDigest,
 });
 const outcome = (row: ReleaseRow): SiteRelease => {
-  const { placeId, hostnames } = planOf(row);
-  return { ...identity(row), state: row.state, placeId, hostnames };
+  const { placeId, hostnames, leftOut } = planOf(row);
+  return { ...identity(row), state: row.state, placeId, hostnames, ...(leftOut && { leftOut }) };
 };
 const gate = {
   level: "control" as const,
@@ -484,6 +498,14 @@ const removalNeeds = (card: Card, retire: Retirement, placeId: CardId): Requirem
         { ...roomTarget(card.roomId), level: "control", op: OP },
       ];
 
+/** Whether the people of the machine get more of the app than anybody behind the move holds. */
+const givesMore = (graph: Graph, card: Card, placeId: CardId, givers: readonly Giver[]) =>
+  moves(card, placeId) &&
+  moreThanHeld(graph, withPlace(graph, card, placeId), givers, false, Date.now()).length > 0;
+/** Whether the app goes to a machine where it is not yet. */
+const moves = (card: Pick<Card, "placeId">, placeId: CardId) =>
+  placeId !== PLACE_EDGE_ID && card.placeId !== placeId;
+
 async function predecessor(
   config: ReleaseConfig,
   card: Card,
@@ -570,6 +592,8 @@ type ReleaseTakes = (
 
 /** How long the alarm waits for the storage of one Site. */
 const SET_UP_MS = 10_000;
+/** How long a repeat of a call waits for the first one, which can still work on. */
+const REPEAT_WAIT_MS = 20_000;
 
 const STARTED = "site_releases INDEXED BY site_visible";
 const UNTIL = `state IN ('staging','activating') AND current=0
@@ -693,6 +717,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const graph = loadGraph(sql);
     const card = graph.cards.get(id);
     if (!card) return missing();
+    if (caller.wrongRef !== undefined) throw new PluginError("refused", caller.wrongRef);
     if (
       caller.memberId === EVERYONE_MEMBER_ID ||
       (caller.preview && (!caller.oidcPr || previewLink(card)?.config["pr"] !== caller.oidcPr))
@@ -886,6 +911,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     }
     return needsProof;
   }
+  /** Whoever sent the release, and whoever approved it. */
+  const behindIt = ({ memberId, passkey = false }: PluginCaller, { approvalId, combinedId }: Plan) =>
+    behindCode(sql, { memberId, passkey }, combinedId ?? approvalId ?? undefined);
   /** The approval that a release started from. undefined: it needed none. */
   const approvalOf = ({ approvalId, consentId }: Plan) => {
     const id = approvalId ?? consentId;
@@ -1036,6 +1064,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const { graph, card } = getCard(caller, cardId, () => {
       throw noCard(cardId);
     });
+    manifest = asTheCard(graph, card, manifest);
     const need: Requirement = { ...cardTarget(cardId), level: "control", op: OP };
     const controls = (passkey: boolean) =>
       evaluateRule(graph, { caller: caller.memberId, passkey, requirements: [need] }, Date.now());
@@ -1083,6 +1112,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
     validateDestination(graph, card, placeId, hostnames, caller.memberId);
+    if (caller.preview) keepsItsAddress(card, hostnames);
     const askable = config.zoneRequirements?.({ cardId, hostnames }, OP) ?? [];
     const requirements: Requirement[] = [need, ...askable];
     /** The hooks, webhooks and buttons that rest on the approvals of this deploy, with what they need. */
@@ -1201,6 +1231,19 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       !askedBefore(sql, caller.memberId, OP, cardId) &&
       !covers();
     const combined = !pageRequest && (rests.size > 0 || missing || asks) ? several : null;
+    // Whoever controls the machine reaches the app there. So somebody has to hold that, before any file goes out.
+    const gives = (giver: Giver) =>
+      moves(card, placeId)
+        ? approversOfGifts(graph, withPlace(graph, card, placeId), giver, false, Date.now())
+        : null;
+    const approvers = gives({ memberId: caller.memberId, passkey: caller.passkey ?? false });
+    if (approvers && !combined) {
+      const one = rule.verdict === "ask" ? pickApprover(rule.pending) : null;
+      if (one === null && !gives({ memberId: caller.memberId, passkey: true }))
+        throw new PluginError("passkey", "Confirm with your passkey.");
+      if (one === null || !approvers.enough([one], requirements))
+        throw refusedFor({ reason: one === null ? "gives-more-than-held" : "approvers-hold-less" });
+    }
     // One approver of a page who can give its new address too is enough, so nobody of another share is asked.
     const lent = page && asks && combined ? lentBy(graph, caller.memberId, combined, need, askable) : [];
     /** Its functions and commands. Whoever deploys alone gets asked for them by `subscriptions.replace`, as before. */
@@ -1252,6 +1295,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const live = liveRelease ? findRow(cardId, liveRelease) : undefined;
     const now = !moving && (head !== "" || previousMachineSite !== null) ? servedBy(live) : null;
     const serves = servesAfter(manifest, placeId === PLACE_EDGE_ID ? null : (now?.serves ?? SERVES_NOTHING));
+    const { leftOut }: ActiveConfig = manifest.active ?? {};
     const plan: Plan = {
       ...(page
         ? {
@@ -1279,6 +1323,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       approvalId: null,
       repoId: caller.oidcRepoId ?? null,
       preview: caller.preview,
+      ...(leftOut ? { leftOut: leftOutText(leftOut, (id) => said`${id}`).map(({ text }) => text) } : {}),
     };
     const transition = retire &&
       retire.kind !== "site" && {
@@ -1481,6 +1526,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         hash,
         requirements: asked,
         deploys: { cardId, lent },
+        ...(approvers ? { approvers } : {}),
         after: after ?? BY_CALL,
         text: (names) => render(said`${names.card(cardId)}`.text),
         ...(brought?.count ? { found: RUNS_STAY } : {}),
@@ -1568,6 +1614,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const row = rowOf(input);
     const { graph, card, plan } = verify(caller, row);
     if ((await jobSpecHash(manifest)) !== row.manifest) changed();
+    manifest = asTheCard(graph, card, manifest);
     const before = snapshot(graph, card);
     if ((await jobSpecHash(before)) !== plan.before) changed();
     const { placeId, hostnames } = plan;
@@ -1582,6 +1629,16 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       )
         changed();
       validateDestination(fresh.graph, fresh.card, placeId, hostnames, caller.memberId);
+      const givers = behindIt(caller, plan);
+      if (givesMore(fresh.graph, fresh.card, placeId, givers))
+        throw givesMore(
+          fresh.graph,
+          fresh.card,
+          placeId,
+          givers.map((giver) => ({ ...giver, passkey: true })),
+        )
+          ? refusedFor({ reason: "gives-more-than-held" })
+          : new PluginError("passkey", "Confirm with your passkey.");
       if ((manifest.active || leaves) && config.changesTime(card.id))
         throw new PluginError("offline", CHANGES_TIME);
       return {
@@ -1733,7 +1790,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       commit(
         sql,
         writer,
-        caller.memberId,
+        { memberId: caller.memberId, gives: behindIt(caller, plan) },
         summary,
         now,
         null,
@@ -2046,7 +2103,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     return passes(() => verify(caller, row, inspectOnly));
   }
 
-  const inFlight = new Set<CardId>();
+  /** Who activates which release of a Card now, and the end of that. */
+  const inFlight = new Map<CardId, { readonly call: string; readonly end: Promise<unknown> }>();
   /** The data that the alarm sets up now. A deploy of the same app waits for it, so the older one never comes last. */
   const settingUp = new Map<CardId, Promise<unknown>>();
   return {
@@ -2097,7 +2155,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
       const row = findRow(cardId as CardId, revision);
       if (!row || row.current) return false;
       const { retire, placeId: to, before } = planOf(row);
-      return retire?.kind === "site" && to === placeId && before === now && holdsFor(row, false, true);
+      if (retire?.kind !== "site" || to !== placeId || before !== now) return false;
+      // Somebody can have got control of the machine since the copy began. It would stay there for a day.
+      const caller = { memberId: row.caller as MemberId, passkey: true } as PluginCaller;
+      return !givesMore(graph, card!, placeId, behindIt(caller, planOf(row))) && holdsFor(row, false, true);
     },
     async inspect(caller, input) {
       const row = findRow(input.cardId, input.revision);
@@ -2324,10 +2385,19 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         output: Schema.Unknown,
         async run({ caller }, input) {
           await settingUp.get(input.cardId);
+          const { memberId, machineClient, signIn, login, passkey, preview, oidcRunId, oidcRunAttempt } =
+            caller;
+          const call = canonicalJson([
+            input,
+            { memberId, machineClient, signIn, login, passkey, preview, oidcRunId, oidcRunAttempt },
+          ]);
+          const first = inFlight.get(input.cardId);
+          // The same call by the same login, after its answer got lost. It then goes through every check of its own.
+          if (first?.call === call) await timeout(first.end, REPEAT_WAIT_MS).catch(() => {});
           if (inFlight.has(input.cardId))
             throw new PluginError("invalid", "A release is in progress. Retry the same revision.");
           const task = resume(caller, input, input.manifest);
-          inFlight.add(input.cardId);
+          inFlight.set(input.cardId, { call, end: task });
           try {
             const { copying } = await task;
             return { ...report(caller, rowOf(input)), ...(copying ? { copying } : {}) };

@@ -377,6 +377,13 @@ class Receiving {
 /** A copy that moves gets its next bytes long before this, unless its sender still checks a very large file. */
 const QUIET_MS = 5000;
 
+/** The folder and the name of a file that goes to `path`: into a folder that is there, else the file has this path. */
+function placeAt(path: string, name: string): readonly [dir: string, name: string] {
+  return statSync(path, { throwIfNoEntry: false })?.isDirectory()
+    ? [path, name]
+    : [dirname(path), basename(path)];
+}
+
 async function copySink(
   dir: string,
   name: string,
@@ -476,6 +483,10 @@ async function receiveFile(
   }
 }
 
+/** What a machine answers to a role that it does not know, because its kitshn is older than the role. */
+export const UNKNOWN_COPY_ROLE = "Invalid copy role.";
+
+/** `read` sends a file. `write` puts it into the folder `path`, and `write-to` where `cp` does (`placeAt`). */
 export async function copyEndpoint(
   argv: readonly string[],
   home: string,
@@ -491,9 +502,12 @@ export async function copyEndpoint(
     check();
     if (role === "read" && argv.length === 3)
       return await copySource(resolve(home, path), input, write, check);
-    if (role === "write" && argv.length === 5 && name && binding)
-      return await copySink(resolve(home, path), name, binding, input, write, check, quietMs);
-    throw new Error("Invalid copy role.");
+    if ((role === "write" || role === "write-to") && argv.length === 5 && name && binding) {
+      const to = resolve(home, path);
+      const [dir, file] = role === "write" ? [to, name] : placeAt(to, name);
+      return await copySink(dir, file, binding, input, write, check, quietMs);
+    }
+    throw new Error(UNKNOWN_COPY_ROLE);
   } finally {
     // Not awaited: a sender that went silent never ends the read that a newer copy left.
     input.return?.().catch(() => {});

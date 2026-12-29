@@ -1,11 +1,12 @@
 // Test helpers for daemon v3. Not imported by the daemon.
 import type { CardId } from "@kitshn/core/client";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { onTestFinished } from "vitest";
+import { afterAll, onTestFinished } from "vitest";
+import type { Checkouts } from "./event-checkout.ts";
 import { type JobEvent, Jobs } from "./jobs.ts";
 import { withLastingPort } from "./lasting-port.ts";
 import type { PluginHost } from "./plugin.ts";
@@ -57,6 +58,37 @@ export const git = (cwd: string, ...args: string[]) =>
   )
     .toString()
     .trim();
+
+/** A repository that Git makes once for a test file, at its top. Each call gives a copy of its own. */
+export function repoOnce<T>(make: (dir: string) => T) {
+  const master = mkdtempSync(join(tmpdir(), "k3-"));
+  afterAll(() => rmSync(master, { recursive: true, force: true }));
+  let made: { readonly facts: T } | undefined;
+  return (dir = tempFolder()) => {
+    made ??= { facts: make(master) };
+    cpSync(master, dir, { recursive: true });
+    return { ...made.facts, dir };
+  };
+}
+
+/**
+ * For tests of what happens in a checkout: each commit is its files by name, and no Git starts. Which commit a run gets, who
+ * may read it and what stays in the mirror is for tests with `checkouts`.
+ */
+export const fakeCheckouts =
+  (data: string, commits: Record<string, Record<string, string>>): Checkouts =>
+  async ({ revision }, work) => {
+    const files = commits[revision];
+    if (files === undefined) throw new Error(`no commit ${revision}`);
+    mkdirSync(join(data, "event-runs"), { recursive: true });
+    const folder = mkdtempSync(join(data, "event-runs", "r-"));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(folder, name), text);
+    try {
+      return await work(folder, `commit-of-${revision}`);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  };
 
 export interface Call {
   readonly argv: Argv;

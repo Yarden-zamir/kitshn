@@ -1791,6 +1791,7 @@ test("each input of a command changes what its request shows", async ({ sql }) =
     detach: true,
     notify: true,
     input: { bytes: 3, sha256: "0".repeat(64) },
+    allowKeys: ["NODE_OPTIONS"],
   };
   // The card is the machine of the page. The key belongs to one Session, and its Pass binds it. A script takes the place
   // of `argv`, and "a script shows whole" is its test.

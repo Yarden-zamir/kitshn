@@ -256,8 +256,13 @@ describe("who counts as an approver", () => {
         ]);
       f.changed();
       const gives = await f.op("bot", ...CASES["joins the owners"]!);
-      expect(gives.askId).toBeUndefined();
-      expect(gives.error?.message).toContain("would get more by it themselves");
+      if (one) {
+        expect((await answer(f, "sam", gives.askId)).ok).toBe(false);
+        expect(await answer(f, "owner", gives.askId)).toMatchObject({ ok: true });
+      } else {
+        expect(gives.askId).toBeUndefined();
+        expect(gives.error?.message).toContain("would get more by it themselves");
+      }
       // Something else that sam gets nothing from.
       expect(await f.op("bot", ...CASES["a new person"]!)).toMatchObject(asks);
     });

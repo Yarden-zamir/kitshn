@@ -473,7 +473,13 @@ const RestoreCommand = Schema.Struct({
   paths: Schema.Array(Text).check(Schema.isMinLength(1)),
 });
 /** Legacy subset: the one job that a daemon of any protocol still gets (K-724), so it can update itself. */
-const UpdateCommand = Schema.Struct({ kind: Schema.Literal("update"), version: Text });
+const UpdateCommand = Schema.Struct({
+  kind: Schema.Literal("update"),
+  version: Text,
+  /** The SHA-256 of each daemon file. An older kitshn leaves it out, and an older daemon does not read it. */
+  sums: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+export type UpdateCommand = typeof UpdateCommand.Type;
 /**
  * K-906: the shared cap of the previews of one app, normalized by the Worker from `previews.limits`. It comes with
  * `previewGroup` (the app card) and only for a preview card.

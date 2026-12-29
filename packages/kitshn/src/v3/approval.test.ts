@@ -158,6 +158,7 @@ describe("an agent that runs an Action", () => {
       cwd: null,
       env: {},
       secrets: [],
+      allowKeys: [],
       stdin: false,
       notify: false,
       sh: undefined,
