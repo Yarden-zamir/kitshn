@@ -395,6 +395,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         // Somebody shared the domain since, or the caller may not make the rest of the call any more.
         const lacks = lacksDomains(graph, caller, spec.requirements as readonly Requirement[], s.now());
         if (lacks === null || canonicalJson(lacks) !== canonicalJson(spec.lacks)) return null;
+        // A share of the caller names somebody for a domain now, and that share decides.
+        if (lacks.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
         const { pending } = askForDomains(graph, spec.requirements as readonly Requirement[], lacks, s.now());
         if (instead?.needs && !pending.every(({ approvers }) => approvers.includes(instead.who))) return null;
       } else if (

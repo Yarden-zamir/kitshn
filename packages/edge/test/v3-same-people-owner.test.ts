@@ -233,7 +233,9 @@ async function round(
       // with them who could lend the rest (`giveTogether`).
       await f.op("bot", "ask.cancel", { askId: now.askId });
       const several = await onlySeveral(f, call);
-      if (several.askId) tell("OWNER WHERE THEY CAN LEND TOGETHER", several);
+      // Then only the domain may be missing, and somebody who may use it is asked for the address (`lacksDomains`).
+      if (several.askId && !specOf(f, several.askId).spec.lacks)
+        tell("OWNER WHERE THEY CAN LEND TOGETHER", several);
       return { out, owner: isOwner };
     }
     // It changes while the request is open.

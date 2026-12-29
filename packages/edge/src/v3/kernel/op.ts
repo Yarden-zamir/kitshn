@@ -372,7 +372,7 @@ import {
 import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
-import { limitedShare, passkeyShare } from "./limited-share.ts";
+import { limitedShare, limitedWires, passkeyShare } from "./limited-share.ts";
 import { deployCovers, recipeLine, STORES_RECIPE } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
@@ -3193,7 +3193,7 @@ function decideCall(
     bare.verdict === "refuse" &&
     bare.reason === "missing" &&
     !bare.passkeyHelps &&
-    asksOutside(storage.sql, graph, caller, call.op, bare.missing, now);
+    asksOutside(graph, caller, bare.missing, now);
   const unserved = missing && call.ownerDecides === true;
   const lacks = missing && !unserved && !gives ? domainsAsked(graph, caller, call.requirements, now) : null;
   const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
@@ -3325,10 +3325,8 @@ function decideCall(
 
 /** Whether this caller can ask somebody whom none of their shares names. */
 const asksOutside = (
-  sql: SqlStorage,
   graph: Graph,
   caller: Caller,
-  op: string,
   missing: readonly { readonly requirement: Requirement }[],
   now: number,
 ) =>
@@ -3336,24 +3334,26 @@ const asksOutside = (
   !notInPerson(caller) &&
   !caller.wrongRef &&
   // A share that asks several people decides, also while nobody can ask them.
-  limitedShare(
-    sql,
+  limitedWires(
     graph,
     caller.memberId,
     missing.map(({ requirement }) => requirement),
     now,
-    op,
   ) === null;
 
-/** The domains that a call asks for, or null where nobody could give them or a guest calls. */
+/**
+ * The domains that a call asks for. null: nobody could give them, a share of the caller names somebody for one of them,
+ * who then decides, or a guest calls.
+ */
 export function domainsAsked(
   graph: Graph,
-  caller: Pick<Caller, "memberId" | "preview">,
+  caller: Pick<Caller, "memberId" | "preview" | "wrongRef">,
   requirements: readonly Requirement[],
   now: number,
 ): readonly Requirement[] | null {
-  if (caller.preview || isGuest(graph.members.get(caller.memberId))) return null;
+  if (caller.preview || caller.wrongRef || isGuest(graph.members.get(caller.memberId))) return null;
   const lacks = lacksDomains(graph, caller.memberId, requirements, now);
+  if (lacks?.some((need) => limitedWires(graph, caller.memberId, [need], now) !== null)) return null;
   return lacks && pickApprover(askForDomains(graph, requirements, lacks, now).pending) !== null
     ? lacks
     : null;

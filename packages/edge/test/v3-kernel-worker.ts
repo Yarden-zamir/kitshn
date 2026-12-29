@@ -561,8 +561,9 @@ export class TestKitshnV3 extends KitshnV3 {
         kv: sqlCfKv(sql),
         cards,
         scriptOwners: sqlWorkerScriptOwners(sql),
-        validateHostnames: (cardId, hostnames, claimant) =>
-          this.validateDeployHostnames(cardId, hostnames, claimant),
+        validateHostnames: (cardId, hostnames, claimant, viewer) =>
+          this.validateDeployHostnames(cardId, hostnames, claimant, false, undefined, viewer),
+        zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
       }),
     ];

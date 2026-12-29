@@ -181,10 +181,45 @@ describe("steps that belong together", () => {
       expect(hostOf(f, "shop-app")).toEqual(["shop.example.com"]);
     }));
 
-  it("a share that asks several people for the domain comes before an owner", () =>
-    inside(true, async (f) => {
-      f.share([approval("jo")], { targetKind: "card", targetId: ZONE as CardId, level: "use", ops: null });
-      const { askId } = await address(f, "one.example.com");
-      expect(await says(f, true, "jo", askId)).not.toContain("may not use the domain");
-    }));
+  it.each(["an address", "a Site", "a new app"])(
+    "a share that names somebody for the domain comes before an owner: %s",
+    (what) =>
+      inside(true, async (f) => {
+        const hostnames = ["one.example.com"];
+        const manifest = await manifestOf(FILES, { hostnames });
+        const app = {
+          cardId: "shop-app",
+          key: "shop",
+          driver: "cf-worker",
+          hostnames,
+          suggest: { room: "Garden" },
+        };
+        const call = () =>
+          what === "an address"
+            ? address(f, hostnames[0]!)
+            : what === "a Site"
+              ? f.op("bot", "release.deploy", { cardId: "site", manifest })
+              : f.op("bot", "deploy.ensure_card", app);
+        const before = await call();
+        expect(before).toMatchObject(asked);
+        f.share([approval("jo"), approval("kim")], {
+          targetKind: "card",
+          targetId: ZONE as CardId,
+          level: "use",
+          ops: null,
+        });
+        for (const who of ["jo", "kim"]) mayUse(f, who);
+        // The request to an owner ended with that.
+        expect((await f.op("bot", "ask.read", { askId: before.askId })).data?.state).not.toBe("pending");
+        const { askId, error } = await call();
+        expect(error).toBeUndefined();
+        expect(askId).toBeDefined();
+        expect(askId).not.toBe(before.askId);
+        for (const who of ["jo", "kim"]) {
+          expect(await says(f, true, who, askId)).not.toContain("may not use the domain");
+          expect(await f.approve(who, askId)).toEqual({ accepted: true });
+        }
+        expect((await call()).ok).toBe(true);
+      }),
+  );
 });

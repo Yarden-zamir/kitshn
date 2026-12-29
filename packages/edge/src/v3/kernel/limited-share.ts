@@ -40,6 +40,27 @@ export function passkeyShare(graph: Graph, caller: MemberId, needs: readonly Req
     : null;
 }
 
+/** The caller's own limited Wires that together cover all of `needs`, or null. */
+export function limitedWires(
+  graph: Graph,
+  caller: MemberId,
+  needs: readonly Requirement[],
+  now: number,
+): ReadonlySet<string> | null {
+  if (needs.length === 0) return null;
+  const review = reviewGraph(graph);
+  if (review === graph || caller === EVERYONE_MEMBER_ID) return null;
+  const held = new Set<string>();
+  for (const need of needs) {
+    const grants = effectiveAudience(review, asTarget(need), now).grants.filter(
+      (grant) => grant.leafId === caller && !graph.wires.has(grant.source.wireId),
+    );
+    if (!grants.some((grant) => coversScope(grant, need.level, need.op))) return null;
+    for (const { source } of grants) held.add(source.wireId);
+  }
+  return held;
+}
+
 /**
  * The reason to add to a refusal that misses `needs`, or null when the caller's own limited Wires would not cover all of
  * them. It names the Wires of nobody else.
@@ -54,17 +75,8 @@ export function limitedShare(
   share?: Share,
 ): string | null {
   if (share) needs = needs.filter((need) => !isEnrollment(need));
-  if (needs.length === 0) return null;
-  const review = reviewGraph(graph);
-  if (review === graph || caller === EVERYONE_MEMBER_ID) return null;
-  const held = new Set<string>();
-  for (const need of needs) {
-    const grants = effectiveAudience(review, asTarget(need), now).grants.filter(
-      (grant) => grant.leafId === caller && !graph.wires.has(grant.source.wireId),
-    );
-    if (!grants.some((grant) => coversScope(grant, need.level, need.op))) return null;
-    for (const { source } of grants) held.add(source.wireId);
-  }
+  const held = limitedWires(graph, caller, needs, now);
+  if (held === null) return null;
   if (!identitySwitchedOn(sql)) return refusalSentence({ reason: "share-is-off" });
   if (share) return shareLimit(sql, caller, share, [...held] as WireId[], now);
   // A deploy asks by itself, so this share is not why it was refused.
