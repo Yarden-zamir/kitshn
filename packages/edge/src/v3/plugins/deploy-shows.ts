@@ -233,10 +233,12 @@ export function givenCardLines(
     readonly addresses: readonly string[];
     readonly controllers: readonly { readonly id: MemberId; readonly limited: boolean }[];
     readonly openers: readonly MemberId[];
+    /** `onLan`: only the network of its machine reaches it. `joins`: the yes makes that so, for good. `port`: `lanPort`. */
+    readonly network: { readonly onLan: boolean; readonly joins: boolean; readonly port: boolean };
   },
   names: AskNames,
 ): readonly AskLine[] {
-  const { deployer, addresses: hosts } = card;
+  const { deployer, addresses: hosts, network } = card;
   // Whom somebody who reads this may not see only counts.
   const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) => {
     const known = all.flatMap(({ id, limited }) => {
@@ -259,6 +261,25 @@ export function givenCardLines(
       ).text,
     ),
     ...(hosts.length > 0 ? [line.decides(said`Its addresses: ${hosts}`.text)] : []),
+    ...(network.onLan
+      ? [line.decides(said`Only its own network reaches it, and so what ${deployer} deploys to it.`.text)]
+      : []),
+    ...(network.joins
+      ? [
+          line.decides(
+            network.onLan
+              ? "It stays on that network, also if its machine uses the tunnel again."
+              : "After a yes, only its own network reaches it, as the recipe says. Cloudflare stops serving it. Its DNS records, its sign-in and its tunnel routes go.",
+          ),
+        ]
+      : []),
+    ...(network.port && (network.onLan || network.joins)
+      ? [
+          line.open(
+            "An Everyone Wire can open the LAN port on every machine address, including public addresses.",
+          ),
+        ]
+      : []),
     line.power(
       said`These control the card, and so what ${deployer} deploys to it and the keys there: ${people}.`.text,
     ),

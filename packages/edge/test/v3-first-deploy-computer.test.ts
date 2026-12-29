@@ -207,6 +207,48 @@ describe("from a computer", () => {
     });
   });
 
+  describe("on the network of its machine", () => {
+    /** A Compose app of a computer on a Deploy machine that finished its join. */
+    const made = (f: Fixture, ingress: object) => {
+      start(f);
+      const place = { name: "studio", machine: { clientId: "studio.access" } };
+      const body = { name: "studio" };
+      putCard(f.sql, card("box", { roomId: "shed", name: "studio", capabilities: { place } }));
+      putMember(f.sql, { kind: "leaf", id: "m-box", verifier: "place", externalId: "box", body });
+      putMember(f.sql, { kind: "set", id: "label:deploy", body: { name: "Deploy machines" } });
+      addMemberEdge(f.sql, "label:deploy", "m-box");
+      claimed(f, "home", { driver: "compose", ...ingress }, { placeId: "box" });
+      f.changed();
+    };
+    const lan = { driver: "compose", ingress: "lan" };
+
+    scenario("the repository gets a card there, and the page says who reaches it", async (f) => {
+      made(f, { ingress: "lan" });
+      const { askId } = await run(f, 1, lan);
+      const page = await text(f, askId);
+      expect(page).toContain("Only its own network reaches it, and so what acme/shop deploys to it.");
+      expect(page).not.toContain("Cloudflare stops serving it.");
+      expect(await f.approve("owner", askId)).toEqual({ accepted: true });
+      expect((await run(f, 1, lan)).data).toMatchObject({ cardId: "home", created: false, ingress: "lan" });
+      expect(workload(f, "home")).toMatchObject({ repoId: "777", ingress: "lan" });
+    });
+
+    scenario("one yes gives the card and takes it from Cloudflare, where the recipe says so", async (f) => {
+      made(f, {});
+      const { askId } = await run(f, 1, lan);
+      expect(await text(f, askId)).toContain(
+        "After a yes, only its own network reaches it, as the recipe says. Cloudflare stops serving it.",
+      );
+      expect(workload(f, "home")["ingress"]).toBeUndefined();
+      expect(await f.approve("owner", askId)).toEqual({ accepted: true });
+      expect((await run(f, 1, lan)).data).toMatchObject({ cardId: "home", created: false, ingress: "lan" });
+      expect(workload(f, "home")).toMatchObject({ repoId: "777", ingress: "lan" });
+      const before = f.requests().length;
+      expect((await run(f, 2, lan)).data).toMatchObject({ cardId: "home", created: false, ingress: "lan" });
+      expect(f.requests()).toHaveLength(before);
+    });
+  });
+
   scenario("asks for a name where several cards say the same", async (f) => {
     start(f);
     claimed(f, "one");

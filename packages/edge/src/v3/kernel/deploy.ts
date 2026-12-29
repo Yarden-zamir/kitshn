@@ -267,6 +267,8 @@ function titleOf(repo: string | null, key: string): string {
 }
 
 export const DEPLOY_PLUGIN = "deploy";
+const LAN_STAYS =
+  "Undo cannot remove LAN ingress. Deploy a separate card to serve the app through Cloudflare.";
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
@@ -1132,9 +1134,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const needs = [control(cardTarget(cardId)), control(cardTarget(placeId))];
     const staysOnLan = workloadIngress(graph, card) === "lan";
     const lanPort = card.capabilities.workload?.config["lanPort"];
-    const after = lost(
-      "Undo cannot remove LAN ingress. Deploy a separate card to serve the app through Cloudflare.",
-    );
+    const after = lost(LAN_STAYS);
     const everyone = lanPort
       ? [
           line.open(
@@ -1824,7 +1824,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             repo: string,
           ) => {
             const card = claimedByComputer(graph, repo, input.key, input.driver);
-            if (!card || lan || ownWorkloadIngress(card) === "lan") return null;
+            if (!card) return null;
             const one = usual.instead.only ? await byOwner(requests, card) : sole(requests, card);
             const holds = (leaf: MemberId) =>
               runs(graph, { memberId: leaf }, wholeCard(card.id), now).verdict === "run";
@@ -1836,7 +1836,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const known = knownRepo(graph, app.run);
             const place = onEdge ? undefined : clientOf(graph, placeId);
             const addresses = configHostnames(capabilityConfig(card, "workload"));
+            // The recipe can want the network of the machine alone. Whoever says yes controls the card and that machine, as
+            // for `optInLan`, so one yes covers the change too.
+            const network = {
+              onLan: workloadIngress(graph, card) === "lan",
+              joins: lan && ownWorkloadIngress(card) !== "lan",
+              port: capabilityConfig(card, "workload")?.["lanPort"] !== undefined,
+            };
             const bound = {
+              network,
               card: card.id,
               controllers,
               openers,
@@ -1862,7 +1870,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 gives: card.id,
               },
               ...(input.driver === "service" && place ? { computer: place } : {}),
-              after: { undo: "call", access: "forever" },
+              after: { undo: network.joins ? { lost: LAN_STAYS } : "call", access: "forever" },
               headline: (names) => said`Give ${names.card(card.id)} to ${names.member(caller.memberId)}`.text,
               // The repository reads this too, and may not see the card.
               text: (names) =>
@@ -1877,6 +1885,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     addresses,
                     controllers,
                     openers,
+                    network,
                     deployer: names.member(caller.memberId),
                     repo: caller.deploysFrom ?? DEFAULT_DEPLOY_REFS,
                     service: input.driver === "service",
@@ -1898,7 +1907,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const workload = card.capabilities.workload!;
               const writer = new Writer(sql);
               writer.capability(card.id, "workload", {
-                config: { ...workload.config, repoId: app.run.repoId, appKey: input.key },
+                config: {
+                  ...workload.config,
+                  repoId: app.run.repoId,
+                  appKey: input.key,
+                  ...(network.joins ? { ingress: "lan" } : {}),
+                },
                 grantedBy: workload.grantedBy,
               });
               const once = requests.once(gated.id);
@@ -1917,13 +1931,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   writer.wire(each.id, each);
               endRequests(sql, app.key, undefined, at);
               const by = { memberId: caller.memberId, gives: ENSURE_OP };
-              commit(sql, writer, by, `${ENSURE_OP} ${card.id}: goes to its repository`, at, null);
+              const summary = `${ENSURE_OP} ${card.id}: goes to its repository`;
+              commit(sql, writer, by, summary, at, null, network.joins ? LAN_STAYS : null);
             });
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             await config.scheduleReconcile();
             return {
               cardId: card.id,
               created: false,
+              ...(lan ? { ingress: "lan" as const } : {}),
               placeId: card.placeId as CardId | null,
               roomId: null,
               skipped: [],
