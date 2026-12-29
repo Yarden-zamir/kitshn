@@ -39,7 +39,7 @@ Open **Settings → Combined approvals & trusted devices** on the map as an owne
 If the map does not open, or your own share needs a passkey and yours does not work, turn it off with the installer. It says what ends and asks once. Then it installs the newest release, and kitshn turns combined approvals off when that starts:
 
 ```sh
-curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --interactive
+curl -fsSL https://kitshn.com/install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --interactive
 ```
 
 Without a terminal, it does not ask. Set `KITSHN_APPROVALS_OFF` only for this one run: if it stays set in your shell, each update turns them off again.
