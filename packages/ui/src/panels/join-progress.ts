@@ -1,6 +1,13 @@
 // The live steps of a machine join in the join dialog, from the map's own live state: the place card that the trade of
 // the code writes (`graph.changed`), then the daemon's first status (`place.status`). Nothing here polls.
-import { type Card, type CardId, type Graph, type PlaceLive, isRecord } from "@kitshn/core/client";
+import {
+  type Card,
+  type CardId,
+  type Graph,
+  type PlaceLive,
+  isRecord,
+  sshAgainSteps,
+} from "@kitshn/core/client";
 
 /**
  * `command`: the code exists and waits for the machine. `registered`: the machine traded it, so its place card is on
@@ -62,17 +69,25 @@ export function joinStatus(stage: JoinStage, ms: number): string {
   return "Still waiting on Cloudflare Access or the daemon start. You can close this dialog at any time: the machine joins anyway.";
 }
 
-/** The command that makes sshd trust kitshn (`kitshn ssh install`), for the OS that the daemon reported. */
-export function sshInstallCommand(os: string): { readonly command: string; readonly where: string } {
+/**
+ * The command that makes the SSH server of the machine trust kitshn, and where to run it. The machine names it with its
+ * data folder, so it works for each administrator. `own`: this is the fixed one, because the machine named none.
+ */
+export function sshInstallCommand(live: Pick<PlaceLive, "os" | "sshAgain" | "sshFirst">) {
+  const { os } = live;
   if (os.startsWith("win32"))
     return {
-      command: '& "$env:LOCALAPPDATA\\Programs\\kitshn\\kitshn.exe" ssh install',
+      command: sshAgainSteps("", { windows: true }).there,
       where: "Run it once in an administrator PowerShell on the machine.",
+      own: true,
     };
+  const named = live.sshAgain ?? live.sshFirst;
+  const command = named !== undefined && "command" in named ? named.command : null;
+  const who = command === null ? "" : ", as root or as a user with sudo";
+  const login = os.startsWith("darwin") ? " Turn on Remote Login in System Settings too, if it is off." : "";
   return {
-    command: "sudo ~/.local/bin/kitshn ssh install",
-    where: os.startsWith("darwin")
-      ? "Run it once on the machine. Turn on Remote Login in System Settings too, if it is off."
-      : "Run it once on the machine.",
+    command: command ?? "sudo ~/.local/bin/kitshn ssh install",
+    where: `Run it once on the machine${who}.${login}`,
+    own: command === null,
   };
 }

@@ -1013,7 +1013,20 @@ export function demoRoomsSource({
       emit({
         type: "place.status",
         placeId,
-        status: { version: "3.0.0-demo", os: "linux x64", plugins: ["compose", "sites"], sshReady },
+        status: {
+          version: "3.0.0-demo",
+          os: "linux x64",
+          plugins: ["compose", "sites"],
+          sshReady,
+          ...(sshReady
+            ? {}
+            : {
+                sshFirst: {
+                  command:
+                    "sudo /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn",
+                },
+              }),
+        },
       });
     setTimeout(() => {
       if (old !== undefined) {
