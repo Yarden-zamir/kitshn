@@ -272,6 +272,30 @@ describe("a repository without a share", () => {
       f.update();
       expect(noes(f)).toEqual([]);
     });
+  scenario("a no stays when an owner deletes the Member, which the next run brings back", async (f) => {
+    start(f);
+    const { askId } = await deploy(f);
+    await f.op("owner", "ask.answer", { askId, answer: "deny" });
+    expect(await f.op("owner", "member.delete", { memberId: "shop" })).toMatchObject({ ok: true });
+    expect(noes(f)).toHaveLength(1);
+    expect(await read(f, "owner")).toEqual([]);
+    expect((await deploy(f, run(2))).error?.message).toContain(NO);
+    // Who shows it on the Member that the repository has now, and an owner takes it back there.
+    expect(await read(f, "owner")).toMatchObject([{ request: askId, memberId: "repo:acme/shop" }]);
+    // Another repository that got the name later has none of it.
+    const other = { ...REPO, oidcRepoId: "888", oidcRunId: "1" };
+    await f.op("owner", "member.delete", { memberId: "repo:acme/shop" });
+    expect((await deploy(f, other)).askId).toEqual(expect.any(String));
+    expect(await read(f, "owner")).toEqual([]);
+    // Neither has a new name of the same one another answer.
+    const renamed = { ...run(3), externalId: "acme/store" };
+    expect((await deploy(f, renamed)).error?.message).toContain(NO);
+    expect(await read(f, "owner")).toMatchObject([{ request: askId, memberId: "repo:acme/store" }]);
+    expect(await f.op("owner", "deploy.ask_again", { request: askId })).toMatchObject({ ok: true });
+    const [change] = f.sql.exec("SELECT summary FROM changes ORDER BY id DESC LIMIT 1").toArray();
+    expect(change).toEqual({ summary: "deploy.ask_again repo:acme/store app" });
+    expect((await deploy(f, renamed)).askId).toEqual(expect.any(String));
+  });
   scenario("a yes ends every no to that app", async (f) => {
     start(f);
     const first = await deploy(f, run(1), { hostnames: ["shop.example.com"] });

@@ -1,8 +1,10 @@
 // What a person said, for as long as it counts and not for as long as History goes back: what somebody said no to
 // (`deploys/a-no-holds`, kernel/noes.ts), and that a person turned combined approvals on.
+// `app` starts with the number of the repository at GitHub. A no holds for that number and not for a Member: the next run
+// of a repository brings its Member back, also under a new name.
 export const APP_NOES = `CREATE TABLE IF NOT EXISTS app_noes (
     app TEXT NOT NULL, asked TEXT NOT NULL,
-    caller TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    caller TEXT NOT NULL,
     request TEXT NOT NULL, by_member TEXT, at INTEGER NOT NULL, text TEXT NOT NULL,
     PRIMARY KEY (app,asked)
   ) STRICT, WITHOUT ROWID`;
@@ -18,8 +20,7 @@ const FROM_ONE = `${INTO}
       json_extract(spec,'$.newApp.asked') AS asked, json_extract(spec,'$.answer.by') AS by_member,
       coalesce(json_extract(spec,'$.answer.at'),created_at) AS at
     FROM asks WHERE json_extract(spec,'$.newApp.owner')=1 AND json_type(spec,'$.answer')='object'))
-  WHERE last AND state='denied' AND app IS NOT NULL AND asked IS NOT NULL
-    AND caller IN (SELECT id FROM members)`;
+  WHERE last AND state='denied' AND app IS NOT NULL AND asked IS NOT NULL`;
 const FROM_SEVERAL = `${INTO}
   SELECT app,asked,caller,id,by_member,at,substr(app,instr(app,':')+1) FROM (SELECT *, ${LAST} FROM (
     SELECT p.id, p.caller, p.closed, p.expires_at AS made, p.rowid AS ord,
@@ -29,7 +30,7 @@ const FROM_SEVERAL = `${INTO}
       p.closed_at AS at
     FROM request_parents p JOIN request_operation_refs r ON r.parent=p.id
     WHERE json_type(r.projection,'$.newApp')='object' AND (p.closed IS NULL OR p.closed IN ('denied','consumed'))))
-  WHERE last AND closed='denied' AND caller IN (SELECT id FROM members)`;
+  WHERE last AND closed='denied'`;
 /** A yes ends every no to the app, whatever it asked for and in whichever way somebody answered. */
 const YES_TO_ONE = `DELETE FROM app_noes WHERE EXISTS (SELECT 1 FROM asks
   WHERE (state='approved' OR (json_extract(spec,'$.endedByPause') AND json_type(spec,'$.answer')='object'))

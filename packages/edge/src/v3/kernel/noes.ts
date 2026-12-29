@@ -1,8 +1,8 @@
-// A no to a new app, to the builds of a recipe, or to a machine that was connected again (`deploys/a-no-holds`),
-// by an owner or by whomever a share names.
-// It holds for the same needs of the same repository until somebody lets it ask again, or until a yes. No run ends it,
-// because kitshn cannot check who started one. So it stands in a row of its own: its request goes
-// after a week, and it must not end with that.
+// An owner's no to a new app, to the builds of a recipe, or to a machine that was connected again (`deploys/a-no-holds`).
+// With combined approvals, the no of a person whom a share names stands here too, for builds and such a machine only: the
+// next run asks them again for a new app. It holds for the same needs of the same repository until somebody lets it ask
+// again, or until a yes. No run ends it, because kitshn cannot check who started one, and neither does the end of the
+// Member. So it stands in a row of its own: its request goes after a week.
 import {
   BY_CALL,
   evaluateRule,
@@ -93,7 +93,27 @@ const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
 export const noHolds = ({ request, at }: { readonly request: string; readonly at?: number }) =>
   `somebody who may decide said no to this${at === undefined ? "" : ` on ${dayOf(at)}`}, so no run of this repository asks again. To go on, change what the recipe needs, or let it ask again: kitshn op ${ASK_AGAIN} '${JSON.stringify({ request })}'. An owner can also do that in Who, on the Member of this repository.`;
 
-type Kept = { request: string; caller: string; by_member: string | null; at: number; text: string };
+type Kept = {
+  app: string;
+  request: string;
+  caller: string;
+  by_member: string | null;
+  at: number;
+  text: string;
+};
+/** The Member that a repository has now. The one that asked can be gone, and its name can belong to another repository. */
+function holders(sql: SqlStorage): (no: Pick<Kept, "app" | "caller">) => string | undefined {
+  const repos = sql
+    .exec<{ id: string; repo: string | null }>(
+      "SELECT id, json_extract(body,'$.repoId') AS repo FROM members WHERE verifier='repo'",
+    )
+    .toArray();
+  return ({ app, caller }) => {
+    const own = repos.filter(({ repo }) => repo === app.slice(0, app.indexOf(":")));
+    const asked = repos.find(({ id }) => id === caller);
+    return own.find(({ id }) => id === caller)?.id ?? own[0]?.id ?? (asked?.repo ? undefined : asked?.id);
+  };
+}
 /** The noes of the Members that this viewer sees. Only who may take one back reads what the repository asked for. */
 export function noesFor(
   sql: SqlStorage,
@@ -103,7 +123,7 @@ export function noesFor(
   now: number,
 ): readonly OwnerNo[] {
   const rows = sql
-    .exec<Kept>("SELECT request, caller, by_member, at, text FROM app_noes ORDER BY at DESC")
+    .exec<Kept>("SELECT app, request, caller, by_member, at, text FROM app_noes ORDER BY at DESC")
     .toArray();
   if (rows.length === 0) return [];
   const seen = new Set<string>(members.map(({ id }) => id));
@@ -111,19 +131,21 @@ export function noesFor(
   const decides = evaluateRule(graph, call, now).verdict !== "refuse";
   // The words name apps, machines and addresses. A share for this operation alone does not show those.
   const reads = holdsTopRoom(graph, viewer, READ_MAP, now);
-  return rows.flatMap(({ request, caller, by_member: by, at, text }) =>
-    seen.has(caller)
-      ? [
-          {
-            request,
-            memberId: caller as MemberId,
-            by: by !== null && seen.has(by) ? (by as MemberId) : null,
-            at,
-            text: !decides ? null : reads ? text : "Something that you may not see all of.",
-          },
-        ]
-      : [],
-  );
+  const holder = holders(sql);
+  return rows.flatMap((no) => {
+    const { request, by_member: by, at, text } = no;
+    const memberId = holder(no);
+    if (memberId === undefined || !seen.has(memberId)) return [];
+    return [
+      {
+        request,
+        memberId: memberId as MemberId,
+        by: by !== null && seen.has(by) ? (by as MemberId) : null,
+        at,
+        text: !decides ? null : reads ? text : "Something that you may not see all of.",
+      },
+    ];
+  });
 }
 
 /** `deploy.ask_again`: takes one no away, and gives nothing. */
@@ -133,9 +155,7 @@ export const askAgain = (
 ) => {
   const { sql } = storage;
   const kept = (request: string) =>
-    sql
-      .exec<Kept & { app: string; asked: string }>("SELECT * FROM app_noes WHERE request=?", request)
-      .toArray()[0];
+    sql.exec<Kept & { asked: string }>("SELECT * FROM app_noes WHERE request=?", request).toArray()[0];
   const found = (request: string) => {
     const no = kept(request);
     if (!no) throw new PluginError("not-found", "There is no such no any more. The repository can ask.");
@@ -154,7 +174,7 @@ export const askAgain = (
     oneTimeReview: ({ request }, _binding, memberId) => {
       const no = found(request);
       const graph = loadGraph(sql);
-      const who = publicName(graph, no.caller);
+      const who = publicName(graph, holders(sql)(no) ?? no.caller);
       const reads = holdsTopRoom(graph, memberId, READ_MAP, Date.now());
       return ({ map }) => [
         line.decides(
@@ -176,7 +196,7 @@ export const askAgain = (
           sql,
           new Writer(sql),
           caller.memberId,
-          `${ASK_AGAIN} ${no.caller} ${nameOf(no.app)}`,
+          `${ASK_AGAIN} ${holders(sql)(no) ?? no.caller} ${nameOf(no.app)}`,
           now,
           null,
         );
