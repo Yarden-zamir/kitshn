@@ -398,7 +398,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         // A share of the caller names somebody for a domain now, and that share decides.
         if (lacks.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
         const { pending } = askForDomains(graph, spec.requirements as readonly Requirement[], lacks, s.now());
-        if (instead?.needs && !pending.every(({ approvers }) => approvers.includes(instead.who))) return null;
+        if (instead && !instead.owner && !pending.every(({ approvers }) => approvers.includes(instead.who)))
+          return null;
       } else if (
         !started &&
         instead?.only &&
@@ -523,7 +524,7 @@ export type SeveralCall = Describing & {
   readonly asksOwner?: true | undefined;
   /** No share of the caller covers it (`OpBase.asksOwner`). */
   readonly unserved?: true | undefined;
-  /** Of `requirements`: the domains that the caller may not use (`lacksDomains`). */
+  /** Of `requirements`: the domains that the caller may not use (`lacksDomains`). Their own shares cover the rest. */
   readonly lacks?: readonly Requirement[] | undefined;
   /** In place of an owner: the closest person who may decide (`askPerson`). */
   readonly nearest?: MemberId | undefined;
@@ -700,8 +701,12 @@ export function gateSeveral(
     // Whoever asks may not know who the owners are, so an owner is asked as one.
     const able: readonly Instead[] =
       nearest && !loginsOf(graph, nearest).every((id) => owners.includes(id))
-        ? [{ who: nearest, needs: call.requirements, only: true }]
-        : owners.map((who) => ({ who, only: true }));
+        ? [
+            call.lacks
+              ? { who: nearest, needs: call.lacks }
+              : { who: nearest, needs: call.requirements, only: true },
+          ]
+        : owners.map((who) => (call.lacks ? { who, needs: call.lacks, owner: true } : { who, only: true }));
     instead = able.find(
       (owner) => ask(caller.memberId, call.requirements, s.now(), undefined, undefined, owner)?.length === 1,
     );
@@ -1180,8 +1185,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       const who = pickApprover(askForDomains(graph, needs, lacks, now).pending);
       const able: readonly Instead[] =
         who !== null && !loginsOf(graph, who).every((id) => all.includes(id))
-          ? [{ who, needs, only: true }]
-          : all.map((owner) => ({ who: owner, only: true }));
+          ? [{ who, needs: lacks }]
+          : all.map((owner) => ({ who: owner, needs: lacks, owner: true }));
       for (const instead of able) {
         const leaves = givers(caller, needs, instead, now, true);
         if (leaves.length > 0) return { instead, leaves };

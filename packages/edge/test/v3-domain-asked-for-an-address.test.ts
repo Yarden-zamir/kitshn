@@ -248,6 +248,83 @@ describe("steps that belong together", () => {
       ).toMatchObject({ ok: true });
     }));
 
+  it("the yes gives only the domain, so whoever loses the app takes nothing live: a Site", () =>
+    inside(true, async (f) => {
+      const manifest = await manifestOf(FILES, { hostnames: ["blog.example.com"] });
+      const deploy = (): Promise<Answer> => f.op("bot", "release.deploy", { cardId: "site", manifest });
+      await yes(f, true, "owner", (await deploy()).askId);
+      const { revision } = (await deploy()).data;
+      for (const [path, text] of Object.entries(FILES))
+        await f.op("bot", "release.upload", { cardId: "site", revision, path }, text);
+      deleteWire(f.sql, "bot-room");
+      f.changed();
+      const live = await f.op("bot", "release.activate", { cardId: "site", revision, manifest });
+      expect(live).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(hostOf(f, "site")).toBeUndefined();
+    }));
+
+  it("nor goes on with the files of a Worker", () =>
+    inside(true, async (f) => {
+      const workload = { driver: "cf-worker", script: "api", hostnames: ["api.example.com"] };
+      putCard(f.sql, card("api", { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));
+      f.changed();
+      const hostnames = ["api.example.com", "new.example.com"];
+      const deploy = () => f.deployWorker(FILES, { hostnames });
+      const { askId } = await deploy();
+      // Whoever asks reads that an owner decides, and not which one.
+      const labels = f.sql
+        .exec<{ l: string }>(
+          "SELECT json_extract(requirement,'$.label') l FROM request_rows WHERE parent=?",
+          askId!,
+        )
+        .toArray();
+      expect(labels).toEqual([{ l: "an owner" }]);
+      await yes(f, true, "owner", askId);
+      expect((await deploy()).data.upload).toEqual(expect.any(Array));
+      deleteWire(f.sql, "bot-room");
+      f.changed();
+      expect(await deploy()).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(hostOf(f, "api")).toEqual(["api.example.com"]);
+    }));
+
+  it.each([
+    ["deploy.start", "bot-room"],
+    ["service.publish", "bot-room"],
+    ["service.publish", "bot-box"],
+  ])("nor opens the Session that it has: %s without %s", (name, share) =>
+    inside(true, async (f) => {
+      f.awake.add("box");
+      wire(f, "bot-box", { who: "bot", targetId: "shed" });
+      const hostnames = ["app.example.com", "new.example.com"];
+      if (name === "service.publish") {
+        vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+        const workload = { driver: "service", hostnames: ["app.example.com"] };
+        putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+        f.sites.plugins = [
+          {
+            plugin: "service",
+            version: "3.0.0",
+            external: false,
+            capability: { workload: ["service"] },
+            ops: [{ name, mode: "session", level: "control" }],
+          },
+        ];
+        f.restart();
+      }
+      f.changed();
+      const files = { files: { count: 1, digest: "a".repeat(64) }, envNames: [], key: f.thumbprint };
+      const deploy = () =>
+        name === "deploy.start"
+          ? f.deployApp("a", {}, { hostnames })
+          : f.op("bot", name, { cardId: "app", command: ["./run"], ...files, hostnames });
+      await yes(f, true, "owner", (await deploy()).askId);
+      const { data } = await deploy();
+      deleteWire(f.sql, share);
+      f.changed();
+      expect(await f.opens(data)).toMatchObject({ ok: false });
+    }),
+  );
+
   it("a new app in a Room that its deployer controls asks once for its addresses", () =>
     inside(true, async (f) => {
       const app = {

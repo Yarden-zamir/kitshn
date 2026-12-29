@@ -101,6 +101,8 @@ export type Operation = {
 export type Instead = {
   readonly who: MemberId;
   readonly needs?: readonly PolicyRequirement[] | undefined;
+  /** With `needs`: it asks an owner for them, who stands for nobody in particular. */
+  readonly owner?: true;
   /** For an owner: whom the shares ask for all but these needs, and who cannot give all of it. null: nobody can answer. */
   readonly passes?:
     { readonly who: MemberId | null; readonly needs: readonly PolicyRequirement[] } | undefined;
@@ -109,6 +111,8 @@ export type Instead = {
   /** The caller could do it alone, and a person has to say yes. So no share of theirs counts here. */
   readonly only?: true;
 };
+/** Whether it asks somebody as an owner, and not because a share or the map names them. */
+const asOwner = ({ needs, owner }: Instead) => !needs || owner === true;
 export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
 export type Call = {
   op: string;
@@ -284,7 +288,7 @@ export function index(source: Source, trustVersion: string) {
     now: number,
   ): ReturnType<typeof buildWirePolicy> | null {
     const { who } = instead;
-    if (!instead.needs && !owners(now).includes(who)) return null;
+    if (asOwner(instead) && !owners(now).includes(who)) return null;
     // A share of the caller can say that its approvers approve no request of their own. That holds for this one if it
     // names one of their people, also through a group or with another login.
     const people = (id: MemberId) => [...leavesOf(graph, id)].map((leaf) => principalOf(graph, leaf).id);
@@ -434,7 +438,7 @@ export function index(source: Source, trustVersion: string) {
     ]);
     function label(row: WireRequirement) {
       // Whoever asks may not know who the owners are. It stands in sentences, such as "Waiting for an owner".
-      if (row.kind === "approval" && instead && !instead.needs && row.memberId === instead.who)
+      if (row.kind === "approval" && instead && asOwner(instead) && row.memberId === instead.who)
         return "an owner";
       if (row.kind === "approval") return publicName(graph, row.memberId);
       if (row.kind === "signed-check")
