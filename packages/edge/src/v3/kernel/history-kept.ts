@@ -39,7 +39,7 @@ export const setHistory = (
 ) =>
   callOp({
     description:
-      "Say how long this kitshn keeps its History: changes and requests for `days` (90 by default), Jobs for `jobDays` (30), and at most the newest `changes` (5,000). Only what you name changes. What is older goes for good within some days, the last 7 days always stay, and a longer time brings nothing back. Every owner gets a message about a shorter time. A longer time takes more space in the database of kitshn, and searches read more. A request that something still needs stays longer.",
+      "Say how long this kitshn keeps its History: changes and requests for `days` (90 by default), Jobs for `jobDays` (30), and at most the newest `changes` (5,000). Only what you name changes. What is older goes for good within some days, the last 7 days always stay, and a longer time brings nothing back. Every owner gets a message about a shorter time, on each device with notifications. A longer time takes more space in the database of kitshn, and searches read more. A request that something still needs stays longer.",
     input: Input,
     output: Schema.Struct({ days: Schema.Int, jobDays: Schema.Int, changes: Schema.Int }),
     level: "control",
