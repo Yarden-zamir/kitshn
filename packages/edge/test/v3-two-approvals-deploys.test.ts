@@ -1124,6 +1124,24 @@ describe("a Compose app under a share that needs two approvals", () => {
           specs,
         });
 
+      scenario("a yes for a domain brings no function, because its page does not name one", async (f) => {
+        prepared(f);
+        f.unshare();
+        f.grant("garden", "bot");
+        const subscriptions = { source: "acme/shop", specs: [fn("welcome")] };
+        const deploy = () =>
+          f.deployApp("a", {}, { hostnames: ["app.example.com", "new.example.com"], subscriptions });
+        const { askId } = await deploy();
+        const page = JSON.stringify((await f.view("owner", askId!))!.decision);
+        expect(page).toContain("may not use the domain example.com");
+        expect(page).not.toContain("welcome");
+        await f.approve("owner", askId);
+        const { data, error } = await deploy();
+        expect(error).toBeUndefined();
+        await lands(f, data);
+        expect(await all(f)).toEqual([]);
+      });
+
       scenario("one request covers the app, its Actions and its functions", async (f) => {
         prepared(f);
         const specs = [fn("welcome"), fn("tidy", A, { on: "place.wake", where: { subject: "box" } })];

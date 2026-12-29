@@ -265,8 +265,12 @@ export function storePass(
       canonicalJson(spec.requirements) !== canonicalJson(context.requirements)
     )
       throw new OpFailure("refused", "The Session requirements changed.");
+    // The approval gave a domain that the caller may not use (`lacksDomains`). The card holds the address from this Pass
+    // on, and an address that a card holds needs no domain.
+    const lacks = new Set(spec.lacks?.map((need) => canonicalJson(need)));
     context = {
       ...context,
+      requirements: context.requirements.filter((need) => !lacks.has(canonicalJson(need))),
       approval: {
         by: spec.answer.by,
         approver: ask.approver,

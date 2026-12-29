@@ -3,8 +3,10 @@
 import type { CardId } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
-import { deleteWire, getCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { describe, expect, it, vi } from "vitest";
+import { deleteWire, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { type Answer, type Fixture, FILES, approval, fixture } from "./two-approvals.ts";
 import { manifestOf } from "./site.ts";
@@ -129,16 +131,98 @@ describe.each([
       }
     }));
 
-  it("a deploy of a Compose app and of a Worker asks once and goes on", () =>
+  // A Worker and a Site have tests of their own below, because they check more.
+  it.each(["deploy.start", "service.apply", "service.publish"])(
+    "an app on a machine asks once for a new address, takes it, and asks again for the next one: %s",
+    (name) =>
+      inside(combined, async (f) => {
+        f.awake.add("box");
+        wire(f, "bot-box", { who: "bot", targetId: "shed" });
+        if (name !== "deploy.start") {
+          vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
+          const workload = { driver: "service", hostnames: ["app.example.com"] };
+          putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: { workload } }));
+          f.sites.plugins = [
+            {
+              plugin: "service",
+              version: "3.0.0",
+              external: false,
+              capability: { workload: ["service"] },
+              ops: [
+                { name: "service.publish", mode: "session", level: "control" },
+                { name: "service.apply", mode: "call", level: "control" },
+              ],
+            },
+          ];
+          f.restart();
+        }
+        f.changed();
+        const service = { cardId: "app", command: ["./run"] };
+        const files = { files: { count: 1, digest: "a".repeat(64) }, envNames: [], key: f.thumbprint };
+        const deploy = (hostnames: string[]) =>
+          name === "deploy.start"
+            ? f.deployApp("a", {}, { hostnames })
+            : f.op("bot", name, { ...service, ...(name === "service.publish" ? files : {}), hostnames });
+        const hosts = ["app.example.com", "new.example.com"];
+        const request = await deploy(hosts);
+        expect(request).toMatchObject(asked);
+        expect(await says(f, combined, "owner", request.askId)).toContain(
+          "may not use the domain example.com",
+        );
+        // Whoever decides reads what the command of a service reaches, as with any other share.
+        if (combined && name !== "deploy.start")
+          expect(await says(f, combined, "owner", request.askId)).toContain(
+            "can do everything there that the user dana can",
+          );
+        expect(hostOf(f, "app")).not.toEqual(hosts);
+        await yes(f, combined, "owner", request.askId);
+        const started = await deploy(hosts);
+        expect(started.error).toBeUndefined();
+        if (name !== "service.apply") {
+          expect(await f.opens(started.data)).toMatchObject({ ok: true });
+          f.report(started.data.jobId, { kind: "start" });
+          f.report(started.data.jobId, { kind: "exit", code: 0, signal: null });
+        }
+        await f.done();
+        expect(hostOf(f, "app")).toEqual(hosts);
+        const next = await deploy([...hosts, "third.example.com"]);
+        expect(next).toMatchObject(asked);
+        expect(next.askId).not.toBe(request.askId);
+      }),
+  );
+
+  it("a Worker asks for a new address, keeps the one that it has, and takes nobody else's", () =>
     inside(combined, async (f) => {
-      f.awake.add("box");
-      wire(f, "bot-box", { who: "bot", targetId: "shed" });
-      const hosts = { hostnames: ["app.example.com", "new.example.com"] };
-      const request = await f.deployApp("a", {}, hosts);
+      const worker = (id: string, hostname: string) =>
+        putCard(
+          f.sql,
+          card(id, {
+            roomId: "garden",
+            placeId: "place-edge",
+            capabilities: { workload: { driver: "cf-worker", script: id, hostnames: [hostname] } },
+          }),
+        );
+      worker("api", "api.example.com");
+      worker("other", "other.example.com");
+      f.changed();
+      const deploy = (hostnames: string[], who = "bot") =>
+        f.op(who, "cf-app.deploy", { cardId: "api", module: "export default 1", hostnames });
+      expect(await deploy(["api.example.com"])).toMatchObject({ ok: true });
+      for (const taken of ["other.example.com", "home.example.com"]) {
+        const { askId, error } = await deploy([taken]);
+        expect([askId, error?.code], taken).toEqual([undefined, "refused"]);
+      }
+      const hosts = ["api.example.com", "new.example.com"];
+      const request = await deploy(hosts);
       expect(request).toMatchObject(asked);
       expect(await says(f, combined, "owner", request.askId)).toContain("may not use the domain example.com");
       await yes(f, combined, "owner", request.askId);
-      expect(await f.deployApp("a", {}, hosts)).not.toMatchObject(asked);
+      expect(await deploy(hosts)).toMatchObject({ ok: true });
+      await f.done();
+      expect(hostOf(f, "api")).toEqual(hosts);
+      expect(await deploy([...hosts, "third.example.com"])).toMatchObject(asked);
+      // Whoever may use the domain needs no yes.
+      expect(await deploy([...hosts, "third.example.com"], "owner")).toMatchObject({ ok: true });
     }));
 });
 

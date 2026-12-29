@@ -3797,7 +3797,9 @@ async function runPrepared(
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: call.requirements }, now);
     // One approver reads the same page as several.
     return rule.verdict === "refuse"
-      ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
+      ? rule.reason === "missing" &&
+          !rule.passkeyHelps &&
+          (reached(call.requirements) || domainsAsked(graph, caller, call.requirements, now) !== null)
       : rule.verdict === "ask" && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;

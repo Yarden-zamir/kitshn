@@ -555,7 +555,10 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           { ...cardTarget(cardId), level: "control" },
           // A preview borrows the domains of its app, so `starts` checks it.
           ...(hostnames && previewOfCard(config.cards.get(cardId)) === null
-            ? (config.zoneRequirements?.({ cardId, hostnames }, "cf-app.deploy") ?? [])
+            ? // The registry adds the op itself, and refuses one that is named here.
+              (config.zoneRequirements?.({ cardId, hostnames }, "cf-app.deploy") ?? []).map(
+                ({ targetId, level }) => ({ ...cardTarget(targetId as CardId), level }),
+              )
             : []),
         ],
         job: "deploy",
