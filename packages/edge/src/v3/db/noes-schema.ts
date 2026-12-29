@@ -13,26 +13,26 @@ const INTO = "INSERT OR REPLACE INTO app_noes(app,asked,caller,request,by_member
 const LAST = "row_number() OVER (PARTITION BY app,asked ORDER BY made DESC, ord DESC)=1 AS last";
 // A request to one person does not say when somebody answered, so its own time stands there.
 const FROM_ONE = `${INTO}
-  SELECT app,asked,caller,id,by_member,at,text,run,attempt FROM (SELECT *, ${LAST} FROM (
+  SELECT app,asked,caller,id,by_member,at,substr(app,instr(app,':')+1),run,attempt FROM (SELECT *, ${LAST} FROM (
     SELECT id, caller, state, created_at AS made, rowid AS ord, json_extract(spec,'$.app') AS app,
       json_extract(spec,'$.newApp.asked') AS asked, json_extract(spec,'$.answer.by') AS by_member,
-      coalesce(json_extract(spec,'$.answer.at'),created_at) AS at, json_extract(spec,'$.newApp.text') AS text,
+      coalesce(json_extract(spec,'$.answer.at'),created_at) AS at,
       json_extract(spec,'$.repoRun.runId') AS run, coalesce(json_extract(spec,'$.repoRun.attempt'),1) AS attempt
     FROM asks WHERE json_extract(spec,'$.newApp.owner')=1 AND json_type(spec,'$.answer')='object'))
-  WHERE last AND state='denied' AND app IS NOT NULL AND asked IS NOT NULL AND run IS NOT NULL AND text IS NOT NULL
+  WHERE last AND state='denied' AND app IS NOT NULL AND asked IS NOT NULL AND run IS NOT NULL
     AND caller IN (SELECT id FROM members)`;
 const FROM_SEVERAL = `${INTO}
-  SELECT app,asked,caller,id,by_member,at,text,run,attempt FROM (SELECT *, ${LAST} FROM (
+  SELECT app,asked,caller,id,by_member,at,substr(app,instr(app,':')+1),run,attempt FROM (SELECT *, ${LAST} FROM (
     SELECT p.id, p.caller, p.closed, p.expires_at AS made, p.rowid AS ord,
       json_extract(r.projection,'$.newApp.key') AS app, json_extract(r.projection,'$.newApp.asked') AS asked,
       (SELECT json_extract(decision,'$.leaf') FROM request_answers WHERE parent=p.id
         AND json_extract(decision,'$.action')='deny') AS by_member,
-      p.closed_at AS at, json_extract(r.projection,'$.review.spec.text') AS text,
+      p.closed_at AS at,
       json_extract(r.projection,'$.newApp.runId') AS run,
       coalesce(json_extract(r.projection,'$.newApp.attempt'),1) AS attempt
     FROM request_parents p JOIN request_operation_refs r ON r.parent=p.id
     WHERE json_type(r.projection,'$.newApp')='object' AND (p.closed IS NULL OR p.closed IN ('denied','consumed'))))
-  WHERE last AND closed='denied' AND run IS NOT NULL AND text IS NOT NULL AND caller IN (SELECT id FROM members)`;
+  WHERE last AND closed='denied' AND run IS NOT NULL AND caller IN (SELECT id FROM members)`;
 /** Before the table is there, so it runs once: a no that ended later must not come back with an update. */
 export const FIRST_NOES = [
   {

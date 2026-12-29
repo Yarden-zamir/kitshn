@@ -440,6 +440,10 @@ export type AdapterOperations = {
       } | null;
     };
   };
+  readonly "deploy.ask_again": {
+    readonly input: { readonly request: string };
+    readonly output: { readonly changeId: string };
+  };
   readonly "deploy.context": {
     readonly input: {};
     readonly output: {
@@ -4050,6 +4054,13 @@ export type AdapterOperations = {
         readonly memberIds: globalThis.ReadonlyArray<string>;
         readonly managedBy: { readonly plugin: string; readonly key: string } | null;
         readonly guest?: true;
+      }>;
+      readonly noes?: globalThis.ReadonlyArray<{
+        readonly request: string;
+        readonly memberId: string;
+        readonly by: string | null;
+        readonly at: number;
+        readonly text: string | null;
       }>;
       readonly asksToAnswer: globalThis.ReadonlyArray<{
         readonly effects?: globalThis.ReadonlyArray<string>;

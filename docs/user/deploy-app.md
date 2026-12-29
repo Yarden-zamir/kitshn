@@ -188,10 +188,20 @@ If your build runs npm and the repository has a root `package-lock.json`, add `n
 
 **Private packages can end up in the cache.** Other workflows, including pull requests from forks, may restore the default branch’s cache. Leaving `npm-cache` off preserves the defaults of `setup-node`. It can still cache downloads automatically when `packageManager` or `devEngines.packageManager` in `package.json` names npm.
 
-1. Set `KITSHN_DEPLOY_OWNERS` to the GitHub user or organization during setup. The workflow uses GitHub OIDC and skips forks. The first production run of each new app asks an owner once. The request names the repository and shows the Room, the machine, the keys and each suggested Wire. If a Wire names an email address, only an approver who manages all Members reads whether somebody here has it. A yes creates the app and gives the repository `control` of that app only. After a no, a push does not ask again: start the run again by hand, or change what the recipe asks for. A configured GitHub App with access to the repository restarts the approved run, as soon as the run has ended. The page of the approved request says so. If kitshn cannot start it, or without the App, the page links the run on GitHub so that you can start it there.
+1. Set `KITSHN_DEPLOY_OWNERS` to the GitHub user or organization during setup. The workflow uses GitHub OIDC and skips forks. The first production run of each new app asks an owner once. The request names the repository and shows the Room, the machine, the keys and each suggested Wire. If a Wire names an email address, only an approver who manages all Members reads whether somebody here has it. A yes creates the app and gives the repository `control` of that app only. [After a no](#after-a-no), a push does not ask again. A configured GitHub App with access to the repository restarts the approved run, as soon as the run has ended. The page of the approved request says so. If kitshn cannot start it, or without the App, the page links the run on GitHub so that you can start it there.
 2. Deploy production first, from a branch that may: read [which branches and tags deploy](#choose-which-branches-and-tags-deploy).
 3. To name another approver, or to let a repository deploy new apps without a question, give its Member `repo:<owner/name>` a `control` Wire for `deploy.ensure_card` on the Room, with or without an approver. To deploy without a question, an app with an address also needs `use` on its domain, and one on a machine needs `control` of that machine.
 4. Check the Room’s inherited Wires before the first deploy. In a public Room, new content may be public immediately. For private review first, pick a restricted Room and grant public view only after verification. Check the workflow run’s attempts before rerunning an approved deploy. If an automatic retry has started, follow that attempt. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. A preview never runs the `crons` of a Worker and gets none of the `proxies` of the app. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
+
+### After a no
+
+An owner said no to a new app, to the builds of a recipe, or to an app on a machine that was connected again. Then no push asks the same again, however long ago that was. The workflow says on which day it was, and one of these goes on:
+
+- **Start the run again by hand** at GitHub. kitshn then asks an owner. If nobody answers, the next push asks too.
+- **Change what the recipe asks for,** such as another address. That is another question.
+- **Let it ask again:** an owner opens **Who** on the map, selects the Member of the repository and presses **Let it ask again**. In a terminal: `kitshn op deploy.ask_again '{"request":"<id>"}'`, with the ID from `noes` in `kitshn state --json`. This gives nothing by itself: the next push asks, and somebody has to say yes.
+
+Everybody who sees that Member in Who sees that there is a no. What the repository asked for, and the button, are for who controls the top Room, also with an approval.
 
 ### Choose which branches and tags deploy
 

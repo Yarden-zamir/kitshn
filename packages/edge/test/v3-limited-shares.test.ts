@@ -125,6 +125,7 @@ const PLUGIN_ASKS = [
   "cf-app.assets_upload",
   "deploy.redeploy",
   "deploy.recipe_save",
+  "deploy.ask_again",
   "site.releases",
   "ssh-agent.identities",
   "github.resolve_repo",

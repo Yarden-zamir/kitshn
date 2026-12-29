@@ -63,6 +63,7 @@ function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph
   const devices = {
     invite: vi.fn(),
     revoke: vi.fn(async () => ({ changeId: "c2", serviceTokenDeleted: true })),
+    askAgain: vi.fn(async () => {}),
   };
   const handlers = {
     onFocusMember: vi.fn(),
@@ -139,6 +140,39 @@ describe("WhoPanel", () => {
     expect(JSON.stringify([...store.run.mock.calls, ...store.runBatch.mock.calls])).toContain(
       '"name":"member.delete","input":{"memberId":"connected-app"}',
     );
+  });
+  it("shows an owner's no on the Member of the repository, and the button only to who may take it back", async () => {
+    const no = { request: "ask-1", memberId: M("riffle-repo"), by: M("dana"), at: NOW - 86_400_000 };
+    const graph = demoGraph(NOW);
+    const show = (text: string | null, by = no.by as MemberId | null) =>
+      setup({ snapshot: { ...SNAPSHOT, graph, noes: [{ ...no, by, text }] } });
+    const { open, inspector, devices } = show('Create Worker app "api".');
+    await open("dana");
+    expect(within(inspector).queryByRole("region", { name: "An owner said no" })).toBeNull();
+    await open("example/riffle");
+    const section = within(within(inspector).getByRole("region", { name: "An owner said no" }));
+    expect(section.getByText(/Create Worker app "api"/).textContent).toContain(", dana");
+    await userEvent.click(section.getByRole("button", { name: "Let it ask again" }));
+    expect(devices.askAgain).toHaveBeenCalledWith("ask-1");
+    expect(section.getByRole("status").textContent).toBe(
+      "example/riffle can ask again. Nothing else changed.",
+    );
+    cleanup();
+    const other = show(null, null);
+    await other.open("example/riffle");
+    const seen = within(within(other.inspector).getByRole("region", { name: "An owner said no" }));
+    expect(seen.getByText(/Something that it asked for/)).toBeTruthy();
+    expect(seen.queryByRole("button")).toBeNull();
+  });
+  it("says why kitshn did not let it ask again", async () => {
+    const no = { request: "ask-1", memberId: M("riffle-repo"), by: null, at: NOW, text: "An app." };
+    const { open, inspector, devices } = setup({
+      snapshot: { ...SNAPSHOT, graph: demoGraph(NOW), noes: [no] },
+    });
+    devices.askAgain.mockRejectedValue(new Error("Dana has to approve this."));
+    await open("example/riffle");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Let it ask again" }));
+    expect((await within(inspector).findByRole("status")).textContent).toBe("Dana has to approve this.");
   });
   it("groups the directory by kind, and narrows it by search and kind chips", async () => {
     const { panel, list } = setup();

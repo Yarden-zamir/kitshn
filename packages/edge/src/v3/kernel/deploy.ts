@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
+import { askAgain } from "./noes.ts";
 import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
@@ -1728,7 +1729,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const one = shareAsks ?? ownerAsks;
           const newApp =
             ownerAsks && app
-              ? { key: app.key, asked: app.asked, runId: app.run.runId, attempt: app.run.attempt ?? 1 }
+              ? {
+                  key: app.key,
+                  asked: app.asked,
+                  runId: app.run.runId,
+                  attempt: app.run.attempt ?? 1,
+                  what: app.creates,
+                }
               : undefined;
           const combined =
             one || together
@@ -2921,6 +2928,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           throw new PluginError("not-found", "No stored recipe.");
         },
       }),
+      ask_again: askAgain(storage, (changeId) =>
+        config.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]),
+      ),
       recipe_list: callOp({
         description: "List the stored compiled recipes whose cards the caller sees.",
         input: Schema.Struct({}),

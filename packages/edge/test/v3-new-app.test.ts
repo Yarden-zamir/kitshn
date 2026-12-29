@@ -367,7 +367,7 @@ describe("a no of the owner", () => {
     expect(await deploy(object, run(1), release("a"))).toMatchObject(no);
     const push = await deploy(object, run(2), release("b"));
     expect(push).toMatchObject(no);
-    expect(push.error!.message).toContain("Start the run again by hand, or change what the recipe asks for");
+    expect(push.error!.message).toContain("start the run again by hand, or change what the recipe asks for");
     expect(await count(object)).toBe(1);
     // Another recipe is another question.
     const other = await asked(object, run(3), { ...release("c"), hostnames: ["shop.example.com"] });
@@ -702,7 +702,7 @@ describe("what the repository learns", () => {
     expect(open).not.toMatch(hidden);
     await deny(object, askId);
     const closed = await read();
-    expect(closed).toContain("Start the run again by hand");
+    expect(closed).toContain("start the run again by hand");
     expect(closed).not.toMatch(hidden);
     // The owner reads all of it.
     expect(JSON.stringify(await view(object, askId))).toMatch(/The ana.*Deployments/);

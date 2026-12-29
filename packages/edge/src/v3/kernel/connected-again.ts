@@ -16,7 +16,7 @@ import { buttonsSay, forGood, onceSays, pushersSay, runsSay, severalSay } from "
 import { appWires, lostComputer } from "./app-rights.ts";
 import { repoRunOf } from "./asks.ts";
 import { appOf, ownerSaidNo } from "./first-deploy.ts";
-import { loadGraph } from "./graph.ts";
+import { cardTitle, loadGraph } from "./graph.ts";
 import { clientOf } from "./machine-client.ts";
 import { AskPendingSignal, OpFailure, type Caller, type PluginRun } from "./op.ts";
 import { computerOf } from "./same-computer.ts";
@@ -78,7 +78,17 @@ export async function askForComputer(
     after: { undo: "call", access: "forever" },
     ...(run ? { restartsRun: true as const } : {}),
     ...(readers === null ? { asksOwner: true as const } : {}),
-    ...(run && key ? { asked: { key, asked, runId: run.runId, attempt: run.attempt ?? 1 } } : {}),
+    ...(run && key
+      ? {
+          asked: {
+            key,
+            asked,
+            runId: run.runId,
+            attempt: run.attempt ?? 1,
+            what: `Let ${cardTitle(card)} run on ${cardTitle(graph.cards.get(place)!)} again.`,
+          },
+        }
+      : {}),
     inputs: (names) => {
       const who = names.member(memberId);
       return [

@@ -271,7 +271,7 @@ export async function askForBuilds(
       after: { undo: "call", access: "forever" },
       restartsRun: true,
       ...("owner" in verdict && verdict.owner ? { asksOwner: true as const } : {}),
-      asked: { key, asked: askedFor, runId: run.runId, attempt: run.attempt ?? 1 },
+      asked: { key, asked: askedFor, runId: run.runId, attempt: run.attempt ?? 1, what: `${title}.` },
       inputs: (names) => [
         known,
         ...builds.map((spec) => line.decides(said`Starts when ${startOf(spec, run.repo, names)}.`.text)),

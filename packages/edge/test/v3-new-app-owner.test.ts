@@ -107,16 +107,92 @@ describe("a repository without a share", () => {
       expect((await deploy(f, run(7, 3))).askId).toEqual(expect.any(String));
     },
   );
+  type Noes = {
+    noes?: { request: string; memberId: string; by: string | null; at: number; text: string | null }[];
+  };
+  const read = async (f: Fixture, who: string) =>
+    ((await f.op(who, "state.read", {})) as unknown as { data: Noes }).data.noes ?? [];
+  scenario(
+    "each viewer of the repository reads the no, and only who may take it back reads what it was",
+    async (f) => {
+      start(f);
+      f.grant("garden", "kim");
+      f.grant("garden", "shop", { id: "shops", level: "view" });
+      f.changed();
+      const { askId } = await deploy(f);
+      await f.op("owner", "ask.answer", { askId, answer: "deny" });
+      const push = (await deploy(f, run(2))).error!.message;
+      expect(push).toContain(`said no to this on ${new Date().toISOString().slice(0, 10)}`);
+      expect(push).toContain("start the run again by hand");
+      expect(push).toContain("in Who, on the Member of this repository");
+      const text = expect.stringContaining('"app"');
+      expect(await read(f, "owner")).toEqual([
+        { request: askId, memberId: "shop", by: "owner", at: expect.any(Number), text },
+      ]);
+      const sees = new Set(
+        (
+          (await f.op("kim", "state.read", {})) as unknown as { data: { members: { id: string }[] } }
+        ).data.members.map(({ id }) => id),
+      );
+      expect(sees.has("shop")).toBe(true);
+      const by = sees.has("owner") ? "owner" : null;
+      expect(await read(f, "kim")).toEqual([
+        { request: askId, memberId: "shop", by, at: expect.any(Number), text: null },
+      ]);
+      expect((await f.op("kim", "deploy.ask_again", { request: askId })).error?.code).toBe("refused");
+      expect(noes(f)).toHaveLength(1);
+    },
+  );
+  scenario("an owner lets it ask again, which gives nothing by itself", async (f) => {
+    start(f);
+    const { askId } = await deploy(f);
+    await f.op("owner", "ask.answer", { askId, answer: "deny" });
+    later(f, 100);
+    const wires = () => f.sql.exec("SELECT * FROM wires ORDER BY id").toArray();
+    const before = wires();
+    expect(await f.op("owner", "deploy.ask_again", { request: askId })).toMatchObject({ ok: true });
+    expect([noes(f), wires(), made(f)]).toEqual([[], before, 0]);
+    const [change] = f.sql.exec("SELECT summary FROM changes ORDER BY id DESC LIMIT 1").toArray();
+    expect(change).toEqual({ summary: "deploy.ask_again shop app" });
+    const next = await deploy(f, run(5));
+    expect(next.askId).toEqual(expect.any(String));
+    expect((await f.op("owner", "deploy.ask_again", { request: askId })).error?.code).toBe("not-found");
+  });
+  scenario(
+    "somebody whose share asks reaches it with an approval, on a page that says what it does",
+    async (f) => {
+      start(f);
+      const { askId } = await deploy(f);
+      await f.op("owner", "ask.answer", { askId, answer: "deny" });
+      f.grant("kitshn", "bot", { id: "bots", asks: "owner" });
+      f.changed();
+      const send = () => f.op("bot", "deploy.ask_again", { request: askId });
+      const asked = await send();
+      expect(asked.askId, JSON.stringify(asked)).toEqual(expect.any(String));
+      const page = JSON.stringify(await f.view("owner", asked.askId!));
+      expect(page).toContain("acme/shop may ask again for this:");
+      expect(page).toContain("Create Worker app");
+      expect(page).toContain("This gives nothing by itself.");
+      expect(noes(f)).toHaveLength(1);
+      await f.approve("owner", asked.askId);
+      expect(await send()).toMatchObject({ ok: true });
+      expect(noes(f)).toEqual([]);
+      expect((await f.op("bot", "deploy.ask_again", { request: "none" })).error?.code).toBe("not-found");
+    },
+  );
   scenario("an update brings the noes along from their requests, once", async (f) => {
     start(f);
     const { askId } = await deploy(f);
     await f.op("owner", "ask.answer", { askId, answer: "deny" });
-    const kept = f.sql.exec("SELECT * FROM app_noes").toArray();
+    const all = "SELECT app, asked, caller, request, by_member, at, run, attempt FROM app_noes";
+    const kept = f.sql.exec(all).toArray();
     expect(kept).toHaveLength(1);
     // As an older kitshn left it.
     f.sql.exec("DROP TABLE app_noes");
     f.update();
-    expect(f.sql.exec("SELECT * FROM app_noes").toArray()).toEqual(kept);
+    expect(f.sql.exec(all).toArray()).toEqual(kept);
+    // Nobody kept the words of its page, so the name of the app stands there.
+    expect(f.sql.exec("SELECT text FROM app_noes").one().text).toBe("app");
     // One that ended does not come back with the next update, although its request is still there.
     f.sql.exec("DELETE FROM app_noes");
     f.update();

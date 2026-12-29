@@ -61,6 +61,7 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "deliveries.replay",
   "deliveries.report",
   "deliveries.stopped",
+  "deploy.ask_again",
   "deploy.context",
   "deploy.ensure_card",
   "deploy.preview_ensure",

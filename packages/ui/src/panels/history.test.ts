@@ -191,6 +191,7 @@ describe("CHANGE_WORDS", () => {
       "proxy.revoke_token": "proxy.revoke_token anthropic-7f3a1b CI",
       "actions.configure": "actions.configure riffle",
       "device.revoke": "device.revoke My phone phone",
+      "deploy.ask_again": "deploy.ask_again riffle-repo api",
       "machine.join": "machine.join My computer studio",
       "machine.connect_again": "machine.connect_again My computer studio",
       "machine.cut_off": "machine.cut_off My computer studio",

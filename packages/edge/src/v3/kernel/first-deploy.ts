@@ -24,7 +24,7 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
-import { endNo, noOf } from "./noes.ts";
+import { endNo, noHolds, noOf } from "./noes.ts";
 import { decodeSpec, type AskSpec } from "./asks.ts";
 import { followed } from "./ask-state.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
@@ -377,13 +377,16 @@ export interface AskedApp {
   readonly asked: string;
   readonly runId: string;
   readonly attempt: number;
+  /** What it asked for, in the words of its page. Missing: from an older kitshn. */
+  readonly what?: string;
 }
 const appRequests = "FROM request_parents JOIN request_operation_refs ON parent=id WHERE caller=?";
 
 /** Why this run may not ask, or null. A run that somebody started by hand ends the no (`deploys/a-no-holds`). */
 export function ownerSaidNo(sql: SqlStorage, caller: MemberId, app: RepoApp): string | null {
-  if (noOf(sql, app) === null) return null;
-  if (!byHand(sql, app, caller).since) return `Refused: ${NO_HOLDS}`;
+  const no = noOf(sql, app);
+  if (no === null) return null;
+  if (!byHand(sql, app, caller).since) return `Refused: ${noHolds(no.at)}`;
   endNo(sql, app.key, app.asked);
   return null;
 }
@@ -447,6 +450,3 @@ export function askRefusal(
   if (!owner || open.some((spec) => spec.newApp?.asked === app.asked)) return null;
   return ownerSaidNo(sql, caller, app);
 }
-
-export const NO_HOLDS =
-  "the owner said no to this, so a new push does not ask again. Start the run again by hand, or change what the recipe asks for.";
