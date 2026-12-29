@@ -992,6 +992,26 @@ describe("a kitshn with data", () => {
     await goesBack(object, 13, moveNever);
     expect(await inside(object, movesByItself)).toBe(true);
   });
+  it("keeps the yes of a person that only History knew, also once History forgets it", async () => {
+    for (const [who, moves] of [
+      ["ana", true],
+      ["kitshn", false],
+    ] as const) {
+      const { object } = await running();
+      await runInDurableObject(stub(object), (_, { storage }) => {
+        const { sql } = storage;
+        bare(sql);
+        on(sql, who);
+        // The update that brings the setting for History.
+        sql.exec("DROP TABLE app_noes");
+        store.putMeta(sql, "v3_additions", "older");
+        migrateV3(storage);
+        sql.exec("DELETE FROM changes");
+      });
+      await goesBack(object, 15, moveNever);
+      expect([who, await inside(object, movesByItself)]).toEqual([who, moves]);
+    }
+  });
   it("keeps the yes of a person whose start still waits or ended without success", async () => {
     const { object } = await running();
     await inside(object, (sql) => (bare(sql), moveAgain(sql)));

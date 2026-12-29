@@ -61,6 +61,72 @@ export interface ChangedAnswer {
 const ANSWERED_YES =
   "(state = 'approved' OR (json_extract(spec,'$.endedByPause') AND json_type(spec,'$.answer') = 'object'))";
 
+/** The approvals of the first deploys whose text starts so, the newest answer first. */
+const answersTo = (
+  sql: SqlStorage,
+  { caller, op }: { readonly caller: string; readonly op: string },
+  text: string,
+) =>
+  sql
+    .exec<{ id: string }>(
+      // A Pause ends an approval, and not what its approver wanted.
+      `SELECT id FROM asks WHERE ${ANSWERED_YES} AND caller = ? AND shape = ?
+         AND substr(json_extract(spec, '$.text'), 1, ?) = ?
+       ORDER BY coalesce(json_extract(spec, '$.answer.at'), created_at) DESC, rowid DESC`,
+      caller,
+      op,
+      text.length,
+      text,
+    )
+    .toArray()
+    .map(({ id }) => {
+      const ask = store.getAsk(sql, id)!;
+      return { ask, spec: decodeSpec(ask.spec) };
+    });
+/** What the recipe suggested. An answer to another suggestion says nothing about this one. */
+const suggestionOf = ({ deploy, placeCriteria }: AskSpec) =>
+  canonicalJson([
+    deploy?.roomId,
+    deploy?.missingRoom,
+    sorted(suggestedWires(deploy?.wires ?? [])),
+    placeCriteria && { ...placeCriteria, lan: undefined, site: undefined },
+  ]);
+
+/**
+ * Which old answers `changedAnswer` still goes by, for the clean-up (ask-prune.ts): for each suggestion the last one that
+ * changed something, or the later one that took such a change back, for as long as the change is there. Any other answer
+ * says what a deploy does anyway.
+ */
+export function answersThatCount(sql: SqlStorage): (id: string) => boolean {
+  const groups = new Map<string, ReadonlySet<string>>();
+  return (id) => {
+    const ask = store.getAsk(sql, id);
+    if (ask === null) return false;
+    const spec = decodeSpec(ask.spec);
+    const until = spec.text.indexOf(": create ");
+    if (!spec.deploy || until < 0) return false;
+    const text = spec.text.slice(0, until) + ": create ";
+    const group = canonicalJson([ask.caller, ask.shape, text]);
+    let count = groups.get(group);
+    if (!count) {
+      const all = answersTo(sql, { caller: ask.caller, op: ask.shape }, text).map((each) => ({
+        id: each.ask.id,
+        suggestion: suggestionOf(each.spec),
+        changed: changesOf(each.spec, null).length > 0,
+        revoked: each.spec.revoked === true,
+      }));
+      count = new Set(
+        [...Map.groupBy(all, ({ suggestion }) => suggestion).values()].flatMap((same) => {
+          const at = same.findIndex(({ changed, revoked }) => changed || !revoked);
+          return at >= 0 && same.slice(at).some(({ changed }) => changed) ? [same[at]!.id] : [];
+        }),
+      );
+      groups.set(group, count);
+    }
+    return count.has(id);
+  };
+}
+
 /**
  * An approval that a deploy without it would not repeat. The newest answer decides for each suggestion, so an approver
  * can take a change back, and an approval for another recipe says nothing about this one. A used or replaced approval
@@ -72,30 +138,9 @@ export function changedAnswer(
   { caller, op }: { readonly caller: MemberId; readonly op: string },
   first: FirstDeploy,
 ): ChangedAnswer | null {
-  const text = firstDeployText(op, first.cardId);
-  const approvals = sql
-    .exec<{ id: string }>(
-      // A Pause ends an approval, and not what its approver wanted.
-      `SELECT id FROM asks WHERE ${ANSWERED_YES} AND caller = ? AND shape = ?
-         AND substr(json_extract(spec, '$.text'), 1, ?) = ?
-       ORDER BY coalesce(json_extract(spec, '$.answer.at'), created_at) DESC, rowid DESC`,
-      caller,
-      op,
-      text.length,
-      text,
-    )
-    .toArray();
   const decided = new Set<string>();
-  for (const { id } of approvals) {
-    const ask = store.getAsk(sql, id)!;
-    const spec = decodeSpec(ask.spec);
-    const { deploy, placeCriteria } = spec;
-    const suggestion = canonicalJson([
-      deploy?.roomId,
-      deploy?.missingRoom,
-      sorted(suggestedWires(deploy?.wires ?? [])),
-      placeCriteria && { ...placeCriteria, lan: undefined, site: undefined },
-    ]);
+  for (const { ask, spec } of answersTo(sql, { caller, op }, firstDeployText(op, first.cardId))) {
+    const suggestion = suggestionOf(spec);
     if (decided.has(suggestion)) continue;
     const changes = changesOf(spec, first.placeId);
     if (changes.length > 0)

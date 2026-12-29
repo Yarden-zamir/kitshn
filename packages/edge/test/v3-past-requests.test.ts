@@ -4,7 +4,7 @@ import type { HistoryAskItem, HistoryItem } from "@kitshn/core/history";
 import { expect } from "vitest";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { REQUEST_HISTORY_REPAIR } from "../src/v3/db/request-schema.ts";
-import { putMember, putWire } from "../src/v3/db/store.ts";
+import { HISTORY_KEPT_KEY, putMeta, putMember, putWire } from "../src/v3/db/store.ts";
 import {
   approval,
   disown,
@@ -243,6 +243,18 @@ scenario("90 days after its end it is gone, and the line in History is back", as
   for (const table of ["past_requests", "request_history", "request_audiences"])
     expect([table, count(f, table)]).toEqual([table, 0]);
   expect(await lines()).toContain("request.cancel");
+});
+
+scenario("an owner can choose another time than these 90 days", async (f) => {
+  const { sam, ask } = await start(f);
+  const back = await ask();
+  await sam.op("ask.cancel", { askId: back }, undefined, "back");
+  putMeta(f.sql, HISTORY_KEPT_KEY, JSON.stringify({ days: 30, jobDays: 30, changes: 5000 }));
+  await later(f, 8);
+  await later(f, 21);
+  expect(await page(sam, back)).not.toBeNull();
+  await later(f, 2);
+  expect(await page(sam, back)).toBeNull();
 });
 
 /** Copies the request `id`, one each `every` milliseconds before it. */

@@ -112,12 +112,12 @@ it("says that older entries can follow a page without one, and looks further bac
   await advance(500);
   expect(screen.getByText(NOTHING_NEW)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Problems 2+" })).toBeTruthy();
-  expect(screen.queryByText(/Jobs are kept for/)).toBeNull();
+  expect(screen.queryByText(/kitshn keeps changes/)).toBeNull();
   history.mockResolvedValue({ ...page, next: null, counts: null });
   await act(async () => screen.getByRole("button", { name: LOOK_BACK }).click());
   expect(history).toHaveBeenLastCalledWith(expect.objectContaining({ before: "5:1:x" }));
   expect(screen.queryByText(NOTHING_NEW)).toBeNull();
-  expect(screen.getByText(/Jobs are kept for/)).toBeTruthy();
+  expect(screen.getByText(/kitshn keeps changes/)).toBeTruthy();
 });
 
 it.each(["activity", "history"])(

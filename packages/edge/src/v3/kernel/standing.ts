@@ -143,6 +143,23 @@ export const standingRequests = (sql: SqlStorage): readonly string[] =>
         .map(({ id }) => id)
     : [];
 
+/**
+ * The requests that something still reads whole, so they outlive the others: those of Actions, and the one that approved
+ * the live version of a page. The page of the next version says who can open it since then.
+ */
+export const keptRequests = (sql: SqlStorage): readonly string[] =>
+  identityEnabled(sql)
+    ? [
+        ...standingRequests(sql),
+        ...sql
+          .exec<{ id: string }>(
+            "SELECT json_extract(plan,'$.combinedId') AS id FROM site_releases WHERE current=1 AND json_extract(plan,'$.page') AND json_extract(plan,'$.combinedId') IS NOT NULL",
+          )
+          .toArray()
+          .map(({ id }) => id),
+      ]
+    : [];
+
 /** One Action ends, and the others of its request go on. */
 export function endStanding(sql: SqlStorage, id: string, name: string, end: StandingEnd): boolean {
   const projection = projectionOf(sql, id);

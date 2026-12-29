@@ -194,6 +194,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "copies.machines": ["read which machine keeps the copies of", "read which machine keeps the copies of"],
   "copies.keep_on": ["choose the machine for the copies of", "chose the machine for the copies of"],
   "diagnostics.set_plan": ["set the Cloudflare plan of", "set the Cloudflare plan of"],
+  "diagnostics.set_history": ["change how long History stays in", "changed how long History stays in"],
   "identity.set": ["change how people approve in", "changed how people approve in"],
   "identity.status": ["read how people approve in", "read how people approve in"],
   "oauth.review": ["read what an app asks for in", "read what an app asked for in"],

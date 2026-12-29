@@ -93,7 +93,7 @@ import { resolveRunOn } from "./placement.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { noteNo } from "./noes.ts";
-import { standingRequests } from "./standing.ts";
+import { keptRequests } from "./standing.ts";
 import {
   awaitsCall,
   endRestart,
@@ -321,7 +321,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
     paused: () => pauseModeOf(s.sql) !== "off",
-    kept: () => standingRequests(s.sql),
+    kept: () => keptRequests(s.sql),
     past(id) {
       const { takenBackBy, job, review } = stored(id) ?? {};
       const place =

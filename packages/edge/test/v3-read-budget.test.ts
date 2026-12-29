@@ -1,3 +1,4 @@
+import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -1863,7 +1864,7 @@ async function measure(state: DurableObjectState, n: number) {
     loadGraph(db); // Rebuild the snapshot once for the changed graph.
     const sweep = trackSql(db);
     const batch = state.storage.transactionSync(() => store.pruneHistory(sweep.sql, now + DAY));
-    expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - store.CHANGES_KEPT_COUNT) });
+    expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - HISTORY_KEPT.changes) });
     const { rowsRead, rowsWritten } = sweep.cost();
     costs.retention = { rowsRead, rowsWritten };
     // budget/socket-quiet: a frame from a daemon after hibernation pays for the wake, so the daemon sends none

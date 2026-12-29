@@ -523,9 +523,9 @@ describe("the session endpoint", () => {
       const remote = join(dir, "remote");
       const target = join(dir, "target");
       for (const [from, to, file] of [
-        ["payload.bin", "box:" + remote, join(remote, "payload.bin")],
-        ["box:" + join(remote, "payload.bin"), "target:" + target, join(target, "payload.bin")],
-        ["target:" + join(target, "payload.bin"), "out", join(dir, "out", "payload.bin")],
+        ["payload.bin", "box:" + remote + "/", join(remote, "payload.bin")],
+        ["box:" + join(remote, "payload.bin"), "target:" + join(target, "new.bin"), join(target, "new.bin")],
+        ["target:" + join(target, "new.bin"), "out/", join(dir, "out", "new.bin")],
       ] as const) {
         const result = await copy(from, to);
         expect(result, logs.join("\n")).toBe(0);

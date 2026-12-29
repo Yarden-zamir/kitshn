@@ -192,6 +192,7 @@ describe("CHANGE_WORDS", () => {
       "actions.configure": "actions.configure riffle",
       "device.revoke": "device.revoke My phone phone",
       "deploy.ask_again": "deploy.ask_again riffle-repo api",
+      "diagnostics.set_history": "diagnostics.set_history 90 to 30 days, Jobs 30 to 7 days",
       "machine.join": "machine.join My computer studio",
       "machine.connect_again": "machine.connect_again My computer studio",
       "machine.cut_off": "machine.cut_off My computer studio",

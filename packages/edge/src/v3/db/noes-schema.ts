@@ -1,4 +1,5 @@
-// What an owner said no to (`deploys/a-no-holds`, kernel/noes.ts).
+// What a person said, for as long as it counts and not for as long as History goes back: what an owner said no to
+// (`deploys/a-no-holds`, kernel/noes.ts), and that a person turned combined approvals on.
 export const APP_NOES = `CREATE TABLE IF NOT EXISTS app_noes (
     app TEXT NOT NULL, asked TEXT NOT NULL,
     caller TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
@@ -33,11 +34,19 @@ const FROM_SEVERAL = `${INTO}
     FROM request_parents p JOIN request_operation_refs r ON r.parent=p.id
     WHERE json_type(r.projection,'$.newApp')='object' AND (p.closed IS NULL OR p.closed IN ('denied','consumed'))))
   WHERE last AND closed='denied' AND run IS NOT NULL AND caller IN (SELECT id FROM members)`;
+/**
+ * Who turned combined approvals on stood only in History, and an owner can shorten that now. So the yes of a person goes
+ * where the no of one stands (`NO_MOVE_KEY`), once. It counts when an older copy of kitshn comes back.
+ */
+const YES_OF_A_PERSON = `INSERT OR IGNORE INTO meta(key,value) SELECT 'identity-stays-off','0'
+  WHERE (SELECT json_extract(value,'$.state') FROM meta WHERE key='identity-switch')='on'
+    AND (SELECT member FROM changes WHERE summary='Turned on combined approvals and trusted devices'
+      ORDER BY id DESC LIMIT 1)<>'kitshn'`;
 /** Before the table is there, so it runs once: a no that ended later must not come back with an update. */
 export const FIRST_NOES = [
   {
     when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_operation_refs' AND ${NO_TABLE}`,
-    run: [APP_NOES, FROM_ONE, FROM_SEVERAL],
+    run: [APP_NOES, FROM_ONE, FROM_SEVERAL, YES_OF_A_PERSON],
   },
-  { when: `SELECT 1 WHERE ${NO_TABLE}`, run: [APP_NOES, FROM_ONE] },
+  { when: `SELECT 1 WHERE ${NO_TABLE}`, run: [APP_NOES, FROM_ONE, YES_OF_A_PERSON] },
 ] as const;

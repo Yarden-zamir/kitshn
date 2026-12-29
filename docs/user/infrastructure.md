@@ -81,6 +81,30 @@ kitshn op copies.recovery_key '{}' --passkey
 
 The terminal gives the key only while [combined approvals](combined-approvals.md) are off.
 
+## Keep History longer or shorter
+
+kitshn deletes what is over after some time. The end of **History** says for how long your kitshn keeps it:
+
+| What | Default |
+| --- | --- |
+| Changes, and requests for an approval | 90 days |
+| Jobs | 30 days |
+| The newest changes at most, whatever their age | 5,000 |
+
+To change that, open **Settings → This installation → Keeps History for 90 days** and choose **Change…**. In a terminal, name only what you change:
+
+```sh
+kitshn op diagnostics.set_history '{"days":365,"jobDays":60,"changes":20000}'
+```
+
+You need control of the top Room. Whoever holds it with an approval asks those people first, and so does an agent.
+
+- **A shorter time deletes for good.** What is older goes within some days. Undo works only for a change that is still there. Every owner gets a message with who did it, from what to what.
+- **The last 7 days always stay,** whatever the number of changes says, and no time can be shorter. The same call can come back for that long, and kitshn then looks for what it did.
+- **A longer time brings nothing back that is gone.** There is no most. A longer History takes more space in the database of kitshn. Search, Undo and the diagnosis of a card read each change that is there, and the free plan of Cloudflare allows 5 million read rows a day.
+- **Some things stay longer, because kitshn still reads them:** the request behind a share that stands, behind the live version of a page, and behind a release that is not done. A Job stays while it runs, and the one of a backup stays as long as that backup. If an approver changed what the first deploy of an app asked for, such as a share or the Room, that answer stays until a later one takes its place, because the next first deploy goes by it. [A no](deploy-app.md#after-a-no) stays too, and an owner can take it back.
+- **A request that several people decided** keeps only its page after a week: who asked, for what, who approved it and how it ended. In that week the same call can still come back and needs the rest. After that nobody reads the rest.
+
 ## Bring kitshn back from a copy
 
 Use this when the Worker, its data or the whole Cloudflare account is gone. You need three things:

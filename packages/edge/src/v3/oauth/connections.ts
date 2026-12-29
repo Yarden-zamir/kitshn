@@ -31,8 +31,8 @@ export const MAX_APPS = 50;
 /** Every use writes a row, so the list says to the hour when an app was here last. */
 const USE_MS = 3_600_000;
 const DAY_MS = 86_400_000;
-/** An app connects for 30 days at most, and History goes back for 90. */
-const NAME_MS = 120 * DAY_MS;
+/** An app connects for 30 days at most, and History names it for as long as it goes back. */
+const nameMs = (sql: SqlStorage) => (30 + store.historyKept(sql).days) * DAY_MS;
 
 export const APPS_KEY = "oauth_apps";
 /** Apps can connect until an owner turns that off, and only the "off" is stored. */
@@ -186,7 +186,7 @@ export function sweepConnections(sql: SqlStorage, now: number): boolean {
     `DELETE FROM plugin_kv WHERE plugin_kind = ? AND scope_key NOT IN (SELECT id FROM members)
       AND json_extract(CAST(blob AS TEXT), '$.at') < ?`,
     NAMES,
-    now - NAME_MS,
+    now - nameMs(sql),
   );
   sql.exec(
     "DELETE FROM oauth_connections WHERE state != 'connected' AND member_id IS NULL AND ended_at < ?",
