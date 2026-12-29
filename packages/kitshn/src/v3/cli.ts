@@ -26,6 +26,7 @@ import {
   mkdtempSync,
   openAsBlob,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
 } from "node:fs";
@@ -76,6 +77,7 @@ import {
   isRecord,
   missing,
   nameWithId,
+  pickNamed,
   safeText,
   usage,
   waitsText,
@@ -83,7 +85,7 @@ import {
 } from "./common.ts";
 import { givenByBag } from "./env-rules.ts";
 import { localEnvValue, type EnvSpec } from "./env.ts";
-import { RECIPE_FILE, insideGit } from "./evaluate.ts";
+import { RECIPE_FILE, githubRemoteOf, insideGit } from "./evaluate.ts";
 import { cloudflaredLogin, systemStore } from "./login.ts";
 import {
   check,
@@ -1029,12 +1031,62 @@ async function followDeploy(target: remote.Remote, cardId: string, jobId: string
   if (code !== 0) fail(`the deploy of ${cardId} did not succeed.${TRY_AGAIN}`);
 }
 
+/** What this computer says it deploys (`deploys/claim`), and the Room that a new card gets. */
+interface FromHere {
+  readonly claim: { readonly repo: string } | { readonly folder: string; readonly name: string };
+  readonly roomId: string | undefined;
+}
+
+/**
+ * A computer names the app by the GitHub repository of its Git remote, else by the folder. Where no card says that it is
+ * this app, the new one goes to the Room of `--room`, else of the recipe, else to Private.
+ */
+async function fromHere(
+  target: remote.Remote,
+  dir: string,
+  key: string,
+  app: App,
+  room: string | undefined,
+): Promise<FromHere> {
+  const { client, io } = target;
+  const repo = githubRemoteOf(dir);
+  // A build machine forgets its number, so each build would make another card.
+  if (repo === null && io.env["CI"])
+    return usage(
+      "This folder has no GitHub remote, and a build machine cannot remember it. Name the card with --to.",
+    );
+  const { chooseRoom, folderDigest } = await import("./publish.ts");
+  const claim =
+    repo === null
+      ? { folder: folderDigest(io, dir), name: (basename(realpathSync(dir)) || "app").slice(0, 80) }
+      : { repo };
+  const said = "repo" in claim ? `github:${claim.repo.toLowerCase()}` : `folder:${claim.folder}`;
+  const state = await remote.readState(client);
+  const own = state.cards.find((card) => {
+    const workload = remote.configOf(card, "workload");
+    return workload["claim"] === said && workload["appKey"] === key;
+  });
+  if (own) {
+    if (room !== undefined && chooseRoom(state, { room, public: false }) !== own.roomId)
+      return fail(`${own.title} (${own.id}) is in another Room. Move it on the map.`);
+    return { claim, roomId: undefined };
+  }
+  if (room === undefined && app.suggest?.room !== undefined) return { claim, roomId: undefined };
+  const roomId = chooseRoom(state, { room, public: false });
+  const name = state.rooms.find(({ id }) => id === roomId)?.name ?? roomId;
+  io.err(
+    `kitshn: a new card for ${key} goes to the Room ${name}.${room === undefined ? " --room chooses another one." : ""}`,
+  );
+  return { claim, roomId };
+}
+
 /**
  * The production card of a `compose` or `cf-app` app without `card`. `deploy.ensure_card` finds the card of this repo
  * and key, or asks the Owner to create it (an Ask whose `/ask` page offers the machines of `runsOn`).
  */
 async function ensureCard(
   client: OpClient,
+  here: FromHere | null,
   key: string,
   field: PluginField,
   app: App,
@@ -1086,9 +1138,10 @@ async function ensureCard(
     driver,
     hostnames: config.hostname === undefined ? [] : [...hostnamesOf(config.hostname)],
     cardId: null,
+    ...(here === null ? {} : { claim: here.claim }),
     // A Compose app always runs on a machine of Deploy machines; a site goes to one only when it names `runsOn`.
     ...(config.runsOn === undefined ? {} : { runsOn: config.runsOn }),
-    suggest: app.suggest ?? null,
+    suggest: here?.roomId === undefined ? (app.suggest ?? null) : { ...app.suggest, room: here.roomId },
     envSummary: envSummary(app),
     ...(uploads.length > 0 ? { uploads } : {}),
     ...(builds.length > 0 ? { builds } : {}),
@@ -1106,16 +1159,10 @@ async function ensureCard(
     // A first deploy makes the card with LAN ingress: no Cloudflare address, so a hostname outside the zones works.
     ...(ingressOf(app) === "lan" ? { ingress: "lan" } : {}),
   });
-  // Outside GitHub Actions the token names no repo, so the Worker cannot find the card of this repo and key.
-  if (!inActions && !answer.ok && "error" in answer && answer.error.code === "invalid") {
-    const kind = { site: "Site", compose: "Compose", "cf-worker": "Worker", service: "service" }[driver];
+  if (here && !answer.ok && "error" in answer && answer.error.message.startsWith("Name a cardId"))
     return fail(
-      `deploy.ensure_card: ${answer.error.message} (invalid). This deploy runs outside GitHub Actions, so kitshn ` +
-        `cannot find or create the card of ${key}. Deploy from here: set card in ${RECIPE_FILE} to a ${kind} card ` +
-        `that you control, then run kitshn deploy --app ${key} again. Deploy from CI: keep ${key} without card and ` +
-        `run kitshn deploy in a GitHub Actions run of the repo, which finds or creates its card.`,
+      `This kitshn server is older than this command, so it makes no card for a computer. Update it, or name a card that you control: kitshn deploy --app ${key} --to <card>`,
     );
-  }
   const data = dataOf(client, "deploy.ensure_card", answer);
   if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
     return fail("deploy.ensure_card returned no cardId.");
@@ -1282,6 +1329,7 @@ async function deployApp(
   artifact: Artifact | null,
   deployedCards: ReadonlyMap<string, string>,
   recipe: RecipeId,
+  room: string | undefined,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
   const { client, io } = target;
   const field = pluginFieldOf(app);
@@ -1334,6 +1382,7 @@ async function deployApp(
       ? isEnsuredField(field)
         ? await ensureCard(
             client,
+            inWorkflow(io) || gh.eventName !== null ? null : await fromHere(target, dir, key, app, room),
             key,
             field,
             app,
@@ -1672,15 +1721,38 @@ async function deployApp(
  * K-820: each app after the apps that it needs. An app that fails or waits for an Ask does not stop the others, but
  * the apps that need it do not deploy.
  */
-async function deploy(asking: remote.Remote, dir: string, only: string | null): Promise<number> {
+async function deploy(
+  asking: remote.Remote,
+  dir: string,
+  only: string | null,
+  { to, room }: { readonly to: string | undefined; readonly room: string | undefined },
+): Promise<number> {
+  if (inWorkflow(asking.io) && (to !== undefined || room !== undefined))
+    return usage("A workflow run takes no --to and no --room. Name the card or the Room in the recipe.");
   const direct = throughUpdate(inWorkflow(asking.io) ? { ...asking, approvalMs: null } : asking);
   const { client, io } = withApprovals(direct, { resumes: true });
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
   const deployParams = readDeployParams(io);
   const context = await deployContext(client);
   const loaded = loadRecipe(dir, io, contextZones(context, io), deployParams.secrets);
-  const apps = loaded.apps;
+  let apps = loaded.apps;
   if (only !== null && !Object.hasOwn(apps, only)) return usage(`No app has the key ${only}.`);
+  if (to !== undefined) {
+    const [key, another] = only === null ? Object.keys(apps) : [only];
+    if (key === undefined || another !== undefined)
+      return usage("--to names the card of one app. Choose the app with --app.");
+    const { cards } = await remote.readState(client);
+    const card =
+      pickNamed(cards, to, "cards", ({ id, title }) => ({ id, label: title })) ??
+      usage(`No card has the id or name ${to}.`);
+    const { suggest: _suggest, ...app } = apps[key]!;
+    apps = { ...apps, [key]: { ...app, card: card.id } };
+  }
+  if (
+    room !== undefined &&
+    !Object.entries(apps).some(([key, app]) => (only ?? key) === key && cardOf(key, app) === null)
+  )
+    return usage("--room is for the first deploy of an app. This recipe names its cards.");
   const ordered = deployOrder(apps);
   if ("error" in ordered) return fail(ordered.error);
   const gh = readGithubContext(io.env);
@@ -1725,6 +1797,7 @@ async function deploy(asking: remote.Remote, dir: string, only: string | null): 
           gh.eventName === "pull_request" || closing,
         ),
         { source: loaded.source, revision: commitOf(dir, io.env) },
+        room,
       );
       if (deployed !== null) {
         cards[key] = deployed.prodCardId;
@@ -2484,7 +2557,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       case "draft":
         return await discover(command, registering(client), mcp, io, rest, values);
       case "deploy":
-        return await deploy(asking, dir, values.app ?? null);
+        return await deploy(asking, dir, values.app ?? null, { to: values.to, room: values.room });
       case "apply":
         return await apply(withApprovals(asking, { resumes: true }), dir, values.app ?? null, values.machine);
       case "restart":

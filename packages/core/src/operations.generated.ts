@@ -470,6 +470,7 @@ export type AdapterOperations = {
       readonly driver: "compose" | "cf-worker" | "site" | "service";
       readonly hostnames: globalThis.ReadonlyArray<string>;
       readonly cardId?: string | null;
+      readonly claim?: { readonly repo: string } | { readonly folder: string; readonly name: string };
       readonly runsOn?:
         string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
       readonly suggest?: {

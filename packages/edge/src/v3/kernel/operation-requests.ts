@@ -77,6 +77,7 @@ import { encodePatch } from "./changes.ts";
 import { heardAs, versionChanged } from "./ask-state.ts";
 import { siteState } from "./release-store.ts";
 import { newerRun } from "./first-deploy.ts";
+import { dropClaim } from "./claims.ts";
 import { codeOf, endCode } from "./join.ts";
 import { recipeLine } from "./run-approvals.ts";
 import { readsOf, reviewedFor } from "./member-page.ts";
@@ -311,6 +312,20 @@ export function tryOut(store: Pick<Storage, "sql" | "transactionSync">, execute:
   return finished!;
 }
 
+/** Its page said what a no does: the card does not name the repository any more, which then asks for one of its own. */
+function saidNo(sql: SqlStorage, id: string, now: number): void {
+  const gives = operationReference(sql, id)?.review.gives;
+  if (gives === undefined) return;
+  const [no] = sql
+    .exec<{ who: MemberId }>(
+      `SELECT principal AS who FROM request_answers JOIN request_parents ON id=parent
+        WHERE parent=? AND closed='denied' AND json_extract(decision,'$.action')='deny'`,
+      id,
+    )
+    .toArray();
+  if (no) dropClaim(sql, gives, no.who, now);
+}
+
 function operationKernelFor(hooks: OperationHooks, start?: Start) {
   const { sessions: s } = hooks;
   const stored = (id: string) => operationReference(s.sql, id);
@@ -335,6 +350,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     stage(change) {
       if (change.closed) keepReason(s.sql, loadGraph(s.sql), change.requestId);
       const saved = change.ready ? stored(change.requestId) : undefined;
+      if (change.closed) saidNo(s.sql, change.requestId, s.now());
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
       else if (change.ready) owePress(s.sql, change.requestId, s.now());
@@ -531,6 +547,7 @@ export type SeveralCall = Describing & {
     | (Pick<Described, "lent" | "place" | "instead"> & {
         readonly cardId: CardId;
         readonly newApp?: AskedApp | undefined;
+        readonly gives?: CardId | undefined;
       })
     | undefined;
 };
@@ -833,6 +850,7 @@ export function gateSeveral(
       ...(lent ? { lent } : {}),
       ...(instead ? { instead } : {}),
       ...(deploys?.place ? { place: deploys.place } : {}),
+      ...(deploys?.gives ? { gives: deploys.gives } : {}),
       ...(change && rests ? { time: { change, rests } } : {}),
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),

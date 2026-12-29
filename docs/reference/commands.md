@@ -216,10 +216,10 @@ kitshn try --check
 ### `deploy` (npm and daemon)
 
 ~~~text
-kitshn deploy [--dir <app>] [--app <key>]
+kitshn deploy [--dir <app>] [--app <key>] [--room <room> | --to <card>]
 ~~~
 
-**Flags**  `--dir <app>`, `--app <key>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--dir <app>`, `--app <key>`, `--room <room>`, `--to <card>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 

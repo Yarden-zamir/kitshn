@@ -29,6 +29,8 @@ export interface Described {
   lent?: readonly Requirement[];
   /** Where a new app goes. */
   place?: CardId;
+  /** The card of a computer that the repository gets in place of a new one. A no takes its claim away (claims.ts). */
+  gives?: CardId;
   /** Whom it asks as if a share said so (`asIf` in requests/planning.ts). */
   instead?: Instead | undefined;
   /** It changes the time of a Site: `timeRests` as the page was written. Each approver verifies for it. */

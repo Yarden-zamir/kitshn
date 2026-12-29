@@ -20,6 +20,7 @@ import {
   type AskLine,
   type AskNames,
   type CardId,
+  type MemberId,
   type ThingFacts,
   type InputLine,
   type NewApp,
@@ -225,6 +226,49 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
   ];
 }
 
+/** A repository gets the card that a computer made for it, in place of a new one. */
+export function givenCardLines(
+  card: Pick<SettledApp, "placeId" | "deployer" | "repo" | "service" | "commands"> & {
+    readonly cardId: CardId;
+    readonly addresses: readonly string[];
+    readonly controllers: readonly { readonly id: MemberId; readonly limited: boolean }[];
+  },
+  names: AskNames,
+): readonly AskLine[] {
+  const { deployer, addresses: hosts } = card;
+  // Whom somebody who reads this may not see only counts.
+  const known = card.controllers.flatMap(({ id, limited }) => {
+    const name = names.member(id);
+    return name.text === id ? [] : [limited ? said`${name} (limited)` : name];
+  });
+  const more = card.controllers.length - known.length;
+  const people = [...known, ...(more > 0 ? [said`${more} more`] : [])];
+  return [
+    line.change(
+      said`A computer made this card and said that it is ${deployer}. kitshn did not check that.`.text,
+    ),
+    line.decides(
+      (card.placeId === PLACE_EDGE_ID
+        ? said`It runs on Cloudflare.`
+        : said`It runs on the machine ${names.card(card.placeId)}.`
+      ).text,
+    ),
+    ...(hosts.length > 0 ? [line.decides(said`Its addresses: ${hosts}`.text)] : []),
+    line.power(
+      said`These control the card, and so what ${deployer} deploys to it and the keys there: ${people}.`.text,
+    ),
+    ...keepsLines({ ...card, several: false, builds: null }, names),
+    onceSays(
+      said`gives ${deployer} the card and lets one deploy go live within a day. The next one asks again`.text,
+    ),
+    line.choice(
+      said`Deny: the card does not name ${deployer} any more. The repository then asks for a card of its own${
+        hosts.length > 0 ? said`, and cannot use an address that this card has` : said``
+      }.`.text,
+    ),
+  ];
+}
+
 /** How somebody takes a yes that lasts back. */
 export const forGood = line.choice(
   "Approve: for good. Take it back on the card of the app, under Who has access. What runs already goes on.",
@@ -276,7 +320,15 @@ export function buildLines(
 
 /** What a yes that lasts gives whoever deploys. None of it may fold away, so nobody says yes to what they did not see. */
 function keepsLines(
-  { deployer, several, service, repo, placeId, builds, commands }: SettledApp,
+  {
+    deployer,
+    several,
+    service,
+    repo,
+    placeId,
+    builds,
+    commands,
+  }: Pick<SettledApp, "deployer" | "several" | "service" | "repo" | "placeId" | "builds" | "commands">,
   names: AskNames,
 ): AskLine[] {
   return [

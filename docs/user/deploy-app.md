@@ -131,7 +131,7 @@ export default defineApps(({ repo }) => {
 - `hostname: true` on a site or Worker uses the repo slug plus the app key, except for `app`. Without it or an explicit name, neither gets its own address. Compose uses that default name automatically. A service without `hostname` gives up its address with the next deploy. A label gets the zone suffix. A full hostname stays as written.
 - An address belongs to one card. To hand it over, first deploy the old app with its other hostnames, then the new app with this one. If the address is in use, kitshn names the card that holds it when you may see that card. An address that the card does not have yet also needs `use` on the card of its domain, whichever way you deploy.
 - Keep secret values out of recipes. For each `env` key, kitshn checks these places in order: `from`, bound stores, `<cardId>-secrets` or `<cardId>-values`, the `KITSHN_<KEY>` GitHub parameter, the default, then the Card of the app itself. A secret has no default.
-- For a key of one app, write `secret.string()` and put the key on the Card of the app: open **Secrets & values** there, or run `kitshn vault set <card> <KEY>`. In GitHub Actions the first deploy of a new app makes the Card, and so does `kitshn apply` for a service. From a laptop, `kitshn deploy` needs a Card that exists: name it with `card` in the recipe. When keys are missing, the deploy stops with a link to their form. Type the values and deploy again. Use `from` for a key that several apps share.
+- For a key of one app, write `secret.string()` and put the key on the Card of the app: open **Secrets & values** there, or run `kitshn vault set <card> <KEY>`. The first deploy of a new app [makes the Card](#deploy-an-app-from-your-computer), and so does `kitshn apply` for a service. When keys are missing, the deploy stops with a link to their form. Type the values and deploy again. Use `from` for a key that several apps share.
 - In the short form, a preview takes no key from the Card of the production app. With `secrets: true` or `from`, it gets the keys that allow previews, or their preview values. `preview: "override"` requires a separate preview value. `preview: false` excludes the secret.
 - The workflow run of a pull request changes and uses only its own preview. On any other card it starts no Action, writes no rows or values and reads no logs, whatever the shares of the repository say. It still sees what those shares show at the level `view`, and reads keys by the preview rule of each key. A run that a push to another branch, a comment or another workflow starts has no preview, so it uses no card at all. If a step needs the production app, run it on the default branch.
 - Such a run can still read the code of each repository whose card its own repository may use. Share a repository card only with repositories that may read it.
@@ -251,9 +251,23 @@ A page that is open in a browser belongs to the version that it came from. A mod
 
 Then open the old address of the script. After a few seconds it no longer shows the script.
 
+## Deploy an app from your computer
+
+Run `kitshn deploy` in the folder of the recipe. The first time, it makes the card and puts the first version on it. You make no card by hand, and the recipe needs no `card`. If you need an approval, one request shows the app, its Room, its address and what it gets.
+
+- **The Room.** `kitshn deploy --room Family` chooses it. Else the recipe does, else it is Private. The command says which Room it takes.
+- **What names the app.** The GitHub repository of the Git remote `origin`, with the key of the app in the recipe. Without a GitHub remote it is the folder on this computer, so another computer cannot find that card.
+- **The next deploy finds the card,** also from another computer with the same repository. You need the same right on it as before. If several cards are for the app, or somebody controls the card who would not control a new one, the command stops and names it.
+- **A name proves nothing.** kitshn does not check that the computer has this repository, and says so in each request. Nobody gets a right from it.
+- **To choose the card yourself,** use `kitshn deploy --app web --to <card>`.
+
+**GitHub Actions deploys the same repository later.** Its first run finds the card that a computer made, and asks for it instead of a second one. The request goes to somebody who controls the card and can approve new apps of this repository. It names everybody who controls the card, because they control what the repository deploys there too. After a yes, the repository deploys to it. After a no, the card does not name the repository any more, and the next run asks for a card of its own. If nobody can do both, the run asks for a card of its own at once.
+
+From then on, `kitshn deploy` on a computer does not change that card by itself. It stops and prints the command with `--to` that does.
+
 ## Deploy a Worker locally with approval
 
-Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If the deploy needs an approval, one link shows everything: the code, the number of files, the storage, the addresses and the names of the env values.
+Use `kitshn deploy --app web` for a local deploy. If the deploy needs an approval, one link shows everything: the code, the number of files, the storage, the addresses and the names of the env values.
 
 ```sh
 kitshn deploy --app web --wait-for-approval 120
