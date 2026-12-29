@@ -68,10 +68,10 @@ export function fakeAccount(host: string, version: string | undefined) {
     const zones = status.zones.map((zone) => ({ ...zone, account: { id: status.account } }));
     if (url.includes("/zones?")) {
       if (status.zoneError) return fail(status.zoneError, "synthetic");
-      const name = new URL(url).searchParams.get("name");
-      if (name) return ok(zones.filter((zone) => zone.name === name));
+      // `partial`: the first page names none of them.
+      const first = new URL(url).searchParams.get("page") === "1";
       return status.partial
-        ? Response.json({ success: true, result: [], result_info: { total_pages: 2 } })
+        ? Response.json({ success: true, result: first ? [] : zones, result_info: { total_pages: 2 } })
         : ok(zones);
     }
     const one = zones.find(({ id }) => url.endsWith("/zones/" + id));

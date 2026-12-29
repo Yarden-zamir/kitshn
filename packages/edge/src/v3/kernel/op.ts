@@ -5842,7 +5842,7 @@ async function answer(
     );
   if (spec.lasting && (input.duration === "once" || input.targetScope !== "card" || input.opScope !== "op"))
     throw invalid("This request gives lasting access to exactly what it names. Choose how long it lasts.");
-  if ((spec.personPasskey || spec.newApp?.owner || spec.unserved) && !isPerson(graph, caller.memberId))
+  if ((spec.personPasskey || spec.newApp?.owner) && !isPerson(graph, caller.memberId))
     throw refused({ reason: "person-only" });
   if (spec.personPasskey && !caller.passkey)
     throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");

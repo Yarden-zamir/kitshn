@@ -24,7 +24,8 @@ export function reason(e: unknown): ProviderProblem {
 
 /** A page of the Cloudflare dashboard. Cloudflare fills in the account of whoever opens it. */
 const dashboard = (path: string) => "https://dash.cloudflare.com/?to=/:account/" + path;
-const AGAIN = "Then try again.";
+/** The answers of Cloudflare stay for a minute (`KEEPS_MS`). */
+const AGAIN = "Then try again. kitshn asks Cloudflare again after a minute.";
 
 /** `there`: Cloudflare knows the domain, and waits for its name servers. */
 export const ADD_DOMAIN = (name: string, there: boolean): NextStep => ({
@@ -201,26 +202,29 @@ export function provider(installation: Installation) {
     return "present";
   };
   /** Zones of the account, also those that wait for their name servers. `partial`: the account has more. */
-  const zones = async (named = "") => {
+  const page = async (number: number) => {
     const response = await request<{ id: string; name: string; status: string; account: { id: string } }[]>(
-      "/zones?account.id=" + account + named + "&per_page=50",
+      "/zones?account.id=" + account + "&per_page=50&page=" + number,
     );
     if (!response) throw new Problem("unavailable");
     return {
       zones: response.result
         .filter((z) => z.account.id === account && validId.test(z.id))
         .map(({ name, id, status }) => ({ name, id, active: status === "active" })),
-      partial: (response.result_info?.total_pages ?? 1) > 1,
+      pages: response.result_info?.total_pages ?? 1,
     };
   };
-  /** The zones that can hold this address, where the list of all is not whole. */
-  const zonesOf = async (host: string) => {
-    const labels = host.split(".");
-    const names = labels.slice(0, -1).map((_, index) => labels.slice(index).join("."));
-    const found = await Promise.all(
-      names.slice(-4).map((name) => zones("&name=" + encodeURIComponent(name))),
-    );
-    return found.flatMap((each) => each.zones);
+  const zones = async () => {
+    const first = await page(1);
+    return { zones: first.zones, partial: first.pages > 1 };
+  };
+  /** Every zone of the account, also where one page does not hold them. */
+  const allZones = async () => {
+    const first = await page(1);
+    const all = [...first.zones];
+    // One after the other, so that an account with many domains gets no burst of calls.
+    for (let number = 2; number <= first.pages; number++) all.push(...(await page(number)).zones);
+    return all;
   };
   const validate = async (zone: Zone) => {
     if (!validId.test(zone.id) || !validZone(zone.name) || !installation.enabled)
@@ -236,5 +240,5 @@ export function provider(installation: Installation) {
     await request(path + "/dns_records?per_page=1");
   };
   const createBucket = () => request(root + "/r2/buckets", { name: "kitshn" });
-  return { worker, deployed, bindingVersion, zones, zonesOf, validate, bucketState, createBucket };
+  return { worker, deployed, bindingVersion, zones, allZones, validate, bucketState, createBucket };
 }

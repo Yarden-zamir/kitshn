@@ -5,6 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import {
+  addMemberEdge,
   deleteWire,
   getCard,
   getCfObject,
@@ -357,24 +358,41 @@ it("finds a domain that the first page of the account does not name", () =>
     });
   }));
 
-it("asks Cloudflare for the list once a minute, whoever calls", () =>
+it("asks Cloudflare once a minute, whoever calls and however many names they try", () =>
   fixture(async (ctx) => {
-    let lists = 0;
-    ctx.status.on = (url) => void (url.includes("/zones?") && lists++);
-    for (let index = 0; index < 8; index++) {
-      await ctx.op("bot", "domains.add", { hostname: `a${index}.nothing.example` });
-      await ctx.op("jo", "domains.add", { hostname: `a${index}.nothing.example` });
+    for (const partial of [false, true]) {
+      ctx.later();
+      ctx.status.partial = partial;
+      const before = ctx.status.requests;
+      for (let index = 0; index < 30; index++)
+        for (const who of ["bot", "jo"] as const)
+          expect(
+            (await ctx.op(who, "domains.add", { hostname: `a${index}.nothing.example` })).error?.needs,
+          ).toBeDefined();
+      // The first page, and both pages where it does not name every domain.
+      expect(ctx.status.requests - before).toBe(partial ? 3 : 1);
+      // Nobody was held up.
+      expect((await ctx.op("jo", "domains.add", { name: NAME })).askId).toEqual(expect.any(String));
     }
-    expect(lists).toBe(1);
-    // Many names from one caller without a share end there. Everybody else goes on.
-    for (let index = 0; index < 2; index++)
-      await ctx.op("jo", "domains.add", { hostname: `b${index}.nothing.example` });
-    const { requests } = ctx.status;
-    const many = await ctx.op("jo", "domains.add", { name: NAME });
-    expect(many.error?.message).toContain("Without a share you can ask 10 times a minute");
-    expect(ctx.status.requests).toBe(requests);
-    expect((await ctx.op("bot", "domains.add", { name: NAME })).askId).toEqual(expect.any(String));
-    expect((await ctx.op("owner", "domains.add", { name: NAME })).ok).toBe(true);
+  }));
+
+it("keeps what it found about a domain for a minute, and looks anew before it adds one", () =>
+  fixture(async (ctx) => {
+    const { status, op } = ctx;
+    const { askId } = await op("bot", "domains.add", { name: NAME });
+    const { requests } = status;
+    expect((await op("jo", "domains.add", { name: NAME })).askId).toEqual(expect.any(String));
+    expect(status.requests).toBe(requests);
+    expect((await ctx.approve(askId!)).ok).toBe(true);
+    // A Worker took a route there since.
+    status.routes = ["*.garden.example/*"];
+    expect((await op("bot", "domains.add", { name: NAME })).error?.message).toContain(
+      "a Worker already has a route",
+    );
+    expect(runtimeZones(ctx.sql)).toEqual([]);
+    status.routes = [];
+    ctx.later();
+    expect((await op("owner", "domains.add", { name: NAME })).ok).toBe(true);
   }));
 
 it("keeps a domain that something uses, and names it only to whoever reads the map", () =>
@@ -583,14 +601,30 @@ it("lets a visitor and a guest cost no call to Cloudflare by a new app, and hold
     expect((await ctx.op("bot", "domains.add", { name: NAME })).askId).toEqual(expect.any(String));
   }));
 
-it("looks for the bucket only some times a minute for a caller without a share", () =>
+it("looks for the bucket once a minute, whoever asks", () =>
   fixture(async (ctx) => {
-    for (let index = 0; index < 10; index++) await ctx.op("bot", "storage.create_bucket");
+    await ctx.op("bot", "storage.create_bucket");
     const { requests } = ctx.status;
-    for (let index = 0; index < 10; index++)
-      expect((await ctx.op("bot", "storage.create_bucket")).error?.message).toContain("too often");
+    for (let index = 0; index < 20; index++)
+      expect((await ctx.op("jo", "storage.create_bucket")).askId).toEqual(expect.any(String));
     expect(ctx.status.requests).toBe(requests);
-    expect((await ctx.op("owner", "storage.create_bucket")).ok).toBe(true);
+    expect((await ctx.op("owner", "storage.create_bucket")).data).toMatchObject({ state: "created" });
+  }));
+
+it("counts a share that a guest has, like that of anybody else", () =>
+  fixture(async (ctx) => {
+    const { op, wire } = ctx;
+    expect((await op("guest", "domains.add", { name: NAME })).askId).toBeUndefined();
+    wire("g", { who: "guest", ops: ["domains.add", "storage.create_bucket"], asks: "owners" });
+    const { askId } = await op("guest", "domains.add", { name: NAME });
+    expect(await ctx.page("owner", askId!)).toContain("garden.example");
+    expect((await op("guest", "storage.create_bucket")).askId).toEqual(expect.any(String));
+    wire("g", { who: "guest", ops: ["domains.add"] });
+    expect((await op("guest", "domains.add", { name: NAME })).data).toMatchObject({
+      state: "added",
+      name: NAME,
+    });
+    expect(runtimeZones(ctx.sql)).toEqual([ZONE]);
   }));
 
 it("lends the domain no longer than the share of its caller", () =>
@@ -601,4 +635,16 @@ it("lends the domain no longer than the share of its caller", () =>
     expect(added.data).toMatchObject({ state: "added", until: endsAt });
     const lent = [...loadGraph(ctx.sql).wires.values()].filter(({ targetId }) => targetId === CARD);
     expect(lent).toMatchObject([{ who: "bot", endsAt }]);
+  }));
+
+it("lets an agent say yes that is one of the owners, as for any other request", () =>
+  fixture(async (ctx) => {
+    addMemberEdge(ctx.sql, "owners", "bot");
+    const { askId } = await ctx.op("jo", "domains.add", { name: NAME });
+    const { review } = (await ctx.op("bot", "ask.read", { askId })).data;
+    const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await ctx.op("bot", "ask.answer", { ...answer, ...(review ? { review } : {}) })).toMatchObject({
+      ok: true,
+    });
+    expect((await ctx.op("jo", "domains.add", { name: NAME })).data).toMatchObject({ state: "added" });
   }));

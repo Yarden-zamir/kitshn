@@ -1169,8 +1169,7 @@ export function readsAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: nu
   const approvers = leavesOf(graph, ask.approver as MemberId);
   if (approvers.has(viewer)) {
     if (isPerson(graph, viewer)) return true;
-    const { newApp, unserved } = decodeSpec(ask.spec);
-    return !newApp?.owner && !unserved;
+    return !decodeSpec(ask.spec).newApp?.owner;
   }
   if (!approvers.has(EVERYONE_MEMBER_ID)) return false;
   const { requirements } = decodeSpec(ask.spec);

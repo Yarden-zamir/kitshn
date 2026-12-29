@@ -44,6 +44,7 @@ import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import { claimedHostnames, type Zone } from "./hosts.ts";
 import { loadGraph } from "./graph.ts";
+import { limitedShare } from "./limited-share.ts";
 import {
   ADD_DOMAIN,
   CONNECT_BUCKET,
@@ -63,12 +64,12 @@ const ZONES = "publishing_zones";
 const VERIFIED = "storage_check";
 const PROBE = "storage_probe";
 const VERIFIED_MS = 5 * 60_000;
-/** One answer of Cloudflare serves every caller for this long, so repeated calls cannot use up the limit of the token. */
-const LIST_MS = 60_000;
-/** Shorter, because a call that changes something relies on it. */
-const CHECK_MS = 10_000;
-/** How often each caller without a share can make kitshn look at Cloudflare in a minute. */
-const UNSERVED_LOOKS = 10;
+/**
+ * One answer of Cloudflare serves every caller for this long. The list names every domain of the account, so another name
+ * costs no call, and nobody can use up the 1,200 calls in five minutes that Cloudflare allows. A call that changes
+ * something looks anew.
+ */
+const KEEPS_MS = 60_000;
 /** How long whoever asked for a domain alone may use it. */
 export const DOMAIN_USE_MS = 24 * 60 * 60_000;
 export const ADD_OP = "domains.add";
@@ -210,8 +211,7 @@ export class InfrastructureManager {
     readonly at: number;
     readonly answer: ReturnType<ReturnType<typeof provider>["zones"]>;
   } | null = null;
-  private readonly looks = new Map<MemberId, { readonly since: number; count: number }>();
-  private readonly checked = new Map<string, { readonly at: number; readonly answer: Promise<void> }>();
+  private readonly kept = new Map<string, { readonly at: number; readonly answer: Promise<unknown> }>();
   /** The domain of each call that looked, for its page and its run, or why kitshn cannot add it. */
   private readonly found = new Map<string, Zone | PluginError>();
   private zoneFor(wanted: Wanted): Zone | undefined {
@@ -235,7 +235,7 @@ export class InfrastructureManager {
 
   private zones(installation: Installation) {
     const at = Date.now();
-    if (this.listed && at - this.listed.at < LIST_MS) return this.listed.answer;
+    if (this.listed && at - this.listed.at < KEEPS_MS) return this.listed.answer;
     const answer = provider(installation).zones();
     this.listed = { at, answer };
     // A failure is no answer for anybody else.
@@ -244,20 +244,32 @@ export class InfrastructureManager {
     });
     return answer;
   }
-  private validate(installation: Installation, zone: Zone) {
-    const at = Date.now();
-    const last = this.checked.get(zone.id);
-    if (last && at - last.at < CHECK_MS) return last.answer;
-    if (this.checked.size > 50) this.checked.clear();
-    const cf = provider(installation);
-    const answer = (async () => {
-      const before = await cf.deployed();
-      await cf.worker();
-      await cf.validate(zone);
-      if ((await cf.deployed()) !== before) throw new Problem("conflict");
-    })();
-    this.checked.set(zone.id, { at, answer });
+  /** The same answer for everybody, also a refusal. `fresh`: it asks Cloudflare in any case. */
+  private keep<T>(key: string, ask: () => Promise<T>, fresh = false): Promise<T> {
+    const now = Date.now();
+    for (const [each, { at }] of this.kept) if (now - at >= KEEPS_MS) this.kept.delete(each);
+    const last = fresh ? undefined : this.kept.get(key);
+    if (last) return last.answer as Promise<T>;
+    const answer = ask();
+    this.kept.set(key, { at: now, answer });
+    // Whoever asked hears why. No answer at all is none for anybody else.
+    answer.catch((error: unknown) => {
+      if (reason(error) === "unavailable" && this.kept.get(key)?.answer === answer) this.kept.delete(key);
+    });
     return answer;
+  }
+  private validate(installation: Installation, zone: Zone, fresh?: boolean) {
+    const cf = provider(installation);
+    return this.keep(
+      zone.id,
+      async () => {
+        const before = await cf.deployed();
+        await cf.worker();
+        await cf.validate(zone);
+        if ((await cf.deployed()) !== before) throw new Problem("conflict");
+      },
+      fresh,
+    );
   }
 
   private mayDo = ({ memberId, op }: Reader) => holdsTopRoom(loadGraph(this.sql), memberId, op, Date.now());
@@ -271,22 +283,8 @@ export class InfrastructureManager {
     return new PluginError(why === "unavailable" ? "offline" : "refused", step.what, undefined, step);
   }
 
-  /** Each caller has a limit of their own, so nobody holds up anybody else by trying many names. */
-  private limit(asker: Reader): void {
-    const now = Date.now();
-    if (this.mayDo(asker)) return;
-    for (const [id, { since }] of this.looks) if (now - since > LIST_MS) this.looks.delete(id);
-    const mine = this.looks.get(asker.memberId) ?? { since: now, count: 0 };
-    this.looks.set(asker.memberId, mine);
-    if (++mine.count > UNSERVED_LOOKS)
-      throw new PluginError(
-        "refused",
-        `You asked too often about Cloudflare. Without a share you can ask ${UNSERVED_LOOKS} times a minute. Try again in a minute.`,
-      );
-  }
-
   /** The domain that a call means, checked at Cloudflare. It throws why kitshn cannot add it, with the next step. */
-  private async look(wanted: Wanted, reader?: Reader): Promise<Zone> {
+  private async look(wanted: Wanted, reader?: Reader, fresh?: boolean): Promise<Zone> {
     const installation = this.installation();
     const name = (wanted.name ?? wanted.hostname!).toLowerCase();
     let domain = name;
@@ -298,7 +296,8 @@ export class InfrastructureManager {
       const longest = (all: typeof zones) =>
         all.filter(fits).toSorted((a, b) => b.name.length - a.name.length)[0];
       const zone =
-        longest(zones) ?? (partial ? longest(await provider(installation).zonesOf(name)) : undefined);
+        longest(zones) ??
+        (partial ? longest(await this.keep("all", () => provider(installation).allZones())) : undefined);
       if (!zone || !validZone(zone.name)) {
         const step = ADD_DOMAIN(name, false);
         throw new PluginError("not-found", step.what, undefined, step);
@@ -313,7 +312,7 @@ export class InfrastructureManager {
           "refused",
           `kitshn already publishes at a domain inside ${zone.name}, and the two would overlap.`,
         );
-      await this.validate(installation, zone);
+      await this.validate(installation, zone, fresh);
       return { name: zone.name, id: zone.id };
     } catch (error) {
       throw this.stopped(error, domain, reader);
@@ -324,13 +323,12 @@ export class InfrastructureManager {
   async missing(hostnames: readonly string[], asker: MemberId): Promise<Zone[]> {
     const installation = this.source.installation();
     // Whoever cannot ask reads only that kitshn does not have the domain (`unknownDomain`).
-    if (!installation?.enabled || !this.mayAsk({ memberId: asker })) return [];
+    if (!installation?.enabled || !this.looksFor({ memberId: asker }, ADD_OP)) return [];
     const names = this.names(installation.installed);
     const found = new Map<string, Zone>();
     for (const host of hostnames.map((each) => each.toLowerCase()))
       if (!isIncluded(host) && ![...names, ...found.keys()].some((name) => within(host, name))) {
         const reader = { memberId: asker, op: ADD_OP };
-        this.limit(reader);
         const zone = await this.look({ hostname: host }, reader);
         found.set(zone.name, zone);
       }
@@ -427,9 +425,28 @@ export class InfrastructureManager {
   }
 
   private key = ({ name, hostname }: Wanted) => `${name ?? ""} ${hostname ?? ""}`.toLowerCase();
-  /** Whoever cannot ask here learns nothing of the account, and costs no call. */
-  private mayAsk({ memberId, preview = false }: { readonly memberId: MemberId; readonly preview?: boolean }) {
-    return !preview && memberId !== EVERYONE_MEMBER_ID && !isGuest(loadGraph(this.sql).members.get(memberId));
+  /** Whoever has a share for it, or can ask. Anybody else learns nothing of the account, and costs no call. */
+  private looksFor(
+    {
+      memberId,
+      passkey = false,
+      preview = false,
+    }: Pick<OpContext["caller"], "memberId" | "passkey"> & {
+      readonly preview?: boolean;
+    },
+    op: string,
+  ) {
+    if (preview) return false;
+    const [graph, now, need] = [loadGraph(this.sql), Date.now(), onTopRoom(op)];
+    const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, now);
+    // A visitor without a login asks nobody.
+    if (memberId === EVERYONE_MEMBER_ID) return rule.verdict === "run";
+    return (
+      rule.verdict !== "refuse" ||
+      (rule.reason === "missing" && rule.passkeyHelps) ||
+      limitedShare(this.sql, graph, memberId, [need], now, op) !== null ||
+      !isGuest(graph.members.get(memberId))
+    );
   }
   private own(wanted: Wanted): string | undefined {
     const name = (wanted.name ?? wanted.hostname!).toLowerCase();
@@ -500,10 +517,9 @@ export class InfrastructureManager {
             return own ? { name: own, state: "already" as const, until: null } : null;
           },
           ready: async (input, caller) => {
-            if (!this.mayAsk(caller) || this.own(input)) return;
+            if (!this.looksFor(caller, ADD_OP) || this.own(input)) return;
             this.found.delete(this.key(input));
             const reader = { memberId: caller.memberId, op: ADD_OP };
-            this.limit(reader);
             const zone = await this.look(input, reader).catch((error: PluginError) => error);
             if (this.found.size > 50) this.found.clear();
             this.found.set(this.key(input), zone);
@@ -535,7 +551,7 @@ export class InfrastructureManager {
           },
           run: (context, input) =>
             this.alone(async () => {
-              const zone = await this.look(input, { memberId: context.caller.memberId, op: ADD_OP });
+              const zone = await this.look(input, { memberId: context.caller.memberId, op: ADD_OP }, true);
               // Another domain than the page named asks anew.
               const seen = this.zoneFor(input);
               if (seen && seen.id !== zone.id) throw new Problem("conflict");
@@ -686,13 +702,14 @@ export class InfrastructureManager {
           }),
           ...TOP,
           ready: async (_input, caller) => {
-            if (!this.mayAsk(caller)) return;
+            if (!this.looksFor(caller, "storage.create_bucket")) return;
             const reader = { memberId: caller.memberId, op: "storage.create_bucket" };
-            this.limit(reader);
             const cf = provider(this.installation());
-            await Promise.all([cf.worker(), cf.bucketState()]).catch((error: unknown) => {
-              throw this.stopped(error, undefined, reader);
-            });
+            await this.keep("bucket", () => Promise.all([cf.worker(), cf.bucketState()])).catch(
+              (error: unknown) => {
+                throw this.stopped(error, undefined, reader);
+              },
+            );
           },
           ask: { text: "create the storage bucket of this kitshn at Cloudflare" },
           oneTimeReview: () => [
