@@ -108,8 +108,6 @@ export const META_FATES = {
   signed_out_at: "moves",
   /** Only an "off": an owner wants no app here. */
   oauth_apps: "moves",
-  /** How long an owner wants to keep History. */
-  history_kept: "moves",
   recovery_key_seen: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets
@@ -121,6 +119,8 @@ export const META_FATES = {
   /** The folder of the copies on a machine, and which machine that is: it comes back under its own card. */
   installation_id: "moves",
   copies_machine: "moves",
+  /** How long an owner wants to keep History. */
+  history_kept: "moves",
   /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
   "machine-policy:*": "moves",
   /** What an owner said about the plan of the account. */
