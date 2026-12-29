@@ -4,6 +4,7 @@ import { Copies } from "../src/v3/kernel/copies.ts";
 import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v3/kernel/identity-move.ts";
 import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
@@ -2668,6 +2669,49 @@ describe("around the move", () => {
     await step(f, 2 * MINUTE);
     expect(identitySwitchState(f.sql)).toBe("starting");
   });
+  for (const push of ["arrives", "fails"])
+    scenario(
+      `a reminder that is due with it ${push}, and the move is on time and leaves its rows`,
+      async (f) => {
+        putCard(f.sql, place("box"));
+        putCard(f.sql, place("shed"));
+        const keys = { p256dh: "p", auth: "a" };
+        writeDevices(f.sql, "owner", [{ id: "phone", endpoint: "phone", keys, label: null, createdAt: 1 }]);
+        const map = f.map as unknown as {
+          deliverPush(targets: unknown, message: { title: string }): Promise<unknown>;
+          nextAlarm(sql: SqlStorage, now: number, due: null): number;
+        };
+        const titles: string[] = [];
+        vi.spyOn(map, "deliverPush").mockImplementation(async (_targets, { title }) => {
+          titles.push(title);
+          if (push === "fails") throw new Error("The push service is away.");
+        });
+        await step(f);
+        const due = moveDue(f.sql)!;
+        const rang = { at: due - 6 * 60 * MINUTE, times: 3, rank: 0 };
+        const later = { ...rang, until: due + DAY };
+        const quiet = () => JSON.parse(getMeta(f.sql, "notify_quiet")!) as { owner: Record<string, object> };
+        const things = { "machine:box": { ...rang, until: due }, "machine:shed": later };
+        putMeta(f.sql, "notify_quiet", JSON.stringify({ owner: things }));
+        putMeta(f.sql, "notify_quiet_hours:owner", "6");
+        // Both wait for the same alarm.
+        expect(map.nextAlarm(f.sql, Date.now(), null)).toBeLessThanOrEqual(due);
+        await step(f, due - Date.now() - 1000);
+        expect([identitySwitchState(f.sql), titles]).toEqual(["off", []]);
+        await step(f, 1000);
+        expect(identitySwitchState(f.sql)).toBe("starting");
+        expect(titles).toEqual(["box is still offline"]);
+        await step(f, DRAIN_MS);
+        expect(identitySwitchState(f.sql)).toBe("on");
+        expect(quiet().owner).toMatchObject({ "machine:box": { done: true }, "machine:shed": later });
+        expect(getMeta(f.sql, "notify_quiet_hours:owner")).toBe("6");
+        // It rang once, and the next one comes after the move as before.
+        await step(f, DAY - DRAIN_MS);
+        // The daily look at GitHub takes a wake for itself.
+        await step(f);
+        expect(titles).toEqual(["box is still offline", "shed is still offline"]);
+      },
+    );
   describe("with a request that is open", () => {
     const person = (f: F, id: string) =>
       putMember(f.sql, {
