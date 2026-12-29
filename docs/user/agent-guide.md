@@ -33,6 +33,8 @@ Read a task guide with `kitshn skill show <guide>`, and the syntax with `kitshn 
 
 Find machines with `kitshn ls --kind machine`. Prefer a named Action: `kitshn do <card> <action>`. Else pass literal arguments after `--`, as in `kitshn run box --timeout 60 -- df -h`. For long work use `kitshn run box --detach -- make build`, then `kitshn jobs logs box <job> --follow`.
 
+For more than one line, use `kitshn run box --script deploy.sh -- staging`. Never encode a script.
+
 Check the Job in the message before retrying, also after exit 255. Add `--notify` only if the person asked to be told. For route trouble, use `kitshn connection <machine> --json` from the intended client. Stale results are unknown. A connected daemon proves only the control link.
 
 ## Publish a page or file
