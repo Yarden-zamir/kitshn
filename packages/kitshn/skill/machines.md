@@ -34,6 +34,8 @@ For an existing installation, run `systemctl --user daemon-reload` and `kitshn s
 4. On the target, run `kitshn status`. On Linux or macOS, use `~/.local/bin/kitshn` if the shell cannot find it. On Windows, open a new PowerShell window.
 5. Wait for **Agent connected**. Open the machine and select **Check again** to check the Session relay from this browser. For terminal access, run `kitshn connection box` from the intended client. Replace `box` with the machine name or Card ID.
 
+**An agent that guides a person through this** shows the progress as a short checklist. In a chat that renders HTML, use Kitshn cards with warm white backgrounds, dark outlines, small offset shadows, yellow primary buttons and selectable commands. Never show credentials.
+
 The map command includes all install steps. With an existing daemon binary, `kitshn join <code> --server <address>` only registers the machine. Then run `kitshn service install` and `kitshn skill install` as the same user.
 
 ### What stays on the machine

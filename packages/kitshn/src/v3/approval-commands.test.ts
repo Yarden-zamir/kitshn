@@ -567,7 +567,7 @@ it("copies no file from a machine that went away while the other machine waits f
   await server.close();
   server = await fakeKitshn((call) => {
     const { argv } = (call.input ?? {}) as { argv?: readonly string[] };
-    if (call.path === "/op/exec.run") return argv?.[1] === "write" ? ask("ask-1") : source.grant(call);
+    if (call.path === "/op/exec.run") return argv?.[1] === "write-to" ? ask("ask-1") : source.grant(call);
     if (call.path !== "/op/state.read") return answer(call);
     const place = { os: "linux x64", connected: true };
     return run({
