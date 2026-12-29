@@ -34,6 +34,12 @@ export const ADD_DOMAIN = (name: string, there: boolean): NextStep => ({
   where: dashboard(there ? encodeURIComponent(name) : "domains"),
   next: "Wait until Cloudflare shows the domain as active. " + AGAIN,
 });
+/** For a caller who may not do it alone: what is wrong with the token is for an owner. */
+export const OWNER_LOOKS = (host: string): NextStep => ({
+  what: "kitshn cannot do this at Cloudflare now. An owner has to look at the Cloudflare connection of this kitshn.",
+  where: `https://${host}/`,
+  next: "Ask an owner to open Settings → Infrastructure. " + AGAIN,
+});
 export const CONNECT_BUCKET: NextStep = {
   what: "The Worker kitshn is not connected to the bucket. Add an R2 bucket binding with the variable name BUCKET and the bucket kitshn, and deploy only that change.",
   where: dashboard("workers/services/view/kitshn/production/bindings"),

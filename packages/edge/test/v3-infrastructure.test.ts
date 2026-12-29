@@ -324,7 +324,24 @@ it("says what a person has to do, always in the same fields", () =>
     await why("a Worker already has a route or an address");
     status.routes = [];
     status.zoneError = 403;
-    await why("lacks a permission");
+    status.error = 403;
+    ctx.later();
+    // What the token lacks is for an owner. Anybody else reads whom to ask, in the same fields.
+    const input = { hostname: "app.garden.example" };
+    const hidden = (await op("bot", "domains.add", input)).error!;
+    expect(hidden.needs).toEqual({
+      what: expect.stringContaining("An owner has to look at the Cloudflare connection"),
+      where: `https://${host}/`,
+      next: expect.stringContaining("Infrastructure"),
+    });
+    const bucket = (await op("bot", "storage.create_bucket")).error!;
+    for (const { message, needs } of [hidden, bucket])
+      expect(message + JSON.stringify(needs)).not.toMatch(/token|permission/);
+    for (const name of ["domains.add", "domains.check"]) {
+      const { error, data } = await op("owner", name, input);
+      expect((error?.needs ?? data.needs).what).toContain("lacks a permission");
+    }
+    status.error = 0;
     status.zoneError = 503;
     await why("gave no clear answer");
     expect(asks()).toBe(0);
@@ -349,11 +366,14 @@ it("asks Cloudflare for the list once a minute, whoever calls", () =>
       await ctx.op("jo", "domains.add", { hostname: `a${index}.nothing.example` });
     }
     expect(lists).toBe(1);
-    // Many names from callers without a share end there. An owner goes on.
+    // Many names from one caller without a share end there. Everybody else goes on.
+    for (let index = 0; index < 2; index++)
+      await ctx.op("jo", "domains.add", { hostname: `b${index}.nothing.example` });
     const { requests } = ctx.status;
     const many = await ctx.op("jo", "domains.add", { name: NAME });
-    expect(many.error?.message).toContain("Too many calls asked about domains");
+    expect(many.error?.message).toContain("Without a share you can ask 10 times a minute");
     expect(ctx.status.requests).toBe(requests);
+    expect((await ctx.op("bot", "domains.add", { name: NAME })).askId).toEqual(expect.any(String));
     expect((await ctx.op("owner", "domains.add", { name: NAME })).ok).toBe(true);
   }));
 
@@ -539,4 +559,46 @@ it("tells an unconfirmed domain from an inactive one, and adds none without the 
     expect(await domains(ctx)).toMatchObject({
       domains: [{ installed: true, observed: true }, { observed: true }],
     });
+  }));
+
+it("lets a visitor and a guest cost no call to Cloudflare by a new app, and hold up nobody", () =>
+  fixture(async (ctx) => {
+    const app = { cardId: "shop", key: "shop", driver: "cf-worker", hostnames: ["shop.garden.example"] };
+    const visitor = () =>
+      routeKernel(
+        new Request(`https://${host}/public/op/deploy.ensure_card`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(app),
+        }),
+        ctx.map,
+        v3Verifier(settings),
+      );
+    const before = ctx.status.requests;
+    for (let index = 0; index < 12; index++) {
+      expect((await (await visitor())!.json<Answer>()).ok).toBe(false);
+      expect((await ctx.op("guest", "deploy.ensure_card", app)).ok).toBe(false);
+    }
+    expect(ctx.status.requests).toBe(before);
+    expect((await ctx.op("bot", "domains.add", { name: NAME })).askId).toEqual(expect.any(String));
+  }));
+
+it("looks for the bucket only some times a minute for a caller without a share", () =>
+  fixture(async (ctx) => {
+    for (let index = 0; index < 10; index++) await ctx.op("bot", "storage.create_bucket");
+    const { requests } = ctx.status;
+    for (let index = 0; index < 10; index++)
+      expect((await ctx.op("bot", "storage.create_bucket")).error?.message).toContain("too often");
+    expect(ctx.status.requests).toBe(requests);
+    expect((await ctx.op("owner", "storage.create_bucket")).ok).toBe(true);
+  }));
+
+it("lends the domain no longer than the share of its caller", () =>
+  fixture(async (ctx) => {
+    const endsAt = Date.now() + 3_600_000;
+    ctx.wire("w", { ops: ["domains.add"], endsAt });
+    const added = await ctx.op("bot", "domains.add", { hostname: "app.garden.example" });
+    expect(added.data).toMatchObject({ state: "added", until: endsAt });
+    const lent = [...loadGraph(ctx.sql).wires.values()].filter(({ targetId }) => targetId === CARD);
+    expect(lent).toMatchObject([{ who: "bot", endsAt }]);
   }));
