@@ -487,7 +487,7 @@ describe("canvas lenses", () => {
     expect(sick.tiles.get(C("jellyfin"))).toMatchObject({ tone: "hit", outline: "warn" });
   });
 
-  it("gives no Placement outline to a card that reports no status: a store, a repo or a zone", () => {
+  it("gives no Placement outline to a card that nothing watches: a store, a repo, a zone or Cloudflare", () => {
     const base = demoGraph(NOW);
     const graph = buildGraph({
       ...base,
@@ -500,7 +500,7 @@ describe("canvas lenses", () => {
       input({ id: "placement", placeFilter: "all", problemsOnly: true }, {}, graph),
       null,
     );
-    for (const id of ["flags", "notes-secrets", "riffle-gh", "zone-example_com", "constructor"])
+    for (const id of ["place-edge", "flags", "notes-secrets", "riffle-gh", "zone-example_com", "constructor"])
       expect(problems.tiles.get(C(id)), id).toMatchObject({ tone: "dim", outline: null });
     // An app with no status still needs a look.
     expect(problems.tiles.get(C("pr-415"))).toMatchObject({ tone: "hit", outline: "warn" });

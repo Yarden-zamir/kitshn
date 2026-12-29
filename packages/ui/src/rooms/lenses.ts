@@ -33,7 +33,7 @@ import type { Activity } from "./activity.ts";
 import { appKindOf } from "./app-ops.ts";
 import { cardFace, placeLabel } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
-import { NO_LEVEL, type CardLevel } from "./card-level.ts";
+import { NO_LEVEL, cannotBeIll, type CardLevel } from "./card-level.ts";
 import { HIDDEN_PLACE, placementWarning, type PlacementRecords } from "./placement.ts";
 import { winHeadHeight } from "./FolderWindow.tsx";
 import {
@@ -569,7 +569,10 @@ export function prepareLens(input: LensInput): PreparedLens {
         const { level, words } = levels.get(card.id) ?? NO_LEVEL;
         // Stores, repos and zones report no status, so nothing known about one is no warning.
         const silent =
-          level === "unknown" && words === null && (appKindOf(card) !== null || cardLook(card) === "place");
+          level === "unknown" &&
+          words === null &&
+          !cannotBeIll(card) &&
+          (appKindOf(card) !== null || cardLook(card) === "place");
         const failed = activity.get(card.id)?.state === "failed";
         const outline =
           level === "problem"

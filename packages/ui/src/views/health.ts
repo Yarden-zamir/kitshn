@@ -879,7 +879,7 @@ function containmentIssues(input: HealthInput): Issue[] {
         ? [
             risk(
               "mixed_host_loopback",
-              "Its apps can reach your other machines. Set its loopback mesh to Off if nothing here needs them.",
+              "Its apps can reach your other machines. Not needed? Turn its loopback mesh off.",
               `Its apps and ${names(tools)} share one connection to your other machines, and kitshn cannot tell them apart. The switch is on the card of the machine, under Capabilities. On Linux, an own user account for the agents helps too.`,
             ),
           ]
@@ -887,7 +887,7 @@ function containmentIssues(input: HealthInput): Issue[] {
           ? [
               risk(
                 "server_mesh_unchecked",
-                "Any program on it can reach your other machines. Set its loopback mesh to Off if nothing here needs them.",
+                "Its programs can reach your other machines. Not needed? Turn its loopback mesh off.",
                 "kitshn connects your machines with each other, and cannot check on this one which program uses that. The switch is on the card of the machine, under Capabilities.",
               ),
             ]

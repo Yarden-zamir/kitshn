@@ -48,7 +48,7 @@ export const LEVEL_DOT: Readonly<Record<ViewHealth, DotState | null>> = {
 };
 
 /** Nothing watches these, so "well" would say nothing: files and pages that Cloudflare serves, and Cloudflare itself. */
-const cannotBeIll = (card: Card) => card.id === PLACE_EDGE_ID || workloadDriver(card) === "site";
+export const cannotBeIll = (card: Card) => card.id === PLACE_EDGE_ID || workloadDriver(card) === "site";
 
 export function cardLevels({
   graph,
