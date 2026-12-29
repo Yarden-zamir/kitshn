@@ -364,7 +364,7 @@ describe("a no of the owner", () => {
     const object = await seed();
     const first = await asked(object, run(1), release("a"));
     await deny(object, first);
-    const no = refused("the owner said no to this");
+    const no = refused("somebody who may decide said no to this");
     expect(await deploy(object, run(1), release("a"))).toMatchObject(no);
     const push = await deploy(object, run(2), release("b"));
     expect(push).toMatchObject(no);
@@ -401,7 +401,9 @@ describe("a no of the owner", () => {
     const { before, after } = await noes("DROP TABLE app_noes");
     expect(before).toHaveLength(1);
     expect(after).toEqual(before);
-    expect(await deploy(object, run(2), release("b"))).toMatchObject(refused("the owner said no to this"));
+    expect(await deploy(object, run(2), release("b"))).toMatchObject(
+      refused("somebody who may decide said no to this"),
+    );
     expect((await noes("DELETE FROM app_noes")).after).toEqual([]);
   });
 
@@ -412,8 +414,12 @@ describe("a no of the owner", () => {
     expect(await respond(object, shop)).toMatchObject({ ok: true });
     expect(await reruns(object)).toEqual(["777 1"]);
     expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true, data: { created: true } });
-    expect(await deploy(object, run(1, 2), { key: "admin" })).toMatchObject(refused("the owner said no"));
-    expect(await deploy(object, run(1, 3), { key: "admin" })).toMatchObject(refused("the owner said no"));
+    expect(await deploy(object, run(1, 2), { key: "admin" })).toMatchObject(
+      refused("somebody who may decide said no"),
+    );
+    expect(await deploy(object, run(1, 3), { key: "admin" })).toMatchObject(
+      refused("somebody who may decide said no"),
+    );
   });
 
   it("holds when kitshn starts the run again for two other apps", async () => {
@@ -430,7 +436,7 @@ describe("a no of the owner", () => {
       expect(await reruns(object)).toHaveLength(index + 1);
       expect(await deploy(object, run(1, index + 2), { key })).toMatchObject({ ok: true });
       expect(await deploy(object, run(1, index + 2), { key: "front" })).toMatchObject(
-        refused("the owner said no"),
+        refused("somebody who may decide said no"),
       );
     }
   });

@@ -267,10 +267,12 @@ describe("one request", () => {
       runOn: ["m-b", "m-a"],
       timeout: 60_000,
     });
-    expect(await sync(object, run(3))).toMatchObject(refused("the owner said no to this"));
-    expect(await sync(object, run(4), [other])).toMatchObject(refused("the owner said no to this"));
+    expect(await sync(object, run(3))).toMatchObject(refused("somebody who may decide said no to this"));
+    expect(await sync(object, run(4), [other])).toMatchObject(
+      refused("somebody who may decide said no to this"),
+    );
     for (const who of [run(3, 2), run(5, 1, "workflow_dispatch")])
-      expect(await sync(object, who)).toMatchObject(refused("the owner said no to this"));
+      expect(await sync(object, who)).toMatchObject(refused("somebody who may decide said no to this"));
     await asks(object, run(6), [build({ secrets: undefined })]);
     expect(await op(object, ana, "deploy.ask_again", { request })).toMatchObject({ ok: true });
     await asks(object, run(7));

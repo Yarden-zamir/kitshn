@@ -141,16 +141,18 @@ describe("WhoPanel", () => {
       '"name":"member.delete","input":{"memberId":"connected-app"}',
     );
   });
-  it("shows an owner's no on the Member of the repository, and the button only to who may take it back", async () => {
+  it("shows a no on the Member of the repository, and the button only to who may take it back", async () => {
     const no = { request: "ask-1", memberId: M("riffle-repo"), by: M("dana"), at: NOW - 86_400_000 };
     const graph = demoGraph(NOW);
     const show = (text: string | null, by = no.by as MemberId | null) =>
       setup({ snapshot: { ...SNAPSHOT, graph, noes: [{ ...no, by, text }] } });
     const { open, inspector, devices } = show('Create Worker app "api".');
     await open("dana");
-    expect(within(inspector).queryByRole("region", { name: "An owner said no" })).toBeNull();
+    expect(within(inspector).queryByRole("region", { name: "Somebody who may decide said no" })).toBeNull();
     await open("example/riffle");
-    const section = within(within(inspector).getByRole("region", { name: "An owner said no" }));
+    const section = within(
+      within(inspector).getByRole("region", { name: "Somebody who may decide said no" }),
+    );
     expect(section.getByText(/Create Worker app "api"/).textContent).toContain(", dana");
     await userEvent.click(section.getByRole("button", { name: "Let it ask again" }));
     expect(devices.askAgain).toHaveBeenCalledWith("ask-1");
@@ -160,7 +162,9 @@ describe("WhoPanel", () => {
     cleanup();
     const other = show(null, null);
     await other.open("example/riffle");
-    const seen = within(within(other.inspector).getByRole("region", { name: "An owner said no" }));
+    const seen = within(
+      within(other.inspector).getByRole("region", { name: "Somebody who may decide said no" }),
+    );
     expect(seen.getByText(/Something that it asked for/)).toBeTruthy();
     expect(seen.queryByRole("button")).toBeNull();
   });

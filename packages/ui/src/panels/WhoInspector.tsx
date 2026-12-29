@@ -578,7 +578,7 @@ export function WhoInspector(props: WhoInspectorProps) {
   );
 }
 
-/** What owners said no to, for the Member of a repository. Each holds until somebody lets it ask again. */
+/** What people said no to, for the Member of a repository. Each holds until somebody lets it ask again. */
 function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
   const noes = snapshot.noes?.filter(({ memberId }) => memberId === member.id) ?? [];
   const [sending, setSending] = useState<string | null>(null);
@@ -595,9 +595,9 @@ function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
     setSending(null);
   };
   return (
-    <section className="who-section" aria-label="An owner said no">
+    <section className="who-section" aria-label="Somebody who may decide said no">
       <div className="who-sec-head">
-        <span className="label">An owner said no</span>
+        <span className="label">Somebody who may decide said no</span>
       </div>
       {noes.map((no) => (
         <div key={no.request} className="who-no">
@@ -615,7 +615,7 @@ function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
       ))}
       {noes.length > 0 && (
         <p className="matrix-note">
-          No run asks for this again until an owner lets it, or until its recipe needs something else.
+          No run asks for this again until somebody lets it, or until its recipe needs something else.
         </p>
       )}
       {notice !== null && <p role="status">{notice}</p>}

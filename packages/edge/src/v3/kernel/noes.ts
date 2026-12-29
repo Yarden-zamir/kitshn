@@ -1,4 +1,5 @@
-// An owner's no to a new app, to the builds of a recipe, or to a machine that was connected again (`deploys/a-no-holds`).
+// A no to a new app, to the builds of a recipe, or to a machine that was connected again (`deploys/a-no-holds`),
+// by an owner or by whomever a share names.
 // It holds for the same needs of the same repository until somebody lets it ask again, or until a yes. No run ends it,
 // because kitshn cannot check who started one. So it stands in a row of its own: its request goes
 // after a week, and it must not end with that.
@@ -90,7 +91,7 @@ const ASK_AGAIN = "deploy.ask_again";
 const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
 /** What a push reads, and whoever reads the request that got the no. It names no person: not everybody may see them. */
 export const noHolds = ({ request, at }: { readonly request: string; readonly at?: number }) =>
-  `the owner said no to this${at === undefined ? "" : ` on ${dayOf(at)}`}, so no run of this repository asks again. To go on, change what the recipe needs, or let it ask again: kitshn op ${ASK_AGAIN} '${JSON.stringify({ request })}'. An owner can also do that in Who, on the Member of this repository.`;
+  `somebody who may decide said no to this${at === undefined ? "" : ` on ${dayOf(at)}`}, so no run of this repository asks again. To go on, change what the recipe needs, or let it ask again: kitshn op ${ASK_AGAIN} '${JSON.stringify({ request })}'. An owner can also do that in Who, on the Member of this repository.`;
 
 type Kept = { request: string; caller: string; by_member: string | null; at: number; text: string };
 /** The noes of the Members that this viewer sees. Only who may take one back reads what the repository asked for. */
@@ -142,14 +143,14 @@ export const askAgain = (
   };
   return callOp({
     description:
-      "Take back an owner's no to what a repository asked for: a new app, the builds of its recipe, or an app on a machine that was connected again. The next push asks again, and somebody still has to say yes. `request` is in `noes` of state.read, with the Member of the repository.",
+      "Take back a no to what a repository asked for: a new app, the builds of its recipe, or an app on a machine that was connected again. The next run asks again, and somebody still has to say yes. `request` is in `noes` of state.read, with the Member of the repository.",
     input: Schema.Struct({ request: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)) }),
     output: Schema.Struct({ changeId: Schema.String }),
     level: "control",
     requires: () => [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" as const }],
     ask: { text: "let a repository ask again after a no" },
     beforeAsk: ({ request }) => void found(request),
-    shows: { request: leftOut("The page says what the request asked for and when an owner said no.") },
+    shows: { request: leftOut("The page says what the request asked for and when somebody said no.") },
     oneTimeReview: ({ request }, _binding, memberId) => {
       const no = found(request);
       const graph = loadGraph(sql);
@@ -162,8 +163,8 @@ export const askAgain = (
             : said`${who} may ask again for something that not everybody here may see. Who says what it was, on that Member.`
                 .text,
         ),
-        line.decides(said`An owner said no to it on ${dayOf(no.at)}.`.text),
-        line.change("This gives nothing by itself. The next push asks, and somebody has to say yes."),
+        line.decides(said`Somebody who may decide said no to it on ${dayOf(no.at)}.`.text),
+        line.change("This gives nothing by itself. The next run asks, and somebody has to say yes."),
       ];
     },
     after: BY_CALL,

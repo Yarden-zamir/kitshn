@@ -374,7 +374,7 @@ describe("the builds of a repository", () => {
     expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
     expect(await text(f, asked.askId)).toContain("Its builds get all keys of: signing");
     await f.op("owner", "ask.answer", { askId: asked.askId, answer: "deny" });
-    expect((await sync(f, 2)).error?.message).toContain("the owner said no to this");
+    expect((await sync(f, 2)).error?.message).toContain("somebody who may decide said no to this");
     // Something else is another question.
     const other = await sync(f, 3, { secrets: undefined });
     expect(other.askId).toEqual(expect.any(String));

@@ -24,7 +24,7 @@ const controls = (f: Fixture) =>
   f.sql.exec("SELECT 1 FROM wires WHERE who='shop' AND target_kind='card' AND level='control'").toArray()
     .length;
 const old = (f: Fixture) => f.sql.exec("SELECT 1 FROM asks").toArray().length;
-const NO = "the owner said no to this";
+const NO = "somebody who may decide said no to this";
 
 describe("a repository without a share", () => {
   scenario("asks one owner once, and nobody else", async (f) => {

@@ -195,7 +195,7 @@ If your build runs npm and the repository has a root `package-lock.json`, add `n
 
 ### After a no
 
-An owner said no to a new app, to the builds of a recipe, or to an app on a machine that was connected again. Then no run of the workflow asks the same again, however it started and however long ago that was. The workflow says on which day it was, and one of these goes on:
+An owner, or a person whom a share of the repository names, said no to a new app, to the builds of a recipe, or to an app on a machine that was connected again. Then no run of the workflow asks the same again, however it started and however long ago that was. The workflow says on which day it was, and one of these goes on:
 
 - **Let it ask again:** an owner opens **Who** on the map, selects the Member of the repository and presses **Let it ask again**. In a terminal, send the command that the workflow prints: `kitshn op deploy.ask_again '{"request":"<id>"}'`. The ID is also in `noes` of `kitshn state --json`. This gives nothing by itself: the next run asks, and somebody has to say yes.
 - **Change what the recipe needs,** such as another address, share, machine or trigger. That is another question. A new commit, another command, the name of a key or a time limit is not.
