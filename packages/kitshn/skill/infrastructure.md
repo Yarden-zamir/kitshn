@@ -14,7 +14,9 @@ Open **Settings → Infrastructure**, run `kitshn domains`, or call the operatio
 
 **Who may do it.** Whoever controls all of kitshn. To let an agent do one of them without a question, give it a share of the Room `kitshn` with `control` and only that operation. The share can also ask for an approval or a passkey.
 
-**Without such a share the call asks an owner.** That holds for people, agents, connected apps and production runs of a repository. The page says what the domain is and what kitshn changes. After the yes, make the same call again, or add `--wait-for-approval`. A guest, a visitor, a button of a Site and a pull request run cannot ask.
+**Without such a share the call asks an owner.** That holds for people, agents, machines, connected apps and production runs of a repository. The page says what the domain is and what kitshn changes. After the yes, make the same call again, or add `--wait-for-approval`. A guest, a visitor, a button of a Site and a pull request run cannot ask.
+
+Whoever may ask for a domain learns whether it is there already and what it still needs, but only about the one that they name. Without a share, each caller can ask kitshn to look at Cloudflare 10 times a minute, for domains and the bucket together. If the token of kitshn lacks a permission, they read only that an owner has to look at the Cloudflare connection.
 
 **What only a person can do** comes back as `needs`, always with the same fields: `what` to do, `where` (a link) and `next`. Examples are to buy a domain, to set its name servers, to turn R2 on or to add a permission to the token. An agent shows it to a person and goes on after that. If one call makes the next one possible, `needs.call` holds it.
 
@@ -48,7 +50,7 @@ kitshn finds the domain of the address. It checks that the domain is active, tha
 
 Adding a domain creates its Zone Card in Private and changes nothing at Cloudflare. Later, kitshn makes records only for the addresses that apps get. A record that kitshn did not make stays as it is. The map URL, passkeys, machine Session hosts and existing addresses stay where they are. A map without a primary zone still has no machine Session hosts or legacy pages and files hosts.
 
-**Who can use the new domain.** A Member needs Use on the Zone Card for a new address. Whoever added the domain for an address, or asked for it, gets that for one day. It is an ordinary share on the Zone Card, so you can remove it or make another one. They can take any address in the domain on that day, and what they took stays.
+**Who can use the new domain.** A Member needs Use on the Zone Card for a new address. Whoever added the domain for an address, or asked for it, gets that for one day, or until the share that let them add it ends. It is an ordinary share on the Zone Card, so you can remove it or make another one. They can take any address in the domain on that day, and what they took stays.
 
 **You rarely need to add a domain first.** `kitshn deploy`, `address` and `share` ask for a missing domain by themselves and go on after the yes. For a page, run `kitshn publish` first and then `kitshn address <page> <hostname>`. If a new app needs an approval anyway, its page names the new domain too. Then one yes covers the app, its addresses and the domain, and no share is made for the domain. A preview gets no new domain.
 

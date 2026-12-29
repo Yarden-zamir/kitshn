@@ -48,6 +48,7 @@ import {
   ADD_DOMAIN,
   CONNECT_BUCKET,
   nextStep,
+  OWNER_LOOKS,
   Problem,
   provider,
   reason,
@@ -55,7 +56,7 @@ import {
   type Installation,
 } from "./infra-provider.ts";
 import { commit } from "./op.ts";
-import { onTopRoom, holdsTopRoom, READ_MAP } from "./top-room.ts";
+import { onTopRoom, holdsTopRoom, READ_MAP, topRoomGrants } from "./top-room.ts";
 import { syncZoneCards } from "./zones.ts";
 
 const ZONES = "publishing_zones";
@@ -66,7 +67,7 @@ const VERIFIED_MS = 5 * 60_000;
 const LIST_MS = 60_000;
 /** Shorter, because a call that changes something relies on it. */
 const CHECK_MS = 10_000;
-/** How often all callers without a share together can make kitshn look at Cloudflare in a minute. */
+/** How often each caller without a share can make kitshn look at Cloudflare in a minute. */
 const UNSERVED_LOOKS = 10;
 /** How long whoever asked for a domain alone may use it. */
 export const DOMAIN_USE_MS = 24 * 60 * 60_000;
@@ -197,13 +198,19 @@ export interface InfrastructureSource {
   changed(): void;
 }
 
+/** Whoever reads an answer about the account, and the op that they call. */
+interface Reader {
+  readonly memberId: MemberId;
+  readonly op: string;
+}
+
 export class InfrastructureManager {
   private busy = false;
   private listed: {
     readonly at: number;
     readonly answer: ReturnType<ReturnType<typeof provider>["zones"]>;
   } | null = null;
-  private looks = { since: 0, count: 0 };
+  private readonly looks = new Map<MemberId, { readonly since: number; count: number }>();
   private readonly checked = new Map<string, { readonly at: number; readonly answer: Promise<void> }>();
   /** The domain of each call that looked, for its page and its run, or why kitshn cannot add it. */
   private readonly found = new Map<string, Zone | PluginError>();
@@ -253,26 +260,34 @@ export class InfrastructureManager {
     return answer;
   }
 
-  private stopped(error: unknown, name?: string): PluginError {
+  private mayDo = ({ memberId, op }: Reader) => holdsTopRoom(loadGraph(this.sql), memberId, op, Date.now());
+
+  /** `reader`: who reads it. Missing: somebody whom a share lets read about the account. */
+  private stopped(error: unknown, name?: string, reader?: Reader): PluginError {
     if (error instanceof PluginError) return error;
     const why = reason(error);
-    const step = nextStep(why, name);
+    const hides = why === "permission" && reader !== undefined && !this.mayDo(reader);
+    const step = hides ? OWNER_LOOKS(this.source.installation()!.host) : nextStep(why, name);
     return new PluginError(why === "unavailable" ? "offline" : "refused", step.what, undefined, step);
   }
 
-  /** Whoever may add domains is never held up by somebody who tries many names. */
-  private limit(asker: MemberId): void {
+  /** Each caller has a limit of their own, so nobody holds up anybody else by trying many names. */
+  private limit(asker: Reader): void {
     const now = Date.now();
-    if (holdsTopRoom(loadGraph(this.sql), asker, ADD_OP, now)) return;
-    if (now - this.looks.since > LIST_MS) this.looks = { since: now, count: 0 };
-    if (++this.looks.count > UNSERVED_LOOKS)
-      throw new PluginError("refused", "Too many calls asked about domains. Try again in a minute.");
+    if (this.mayDo(asker)) return;
+    for (const [id, { since }] of this.looks) if (now - since > LIST_MS) this.looks.delete(id);
+    const mine = this.looks.get(asker.memberId) ?? { since: now, count: 0 };
+    this.looks.set(asker.memberId, mine);
+    if (++mine.count > UNSERVED_LOOKS)
+      throw new PluginError(
+        "refused",
+        `You asked too often about Cloudflare. Without a share you can ask ${UNSERVED_LOOKS} times a minute. Try again in a minute.`,
+      );
   }
 
   /** The domain that a call means, checked at Cloudflare. It throws why kitshn cannot add it, with the next step. */
-  private async look(wanted: Wanted, asker?: MemberId): Promise<Zone> {
+  private async look(wanted: Wanted, reader?: Reader): Promise<Zone> {
     const installation = this.installation();
-    if (asker !== undefined) this.limit(asker);
     const name = (wanted.name ?? wanted.hostname!).toLowerCase();
     let domain = name;
     try {
@@ -301,19 +316,22 @@ export class InfrastructureManager {
       await this.validate(installation, zone);
       return { name: zone.name, id: zone.id };
     } catch (error) {
-      throw this.stopped(error, domain);
+      throw this.stopped(error, domain, reader);
     }
   }
 
   /** The domains that a new app needs and kitshn does not have. It throws why one of them cannot be added. */
   async missing(hostnames: readonly string[], asker: MemberId): Promise<Zone[]> {
     const installation = this.source.installation();
-    if (!installation?.enabled) return [];
+    // Whoever cannot ask reads only that kitshn does not have the domain (`unknownDomain`).
+    if (!installation?.enabled || !this.mayAsk({ memberId: asker })) return [];
     const names = this.names(installation.installed);
     const found = new Map<string, Zone>();
     for (const host of hostnames.map((each) => each.toLowerCase()))
       if (!isIncluded(host) && ![...names, ...found.keys()].some((name) => within(host, name))) {
-        const zone = await this.look({ hostname: host }, asker);
+        const reader = { memberId: asker, op: ADD_OP };
+        this.limit(reader);
+        const zone = await this.look({ hostname: host }, reader);
         found.set(zone.name, zone);
       }
     return [...found.values()];
@@ -344,13 +362,13 @@ export class InfrastructureManager {
     this.source.changed();
   }
 
-  private async alone<T>(work: () => Promise<T>): Promise<T> {
+  private async alone<T>(work: () => Promise<T>, reader?: Reader): Promise<T> {
     if (this.busy) throw new PluginError("refused", "Another change goes on. Try again in a minute.");
     this.busy = true;
     try {
       return await work();
     } catch (error) {
-      throw this.stopped(error);
+      throw this.stopped(error, undefined, reader);
     } finally {
       this.busy = false;
     }
@@ -359,6 +377,14 @@ export class InfrastructureManager {
   private usable(graph: Graph, id: CardId, { memberId, passkey = false }: OpContext["caller"], now: number) {
     const need = { ...cardTarget(id), level: "use", op: null } as const;
     return evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, now).verdict === "run";
+  }
+
+  /** A share that ends lends the domain no longer than itself. Whoever needs a yes gets the day that its page names. */
+  private lentUntil({ memberId, passkey = false }: OpContext["caller"], now: number): number {
+    const ends = topRoomGrants(loadGraph(this.sql), memberId, ADD_OP, now).flatMap(
+      ({ needsPasskey, endsAt }) => (needsPasskey && !passkey ? [] : [endsAt ?? Infinity]),
+    );
+    return Math.min(now + DOMAIN_USE_MS, ends.length > 0 ? Math.max(...ends) : Infinity);
   }
 
   private add(context: OpContext, zone: Zone, hostname: string | undefined): number | null {
@@ -371,7 +397,7 @@ export class InfrastructureManager {
       const writer = new Writer(sql);
       const id = zoneCardId(zone.name)! as CardId;
       const lends = hostname !== undefined && !this.usable(loadGraph(sql), id, caller, now);
-      const endsAt = now + DOMAIN_USE_MS;
+      const endsAt = this.lentUntil(caller, now);
       if (lends) {
         const wire = crypto.randomUUID();
         writer.wire(wire, {
@@ -402,7 +428,7 @@ export class InfrastructureManager {
 
   private key = ({ name, hostname }: Wanted) => `${name ?? ""} ${hostname ?? ""}`.toLowerCase();
   /** Whoever cannot ask here learns nothing of the account, and costs no call. */
-  private mayAsk({ memberId, preview }: OpContext["caller"]) {
+  private mayAsk({ memberId, preview = false }: { readonly memberId: MemberId; readonly preview?: boolean }) {
     return !preview && memberId !== EVERYONE_MEMBER_ID && !isGuest(loadGraph(this.sql).members.get(memberId));
   }
   private own(wanted: Wanted): string | undefined {
@@ -476,7 +502,9 @@ export class InfrastructureManager {
           ready: async (input, caller) => {
             if (!this.mayAsk(caller) || this.own(input)) return;
             this.found.delete(this.key(input));
-            const zone = await this.look(input, caller.memberId).catch((error: PluginError) => error);
+            const reader = { memberId: caller.memberId, op: ADD_OP };
+            this.limit(reader);
+            const zone = await this.look(input, reader).catch((error: PluginError) => error);
             if (this.found.size > 50) this.found.clear();
             this.found.set(this.key(input), zone);
             if (zone instanceof PluginError) throw zone;
@@ -507,7 +535,7 @@ export class InfrastructureManager {
           },
           run: (context, input) =>
             this.alone(async () => {
-              const zone = await this.look(input);
+              const zone = await this.look(input, { memberId: context.caller.memberId, op: ADD_OP });
               // Another domain than the page named asks anew.
               const seen = this.zoneFor(input);
               if (seen && seen.id !== zone.id) throw new Problem("conflict");
@@ -659,9 +687,11 @@ export class InfrastructureManager {
           ...TOP,
           ready: async (_input, caller) => {
             if (!this.mayAsk(caller)) return;
+            const reader = { memberId: caller.memberId, op: "storage.create_bucket" };
+            this.limit(reader);
             const cf = provider(this.installation());
             await Promise.all([cf.worker(), cf.bucketState()]).catch((error: unknown) => {
-              throw this.stopped(error);
+              throw this.stopped(error, undefined, reader);
             });
           },
           ask: { text: "create the storage bucket of this kitshn at Cloudflare" },
@@ -673,32 +703,35 @@ export class InfrastructureManager {
           shows: {},
           after: { undo: { lost: "Only a person can delete the bucket, at Cloudflare." }, access: "none" },
           run: (context) =>
-            this.alone(async () => {
-              const installation = this.installation();
-              const cf = provider(installation);
-              const before = await cf.deployed();
-              const bound = await cf.worker();
-              if (bound !== Boolean(installation.bucket)) throw new Problem("conflict");
-              const missing = (await cf.bucketState()) === "missing";
-              if (missing) {
-                if ((await cf.deployed()) !== before) throw new Problem("conflict");
-                stillAllowed(context);
-                store.deleteMeta(this.sql, VERIFIED);
-                const state = await cf
-                  .createBucket()
-                  .then(() => cf.bucketState())
-                  .catch(() => "unknown");
-                if (state !== "present")
-                  throw new UnconfirmedCall(
-                    "Cloudflare did not confirm the new bucket. Check again with storage.check before another try.",
-                  );
-              }
-              return {
-                state: missing ? ("created" as const) : ("already" as const),
-                costs: COSTS,
-                needs: bound ? null : CONNECT_BUCKET,
-              };
-            }),
+            this.alone(
+              async () => {
+                const installation = this.installation();
+                const cf = provider(installation);
+                const before = await cf.deployed();
+                const bound = await cf.worker();
+                if (bound !== Boolean(installation.bucket)) throw new Problem("conflict");
+                const missing = (await cf.bucketState()) === "missing";
+                if (missing) {
+                  if ((await cf.deployed()) !== before) throw new Problem("conflict");
+                  stillAllowed(context);
+                  store.deleteMeta(this.sql, VERIFIED);
+                  const state = await cf
+                    .createBucket()
+                    .then(() => cf.bucketState())
+                    .catch(() => "unknown");
+                  if (state !== "present")
+                    throw new UnconfirmedCall(
+                      "Cloudflare did not confirm the new bucket. Check again with storage.check before another try.",
+                    );
+                }
+                return {
+                  state: missing ? ("created" as const) : ("already" as const),
+                  costs: COSTS,
+                  needs: bound ? null : CONNECT_BUCKET,
+                };
+              },
+              { memberId: context.caller.memberId, op: "storage.create_bucket" },
+            ),
         }),
         test: callOp({
           description:
@@ -712,7 +745,8 @@ export class InfrastructureManager {
           ],
           shows: {},
           after: BY_CALL,
-          run: (context) => this.alone(() => this.test(context)),
+          run: (context) =>
+            this.alone(() => this.test(context), { memberId: context.caller.memberId, op: "storage.test" }),
         }),
       },
     };
