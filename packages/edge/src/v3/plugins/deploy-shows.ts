@@ -232,17 +232,22 @@ export function givenCardLines(
     readonly cardId: CardId;
     readonly addresses: readonly string[];
     readonly controllers: readonly { readonly id: MemberId; readonly limited: boolean }[];
+    readonly openers: readonly MemberId[];
   },
   names: AskNames,
 ): readonly AskLine[] {
   const { deployer, addresses: hosts } = card;
   // Whom somebody who reads this may not see only counts.
-  const known = card.controllers.flatMap(({ id, limited }) => {
-    const name = names.member(id);
-    return name.text === id ? [] : [limited ? said`${name} (limited)` : name];
-  });
-  const more = card.controllers.length - known.length;
-  const people = [...known, ...(more > 0 ? [said`${more} more`] : [])];
+  const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) => {
+    const known = all.flatMap(({ id, limited }) => {
+      const name = names.member(id);
+      return name.text === id ? [] : [limited ? said`${name} (limited)` : name];
+    });
+    const more = all.length - known.length;
+    return [...known, ...(more > 0 ? [said`${more} more`] : [])];
+  };
+  const people = listed(card.controllers);
+  const openers = listed(card.openers.map((id) => ({ id })));
   return [
     line.change(
       said`A computer made this card and said that it is ${deployer}. kitshn did not check that.`.text,
@@ -257,12 +262,16 @@ export function givenCardLines(
     line.power(
       said`These control the card, and so what ${deployer} deploys to it and the keys there: ${people}.`.text,
     ),
+    ...(openers.length > 0
+      ? [line.power(said`These can open what ${deployer} deploys to it: ${openers}.`.text)]
+      : []),
     ...keepsLines({ ...card, several: false, builds: null }, names),
     onceSays(
-      said`gives ${deployer} the card and lets one deploy go live within a day. The next one asks again`.text,
+      said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card`
+        .text,
     ),
     line.choice(
-      said`Deny: the card does not name ${deployer} any more. The repository then asks for a card of its own${
+      said`Deny: the card does not name ${deployer} any more, so the next deploy from a computer makes another one unless it names this card. The repository then asks for a card of its own${
         hosts.length > 0 ? said`, and cannot use an address that this card has` : said``
       }.`.text,
     ),

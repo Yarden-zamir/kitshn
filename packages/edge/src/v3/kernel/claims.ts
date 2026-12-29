@@ -8,18 +8,21 @@ import {
   isFullGrant,
   previewOf,
   repoIdOf,
+  roomTarget,
   runtimeConfig,
   type Card,
   type CardId,
+  type Grant,
   type Graph,
   type MemberId,
   type Requirement,
+  type RoomId,
   type Target,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
-import { reviewGraph } from "./graph.ts";
+import { combinedRequirements, reviewGraph } from "./graph.ts";
 import { commit } from "./op.ts";
 
 export const ClaimSchema = Schema.Union([
@@ -65,13 +68,42 @@ export const wholeCard = (cardId: CardId): Requirement => ({
   op: null,
 });
 
+/** Alone and at any time. The review graph shows a share with several requirements as if it had none. */
+const isWhole = (graph: Graph, grant: Grant) =>
+  isFullGrant(grant) && combinedRequirements(graph, grant.source.wireId) === undefined;
+
 /** Everybody who controls this now, also through a share with a condition, which `limited` says. */
 export function controllersOf(graph: Graph, target: Target, now: number) {
   const found = new Map<MemberId, boolean>();
   for (const grant of effectiveAudience(reviewGraph(graph), target, now).grants)
     if (grant.level === "control")
-      found.set(grant.leafId, (found.get(grant.leafId) ?? true) && !isFullGrant(grant));
+      found.set(grant.leafId, (found.get(grant.leafId) ?? true) && !isWhole(graph, grant));
   return [...found].map(([id, limited]) => ({ id, limited })).sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** Everybody who only opens this, and so what runs there. */
+export function openersOf(graph: Graph, target: Target, now: number): MemberId[] {
+  const { grants } = effectiveAudience(reviewGraph(graph), target, now);
+  const controls = new Set(grants.flatMap(({ level, leafId }) => (level === "control" ? [leafId] : [])));
+  return [...new Set(grants.map(({ leafId }) => leafId))].filter((id) => !controls.has(id)).sort();
+}
+
+/**
+ * Whether somebody controls this card who would not control a new one in this Room as much. A share of the Room itself
+ * reaches both. Whoever controls only a part of the Room, or asks first, can hold all of a card that they made.
+ */
+export function othersControl(graph: Graph, cardId: CardId, roomId: RoomId, caller: MemberId, now: number) {
+  const review = reviewGraph(graph);
+  const controls = (target: Target) =>
+    effectiveAudience(review, target, now).grants.filter(({ level }) => level === "control");
+  const usual = controls(roomTarget(roomId));
+  const shares = new Set(usual.map(({ source }) => source.wireId));
+  const full = new Set(usual.filter((grant) => isWhole(graph, grant)).map(({ leafId }) => leafId)).add(
+    caller,
+  );
+  return controls(cardTarget(cardId)).some(
+    ({ leafId, source }) => !full.has(leafId) && !shares.has(source.wireId),
+  );
 }
 
 /** Somebody said no to giving this card to the repository that it names, so it names none any more. */

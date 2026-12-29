@@ -257,11 +257,11 @@ Run `kitshn deploy` in the folder of the recipe. The first time, it makes the ca
 
 - **The Room.** `kitshn deploy --room Family` chooses it. Else the recipe does, else it is Private. The command says which Room it takes.
 - **What names the app.** The GitHub repository of the Git remote `origin`, with the key of the app in the recipe. Without a GitHub remote it is the folder on this computer, so another computer cannot find that card.
-- **The next deploy finds the card,** also from another computer with the same repository. You need the same right on it as before. If several cards are for the app, or somebody controls the card who would not control a new one, the command stops and names it.
+- **The next deploy finds the card,** also from another computer with the same repository. You need the same right on it as before. The command stops and names the card if several cards are for the app, if somebody controls it who would not control a new one, or if it runs on a machine that a new card of this recipe could not go to. An offline machine still counts.
 - **A name proves nothing.** kitshn does not check that the computer has this repository, and says so in each request. Nobody gets a right from it.
 - **To choose the card yourself,** use `kitshn deploy --app web --to <card>`.
 
-**GitHub Actions deploys the same repository later.** Its first run finds the card that a computer made, and asks for it instead of a second one. The request goes to somebody who controls the card and can approve new apps of this repository. It names everybody who controls the card, because they control what the repository deploys there too. After a yes, the repository deploys to it. After a no, the card does not name the repository any more, and the next run asks for a card of its own. If nobody can do both, the run asks for a card of its own at once.
+**GitHub Actions deploys the same repository later.** Its first run finds the card that a computer made, and asks for it instead of a second one. The request goes to somebody who controls the card and can approve new apps of this repository. It names everybody who controls the card or can open it, because the same holds for what the repository deploys there. After a yes, the repository deploys to it. After a no, the card does not name the repository any more. The next run then asks for a card of its own, and the next deploy from a computer makes another one, unless you name this card with `--to`. If nobody can do both, the run asks for a card of its own at once.
 
 From then on, `kitshn deploy` on a computer does not change that card by itself. It stops and prints the command with `--to` that does.
 

@@ -730,7 +730,7 @@ describe("its own repository", () => {
     await inDb(object, (sql) => putWire(sql, wire("w-team", { who: "bob", targetId: "team", ops: null })));
     const create = (capabilities: object) =>
       op(object, bob, "card.create", { name: "Fake", roomId: "team", placeId: null, capabilities });
-    const only = refused("Only a deploy sets or changes repoId and appKey.");
+    const only = refused("Only a deploy sets or changes repoId, appKey and claim.");
     const claim = { driver: "cf-worker", repoId: "777", appKey: "api" };
     expect(await create({ workload: claim })).toMatchObject(only);
     expect(await create({ "external:thing": { repoId: "777" } })).toMatchObject(only);

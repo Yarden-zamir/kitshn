@@ -314,3 +314,43 @@ describe("around the right of a service on its machine", () => {
     expect(data.leftOut).toBeUndefined();
   });
 });
+
+describe("two versions at the same moment, on one yes for once: one goes live", () => {
+  scenario("a Worker", async (f) => {
+    await begin(f, "cf-worker");
+    const send = (n: number) =>
+      f.op("bot", "cf-app.deploy", { cardId: "new", module: `export default ${n}`, hostnames: [HOST] });
+    const sent = await Promise.all([send(1), send(2)]);
+    await f.done();
+    expect(sent.filter(({ ok }) => ok)).toHaveLength(1);
+    expect(f.workers.uploads).toHaveLength(1);
+    // The other one asks, as any later version does.
+    expect(sent.find(({ ok }) => !ok)!.askId).toEqual(expect.any(String));
+  });
+  scenario("a Compose app", async (f) => {
+    await begin(f, "compose");
+    const send = (digest: string) => f.deployApp(digest, {}, { cardId: "new", hostnames: [HOST] });
+    const [first, second] = await Promise.all([send("a"), send("b")]);
+    // The newer one takes the place of the older one, whose Session opens no more.
+    expect((await f.opens(first.data)).ok).toBe(false);
+    const deploy = { releaseTag: "r-1", previousReleaseTag: null, commit: null, imageDigest: null };
+    await lives(f, second.data, { ...deploy, strategy: "recreate", slot: null, retainedReleases: ["r-1"] });
+    expect(asked(f)).toBe(1);
+    expect((await send("a")).askId).toEqual(expect.any(String));
+  });
+  scenario("a Site", async (f) => {
+    await begin(f, "site");
+    const all = ["one", "two"].map((text) =>
+      f.releaseOf("new", { key: "new", hostnames: [HOST] }, { "index.html": text }),
+    );
+    const made = (await Promise.all(all.map((each) => each.deploy()))).map(({ data }) => data.revision);
+    await Promise.all(all.map((each, n) => each.upload(made[n])));
+    const live = await Promise.all(all.map((each, n) => each.activate(made[n])));
+    expect(live.filter(({ ok }) => ok)).toHaveLength(1);
+    const won = live.findIndex(({ ok }) => ok);
+    all[won]!.route();
+    expect((await all[won]!.activate(made[won])).data.state).toBe("confirmed");
+    expect((await all[1 - won]!.activate(made[1 - won])).ok).toBe(false);
+    expect(asked(f)).toBe(1);
+  });
+});

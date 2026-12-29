@@ -231,6 +231,8 @@ import {
   claimedName,
   type Claim,
   controllersOf,
+  openersOf,
+  othersControl,
   wholeCard,
 } from "./claims.ts";
 import { giveTogether, lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
@@ -963,13 +965,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
    * The card of what a computer says it deploys (`deploys/claim`): the one that says the same of itself, else a new one in
    * `roomId`. It looks only among the cards that the caller sees, and never says that there is another one. The code goes
    * by itself only to a card that nobody controls who would not control the new one: anybody can make a card that says the
-   * same. A card that a repository deploys changes only where the caller names it.
+   * same. And only to a machine that a new card could go to (`fits`). A card that a repository deploys changes only where
+   * the caller names it.
    */
   function cardOfClaim(
     graph: Graph,
     { memberId, passkey }: PluginCaller,
     claim: Claim,
-    { key, roomId }: { readonly key: string; readonly roomId: RoomId },
+    {
+      key,
+      roomId,
+      fits,
+    }: { readonly key: string; readonly roomId: RoomId; readonly fits: (placeId: CardId) => boolean },
     several: DeployRequests | null | undefined,
     now: number,
   ): CardId {
@@ -998,12 +1005,21 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         "refused",
         `GitHub Actions deploys ${names[0]}, so nothing changed. To deploy it from here all the same: ${command}`,
       );
-    const usual = new Set([memberId, ...controllersOf(graph, roomTarget(roomId), now).map(({ id }) => id)]);
-    if (controllersOf(graph, cardTarget(cardId), now).some(({ id }) => !usual.has(id)))
+    if (othersControl(graph, cardId, roomId, memberId, now))
       throw new PluginError(
         "refused",
         `${names[0]} says that it is this app, and somebody controls it who would not control a new one, so nothing changed. To deploy to it: ${command}`,
       );
+    const placeId = graph.cards.get(cardId)!.placeId as CardId | null;
+    if (placeId !== null && placeId !== PLACE_EDGE_ID && !fits(placeId)) {
+      const machine = shown(placeId)
+        ? `the machine ${cardTitle(graph.cards.get(placeId)!)} (${placeId})`
+        : "a machine that you do not see";
+      throw new PluginError(
+        "refused",
+        `${names[0]} runs on ${machine}, and a new card of this recipe cannot go there, so nothing changed. To deploy to it: ${command}`,
+      );
+    }
     return cardId;
   }
 
@@ -1343,12 +1359,23 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const claim = caller.oidcRepoId || input.cardId ? undefined : input.claim;
           const repo = claim ? claimedName(claim) : callerRepo(graph, caller.memberId);
           const repoRun = repoRunOf(graph, caller);
-          /** The app, and the Room that a new card would get. */
+          // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
+          const onEdge =
+            input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
+          const criteria = {
+            ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }),
+            ...(input.ingress === "lan" ? { lan: true } : {}),
+            ...(input.driver === "site" ? { site: true } : {}),
+          };
+          /** The machines that a new card of this recipe can go to, also those that are offline. */
+          const placesFor = (current: Graph) => fittingPlaces(current, criteria, config.machineStatus);
+          /** The app, the Room that a new card would get, and whether it could go to a machine. */
           const wanted = (current: Graph) => ({
             key: input.key,
             roomId:
               (input.suggest?.room === undefined ? null : findRoom(current, input.suggest.room)) ??
               PRIVATE_ROOM_ID,
+            fits: (placeId: CardId) => !onEdge && placesFor(current).some(({ id }) => id === placeId),
           });
           let cardId: CardId;
           if (input.cardId !== undefined && input.cardId !== null) cardId = input.cardId;
@@ -1487,14 +1514,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           refusePaused();
           requireFreeId(cardId);
           const lan = input.ingress === "lan";
-          const onEdgeFirst =
-            input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
-          if (lan && onEdgeFirst)
+          if (lan && onEdge)
             throw new PluginError(
               "invalid",
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
-          const edge = onEdgeFirst && input.driver === "site";
+          const edge = onEdge && input.driver === "site";
           config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
@@ -1502,7 +1527,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             graph,
             input.suggest,
             { memberId: caller.memberId, now },
-            onEdgeFirst && input.driver === "site",
+            onEdge && input.driver === "site",
           );
           // A computer says "Private" where its recipe names no Room.
           const usualRoom = (current: Graph) => (claim ? PRIVATE_ROOM_ID : defaultRoom(current));
@@ -1524,16 +1549,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
           const runsOn = input.runsOn;
-          const criteria = {
-            ...(runsOn === undefined ? {} : { runsOn }),
-            ...(lan ? { lan } : {}),
-            ...(input.driver === "site" ? { site: true } : {}),
-          };
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
           // exactly this card and a call with other hostnames or Room makes a new Ask.
-          // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
-          const onEdge =
-            input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
           const deployOp = {
             "cf-worker": "cf-app.deploy",
             site: "release.deploy",
@@ -1657,7 +1674,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             input.driver === "site" && (starts.length > 0 || filled)
               ? { inputs: uploadsSaid(defaultWires(suggestion.wires)) }
               : {};
-          const candidates = onEdge ? [] : fittingPlaces(graph, criteria, config.machineStatus);
+          const candidates = onEdge ? [] : placesFor(graph);
           const placeNeed = (id: CardId): Requirement =>
             hostAccess.length > 0
               ? { ...cardTarget(id), level: "control", op: null }
@@ -1815,10 +1832,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const { placeId, needs: requirements } = one;
             const key = await config.askKey();
             const controllers = controllersOf(graph, cardTarget(card.id), now);
+            const openers = openersOf(graph, cardTarget(card.id), now);
             const known = knownRepo(graph, app.run);
             const place = onEdge ? undefined : clientOf(graph, placeId);
             const addresses = configHostnames(capabilityConfig(card, "workload"));
-            const bound = { card: card.id, controllers, known: known.text, addresses, place: place ?? null };
+            const bound = {
+              card: card.id,
+              controllers,
+              openers,
+              known: known.text,
+              addresses,
+              place: place ?? null,
+            };
             const hash = await askBinding(key, ENSURE_OP, { recipe, ...bound });
             const asked = await askBinding(key, `${ENSURE_OP} asked`, { recipe, card: card.id });
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
@@ -1839,8 +1864,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(input.driver === "service" && place ? { computer: place } : {}),
               after: { undo: "call", access: "forever" },
               headline: (names) => said`Give ${names.card(card.id)} to ${names.member(caller.memberId)}`.text,
+              // The repository reads this too, and may not see the card.
               text: (names) =>
-                said`Give the card ${names.card(card.id)} to the repository ${names.member(caller.memberId)}`
+                said`Give the card that a computer made for ${names.member(caller.memberId)} to that repository`
                   .text,
               inputs: (names) => [
                 known,
@@ -1850,6 +1876,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     placeId,
                     addresses,
                     controllers,
+                    openers,
                     deployer: names.member(caller.memberId),
                     repo: caller.deploysFrom ?? DEFAULT_DEPLOY_REFS,
                     service: input.driver === "service",
@@ -1984,10 +2011,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             },
             writeTime: number,
           ): RoomId => {
-            if (
-              !onEdge &&
-              !fittingPlaces(current, criteria, config.machineStatus).some((place) => place.id === placeId)
-            )
+            if (!onEdge && !placesFor(current).some((place) => place.id === placeId))
               throw new PluginError(
                 "refused",
                 `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn${lan ? ", or left its join" : ""}.`,
