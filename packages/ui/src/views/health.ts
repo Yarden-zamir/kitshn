@@ -1148,7 +1148,7 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
       fix: {
         kind: "link",
         label: "Download",
-        href: "https://github.com/Yarden-zamir/kitshn/releases/tag/edge",
+        href: "https://github.com/Yarden-zamir/kitshn/releases/latest",
       },
     });
   });
