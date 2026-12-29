@@ -1,3 +1,4 @@
+import { APP_NOES, FIRST_NOES } from "./noes-schema.ts";
 import { createHash } from "node:crypto";
 import {
   ACTIVE_JOB_STATES,
@@ -405,6 +406,7 @@ export const TABLES = {
     restart TEXT NOT NULL CHECK (json_valid(restart)),
     due INTEGER GENERATED ALWAYS AS (json_extract(restart,'$.due')) VIRTUAL
   ) STRICT`,
+  app_noes: APP_NOES,
   deploy_starts: `CREATE TABLE IF NOT EXISTS deploy_starts (
     card_id TEXT PRIMARY KEY, job TEXT NOT NULL, op TEXT NOT NULL, caller TEXT NOT NULL, plan TEXT NOT NULL, live TEXT, approval TEXT,
     state TEXT NOT NULL CHECK (state IN ('staging','activating')),
@@ -922,6 +924,7 @@ export type Addition =
  */
 export const ADDITIONS: readonly Addition[] = [
   OLD_OAUTH_TABLES,
+  ...FIRST_NOES,
   ...Object.values(TABLES),
   `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
     VALUES ('${KERNEL_SETS.signedIn.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.signedIn.name })}',

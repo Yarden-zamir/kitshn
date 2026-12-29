@@ -92,6 +92,7 @@ import { hasStart } from "./starts.ts";
 import { resolveRunOn } from "./placement.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
+import { noteNo } from "./noes.ts";
 import { standingRequests } from "./standing.ts";
 import {
   awaitsCall,
@@ -333,7 +334,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       };
     },
     stage(change) {
-      if (change.closed) keepReason(s.sql, loadGraph(s.sql), change.requestId);
+      if (change.closed) {
+        keepReason(s.sql, loadGraph(s.sql), change.requestId);
+        noteNo(s.sql, change.requestId);
+      }
       const saved = change.ready ? stored(change.requestId) : undefined;
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());

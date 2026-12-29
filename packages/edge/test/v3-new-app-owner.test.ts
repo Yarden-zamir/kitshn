@@ -66,6 +66,77 @@ describe("a repository without a share", () => {
     const other = await deploy(f, run(2), { hostnames: ["shop.example.com"] });
     expect(other.askId).toEqual(expect.any(String));
   });
+  /** Its request is long gone, from History too. */
+  const later = (f: Fixture, days: number) => {
+    f.advance(days * 86_400_000);
+    f.sweeps();
+    f.sql.exec("DELETE FROM past_requests WHERE closed_at<?", Date.now() - 90 * 86_400_000);
+    f.changed();
+  };
+  const noes = (f: Fixture) =>
+    f.sql.exec("SELECT caller, request, by_member, run, attempt FROM app_noes").toArray();
+  scenario("a no outlives its request, and a run that somebody starts by hand ends it", async (f) => {
+    start(f);
+    const { askId } = await deploy(f);
+    await f.op("owner", "ask.answer", { askId, answer: "deny" });
+    expect(noes(f)).toEqual([{ caller: "shop", request: askId, by_member: "owner", run: "1", attempt: 1 }]);
+    for (const days of [8, 100]) {
+      later(f, days);
+      expect(f.requests()).toEqual([]);
+      expect((await deploy(f, run(2 + days))).error?.message).toContain(NO);
+    }
+    // The other question is a new one.
+    expect((await deploy(f, run(3), { hostnames: ["shop.example.com"] })).askId).toEqual(expect.any(String));
+    const again = await deploy(f, run(200, 1, "workflow_dispatch"));
+    expect(again.askId).toEqual(expect.any(String));
+    expect(noes(f)).toEqual([]);
+    // Nobody answered. The next push asks, because somebody wanted this again.
+    later(f, 8);
+    const next = await deploy(f, run(201));
+    expect(next.askId).toEqual(expect.any(String));
+    expect(next.askId).not.toBe(again.askId);
+  });
+  scenario(
+    "a no to a run that somebody started by hand holds for that run too, also without its request",
+    async (f) => {
+      start(f);
+      const { askId } = await deploy(f, run(7, 2));
+      await f.op("owner", "ask.answer", { askId, answer: "deny" });
+      later(f, 8);
+      expect((await deploy(f, run(7, 2))).error?.message).toContain(NO);
+      expect((await deploy(f, run(7, 3))).askId).toEqual(expect.any(String));
+    },
+  );
+  scenario("an update brings the noes along from their requests, once", async (f) => {
+    start(f);
+    const { askId } = await deploy(f);
+    await f.op("owner", "ask.answer", { askId, answer: "deny" });
+    const kept = f.sql.exec("SELECT * FROM app_noes").toArray();
+    expect(kept).toHaveLength(1);
+    // As an older kitshn left it.
+    f.sql.exec("DROP TABLE app_noes");
+    f.update();
+    expect(f.sql.exec("SELECT * FROM app_noes").toArray()).toEqual(kept);
+    // One that ended does not come back with the next update, although its request is still there.
+    f.sql.exec("DELETE FROM app_noes");
+    f.update();
+    expect(noes(f)).toEqual([]);
+    // A later request that is open says more than the no before it.
+    await deploy(f, run(9, 1, "workflow_dispatch"));
+    f.sql.exec("DROP TABLE app_noes");
+    f.update();
+    expect(noes(f)).toEqual([]);
+  });
+  scenario("a yes ends every no to that app", async (f) => {
+    start(f);
+    const first = await deploy(f, run(1), { hostnames: ["shop.example.com"] });
+    await f.op("owner", "ask.answer", { askId: first.askId, answer: "deny" });
+    const { askId } = await deploy(f, run(2));
+    expect(noes(f)).toHaveLength(1);
+    await f.approve("owner", askId);
+    expect(await deploy(f, run(2))).toMatchObject({ ok: true });
+    expect(noes(f)).toEqual([]);
+  });
   scenario("ends once a share of the repository names somebody", async (f) => {
     start(f);
     const { askId } = await deploy(f);

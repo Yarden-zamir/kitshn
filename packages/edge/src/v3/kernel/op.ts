@@ -3,6 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { keepsSettings } from "./repo-settings.ts";
+import { endNo, keepNo } from "./noes.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
@@ -5370,7 +5371,7 @@ export async function gateDeployEnsure(
   }
   if (verdict.verdict === "run" && !changed) return { chosenPlaceId: null, answer: null };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
-  const held = app ? askRefusal(sql, app, newApp?.owner === true, options.now) : null;
+  const held = app ? askRefusal(sql, memberId, app, newApp?.owner === true, options.now) : null;
   if (held !== null) throw new OpFailure("refused", held);
   let pending: AskVerdict["pending"];
   if (verdict.verdict === "ask") pending = verdict.pending;
@@ -5897,6 +5898,13 @@ async function answer(
       if (store.decideAsk(sql, askId, "denied") === null) throw closed(store.getAsk(sql, askId)!);
       closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+      const { app, newApp, repoRun } = decodeSpec(ask.spec);
+      if (app && newApp?.owner && repoRun)
+        keepNo(
+          sql,
+          { key: app, asked: newApp.asked, runId: repoRun.runId, attempt: repoRun.attempt ?? 1 },
+          { caller: ask.caller, request: askId, by: caller.memberId, at: now, text: newApp.text },
+        );
       keepRepoLine(sql, graph, ask);
       plugins.command?.confirm({});
     });
@@ -6140,6 +6148,7 @@ async function answer(
   let presses = false;
   const { recorded, data, made } = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null) throw closed(store.getAsk(sql, askId)!);
+    if (spec.app) endNo(sql, spec.app);
     if (run !== undefined || spec.client) markUsed(sql, askId, now);
     const writer = new Writer(sql);
     const existing = new Set<string>();

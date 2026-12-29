@@ -24,6 +24,7 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
+import { endNo, noOf } from "./noes.ts";
 import { decodeSpec, type AskSpec } from "./asks.ts";
 import { followed } from "./ask-state.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
@@ -353,6 +354,7 @@ export function endRequests(sql: SqlStorage, app: string, approvalId: string | u
   for (const { id } of openRequests(sql, app, now))
     sql.exec("UPDATE asks SET state='expired', spec=json_set(spec,'$.exists',json('true')) WHERE id=?", id);
   replaceApprovals(sql, app, approvalId, now);
+  endNo(sql, app);
 }
 
 /** The request that took the place of `ask`: the newest one for its app, else the one of the same call. */
@@ -377,27 +379,20 @@ export interface AskedApp {
   readonly attempt: number;
 }
 const appRequests = "FROM request_parents JOIN request_operation_refs ON parent=id WHERE caller=?";
-const SAID = "json_extract(projection,'$.newApp.key')=? AND json_extract(projection,'$.newApp.asked')=?";
 
-/** `askRefusal` for a request to an owner in the place of a share. */
+/** Why this run may not ask, or null. A run that somebody started by hand ends the no (`deploys/a-no-holds`). */
 export function ownerSaidNo(sql: SqlStorage, caller: MemberId, app: RepoApp): string | null {
-  const [last] = sql
-    .exec<{ closed: string | null }>(
-      `SELECT closed ${appRequests} AND ${SAID} AND (closed IS NULL OR closed IN ('denied','consumed'))
-        ORDER BY expires_at DESC, request_parents.rowid DESC LIMIT 1`,
-      caller,
-      app.key,
-      app.asked,
-    )
-    .toArray();
-  return last?.closed === "denied" && !byHand(sql, app, caller).since ? `Refused: ${NO_HOLDS}` : null;
+  if (noOf(sql, app) === null) return null;
+  if (!byHand(sql, app, caller).since) return `Refused: ${NO_HOLDS}`;
+  endNo(sql, app.key, app.asked);
+  return null;
 }
 
 /**
  * Which attempts of this run somebody started by hand since the app last asked in it: all that kitshn did not start
  * itself after an approval, for this request or another one of the same run. `now`: the attempt that calls is one.
  */
-function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp, caller?: MemberId) {
+function byHand(sql: SqlStorage, { key, asked: question, run, dispatched }: RepoApp, caller?: MemberId) {
   const attempt = run.attempt ?? 1;
   const requests = sql
     .exec<{ app: string | null; attempt: number; started: number | null }>(
@@ -407,7 +402,7 @@ function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp, caller?: Mem
       run.runId,
     )
     .toArray();
-  if (caller)
+  if (caller && store.identityEnabled(sql))
     requests.push(
       ...sql.exec<(typeof requests)[number]>(
         `SELECT json_extract(projection,'$.newApp.key') AS app, json_extract(projection,'$.newApp.attempt') AS attempt,
@@ -417,6 +412,9 @@ function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp, caller?: Mem
         run.runId,
       ),
     );
+  // Its request can be gone, and the run can still call.
+  const no = noOf(sql, { key, asked: question });
+  if (no?.run === run.runId) requests.push({ app: key, attempt: no.attempt, started: null });
   const asked = Math.max(0, ...requests.filter(({ app }) => app === key).map((row) => row.attempt));
   const own = new Set(requests.map((row) => row.started));
   const hand = (each: number) => each > asked && (each === 1 ? dispatched : !own.has(each));
@@ -430,7 +428,13 @@ function byHand(sql: SqlStorage, { key, run, dispatched }: RepoApp, caller?: Mem
  * Why this run may not ask now, or null. A later run that already asks keeps its request, and so does its yes, so a slow
  * old run cannot put an older release in its place. And a no of the owner holds for the same request until somebody starts a run by hand.
  */
-export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: number): string | null {
+export function askRefusal(
+  sql: SqlStorage,
+  caller: MemberId,
+  app: RepoApp,
+  owner: boolean,
+  now: number,
+): string | null {
   const hand = byHand(sql, app);
   const open = openRequests(sql, app.key, now).map((ask) => decodeSpec(ask.spec));
   const newer = (spec: AskSpec) => spec.repoRun !== undefined && newerRun(spec.repoRun, app.run);
@@ -441,17 +445,7 @@ export function askRefusal(sql: SqlStorage, app: RepoApp, owner: boolean, now: n
       return "Refused: a newer run of this repository already has the approval.";
   }
   if (!owner || open.some((spec) => spec.newApp?.asked === app.asked)) return null;
-  const [last] = sql
-    .exec<store.AskRow>(
-      `SELECT * FROM asks WHERE json_extract(spec,'$.app') = ? AND (${ANSWERED_YES} OR state = 'denied')
-         AND json_extract(spec,'$.answer') IS NOT NULL AND json_extract(spec,'$.newApp.asked') = ?
-       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-      app.key,
-      app.asked,
-    )
-    .toArray();
-  if (last?.state !== "denied") return null;
-  return !decodeSpec(store.ask(last).spec).newApp?.owner || hand.since ? null : `Refused: ${NO_HOLDS}`;
+  return ownerSaidNo(sql, caller, app);
 }
 
 export const NO_HOLDS =

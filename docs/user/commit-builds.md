@@ -187,7 +187,7 @@ A workflow of a trusted repo may bring builds with no share at all. `kitshn depl
 - A later deploy asks only for a card with keys, or a machine, that is new. The deploy is done meanwhile, and no build runs on that machine until somebody says yes.
 - One person must be able to say yes to everything. Else the deploy fails and names what does not fit.
 - If the repo has a share that needs several approvals, those people approve [all builds together, once](approval-details.md#the-functions-and-commands-of-a-recipe). One group must be able to give everything that is new in one deploy. If one build needs these people and another one needs one person, deploy them one after the other.
-- A no holds until somebody starts a workflow run by hand, or until the recipe asks for something else.
+- A no holds until somebody starts a workflow run by hand, or until the recipe asks for something else. Time does not end it. The same holds for a no to a new app.
 - Deploy from your own computer and you subscribe as yourself. kitshn then asks nobody, and refuses what you may not do. Such a build needs a card that `github.link_repo` links.
 
 ## What a GitHub event carries

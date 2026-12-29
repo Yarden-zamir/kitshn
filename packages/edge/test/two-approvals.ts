@@ -757,6 +757,11 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     uploadWorker,
     github,
     run,
+    /** What the next version does with this database. */
+    update: () => {
+      sql.exec("UPDATE meta SET value='older' WHERE key='v3_additions'");
+      migrateV3(state.storage);
+    },
     /** The alarm runs, and kitshn is done with each run that is due. */
     settle: async () => {
       await map.alarm();

@@ -12,6 +12,7 @@ import {
   putMeta,
   putWire,
 } from "../src/v3/db/store.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { spendApproval } from "../src/v3/kernel/op.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
@@ -382,6 +383,28 @@ describe("a no of the owner", () => {
     const latest = await asked(object, run(7), release("f"));
     expect(await pending(object)).toEqual([latest]);
     expect(await view(object, byHand)).toMatchObject({ replaced: true, newer: latest });
+  });
+
+  it("holds after an update that finds only its request, and does not come back once it ended", async () => {
+    const object = await seed();
+    await deny(object, await asked(object, run(1), release("a")));
+    const noes = (change: string) =>
+      runInDurableObject(stub(object), (_, { storage }) => {
+        const all = () =>
+          storage.sql
+            .exec("SELECT app, asked, request, by_member, run, attempt, text FROM app_noes")
+            .toArray();
+        const before = all();
+        storage.sql.exec(change);
+        storage.sql.exec("UPDATE meta SET value='older' WHERE key='v3_additions'");
+        migrateV3(storage);
+        return { before, after: all() };
+      });
+    const { before, after } = await noes("DROP TABLE app_noes");
+    expect(before).toHaveLength(1);
+    expect(after).toEqual(before);
+    expect(await deploy(object, run(2), release("b"))).toMatchObject(refused("the owner said no to this"));
+    expect((await noes("DELETE FROM app_noes")).after).toEqual([]);
   });
 
   it("holds when kitshn starts the run again for another app", async () => {
