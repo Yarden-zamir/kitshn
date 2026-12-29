@@ -1,3 +1,4 @@
+import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows, copyOf, returnInto } from "./copy.ts";
 import { askBinding } from "@kitshn/core";
 import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
@@ -28,7 +29,6 @@ import {
   migrateV3,
 } from "../src/v3/db/schema.ts";
 import {
-  CHANGES_KEPT_COUNT,
   type Member,
   PENDING_ASKS_PER_CALLER,
   type Wire,
@@ -1402,14 +1402,43 @@ describe("pruning", () => {
       expect(evidence().has("compose")).toBe(false);
     }));
 
+  it("goes by the numbers that an owner set, for changes and for Jobs", () =>
+    withDb((sql) => {
+      const add = (at: number) =>
+        addChange(sql, { at, member: "ana", summary: "s", patch: [], undoes: null });
+      const finished = (id: string, at: number) =>
+        putJob(sql, {
+          id,
+          placeId: null,
+          cardId: null,
+          kind: "exec.run",
+          caller: "ana",
+          state: "failed",
+          progress: null,
+          summary: null,
+          createdAt: at,
+          endedAt: at,
+        });
+      for (const days of [400, 91, 31, 6, 1]) {
+        add(NOW - days * DAY);
+        finished(`j${days}`, NOW - days * DAY);
+      }
+      const keep = (kept: object) => store.putMeta(sql, "history_kept", JSON.stringify(kept));
+      keep({ days: 365, jobDays: 365, changes: 5000 });
+      expect([pruneChanges(sql, NOW), pruneJobs(sql, NOW)]).toEqual([1, 1]);
+      keep({ days: 30, jobDays: 90, changes: 5000 });
+      expect([pruneChanges(sql, NOW), pruneJobs(sql, NOW)]).toEqual([2, 1]);
+      keep({ days: 30, jobDays: 7, changes: 1 });
+      expect([pruneChanges(sql, NOW), pruneJobs(sql, NOW)]).toEqual([1, 1]);
+    }));
   it("keeps changes of the last 90 days and the newest 5,000 (K-1503)", () =>
     withDb((sql) => {
       const add = (at: number) =>
         addChange(sql, { at, member: "ana", summary: "s", patch: [], undoes: null });
       add(NOW - 91 * DAY);
-      for (let index = 0; index < CHANGES_KEPT_COUNT + 2; index++) add(NOW);
+      for (let index = 0; index < HISTORY_KEPT.changes + 2; index++) add(NOW);
       expect(pruneChanges(sql, NOW)).toBe(3);
-      expect(sql.exec<{ n: number }>("SELECT count(*) AS n FROM changes").one().n).toBe(CHANGES_KEPT_COUNT);
+      expect(sql.exec<{ n: number }>("SELECT count(*) AS n FROM changes").one().n).toBe(HISTORY_KEPT.changes);
       const newest = add(NOW);
       expect(addChange(sql, { at: NOW, member: "ana", summary: "undo", patch: [], undoes: newest })).toBe(
         newest + 1,

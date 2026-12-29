@@ -1,9 +1,10 @@
+import { HISTORY_KEPT } from "@kitshn/core/history";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { InstallationSection } from "./InstallationSection.tsx";
-import type { InstallationRead, RuntimeInfo } from "./source.ts";
+import type { InstallationRead, PanelsSource, RuntimeInfo } from "./source.ts";
 
 const NOW = Date.UTC(2026, 11, 22, 12);
 const HOUR = 60 * 60_000;
@@ -11,7 +12,12 @@ const OLD = "0123456789ab";
 const NEW = "ba9876543210";
 const NAMES: Record<string, string> = { "photos-1": "Photos", "notes-2": "Notes" };
 
-async function show(read: Partial<InstallationRead> | Error, runtime: Partial<RuntimeInfo> = {}) {
+async function show(
+  read: Partial<InstallationRead> | Error,
+  runtime: Partial<RuntimeInfo> = {},
+  setHistory: PanelsSource["setHistory"] = async () => {},
+) {
+  const onReload = vi.fn();
   const { panels } = demoRoomsSource({ latencyMs: 0, live: false });
   const plugins = await panels.plugins();
   const onBackups = vi.fn();
@@ -20,6 +26,7 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
     <InstallationSection
       source={{
         ...panels,
+        setHistory,
         plugins: async () => ({
           ...plugins,
           runtime: {
@@ -43,6 +50,7 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
                 newest: OLD,
                 backups: [],
                 copies,
+                history: { kept: HISTORY_KEPT, changes: 1240, bytes: 12_400_000 },
                 github: [],
                 oldPrograms: [],
                 oldAddress: null,
@@ -54,11 +62,12 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
       cardName={(cardId) => NAMES[cardId] ?? cardId}
       onBackups={onBackups}
       onInspectPlugins={() => {}}
+      onReload={onReload}
     />,
   );
   const section = within(await screen.findByRole("region", { name: "This installation" }));
   await section.findByRole("list");
-  return { section, onBackups };
+  return { section, onBackups, onReload };
 }
 
 describe("This installation", () => {
@@ -138,5 +147,46 @@ describe("This installation", () => {
     ).toBeTruthy();
     expect(document.querySelector(".tone-warning, .tone-coral")).toBeNull();
     expect(section.queryByRole("button", { name: "Backups →" })).toBeNull();
+  });
+
+  it("changes how long History stays, and says first what a shorter time deletes", async () => {
+    const set = vi.fn(async () => {});
+    const { section, onReload } = await show({}, {}, set);
+    const user = userEvent.setup();
+    expect(await section.findByRole("button", { name: /^Keeps History for 90 days/ })).toBeTruthy();
+    await user.click(section.getByRole("button", { name: "Change…" }));
+    const days = section.getByLabelText("Days for changes and requests");
+    const fill = async (text: string) => {
+      await user.clear(days);
+      await user.type(days, text);
+    };
+    expect(section.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+    await fill("365");
+    expect(section.getByText(/A longer time brings nothing back that is gone/)).toBeTruthy();
+    await user.click(section.getByRole("button", { name: "Save" }));
+    expect(set).toHaveBeenLastCalledWith({ days: 365 });
+    expect(onReload).toHaveBeenCalledTimes(1);
+    await fill("6");
+    expect(section.getByText(/^At least 7: the same call can come back for 7 days/)).toBeTruthy();
+    expect(section.getByRole("button", { name: /^Save/ })).toHaveProperty("disabled", true);
+    await fill("7");
+    expect(section.getByText(/What is older goes for good/)).toBeTruthy();
+    await user.click(section.getByRole("button", { name: "Save and delete what is older" }));
+    expect(set).toHaveBeenLastCalledWith({ days: 7 });
+  });
+
+  it("says why kitshn refused another time, and keeps what somebody typed", async () => {
+    const { section, onReload } = await show({}, {}, async () => {
+      throw new Error("Dana has to approve this.");
+    });
+    const user = userEvent.setup();
+    await user.click(await section.findByRole("button", { name: "Change…" }));
+    const jobs = section.getByLabelText("Days for Jobs");
+    await user.clear(jobs);
+    await user.type(jobs, "60");
+    await user.click(section.getByRole("button", { name: "Save" }));
+    expect((await section.findByRole("status")).textContent).toBe("Dana has to approve this.");
+    expect(jobs).toHaveProperty("value", "60");
+    expect(onReload).not.toHaveBeenCalled();
   });
 });

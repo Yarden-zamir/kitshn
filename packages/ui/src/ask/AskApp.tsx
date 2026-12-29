@@ -1,4 +1,5 @@
-import { NO_REQUEST, type AskId, type OpOutput, type OpResult } from "@kitshn/core/client";
+import { noRequest, type AskId, type OpOutput, type OpResult } from "@kitshn/core/client";
+import { HISTORY_KEPT } from "@kitshn/core/history";
 import { startTransition, useEffect, useReducer, useRef, useState } from "react";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
 import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
@@ -396,7 +397,7 @@ export function AskApp({ askId, source, embedded, arriving = false, deployOf, na
     ) : (
       <Gone
         // A link opens its request also after its end, so kitshn has none for it.
-        text={embedded ? CLOSED : NO_REQUEST}
+        text={embedded ? CLOSED : (source.noSuch?.() ?? noRequest(HISTORY_KEPT.days))}
         actions={
           next && (
             <Button variant="primary" onClick={next.go}>

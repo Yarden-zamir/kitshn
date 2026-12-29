@@ -1,4 +1,4 @@
-import { NO_REQUEST, line, type AskId } from "@kitshn/core/client";
+import { line, type AskId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { httpSource } from "./source.ts";
@@ -206,14 +206,17 @@ describe("AskApp", () => {
   });
 
   it("says of a link without a request how long kitshn keeps one, instead of opening another one", async () => {
+    const words = "kitshn knows no such request. It keeps requests for 30 days.";
+    const noSuch = () => words;
     const { source } = fakeSource([makeAsk({ id: "ask-2" as AskId })]);
-    const { unmount } = render(<AskApp askId={"ask-1" as AskId} source={fakeSource([]).source} />);
+    const none = { ...fakeSource([]).source, noSuch };
+    const { unmount } = render(<AskApp askId={"ask-1" as AskId} source={none} />);
     await act(async () => {});
-    expect(screen.getByRole("status").textContent).toBe(NO_REQUEST);
+    expect(screen.getByRole("status").textContent).toBe(words);
     unmount();
-    render(<AskApp askId={"ask-1" as AskId} source={source} />);
+    render(<AskApp askId={"ask-1" as AskId} source={{ ...source, noSuch }} />);
     await act(async () => {});
-    expect(screen.getByRole("status").textContent).toBe(NO_REQUEST);
+    expect(screen.getByRole("status").textContent).toBe(words);
     expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Next (1)" })).toBeTruthy();
   });

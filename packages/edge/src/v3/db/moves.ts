@@ -108,6 +108,8 @@ export const META_FATES = {
   signed_out_at: "moves",
   /** Only an "off": an owner wants no app here. */
   oauth_apps: "moves",
+  /** How long an owner wants to keep History. */
+  history_kept: "moves",
   recovery_key_seen: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets

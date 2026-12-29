@@ -55,6 +55,7 @@ import {
   fullTime,
   groupByDay,
   jobDuration,
+  keptLine,
   matches,
   statusTag,
   tileOf,
@@ -597,9 +598,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
                     : "Load more"}
               </Button>
             ) : (
-              <span className="muted">
-                End of history. Jobs are kept for 30 days, changes and requests for 90.
-              </span>
+              <span className="muted">End of History. {keptLine(page.kept)}</span>
             )}
           </div>
         )}

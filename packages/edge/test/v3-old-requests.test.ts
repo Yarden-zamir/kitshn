@@ -1,4 +1,4 @@
-import { NO_REQUEST } from "@kitshn/core";
+import { noRequest } from "@kitshn/core";
 import type { HistoryResponse } from "@kitshn/core/history";
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
@@ -119,7 +119,7 @@ it("deletes a request after 90 days, however it ended, and none before", async (
   expect((await dev(`/api/asks/${used}`)).status).toBe(404);
   expect((await op("ask.read", { askId: used })).error).toEqual({
     code: "not-found",
-    message: `No Ask ${used}. ${NO_REQUEST}`,
+    message: `No Ask ${used}. ${noRequest(90)}`,
   });
 });
 
@@ -281,6 +281,22 @@ it("spreads the first clean-up over days, and the newest requests stay right mea
   ).toBe(600);
   // Once a day it looks at the kept ones again, and writes nothing for them.
   expect(await has(open)).toBe(true);
+});
+
+it("goes by the days that an owner set, shorter and longer", async () => {
+  await start();
+  const [old, older] = [await asked(), await asked()];
+  await age(old, 40, {}, "state='expired'");
+  await age(older, 200, {}, "state='expired'");
+  const keep = (days: number) =>
+    inSql((sql) => store.putMeta(sql, "history_kept", JSON.stringify({ days, jobDays: 30, changes: 5000 })));
+  await keep(365);
+  await prune();
+  expect([await has(old), await has(older)]).toEqual([true, true]);
+  await keep(30);
+  await prune();
+  expect([await has(old), await has(older)]).toEqual([false, false]);
+  await inSql((sql) => store.deleteMeta(sql, "history_kept"));
 });
 
 it("runs with the alarm, and an interrupted run leaves nothing half done", async () => {

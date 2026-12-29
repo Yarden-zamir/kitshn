@@ -83,7 +83,7 @@ If something that the request shows changes in the meantime, nothing runs, and t
 
 **Take a request back** with **Take back** on its page or `kitshn asks cancel <link>`, until it runs. An owner who controls that Card or Room alone can do it too. Every approval given so far ends with it.
 
-**Find a request again** in **History** on the map: who asked, for what, how it ended and who approved it. kitshn keeps the page of a request for 90 days after its end, or longer while something still runs on its approvals. A request that one person decided stays for 90 days after somebody made it, or longer while kitshn still needs it, such as for a share that it gave.
+**Find a request again** in **History** on the map: who asked, for what, how it ended and who approved it. kitshn keeps the page of a request for as long as [History](infrastructure.md#keep-history-longer-or-shorter) after its end, which is 90 days if nobody chose another time. It stays longer while something still runs on its approvals, or while kitshn still needs it, such as for a share that it gave. A request that one person decided counts from the day on which somebody made it.
 
 **How many requests can be open.** Up to 256 in one kitshn, and up to 32 of one caller. Some places stay free for people and for a Pause. Each caller can also make 60 new requests in an hour, also counting those that they took back. What a page asks for you counts apart, with 5 open at once, and so do 10 requests for a Pause.
 

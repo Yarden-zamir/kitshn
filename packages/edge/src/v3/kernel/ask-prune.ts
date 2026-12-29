@@ -1,4 +1,4 @@
-// Requests go after 90 days, as changes do. One that something still reads stays: `stillNeeded` names each such reader.
+// Requests go as old changes do, after the days that an owner set (`HistoryKept`). One that something still reads stays: `stillNeeded` names each such reader.
 // A deleted request does not come back, so a new reader of an old request belongs in there first.
 import { STANDING } from "../db/identity-migration.ts";
 import { NEWEST_FIRST } from "../db/schema.ts";
@@ -62,7 +62,7 @@ function stillNeeded(sql: SqlStorage, cutoff: number): (ask: Old) => boolean {
     ),
   );
   return (ask) => {
-    // It ended less than 90 days ago, or its approval of new versions of a page did. One that nobody answered can still
+    // It ended after that, or its approval of new versions of a page did. One that nobody answered can still
     // say `pending`: only the next new request writes down that the time of the others is over (`createAsk`).
     if (ask.ends >= cutoff) return true;
     // The next first deploy of the app goes by what its approver changed or refused (first-deploy.ts).
@@ -104,7 +104,7 @@ function pruneSeveral(sql: SqlStorage, cutoff: number): boolean {
 
 /** Runs in the daily clean-up of History, oldest first. true: there is more to look at. */
 export function pruneAsks(sql: SqlStorage, now: number): boolean {
-  const cutoff = now - store.CHANGES_KEPT_DAYS * 24 * 60 * 60_000;
+  const cutoff = now - store.historyKept(sql).days * 24 * 60 * 60_000;
   const several = pruneSeveral(sql, cutoff);
   const [at, id] = JSON.parse(store.getMeta(sql, CURSOR) ?? '[0,""]') as [number, string];
   const old = sql

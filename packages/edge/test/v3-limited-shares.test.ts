@@ -131,6 +131,7 @@ const PLUGIN_ASKS = [
   "plugins.list",
   "identity.status",
   "diagnostics.set_plan",
+  "diagnostics.set_history",
   "oauth.set",
   "place.update",
   "device.invite",

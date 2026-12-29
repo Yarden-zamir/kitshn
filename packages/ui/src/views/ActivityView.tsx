@@ -12,7 +12,7 @@ import { FAILED_JOB_STATES, type HistoryItem } from "@kitshn/core/history";
 import { useEffect, useState, type ReactNode } from "react";
 import type { KernelState } from "../lib/state.ts";
 import { HistoryDetail } from "../panels/HistoryDetail.tsx";
-import { groupByDay } from "../panels/history.ts";
+import { groupByDay, keptLine } from "../panels/history.ts";
 import type { PanelsSource } from "../panels/source.ts";
 import { LOOK_BACK, NOTHING_NEW, useHistoryFeed } from "../panels/useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -195,7 +195,7 @@ export function ActivityView(props: ActivityViewProps) {
                 {more ? "Loading…" : items.length === 0 ? LOOK_BACK : "Load more"}
               </Button>
             ) : (
-              <span className="muted">Jobs are kept for 30 days, changes and requests for 90.</span>
+              <span className="muted">{keptLine(page.kept)}</span>
             )}
           </div>
         )}

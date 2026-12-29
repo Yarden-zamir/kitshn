@@ -8,6 +8,7 @@ import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
 import { hasProof } from "../identity/proof.ts";
+import { noRequest } from "@kitshn/core";
 import { pruneAsks } from "./ask-prune.ts";
 import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
@@ -646,7 +647,7 @@ import {
 import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
 import { GitHubHook, subscribesToGitHub } from "./github-hook.ts";
-import { lastBackups, newestVersion } from "./installation.ts";
+import { historyRead, lastBackups, newestVersion } from "./installation.ts";
 import { olderProgram, OutdatedCalls } from "./outdated-calls.ts";
 import type { InstallationRead, MachineInfo } from "../shared/reads.ts";
 import {
@@ -3987,6 +3988,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const introspection = introspectionPlugins({
       ...this.introspectSource(),
       inspectRelease: (caller, input) => release.inspect(caller, input),
+      settingChanged: (memberId, summary) => void this.recordChange(memberId, summary),
       planChanged: (memberId, plan) => {
         this.recordChange(memberId, `diagnostics.set_plan ${plan}`);
         this.ctx.waitUntil(this.scheduleAlarm(Date.now()));
@@ -7114,7 +7116,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ) {
         const missing = noAsk(sql, askId as AskId, memberId as MemberId);
         return missing.code === "not-found"
-          ? error(404, "not-found", "No such Ask.")
+          ? error(404, "not-found", noRequest(store.historyKept(sql).days))
           : error(410, missing.code, missing.message);
       }
       const newer = newerRequest(sql, ask);
@@ -7175,6 +7177,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               version: this.deployment()?.version ?? null,
               backups: lastBackups(sql),
               copies: this.copies.status(),
+              history: historyRead(sql),
               github: await this.githubHook.missing(),
               newest: await this.newestVersion(now),
               ...this.outdated.read(this.oldHost(), now),

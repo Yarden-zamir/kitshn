@@ -26,6 +26,8 @@ import {
   type HistoryAskItem,
   type HistoryItem,
   type HistoryJob,
+  HISTORY_KEPT,
+  type HistoryKept,
 } from "@kitshn/core/history";
 import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { cardFace } from "../rooms/face.ts";
@@ -471,6 +473,7 @@ export function demoPanelsSource({
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
   };
 
+  let keeps: HistoryKept = HISTORY_KEPT;
   let plan: PlanView = { plan: "free", assumed: true };
   let appsOn = true;
   let apps = connectedApps(Date.now());
@@ -485,6 +488,10 @@ export function demoPanelsSource({
     async usage() {
       await wait();
       return demoUsage(now, plan);
+    },
+    async setHistory(next) {
+      await wait();
+      keeps = { ...keeps, ...next };
     },
     async setPlan(next) {
       await wait();
@@ -523,6 +530,7 @@ export function demoPanelsSource({
       return {
         items: kept.slice(from, from + limit),
         next: from + limit < kept.length ? String(from + limit) : null,
+        kept: keeps,
         includeChanges: true,
         counts:
           query.counts === false || query.before
@@ -710,6 +718,7 @@ export function demoPanelsSource({
           at: good.find((job) => job.cardId === cardId)?.createdAt ?? null,
         })),
         copies: copies.status(),
+        history: { kept: keeps, changes: 1240, bytes: 12_400_000 },
         github: [],
         oldPrograms: [],
         oldAddress: null,

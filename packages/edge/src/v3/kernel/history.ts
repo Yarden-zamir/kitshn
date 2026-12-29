@@ -987,6 +987,7 @@ export function history(request: Request, source: HistoryContext): Response {
       };
     };
     const answer: HistoryResponse = {
+      kept: store.historyKept(sql),
       items,
       next: next === null ? null : cursorText(next),
       includeChanges: context.includeChanges,

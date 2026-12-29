@@ -6,7 +6,7 @@ import { keepsSettings } from "./repo-settings.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { lastsAnHour, NO_REQUEST } from "@kitshn/core";
+import { lastsAnHour, noRequest } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { type ChangedBy, type Gift, type Giver, approversOfGifts, moreThanHeld, OWN_RULES } from "./gives.ts";
@@ -1765,7 +1765,7 @@ async function run(
     return storage.transactionSync(() => {
       const taken = several?.takeBack(caller, askId) ?? null;
       if (taken === "passkey") throw new OpFailure("passkey", "Confirm with your passkey.");
-      if (taken !== null && taken !== true) throw takeBackRefused(taken, askId);
+      if (taken !== null && taken !== true) throw takeBackRefused(sql, taken, askId);
       const outcome: OpOutcome =
         taken === true
           ? { result: { ok: true, data: {} }, events: [] }
@@ -5021,13 +5021,14 @@ function closed({ state, spec }: Pick<store.Ask, "state" | "spec">): OpFailure {
   return refused({ reason: "request-closed", state: how[state] }, "invalid");
 }
 
-/** One that never was, one that the caller does not see and one that went after 90 days all read the same. */
-const goneAsk = (askId: AskId) => new OpFailure("not-found", `No Ask ${askId}. ${NO_REQUEST}`);
+/** One that never was, one that the caller does not see and one that went with old History all read the same. */
+const goneAsk = (sql: SqlStorage, askId: AskId) =>
+  new OpFailure("not-found", `No Ask ${askId}. ${noRequest(store.historyKept(sql).days)}`);
 
 /** As for an ordinary request: a hidden one reads as missing, and one that ended says how. */
-const takeBackRefused = (refusal: Refusal, askId: AskId) =>
+const takeBackRefused = (sql: SqlStorage, refusal: Refusal, askId: AskId) =>
   refusal.reason === "request-gone"
-    ? goneAsk(askId)
+    ? goneAsk(sql, askId)
     : refused(refusal, refusal.reason === "request-closed" ? "invalid" : "refused");
 
 /** While combined approvals are off, their requests are over. Whoever asked or was asked hears that. */
@@ -5052,12 +5053,12 @@ export function noAsk(sql: SqlStorage, askId: AskId, memberId: MemberId): OpFail
         { reason: "request-closed", state: over.closed === null || over.off === 1 ? "off" : over.closed },
         "invalid",
       )
-    : goneAsk(askId);
+    : goneAsk(sql, askId);
 }
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
   const ask = store.getAsk(sql, askId);
-  if (ask === null) throw goneAsk(askId);
+  if (ask === null) throw goneAsk(sql, askId);
   if (ask.state !== "pending" || ask.expiresAt <= now) throw closed(ask);
   return ask;
 }
@@ -5711,8 +5712,8 @@ async function answer(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   // A visitor with no login never answers an Ask: refuse before reading so decided vs missing ids never leak.
-  if (caller.memberId === EVERYONE_MEMBER_ID) throw goneAsk(input.askId);
   const sql = storage.sql;
+  if (caller.memberId === EVERYONE_MEMBER_ID) throw goneAsk(sql, input.askId);
   if (input.answer === "revoke")
     return storage.transactionSync(() => {
       const outcome = revokeApproval(storage, graph, caller, input.askId, now);

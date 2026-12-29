@@ -1,6 +1,6 @@
 // Turning combined approvals off ends what people approved together, for good. It names that first, and nothing of it
 // comes back when somebody turns them on again.
-import { NO_REQUEST } from "@kitshn/core";
+import { noRequest } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { getMeta, putCard, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -44,7 +44,9 @@ describe("off", () => {
       expect(read.error?.message, who).toContain(OVER);
     }
     expect((await f.op("bot", "ask.cancel", { askId })).error?.message).toContain(OVER);
-    expect((await f.op("kim", "ask.read", { askId })).error?.message).toBe(`No Ask ${askId}. ${NO_REQUEST}`);
+    expect((await f.op("kim", "ask.read", { askId })).error?.message).toBe(
+      `No Ask ${askId}. ${noRequest(90)}`,
+    );
     await on(f);
     expect(f.requests()).toEqual(["stale"]);
     expect(JSON.stringify(await f.view("jo", askId!))).toContain(OVER);
@@ -67,7 +69,7 @@ describe("off", () => {
     expect((await f.op("bot", "ask.read", { askId })).error?.message).toContain(OVER);
     pruneAsks(f.sql, Date.now() + 91 * 24 * HOUR);
     expect(left()).toEqual([false, false, false, false]);
-    expect((await f.op("bot", "ask.read", { askId })).error?.message).toContain(NO_REQUEST);
+    expect((await f.op("bot", "ask.read", { askId })).error?.message).toContain(noRequest(90));
   });
   scenario("ends one that everybody approved and that nobody used yet", async (f) => {
     shared(f);

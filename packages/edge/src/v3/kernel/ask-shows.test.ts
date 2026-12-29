@@ -323,6 +323,11 @@ const KEEPS: AskNames = {
 };
 /** Every optional input whose place says nothing when it is left out, and why the page needs no line for it. */
 const SILENT: Readonly<Record<string, readonly string[]>> = {
+  "The call names only what it changes, and at least one.": [
+    "diagnostics.set_history.days",
+    "diagnostics.set_history.jobDays",
+    "diagnostics.set_history.changes",
+  ],
   "A call holds a command or a script, and the page shows the one that it holds.": [
     "exec.run.argv",
     "exec.run.script",

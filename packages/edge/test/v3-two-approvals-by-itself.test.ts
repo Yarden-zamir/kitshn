@@ -1,4 +1,5 @@
 // What needs the approvals of several people, part three: events, hooks, webhooks and buttons that run by themselves.
+import { historyKept } from "../src/v3/db/store.ts";
 import { planOf } from "../src/v3/kernel/cloudflare-plan.ts";
 import {
   KITSHN_ROOM_ID,
@@ -8,7 +9,7 @@ import {
   OPERATION_LEVELS,
   type WireRequirement,
   notAsked,
-  NO_REQUEST,
+  noRequest,
 } from "@kitshn/core";
 import { opButtonOpProblem } from "@kitshn/core/active-site";
 import { runInDurableObject } from "cloudflare:test";
@@ -7099,7 +7100,7 @@ describe("who may take a request back", () => {
     const { askId } = await f.deploy();
     expect((await cancel(f, askId!, { preview: true })).error).toEqual({
       code: "not-found",
-      message: `No Ask ${askId}. ${NO_REQUEST}`,
+      message: `No Ask ${askId}. ${noRequest(90)}`,
     });
     f.grant("garden", "kim");
     expect((await cancel(f, askId!, { preview: true })).ok).toBe(false);
@@ -7149,7 +7150,7 @@ describe("who may take a request back", () => {
     });
     expect((await cancel(f, askId!)).error).toEqual({
       code: "not-found",
-      message: `No Ask ${askId}. ${NO_REQUEST}`,
+      message: `No Ask ${askId}. ${noRequest(90)}`,
     });
     expect(f.requests()).toEqual([null]);
   });
@@ -7417,6 +7418,44 @@ scenario("two people approve which plan the Cloudflare account has", async (f) =
   expect(planOf(f.sql)).toBe("paid");
   // Each change needs its own approvals.
   expect(await say()).toMatchObject(asks);
+});
+
+scenario("two people approve how long kitshn keeps its History, and read what goes for good", async (f) => {
+  f.grant(KITSHN_ROOM_ID, "jo");
+  f.shareAll([{ id: "share", targetId: KITSHN_ROOM_ID, who: "bot", requirements: TWO }]);
+  f.changed();
+  const say = (input: object) => f.op("bot", "diagnostics.set_history", input);
+  const page = async (askId: string | undefined) => {
+    const { decision } = (await f.view("jo", askId!))!;
+    return JSON.stringify(decision);
+  };
+  for (const input of [{ days: 6 }, { jobDays: 0 }, { changes: 0 }, {}]) {
+    const refused = await say(input);
+    expect(refused, JSON.stringify(input)).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(refused.askId).toBeUndefined();
+  }
+  // The refusal says why, and not only that.
+  expect((await say({ days: 6 })).error?.message).toContain("the same call can come back for that long");
+
+  const less = await say({ days: 30, jobDays: 7 });
+  expect(less, JSON.stringify(less)).toMatchObject(asks);
+  const words = await page(less.askId);
+  expect(words).toContain("kitshn keeps changes and requests for 30 days");
+  expect(words).toContain("kitshn keeps Jobs for 7 days");
+  expect(words).toContain("What is older goes for good");
+  expect(historyKept(f.sql)).toEqual({ days: 90, jobDays: 30, changes: 5000 });
+  await both(f, less.askId);
+  const kept = { days: 30, jobDays: 7, changes: 5000 };
+  expect(await say({ days: 30, jobDays: 7 })).toMatchObject({ ok: true, data: kept });
+  expect(historyKept(f.sql)).toEqual(kept);
+  expect((await f.op("bot", "ask.read", { askId: "none" })).error?.message).toContain(noRequest(30));
+
+  const more = await say({ days: 365 });
+  expect(more).toMatchObject(asks);
+  expect(await page(more.askId)).not.toContain("goes for good");
+  expect(f.sql.exec("SELECT summary FROM changes WHERE summary GLOB 'diagnostics.*'").toArray()).toEqual([
+    { summary: "diagnostics.set_history days=30 jobDays=7" },
+  ]);
 });
 
 describe("reading what no look covers", () => {
