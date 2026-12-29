@@ -908,6 +908,8 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
         .exec("SELECT closed FROM request_parents")
         .toArray()
         .map((row) => row["closed"]),
+    askKey: (): Promise<Uint8Array<ArrayBuffer>> =>
+      (map as unknown as { askKey(): Promise<Uint8Array<ArrayBuffer>> }).askKey(),
     /** What the alarm deletes of requests that are over. */
     sweeps: () => {
       type Requests = { nextDue(): number | null; sweep(): unknown };

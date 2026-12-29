@@ -1,10 +1,11 @@
-import { noRequest } from "@kitshn/core";
+import { type CardId, type MemberId, noRequest } from "@kitshn/core";
 import type { HistoryResponse } from "@kitshn/core/history";
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
 import { trackSql } from "../src/v3/db/cost.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { changedAnswer } from "../src/v3/kernel/first-deploy.ts";
 import { ASKS_PER_RUN, pruneAsks } from "../src/v3/kernel/ask-prune.ts";
 import { stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
@@ -246,13 +247,31 @@ it("keeps of the answers to first deploys only those that a next one goes by", a
   ];
   const [taken, back] = [await old("back", chose), await old("back", by)];
   const [stays, revoked] = [await old("revoked", chose), await old("revoked", by, { revoked: true })];
+  // The machine of the later answer is the one that the next deploy takes anyway, and somebody withdrew that answer.
+  const machine = await old("machine", { ...chose });
+  const withdrawn = await old("machine", { ...by, choice: "box" }, { revoked: true });
   const left = async () =>
-    Object.entries({ same, refused, changed, before, after, taken, back, stays, revoked });
+    Object.entries({
+      same,
+      refused,
+      changed,
+      before,
+      after,
+      taken,
+      back,
+      stays,
+      revoked,
+      machine,
+      withdrawn,
+    });
   const names = async () => {
     const found: string[] = [];
     for (const [name, id] of await left()) if (await has(id)) found.push(name);
     return found;
   };
+  await inSql((sql) =>
+    sql.exec("UPDATE asks SET shape='deploy.ensure_card' WHERE id IN (?,?)", machine, withdrawn),
+  );
   const broken = await old("broken", by);
   await inSql((sql) =>
     sql.exec("UPDATE asks SET spec=json_remove(spec,'$.deploy.roomId') WHERE id=?", broken),
@@ -262,9 +281,17 @@ it("keeps of the answers to first deploys only those that a next one goes by", a
   // Nobody can read this one, so it stays, and it holds up no other one.
   expect(await has(broken)).toBe(true);
   // The one that took a change back stays as long as that change does, so the change never counts again.
-  expect(await names()).toEqual(["changed", "after", "back", "stays"]);
+  expect(await names()).toEqual(["changed", "after", "back", "stays", "machine", "withdrawn"]);
+  const goesBy = await inSql((sql) =>
+    changedAnswer(
+      sql,
+      { caller: "sam" as MemberId, op: "deploy.ensure_card" },
+      { cardId: "machine" as CardId, placeId: "box" as CardId },
+    ),
+  );
+  expect(goesBy?.line.text).toContain("chose the Room");
   await prune();
-  expect(await names()).toEqual(["changed", "after", "stays"]);
+  expect(await names()).toEqual(["changed", "after", "stays", "machine", "withdrawn"]);
 });
 
 it("spreads the first clean-up over days, and the newest requests stay right meanwhile", async () => {

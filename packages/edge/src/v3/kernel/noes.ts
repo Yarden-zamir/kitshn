@@ -1,6 +1,7 @@
 // An owner's no to a new app, to the builds of a recipe, or to a machine that was connected again (`deploys/a-no-holds`).
-// It holds for the same question of the same repository until somebody starts a run by hand, or until a yes. So it stands
-// in a row of its own: its request goes after a week, and it must not end with that.
+// It holds for the same needs of the same repository until somebody lets it ask again, or until a yes. No run ends it,
+// because kitshn cannot check who started one. So it stands in a row of its own: its request goes
+// after a week, and it must not end with that.
 import {
   BY_CALL,
   evaluateRule,
@@ -18,11 +19,11 @@ import {
 import { Schema } from "effect";
 import { callOp, PluginError } from "../plugins/contract.ts";
 import { Writer } from "./changes.ts";
-import type { AskedApp } from "./first-deploy.ts";
+import type { AskedApp, RepoApp } from "./first-deploy.ts";
 import { commit } from "./op.ts";
 import { loadGraph } from "./graph.ts";
 import { publicName } from "./shown-members.ts";
-import { onTopRoom } from "./top-room.ts";
+import { holdsTopRoom, onTopRoom, READ_MAP } from "./top-room.ts";
 
 export interface No {
   readonly caller: string;
@@ -32,13 +33,12 @@ export interface No {
   readonly by: string | null;
   readonly at: number;
 }
-type Row = { run: string; attempt: number; at: number };
 
 /** The name of an app without its repository, for a no from before kitshn kept words for it. */
 const nameOf = (key: string) => key.slice(key.indexOf(":") + 1);
-export const keepNo = (sql: SqlStorage, { key, asked, runId, attempt, what }: AskedApp, no: No) =>
+export const keepNo = (sql: SqlStorage, { key, asked, what }: AskedApp, no: No) =>
   sql.exec(
-    "INSERT OR REPLACE INTO app_noes(app,asked,caller,request,by_member,at,text,run,attempt) VALUES(?,?,?,?,?,?,?,?,?)",
+    "INSERT OR REPLACE INTO app_noes(app,asked,caller,request,by_member,at,text) VALUES(?,?,?,?,?,?,?)",
     key,
     asked,
     no.caller,
@@ -46,13 +46,19 @@ export const keepNo = (sql: SqlStorage, { key, asked, runId, attempt, what }: As
     no.by,
     no.at,
     what ?? nameOf(key),
-    runId,
-    attempt,
   );
-/** The run that asked when an owner said no to this. */
-export const noOf = (sql: SqlStorage, app: { readonly key: string; readonly asked: string }): Row | null =>
+type Held = { request: string; at: number };
+export const noOf = (
+  sql: SqlStorage,
+  { key, asked, askedBefore = asked }: Pick<RepoApp, "key" | "asked" | "askedBefore">,
+): Held | null =>
   sql
-    .exec<Row>("SELECT run, attempt, at FROM app_noes WHERE app=? AND asked=?", app.key, app.asked)
+    .exec<Held>(
+      "SELECT request, at FROM app_noes WHERE app=? AND asked IN (?,?) ORDER BY at DESC LIMIT 1",
+      key,
+      asked,
+      askedBefore,
+    )
     .toArray()[0] ?? null;
 /** `asked`: only for this question. A yes ends every no to the app. */
 export const endNo = (sql: SqlStorage, app: string, asked?: string) =>
@@ -80,12 +86,12 @@ export function noteNo(sql: SqlStorage, request: string): void {
 export const isNo = (sql: SqlStorage, request: string) =>
   sql.exec("SELECT 1 FROM app_noes WHERE request=?", request).toArray().length > 0;
 
+const ASK_AGAIN = "deploy.ask_again";
 const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
 /** What a push reads, and whoever reads the request that got the no. It names no person: not everybody may see them. */
-export const noHolds = (at: number | null) =>
-  `the owner said no to this${at === null ? "" : ` on ${dayOf(at)}`}, so a new push does not ask again. To go on, start the run again by hand, or change what the recipe asks for. An owner can also let it ask again: in Who, on the Member of this repository.`;
+export const noHolds = ({ request, at }: { readonly request: string; readonly at?: number }) =>
+  `the owner said no to this${at === undefined ? "" : ` on ${dayOf(at)}`}, so no run of this repository asks again. To go on, change what the recipe needs, or let it ask again: kitshn op ${ASK_AGAIN} '${JSON.stringify({ request })}'. An owner can also do that in Who, on the Member of this repository.`;
 
-const ASK_AGAIN = "deploy.ask_again";
 type Kept = { request: string; caller: string; by_member: string | null; at: number; text: string };
 /** The noes of the Members that this viewer sees. Only who may take one back reads what the repository asked for. */
 export function noesFor(
@@ -102,6 +108,8 @@ export function noesFor(
   const seen = new Set<string>(members.map(({ id }) => id));
   const call = { caller: viewer, passkey: true, requirements: [onTopRoom(ASK_AGAIN)] };
   const decides = evaluateRule(graph, call, now).verdict !== "refuse";
+  // The words name apps, machines and addresses. A share for this operation alone does not show those.
+  const reads = holdsTopRoom(graph, viewer, READ_MAP, now);
   return rows.flatMap(({ request, caller, by_member: by, at, text }) =>
     seen.has(caller)
       ? [
@@ -110,7 +118,7 @@ export function noesFor(
             memberId: caller as MemberId,
             by: by !== null && seen.has(by) ? (by as MemberId) : null,
             at,
-            text: decides ? text : null,
+            text: !decides ? null : reads ? text : "Something that you may not see all of.",
           },
         ]
       : [],
@@ -142,10 +150,18 @@ export const askAgain = (
     ask: { text: "let a repository ask again after a no" },
     beforeAsk: ({ request }) => void found(request),
     shows: { request: leftOut("The page says what the request asked for and when an owner said no.") },
-    oneTimeReview: ({ request }) => {
+    oneTimeReview: ({ request }, _binding, memberId) => {
       const no = found(request);
-      return [
-        line.decides(said`${publicName(loadGraph(sql), no.caller)} may ask again for this: ${no.text}`.text),
+      const graph = loadGraph(sql);
+      const who = publicName(graph, no.caller);
+      const reads = holdsTopRoom(graph, memberId, READ_MAP, Date.now());
+      return ({ map }) => [
+        line.decides(
+          reads && map
+            ? said`${who} may ask again for this: ${no.text}`.text
+            : said`${who} may ask again for something that not everybody here may see. Who says what it was, on that Member.`
+                .text,
+        ),
         line.decides(said`An owner said no to it on ${dayOf(no.at)}.`.text),
         line.change("This gives nothing by itself. The next push asks, and somebody has to say yes."),
       ];

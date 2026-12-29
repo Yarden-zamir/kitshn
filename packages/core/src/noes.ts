@@ -1,6 +1,6 @@
 import type { MemberId } from "./model.ts";
 
-/** An owner's no to what a repository asked for. It holds until somebody starts a run by hand, or lets it ask again. */
+/** An owner's no to what a repository asked for. It holds until somebody lets it ask again, or says yes to the app. */
 export interface OwnerNo {
   /** The request that got it. `deploy.ask_again` takes it back by this ID, also when the request itself is gone. */
   readonly request: string;

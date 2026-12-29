@@ -195,13 +195,12 @@ If your build runs npm and the repository has a root `package-lock.json`, add `n
 
 ### After a no
 
-An owner said no to a new app, to the builds of a recipe, or to an app on a machine that was connected again. Then no push asks the same again, however long ago that was. The workflow says on which day it was, and one of these goes on:
+An owner said no to a new app, to the builds of a recipe, or to an app on a machine that was connected again. Then no run of the workflow asks the same again, however it started and however long ago that was. The workflow says on which day it was, and one of these goes on:
 
-- **Start the run again by hand** at GitHub. kitshn then asks an owner. If nobody answers, the next push asks too.
-- **Change what the recipe asks for,** such as another address. That is another question.
-- **Let it ask again:** an owner opens **Who** on the map, selects the Member of the repository and presses **Let it ask again**. In a terminal: `kitshn op deploy.ask_again '{"request":"<id>"}'`, with the ID from `noes` in `kitshn state --json`. This gives nothing by itself: the next push asks, and somebody has to say yes.
+- **Let it ask again:** an owner opens **Who** on the map, selects the Member of the repository and presses **Let it ask again**. In a terminal, send the command that the workflow prints: `kitshn op deploy.ask_again '{"request":"<id>"}'`. The ID is also in `noes` of `kitshn state --json`. This gives nothing by itself: the next run asks, and somebody has to say yes.
+- **Change what the recipe needs,** such as another address, share, machine or trigger. That is another question. A new commit, another command, the name of a key or a time limit is not.
 
-Everybody who sees that Member in Who sees that there is a no. What the repository asked for, and the button, are for who controls the top Room, also with an approval.
+Everybody who sees that Member in Who sees that there is a no. The button is for who controls the top Room, also with an approval. What the repository asked for is for who also reads the whole map.
 
 ### Choose which branches and tags deploy
 

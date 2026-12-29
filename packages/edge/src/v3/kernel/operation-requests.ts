@@ -1195,9 +1195,6 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         }
       return null;
     },
-    /** Another attempt of the run asks the same: the one that somebody started by hand counts. */
-    askedAgain: (id: string, attempt: number) =>
-      changeReference(sessions.sql, id, "json_set(projection,'$.newApp.attempt',?)", attempt),
     verifies: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().verifies(caller, requirements, sessions.now()),
     /**

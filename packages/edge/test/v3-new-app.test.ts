@@ -358,8 +358,9 @@ describe("a new app on a machine", () => {
   });
 });
 
+const letAsk = (object: string, request: string) => op(object, ana, "deploy.ask_again", { request });
 describe("a no of the owner", () => {
-  it("holds for each push, until somebody starts a run by hand or the recipe asks for something else", async () => {
+  it("holds for each run, until the recipe asks for something else or an owner lets it ask again", async () => {
     const object = await seed();
     const first = await asked(object, run(1), release("a"));
     await deny(object, first);
@@ -367,22 +368,21 @@ describe("a no of the owner", () => {
     expect(await deploy(object, run(1), release("a"))).toMatchObject(no);
     const push = await deploy(object, run(2), release("b"));
     expect(push).toMatchObject(no);
-    expect(push.error!.message).toContain("start the run again by hand, or change what the recipe asks for");
+    expect(push.error!.message).toContain(`kitshn op deploy.ask_again '{"request":"${first}"}'`);
     expect(await count(object)).toBe(1);
     // Another recipe is another question.
     const other = await asked(object, run(3), { ...release("c"), hostnames: ["shop.example.com"] });
     await deny(object, other);
     expect(await deploy(object, run(4), release("d"))).toMatchObject(no);
-    // By hand: the run again, or the workflow.
-    const again = await asked(object, run(4, 2), release("d"));
-    await deny(object, again);
-    expect(await deploy(object, run(4, 2), release("d"))).toMatchObject(no);
-    expect(await deploy(object, run(5), release("e"))).toMatchObject(no);
-    const byHand = await asked(object, run(6, 1, "workflow_dispatch"), release("e"));
+    // The run again, or the workflow with its button: kitshn cannot know who started it.
+    for (const who of [run(4, 2), run(5, 1, "workflow_dispatch")])
+      expect(await deploy(object, who, release("d"))).toMatchObject(no);
+    expect(await letAsk(object, first)).toMatchObject({ ok: true });
+    const again = await asked(object, run(6), release("e"));
     // A push while that request is open takes its place.
     const latest = await asked(object, run(7), release("f"));
     expect(await pending(object)).toEqual([latest]);
-    expect(await view(object, byHand)).toMatchObject({ replaced: true, newer: latest });
+    expect(await view(object, again)).toMatchObject({ replaced: true, newer: latest });
   });
 
   it("holds after an update that finds only its request, and does not come back once it ended", async () => {
@@ -391,9 +391,7 @@ describe("a no of the owner", () => {
     const noes = (change: string) =>
       runInDurableObject(stub(object), (_, { storage }) => {
         const all = () =>
-          storage.sql
-            .exec("SELECT app, asked, request, by_member, run, attempt, text FROM app_noes")
-            .toArray();
+          storage.sql.exec("SELECT app, asked, request, by_member, text FROM app_noes").toArray();
         const before = all();
         storage.sql.exec(change);
         storage.sql.exec("UPDATE meta SET value='older' WHERE key='v3_additions'");
@@ -415,8 +413,7 @@ describe("a no of the owner", () => {
     expect(await reruns(object)).toEqual(["777 1"]);
     expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true, data: { created: true } });
     expect(await deploy(object, run(1, 2), { key: "admin" })).toMatchObject(refused("the owner said no"));
-    // The third attempt is by hand.
-    await asked(object, run(1, 3), { key: "admin" });
+    expect(await deploy(object, run(1, 3), { key: "admin" })).toMatchObject(refused("the owner said no"));
   });
 
   it("holds when kitshn starts the run again for two other apps", async () => {
@@ -436,38 +433,15 @@ describe("a no of the owner", () => {
         refused("the owner said no"),
       );
     }
-    // Attempts 2 and 3 are the ones of kitshn. Attempt 4 is not.
-    await asked(object, run(1, 4), { key: "front" });
-  });
-
-  it("ends for a start by hand before the next one of kitshn", async () => {
-    const object = await seed();
-    const shop = await asked(object);
-    await deny(object, await asked(object, run(1), { key: "admin" }));
-    // Attempt 2 is by hand and never comes to admin. Attempt 3 is the one of kitshn.
-    await onGitHub(object, (github) => github.attempts.set("1", 2));
-    expect(await respond(object, shop)).toMatchObject({ ok: true });
-    await settled(object);
-    await asked(object, run(1, 3), { key: "admin" });
-  });
-
-  it("counts no attempt that GitHub refused to start", async () => {
-    const object = await seed();
-    const shop = await asked(object);
-    await deny(object, await asked(object, run(1), { key: "admin" }));
-    await onGitHub(object, (github) => github.failures.push("running"));
-    expect(await respond(object, shop)).toMatchObject({ ok: true });
-    await settled(object);
-    await asked(object, run(1, 2), { key: "admin" });
   });
 
   it("does not outlive a later yes", async () => {
     const object = await seed();
-    await deny(object, await asked(object, run(1)));
+    await deny(object, await asked(object, run(1), { hostnames: ["shop.example.com"] }));
     expect(await respond(object, await asked(object, run(1, 2)))).toMatchObject({ ok: true });
     expect(await deploy(object, run(1, 3))).toMatchObject({ ok: true });
     expect(await op(object, ana, "card.delete", { cardId: CARD })).toMatchObject({ ok: true });
-    await asked(object, run(2));
+    await asked(object, run(2), { hostnames: ["shop.example.com"] });
   });
 });
 
@@ -533,9 +507,11 @@ describe("one open request for each app", () => {
     expect(await deploy(object, run(9), release("a"))).toMatchObject(
       refused("a newer run of this repository"),
     );
+    // Also when somebody starts the old run again.
+    expect(await deploy(object, run(9, 2), release("a"))).toMatchObject(
+      refused("a newer run of this repository"),
+    );
     expect(await pending(object)).toEqual([newer]);
-    // Somebody starts the old run again on purpose.
-    expect(await pending(object)).not.toContain(await asked(object, run(9, 2), release("a")));
   });
 
   it("counts an unused yes like an open request", async () => {
@@ -702,7 +678,7 @@ describe("what the repository learns", () => {
     expect(open).not.toMatch(hidden);
     await deny(object, askId);
     const closed = await read();
-    expect(closed).toContain("start the run again by hand");
+    expect(closed).toContain("kitshn op deploy.ask_again");
     expect(closed).not.toMatch(hidden);
     // The owner reads all of it.
     expect(JSON.stringify(await view(object, askId))).toMatch(/The ana.*Deployments/);
@@ -717,8 +693,10 @@ describe("a Pause", () => {
   it("an older no of the owner does not come back when a Pause ends a later yes", async () => {
     const object = await seed();
     await onGitHub(object, (github) => github.running.add("1"));
-    await deny(object, await asked(object, run(1)));
-    // Somebody starts the run by hand, and the owner says yes this time. Nobody used that yet.
+    const no = await asked(object, run(1));
+    await deny(object, no);
+    await letAsk(object, no);
+    // The owner says yes this time. Nobody used that yet.
     expect(await respond(object, await asked(object, run(1, 2)))).toMatchObject({ ok: true });
     await pauseAndResume(object);
     // The next push asks.
@@ -727,7 +705,9 @@ describe("a Pause", () => {
   it("the same without a Pause: the later yes counts", async () => {
     const object = await seed();
     await onGitHub(object, (github) => github.running.add("1"));
-    await deny(object, await asked(object, run(1)));
+    const no = await asked(object, run(1));
+    await deny(object, no);
+    await letAsk(object, no);
     expect(await respond(object, await asked(object, run(1, 2)))).toMatchObject({ ok: true });
     expect(await deploy(object, run(2))).toMatchObject({ ok: true });
   });

@@ -614,7 +614,9 @@ function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
         </div>
       ))}
       {noes.length > 0 && (
-        <p className="matrix-note">A new push does not ask again. A run that somebody starts by hand does.</p>
+        <p className="matrix-note">
+          No run asks for this again until you let it, or until its recipe needs something else.
+        </p>
       )}
       {notice !== null && <p role="status">{notice}</p>}
     </section>

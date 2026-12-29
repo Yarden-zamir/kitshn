@@ -1,7 +1,7 @@
 // The first deploy of a trusted repository that no share serves: one owner answers for all of it. "Approve" gives the
 // repository control of its app for good, and "Approve once" one deploy of it.
 import { describe, expect } from "vitest";
-import { evaluateRule, type CardId, type MemberId } from "@kitshn/core";
+import { askBinding, evaluateRule, type CardId, type MemberId } from "@kitshn/core";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { putMember, putWire } from "../src/v3/db/store.ts";
 import { endOnce } from "../src/v3/kernel/preview-access.ts";
@@ -45,26 +45,55 @@ describe("a repository without a share", () => {
     expect([made(f), controls(f)]).toEqual([1, 1]);
     expect(await steps(f)).toEqual([true, true, true]);
   });
-  scenario("a no holds for each push, until somebody starts a run by hand", async (f) => {
+  scenario("a no holds for every run, however it started", async (f) => {
     start(f);
     const { askId } = await deploy(f);
     await f.op("owner", "ask.answer", { askId, answer: "deny" });
-    for (const who of [run(1), run(2), run(3)]) expect((await deploy(f, who)).error?.message).toContain(NO);
-    const again = await deploy(f, run(4, 1, "workflow_dispatch"));
-    expect(again.askId).toEqual(expect.any(String));
-    expect(again.askId).not.toBe(askId);
-  });
-  scenario("a no holds until the recipe asks for something else, and for a run started again", async (f) => {
-    start(f);
-    const { askId } = await deploy(f);
-    await f.op("owner", "ask.answer", { askId, answer: "deny" });
-    // Somebody pressed "Re-run" at GitHub.
-    const again = await deploy(f, run(1, 2));
-    expect(again.askId).toEqual(expect.any(String));
-    await f.op("owner", "ask.answer", { askId: again.askId, answer: "deny" });
-    expect((await deploy(f, run(1, 2))).error?.message).toContain(NO);
-    const other = await deploy(f, run(2), { hostnames: ["shop.example.com"] });
+    const runs = [run(1), run(2), run(1, 2), run(1, 7), run(3, 1, "workflow_dispatch")];
+    for (const who of runs) expect((await deploy(f, who)).error?.message).toContain(NO);
+    expect(noes(f)).toHaveLength(1);
+    const other = await deploy(f, run(4), { hostnames: ["shop.example.com"] });
     expect(other.askId).toEqual(expect.any(String));
+  });
+  scenario("only another need is another question, and not another release, command or order", async (f) => {
+    start(f);
+    const build = {
+      on: "github.tagged",
+      where: { subject: "app" },
+      runOn: ["m-a", "m-b"],
+      handler: { kind: "command", run: "make" },
+    };
+    const recipe = {
+      hostnames: ["a.example.com", "b.example.com"],
+      suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] },
+      envSummary: [{ key: "TOKEN", kind: "secret", optional: false }],
+      uploads: [{ ...build, on: "site.uploaded" }],
+    };
+    const { askId } = await deploy(f, run(1), recipe);
+    await f.op("owner", "ask.answer", { askId, answer: "deny" });
+    const same = [
+      { ...recipe, releaseDigest: "a".repeat(64) },
+      { ...recipe, hostnames: recipe.hostnames.toReversed() },
+      { ...recipe, envSummary: [{ key: "OTHER", kind: "value", optional: true }] },
+      { ...recipe, commands: ["Say hello"], buttons: true },
+      {
+        ...recipe,
+        uploads: [
+          { ...build, on: "site.uploaded", runOn: ["m-b", "m-a"], timeout: 60_000 },
+          { ...build, on: "site.uploaded", handler: { kind: "command", run: "make all" } },
+        ],
+      },
+    ];
+    for (const each of same) expect((await deploy(f, run(2), each)).error?.message).toContain(NO);
+    const others = [
+      { ...recipe, hostnames: ["a.example.com"] },
+      { ...recipe, suggest: { wires: [{ who: { kind: "everyone" }, level: "use" }] } },
+      { ...recipe, uploads: [{ ...build, on: "site.uploaded", secrets: ["store"] }] },
+    ];
+    for (const each of others) {
+      const asked = await deploy(f, run(3), each);
+      expect(asked.askId, JSON.stringify(asked)).toEqual(expect.any(String));
+    }
   });
   /** Its request is long gone, from History too. */
   const later = (f: Fixture, days: number) => {
@@ -73,13 +102,12 @@ describe("a repository without a share", () => {
     f.sql.exec("DELETE FROM past_requests WHERE closed_at<?", Date.now() - 90 * 86_400_000);
     f.changed();
   };
-  const noes = (f: Fixture) =>
-    f.sql.exec("SELECT caller, request, by_member, run, attempt FROM app_noes").toArray();
-  scenario("a no outlives its request, and a run that somebody starts by hand ends it", async (f) => {
+  const noes = (f: Fixture) => f.sql.exec("SELECT caller, request, by_member FROM app_noes").toArray();
+  scenario("a no outlives its request, and also a request that nobody answers later", async (f) => {
     start(f);
     const { askId } = await deploy(f);
     await f.op("owner", "ask.answer", { askId, answer: "deny" });
-    expect(noes(f)).toEqual([{ caller: "shop", request: askId, by_member: "owner", run: "1", attempt: 1 }]);
+    expect(noes(f)).toEqual([{ caller: "shop", request: askId, by_member: "owner" }]);
     for (const days of [8, 100]) {
       later(f, days);
       expect(f.requests()).toEqual([]);
@@ -87,26 +115,15 @@ describe("a repository without a share", () => {
     }
     // The other question is a new one.
     expect((await deploy(f, run(3), { hostnames: ["shop.example.com"] })).askId).toEqual(expect.any(String));
-    const again = await deploy(f, run(200, 1, "workflow_dispatch"));
+    // An owner lets it ask again, and nobody answers. The next push asks, because the no is gone.
+    expect(await f.op("owner", "deploy.ask_again", { request: askId })).toMatchObject({ ok: true });
+    const again = await deploy(f, run(200));
     expect(again.askId).toEqual(expect.any(String));
-    expect(noes(f)).toEqual([]);
-    // Nobody answered. The next push asks, because somebody wanted this again.
     later(f, 8);
     const next = await deploy(f, run(201));
     expect(next.askId).toEqual(expect.any(String));
     expect(next.askId).not.toBe(again.askId);
   });
-  scenario(
-    "a no to a run that somebody started by hand holds for that run too, also without its request",
-    async (f) => {
-      start(f);
-      const { askId } = await deploy(f, run(7, 2));
-      await f.op("owner", "ask.answer", { askId, answer: "deny" });
-      later(f, 8);
-      expect((await deploy(f, run(7, 2))).error?.message).toContain(NO);
-      expect((await deploy(f, run(7, 3))).askId).toEqual(expect.any(String));
-    },
-  );
   type Noes = {
     noes?: { request: string; memberId: string; by: string | null; at: number; text: string | null }[];
   };
@@ -123,7 +140,7 @@ describe("a repository without a share", () => {
       await f.op("owner", "ask.answer", { askId, answer: "deny" });
       const push = (await deploy(f, run(2))).error!.message;
       expect(push).toContain(`said no to this on ${new Date().toISOString().slice(0, 10)}`);
-      expect(push).toContain("start the run again by hand");
+      expect(push).toContain(`kitshn op deploy.ask_again '{"request":"${askId}"}'`);
       expect(push).toContain("in Who, on the Member of this repository");
       const text = expect.stringContaining('"app"');
       expect(await read(f, "owner")).toEqual([
@@ -159,7 +176,7 @@ describe("a repository without a share", () => {
     expect((await f.op("owner", "deploy.ask_again", { request: askId })).error?.code).toBe("not-found");
   });
   scenario(
-    "somebody whose share asks reaches it with an approval, on a page that says what it does",
+    "somebody whose share asks reaches it with an approval, and reads no name of the map on its page",
     async (f) => {
       start(f);
       const { askId } = await deploy(f);
@@ -170,8 +187,8 @@ describe("a repository without a share", () => {
       const asked = await send();
       expect(asked.askId, JSON.stringify(asked)).toEqual(expect.any(String));
       const page = JSON.stringify(await f.view("owner", asked.askId!));
-      expect(page).toContain("acme/shop may ask again for this:");
-      expect(page).toContain("Create Worker app");
+      expect(page).toContain("acme/shop may ask again for something that not everybody here may see.");
+      expect(page).not.toContain("Create Worker app");
       expect(page).toContain("This gives nothing by itself.");
       expect(noes(f)).toHaveLength(1);
       await f.approve("owner", asked.askId);
@@ -180,11 +197,23 @@ describe("a repository without a share", () => {
       expect((await f.op("bot", "deploy.ask_again", { request: "none" })).error?.code).toBe("not-found");
     },
   );
+  scenario("the page names what it was when everybody who reads it reads the whole map", async (f) => {
+    start(f);
+    const { askId } = await deploy(f);
+    await f.op("owner", "ask.answer", { askId, answer: "deny" });
+    f.grant("kitshn", "bot", { id: "bots", asks: "owner" });
+    f.grant("kitshn", "bot", { id: "reads", ops: ["state.read"] });
+    f.changed();
+    const asked = await f.op("bot", "deploy.ask_again", { request: askId });
+    const page = JSON.stringify(await f.view("owner", asked.askId!));
+    expect(page).toContain("acme/shop may ask again for this:");
+    expect(page).toContain("Create Worker app");
+  });
   scenario("an update brings the noes along from their requests, once", async (f) => {
     start(f);
     const { askId } = await deploy(f);
     await f.op("owner", "ask.answer", { askId, answer: "deny" });
-    const all = "SELECT app, asked, caller, request, by_member, at, run, attempt FROM app_noes";
+    const all = "SELECT app, asked, caller, request, by_member, at FROM app_noes";
     const kept = f.sql.exec(all).toArray();
     expect(kept).toHaveLength(1);
     // As an older kitshn left it.
@@ -198,11 +227,51 @@ describe("a repository without a share", () => {
     f.update();
     expect(noes(f)).toEqual([]);
     // A later request that is open says more than the no before it.
-    await deploy(f, run(9, 1, "workflow_dispatch"));
+    await deploy(f, run(9));
     f.sql.exec("DROP TABLE app_noes");
     f.update();
     expect(noes(f)).toEqual([]);
   });
+  scenario("a no from an older kitshn holds for the same recipe", async (f) => {
+    start(f);
+    const { askId } = await deploy(f);
+    await f.op("owner", "ask.answer", { askId, answer: "deny" });
+    // It took in the whole recipe.
+    const text = "deploy.ensure_card asked";
+    const old = await askBinding(await f.askKey(), text, { key: "app", driver: "cf-worker", hostnames: [] });
+    f.sql.exec("UPDATE app_noes SET asked=?", old);
+    expect((await deploy(f, run(2))).error?.message).toContain(NO);
+  });
+  scenario("a share for this operation alone shows no app, machine or address", async (f) => {
+    start(f);
+    f.grant("garden", "kim");
+    f.grant("garden", "shop", { id: "shops", level: "view" });
+    f.grant("kitshn", "kim", { id: "kims", ops: ["deploy.ask_again"] });
+    f.changed();
+    const { askId } = await deploy(f, run(1), { hostnames: ["secret.example.com"] });
+    await f.op("owner", "ask.answer", { askId, answer: "deny" });
+    expect((await read(f, "kim"))[0]!.text).toBe("Something that you may not see all of.");
+    expect((await read(f, "owner"))[0]!.text).toContain("secret.example.com");
+    expect(await f.op("kim", "deploy.ask_again", { request: askId! })).toMatchObject({ ok: true });
+  });
+  for (const several of [false, true])
+    scenario(`an update brings no no along that a later yes ended, several people: ${several}`, async (f) => {
+      start(f);
+      f.flags.enabled = several;
+      f.changed();
+      const first = await deploy(f, run(1), { hostnames: ["shop.example.com"] });
+      const no = await f.op("owner", "ask.answer", { askId: first.askId, answer: "deny" });
+      expect(no).toMatchObject({ ok: true });
+      f.advance(1000);
+      f.flags.enabled = true;
+      f.changed();
+      const { askId } = await deploy(f, run(2));
+      await f.approve("owner", askId);
+      expect(await deploy(f, run(2))).toMatchObject({ ok: true });
+      f.sql.exec("DROP TABLE app_noes");
+      f.update();
+      expect(noes(f)).toEqual([]);
+    });
   scenario("a yes ends every no to that app", async (f) => {
     start(f);
     const first = await deploy(f, run(1), { hostnames: ["shop.example.com"] });

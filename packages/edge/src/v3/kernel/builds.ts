@@ -22,11 +22,13 @@ import { appOfBuild, appWires, buildReads } from "./app-rights.ts";
 import { Writer } from "./changes.ts";
 import type { RecipeSubscription } from "../../../../kitshn/src/v3/recipe.ts";
 import {
+  anyOrder,
   appOf,
   newAppRefusal,
   newAppVerdict,
   ownerSaidNo,
   severalDecide,
+  startsNeed,
   type RepoApp,
 } from "./first-deploy.ts";
 import { loadGraph } from "./graph.ts";
@@ -236,8 +238,9 @@ export async function askForBuilds(
       .concat(releaseLines(builds));
   };
   const key = appOf(run.repoId, `builds of ${source}`);
-  // A no holds for the same builds and needs, whatever command they run.
-  const askedFor = await askBinding(askKey, `${OP} asked`, {
+  // A no holds for the same needs, whatever command the builds run.
+  const askedFor = await askBinding(askKey, `${OP} needs`, anyOrder({ needs, builds: startsNeed(builds) }));
+  const terms = await askBinding(askKey, `${OP} asked`, {
     needs,
     builds: builds.map(({ handler: _handler, recipe: _recipe, ...spec }) => spec),
   });
@@ -246,12 +249,12 @@ export async function askForBuilds(
     const app: RepoApp = {
       key,
       run,
-      dispatched: caller.oidcEvent === "workflow_dispatch",
       asked: askedFor,
+      askedBefore: terms,
       creates: title,
       text: title,
     };
-    const held = ownerSaidNo(storage.sql, memberId, app);
+    const held = ownerSaidNo(storage.sql, app);
     if (held !== null) {
       if (required) throw new OpFailure("refused", held);
       return null;
@@ -261,7 +264,7 @@ export async function askForBuilds(
     const gated = combined.gate(caller, {
       op: OP,
       hash: await askBinding(askKey, `${OP} builds`, {
-        asked: askedFor,
+        asked: terms,
         known: known.text,
         computers: machines.map((id) => computerOf(graph, id)),
       }),
@@ -271,7 +274,7 @@ export async function askForBuilds(
       after: { undo: "call", access: "forever" },
       restartsRun: true,
       ...("owner" in verdict && verdict.owner ? { asksOwner: true as const } : {}),
-      asked: { key, asked: askedFor, runId: run.runId, attempt: run.attempt ?? 1, what: `${title}.` },
+      asked: { key, asked: askedFor, what: `${title}.` },
       inputs: (names) => [
         known,
         ...builds.map((spec) => line.decides(said`Starts when ${startOf(spec, run.repo, names)}.`.text)),
@@ -284,7 +287,6 @@ export async function askForBuilds(
     if (!gated) throw new OpFailure("refused", newAppRefusal("nobody", { what: title }));
     if (gated.kind === "ask") {
       const { outcome } = gated;
-      if ("askId" in outcome.result) combined.askedAgain(outcome.result.askId, run.attempt ?? 1);
       if (required) throw new AskPendingSignal(outcome);
       return async () =>
         "askId" in outcome.result ? { askId: outcome.result.askId, events: outcome.events } : null;
@@ -319,8 +321,8 @@ export async function askForBuilds(
       app: {
         key,
         run,
-        dispatched: caller.oidcEvent === "workflow_dispatch",
         asked: askedFor,
+        askedBefore: terms,
         creates: title,
         text: title,
       },

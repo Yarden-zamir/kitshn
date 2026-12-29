@@ -5374,7 +5374,7 @@ export async function gateDeployEnsure(
   }
   if (verdict.verdict === "run" && !changed) return { chosenPlaceId: null, answer: null };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
-  const held = app ? askRefusal(sql, memberId, app, newApp?.owner === true, options.now) : null;
+  const held = app ? askRefusal(sql, app, newApp?.owner === true, options.now) : null;
   if (held !== null) throw new OpFailure("refused", held);
   let pending: AskVerdict["pending"];
   if (verdict.verdict === "ask") pending = verdict.pending;
@@ -5901,11 +5901,11 @@ async function answer(
       if (store.decideAsk(sql, askId, "denied") === null) throw closed(store.getAsk(sql, askId)!);
       closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
-      const { app, newApp, repoRun } = decodeSpec(ask.spec);
-      if (app && newApp?.owner && repoRun)
+      const { app, newApp } = decodeSpec(ask.spec);
+      if (app && newApp?.owner)
         keepNo(
           sql,
-          { key: app, asked: newApp.asked, runId: repoRun.runId, attempt: repoRun.attempt ?? 1 },
+          { key: app, asked: newApp.asked },
           { caller: ask.caller, request: askId, by: caller.memberId, at: now },
         );
       keepRepoLine(sql, graph, ask);
@@ -6374,7 +6374,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
       });
     case "denied":
       if (spec.newApp?.owner && spec.answer !== null)
-        return step(`T${noHolds(null).slice(1)}`, { kind: "stop", reason: "denied" });
+        return step(`T${noHolds({ request: ask.id }).slice(1)}`, { kind: "stop", reason: "denied" });
       return spec.answer === null
         ? step("The caller cancelled this Ask.", { kind: "stop", reason: "cancelled" })
         : step("Denied. Do not retry the same call. Ask the approver what to change.", {

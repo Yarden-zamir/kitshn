@@ -54,10 +54,9 @@ export async function askForComputer(
   const asked = await askBinding(askKey, "service.publish again", { app, computer });
   const key = run && appOf(run.repoId, `${app} on ${place}`);
   if (run && key) {
-    const held = ownerSaidNo(sql, memberId, {
+    const held = ownerSaidNo(sql, {
       key,
       run,
-      dispatched: caller.oidcEvent === "workflow_dispatch",
       asked,
       creates: app,
       text: app,
@@ -83,8 +82,6 @@ export async function askForComputer(
           asked: {
             key,
             asked,
-            runId: run.runId,
-            attempt: run.attempt ?? 1,
             what: `Let ${cardTitle(card)} run on ${cardTitle(graph.cards.get(place)!)} again.`,
           },
         }
@@ -109,8 +106,6 @@ export async function askForComputer(
   });
   if (!gated) return;
   if (gated.kind === "ask") {
-    const { result } = gated.outcome;
-    if (run && "askId" in result) combined.askedAgain(result.askId, run.attempt ?? 1);
     throw new AskPendingSignal(gated.outcome);
   }
   storage.transactionSync(() => {
