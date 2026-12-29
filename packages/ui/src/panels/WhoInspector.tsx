@@ -615,7 +615,7 @@ function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
       ))}
       {noes.length > 0 && (
         <p className="matrix-note">
-          No run asks for this again until you let it, or until its recipe needs something else.
+          No run asks for this again until an owner lets it, or until its recipe needs something else.
         </p>
       )}
       {notice !== null && <p role="status">{notice}</p>}
