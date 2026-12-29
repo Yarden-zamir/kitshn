@@ -122,11 +122,12 @@ describe("from a computer", () => {
     claimed(f, "mine");
     f.changed();
     const config = { ...workload(f, "mine"), claim: "github:acme/bank" };
-    const answer = await f.own("owner", "card.update", {
+    const answer = await f.own("owner", "card.set_capability", {
       cardId: "mine",
-      patch: { capabilities: { workload: { version: 1, config } } },
+      capability: "workload",
+      config,
     });
-    expect(answer.ok).toBe(false);
+    expect(answer.error?.message).toContain("Only a deploy sets or changes repoId, appKey and claim.");
     expect(workload(f, "mine")["claim"]).toBe("github:acme/shop");
   });
 });
@@ -173,6 +174,20 @@ describe("the first run of the repository", () => {
     expect(made).toMatchObject({ ok: true, data: { created: true } });
     expect(made.data.cardId).not.toBe("trap");
     expect(workload(f, "trap")["repoId"]).toBeUndefined();
+  });
+
+  scenario("asks whom the share of the repository names, if they hold the card too", async (f) => {
+    start(f);
+    claimed(f, "ours");
+    f.grant("garden", "shop", { asks: "jo" });
+    f.changed();
+    const garden = { suggest: { room: "Garden" } };
+    const { askId } = await run(f, 1, garden);
+    const page = await text(f, askId, "jo");
+    expect(page).toContain("A computer made this card and said that it is acme/shop.");
+    expect(await f.approve("jo", askId)).toEqual({ accepted: true });
+    expect((await run(f, 1, garden)).data).toMatchObject({ cardId: "ours", created: false });
+    expect(workload(f, "ours")["repoId"]).toBe("777");
   });
 
   scenario("not even where that person shared the card with the repository", async (f) => {

@@ -5749,7 +5749,7 @@ function planOrganization(sql: SqlStorage, input: OpInput<"organize.createRoomAn
   return organizeBinding(graph, organizeEffects(graph, input, now));
 }
 
-/** Events, the next deploy and the page of a request all trust these two to say whose app a card is. */
+/** Events, the next deploy and the page of a request all trust these to say whose app a card is. */
 function keepsDeployer(capability: string, before: JsonObject | null, after: JsonObject) {
   if (capability !== "workload" && externalPluginOf(capability) === null) return;
   if (["repoId", "appKey", "claim"].some((field) => (before?.[field] ?? null) !== (after[field] ?? null)))
