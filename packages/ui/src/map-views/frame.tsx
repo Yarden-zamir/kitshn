@@ -36,7 +36,6 @@ import {
 import type { AskAnswer, AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import type { MovingRequest } from "../ask/use-identity.ts";
-import { useUiPrefs } from "../lib/prefs.ts";
 import { useHold } from "../lib/reload.ts";
 import { useMachineBadges } from "../panels/Connection.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -48,6 +47,7 @@ import { GATE_GLYPH, gateSentence } from "../rooms/ActionGate.tsx";
 import type { Activity } from "../rooms/activity.ts";
 import { kernelCall } from "../rooms/apply.ts";
 import { appKindOf } from "../rooms/app-ops.ts";
+import { cardLevels, type CardLevel } from "../rooms/card-level.ts";
 import { AppDeleteDialog } from "../rooms/AppOps.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import { cardFace } from "../rooms/face.ts";
@@ -62,9 +62,8 @@ import { checksAddress } from "../rooms/site-face.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import { moveCards, undoable, type MoveOptions, type useRooms } from "../rooms/store.ts";
 import type { NewShare } from "../rooms/WireEditor.tsx";
-import { useEnvAnswers, useEnvRound, type EnvChecks } from "../rooms/use-env-checks.ts";
+import type { EnvChecks } from "../rooms/use-env-checks.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
-import type { StoresSource } from "../viewers/stores.ts";
 import type { Issue } from "../views/health.ts";
 import { useCovered, type Covered } from "./covered.ts";
 import { useOutsideDrop, type OutsideDropHandlers } from "./outside-drop.tsx";
@@ -156,8 +155,8 @@ export interface FrameFacts {
   readonly onAsksChanged?: () => void;
   /** What Health says now, "Fix now" first. */
   readonly issues?: readonly Issue[];
-  /** One passive read for store connectors and env badges. */
-  readonly checkMany?: StoresSource["checkMany"];
+  /** The env of the apps (`useEnvChecks`), for the links to their stores and the env tags of the Map. */
+  readonly checks?: EnvChecks;
   readonly onNewRoom?: () => void;
   /** Opens the dialog of a new card, for this Room or for one that the dialog proposes. */
   readonly onNewCard?: (roomId: RoomId | null) => void;
@@ -190,6 +189,8 @@ export interface MapMenuExtras {
  * places tiles and drags them to a slot, so it calls the parts of the frame directly. Never give this to another view.
  */
 export interface MapOnlyInput {
+  /** How each card is, for the tiles: the same that every view gets in the cards of its state. */
+  readonly levels: ReadonlyMap<CardId, CardLevel>;
   readonly pending: readonly PendingMove[];
   readonly showMove: (id: AskId) => void;
   readonly moveAll: (
@@ -232,7 +233,6 @@ const NO_ASKS: readonly AskView[] = [];
 const NO_ACTIONS: readonly PendingAction[] = [];
 const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ISSUES: readonly Issue[] = [];
-const NO_CHECKS: EnvChecks = new Map();
 const NOT_COVERED: Covered = { right: 0, bottom: 0 };
 const NOWHERE = { roomId: null, turn: 0 } as const;
 
@@ -256,14 +256,12 @@ const inside = ({ x, y }: MenuAnchor): MenuAnchor => ({
 export function useViewFrame(
   facts: FrameFacts,
   given: {
-    readonly checks?: EnvChecks;
     readonly covered?: Covered;
     readonly initialShare?: Target | null;
     readonly shown?: { readonly roomId: RoomId | null; readonly turn: number };
   },
 ): ViewProps & { readonly mapOnly: MapOnlyInput; readonly overlays: ReactNode } {
   const shown = given.shown ?? NOWHERE;
-  const checks = given.checks ?? NO_CHECKS;
   const covered = given.covered ?? NOT_COVERED;
   const { graph, snapshot, now, store, activity, selection, onOpenCard, onChangeIcon, requested } = facts;
   const { askSource, onAsksChanged, onOpenHistory, removedApps } = facts;
@@ -286,9 +284,13 @@ export function useViewFrame(
   const stillness = useSyncExternalStore(STILL.subscribe, STILL.now);
   const dark = useSyncExternalStore(onTheme, isDark);
   const issues = facts.issues ?? NO_ISSUES;
+  const levels = useMemo(
+    () => cardLevels({ graph, snapshot, machines, issues }),
+    [graph, snapshot, machines, issues],
+  );
   const drawn = useMemo(
-    () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, machines, issues, checks }),
-    [graph, snapshot, now, activity, actions, pending, machines, issues, checks],
+    () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, levels }),
+    [graph, snapshot, now, activity, actions, pending, levels],
   );
   const spotlight = facts.spotlight ?? null;
   const search = useMemo(
@@ -859,6 +861,7 @@ export function useViewFrame(
       openMenu: setMenu,
       // A card can go while its list of Rooms is open, and then nothing is open any more.
       busy: renaming !== null || movingCards.length > 0,
+      levels,
       dropHandlers: outside.handlers,
     },
   };
@@ -873,11 +876,9 @@ export function ViewFrame({
   readonly view: ComponentType<ViewProps>;
   readonly shown: { readonly roomId: RoomId | null; readonly turn: number };
 }) {
-  const answers = useEnvAnswers(facts.graph, facts.snapshot, facts.now);
-  useEnvRound(answers, facts.snapshot.viewer, facts.checkMany, useUiPrefs().envAlerts);
   const frame = useRef<HTMLDivElement>(null);
   const covered = useCovered(frame);
-  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { shown, checks: answers.checks, covered });
+  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { shown, covered });
   const { share, setShare } = mapOnly;
   const { graph, snapshot, now, store, onInspectMember } = facts;
   const matrix = useRef<HTMLDivElement>(null);

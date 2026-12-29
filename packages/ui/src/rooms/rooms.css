@@ -1959,8 +1959,8 @@ body:has(.pick-bar) {
 
 /* --- detail by zoom (`data-lod`, lod.ts) ---------------------------------------------------------------------- */
 /* `[data-lod~="3"]` holds at step 3 and at every step further out. Text never shrinks below `--text-min`, so a tile
-   makes room for its name: the address goes first, then the status text, then the tags. The LED then takes the color of
-   the most severe tag. `data-tile-lod` holds the steps for the sizes inside a tile: in Overview mode it stops at the step
+   makes room for its name: the address goes first, then the status text, then the tags. The LED stays and
+   shows how the card is. `data-tile-lod` holds the steps for the sizes inside a tile: in Overview mode it stops at the step
    where the lines began, so from there a tile only scales. Scoped to `.world`, so screen-space drag ghosts keep their normal layout. */
 .world :is(.tag, .count),
 .room-actions .btn {
@@ -1970,6 +1970,10 @@ body:has(.pick-bar) {
   flex: none;
   width: max(7px, calc(var(--text-min) * 0.6));
   height: max(7px, calc(var(--text-min) * 0.6));
+}
+/* Off is no problem, so it is hollow, as in the List. */
+.world .dot.stopped {
+  background: transparent;
 }
 /* 84% and lower: 1×1 tiles have no line for a status text. A name shows whole letters only: a long word
    ends at the last letter that fits when another word follows, and else goes on in the second line. */
@@ -2140,12 +2144,6 @@ body:has(.pick-bar) {
   /* Only the dot is left in the row, so nothing needs the clip. */
   & .tile-marks {
     overflow: visible;
-  }
-  & .tile.sev-warning .dot:not(.offline, .stopped) {
-    background: var(--warning);
-  }
-  & .tile.sev-coral .dot {
-    background: var(--coral);
   }
 }
 .map[data-tile-lod~="4"] .world {

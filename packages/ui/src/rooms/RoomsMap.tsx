@@ -18,6 +18,7 @@ import {
 } from "@kitshn/core/client";
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useImperativeHandle,
@@ -43,17 +44,16 @@ import { Tooltip } from "../primitives/Tooltip.tsx";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
-import { useEnvAnswers, useEnvRound } from "./use-env-checks.ts";
+import type { EnvChecks } from "./use-env-checks.ts";
+import { CardLevels, type CardLevel } from "./card-level.ts";
 import {
   BASE_LENS_IDS,
   baseLens,
   cardEnd,
   edgeAnchors,
-  endCard,
   escapeLens,
   lensFilterSet,
   liveLens,
-  needsEnvChecks,
   prepareLens,
   readLens,
   writeLens,
@@ -528,7 +528,7 @@ type MapViewProps = ViewProps & {
     | "actions"
     | "activity"
     | "onArranged"
-    | "checkMany"
+    | "checks"
     | "onNewRoom"
     | "onHighlightChange"
     | "onInspectMember"
@@ -538,6 +538,7 @@ type MapViewProps = ViewProps & {
   >;
 
 const NO_ACTIONS: readonly PendingAction[] = [];
+const NO_CHECKS: EnvChecks = new Map();
 
 /** What the command palette asks of the map. */
 export interface RoomsMapHandle {
@@ -575,8 +576,11 @@ export function RoomsMap(props: RoomsMapProps) {
   // The Access Matrix that was open before a reload. A card link opens its Room with nothing over it.
   const [initialShare] = useState(() => (passiveLink ? null : readMapPlace().matrix));
   const { state, ask, mapOnly, overlays } = useViewFrame(facts, { initialShare });
+  // The tiles are memoized. The same levels keep the same map, so only a change of one draws them again.
+  const levelKey = JSON.stringify([...mapOnly.levels]);
+  const levels = useMemo(() => new Map(JSON.parse(levelKey) as [CardId, CardLevel][]), [levelKey]);
   return (
-    <>
+    <CardLevels value={levels}>
       <MapView
         state={state}
         ask={ask}
@@ -591,7 +595,7 @@ export function RoomsMap(props: RoomsMapProps) {
         actions={facts.actions}
         activity={facts.activity}
         onArranged={onArranged}
-        checkMany={facts.checkMany}
+        checks={facts.checks}
         onNewRoom={facts.onNewRoom}
         onHighlightChange={onHighlightChange}
         onInspectMember={facts.onInspectMember}
@@ -600,7 +604,7 @@ export function RoomsMap(props: RoomsMapProps) {
         lensHost={lensHost}
       />
       {overlays}
-    </>
+    </CardLevels>
   );
 }
 
@@ -618,7 +622,7 @@ function MapView(props: MapViewProps) {
     actions: actionsGiven,
     activity,
     onArranged,
-    checkMany,
+    checks: checksGiven,
     onNewRoom,
     onHighlightChange,
     onInspectMember,
@@ -635,6 +639,7 @@ function MapView(props: MapViewProps) {
     startRename,
     commitRename,
   } = mapOnly;
+  const checks = checksGiven ?? NO_CHECKS;
   const { listen, cardItems, roomItems, folderItems, openMenu: setMapMenu } = mapOnly;
   const { dropRoom } = state;
   const { target: matrix, turn: shareTurn } = mapOnly.share;
@@ -904,11 +909,8 @@ function MapView(props: MapViewProps) {
           : null,
     [graph, spotlight, state.search],
   );
-  // The server revision covers stored recipes, value edits and the viewer's grants on the sources.
-  // Partial snapshots and the demo can also change the app set or bindings locally.
-  const envAnswers = useEnvAnswers(graph, snapshot, now);
-  const { checks } = envAnswers;
   const { recipeNeeds, cardHealth, placements } = snapshot;
+  const levels = useContext(CardLevels);
   const prepared = useMemo(
     () =>
       prepareLens({
@@ -918,12 +920,12 @@ function MapView(props: MapViewProps) {
         overlays,
         override,
         recipeNeeds,
-        cardHealth,
         placements,
+        levels,
         checks,
         activity,
       }),
-    [graph, now, lens, overlays, override, recipeNeeds, cardHealth, placements, checks, activity],
+    [graph, now, lens, overlays, override, recipeNeeds, placements, levels, checks, activity],
   );
   /** What a hover changes the lens on: the ends of its edges and the cards they light, or the machines of Placement. */
   const hoverable = useMemo<ReadonlySet<EdgeEnd>>(() => {
@@ -938,7 +940,6 @@ function MapView(props: MapViewProps) {
   }, [lens.id, graph, prepared]);
   const hover = useHoverEnd(hoverable);
   const focus = hover ?? (selection.size === 1 ? cardEnd([...selection][0]!) : null);
-  const focusCard = focus === null ? null : endCard(focus);
   const resolved = useFocusLens(prepared, focus);
   const highlight = resolved.highlight;
   const tileOf = (cardId: CardId): TileLens | undefined => resolved.tiles.get(cardId);
@@ -955,12 +956,6 @@ function MapView(props: MapViewProps) {
       (item.kind === "card" ? [item.card] : item.cards).some((card) => tileOf(card.id)?.tone === "hit"),
     );
 
-  const wantChecks = needsEnvChecks(
-    lens,
-    overlays,
-    focusCard === null ? undefined : graph.cards.get(focusCard),
-  );
-  useEnvRound(envAnswers, snapshot.viewer, checkMany, wantChecks);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
   const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
@@ -2764,7 +2759,6 @@ function MapView(props: MapViewProps) {
         activity={activity.get(card.id)}
         health={healthOf(cardHealth, card.id)}
         alerts={alertsOf(snapshot.cardAlerts, card.id)}
-        envBlocked={resolved.envTags.has(card.id)}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}

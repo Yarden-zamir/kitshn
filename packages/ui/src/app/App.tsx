@@ -171,6 +171,7 @@ import { SiteTime } from "../rooms/SiteTime.tsx";
 import { activeOf, isActive } from "../viewers/active-site.ts";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { HealthView } from "../views/HealthView.tsx";
+import { useEnvChecks } from "../rooms/use-env-checks.ts";
 import { useHealth } from "../views/useHealth.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
 import { CardWaits } from "../rooms/CardWaits.tsx";
@@ -1040,6 +1041,7 @@ export function App({
     if (card === undefined && gone?.id === openCard)
       store.setNotice(`${cardFace(gone).title} is gone. Somebody deleted it, or you cannot see it any more.`);
   }, [ready, card, openCard]);
+  const env = useEnvChecks(ready, snapshot, now, source.stores.checkMany);
   /** The Health list: its "Fix now" part is the number on the tab. */
   const health = useHealth({
     panels: source.panels,
@@ -1049,6 +1051,7 @@ export function App({
     open: route.view === "health",
     liveTick,
     systemTick,
+    env,
   });
   /** The selected cards that still exist: a delete or an Undo can take one away. */
   const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
@@ -1654,7 +1657,7 @@ export function App({
                 askSource={source.asks}
                 onAsksChanged={() => void loadInbox(null)}
                 onNewRoom={() => setNewRoom(true)}
-                checkMany={source.stores.checkMany}
+                checks={env.checks}
                 issues={issues}
                 onNewCard={startCard}
                 onClearSearch={() => setSearch("")}
