@@ -276,9 +276,8 @@ export const TABLES = {
   // Kernel-only secrets (SSH CA key and session relay token, sealed with KITSHN_STORES_KEY) plus short-lived unsealed
   // `passkey-cli:*` handoff rows (swept on expiry and deleted on redeem).
   secrets: "CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
-  // `files.drop_offline` (plugins/drops.ts): one row per file that waits in R2 under `_drops/<place_id>/<id>` for the
-  // daemon of its machine. No foreign key: the alarm deletes the rows of a deleted place card with their R2 objects.
-  // `uploading` holds a quota slot while the bytes stream in; only `ready` reaches the daemon.
+  // The files that somebody queued for a machine that was offline. None comes new since `kitshn send --offline` went, so
+  // the table can go 14 days after that (kernel/drops.ts).
   offline_drops: `CREATE TABLE IF NOT EXISTS offline_drops (
     id TEXT PRIMARY KEY,
     place_id TEXT NOT NULL,

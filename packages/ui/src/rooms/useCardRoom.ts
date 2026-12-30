@@ -24,7 +24,7 @@ export function useCardRoom(
         input: { name: "New card", roomId: targetRoomId, placeId: null, capabilities: {} },
       }),
       now,
-      { complete, requireVisibleWire: true, pauseMode: snapshot.pauseMode },
+      { complete, pauseMode: snapshot.pauseMode },
     );
   const [selected, setRoomId] = useState<RoomId | null>(wanted);
   const [defaultRoom] = useState<RoomId>(() => {

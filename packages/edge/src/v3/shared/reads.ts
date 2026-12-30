@@ -123,8 +123,10 @@ const Runtime = Schema.Struct({
 export interface InstallationRead {
   /** The version that runs; null on a Worker that does not know it. */
   readonly version: string | null;
-  /** The newest published version; null when GitHub did not answer. */
+  /** The newest supported version; null when GitHub did not answer. */
   readonly newest: string | null;
+  /** The version that runs is a newer build than that one. */
+  readonly ahead: boolean;
   /** Each app of the daily backup with its last good one. `at` null: it has none. Empty: nothing to back up. */
   readonly backups: readonly { readonly cardId: string; readonly at: number | null }[];
   /**

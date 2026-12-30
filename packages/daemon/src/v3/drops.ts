@@ -1,8 +1,8 @@
-// Offline drops (`files.drop_offline` of the edge): files that wait in kitshn for this machine while it was offline.
-// On each accepted connection, and on each `drops.ready`, the daemon lists its drops at
+// Files that somebody queued in kitshn for this machine while it was offline. None comes new, and the last one ends 14
+// days after `kitshn send --offline` went. On each accepted connection, the daemon lists its drops at
 // `/connect/drops` with its own service token, writes each one into the inbox of `beam.send` (plugins/beam.ts) with
 // the same checks, and acks it only after the file sits there, synced, under its name. A failure only logs: the drop
-// stays in kitshn until its expiry, and the next connection or wakeup tries it again.
+// stays in kitshn until its expiry, and the next connection tries it again.
 import { rmSync } from "node:fs";
 import { Schema } from "effect";
 import { DROPS_PATH, MAX_BEAM_BYTES, beamNameProblem, type PendingDrop } from "kitshn/beam";

@@ -49,6 +49,8 @@ function build() {
 type Inputs = ReturnType<typeof build>;
 interface Release extends Inputs {
   revision: string;
+  /** When somebody made the commit, in seconds. A release from before this has none. */
+  at?: number;
   daemonRevision: string;
 }
 
@@ -131,6 +133,22 @@ function fromMain(tag: string, revision: string, sums: string) {
   }
 }
 
+/**
+ * The newest build that works in our own kitshn: GitHub keeps a deployment of each one, and the job `deploy` ends well
+ * only after the check of the new version. The latest release is a supported version, which can be days older.
+ */
+function deployed() {
+  const list = (path: string, jq: string) =>
+    gh("api", "repos/{owner}/{repo}/deployments" + path, "--jq", jq).trim();
+  for (const line of list("?environment=kitshn-edge&per_page=30", '.[] | "\\(.id) \\(.sha)"').split("\n")) {
+    const [id, revision] = line.split(" ");
+    // A later deployment makes it inactive, so any success counts.
+    if (revision && list(`/${id}/statuses`, 'any(.[]; .state == "success")') === "true")
+      return "edge-" + revision.slice(0, 12);
+  }
+  throw new Error("No build was deployed yet");
+}
+
 /** The files of a release are complete, because `gh` publishes it only after the last upload. */
 function previous() {
   try {
@@ -142,18 +160,17 @@ function previous() {
       fromMain(tag, revision, sums);
       return release;
     };
-    const latest = gh("api", "repos/{owner}/{repo}/releases/latest", "--jq", ".tag_name").trim();
-    const prior = read(latest);
+    const prior = read(deployed());
     const native = read("edge-" + prior.daemonRevision.slice(0, 12));
     if (
       native.revision !== prior.daemonRevision ||
       native.daemonRevision !== prior.daemonRevision ||
       native.daemon !== prior.daemon
     )
-      throw new Error("The release of the daemons disagrees with the latest one");
+      throw new Error("The release of the daemons disagrees with the deployed one");
     return prior;
   } catch {
-    console.warn("The latest release is not complete and verified. Building all components.");
+    console.warn("The deployed release is not complete and verified. Building all components.");
     return undefined;
   }
 }
@@ -174,9 +191,11 @@ if (import.meta.main) {
     const compare = process.env.COMPARE === "true";
     const prior = compare ? previous() : undefined;
     const live = prior && liveVersion();
-    const { manifest, release, rebuild, changes, retry } = select(inputs, revision, prior, live);
+    const { release, rebuild, changes, retry, ...selected } = select(inputs, revision, prior, live);
+    const at = Number(execFileSync("git", ["show", "-s", "--format=%ct", "HEAD"], { encoding: "utf8" }));
+    const manifest = { ...selected.manifest, at };
     const daemon = manifest.daemonRevision.slice(0, 12);
-    stampRelease(worker, dist + "/kitshn-v3-edge.tar.gz", revision.slice(0, 12), daemon);
+    stampRelease(worker, dist + "/kitshn-v3-edge.tar.gz", revision.slice(0, 12), daemon, at);
     writeFileSync(dist + "/release.json", JSON.stringify(manifest, null, 2) + "\n");
     output("release", release);
     output("rebuild", rebuild);
@@ -189,7 +208,7 @@ if (import.meta.main) {
     ];
     if (retry && prior)
       summary.push(
-        `The live Worker (${live}) differs from the latest release (${prior.revision.slice(0, 12)}). Deploy again.`,
+        `The live Worker (${live}) differs from the last deployed release (${prior.revision.slice(0, 12)}). Deploy again.`,
       );
     else if (prior && !live)
       summary.push("Live Worker version unavailable. Compared with the published release only.");

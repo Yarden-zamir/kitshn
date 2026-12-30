@@ -443,5 +443,5 @@ export function buildRelease(
   execFileSync("pnpm", args, { env: { ...process.env, ...quiet } });
   if (edit) writeFileSync(join(bundle, "worker.js"), edit(readFileSync(join(bundle, "worker.js"), "utf8")));
   writeFileSync(join(bundle, "assets.json"), "{}");
-  stampRelease(bundle, tarball, "bbbbbbbbbbbb", "aaaaaaaaaaaa");
+  stampRelease(bundle, tarball, "bbbbbbbbbbbb", "aaaaaaaaaaaa", 1);
 }

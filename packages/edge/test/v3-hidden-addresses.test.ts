@@ -179,8 +179,6 @@ async function fixture(state: DurableObjectState, before: readonly Wire[] = []) 
   const notes = await op("agent", "card.set_tags", { cardId: "c1", tags: ["archived"] }, why("noted"));
   await answer(yes!.askId, true);
   await answer(no!.askId, false);
-  // Somebody with an address for a name leaves things for others.
-  expect(await op("full", "clipboard.write", { cardId: "m1", text: "Hello" })).toMatchObject({ ok: true });
   await op("owner", "wire.share", share("left"));
   const left = sql
     .exec<{ id: string }>("SELECT id FROM members WHERE external_id = ?", "left" + MARK)
@@ -224,7 +222,6 @@ const allInputs = (storage: DurableObjectStorage): Record<string, object> => {
   };
   const all: Record<string, object> = {
     ...inputs,
-    "clipboard.read": { cardId: "m1" },
     // Whoever only looks says so, and asks nobody.
     "secrets.names": { cardId: "c1", _passive: true },
     "state.access": { _passive: true, cardId: "c1" },
@@ -251,8 +248,6 @@ async function heard({ sql, send, asks }: Setup, storage: DurableObjectStorage) 
   ])
     await look("GET " + path, send("reader", path));
   const all: Record<string, object> = {
-    // Before the reader writes there: it still holds what somebody else left.
-    "clipboard.read": { cardId: "m1" },
     ...allInputs(storage),
     "change.undo": { changeId: String(changes.at(-1)!.id) },
   };
@@ -849,18 +844,6 @@ it(
         expect(await read(app.askId)).toContain('"state":"denied"');
         expect(await read(app.askId)).not.toContain("intranet");
       }
-    }),
-  60_000,
-);
-
-it(
-  "a clipboard names who left the text without the address in their name",
-  () =>
-    inside(async (f) => {
-      putWire(f.sql, wire("room", { who: "reader", targetId: "r1" }));
-      expect(await f.op("reader", "clipboard.read", { cardId: "m1" })).toMatchObject({
-        data: { text: "Hello", from: "full" },
-      });
     }),
   60_000,
 );

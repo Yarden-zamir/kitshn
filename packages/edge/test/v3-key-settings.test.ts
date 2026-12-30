@@ -10,7 +10,7 @@ const KEYS = {
   DEPLOY_KEY: { description: "Signs a release", expiresAt: 1_900_000_000_000, allowInPreviews: false },
   FEED_TOKEN: { description: "Reads the feed", warnBeforeDays: 30 },
 };
-const BEFORE = { allowInPreviews: true, offlineCacheTtl: "24h", keys: KEYS };
+const BEFORE = { allowInPreviews: true, keys: KEYS };
 
 for (const on of [false, true])
   describe(`with combined approvals ${on ? "on" : "off"}`, () => {
@@ -36,7 +36,7 @@ for (const on of [false, true])
       await start(f);
       for (const config of [
         // An older page: the whole list, of which it saw no key.
-        { allowInPreviews: true, offlineCacheTtl: "24h", keys: { NEW: { description: "new" } } },
+        { allowInPreviews: true, keys: { NEW: { description: "new" } } },
         // The command of the guide from before: one switch.
         { allowInPreviews: true },
         { keys: { NEW: { rotateUrl: "https://example.com/new" } } },
@@ -55,12 +55,11 @@ for (const on of [false, true])
       const { allowInPreviews, expiresAt } = KEYS.DEPLOY_KEY;
       expect(
         await set(f, {
-          offlineCacheTtl: null,
+          allowInPreviews: null,
           keys: { DEPLOY_KEY: { description: null }, FEED_TOKEN: null },
         }),
       ).toMatchObject({ ok: true });
       expect(stored(f)).toEqual({
-        allowInPreviews: true,
         keys: { DEPLOY_KEY: { allowInPreviews, expiresAt } },
       });
       for (const keys of [null, { DEPLOY_KEY: "x" }, { DEPLOY_KEY: { expiresAt: "soon" } }])
@@ -162,7 +161,6 @@ describe("with a login of kitshn in the browser", () => {
       "Pull request previews can get each key of the card that has no setting of its own for them.";
     expect(await says({ allowInPreviews: null })).toEqual(["Removes from the card: allowInPreviews", rest]);
     expect(await says({ allowInPreviews: true })).toEqual([rest]);
-    expect(await says({ offlineCacheTtl: null })).toEqual(["Removes from the card: offlineCacheTtl"]);
     expect(await says({ keys: { DEPLOY_KEY: { allowInPreviews: true } } })).toEqual([
       "Pull request previews can get 1 key.",
     ]);
