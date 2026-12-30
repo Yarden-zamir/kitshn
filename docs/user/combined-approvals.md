@@ -151,7 +151,17 @@ If you delete a Room, a Card or a person that has access through combined approv
 
 After the first start, kitshn takes a passkey login only from the last ten minutes, and only if the passkey app in Cloudflare Access has the settings that kitshn gave it. This holds even while the feature is off.
 
+**kitshn also reads one setting of your whole Cloudflare account,** before the first start too. While **Use identity provider MFA** is on, Cloudflare can take the second step of a sign-in provider in place of the passkey. kitshn then takes no passkey, and an open request that needs one ends. **Health** says so when you open it. To repair it:
+
+1. In the Cloudflare dashboard, open **Zero Trust → Access controls → Access settings**. Under **Allow multi-factor authentication (MFA)**, turn off **Use identity provider MFA**, and save.
+2. Wait a minute and open Health again. The entry is gone.
+3. A passkey login from before does not count, and Cloudflare hands out the same one for ten minutes. So each person waits until ten minutes after their last passkey login, and then confirms again.
+4. If the setting was on for a while, each person looks at their own trusted devices in Kitshn Desktop, under **Manage access**, and removes the ones that they do not know. Shares and lasting approvals that somebody gave meanwhile stay. An owner finds them in **History**.
+
+A Site or an app behind a passkey is not covered: there Cloudflare decides alone, so while the setting is on it can open without the passkey.
+
 - If someone changed or deleted that app, run the kitshn installer again. It makes the app again, or says what to set back in Cloudflare.
+- If Health says that Cloudflare does not let the token of kitshn read this, open your [API tokens](https://dash.cloudflare.com/?to=/:account/api-tokens) and give it the rights that Health names. Or make a new one with the [setup](https://kitshn.com/install/), and run the installer with `KITSHN_SET_TOKEN=1`.
 - If kitshn cannot reach Cloudflare, try again in a minute.
 
 You can still pause kitshn, lock it down and turn combined approvals off meanwhile. Resuming needs a confirmed passkey if your access asks for one. Do that in the map.

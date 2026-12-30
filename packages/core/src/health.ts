@@ -89,6 +89,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "daemon_legacy",
   "client_old",
   "approvals_wait",
+  "passkey_login",
   "usage_quota",
   "usage_anomaly",
 ] as const;

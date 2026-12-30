@@ -24,6 +24,15 @@ const DeployAsk = lazy(() => import("./ask/DeployAsk.tsx"));
 const MobileInbox = lazy(() => import("./ask/WebInbox.tsx"));
 const RequestInbox = lazy(async () => ({ default: (await import("./ask/RequestInbox.tsx")).RequestInbox }));
 
+/** A page of its own has no other way back. */
+const MAP = demo ? "/?demo=1" : "/";
+const toMap = () => location.replace(MAP);
+const mapLink = (
+  <a className="btn ask-out" href={MAP}>
+    ‹ Open the map
+  </a>
+);
+
 const start = async () => {
   if (fromPath?.startsWith("client-")) {
     const id = /^\/ask\/client-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(location.pathname)?.[1];
@@ -66,11 +75,19 @@ const start = async () => {
       <ReloadPrompt />
       <OpenPrompt />
       {askId === null ? (
-        <p className="ask-note">This link has no request.</p>
+        <main className="ask">
+          {mapLink}
+          <p className="ask-note">This link has no request.</p>
+        </main>
       ) : several ? (
         <main className="ask">
+          {mapLink}
           <Suspense fallback={<p className="ask-note">Loading request…</p>}>
-            {requests ? <RequestInbox source={requests} opened={askId} /> : <MobileInbox opened={askId} />}
+            {requests ? (
+              <RequestInbox source={requests} opened={askId} onEmpty={toMap} />
+            ) : (
+              <MobileInbox opened={askId} onEmpty={toMap} />
+            )}
           </Suspense>
         </main>
       ) : (
