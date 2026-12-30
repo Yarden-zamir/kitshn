@@ -5,7 +5,7 @@ jobs:
   look:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy: { fail-fast: false, matrix: { file: [zz-old, compose-docker], during: [calm, asked] } }
+    strategy: { fail-fast: false, matrix: { file: [zz-old, compose-docker], during: [calm, calm2, second] } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -16,11 +16,17 @@ jobs:
       - run: sudo apt-get install -y --no-install-recommends busybox-static >/dev/null
       - env: { KITSHN_REAL_DOCKER: "1" }
         run: |
-          cd packages/daemon
-          [ ${{ matrix.during }} = asked ] && { while :; do docker buildx du >/dev/null 2>&1; done & }
+          cd packages/daemon; n=40
+          if [ ${{ matrix.during }} = second ]; then
+            # Docker looks at its cache all the time, but only during the build of the second image.
+            n=20; mkdir /tmp/w; real=$(command -v docker)
+            printf '#!/bin/bash\ncase "$*" in build*kitshn-test-cache:two*) (while :; do %s buildx du >/dev/null 2>&1; done) & p=$!; %s "$@"; c=$?; kill $p; exit $c;; esac\nexec %s "$@"\n' $real $real $real > /tmp/w/docker
+            chmod +x /tmp/w/docker; export PATH=/tmp/w:$PATH
+          fi
           ok=0; bad=0
-          for i in $(seq 20); do
+          for i in $(seq $n); do
             docker buildx prune --builder default --all --force >/dev/null
-            if bun test src/v3/${{ matrix.file }}.test.ts -t "removes build cache until" > out 2>&1; then ok=$((ok+1)); else bad=$((bad+1)); grep -E "error:|Expected|Received|test.ts:[0-9]+:" out | tr '\n' ' '; echo; fi
+            if bun test src/v3/${{ matrix.file }}.test.ts -t "removes build cache until" > out 2>&1; then ok=$((ok+1)); else bad=$((bad+1)); grep -E "error:|Expected|Received" out | tr '\n' ' '; echo; fi
           done
+          grep -E "^ *[0-9]+ (pass|skip)" out | tr '\n' ' '
           echo "RESULT ${{ matrix.file }} ${{ matrix.during }}: $ok passed, $bad failed"
