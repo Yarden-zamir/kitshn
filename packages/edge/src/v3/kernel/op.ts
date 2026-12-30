@@ -409,7 +409,7 @@ import {
   waitsForPerson,
 } from "./through-view.ts";
 import type { Page } from "./service-page.ts";
-import { provedLately } from "../identity/proof.ts";
+import { provedLately, type Method } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
 import {
   allSee,
@@ -561,8 +561,11 @@ export interface Caller {
   readonly passkey: boolean;
   /** When the passkey login was made. */
   readonly passkeyAt?: number;
-  /** The passkey is one of the last minutes (`provedLately`). It opens shares, and nothing that needs the person here. */
-  readonly lately?: true;
+  /**
+   * The passkey is one of the last minutes (`provedLately`), and how it was given. It opens shares, and nothing that
+   * needs the person here.
+   */
+  readonly lately?: Method;
   /** The page of this login verifies its person in place, where the call needs a passkey. */
   readonly verifies?: true;
   /** The passkey login was not checked, so that Pause and the turn off of identity work without that check. */
@@ -1223,7 +1226,12 @@ async function runUnshown(
       caller = {
         ...caller,
         ...(identity.login && { verifies: true as const }),
-        ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
+        ...(identity.parentId || command?.asked
+          ? { passkey: false }
+          : // The request that kitshn sends again says itself what its caller proved.
+            caller.onlyOn && caller.passkey
+            ? {}
+            : byPasskey(identity, name)),
       };
     let outcome = await run(caller);
     const { result } = outcome;
@@ -1466,17 +1474,19 @@ const decides = (name: string) => name === "ask.answer" || name.startsWith("clie
 function byPasskey({ sessions, login }: OperationRequest, name: string) {
   const proof = login && !decides(name) ? provedLately(sessions, login.sessionRef) : null;
   if (!proof) return { passkey: false };
-  const graph = loadGraph(sessions.sql);
   const { member } = sessions.current(login!.sessionRef);
-  // A share can take the passkey of Cloudflare and no other proof.
-  const refuses = ([id, wire]: [string, { readonly who: MemberId }]) =>
-    leavesOf(graph, wire.who).has(member as MemberId) &&
-    combinedRequirements(graph, id)?.some(
-      (row) => row.kind === "verification" && !row.methods.includes(methods[proof.method]),
-    );
-  if ([...reviewGraph(graph).wires].some(refuses)) return { passkey: false };
-  return { passkey: true, passkeyAt: proof.at, lately: true as const };
+  if (!takesProof(loadGraph(sessions.sql), member as MemberId, proof.method)) return { passkey: false };
+  return { passkey: true, passkeyAt: proof.at, lately: proof.method };
 }
+/** Whether each share of this person takes such a proof. One can take the passkey of Cloudflare and no other. */
+export const takesProof = (graph: Graph, member: MemberId, method: Method) =>
+  ![...reviewGraph(graph).wires].some(
+    ([id, wire]) =>
+      leavesOf(graph, wire.who).has(member) &&
+      combinedRequirements(graph, id)?.some(
+        (row) => row.kind === "verification" && !row.methods.includes(methods[method]),
+      ),
+  );
 
 /**
  * A call of a person that needs a passkey, from a program that has none. The person verifies on a device of theirs, and
@@ -1534,7 +1544,7 @@ async function verifyFirst(
   if (!gated?.id || !proof) return refusal;
   storage.transactionSync(() => gated.use(now));
   command?.startAnew();
-  return run({ ...caller, passkey: true, passkeyAt: proof.at, lately: true });
+  return run({ ...caller, passkey: true, passkeyAt: proof.at, lately: proof.method });
 }
 
 async function dispatch(

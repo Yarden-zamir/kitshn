@@ -42,6 +42,7 @@ export interface Described {
   /** It changes the time of a Site: `timeRests` as the page was written. Each approver verifies for it. */
   time?: { readonly change: TimeChange; readonly rests: string };
 }
+export type Proved = Pick<Caller, "passkeyAt" | "lately">;
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
 export type Projection = {
   identity: Identity;
@@ -71,6 +72,8 @@ export type Projection = {
     /** Whoever was deleted and comes back is somebody else (`memberGeneration`). Missing: from an older kitshn. */
     generation?: string | null;
   };
+  /** The passkey of whoever asked, as it counted when they asked. It counts for this call alone, with their login. */
+  proved?: Proved;
   /** What a share by a call made, as the call answers it. */
   made?: object;
   /** The Job that the request started. */
