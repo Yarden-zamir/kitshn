@@ -2112,20 +2112,27 @@ scenario("a verified Pause gives an answer while Cloudflare hangs, and the map s
   await verify(await terminal("pause.set", { paused: true }));
   f.advance(2 * MINUTE);
   f.live.hangs = true;
-  // kitshn cannot count the verification now, so it says why, and never that it paused.
+  // kitshn cannot count the verification now, so it names the way that needs none, and never says that it paused.
   expect(await within(8000, terminal("pause.set", { paused: true }))).toMatchObject({
     ok: false,
-    error: { code: "offline", message: expect.stringMatching(/^kitshn can't reach Cloudflare/) },
+    error: { code: "refused", message: expect.stringMatching(/Do it in the map\.$/) },
   });
   expect(pauseModeOf(f.sql)).toBe("off");
-  // The verification stays, so nobody has to do it again.
-  f.live.hangs = false;
+  expect(await within(3000, f.op("pause.set", { paused: true }))).toMatchObject({ ok: true });
+});
+scenario("a verified Pause keeps its verification while Cloudflare does not answer", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  const { terminal, verify } = await devices(f);
+  await verify(await terminal("pause.set", { paused: true }));
+  f.advance(2 * MINUTE);
+  f.live.down = true;
+  expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: false });
+  expect(pauseModeOf(f.sql)).toBe("off");
+  f.live.down = false;
   f.advance(6000);
   expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: true });
-  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
-  f.live.hangs = true;
-  f.advance(MINUTE);
-  expect(await within(3000, f.op("pause.set", { paused: true }))).toMatchObject({ ok: true });
+  expect(pauseModeOf(f.sql)).toBe("pause");
 });
 scenario("nobody else resumes through the command line or MCP during a Pause", async (f) => {
   putWire(f.sql, { ...admin, needsPasskey: true });
