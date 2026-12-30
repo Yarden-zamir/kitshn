@@ -65,6 +65,7 @@ import { commit } from "./op.ts";
 import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import { seesTarget } from "./state.ts";
 import { syncZoneCards } from "./zones.ts";
+import { domainNeed } from "./domain-needs.ts";
 
 const ZONES = "publishing_zones";
 const VERIFIED = "storage_check";
@@ -86,7 +87,6 @@ export function runtimeZones(sql: SqlStorage): Zone[] {
 export const within = (host: string, name: string) => host === name || host.endsWith("." + name);
 /** The domains and the storage are those of its Cloudflare account, so the built-in card of the edge stands for them. */
 const onEdge = (op: string): Requirement => ({ ...cardTarget(PLACE_EDGE_ID), level: "control", op });
-export const domainNeed: Requirement = onEdge(ADD_OP);
 
 /** What still uses a domain. Only somebody who reads the whole map may see it. */
 function dependents(
@@ -236,6 +236,8 @@ type Facts = { readonly has: string } | { readonly zone: Zone } | { readonly pro
 export interface NewDomains {
   readonly zones: readonly Zone[];
   readonly problem: { readonly host: string; readonly why: PluginError } | null;
+  /** Each address whose domain kitshn cannot add yet. */
+  readonly without: readonly string[];
 }
 
 export class InfrastructureManager {
@@ -362,9 +364,11 @@ export class InfrastructureManager {
    */
   async missing(hostnames: readonly string[], caller: Asker, looks: boolean): Promise<NewDomains> {
     const installation = this.source.installation();
-    if (!installation) return { zones: [], problem: null };
+    if (!installation) return { zones: [], problem: null, without: [] };
     const names = this.names(installation.installed);
     const found = new Map<string, Zone>();
+    const without: string[] = [];
+    let problem: NewDomains["problem"] = null;
     for (const host of hostnames.map((each) => each.toLowerCase()))
       if (!isIncluded(host) && ![...names, ...found.keys()].some((name) => within(host, name))) {
         const zone = looks
@@ -372,9 +376,12 @@ export class InfrastructureManager {
           : new PluginError("refused", "kitshn did not look for it at Cloudflare.");
         if (!(zone instanceof PluginError)) found.set(zone.name, zone);
         else if (this.mayDo(caller, ADD_OP)) throw zone;
-        else return { zones: [...found.values()], problem: { host, why: zone } };
+        else {
+          problem ??= { host, why: zone };
+          without.push(host);
+        }
       }
-    return { zones: [...found.values()], problem: null };
+    return { zones: [...found.values()], problem, without };
   }
 
   /** Writes a checked domain with its card, inside the transaction of the call. */
