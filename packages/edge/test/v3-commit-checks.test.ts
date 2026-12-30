@@ -445,6 +445,67 @@ describe("the check of a commit", () => {
     expect(github.said.at(-1)).toBe(says);
   });
 
+  it("names its commit in the Job, but only to somebody who may see the commits of the app", async () => {
+    const object = await seed();
+    await push(object, "main");
+    await tag(object);
+    await claim(object);
+    const viewer = (targetId: string, who = "bob") =>
+      inDb(object, (sql) =>
+        putWire(sql, wire(`see-${targetId}`, { who, targetKind: "card", targetId, level: "view" })),
+      );
+    await viewer("shop");
+    /** Every read that gives a person a Job. */
+    const seen = async (who: object) => {
+      const list = await op(object, who, "jobs.list", { cardId: "shop" });
+      const [job] = list.data!["jobs"] as { jobId: string; summary: string; builds?: object }[];
+      expect(job!.summary).toBe("release");
+      const one = await op(object, who, "jobs.get", { cardId: "shop", jobId: job!.jobId });
+      expect(one.data).toEqual(job);
+      const get = async (path: string) => {
+        const answer = await send(object, who, path);
+        expect(answer.status, path).toBe(200);
+        return (await answer.json()) as Record<string, unknown>;
+      };
+      const history = await get("/api/history");
+      const all = await get("/api/jobs");
+      const ofCard = await get("/api/jobs?cardId=shop");
+      const run = await get(`/api/jobs/run/${job!.jobId.replace(/_\d+$/, "")}`);
+      const health = await op(object, who, "diagnostics.read", { cardId: "shop", changes: false });
+      const jobsIn = (history["items"] as { kind: string; job: { builds?: object } }[]).filter(
+        ({ kind }) => kind === "job",
+      );
+      const rows = [all, ofCard].flatMap((each) => each["jobs"] as { builds?: object }[]);
+      expect([jobsIn.length, rows.length]).toEqual([1, 2]);
+      for (const each of [...jobsIn.map((item) => item.job), ...rows])
+        expect(each.builds).toEqual(job!.builds);
+      expect((health.data!["jobs"] as object[]).length).toBe(1);
+      const reads = { list, one, jobsIn, all, ofCard, run, jobs: health.data!["jobs"] };
+      for (const [name, read] of Object.entries(reads)) {
+        const text = JSON.stringify(read);
+        // Only `builds` says it, and nobody reads the ID of the repository in a Job.
+        if (job!.builds === undefined) expect(text, name).not.toMatch(new RegExp(`${SHA}|"v1"|builds`));
+        expect(text, name).not.toMatch(/repoId|"777"/);
+      }
+      return job!.builds;
+    };
+    const builds = { sha: SHA, tag: "v1" };
+    // The card has a link to the repository, so its viewers see the commits.
+    expect([await seen(ana), await seen(bob)]).toEqual([builds, builds]);
+    await inDb(object, (sql) => putCard(sql, card("shop", { roomId: "team" })));
+    expect([await seen(ana), await seen(bob)]).toEqual([builds, undefined]);
+    // Whoever sees a card of the repository sees them there anyway.
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("code", { roomId: "team", capabilities: { repo: { repo: "acme/shop", repoId: "777" } } }),
+      ),
+    );
+    expect(await seen(bob)).toBeUndefined();
+    await viewer("code");
+    expect(await seen(bob)).toEqual(builds);
+  });
+
   it("says that the machine still gets the code, and why it gave the run back, also in the Job", async () => {
     const object = await seed();
     await tag(object);

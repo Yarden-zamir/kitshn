@@ -284,7 +284,7 @@ async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
   if (shot === "gated") {
     const studio = await openCard(page, "studio");
     await studio
-      .getByRole("listitem", { name: "exec.run succeeded" })
+      .getByRole("listitem", { name: /command succeeded$/ })
       .getByRole("button", { name: "Output" })
       .click();
     const output = studio.getByRole("region", { name: /^Output of/ });
@@ -323,7 +323,7 @@ async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
     await panel.getByRole("region", { name: "Logs of riffle" }).scrollIntoViewIfNeeded();
   } else {
     await panel
-      .getByRole("listitem", { name: "exec.run failed" })
+      .getByRole("listitem", { name: /command failed$/ })
       .getByRole("button", { name: "Output" })
       .click();
     const output = panel.getByRole("region", { name: /^Output of/ });

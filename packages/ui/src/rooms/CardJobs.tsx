@@ -47,6 +47,8 @@ import {
   hasOutput,
   isActiveJob,
   jobGate,
+  jobTitle,
+  jobWord,
   outputOp,
   spoolStream,
   type JobsSource,
@@ -744,6 +746,8 @@ function JobRow({
   // `stopping`: kitshn took the stop. It shows only while the Job is still active in the list.
   const [outcome, setOutcome] = useState<Outcome | "stopping" | null>(null);
   const exit = exitText(job);
+  const name = jobTitle(job);
+  const shows = open === job.jobId;
   const stop = async (passkey: boolean, intent: string | undefined) => {
     try {
       const result = await source.stop(card.id, job.jobId, { passkey, intent });
@@ -765,29 +769,31 @@ function JobRow({
     outcome !== "stopping" ? outcome : live ? { text: "Stopping the Job.", askId: null } : null;
   const canOpen =
     hasOutput(job) &&
-    open !== job.jobId &&
-    jobGate(graph, viewer, card, job, outputOp(job), now, gateOptions).kind !== "deny";
+    (shows || jobGate(graph, viewer, card, job, outputOp(job), now, gateOptions).kind !== "deny");
   const stopGate = jobGate(graph, viewer, card, job, "jobs.stop", now, gateOptions);
   const canStopIt = canStop(job) && stopGate.kind !== "deny";
   return (
-    <li className="ops-item ops-item-wide" aria-label={`${job.kind} ${job.state}`}>
+    <li
+      className="ops-item ops-item-wide"
+      aria-label={[jobTitle(job), jobWord(job), job.state].filter(Boolean).join(" ")}
+    >
       <div className="ops-item-main">
         <span className="card-panel-row">
-          <Tag tone={activityTone(job)}>{`${job.kind} · ${job.state}`}</Tag>
+          <Tag tone={activityTone(job)}>{`${jobWord(job)} · ${job.state}`}</Tag>
           {exit !== null && <Tag tone={job.state === "succeeded" ? "green" : "coral"}>{exit}</Tag>}
           <ProblemMark issue={jobIssue(graph, { ...job, cardId: card.id }, job.endedAt ?? job.createdAt)} />
         </span>
+        {name !== null && <span className="mono card-ops-wrap">{name}</span>}
         <span className="muted ops-meta">
           {when(job.createdAt)} · {memberName(graph, job.caller, job.callerName)}
         </span>
-        {job.summary !== null && <span className="ops-meta mono card-ops-wrap">{job.summary}</span>}
         {saysLost(job) && <span className="ops-meta card-ops-wrap">{LOST_TEXT}</span>}
       </div>
       {(canOpen || canStopIt) && (
         <div className="card-panel-row">
           {canOpen && (
-            <Button size="sm" onClick={() => onOpen(job.jobId)}>
-              {outputOp(job) === "jobs.attach" ? "Attach" : "Output"}
+            <Button size="sm" onClick={() => onOpen(shows ? null : job.jobId)}>
+              {shows ? "Hide output" : outputOp(job) === "jobs.attach" ? "Attach" : "Output"}
             </Button>
           )}
           {canStopIt && (
@@ -829,12 +835,18 @@ export function JobOutput({
   readonly linked?: boolean;
   readonly onClose: () => void;
 }) {
+  const name = (job && jobTitle(job)) ?? jobId;
   const place = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // Only the panel: `scrollIntoView` would move the whole map under it.
-    const panel = linked ? place.current?.closest(".panel-body") : null;
-    if (panel)
-      panel.scrollTop += place.current!.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+    const panel = place.current?.closest(".panel-body");
+    if (!panel) return;
+    const [box, view] = [place.current!, panel].map((each) => each.getBoundingClientRect()) as [
+      DOMRect,
+      DOMRect,
+    ];
+    // Whoever opens it wants to read it. On a phone, only its head would show below the Jobs.
+    if (linked || box.top < view.top || box.bottom > view.bottom) panel.scrollTop += box.top - view.top;
   }, [linked]);
   const [streams] = useState(() => {
     const streamOf = (opts: Parameters<JobsSource["attach"]>[3]): StreamSource =>
@@ -851,7 +863,7 @@ export function JobOutput({
     <div className="job-output" ref={place}>
       <div className="card-panel-row">
         <span className="label">Output</span>
-        <span className="mono clip grow">{job?.summary ?? jobId}</span>
+        <span className="mono clip grow">{name}</span>
         <Button size="sm" onClick={onClose}>
           Close
         </Button>
@@ -861,7 +873,7 @@ export function JobOutput({
         passkeySource={streams.passkey}
         askSource={streams.ask}
         gate={gate}
-        label={`Output of ${job?.summary ?? jobId}`}
+        label={`Output of ${name}`}
         startLabel="Open the output"
         againLabel={null}
       />
