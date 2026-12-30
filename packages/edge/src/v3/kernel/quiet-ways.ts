@@ -10,7 +10,6 @@ import {
   isActive,
   KITSHN_ROOM_ID,
   mayDo,
-  type MemberId,
   PRIVATE_ROOM_ID,
   type QuietWay,
   type Requirement,
@@ -117,7 +116,7 @@ export function quietWays(
     const unique = [
       ...new Map(all.map((wire) => [targetKey(asTarget(wire)) + JSON.stringify(wire.ops), wire])).values(),
     ];
-    const key = JSON.stringify(unique.map(({ wireId: _, ...wire }) => wire));
+    const key = JSON.stringify(unique.map(({ wireId: _wireId, ...wire }) => wire));
     if (all.length < wires.length || seen.has(key) || !unique.every(mayShare)) return [];
     seen.add(key);
     return [{ says: unique.map((wire) => says(graph, wire)), wires: unique }];

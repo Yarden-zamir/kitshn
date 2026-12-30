@@ -26,7 +26,10 @@
     },
     {
       "files": ["**/*.generated.ts"],
-      "rules": { "typescript/no-redundant-type-constituents": "off" }
+      "rules": {
+        "typescript/no-duplicate-type-constituents": "off",
+        "typescript/no-redundant-type-constituents": "off"
+      }
     },
     {
       "files": ["packages/ui/src/**/*.tsx"],

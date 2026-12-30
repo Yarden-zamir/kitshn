@@ -223,7 +223,7 @@ describe("do not ask again", () => {
     await waitFor(() => expect(heard.said).toBe(true));
     // The person shares it, not the view.
     expect(headers(fetch, 0).has(VIEW_HEADER)).toBe(false);
-    expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toMatchObject({
+    expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string)).toMatchObject({
       who: MACHINES,
       asks: null,
       ops: ["compose.restart"],
