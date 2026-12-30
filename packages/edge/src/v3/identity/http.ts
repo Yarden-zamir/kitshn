@@ -368,6 +368,11 @@ async function answer(
   // The page sends its proof and the answer in one call. What Cloudflare says about a passkey names no challenge: that
   // only tied the calls of one login together, and here there is one.
   const together = path === "answer";
+  // A passkey for another request of this person can count here too, since their page read the Inbox.
+  if (together && response.action !== "verify" && actions.answerRequirements(response)?.length === 0) {
+    await record();
+    return json(accepted);
+  }
   const nonce =
     together && keyId === null
       ? actions.issueProof(response, "access", requirement).nonce

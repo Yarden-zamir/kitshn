@@ -2,7 +2,8 @@ import type { RequestView } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { NotSent, RequestInbox, type RequestSource } from "./RequestInbox.tsx";
+import { NotSent } from "./identity.ts";
+import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 
 it("names no button that is gone, when another approver left out the shares meanwhile", async () => {
   const row = { kind: "approval" as const, validUntil: null };

@@ -169,6 +169,7 @@ const PHONE: BrowserContextOptions = {
   isMobile: true,
   hasTouch: true,
 };
+const NEEDS = [{ id: "fresh", methods: ["access-passkey"] }];
 const browser = await chromium.launch();
 
 async function open(
@@ -243,20 +244,29 @@ async function open(
       case "ready":
         return json({});
       case "inbox": {
-        const { opened } = body();
-        const live = world.requests.filter((item) => item.state === "pending" || item.id === opened);
-        return json({ ...person, person, requests: live, devices: [], moves: {} });
+        const { opened = [] } = body() as { opened?: string[] };
+        const live = world.requests.filter((item) => item.state === "pending" || opened.includes(item.id));
+        const needs = live.flatMap(({ id, rows }) =>
+          rows.flatMap(({ id: rowId, nonce, actions }) =>
+            nonce !== null && unproved(nonce)
+              ? actions.map((action) => ({ requestId: id, rowId, action, requirements: NEEDS }))
+              : [],
+          ),
+        );
+        return json({ ...person, person, requests: live, devices: [], moves: {}, needs });
       }
       case "requirements": {
         const { nonce } = body().response;
-        return json({ requirements: unproved(nonce) ? [{ id: "fresh", methods: ["access-passkey"] }] : [] });
+        return json({ requirements: unproved(nonce) ? NEEDS : [] });
       }
       case "challenge":
         return json({ purpose: body().purpose, nonce: "n".repeat(43), expires: Date.now() + MINUTE });
+      case "answer":
       case "respond": {
         const { requestId, nonce, action } = body().response;
         if (passkey) world.proved.add(nonce);
-        else if (world.errors > 0) {
+        if (passkey && call === "respond") return json({ accepted: true });
+        if (world.errors > 0) {
           world.errors -= 1;
           return json({}, 500);
         } else if (unproved(nonce)) {
@@ -529,59 +539,52 @@ const TRIP_MS = 300;
 const waits: Record<string, Record<string, number>> = {};
 if (!args.shots)
   for (const count of [1, 3])
-    for (const passkey of [false, true])
-      for (const again of passkey ? [false, true] : [false]) {
-        const name = `${count} waiting${passkey ? ", with a passkey" : ""}${again ? ", the second time" : ""}`;
-        await open(
-          "/",
-          [requestOf("deploy", "r0", passkey), ...several(3).slice(1, count)],
-          async (page, world) => {
-            await ready(page);
-            // A browser that proved a passkey before knows that it likely has to again.
-            if (again) await page.evaluate(() => localStorage.setItem("kitshn:passkey-way", "access"));
-            await inbox(page).click();
-            const approve = page.getByRole("button", { name: /^Approve/ }).first();
-            await approve.elementHandle().then((element) => element!.waitForElementState("enabled"));
-            await page.waitForTimeout(300);
-            world.delay = TRIP_MS;
-            world.trips.length = 0;
-            const pressed = Date.now();
-            await approve.click();
-            // Each frame, because a locator looks only every half second.
-            await page.waitForFunction(
-              () =>
-                /(You|Everybody) approved/.test(
-                  document.querySelector(".decision-outcome")?.textContent ?? "",
-                ),
-              null,
-              { polling: "raf", timeout: 15_000 },
-            );
-            const said = Date.now();
-            const before = world.trips.filter(({ to }) => to <= said);
-            await page.waitForTimeout(8 * TRIP_MS);
-            const reads = world.trips.filter(({ call }) => call === "inbox");
-            const together = Math.max(
-              0,
-              ...reads.map(
-                ({ from }) => reads.filter((other) => other.from <= from && other.to > from).length,
-              ),
-            );
-            waits[name] = {
-              "calls in a row": inARow(before),
-              "until Approved (ms)": said - pressed,
-              "reads of the Inbox": reads.length,
-              "at the same moment": together,
-            };
-            if (args.measure)
-              console.log(name, world.trips.map(({ call, from }) => `${call} ${from - pressed}`).join(", "));
-          },
-        );
-      }
+    for (const passkey of [false, true]) {
+      const name = `${count} waiting${passkey ? ", with a passkey" : ""}`;
+      await open(
+        "/",
+        [requestOf("deploy", "r0", passkey), ...several(3).slice(1, count)],
+        async (page, world) => {
+          await ready(page);
+          await inbox(page).click();
+          const approve = page.getByRole("button", { name: /^Approve/ }).first();
+          await approve.elementHandle().then((element) => element!.waitForElementState("enabled"));
+          await page.waitForTimeout(300);
+          world.delay = TRIP_MS;
+          world.trips.length = 0;
+          const pressed = Date.now();
+          await approve.click();
+          // Each frame, because a locator looks only every half second.
+          await page.waitForFunction(
+            () =>
+              /(You|Everybody) approved/.test(document.querySelector(".decision-outcome")?.textContent ?? ""),
+            null,
+            { polling: "raf", timeout: 15_000 },
+          );
+          const said = Date.now();
+          const before = world.trips.filter(({ to }) => to <= said);
+          await page.waitForTimeout(8 * TRIP_MS);
+          const reads = world.trips.filter(({ call }) => call === "inbox");
+          const together = Math.max(
+            0,
+            ...reads.map(({ from }) => reads.filter((other) => other.from <= from && other.to > from).length),
+          );
+          waits[name] = {
+            "calls in a row": inARow(before),
+            "until Approved (ms)": said - pressed,
+            "reads of the Inbox": reads.length,
+            "at the same moment": together,
+          };
+          if (args.measure)
+            console.log(name, world.trips.map(({ call, from }) => `${call} ${from - pressed}`).join(", "));
+        },
+      );
+    }
 console.table(waits);
 if (!args.measure)
   for (const [name, row] of Object.entries(waits)) {
-    // The answer. With a passkey also: what it needs, the window, the challenge and the proof.
-    const most = !name.includes("passkey") ? 1 : name.includes("second") ? 5 : 6;
+    // The answer, and with a passkey its proof in the same call.
+    const most = 1;
     assert.ok(row["calls in a row"]! <= most, `${name}: no more than ${most} calls one after the other`);
     assert.ok(
       row["reads of the Inbox"]! <= 2,

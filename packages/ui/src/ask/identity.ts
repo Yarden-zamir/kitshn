@@ -146,6 +146,12 @@ export function refusedIn(body: unknown) {
 }
 /** The login itself no longer counts, so whether an earlier send arrived stays open. */
 export class SignedOut extends Refusal {}
+/** The answer never left this page, such as when somebody closes the window of the passkey. */
+export class NotSent extends Error {
+  constructor(cause?: unknown) {
+    super("Nothing was sent. Press again to answer.", { cause });
+  }
+}
 /** What a view says about an error: the reason of kitshn, or its own text while the result is unknown. */
 export function reasonFor(error: unknown, unknown: string) {
   // The native side of Kitshn Desktop throws its text for a person as it is.
@@ -194,7 +200,27 @@ export async function passkeyLogin(signal: AbortSignal) {
   check(ready.ok && !ready.redirected);
 }
 
-type Queue = Awaited<ReturnType<Identity["inbox"]>>;
+type Queue = Awaited<ReturnType<Identity["read"]>>;
+/** kitshn takes no more of them in one read. */
+const OPENED_MAX = 50;
+/** What the answer of this person to a request has to prove first. */
+interface Need {
+  readonly requestId: string;
+  readonly rowId: string;
+  readonly action: string;
+  readonly requirements: readonly unknown[];
+}
+const needs = (value: unknown): readonly Need[] =>
+  Array.isArray(value)
+    ? value.filter(
+        (need: unknown): need is Need =>
+          isRecord(need) &&
+          string(need.requestId) &&
+          string(need.rowId) &&
+          string(need.action) &&
+          Array.isArray(need.requirements),
+      )
+    : [];
 
 export class Identity {
   readonly account: Person;
@@ -318,24 +344,9 @@ export class Identity {
     if (opened) this.next.opened.add(opened);
     return this.next.result;
   };
-  /** The requests of the last read that were over, so the next one names them at once. */
-  private closed = new Set<string>();
-  private async read(opened: ReadonlySet<string>): Promise<Queue> {
-    // A read names one that may be over. Only several of them need more than one read.
-    const named = [...opened].find((id) => this.closed.has(id)) ?? [...opened][0];
-    let queue = await this.inbox(named);
-    for (const id of opened) {
-      if (id === named || queue.requests.some((item) => item.id === id)) continue;
-      const { requests } = await this.inbox(id);
-      const over = requests.filter((item) => item.id === id);
-      queue = { ...queue, requests: [...queue.requests, ...over] };
-    }
-    const waits = new Set(queue.requests.flatMap(({ id, state }) => (state === "pending" ? [id] : [])));
-    this.closed = new Set([...opened].filter((id) => !waits.has(id)));
-    return queue;
-  }
-  private async inbox(opened: string | undefined) {
-    const data = await this.send("inbox", opened ? { opened } : {}, this.lifetime.signal);
+  private async read(opened: ReadonlySet<string>) {
+    const body = opened.size > 0 ? { opened: [...opened].slice(-OPENED_MAX) } : {};
+    const data = await this.send("inbox", body, this.lifetime.signal);
     this.assertAccount(data);
     const { origin, installation, member } = this.account;
     check(data.origin === origin && data.installation === installation && data.member === member);
@@ -354,6 +365,7 @@ export class Identity {
       devices: list,
       /** Where the card or Folder of a request goes, by the request. An older kitshn sends none. */
       moves: isRecord(moves) ? moves : {},
+      needs: needs(data.needs),
     };
   }
   async challenge(purpose: string, response: RequestResponse | null, extra: object, signal: AbortSignal) {

@@ -1,5 +1,8 @@
 import { base64url, type RequestResponse, unbase64url } from "@kitshn/core/client";
-import { check, type Identity, passkeyLogin } from "./identity.ts";
+import { check, type Identity, NotSent, passkeyLogin } from "./identity.ts";
+
+/** A person needs about this long to touch their key. With less time left, a new challenge is worth its trip. */
+const SIGN_MS = 20_000;
 
 async function digest(value: string[]) {
   return new Uint8Array(
@@ -45,20 +48,39 @@ export async function enroll(client: Identity, signal: AbortSignal) {
   check(response.keyId === (await keyId(credential)));
 }
 
-export async function prove(
+export type Proving = { readonly purpose: string; readonly requirement?: string };
+export type Challenge = Awaited<ReturnType<Identity["challenge"]>>;
+/** The person proves it is them, and the same call gives their answer. `NotSent`: nothing went out. */
+export async function answerProved(
   client: Identity,
   response: RequestResponse,
   signal: AbortSignal,
-  { purpose, requirement }: { purpose: string; requirement?: string },
+  proving: Proving,
+  /** One that was fetched as the request came on screen. */
+  early?: Challenge | null,
 ) {
-  const extra = requirement ? { requirement } : {};
-  const { nonce, expires } = await client.challenge(purpose, response, extra, signal);
-  const body = { nonce, purpose, response, ...extra };
-  if (purpose === "access") {
-    check((await client.send("respond", body, signal, true)).accepted === true);
-    return;
-  }
+  const body = { response, ...proving };
+  if (proving.purpose === "access")
+    return check((await client.send("answer", body, signal, true)).accepted === true);
+  const signed = await sign(client, response, signal, proving, early).catch((error: unknown) => {
+    throw new NotSent(error);
+  });
+  check((await client.send("answer", { ...body, ...signed }, signal)).accepted === true);
+}
+
+/** A key of this browser signs the challenge of kitshn, so this has to exist before. */
+async function sign(
+  client: Identity,
+  response: RequestResponse,
+  signal: AbortSignal,
+  { purpose, ...extra }: Proving,
+  early?: Challenge | null,
+) {
   check(supportsBrowserKey());
+  const { nonce, expires } =
+    early && early.expires > Date.now() + SIGN_MS
+      ? early
+      : await client.challenge(purpose, response, extra, signal);
   const credential = await navigator.credentials.get({
     signal,
     publicKey: {
@@ -73,7 +95,5 @@ export async function prove(
       purpose === "key:" + (await keyId(credential)) &&
       Date.now() < expires,
   );
-  check(
-    (await client.send("respond", { ...body, credential: credential.toJSON() }, signal)).accepted === true,
-  );
+  return { nonce, credential: credential.toJSON() };
 }

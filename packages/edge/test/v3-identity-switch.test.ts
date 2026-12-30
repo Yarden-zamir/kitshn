@@ -1669,13 +1669,21 @@ describe("a yes that rests on a passkey, while Cloudflare does not answer", () =
     await call();
     expect(name()).toBe("Garden");
   });
-  scenario("a setting that Cloudflare names as changed ends it", async (f) => {
-    const { state, back } = await approved(f, ["sam", "owner"]);
-    expect(await state()).toBe("pending");
-    f.live.mfa = { amr_matching_enabled: true, amr_session_duration: "24h" };
-    back();
-    expect(await state()).toBe("stale");
-  });
+  for (const first of ["a read", "the last yes"])
+    scenario(`a setting that Cloudflare names as changed ends it, and ${first} comes first`, async (f) => {
+      const { answer, state, back, call, name } = await approved(f, ["sam", "owner"]);
+      const [row] = (await f.view("owner", answer.askId))!.rows.filter(({ nonce }) => nonce !== null);
+      const response = { requestId: answer.askId, rowId: row!.id, nonce: row!.nonce, action: "approve" };
+      expect(await state()).toBe("pending");
+      f.live.mfa = { amr_matching_enabled: true, amr_session_duration: "24h" };
+      back();
+      // A read waits for no look at Cloudflare, so only the next one knows. An answer waits, and does not go through.
+      if (first === "a read") await vi.waitFor(async () => expect(await state()).toBe("stale"));
+      else expect((await f.identity("owner", "/api/identity/respond", { response })).status).toBe(409);
+      expect(await state()).toBe("stale");
+      await call();
+      expect(name()).toBe("Garden");
+    });
 });
 
 scenario("a changed passkey policy ends the start, and an outage only delays it", async (f) => {
