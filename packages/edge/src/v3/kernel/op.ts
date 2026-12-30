@@ -2121,7 +2121,7 @@ async function run(
   const viewSays: Inputs = (_names, _titled, sees) =>
     viewAsked ? viewLines(reviewGraph(graph), viewAsked, sees, now) : [];
   const inputs: Inputs | undefined = pageDraft
-    ? (...reads) => [...pageFiles(pageDraft.files, viewAsked !== undefined), ...viewSays(...reads)]
+    ? (...reads) => [...pageFiles(pageDraft.files, viewAsked !== null), ...viewSays(...reads)]
     : call.op === "machine.join"
       ? // Its title says the inputs.
         (names, _titled, sees) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, sees, now)
