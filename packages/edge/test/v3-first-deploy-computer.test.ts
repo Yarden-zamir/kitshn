@@ -236,9 +236,11 @@ describe("from a computer", () => {
     scenario("one yes gives the card and takes it from Cloudflare, where the recipe says so", async (f) => {
       made(f, {});
       const { askId } = await run(f, 1, lan);
-      expect(await text(f, askId)).toContain(
+      const page = await text(f, askId);
+      expect(page).toContain(
         "After a yes, only its own network reaches it, as the recipe says. Cloudflare stops serving it.",
       );
+      expect(page).toMatch(/Approve once: .* The change to the network of its machine stays\./);
       expect(workload(f, "home")["ingress"]).toBeUndefined();
       expect(await f.approve("owner", askId)).toEqual({ accepted: true });
       expect((await run(f, 1, lan)).data).toMatchObject({ cardId: "home", created: false, ingress: "lan" });
@@ -485,7 +487,10 @@ describe("the first run of the repository", () => {
     scenario("another repository has the older one", async (f) => {
       start(f);
       older(f, { repoId: "555" });
-      expect(await says(f)).toContain("does not use it, because another repository has it.");
+      const page = await says(f);
+      expect(page).toContain("does not use it, because another repository has it.");
+      // Two repositories must not deploy to one card.
+      expect(page).not.toContain("share its control");
     });
 
     scenario("the older one runs where a new one could not go", async (f) => {

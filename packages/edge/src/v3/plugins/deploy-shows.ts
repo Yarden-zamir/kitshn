@@ -245,9 +245,9 @@ export function notUsedLine(
     all.length > 1
       ? [said`them`, said`one of them`, said`These cards name ${repo} already: ${all}`]
       : [said`it`, said`it`, said`The card ${all[0]!} names ${repo} already`];
-  // The recipe cannot go to an app of another kind.
+  // The recipe cannot go to an app of another kind, and two repositories must not deploy to one card.
   const instead =
-    why === "kind"
+    why === "kind" || why === "repository"
       ? said``
       : said` To use ${one} instead, share its control with ${repo} and name it with card in the recipe.`;
   return line.change(said`${which}. kitshn does not use ${them}, ${NOT_USED[why]}.${instead}`.text);
@@ -315,7 +315,7 @@ export function givenCardLines(
       : []),
     ...keepsLines({ ...card, several: false, builds: null }, names),
     onceSays(
-      said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card`
+      said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card${network.joins ? said`. The change to the network of its machine stays` : said``}`
         .text,
     ),
     line.choice(
