@@ -210,6 +210,54 @@ describe("a call from outside", () => {
     expect(got).toMatchObject([{ from: { id: "owner", name: "An event" } }]);
   });
 
+  scenario(
+    "opens something for the button of an app, with the shares of both, and names the app",
+    async (f) => {
+      agent(f, null);
+      const got = await pageOf(f, "jo");
+      const press = (grantedBy = "owner") =>
+        f.as(
+          {
+            memberId: "jo",
+            siteButton: { cardId: SCREEN, grantedBy },
+            pressed: { site: "site", button: "show" },
+          },
+          "screen.open",
+          open,
+        ) as unknown as Promise<Opened>;
+      // A script of the app can press it, so being the person is not enough here.
+      f.sql.exec("DELETE FROM wires WHERE who='jo'");
+      const share = {
+        targetKind: "card",
+        who: "jo",
+        ops: null,
+        asks: null,
+        needsPasskey: false,
+        endsAt: null,
+      };
+      putWire(f.sql, { ...share, id: "jo-sees", targetId: "site", level: "view" } as never);
+      expect((await press()).data).toBeUndefined();
+      putWire(f.sql, { ...share, id: "jo-uses", targetId: SCREEN, level: "use" } as never);
+      expect(await press("kim")).toMatchObject({ ok: false });
+      expect(got).toHaveLength(0);
+      const pressed = await press();
+      expect(pressed, JSON.stringify(pressed)).toMatchObject({ ok: true, data: { result: "opened" } });
+      expect(got).toMatchObject([{ from: { id: "site", name: "site" }, asks: null }]);
+      f.shareAll([
+        {
+          id: "jo-uses",
+          targetKind: "card",
+          targetId: SCREEN,
+          who: "jo",
+          level: "use",
+          requirements: [{ kind: "page" }],
+        },
+      ]);
+      await press();
+      expect(got[1]?.asks).not.toBeNull();
+    },
+  );
+
   scenario("reaches somebody else, or every page of the Screen, only with control", async (f) => {
     agent(f);
     const mine = await pageOf(f, "owner");

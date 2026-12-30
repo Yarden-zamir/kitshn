@@ -24,6 +24,7 @@ import {
   type Target,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import { cardTitle } from "../kernel/graph.ts";
 import type { ScreenPage, ScreenPages } from "../kernel/screen-pages.ts";
 import { callOp, CardIdSchema, type Need, type OpContext, type Plugin, PluginError } from "./contract.ts";
 
@@ -109,6 +110,18 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
       throw missing(`member ${open.memberId}`);
   }
 
+  /** Who opens it, for the line on the page of `person`, and whom **Pause** there stops. */
+  function fromOf({ memberId, cause, pressed }: OpContext["caller"], person: MemberId) {
+    // The button of a Site runs as whoever pressed it, who would read their own name and pause themselves.
+    if (pressed) {
+      const site = config.graph().cards.get(pressed.site);
+      const seen = site && config.seesTarget(person, cardTarget(pressed.site));
+      return { id: pressed.site as string as MemberId, name: seen ? cardTitle(site) : "An app" };
+    }
+    // An event runs as its subscriber, who would read their own name too.
+    return { id: memberId, name: cause ? "An event" : config.nameOf(memberId) };
+  }
+
   async function show(
     { caller, asksAtPage }: Pick<OpContext, "caller" | "asksAtPage">,
     { person, device, inFront, ...page }: ScreenPage,
@@ -116,8 +129,7 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
     does: ScreenDoes,
     need: Need & { readonly op: string },
   ): Promise<Answer> {
-    // An event runs as its subscriber, who would read their own name.
-    const from = { id: caller.memberId, name: caller.cause ? "An event" : config.nameOf(caller.memberId) };
+    const from = fromOf(caller, person);
     const asks = asksAtPage ? { quiet: config.quiet(person, caller.memberId, need) } : null;
     const outcome = (await config.pages.do(
       { person, device, inFront, ...page },

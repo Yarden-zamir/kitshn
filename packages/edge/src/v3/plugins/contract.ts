@@ -182,6 +182,8 @@ export interface PluginCaller {
   readonly signIn?: string;
   /** `Caller.from` */
   readonly from?: "browser" | "button";
+  /** `Caller.pressed` */
+  readonly pressed?: { readonly site: CardId; readonly button: string };
   /** `Caller.unnamed` */
   readonly unnamed?: string;
   readonly preview: boolean;

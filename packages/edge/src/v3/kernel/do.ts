@@ -398,7 +398,6 @@ import {
   inboundStore,
   opButtonInput,
   opButtonOpProblem,
-  opHandlerProblem,
   secretsEqual,
   type ActiveConfig,
   rowShapes,
@@ -1988,7 +1987,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // delivery at `depth + 1` and the loop guard sees the chain (K-2106). A subscription stored before a rule change
       // must not run an op that an op handler may no longer run.
       const outcome: Outcome =
-        opHandlerProblem(run.op) === null
+        opButtonOpProblem(run.op) === null
           ? await this.runOpHandler(
               leased.sub.owner,
               run.op,

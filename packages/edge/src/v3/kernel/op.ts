@@ -3877,7 +3877,8 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
-  if (op.ownPage && isPerson(loadGraph(storage.sql), caller.memberId)) {
+  // A script of the Site can press its button too, so that needs the shares of whoever presses and of who set it up.
+  if (op.ownPage && !caller.siteButton && isPerson(loadGraph(storage.sql), caller.memberId)) {
     if (caller.view) throw refused({ reason: "view-asks-its-page", op: name });
     call = { ...call, requirements: [] };
   }
@@ -3990,6 +3991,7 @@ const pluginCaller = (
   ...(caller.login === undefined ? {} : { login: caller.login }),
   ...(caller.signIn === undefined ? {} : { signIn: caller.signIn }),
   ...(caller.unnamed === undefined ? {} : { unnamed: caller.unnamed }),
+  ...(caller.pressed ? { pressed: caller.pressed } : {}),
   ...(caller.siteButton ? { from: "button" as const } : caller.from ? { from: caller.from } : {}),
   preview: caller.preview,
   passkey: caller.passkey,
