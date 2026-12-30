@@ -757,7 +757,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     const old = planOf(move);
     const plan = { ...old, requirements: removalNeeds(card, old.retire!, old.placeId) };
     const own = started(caller, move, plan, graph);
-    if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now))) return true;
+    const { combinedId } = old;
+    const stands = () => !combinedId || config.combined?.()?.approversStay(combinedId, now) === true;
+    if (own && passes(() => approved(caller, { ...move, current: 1 }, plan, graph, now)) && stands())
+      return true;
     const { memberId, passkey = false } = caller;
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: plan.requirements }, now);
     return (own || callerRepo(graph, memberId) === null) && rule.verdict === "run";

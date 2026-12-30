@@ -137,6 +137,8 @@ export interface OperationHooks {
   browser?: Kernel["browser"];
   /** For a call that runs and only takes access away: a Pause does not end its approvals. */
   goesOnPaused?: boolean;
+  /** The deploy of the request is live, so the app is not as it was before. A Pause ends nothing of it either. */
+  live?: boolean;
   /** Current Sessions authority digest, including the membership generation. Null disables device methods. */
   keyAuthority?(leaf: MemberId): string | null;
   /** Resolve only explicitly authorized provider Members for these exact parameters. */
@@ -389,7 +391,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         (!started && connectedAgain(loadGraph(s.sql), projection.review.spec) !== null) ||
         // It would start by itself, for a login that its person ended or for somebody else.
         (!started && saved?.start && startsForNobody(s.sql, id, origin.caller, saved.start.generation)) ||
-        (!paused && !hooks.goesOnPaused && pauseModeOf(s.sql) !== "off")
+        (!paused && !hooks.goesOnPaused && !hooks.live && pauseModeOf(s.sql) !== "off")
       )
         return null;
       const { spec, readers, app, lent = [] } = projection.review;
@@ -398,6 +400,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       // A deploy that started goes on, whatever became of the app since. So do the Actions that it brought.
       if (
         app &&
+        !hooks.live &&
         !saved?.stands &&
         appState(s.sql, scope.cards.get(app.cardId)) !== app.before &&
         !(bindsOf(op).untilStart && hasStart(s.sql, id))
@@ -1203,6 +1206,13 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     if (own?.part) return hooks.enabled() && requests().parts(id, partsIn(used, [own]), at)[0]!.part !== null;
     return requestMaintenance(sessions, operationKernel({ ...hooks, goesOnPaused })).holds(id, at);
   };
+  /** Whether whoever approved a deploy that is live could approve it still. Only they may delete what it left. */
+  const approversStay = (id: string, at: number) => {
+    const used = operationReference(sessions.sql, id);
+    const needs = used?.review.spec.requirements;
+    const live = operationKernel({ ...hooks, live: true });
+    return needs !== undefined && requestMaintenance(sessions, live).couldStill(id, needs, at);
+  };
   const looks = (
     caller: Asking,
     cardId: string,
@@ -1394,6 +1404,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
       );
     },
     holds,
+    approversStay,
     /** What runs on this request and did not end, each with what it rests on now. `part: null`: on nothing any more. */
     parts(id: string, at: number) {
       const used = operationReference(sessions.sql, id);

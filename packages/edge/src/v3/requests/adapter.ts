@@ -237,8 +237,10 @@ class Authority implements RequestAuthority {
       answered,
     );
     if (!plan?.decision) return null;
-    if (plan.evaluate(reservations(plan, review), answerProofsForEligibility).verdict === "refuse")
-      return null;
+    const yes = reservations(plan, review);
+    // Somebody who said yes left kitshn since.
+    if ([...yes.values()].some((leaf) => !plan.actor(leaf))) return null;
+    if (plan.evaluate(yes, answerProofsForEligibility).verdict === "refuse") return null;
     return { digest: plan.ask.scopeDigest, paths: plan.ask.paths };
   }
   plan(review: Review) {
@@ -831,6 +833,8 @@ export function requestMaintenance(s: Sessions, kernel: Kernel) {
     },
     stale: (id: string) => requests.stale(id, s.now()),
     holds: (id: string, at = s.now()) => kernel.enabled() === true && requests.holds(id, at),
+    couldStill: (id: string, needs: Needs, at: number) =>
+      kernel.enabled() === true && requests.couldStill(id, needs, at),
     parts: <T extends { readonly needs: Needs; readonly part?: Part }>(
       id: string,
       all: readonly T[],
