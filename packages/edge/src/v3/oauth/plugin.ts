@@ -370,8 +370,6 @@ export function oauthPlugin(source: OAuthSource): Plugin {
                 ),
               ]
             : [line.final("Every connected app stops now.")],
-        // Whoever opens an address to the internet is a person who is there.
-        personPasskey: ({ enabled }) => enabled,
         async run({ caller, now }, { enabled }) {
           if (enabled && paused()) throw new PluginError("paused", "Resume kitshn first.");
           const by = caller.memberId;

@@ -244,7 +244,11 @@ type Row = Record<string, SqlValue>;
 export interface SiteSql {
   /** Runs one statement now and returns its rows. */
   all<T extends Row>(text: string, ...params: (string | number | null)[]): T[];
-  /** Runs one read and yields its rows one at a time, so a large answer can stop early. */
+  /**
+   * Runs one read and yields its rows one at a time. Read it to its end, and put a `LIMIT` into its text instead of a
+   * `break` into the loop: at Cloudflare a statement that stops half way stays open, and then SQLite drops no index.
+   * Only `runQuery` stops, because the text there is the one of an app.
+   */
   iterate(text: string, ...params: (string | number | null)[]): Iterable<Row>;
   /** Runs `body` in one transaction; a throw rolls it back and goes on to the caller. */
   transaction(body: () => void): void;
@@ -671,13 +675,19 @@ export class SiteData {
   /** Inspect existing rows one at a time before accepting a tighter collection policy. */
   checkShapes(shapes: Readonly<Record<string, RowShape>>): string | null {
     for (const [collection, shape] of Object.entries(shapes)) {
+      let found: string | null = null;
       for (const stored of this.sql.iterate("SELECT data_json FROM rows WHERE collection = ?", collection)) {
+        if (found !== null) continue;
         const data = stored["data_json"];
-        if (typeof data !== "string") return `An existing row in ${collection} has no JSON text.`;
+        if (typeof data !== "string") {
+          found = `An existing row in ${collection} has no JSON text.`;
+          continue;
+        }
         const checked = rowData(JSON.parse(data), shape, Infinity);
-        const problem = "problem" in checked ? checked.problem : null;
-        if (problem) return `An existing row in ${collection} does not match. ${problem}`;
+        if ("problem" in checked)
+          found = `An existing row in ${collection} does not match. ${checked.problem}`;
       }
+      if (found !== null) return found;
     }
     return null;
   }
@@ -758,7 +768,8 @@ export class SiteData {
       : required === undefined
         ? "rows"
         : `rows INDEXED BY ${fieldIndex(required)}`;
-    ranges: for (const range of page.ranges) {
+    for (const range of page.ranges) {
+      if (more) break;
       const conditions = range.after ? [...where, range.after] : where;
       const records = this.sql.iterate(
         `SELECT * FROM ${source} WHERE ${conditions.join(" AND ")} ORDER BY ${range.orderBy} LIMIT ?`,
@@ -767,11 +778,12 @@ export class SiteData {
         query.limit + 1 - rows.length,
       );
       for (const item of records) {
+        if (more) continue;
         const record = item as RowRecord;
         const entryBytes = UTF8.encode(record.data_json).byteLength + 208;
         if (rows.length === query.limit || (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES)) {
           more = true;
-          break ranges;
+          continue;
         }
         pageBytes += entryBytes;
         rows.push(rowOf(record));
