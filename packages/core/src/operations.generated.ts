@@ -1451,7 +1451,7 @@ export type AdapterOperations = {
     readonly output: { readonly checkRunId: number; readonly url: string };
   };
   readonly "identity.set": {
-    readonly input: { readonly enabled: boolean; readonly acceptOffline?: globalThis.ReadonlyArray<string> };
+    readonly input: { readonly enabled: boolean; readonly confirm?: string };
     readonly output: {
       readonly state: "off" | "starting" | "on";
       readonly readyAt: number | null;
@@ -1467,14 +1467,14 @@ export type AdapterOperations = {
           | "paused"
           | "owner"
           | "approvers"
-          | "old-machines"
-          | "offline-machines";
+          | "old-machines";
         readonly message: string;
-        readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
+      readonly startNotes: globalThis.ReadonlyArray<string>;
       readonly moves: boolean;
       readonly movesAt: number | null;
       readonly offEnds: globalThis.ReadonlyArray<string>;
+      readonly offConfirm: string | null;
       readonly suspendedWires: number;
     };
   };
@@ -1495,14 +1495,14 @@ export type AdapterOperations = {
           | "paused"
           | "owner"
           | "approvers"
-          | "old-machines"
-          | "offline-machines";
+          | "old-machines";
         readonly message: string;
-        readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
+      readonly startNotes: globalThis.ReadonlyArray<string>;
       readonly moves: boolean;
       readonly movesAt: number | null;
       readonly offEnds: globalThis.ReadonlyArray<string>;
+      readonly offConfirm: string | null;
       readonly suspendedWires: number;
     };
   };

@@ -35,7 +35,7 @@ import { addChange, deleteMeta, getMeta, identityEnabled, putMeta } from "../db/
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
 import { sharesWithoutPerson } from "./approver-people.ts";
 import { holdsTopRoom, READ_MAP } from "./top-room.ts";
-import { accessOf } from "./asks.ts";
+import { accessOf, fingerprint } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
 import {
@@ -49,7 +49,6 @@ import {
 } from "./identity-move.ts";
 import { pauseModeOf } from "./op.ts";
 import { endRequests } from "./pause-end.ts";
-import { isPerson } from "./person-gate.ts";
 import { publicName } from "./shown-members.ts";
 
 /** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
@@ -101,13 +100,10 @@ const BLOCKER_CODES = [
   "owner",
   "approvers",
   "old-machines",
-  "offline-machines",
 ] as const;
 const Blocker = Schema.Struct({
   code: Schema.Literals(BLOCKER_CODES),
   message: Schema.String,
-  /** `offline-machines`: the card ids that `acceptOffline` takes. */
-  machines: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type Blocker = typeof Blocker.Type;
 
@@ -117,24 +113,35 @@ export interface IdentitySwitchSource {
   setup(): readonly Blocker[];
   /** Compares the live Access passkey policy with the one that identity needs. */
   passkeyPolicy(): Promise<Blocker | null>;
+  /** Keeps a copy, and fails when none reached the storage. null: this kitshn has no storage, and starts without one. */
+  readonly copy: (() => Promise<void>) | null;
   /** Whether the machine takes the new rules; null while it is not connected. */
   machine(placeId: CardId): boolean | null;
+  /** Whether it is offline, and may hold rules from a daemon that is too old to end them (`ConnectBridge.maybeOld`). */
+  maybeOld(placeId: CardId): boolean;
   /** Pushes the machine rules, tells the open tabs and sets the alarm. Runs after the commit. */
   changed(): Promise<void>;
 }
 
-const list = (names: readonly string[]) => names.join(", ");
+export const NO_COPY = "kitshn could not keep a copy of itself. Look at Settings, Copies.";
 
-function machines(source: IdentitySwitchSource) {
-  const old: string[] = [];
-  const offline: { readonly id: string; readonly title: string }[] = [];
-  for (const card of loadGraph(source.storage.sql).cards.values()) {
-    if (!isMachineCard(card)) continue;
-    const speaks = source.machine(card.id);
-    if (speaks === null) offline.push({ id: card.id, title: cardTitle(card) });
-    else if (!speaks) old.push(cardTitle(card));
-  }
-  return { old: old.sort(), offline: offline.sort((a, b) => a.title.localeCompare(b.title)) };
+const machinesWith = (source: IdentitySwitchSource, which: (id: CardId) => boolean): string[] =>
+  [...loadGraph(source.storage.sql).cards.values()]
+    .filter((card) => isMachineCard(card) && which(card.id))
+    .map(cardTitle)
+    .sort();
+/** The connected machines whose daemon is too old. An offline one stops nothing (`startNotes`). */
+const oldMachines = (source: IdentitySwitchSource) =>
+  machinesWith(source, (id) => source.machine(id) === false);
+/** What somebody should know before a start, and what stops nothing. */
+function startNotes(source: IdentitySwitchSource): string[] {
+  const names = machinesWith(source, (id) => source.maybeOld(id));
+  return names.length === 0
+    ? []
+    : [
+        said`These offline machines never connected with a current daemon: ${names}. One with a daemon from before 4.4 keeps its old rules until it connects again. Every other machine loses them while kitshn waits.`
+          .text,
+      ];
 }
 
 /** What stops a start or its completion and needs no request to Cloudflare. */
@@ -166,24 +173,12 @@ export function approverBlockers(sql: SqlStorage, now: number): Blocker[] {
   return [{ code: "approvers", message }];
 }
 
-/** An older daemon loses its rules when the drain starts. An offline one may keep them until it reconnects. */
-function machineBlockers(source: IdentitySwitchSource, acceptOffline: readonly string[] | null): Blocker[] {
-  const { old, offline: all } = machines(source);
-  const offline = acceptOffline === null ? [] : all.filter(({ id }) => !acceptOffline.includes(id));
-  return [
-    ...(old.length === 0
-      ? []
-      : [{ code: "old-machines", message: `Update these machines first: ${list(old)}.` } as const]),
-    ...(offline.length === 0
-      ? []
-      : [
-          {
-            code: "offline-machines",
-            message: `These machines are offline and may keep their current rules until they reconnect: ${list(offline.map(({ title }) => title))}.`,
-            machines: offline.map(({ id }) => id),
-          } as const,
-        ]),
-  ];
+/** An older daemon loses its rules when the drain starts. */
+function machineBlockers(source: IdentitySwitchSource): Blocker[] {
+  const old = oldMachines(source);
+  return old.length === 0
+    ? []
+    : [{ code: "old-machines", message: said`Update these machines first: ${old}.`.text }];
 }
 
 export async function identityStatus(source: IdentitySwitchSource, now: number) {
@@ -195,8 +190,10 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
   return {
     state: current.state,
     readyAt: current.state === "starting" ? current.readyAt : null,
-    blockers: current.state === "off" ? [...blockers, ...machineBlockers(source, [])] : blockers,
+    blockers: current.state === "off" ? [...blockers, ...machineBlockers(source)] : blockers,
+    startNotes: current.state === "off" ? startNotes(source) : [],
     offEnds: current.state === "on" ? whatEnds(sql) : [],
+    offConfirm: current.state === "on" ? confirmation(sql) : null,
     moves,
     movesAt: moves ? dueOfMove(sql) : null,
     suspendedWires: current.state === "off" ? omittedWires(loadGraph(sql)) : 0,
@@ -207,26 +204,36 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
 const record = (sql: SqlStorage, member: MemberId, summary: string, now: number) =>
   addChange(sql, { at: now, member, summary, patch: [], undoes: null, undoBlocked: null });
 
-async function start(
-  source: IdentitySwitchSource,
-  { caller, authorized }: OpContext,
-  acceptOffline: readonly string[],
-) {
+/** How often somebody said no. A start that still waits ends with the object, so nothing has to outlast it. */
+const offs = new WeakMap<object, number>();
+
+async function start(source: IdentitySwitchSource, { caller, authorized }: OpContext) {
   const member = caller.memberId;
   const { storage } = source;
   const { sql } = storage;
   if (stored(sql).state !== "off") return;
-  const policy = await source.passkeyPolicy();
+  const said = offs.get(storage);
+  let policy = await source.passkeyPolicy();
+  // As kitshn does it by itself. A later start loses nothing, so it needs none.
+  if (source.copy && !identityEnabled(sql) && moveBlockers(source, Date.now(), policy).length === 0) {
+    await source.copy().catch((error: unknown) => {
+      console.error("v3 no copy before combined approvals", error);
+      throw new PluginError("refused", NO_COPY);
+    });
+    policy = await source.passkeyPolicy();
+  }
   const began = storage.transactionSync(() => {
     // Another start may have committed while Cloudflare answered.
     if (stored(sql).state !== "off") return false;
+    if (offs.get(storage) !== said)
+      throw new PluginError("refused", "Somebody said no while kitshn got ready. Nothing changed.");
     // So may the end of a share or a revoked approval.
     if (authorized?.() !== true)
       throw new PluginError(
         "refused",
         "Your access changed while kitshn checked Cloudflare. Nothing changed.",
       );
-    startNow(source, member, policy, acceptOffline);
+    startNow(source, member, policy);
     moveAgain(sql);
     return true;
   });
@@ -273,16 +280,15 @@ export const turnedOnByPerson = (sql: SqlStorage): boolean => {
   return last !== undefined && last.member !== "kitshn";
 };
 export const identitySwitchState = (sql: SqlStorage) => stored(sql).state;
-/** What stops a start. `acceptOffline: null`: an offline machine does not, because its rules end while kitshn waits. */
+/** What stops a start, of a person and of kitshn itself. */
 export const moveBlockers = (
   source: IdentitySwitchSource,
   now: number,
   policy: Blocker | null,
-  acceptOffline: readonly string[] | null = null,
 ): Blocker[] => [
   ...localBlockers(source, now),
   ...(policy === null ? [] : [policy]),
-  ...machineBlockers(source, acceptOffline),
+  ...machineBlockers(source),
 ];
 /** Whoever may only ask for the start may not see the shares that stop it. */
 function notStarted(graph: Graph, reader: MemberId, blockers: readonly Blocker[]): PluginError {
@@ -298,16 +304,15 @@ export function startNow(
   source: IdentitySwitchSource,
   member: MemberId,
   policy: Blocker | null,
-  acceptOffline: readonly string[] | null,
   /** A new kitshn. Without a machine, no older rules have to end first. */
   fresh = false,
 ): true {
   const { sql } = source.storage;
   // The leases end after the commit, so the time of the request would end the wait too early.
   const now = Date.now();
-  const blockers = moveBlockers(source, now, policy, acceptOffline);
+  const blockers = moveBlockers(source, now, policy);
   if (blockers.length > 0) throw notStarted(loadGraph(sql), member, blockers);
-  // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
+  // `unleasedRetired`: every connected machine takes leased rules, and those of an offline one end while kitshn waits.
   const alone = fresh && ![...loadGraph(sql).cards.values()].some(isMachineCard);
   const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
   if (identityEnabled(sql) && projectionReady(sql, now)) {
@@ -346,6 +351,8 @@ function stopNow(sql: SqlStorage, member: MemberId, now: number): boolean {
 }
 async function stop(source: IdentitySwitchSource, member: MemberId, now: number) {
   const { storage } = source;
+  // Also while it is off already: a start can be waiting for Cloudflare or its copy.
+  offs.set(storage, (offs.get(storage) ?? 0) + 1);
   if (storage.transactionSync(() => stopNow(storage.sql, member, now))) await source.changed();
 }
 
@@ -425,24 +432,39 @@ function whatEnds(sql: SqlStorage): string[] {
   ];
 }
 
+/**
+ * What whoever turns it off sends along. Other shares that end give another one, also those that the text only counts. It
+ * says that the caller got the current list, and is no secret and no right.
+ */
+const confirmation = (sql: SqlStorage) =>
+  fingerprint("identity off", {
+    ends: whatEnds(sql),
+    shares: sharesToResume(sql)
+      .map(({ id }) => id)
+      .sort(),
+  }).slice(0, 8);
+/** It ends things for good. So everybody gets the list first, on the map, in a terminal or as an agent, and then confirms. */
+function readsWhatEnds(sql: SqlStorage, enabled: boolean, confirm: string | undefined, reader: MemberId) {
+  if (enabled || stored(sql).state !== "on") return;
+  const code = confirmation(sql);
+  if (confirm === code) return;
+  // Whoever may only ask for this may not see the shares that it names.
+  const sees = holdsTopRoom(loadGraph(sql), reader, READ_MAP, Date.now());
+  throw new PluginError(
+    "refused",
+    `Nothing changed. ${confirm === undefined ? "" : "This code is not the current one. "}Read what turning it off ends: ${(sees ? whatEnds(sql) : OFF_ENDS).join(" ")} To go on, send the same call with "confirm":"${code}".`,
+  );
+}
+
 /** What an approver of a change must know, besides the change itself. */
-function consequences(
-  source: IdentitySwitchSource,
-  enabled: boolean,
-  acceptOffline: readonly string[],
-): AskLine[] {
+function consequences(source: IdentitySwitchSource, enabled: boolean): AskLine[] {
   const { sql } = source.storage;
-  const { cards } = loadGraph(sql);
   if (!enabled) return whatEnds(sql).map(line.change);
   const resumed = sharesToResume(sql).length;
-  const titles = acceptOffline.map((id) => {
-    // It can go while the request waits, and then its page changed.
-    const card = cards.get(id as CardId);
-    return card === undefined ? id : cardTitle(card);
-  });
   return [
     ...(identityEnabled(sql) ? [] : [line.final(ONE_WAY)]),
     line.change(COMBINED_LIMIT),
+    ...startNotes(source).map(line.change),
     ...(resumed === 0
       ? []
       : [
@@ -450,14 +472,6 @@ function consequences(
             resumed === 1
               ? "1 share that needs combined approvals gives access again."
               : `${resumed} shares that need combined approvals give access again.`,
-          ),
-        ]),
-    ...(titles.length === 0
-      ? []
-      : [
-          line.change(
-            said`These machines may stay offline and keep their current rules until they reconnect: ${titles}.`
-              .text,
           ),
         ]),
   ];
@@ -506,25 +520,20 @@ const Status = Schema.Struct({
   readyAt: Schema.NullOr(Schema.Int),
   /** What stops the start now. Empty: ready. */
   blockers: Schema.Array(Blocker),
+  /** What to know before a start, and what does not stop it. Empty unless it is off. */
+  startNotes: Schema.Array(Schema.String),
   /** It is off, and kitshn turns it on by itself. false after somebody turned it off: then only a person does. */
   moves: Schema.Boolean,
   /** The next try of that. null: kitshn has not planned it yet, or `moves` is false. */
   movesAt: Schema.NullOr(Schema.Int),
   /** What turning it off ends, one sentence each. Empty unless it is on. */
   offEnds: Schema.Array(Schema.String),
+  /** What to send as `confirm` to turn it off, after reading `offEnds`. Another list has another one. null unless it is on. */
+  offConfirm: Schema.NullOr(Schema.String),
   /** The Wires that grant nothing while this is off, because only combined requirements can enforce them. */
   suspendedWires: Schema.Int,
 });
 export type IdentityStatus = typeof Status.Type;
-
-/** It ends things for good, and only the page names them before. An agent never had such a page. */
-function offOnPage(sql: SqlStorage, enabled: boolean, { memberId, from }: OpContext["caller"]) {
-  if (!enabled && from !== "browser" && stored(sql).state === "on" && isPerson(loadGraph(sql), memberId))
-    throw new PluginError(
-      "refused",
-      "This ends every open request and what people approved, for good. Turn it off on the map: Settings, Combined approvals & trusted devices. That page names what ends first. Nothing changed.",
-    );
-}
 
 export function identityPlugin(source: IdentitySwitchSource): Plugin {
   const onTopRoom = (level: "view" | "control") => [{ ...roomTarget(KITSHN_ROOM_ID), level }];
@@ -545,10 +554,10 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
       }),
       set: callOp({
         description:
-          "Turn combined approvals and trusted devices on or off. Turning on needs a person with a passkey, as the caller or as the approver, and takes about two minutes: read identity.status until it says on. enabled: false also cancels a start. acceptOffline: the ids of the offline machines that may keep their current rules until they reconnect, from the blockers of identity.status.",
+          "Turn combined approvals and trusted devices on or off. Turning on takes about two minutes: read identity.status until it says on. enabled: false also cancels a start. Turning off ends things for good: read offEnds of identity.status, then send its offConfirm as confirm.",
         input: Schema.Struct({
           enabled: Schema.Boolean,
-          acceptOffline: Schema.optionalKey(Schema.Array(Schema.String)),
+          confirm: Schema.optionalKey(Schema.String),
         }),
         output: Status,
         level: "control",
@@ -556,7 +565,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         lowersAccess: true,
         requires: () => onTopRoom("control"),
         ask: {
-          text: "set combined approvals and trusted devices to {enabled}[, even with the offline machines {acceptOffline}]",
+          text: "set combined approvals and trusted devices to {enabled}",
         },
         headline: ({ enabled }) => `Turn ${enabled ? "on" : "off"} combined approvals and trusted devices`,
         shows: {
@@ -564,30 +573,20 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
             "Turns on combined approvals and trusted devices.",
             "Turns off combined approvals and trusted devices.",
           ),
-          acceptOffline: leftOut("A line of its own names these machines (`consequences`)."),
+          confirm: leftOut("Lines of their own say what ends (`consequences`)."),
         },
         after: ({ enabled }) => aftermath(source.storage.sql, enabled),
-        oneTimeReview: ({ enabled, acceptOffline = [] }) => consequences(source, enabled, acceptOffline),
-        // The start proves that the passkey login works for a person, before anything depends on it.
-        personPasskey: ({ enabled }) => enabled,
-        ready: async ({ enabled }, caller) => offOnPage(source.storage.sql, enabled, caller),
-        beforeAsk({ enabled, acceptOffline = [] }, memberId) {
-          const graph = loadGraph(source.storage.sql);
-          const { cards } = graph;
-          const unknown = acceptOffline.filter((id) => {
-            const card = cards.get(id as CardId);
-            return card === undefined || !isMachineCard(card);
-          });
-          if (unknown.length > 0)
-            throw new PluginError("invalid", said`There is no machine with this ID: ${unknown}`.text);
+        oneTimeReview: ({ enabled }) => consequences(source, enabled),
+        beforeAsk({ enabled, confirm }, memberId) {
+          readsWhatEnds(source.storage.sql, enabled, confirm, memberId);
           const blockers = enabled ? localBlockers(source, Date.now()) : [];
-          if (blockers.length > 0) throw notStarted(graph, memberId, blockers);
+          if (blockers.length > 0) throw notStarted(loadGraph(source.storage.sql), memberId, blockers);
         },
-        async run(context, { enabled, acceptOffline = [] }) {
+        async run(context, { enabled, confirm }) {
           const { caller, now } = context;
-          offOnPage(source.storage.sql, enabled, caller);
+          readsWhatEnds(source.storage.sql, enabled, confirm, caller.memberId);
           if (!enabled) await stop(source, caller.memberId, now);
-          else await start(source, context, acceptOffline);
+          else await start(source, context);
           return identityStatus(source, Date.now());
         },
       }),
