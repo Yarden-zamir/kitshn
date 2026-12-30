@@ -2089,7 +2089,7 @@ function MapView(props: ViewProps) {
     if (!current) return;
     if (current.moved) nameClick.cancel();
     // A room drag or a toggle click ends on its tab, which then fires a click that must not toggle the Access Matrix.
-    justDragged.current ||= current.kind === "room" && (current.moved || current.toggle);
+    if (current.kind === "room" && (current.moved || current.toggle)) justDragged.current = true;
     // A release outside the tab fires no click there, so the flag must not wait for one. The click of a release on
     // the tab comes in this same task, before the timer.
     if (justDragged.current)
