@@ -542,7 +542,7 @@ export function readState(
   const shown = new Set(members.map((member) => member.id));
   const pauseMode = pauseModeOf(sql);
   const seenCards = new Set<string>(cards.map(({ id }) => id));
-  const screens = screensOf(graph, viewer, now, (id) => seenCards.has(id));
+  const screens = screensOf(sql, graph, viewer, now, (id) => seenCards.has(id));
   const uiLayout: Record<string, store.Json> = {};
   // The tiles name Rooms and cards, so each viewer gets the places of what they see.
   const here = new Set([...rooms.map(({ id }) => `room:${id}`), ...cards.map(({ id }) => `card:${id}`)]);

@@ -21,13 +21,17 @@ import {
 } from "@kitshn/core";
 import type { PageQuestion, Requirement, RouteOpName, ViewTilesPatch } from "@kitshn/core";
 import { digest } from "../identity/session.ts";
-import { cardTitle } from "./graph.ts";
+import { cardTitle, loadGraph, readingGraph } from "./graph.ts";
 import { placeName } from "./quiet-ways.ts";
 
 export const ARRANGE = "screen.arrange" satisfies RouteOpName;
 
-/** Whether this Member places the shared tiles of a Screen, with no approval. A share that needs a passkey counts too. */
-export function arranges(graph: Graph, viewer: MemberId, screen: CardId, now: number): boolean {
+/**
+ * Whether this Member places the shared tiles of a Screen, with no approval. A share that needs a passkey counts too. The
+ * page that shows the tiles and the write of them both ask here, so a page never keeps back what kitshn would take.
+ */
+export function arranges(sql: SqlStorage, viewer: MemberId, screen: CardId, now: number): boolean {
+  const graph = readingGraph(sql, loadGraph(sql));
   const need = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
   const leaves = callerLeaves(graph, viewer);
   return grantsOn(graph, cardTarget(screen), now).some(
@@ -39,7 +43,7 @@ export interface ScreenView extends ScreenSettings {
   readonly id: CardId;
   /** null: this viewer does not see its card. */
   readonly name: string | null;
-  /** This viewer places them for everybody. Else what they move stays in their own tab. */
+  /** This viewer places them. */
   readonly arranges: boolean;
 }
 /**
@@ -47,6 +51,7 @@ export interface ScreenView extends ScreenSettings {
  * tiles, and its ID says nothing. Of the others nobody hears who does not see their cards.
  */
 export function screensOf(
+  sql: SqlStorage,
   graph: Graph,
   viewer: MemberId,
   now: number,
@@ -67,7 +72,7 @@ export function screensOf(
       ...settings,
       views: settings.views?.filter((id) => !hidden(id)) ?? null,
       first: settings.first !== null && hidden(settings.first) ? null : settings.first,
-      arranges: arranges(graph, viewer, card.id, now),
+      arranges: arranges(sql, viewer, card.id, now),
     };
   });
 }

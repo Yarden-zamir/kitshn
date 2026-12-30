@@ -154,7 +154,7 @@ The panel starts with the name and notes of the card. With `control` on the card
 
 ## The Screen and the views
 
-kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it places what they see for everybody. Everybody else moves tiles only in their own tab. You can rename the card or move it to another Room, but the only Screen stays.
+kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it places what they see for everybody. When anybody else moves a tile, it goes back and the page says why. You can rename the card or move it to another Room, but the only Screen stays.
 
 ### Several Screens
 
