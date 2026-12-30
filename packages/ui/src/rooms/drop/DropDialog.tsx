@@ -6,12 +6,14 @@ import {
   HOSTNAME as PORT_HOSTNAME,
   type CardId,
   type Graph,
+  type NextStep,
   type Room,
   type RoomId,
 } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { tellLate } from "../../lib/map-requests.ts";
-import { uploadNotice, type UploadNotice } from "../../lib/plugin-op.ts";
+import { needsOf, uploadNotice, type UploadNotice } from "../../lib/plugin-op.ts";
+import { NextStepNote } from "../../panels/NextStep.tsx";
 import { UploadMessage } from "../../rooms/UploadMessage.tsx";
 import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
@@ -51,6 +53,11 @@ export interface DropDialogProps {
   readonly onDone: (result: DropResult, choice: DropCandidate) => void;
   readonly onClose: () => void;
 }
+
+/** On a phone the end of the form is below the fold. A block body, because some browsers answer a promise. */
+const intoView = (element: HTMLElement | null) => {
+  element?.scrollIntoView({ block: "nearest" });
+};
 
 const shows = (choice: DropCandidate, field: DropField) =>
   choice.needsInput.includes(field) || (choice.optionalInput ?? []).includes(field);
@@ -135,6 +142,8 @@ export function DropDialog({
   const [alert, setAlert] = useState<string | UploadNotice | null>(
     paused ? (uploadNotice(paused) ?? paused.message) : null,
   );
+  /** What has to happen before the drop can work. What somebody typed stays meanwhile. */
+  const [step, setStep] = useState<NextStep | null>(null);
   /** Shows the problems only after a first Deploy, so a fresh dialog is not all red. */
   const [tried, setTried] = useState(false);
   /** The person typed a name, so another choice keeps it instead of its own default. */
@@ -189,6 +198,7 @@ export function DropDialog({
       className="drop-suggestion"
       disabled={sending || stuck}
       onClick={() => {
+        setStep(null);
         setDraft({ ...draft, hostname: host });
         addressField.current?.focus();
       }}
@@ -209,6 +219,7 @@ export function DropDialog({
     if (sending || stuck || (next.unavailable !== undefined && !next.afterStorageRepair)) return;
     setChosenId(next.id);
     setDraft(nextDraft(next));
+    setStep(null);
     setAlert(null);
     setTried(false);
   };
@@ -222,6 +233,7 @@ export function DropDialog({
       const found = await candidatesIn(next);
       if (latestRoom.current !== next) return;
       setInRoom(found);
+      setStep(null);
       setAlert(null);
       // Somebody who has to ask there gets one page instead of several cards, or the other way round.
       const kept = found.find((each) => each.id === choice.id && each.unavailable === undefined);
@@ -241,6 +253,7 @@ export function DropDialog({
     setTried(true);
     if (!ready && (!approval || sending)) return;
     setSending(true);
+    setStep(null);
     setAlert(null);
     setProgress("Starting");
     const port = draft.port.trim();
@@ -260,7 +273,11 @@ export function DropDialog({
     } catch (error) {
       if (left.current) tellLate(`${input.title}: ${error instanceof Error ? error.message : String(error)}`);
       setApproval(error instanceof DropPaused ? error : null);
-      setAlert(uploadNotice(error) ?? (error instanceof Error ? error.message : String(error)));
+      const needs = needsOf(error);
+      setStep(needs);
+      setAlert(
+        needs ? null : (uploadNotice(error) ?? (error instanceof Error ? error.message : String(error))),
+      );
       setStuck(error instanceof DropFailed);
       setProgress(null);
     } finally {
@@ -431,7 +448,10 @@ export function DropDialog({
             {...(site && !choice.unavailable && shown("hostname") === null
               ? { "aria-describedby": "drop-site-address" }
               : {})}
-            onChange={(event) => setDraft({ ...draft, hostname: event.target.value.toLowerCase() })}
+            onChange={(event) => {
+              setStep(null);
+              setDraft({ ...draft, hostname: event.target.value.toLowerCase() });
+            }}
             error={shown("hostname")}
           />
         )}
@@ -494,6 +514,11 @@ export function DropDialog({
           <p className="drop-progress" role="status">
             {progress}
           </p>
+        )}
+        {step && (
+          <div ref={intoView}>
+            <NextStepNote needs={step} />
+          </div>
         )}
         {alert !== null && (
           <p className={approval ? "drop-note" : "matrix-alert"} role={approval ? "status" : "alert"}>

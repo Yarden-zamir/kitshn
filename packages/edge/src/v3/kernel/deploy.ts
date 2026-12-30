@@ -163,14 +163,9 @@ import {
   previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
+import { NEW_DOMAIN, domainNeed } from "./domain-needs.ts";
 import { type HostClaim, type HostClaimant, seenZones } from "./zones.ts";
-import {
-  cannotAdd,
-  domainNeed,
-  newDomainLines,
-  type InfrastructureManager,
-  within,
-} from "./infrastructure.ts";
+import { cannotAdd, newDomainLines, type InfrastructureManager, within } from "./infrastructure.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -250,7 +245,6 @@ import { giveTogether, lender, lends, type DeployRequests, type May } from "./op
 import {
   AskPendingSignal,
   HiddenDomain,
-  NEW_DOMAIN,
   OpFailure,
   PAUSED_MESSAGE,
   canClosedPrTearDown,
@@ -1560,10 +1554,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const roomNeed = control(roomTarget(roomId));
           // Whoever cannot even ask for the Room reads that first, and costs no call to Cloudflare.
           const mayAsk = repoRun !== undefined || !refused(roomNeed) || severalFor([roomNeed]) !== null;
-          const { zones: newDomains, problem: noDomain } = (!lan &&
-            (await config.domains?.missing(input.hostnames, caller, mayAsk))) || { zones: [], problem: null };
+          const {
+            zones: newDomains,
+            problem: noDomain,
+            without,
+          } = (!lan && (await config.domains?.missing(input.hostnames, caller, mayAsk))) || {
+            zones: [],
+            problem: null,
+            without: [],
+          };
           // The address of a domain that kitshn cannot add yet stands on the page, and the run says why.
-          const adds = [...newDomains.map(({ name }) => name), ...(noDomain ? [noDomain.host] : [])];
+          const adds = [...newDomains.map(({ name }) => name), ...without];
           config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge, adds);
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
           const hostAccess = input.driver === "compose" ? (input.hostAccess ?? []) : [];

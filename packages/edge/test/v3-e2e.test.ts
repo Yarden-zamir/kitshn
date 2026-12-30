@@ -472,7 +472,7 @@ describe("/connect", () => {
         },
       });
       expect(JSON.stringify(result.body)).toContain(
-        "You may not use the domain of external.corp.internal here yet.",
+        "kitshn does not have the domain of external.corp.internal yet.",
       );
       await runInDurableObject(object, (_, state) => {
         expect(getCard(state.storage.sql, cardId)?.placeId).toBe("lan-source");
@@ -7157,7 +7157,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             [`${other}.example.com`, `is already in use. The card ${other} (${other}) holds it.`],
             [HOST, "reserved host of kitshn"],
             ["kitshn-s-vps-1.example.com", "session host of a machine"],
-            ["app.elsewhere.test", "You may not use the domain of app.elsewhere.test"],
+            ["app.elsewhere.test", "kitshn does not have the domain of app.elsewhere.test yet."],
             ["not a name", name === "service.apply" ? "such as app.example.com" : ""],
           ] as const) {
             const requestId = crypto.randomUUID();

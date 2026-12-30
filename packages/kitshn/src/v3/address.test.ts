@@ -362,7 +362,10 @@ describe("kitshn address", () => {
       "Refused: needs use on card:zone-example_com.",
       "An owner of this kitshn can give you Use on the Card of that domain.",
     ],
-    ['Refused: needs use on "example.com" (card:zone-example_com).', "kitshn publish --name"],
+    [
+      'Refused: needs use on "example.com" (card:zone-example_com).',
+      "give you Use on the Card of that domain",
+    ],
     ["Refused: needs control on card:report.", "needs control on card:report"],
   ])("tells what kitshn refuses: %s", async (message, text) => {
     refusal = message;

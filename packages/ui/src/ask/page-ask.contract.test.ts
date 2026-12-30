@@ -63,7 +63,13 @@ function world() {
       plugin: null,
       ask: { intent: null, labels: null, requestedDuration: "once" },
     };
-    const plugins = { askKey: new Uint8Array(32), registry: createRegistry([]), body: null, publish() {} };
+    const plugins = {
+      askKey: new Uint8Array(32),
+      registry: createRegistry([]),
+      body: null,
+      publish() {},
+      host: "kit.example.com",
+    };
     return (await runOp(storage, caller, name, input, Date.now(), plugins)).result;
   };
   const ask = async (name: string, input: unknown) => {

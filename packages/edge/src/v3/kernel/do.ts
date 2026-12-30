@@ -264,7 +264,7 @@ import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
-import { isStatsOp, seesCard } from "./stats.ts";
+import { isStatsOp, seesCard, withoutAdvice } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { standingName, EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
@@ -3084,12 +3084,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * An address in a domain that its caller may not use. It says the same whether kitshn has the domain or not, because only
    * whoever may list them learns that. Whoever may add domains just makes the call that it names.
    */
-  private unknownDomain(host: string): PluginError {
-    const what = `You may not use the domain of ${host} here yet.`;
-    return new PluginError("refused", `${what} Ask for it with domains.add.`, undefined, {
+  private unknownDomain(host: string, mayAdd = false): PluginError {
+    const what = mayAdd
+      ? `kitshn does not have the domain of ${host} yet.`
+      : `You may not use the domain of ${host} here yet.`;
+    const next = mayAdd ? "Add it with domains.add." : "Ask for it with domains.add.";
+    return new PluginError("refused", `${what} ${next}`, undefined, {
       what,
       where: `https://${this.deployment()?.host ?? "kitshn.com"}/`,
-      next: "Once you may use the domain, make the same call again.",
+      next: mayAdd
+        ? "After that, make the same call again."
+        : "Once you may use the domain, make the same call again.",
       call: { op: ADD_OP, input: { hostname: host } },
     });
   }
@@ -7960,7 +7965,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
-      unknownDomain: (host) => this.unknownDomain(host),
+      unknownDomain: (host, mayAdd) => this.unknownDomain(host, mayAdd),
       validateCardHostname: (host, managed, retainedSite, edge) =>
         this.validateCardHostname(host, managed, retainedSite, edge),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
@@ -8132,6 +8137,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : { ...event, connection: visible },
           );
         };
+      }
+      if (event.type === "card.issue" && event.issues.some((issue) => issue.advice)) {
+        const bare = JSON.stringify({
+          ...event,
+          issues: event.issues.map(withoutAdvice),
+        } satisfies LiveEvent);
+        messageFor = (viewer) =>
+          viewer !== undefined && audience.controls(viewer, event.cardId as CardId, now) ? message : bare;
       }
       for (const socket of sockets) {
         try {
