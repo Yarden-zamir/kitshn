@@ -21,6 +21,6 @@ export const ProblemSign = ({
     aria-label={`What to do: ${text}`}
     onClick={onPress}
   >
-    !
+    <span>!</span>
   </button>
 );
