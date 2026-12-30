@@ -13,15 +13,15 @@ afterEach(() => vi.useRealTimers());
 const patch = (x: number) => ({ rooms: { home: { x, y: 0, cols: 4 } } });
 const at = (x: number): Layout => ({ ...EMPTY_LAYOUT, rooms: { home: { x, y: 0, cols: 4 } } });
 
-function mount(first: Layout, canSave = true) {
+function mount(first: Layout) {
   const save = vi.fn(async (_tiles: ViewTilesPatch, _by?: MemberId) => {});
   const onError = vi.fn();
-  const hook = renderHook(({ server }) => useSyncedLayout(server, canSave ? save : null, onError), {
+  const hook = renderHook(({ server }) => useSyncedLayout(server, save, onError), {
     initialProps: { server: first as Layout | null },
   });
   const move = (x: number, by?: string) => act(() => hook.result.current[1](() => at(x), by as MemberId));
   const wait = () => act(async () => vi.advanceTimersByTimeAsync(SAVE_DELAY_MS));
-  return { hook, save, move, wait, x: () => hook.result.current[0].rooms.home?.x };
+  return { hook, save, onError, move, wait, x: () => hook.result.current[0].rooms.home?.x };
 }
 
 describe("useSyncedLayout", () => {
@@ -64,7 +64,7 @@ describe("useSyncedLayout", () => {
     await wait();
     expect(heard.at(-1)).toBe("three false");
     expect(x()).toBe(2);
-    // Nothing to write is kept at once.
+    // Nothing to write needs no save.
     act(() =>
       hook.result.current[1](
         (current) => current,
@@ -72,20 +72,27 @@ describe("useSyncedLayout", () => {
         (kept) => heard.push(`same ${kept}`),
       ),
     );
+    await wait();
     expect(heard.at(-1)).toBe("same true");
+    expect(save).toHaveBeenCalledTimes(2);
   });
 
-  it("answers at once where the tiles stay in this tab", () => {
-    const { hook } = mount(at(0), false);
-    const heard: boolean[] = [];
-    act(() =>
-      hook.result.current[1](
-        () => at(5),
-        undefined,
-        (kept) => heard.push(kept),
-      ),
-    );
-    expect(heard).toEqual([true]);
+  it("says why kitshn refuses a place, and first what stands without it", async () => {
+    const { hook, save, onError, wait, x } = mount(at(0));
+    const place = (to: number, stands?: string) =>
+      act(() => hook.result.current[1](() => at(to), undefined, undefined, stands));
+    save.mockRejectedValue(new Error("Ask an owner."));
+    place(1, "The Folder is made.");
+    place(2);
+    await wait();
+    expect(x()).toBe(0);
+    place(3);
+    await wait();
+    expect(x()).toBe(0);
+    expect(onError.mock.calls).toEqual([
+      ["The Folder is made. Ask an owner."],
+      ["The tiles are back where they were. Ask an owner."],
+    ]);
   });
 
   it("skips saving when an update returns the current layout unchanged", async () => {
@@ -93,14 +100,6 @@ describe("useSyncedLayout", () => {
     act(() => hook.result.current[1]((current) => current));
     await wait();
     expect(save).not.toHaveBeenCalled();
-  });
-
-  it("keeps the edits of a viewer who may not write the layout in this tab, with no write", async () => {
-    const { save, move, wait, x } = mount(at(0), false);
-    move(4);
-    await wait();
-    expect(save).not.toHaveBeenCalled();
-    expect(x()).toBe(4);
   });
 
   it("ignores the echo of its own save and a reload with the same layout, but adopts another tab's layout", async () => {

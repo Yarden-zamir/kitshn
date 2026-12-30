@@ -148,12 +148,10 @@ export interface CardDisplaySettingsProps {
   readonly card: Card;
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
-  /** The viewer places the tiles of this Screen for everybody. Otherwise the settings stay in this tab. */
-  readonly saves: boolean;
 }
 
 /** The per-card Display settings and the tile size presets. */
-export function CardDisplaySettings({ graph, card, layout, onLayout, saves }: CardDisplaySettingsProps) {
+export function CardDisplaySettings({ graph, card, layout, onLayout }: CardDisplaySettingsProps) {
   const display = displayOf(layout, card) ?? {};
   const hasSite = cardFace(card).address !== null;
   const change = (patch: CardDisplay) => onLayout((current) => setDisplay(current, card, patch));
@@ -213,11 +211,6 @@ export function CardDisplaySettings({ graph, card, layout, onLayout, saves }: Ca
             onLayout((current) => resizeCard(graph, current, card, span));
           }}
         />,
-      )}
-      {!saves && (
-        <p className="muted">
-          These settings stay in this tab. Whoever has control of the Screen saves them for everybody.
-        </p>
       )}
     </section>
   );

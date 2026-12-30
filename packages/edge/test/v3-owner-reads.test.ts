@@ -5,7 +5,16 @@ import { isOwner, type MemberId, type WireRequirement } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { deleteWire, getRoom, putMember, putMeta, putWire, recordedWire } from "../src/v3/db/store.ts";
+import {
+  deleteWire,
+  getRoom,
+  putCard,
+  putMember,
+  putMeta,
+  putWire,
+  recordedWire,
+} from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
 import { seenMembers, seenTargets } from "../src/v3/kernel/state.ts";
@@ -180,6 +189,55 @@ describe.each([
       expect([...loadGraph(f.sql).wires.keys()]).toContain("kim-top");
     }),
   );
+
+  // One rule answers the page and the write.
+  it("the map says to each person that they place the tiles exactly where kitshn takes them", () =>
+    inside(
+      on,
+      (f) => {
+        putCard(f.sql, card("kitchen", { roomId: "garden", capabilities: { screen: { tiles: "kitchen" } } }));
+        // Somebody who holds nothing else.
+        const externalId = "lou@example.com";
+        putMember(f.sql, { kind: "leaf", id: "lou", verifier: "person", externalId, body: {} });
+      },
+      async (f) => {
+        const targets = [
+          { targetKind: "room", targetId: "kitshn" },
+          { targetKind: "room", targetId: "garden" },
+          { targetKind: "card", targetId: "kitchen" },
+        ] as const;
+        const conditions = {
+          nothing: [],
+          passkey: [verifies(null)],
+          [TIMED]: [verifies(300_000)],
+          "an approval": [approval("kim")],
+          "a passkey and an approval": [verifies(null), approval("kim")],
+        };
+        const said: string[] = [];
+        for (const target of targets)
+          for (const level of ["control", "use"] as const)
+            for (const ops of [null, ["screen.arrange"], ["card.move"]])
+              for (const [what, requirements] of Object.entries(conditions)) {
+                f.share(requirements, { ...target, id: "place", who: "lou", level, ops });
+                f.changed();
+                const { screens } = await map(f, "lou");
+                expect(screens.length).toBeGreaterThan(0);
+                for (const { id, arranges } of screens) {
+                  // No tile, because what somebody does not see is a no of its own.
+                  const body = JSON.stringify({ screen: id, tiles: { rooms: {} } });
+                  const { status } = await f.post("lou", "/api/layout", body, {}, "PUT");
+                  const name = [target.targetId, level, ops ?? "all", what, id === "kitchen"].join(" · ");
+                  expect([200, 403], name).toContain(status);
+                  expect(arranges, name).toBe(status === 200);
+                  if (arranges) said.push(name);
+                }
+              }
+        // Both answers come, and also for a passkey on one Room and on one Screen.
+        expect(said).toContain("garden · control · all · passkey · true");
+        expect(said).toContain("kitchen · control · screen.arrange · passkey · true");
+        expect(said.filter((each) => each.includes("approval"))).toEqual([]);
+      },
+    ));
 
   it("an owner whose share somebody else approves sees every card, and not the pages of an owner", () =>
     inside(

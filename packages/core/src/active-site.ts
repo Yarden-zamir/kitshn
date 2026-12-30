@@ -19,6 +19,7 @@ import {
   type PauseMode,
 } from "./client.ts";
 import { hasActiveFeatures, type ACTIVE_FEATURES } from "./active-features.ts";
+import { operationSet } from "./builtin-client.ts";
 import { siteContactProblem } from "./signed-in.ts";
 import { MAX_VISITOR_LIMIT } from "./visitor-limits.ts";
 import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
@@ -665,14 +666,14 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   // A page must never read or overwrite a visitor's clipboard.
   "clipboard.",
 ] as const;
-const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
+const FORBIDDEN_BUTTON_OPS = operationSet(
   // A page must never decide who else opens it, nor learn who is blocked.
   "site.visitors",
   "site.block_visitor",
   "site.unblock_visitor",
   // A page must never write a visitor's file into the R2 queue of a machine.
   "files.drop_offline",
-]);
+);
 
 /** Why `op` may not be wired to an Active Site op button, or null. */
 export function opButtonOpProblem(op: string): string | null {

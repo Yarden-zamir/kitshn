@@ -1,3 +1,4 @@
+import { operationSet } from "./builtin-client.ts";
 import type { OpName } from "./ops.ts";
 import type { AskId } from "./model.ts";
 import { readOperations, receiptOperations } from "./receipts.generated.ts";
@@ -48,7 +49,8 @@ export const hasCommandReceipt = (name: string) => name.startsWith("action.") ||
 export const isRead = (name: string) => readOperations.has(name) || /\.(read|inject|logs|status)$/.test(name);
 
 /** Their answer is a secret or a Session that only one place can use, so only whoever waits there may send them. */
-export const answersOnce = (name: string) => ["proxy.issue_token", "github.mint_token"].includes(name);
+const ANSWERS_ONCE = operationSet("proxy.issue_token", "github.mint_token");
+export const answersOnce = (name: string) => ANSWERS_ONCE.has(name);
 
 /** What ends the message of a machine that did not answer a read. Whoever follows a log does it by itself. */
 export const READ_AGAIN = "You can try the same again.";

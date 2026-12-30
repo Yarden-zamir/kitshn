@@ -18,13 +18,18 @@ const keyOf = (layout: Layout) => JSON.stringify(decodeLayout(layout));
 
 /** Hears what became of the tiles that somebody placed: whether kitshn keeps them. */
 export type Placed = (kept: boolean) => void;
+/** Who waits for the answer about their tiles, and what they did just before that stands also without it. */
+interface Waits {
+  readonly hear: Placed | undefined;
+  readonly stands: string | undefined;
+}
 /** Tiles that wait for their save, with the view through which somebody placed them. */
 interface Edit {
   readonly layout: Layout;
   readonly by: MemberId | undefined;
-  readonly heard: readonly Placed[];
+  readonly waits: readonly Waits[];
 }
-const NOBODY: readonly Placed[] = [];
+const NOBODY: readonly Waits[] = [];
 
 interface Synced {
   /** The Screen that these tiles belong to. */
@@ -47,9 +52,7 @@ interface Synced {
   /** The view of that edit. undefined: a panel of kitshn. */
   readonly by: MemberId | undefined;
   /** Who waits for that edit. */
-  readonly heard: readonly Placed[];
-  /** Who placed something that needs no save, so they hear it at once. */
-  readonly kept: readonly Placed[];
+  readonly waits: readonly Waits[];
 }
 
 const INITIAL: Synced = {
@@ -63,21 +66,28 @@ const INITIAL: Synced = {
   layout: EMPTY_LAYOUT,
   dirty: false,
   by: undefined,
-  heard: NOBODY,
-  kept: NOBODY,
+  waits: NOBODY,
 };
 
-const whyUnsaved = (error: unknown) =>
-  error instanceof SaidNo ? error.message : `Could not save the map layout: ${String(error)}`;
+/** Why the tiles went back, after what stands all the same. */
+const whyUnsaved = (error: unknown, waits: readonly Waits[]) => {
+  const why = error instanceof Error ? error.message : String(error);
+  if (error instanceof SaidNo) return why;
+  const stands = waits.flatMap((each) => each.stands ?? []);
+  return [...(stands.length > 0 ? stands : ["The tiles are back where they were."]), why].join(" ");
+};
+const tell = (waits: readonly Waits[], kept: boolean) => {
+  for (const { hear } of waits) hear?.(kept);
+};
 
 /** A local edit or save is under way, so a server layout from this time is older than what the tab shows. */
-const busy = (synced: Synced, saves: boolean) =>
-  (saves && synced.dirty) || synced.outbox.length > 0 || synced.inFlight > 0 || synced.awaiting !== null;
+const busy = (synced: Synced) =>
+  synced.dirty || synced.outbox.length > 0 || synced.inFlight > 0 || synced.awaiting !== null;
 
 /** Adopts the last server layout when nothing is under way and it differs from the layout that the tab agreed on. */
-function settle(synced: Synced, saves: boolean): Synced {
+function settle(synced: Synced): Synced {
   const { server } = synced;
-  if (server === null || busy(synced, saves)) return synced;
+  if (server === null || busy(synced)) return synced;
   const json = keyOf(server);
   if (json === synced.agreed) return synced;
   return { ...synced, agreed: json, base: server, layout: server, dirty: false };
@@ -87,15 +97,14 @@ function settle(synced: Synced, saves: boolean): Synced {
  * The state after the server layout `server` arrives. The local layout stays while an edit waits for its save, a save
  * waits for its answer, or the tab waits for the echo of its last save: a server layout from that time is older than
  * this tab's edit (a reload that raced the save, or the echo of an earlier save), and adopting it would snap a dragged
- * Room or card back for a frame. `saves: false`: the edits of this tab never save, so a new server layout replaces them.
- * A layout from another tab that lands in that time waits until the saves of this tab end (`settle`). Each save sends only
+ * Room or card back for a frame. A layout from another tab that lands in that time waits until the saves of this tab end (`settle`). Each save sends only
  * what changed, so two people who arrange different things keep both.
  */
-function follow(synced: Synced, server: Layout | null, saves: boolean): Synced {
+function follow(synced: Synced, server: Layout | null): Synced {
   if (server === null) return { ...synced, server };
   // The echo of the last save: the server has every earlier save of this tab too.
   const echo = synced.awaiting !== null && keyOf(server) === synced.awaiting;
-  return settle({ ...synced, server, awaiting: echo ? null : synced.awaiting }, saves);
+  return settle({ ...synced, server, awaiting: echo ? null : synced.awaiting });
 }
 
 /**
@@ -104,21 +113,21 @@ function follow(synced: Synced, server: Layout | null, saves: boolean): Synced {
  * (`layout.changed`) and the reload after an op never undo a drag. A save that never echoes (another tab saved after
  * it, or the socket reconnected past it) holds the server layout back for `ECHO_GRACE_MS` at most.
  * Another `screen` starts anew with its own tiles, and an edit of the one before goes to that one.
- * `save: null`: the viewer may not place the tiles of this Screen (`screen.arrange`), so local edits stay in this tab.
+ * Each edit goes to the server, which alone knows who may place the tiles (`screen.arrange`). If it refuses, they go
+ * back and `onError` says why.
  */
 export function useSyncedLayout(
   server: Layout | null,
-  save: ((tiles: ViewTilesPatch, by: MemberId | undefined) => Promise<void>) | null,
+  save: (tiles: ViewTilesPatch, by: MemberId | undefined) => Promise<void>,
   onError: (message: string) => void,
   screen: string | null = null,
 ) {
   const [synced, setSynced] = useState<Synced>({ ...INITIAL, screen });
-  const saves = save !== null;
   // A drag that the server does not have yet.
-  useHold(saves && busy(synced, saves));
+  useHold(busy(synced));
 
-  if (screen !== synced.screen) setSynced(follow({ ...INITIAL, screen }, server, saves));
-  else if (server !== synced.server) setSynced(follow(synced, server, saves));
+  if (screen !== synced.screen) setSynced(follow({ ...INITIAL, screen }, server));
+  else if (server !== synced.server) setSynced(follow(synced, server));
 
   const last = useRef({ synced, save, onError });
   useEffect(
@@ -126,16 +135,13 @@ export function useSyncedLayout(
       const { synced: left, save: saveLeft, onError: say } = last.current;
       const edit = left.dirty ? { layout: left.layout, by: left.by } : left.outbox.at(-1);
       const patch = edit && tilesPatch(left.base, edit.layout);
-      const waiting = [...left.outbox.flatMap(({ heard }) => heard), ...left.heard];
-      const tell = (kept: boolean) => {
-        for (const hear of waiting) hear(kept);
-      };
-      if (!patch || !saveLeft) return tell(!patch);
+      const waits = [...left.outbox.flatMap((each) => each.waits), ...left.waits];
+      if (!patch) return tell(waits, true);
       saveLeft(patch, edit.by).then(
-        () => tell(true),
+        () => tell(waits, true),
         (error: unknown) => {
-          tell(false);
-          say(whyUnsaved(error));
+          tell(waits, false);
+          say(whyUnsaved(error, waits));
         },
       );
     },
@@ -145,7 +151,7 @@ export function useSyncedLayout(
 
   // The save timer only accepts the layout that is still current; the effect below sends it.
   useEffect(() => {
-    if (!synced.dirty || !saves) return;
+    if (!synced.dirty) return;
     const layout = synced.layout;
     const timer = setTimeout(() => {
       setSynced((current) =>
@@ -153,30 +159,24 @@ export function useSyncedLayout(
           ? {
               ...current,
               agreed: keyOf(layout),
-              outbox: [...current.outbox, { layout, by: current.by, heard: current.heard }],
+              outbox: [...current.outbox, { layout, by: current.by, waits: current.waits }],
               dirty: false,
-              heard: NOBODY,
+              waits: NOBODY,
             }
           : current,
       );
     }, SAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [synced.dirty, synced.layout, saves]);
+  }, [synced.dirty, synced.layout]);
 
   useEffect(() => {
     const [edit] = synced.outbox;
     if (edit === undefined || synced.inFlight > 0) return;
-    if (save === null) {
-      // The viewer lost the right to save after the timer accepted the layout.
-      for (const each of synced.outbox) for (const hear of each.heard) hear(false);
-      setSynced((current) => settle({ ...current, outbox: [] }, false));
-      return;
-    }
-    const { layout, by, heard } = edit;
+    const { layout, by, waits } = edit;
     const patch = tilesPatch(synced.base, layout);
     if (patch === null) {
-      for (const hear of heard) hear(true);
-      setSynced((current) => settle({ ...current, outbox: current.outbox.slice(1) }, true));
+      tell(waits, true);
+      setSynced((current) => settle({ ...current, outbox: current.outbox.slice(1) }));
       return;
     }
     const json = keyOf(layout);
@@ -191,20 +191,18 @@ export function useSyncedLayout(
       awaiting: json,
     }));
     save(patch, by)
-      .then(() => {
-        for (const hear of heard) hear(true);
-      })
+      .then(() => tell(waits, true))
       .catch((error: unknown) => {
-        for (const hear of heard) hear(false);
+        tell(waits, false);
         // No echo comes for a failed save, and the next one has to send this part too.
         answered((current) => ({
           ...current,
           base: current.server ?? EMPTY_LAYOUT,
           awaiting: current.awaiting === json ? null : current.awaiting,
         }));
-        onError(whyUnsaved(error));
+        onError(whyUnsaved(error, waits));
       })
-      .finally(() => answered((current) => settle({ ...current, inFlight: current.inFlight - 1 }, true)));
+      .finally(() => answered((current) => settle({ ...current, inFlight: current.inFlight - 1 })));
   }, [synced.outbox, synced.base, synced.inFlight, synced.screen, save, onError]);
 
   // The last save answered but its echo did not come: stop waiting after a short grace.
@@ -212,44 +210,31 @@ export function useSyncedLayout(
   useEffect(() => {
     if (!waitsForEcho) return;
     const timer = setTimeout(
-      () => setSynced((current) => settle({ ...current, awaiting: null }, saves)),
+      () => setSynced((current) => settle({ ...current, awaiting: null })),
       ECHO_GRACE_MS,
     );
     return () => clearTimeout(timer);
-  }, [waitsForEcho, saves]);
+  }, [waitsForEcho]);
 
-  useEffect(() => {
-    if (synced.kept.length === 0) return;
-    for (const hear of synced.kept) hear(true);
-    setSynced((current) => ({
-      ...current,
-      kept: current.kept.filter((hear) => !synced.kept.includes(hear)),
-    }));
-  }, [synced.kept]);
-
-  /** `by`: the view through which somebody places the tiles. `heard` gets the answer once kitshn has it. */
-  const setLayout = (update: (current: Layout) => Layout, by?: MemberId, heard?: Placed) =>
+  /**
+   * `by`: the view through which somebody places the tiles. `hear` gets the answer once kitshn has it. `stands`: what
+   * they did just before, for the message if kitshn refuses the place.
+   */
+  const setLayout = (update: (current: Layout) => Layout, by?: MemberId, hear?: Placed, stands?: string) =>
     setSynced((current) => {
       const next = update(current.layout);
-      const more = heard ? [heard] : NOBODY;
-      // Without the right to place them for everybody, they stay in this tab, and nothing more comes.
-      if (next === current.layout) {
-        if (!heard) return current;
-        return current.dirty && saves
-          ? { ...current, heard: [...current.heard, heard] }
-          : { ...current, kept: [...current.kept, heard] };
-      }
-      if (!saves) return { ...current, layout: next, dirty: true, by, kept: [...current.kept, ...more] };
+      if (next === current.layout && !hear) return current;
+      const more: readonly Waits[] = hear || stands ? [{ hear, stands }] : NOBODY;
       // Tiles of a view and tiles of a panel are two saves, because kitshn looks at the shares of the view for its own.
       const apart = current.dirty && current.by !== by;
-      const { layout: placed, by: whose, heard: waiting } = current;
+      const { layout: placed, by: whose, waits: waiting } = current;
       return {
         ...current,
-        outbox: apart ? [...current.outbox, { layout: placed, by: whose, heard: waiting }] : current.outbox,
+        outbox: apart ? [...current.outbox, { layout: placed, by: whose, waits: waiting }] : current.outbox,
         layout: next,
         dirty: true,
         by,
-        heard: apart ? more : [...waiting, ...more],
+        waits: apart ? more : [...waiting, ...more],
       };
     });
 
