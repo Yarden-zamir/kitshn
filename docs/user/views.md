@@ -83,10 +83,12 @@ Give a view as little as it needs. Everybody who says yes reads each line.
   const button = (text, onclick) => Object.assign(document.createElement("button"), { textContent: text, onclick });
 
   onState(({ cards }) => {
-    document.querySelector("#cards").replaceChildren(
+    const list = document.querySelector("#cards").cloneNode();
+    list.append(
       ...cards.map((one) => {
         const item = document.createElement("li");
         item.dir = "auto";
+        item.dataset.card = one.id;
         item.append(button(one.name, () => ask({ ask: "open-card", cardId: one.id })), ` ${one.line}`);
         if (one.kind === "Compose app")
           item.append(
@@ -95,11 +97,15 @@ Give a view as little as it needs. Everybody who says yes reads each line.
         return item;
       }),
     );
+    // The same as before? Then the list stays, and so does the focus of the keyboard.
+    const old = document.querySelector("#cards");
+    if (list.innerHTML !== old.innerHTML) old.replaceWith(list);
   });
 </script>
 ```
 
-- **`onState`** gives the whole state now and after each change. Draw all of it again, and keep nothing.
+- **`onState`** gives the whole state now and after each change. Build all of it again and keep nothing, but leave the page alone if it looks the same. While something runs, a state can come twice a second, and new buttons take the focus of the keyboard away.
+- **While somebody presses something,** `onState` waits until they let go, so no press gets lost. `getState()` has the newest state at any time.
 - **Names come from other people.** Put them in with `textContent`, never as HTML, and give the element `dir="auto"`.
 - **Keep the order** of `rooms` and `cards`, so people find the same one in every view.
 - **Colors:** `document.documentElement.dataset.theme` is `light` or `dark`.

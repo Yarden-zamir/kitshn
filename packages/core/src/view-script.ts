@@ -12,7 +12,11 @@ const waiting = new Map();
 /** The state now, or null before the first one. */
 export const getState = () => state;
 
-/** Calls this with the whole state now and after each change. Returns how to stop. */
+/**
+ * Calls this with the whole state now and after each change. Returns how to stop. A state that comes while somebody presses
+ * something waits until they let go: a page that draws all of it again would take the button away under the press, and the
+ * browser then sends no click.
+ */
 export function onState(listener) {
   listeners.add(listener);
   if (state) listener(state);
@@ -39,13 +43,42 @@ function under({ x, y }) {
   return null;
 }
 
+let pressed = false;
+let changed = false;
+let end;
+const tell = () => {
+  changed = false;
+  for (const listener of listeners) listener(state);
+};
+const letGo = (after) => {
+  clearTimeout(end);
+  end = setTimeout(() => {
+    pressed = false;
+    if (changed) tell();
+  }, after);
+};
+addEventListener(
+  "pointerdown",
+  ({ button, ctrlKey }) => {
+    if (button !== 0 || ctrlKey) return;
+    pressed = true;
+    // The end of a press can get lost, such as over a dialog of the browser.
+    letGo(10_000);
+  },
+  true,
+);
+// A browser can send the click of a finger a moment later.
+for (const kind of ["pointerup", "pointercancel"]) addEventListener(kind, () => pressed && letGo(300), true);
+addEventListener("click", () => pressed && letGo(0), true);
+
 function hear({ data }) {
   if (data.state) {
     state = { ...state, ...data.state };
     // So a page can write its colors as :root[data-theme="dark"].
     document.documentElement.dataset.theme = state.look.dark ? "dark" : "light";
     try {
-      for (const listener of listeners) listener(state);
+      if (pressed) changed = true;
+      else tell();
     } finally {
       port.postMessage({ got: data.turn });
     }

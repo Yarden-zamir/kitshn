@@ -155,6 +155,11 @@
       };
       const button = (className, text, onclick) => make("button", { className, onclick, dir: "auto" }, text);
       const link = (card) => button("link", card.name, () => ask({ ask: "open-card", cardId: card.id }));
+      /** kitshn finds a card by this when somebody drops something on it. */
+      const isCard = (element, { id }) => {
+        element.dataset.card = id;
+        return element;
+      };
       /** What is wrong, and the sign that opens what to do about it, with the command to copy. kitshn draws that note. */
       const health = (card) => {
         const text = card.wrong ?? words[card.health];
@@ -178,7 +183,7 @@
         ];
       }
       const app = (card) => {
-        const item = make("li", {}, link(card));
+        const item = isCard(make("li", {}, link(card)), card);
         const [text, ...sign] = health(card);
         if (text) item.append(` · ${text}`, ...sign);
         // kitshn asks the person first, and shows what happens. A no comes back here as `why`.
@@ -200,7 +205,9 @@
         table.hidden = machines.length === 0;
         note.hidden = machines.length > 0;
         note.textContent = "No machine is shared with this view.";
-        table.tBodies[0].replaceChildren(
+        const rows = make(
+          "tbody",
+          {},
           ...machines.map((machine) => {
             const apps = state.cards.filter((each) => each.on?.cardId === machine.id);
             const cells = [
@@ -209,9 +216,11 @@
               load(machine),
               [apps.length ? make("ul", {}, ...apps.map(app)) : "Nothing that you see"],
             ];
-            return make("tr", {}, ...cells.map((parts) => make("td", {}, ...parts)));
+            return isCard(make("tr", {}, ...cells.map((parts) => make("td", {}, ...parts))), machine);
           }),
         );
+        // Much of what changes in kitshn shows nowhere here. Then the rows stay, and so does the focus of the keyboard.
+        if (rows.innerHTML !== table.tBodies[0].innerHTML) table.tBodies[0].replaceWith(rows);
       }
 
       /** Each call costs the kitshn something, so this reads once a minute. In the background kitshn runs none. */

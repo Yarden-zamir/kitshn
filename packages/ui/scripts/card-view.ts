@@ -82,6 +82,18 @@ import { onState, ask, getState } from "/_kitshn/view.js";
 let once = false;
 onState(({ cards }) => { if (!once) { once = true; window.push = () => ask({ ask: "open-card", cardId: getState().cards[0].id }); } });
 </script>`;
+/** Draws all of it anew with each state, as many a page does. */
+const PRESSED = `<!doctype html><p id="all"></p><script type="module">
+import { onState, getState } from "/_kitshn/view.js";
+window.clicks = 0;
+window.renamed = () => getState().cards.some(({ name }) => name === "Renamed");
+onState((state) => {
+  const button = Object.assign(document.createElement("button"), { textContent: "Press " + state.cards.map(({ name }) => name).join(), onclick: () => clicks++ });
+  button.style = "padding:40px";
+  window.drawn = (window.drawn ?? 0) + 1;
+  document.querySelector("#all").replaceChildren(button);
+});
+</script>`;
 const LISTS = `<!doctype html><style>div{padding:40px;border:1px solid}</style><div id="rooms"></div><script type="module">
 import { onState } from "/_kitshn/view.js";
 window.seen = new Set();
@@ -178,6 +190,16 @@ const enter = async (page: Page, target: Locator) => {
   await target.focus();
   await page.keyboard.press("Enter");
 };
+/** Where it stands. A view draws its elements anew with each state, so the one that was found can be gone when it is measured. */
+const placeOf = async (target: Locator, what: string) => {
+  await target.waitFor();
+  for (let tries = 0; tries < 50; tries++) {
+    const box = await target.boundingBox();
+    if (box) return box;
+    await target.page().waitForTimeout(20);
+  }
+  throw new Error(`${what} was drawn anew each time that this measured it.`);
+};
 const shot = async (page: Page, name: string) => {
   if (args.out) await page.screenshot({ path: resolve(args.out, `${name}.png`) });
 };
@@ -266,6 +288,27 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       assert.equal(await push(), "done");
     }),
 
+    withView(browser, table(PRESSED), async (page) => {
+      // See `enter`: a click of the mouse is not reliable in the WebKit of Playwright.
+      if (name === "webkit") return;
+      const frame = await inView(page);
+      const at = await placeOf(frame.getByRole("button", { name: /^Press/ }), "The button");
+      await page.mouse.move(at.x + 20, at.y + 20);
+      await page.mouse.down();
+      // oxlint-disable-next-line typescript/no-explicit-any
+      const drawn = () => frame.evaluate(() => (window as any).drawn);
+      const before = await drawn();
+      // Somebody else changes a card under the press.
+      await run(page, "card.set_data", { cardId: "studio", name: "Renamed" });
+      // oxlint-disable-next-line typescript/no-explicit-any
+      await frame.waitForFunction(() => (window as any).renamed());
+      assert.equal(await drawn(), before, `${name}: nothing is drawn under a press`);
+      await page.mouse.up();
+      // oxlint-disable-next-line typescript/no-explicit-any
+      await frame.waitForFunction(() => (window as any).clicks === 1);
+      await frame.getByRole("button", { name: /Renamed/ }).waitFor();
+    }),
+
     withView(browser, table(LISTS), async (page) => {
       const frame = await inView(page);
       await frame.getByText("jellyfin").waitFor();
@@ -275,7 +318,7 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
         `${name}: a Room that nobody shares stays out`,
       );
       // A file over the frame: kitshn takes it, and the page only says what is under it.
-      const over = (await frame.locator('[data-into="home-lab"]').boundingBox())!;
+      const over = await placeOf(frame.locator('[data-into="home-lab"]'), "Home lab");
       const drag = (kind: string) =>
         page.evaluate(
           ([kind, x, y]) => {
@@ -398,8 +441,8 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await shot(page, `${name}-map`);
       if (name === "webkit") return;
       // A card into another Room that asks nobody, with the mouse, through the frame.
-      const from = (await tile("docs").boundingBox())!;
-      const to = (await frame.locator('.room[data-into="office"]').boundingBox())!;
+      const from = await placeOf(tile("docs"), "The card docs");
+      const to = await placeOf(frame.locator('.room[data-into="office"]'), "The Room Office");
       await page.mouse.move(from.x + 40, from.y + 60);
       await page.mouse.down();
       await page.mouse.move(to.x + to.width - 60, to.y + to.height - 30, { steps: 8 });
@@ -412,8 +455,8 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await frame.locator("#wires line").first().waitFor({ state: "attached" });
       await shot(page, `${name}-map-wires`);
       // A share by a drag of a Member onto a card.
-      const person = (await dana.boundingBox())!;
-      const card = (await tile("wiki").boundingBox())!;
+      const person = await placeOf(dana, "dana");
+      const card = await placeOf(tile("wiki"), "The card wiki");
       await page.mouse.move(person.x + 10, person.y + 10);
       await page.mouse.down();
       await page.mouse.move(card.x + 30, card.y + 30, { steps: 8 });
