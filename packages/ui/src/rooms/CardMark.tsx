@@ -12,6 +12,14 @@ export const glyph = (icon: CardIcon) =>
 export const faviconUrl = (meta?: SiteMeta | null) =>
   meta?.faviconUrl?.startsWith("/api/") ? meta.faviconUrl + "?v=" + meta.checkedAt : meta?.faviconUrl;
 
+/** The icon of the website that a card shows: the one that somebody chose, or the automatic one unless this browser hides those. */
+export const siteIcon = (card: Card, meta: SiteMeta | null | undefined, favicons: boolean): string | null => {
+  const choice = parseCardIcon(card.icon);
+  const shows =
+    choice?.kind === "auto" ? favicons : choice?.kind === "favicon" && meta?.faviconSource === "site";
+  return shows ? (faviconUrl(meta) ?? null) : null;
+};
+
 export const iconUrl = (card: Card) => {
   // The demo has no server and keeps its local previews only until the tab closes.
   if (card.icon?.startsWith("image:blob:")) return card.icon.slice("image:".length);
@@ -45,14 +53,12 @@ export function CardMark({
     return text ? <span className="glyph-text">{text}</span> : glyph(basic);
   }
   if (localOnly) return glyph(basic);
-  const auto = choice?.kind === "auto" && prefs.favicons;
-  const website = choice?.kind === "favicon" && meta?.faviconSource === "site";
-  const src = choice?.kind === "image" ? iconUrl(card) : website || auto ? faviconUrl(meta) : null;
+  const src = choice?.kind === "image" ? iconUrl(card) : siteIcon(card, meta, prefs.favicons);
   return src ? <ImageMark key={src} src={src} fallback={basic} /> : glyph(basic);
 }
 
 // Key by URL so a late decode can only update the image that started it.
-function ImageMark({ src, fallback }: { readonly src: string; readonly fallback: CardIcon }) {
+export function ImageMark({ src, fallback }: { readonly src: string; readonly fallback: CardIcon }) {
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
   return (
     <>

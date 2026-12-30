@@ -2,21 +2,21 @@ import { SharingReceipts } from "../rooms/MapSharing.tsx";
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
 // window, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
 import type { AskId, Graph, GraphInput, RequestView } from "@kitshn/core/client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AskApp } from "../ask/AskApp.tsx";
 import { WebInbox } from "../ask/WebInbox.tsx";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { RequestInbox } from "../ask/RequestInbox.tsx";
-import { capital } from "../ask/consequences.ts";
-import { askedBy, namesOf, titleOf, waitsFor } from "../ask/RequestPrompt.tsx";
+import { askedBy, titleOf, waitsFor } from "../ask/RequestPrompt.tsx";
 import { RequestText } from "../ask/RequestText.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
+import { Listed } from "../ask/Decision.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
 import { wants, type AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Button } from "../primitives/Button.tsx";
-import { Portrait } from "../primitives/Portrait.tsx";
+import { cx } from "../primitives/cx.ts";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 
 /** The request that a notification named. */
@@ -59,7 +59,28 @@ function useDemoRequests(source: AskSource["requests"]) {
   return { requests, asked };
 }
 
-/** One list of everything that waits for this person, whichever way it is approved. */
+/** All that an open Inbox showed, in that order. `all`: where an item that waits no more still says how it ended. */
+function useShown<T extends { readonly id: string }>(
+  live: readonly T[],
+  all: readonly T[] = live,
+): readonly T[] {
+  const shown = useRef<readonly T[]>([]);
+  const known = new Set(shown.current.map(({ id }) => id));
+  shown.current = [...shown.current, ...live.filter(({ id }) => !known.has(id))].map(
+    (item) => all.find(({ id }) => id === item.id) ?? item,
+  );
+  return shown.current;
+}
+const DemoRequests = (props: {
+  readonly source: AskSource["requests"];
+  readonly standing: readonly RequestView[];
+}) =>
+  props.source &&
+  props.standing.map((item) => (
+    <RequestInbox key={item.id} source={props.source!} only="request" opened={item.id} standing={item} />
+  ));
+
+/** Everything that waits for this person, whichever way it is approved, each with its own buttons. */
 export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened }: InboxPanelProps) {
   // Link only what this viewer's map holds; the Worker names callers and targets from the whole graph.
   const links: AskNav | undefined = nav && {
@@ -71,52 +92,44 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
   const demo = useDemoRequests(identity ? undefined : source.requests);
   const { requests, asked } = identity ?? demo;
   const waiting = asks.filter((ask) => ask.state.status === "pending");
-  const items = [
-    ...waiting.map((ask) => ({
-      id: ask.id as string,
-      account: false,
-      by: ask.caller.id as string,
-      name: ask.caller.name,
-      title: capital(wants(ask)),
-      until: ask.expiresAt,
-    })),
-    ...requests.map((item) => ({
-      id: item.id,
-      account: true,
-      by: item.caller,
-      name: namesOf(item).caller,
-      title: titleOf(item),
-      until: item.expiresAt,
-    })),
-  ].sort((a, b) => b.until - a.until);
-  // One request opens by itself. One that arrives later never slides under a finger: it only joins the list.
-  const [picked, pick] = useState<{ readonly id: string; readonly account: boolean } | null>(
-    () => opened ?? (items.length === 1 ? items[0]! : null),
-  );
+  // An answered one stays where it is, with its result, and a new one comes last. Nothing moves under a finger.
+  const kept = useShown(waiting, asks);
+  const standing = useShown(requests);
+  // Only what a notification names, or what this person asked, opens alone.
+  const [picked, pick] = useState<{ readonly id: string; readonly account: boolean } | null>(opened ?? null);
   const account = picked?.account || (picked?.id === opened?.id && opened?.account);
-  const others = items.filter((item) => item.id !== picked?.id).length;
+  const others = [...waiting, ...requests].filter((item) => item.id !== picked?.id).length;
   const reading =
     picked !== null && !account && opened?.read === false && !asks.some((ask) => ask.id === picked.id);
   const back = () => pick(null);
 
   return (
     <OverlayPanel heading="Inbox" className="inbox-overlay" onClose={onClose}>
-      <div className="inbox-pane">
+      <div className={cx("inbox-pane", picked === null && "inbox-list")}>
         <SharingReceipts />
         {picked === null ? (
           <>
-            {items.map((item) => (
-              <Button key={item.id} className="request-pick" onClick={() => pick(item)}>
-                <Portrait id={item.by} size={30} />
-                <span>
-                  <RequestText value={item.title} />
-                  <small className="muted">
-                    <RequestText value={item.name} /> asks
-                  </small>
-                </span>
-              </Button>
-            ))}
-            {items.length === 0 && <p className="muted ask-note">Nothing waits for your answer.</p>}
+            <Listed value={true}>
+              {kept.map((ask) => (
+                <AskApp
+                  key={ask.id}
+                  askId={ask.id}
+                  source={source}
+                  embedded={[ask]}
+                  arriving
+                  nav={links}
+                  deployOf={(props) => <DeployAsk {...props} />}
+                />
+              ))}
+              {identity ? (
+                standing.length > 0 && <WebInbox connection={identity} standing={standing} />
+              ) : (
+                <DemoRequests source={source.requests} standing={standing} />
+              )}
+            </Listed>
+            {kept.length + standing.length === 0 && (
+              <p className="muted ask-note">Nothing waits for your answer.</p>
+            )}
             {asked.length > 0 && (
               <section className="inbox-asked" aria-label="You asked">
                 <span className="label">You asked</span>

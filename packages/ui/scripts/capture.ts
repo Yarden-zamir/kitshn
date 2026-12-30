@@ -628,10 +628,7 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
   const nav = page.getByRole("navigation", { name: "Views" });
   if (shot === "inbox") {
     await nav.getByRole("button", { name: /^Inbox/ }).click();
-    await page
-      .getByRole("dialog", { name: "Inbox" })
-      .getByText(/^\d+ of \d+$/)
-      .waitFor();
+    await page.getByRole("dialog", { name: "Inbox" }).locator(".decision").first().waitFor();
     return;
   }
   if (shot === "health") {

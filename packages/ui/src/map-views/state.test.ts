@@ -5,7 +5,7 @@ import { cardLevels } from "../rooms/card-level.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
 import type { Issue } from "../views/health.ts";
-import { roomsAndCards, searchOf } from "./state.ts";
+import { roomsAndCards, searchOf, withSiteIcons } from "./state.ts";
 
 const NOW = Date.now();
 const drawn = async (
@@ -32,6 +32,38 @@ describe("searchOf", () => {
     const attic = { id: "attic-room" as RoomId, name: "Attic things", parentRoomId: null };
     const found = searchOf(buildGraph({ ...graph, rooms: [...graph.rooms, attic] }), " attic THINGS ");
     expect(found).toEqual({ cards: [], rooms: ["attic-room"] });
+  });
+});
+
+describe("withSiteIcons", () => {
+  it("follows the choice of each card, and has a new address when the icon changes", async () => {
+    const { graph } = await demoRoomsSource({ latencyMs: 0, live: false }).load();
+    const { cards } = await drawn();
+    const id = "trek-site" as CardId;
+    const shown = (icon: string | null, favicons: boolean, faviconSource: "site" | "fallback" = "site") => {
+      const about = {
+        cardId: id,
+        url: "https://trek.example.com/",
+        title: null,
+        description: null,
+        ogImage: null,
+        faviconUrl: "/api/cards/trek-site/favicon",
+        faviconSource,
+        frameable: true,
+        frameReason: null,
+        checkedAt: 7,
+      };
+      const chosen = buildGraph({
+        ...graph,
+        cards: graph.cards.map((card) => (card.id === id ? { ...card, icon } : card)),
+      });
+      const pages = { [id]: { address: "trek.example.com", state: "ready" as const, about } };
+      return withSiteIcons(cards, chosen, pages, favicons).find((card) => card.id === id)!.icon.image;
+    };
+    const address = "/api/cards/trek-site/favicon?v=7";
+    expect([shown(null, true), shown(null, false)]).toEqual([address, null]);
+    expect([shown("favicon", false), shown("favicon", true, "fallback")]).toEqual([address, null]);
+    expect(shown("emoji:🌱", true)).toBeNull();
   });
 });
 
