@@ -95,6 +95,12 @@ function cutAsk(ask: ViewMove["ask"], graph: Graph): ViewMove["ask"] {
   return { ...ask, approver, caller: { name: named(ask.caller.name) } };
 }
 
+/** What kitshn says of a view. An older one says nothing of any. One that names others and not this one gives it nothing. */
+function readsOf(id: MemberId, views: RoomsSnapshot["views"]) {
+  const says = views && Object.hasOwn(views, id) ? views[id]! : undefined;
+  return { says, reads: views === undefined ? ("all" as const) : (says?.reads ?? NOTHING) };
+}
+
 function cutFacts(facts: ViewFacts, graph: Graph, hides: (text: string) => boolean): ViewFacts {
   const cards = new Set<string>(graph.cards.keys());
   const wires = new Set<string>(graph.wires.keys());
@@ -153,16 +159,24 @@ function cutFacts(facts: ViewFacts, graph: Graph, hides: (text: string) => boole
   };
 }
 
+/** Why a call did not run, as the view hears it. The person at the page reads the whole reason in kitshn. */
+export function reasonFor(why: string, view: MemberId, graph: Graph, snapshot: RoomsSnapshot): string {
+  const { says, reads } = readsOf(view, snapshot.views);
+  if (reads === "all") return why;
+  const hides = namesHidden(graph, cutGraph(graph, reads, snapshot.viewer as MemberId));
+  // Its own name says nothing new.
+  return hides(says ? why.replaceAll(says.name, "") : why)
+    ? "kitshn refused it. The reason names something that this view may not read."
+    : why;
+}
+
 /** The state that a view gets. */
 export function useCut(
   view: string,
   state: ViewState,
   { views, screen }: Pick<RoomsSnapshot, "views" | "screen">,
 ): ViewState {
-  const id = viewMemberId(view);
-  const says = views && Object.hasOwn(views, id) ? views[id]! : undefined;
-  // An older kitshn says nothing of its views. One that names others and not this one gives it nothing.
-  const reads = views === undefined ? "all" : (says?.reads ?? NOTHING);
+  const { says, reads } = readsOf(viewMemberId(view), views);
   const { facts, rooms, cards, tiles } = state;
   const cutPart = useMemo(() => {
     if (reads === "all") return null;

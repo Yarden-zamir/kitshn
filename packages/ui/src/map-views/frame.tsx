@@ -89,7 +89,7 @@ import { viewAdvice } from "../views/advice.ts";
 import type { Issue } from "../views/health.ts";
 import { useOpenProblem } from "../views/Problems.tsx";
 import { useCovered } from "./covered.ts";
-import { useCut } from "./cut.ts";
+import { reasonFor, useCut } from "./cut.ts";
 import { useMemberDrag, type MemberDrop } from "./member-drag.tsx";
 import {
   cardItems,
@@ -1015,7 +1015,7 @@ export function ViewFrame({
         const pressed = navigator.userActivation?.isActive !== false;
         const result = await store.operate(op, input, by, pressed);
         if (result.ok) return { result: result.data };
-        return "askId" in result ? "waits" : { why: result.error.message };
+        return "askId" in result ? "waits" : { why: reasonFor(result.error.message, by, graph, snapshot) };
       }
     }
   };

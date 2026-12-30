@@ -19,7 +19,7 @@ import {
   type ViewRight,
   type ViewState,
 } from "@kitshn/core/client";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -329,6 +329,18 @@ describe("any operation", () => {
     expect(await tell(REQUESTS.call)).toEqual({ why: "This needs an approval." });
     expect(operate.mock.calls[0]![3]).toMatchObject({ interactive: false });
     expect(seen.notice).toBeNull();
+  });
+
+  it("hears no name in a reason that its share does not show, and the person reads it all", async () => {
+    const why = 'Only dana can let "View: Map" change this.';
+    for (const members of [[], ["dana" as MemberId]]) {
+      cleanup();
+      const { tell, operate } = await page([FULL], { reads: { rooms: [], cards: [], members, wires: [] } });
+      operate.mockResolvedValue({ ok: false, error: { code: "refused", message: why } });
+      expect(await tell(REQUESTS.call)).toEqual({
+        why: members.length > 0 ? why : expect.stringMatching(/^kitshn refused it/),
+      });
+    }
   });
 
   it("waits for an approval, and takes no name that is no operation", async () => {
