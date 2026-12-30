@@ -323,8 +323,6 @@ const LIVE_STEPS = [
   "compose.logs",
   "compose.stats",
   "cf-app.logs",
-  "service.logs",
-  "service.status",
 ];
 const LIVE_MS = 15 * 60_000;
 const onceWireId = (cardId: CardId, memberId: MemberId) => `w:${cardId}:once:${safe(memberId)}`;
@@ -335,7 +333,7 @@ export const onceWire = (cardId: CardId, memberId: MemberId, now: number): Wire 
   targetId: cardId,
   who: memberId,
   level: "control",
-  ops: ["app.deploy", ...DEPLOYS, "service.publish", "service.apply", "service.logs", "service.status"],
+  ops: ["app.deploy", ...DEPLOYS],
   needsPasskey: false,
   asks: null,
   endsAt: now + APPROVED_MS,

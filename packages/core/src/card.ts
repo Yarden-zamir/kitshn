@@ -59,15 +59,15 @@ export type CardCapabilities = { readonly [K in CapabilityKey]?: CardCapability 
 /**
  * The runtimes of the `workload` capability: one per card, so two runtimes never own the root of one card. `site` serves
  * static files (or one file: `siteFile`) on the edge or on a machine, `cf-worker` runs custom Worker JS on the edge,
- * `compose` and `service` run on a machine under its daemon.
+ * `compose` runs on a machine under its daemon.
  */
-export const WORKLOAD_DRIVERS = ["compose", "service", "cf-worker", "site", "local-port", "port"] as const;
+export const WORKLOAD_DRIVERS = ["compose", "cf-worker", "site", "local-port", "port"] as const;
 export type WorkloadDriver = (typeof WORKLOAD_DRIVERS)[number];
 
 /** The drivers that run only on the edge (`place-edge`). `site` runs on either. */
 export const EDGE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["cf-worker"];
 /** The drivers that run only on a machine. */
-export const MACHINE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["compose", "service", "local-port", "port"];
+export const MACHINE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["compose", "local-port", "port"];
 
 /** Empty state markers. They never decide access: public access is always a Wire of `everyone`. */
 export const CARD_TAGS = ["disabled", "archived"] as const;

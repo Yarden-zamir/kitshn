@@ -9,12 +9,7 @@ import { currentProjection, expiredForReconcile } from "../src/v3/kernel/externa
 import { freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
 import { markCapabilityDesired, pendingCapabilitySync } from "../src/v3/db/store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import {
-  placements,
-  recordDeployment,
-  teardownProblem,
-  recoverServiceCalls,
-} from "../src/v3/kernel/workload-placement.ts";
+import { recordDeployment, teardownProblem } from "../src/v3/kernel/workload-placement.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { editRegistry, structuredEdit } from "./structured-edit.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
@@ -2304,13 +2299,15 @@ describe("workloads by place", () => {
       "place-edge",
     );
     expect((await create("box", { workload: { driver: "site" } })).body.ok).toBe(true);
-    // A Worker runs on the edge only, a Compose app or a service on a machine only.
+    // A Worker runs on the edge only, a Compose app on a machine only.
     expect((await create("box", { workload: { driver: "cf-worker" } })).body.error?.code).toBe("invalid");
     expect((await create("place-edge", { workload: { driver: "compose" } })).body.error?.code).toBe(
       "invalid",
     );
-    expect((await create(null, { workload: { driver: "service" } })).body.error?.code).toBe("invalid");
-    expect((await create("box", { workload: { driver: "service" } })).body.ok).toBe(true);
+    expect((await create(null, { workload: { driver: "compose" } })).body.error?.code).toBe("invalid");
+    expect((await create("box", { workload: { driver: "compose" } })).body.ok).toBe(true);
+    // No card gets an app without Docker any more.
+    expect((await create("box", { workload: { driver: "service" } })).body.error?.code).toBe("invalid");
   });
 });
 
@@ -2637,174 +2634,6 @@ describe("card.set_place", () => {
     expect((await move("third")).body.ok).toBe(true);
   });
 
-  it("protects a background service without a tunnel and permits recovery and placement after removal", async () => {
-    const object = await seed();
-    const cardId = "worker-bot";
-    const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
-    const read = () => inDb(object, (sql) => getCard(sql, cardId));
-    const placements = async () =>
-      ((await (await request(object, "ana", "/api/state")).json()) as V3State).placements[cardId];
-    await inDb(object, (sql) => {
-      for (const id of ["first", "second", "third"])
-        putCard(sql, fixture(id, { roomId: "team", capabilities: { place: {} } }));
-      // No port and no hostnames: the machine reports no tunnel for it.
-      putCard(sql, {
-        ...fixture(cardId, {
-          roomId: "team",
-          placeId: "first",
-          capabilities: { workload: { driver: "site" } },
-        }),
-        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
-      });
-    });
-    // Initial placement: nothing was deployed yet.
-    const initial = await move("second");
-    expect(initial.body.ok).toBe(true);
-    const publish: Job = {
-      id: "publish",
-      placeId: "second",
-      cardId,
-      kind: "session",
-      caller: "ana",
-      state: "queued",
-      progress: null,
-      summary: "service.publish",
-      createdAt: Date.now(),
-    };
-    // A queued Session (its Pass is not redeemed yet) and a running apply both hold the place.
-    await inDb(object, (sql) => putJob(sql, publish));
-    expect((await move("third")).body.error?.message).toContain("Wait");
-    // Losing the confirmation reserves the machine without asserting a deployment.
-    await runInDurableObject(stub(object), async (instance, state) => {
-      const lost = { ...publish, state: "lost" as const, endedAt: Date.now() };
-      putJob(state.storage.sql, lost);
-      await instance.finishJob(lost);
-      expect(getPluginKv(state.storage.sql, "service-place", cardId)).toBeNull();
-    });
-    expect(await placements()).toEqual({ deployed: false, busy: false, lastDeploy: null, unconfirmed: true });
-    expect((await move("third")).body.error?.message).toContain("not confirmed");
-    const apply: Job = { ...publish, id: "apply", kind: "deploy", summary: null, state: "running" };
-    await inDb(object, (sql) => putJob(sql, apply));
-    expect((await move("third")).body.error?.message).toContain("Wait");
-    await runInDurableObject(stub(object), async (instance, state) => {
-      const done = { ...apply, state: "succeeded" as const, endedAt: Date.now() };
-      putJob(state.storage.sql, done);
-      await instance.finishJob(done);
-      // The Job table expires, so only the durable record carries the evidence.
-      state.storage.sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
-      // Service drift stays out of the Compose fingerprint.
-      expect(getPluginKv(state.storage.sql, "deploy-env-fp", cardId)).toBeNull();
-    });
-    expect(await placements()).toEqual({ deployed: true, busy: false, lastDeploy: "second" });
-    const before = await read();
-    expect((await move("third")).body.error?.message).toContain("cannot transfer");
-    expect((await op(object, "ana", "change.undo", { changeId: initial.body.data?.changeId })).body.ok).toBe(
-      false,
-    );
-    expect(await read()).toEqual(before);
-
-    // A failed replacement keeps the record of the running service.
-    await runInDurableObject(stub(object), async (instance, state) => {
-      const failed = { ...apply, id: "replace", state: "failed" as const, endedAt: Date.now() };
-      putJob(state.storage.sql, failed);
-      await instance.finishJob(failed);
-    });
-    expect((await placements())?.lastDeploy).toBe("second");
-
-    // A configured place that drifted from the record can be restored, but not moved further.
-    await inDb(object, (sql) => putCard(sql, { ...before!, placeId: "first" }));
-    expect((await move("third")).body.ok).toBe(false);
-    // A removal on another machine proves nothing and keeps the record.
-    await runInDurableObject(stub(object), async (instance, state) => {
-      const sql = state.storage.sql;
-      expect(teardownProblem(sql, cardId, "first")).toContain("Restore the recorded place");
-      const elsewhere: Job = {
-        ...apply,
-        id: "remove-first",
-        kind: "teardown",
-        placeId: "first",
-        state: "succeeded",
-      };
-      putJob(sql, elsewhere);
-      expect(recordDeployment(sql, elsewhere)).toBe(false);
-      await instance.finishJob(elsewhere);
-      sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
-    });
-    expect((await placements())?.lastDeploy).toBe("second");
-    expect((await move("second")).body.ok).toBe(true);
-    expect((await read())?.placeId).toBe("second");
-    await runInDurableObject(stub(object), async (instance, state) => {
-      const sql = state.storage.sql;
-      expect(teardownProblem(sql, cardId, "second")).toBeNull();
-      const removed: Job = { ...apply, id: "remove", kind: "teardown", state: "succeeded" };
-      putJob(sql, removed);
-      await instance.finishJob(removed);
-      expect(getPluginKv(sql, "service-place", cardId)).toBeNull();
-    });
-    expect((await move("third")).body.ok).toBe(true);
-    await inDb(object, (sql) => {
-      putJob(sql, { ...apply, id: "orphan", placeId: "third", summary: "service.apply" });
-      putJob(sql, { ...publish, id: "still-live", placeId: "third", state: "running" });
-      recoverServiceCalls(sql, Date.now());
-      expect(store.getJob(sql, "orphan")?.state).toBe("lost");
-      expect(store.getJob(sql, "still-live")?.state).toBe("running");
-      sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
-      expect(teardownProblem(sql, cardId, "second")).toContain("where the service was started");
-    });
-    expect((await move("second")).body.error?.message).toContain("not confirmed");
-    await inDb(object, (sql) => {
-      recordDeployment(sql, {
-        ...apply,
-        id: "cleanup",
-        placeId: "third",
-        kind: "teardown",
-        state: "succeeded",
-      });
-    });
-    expect((await move("second")).body.ok).toBe(true);
-  });
-
-  it("records a verified service publish Session and keeps other drivers' Sessions out", async () => {
-    const object = await seed();
-    await runInDurableObject(stub(object), async (instance, state) => {
-      const sql = state.storage.sql;
-      putCard(sql, fixture("box", { roomId: "team", capabilities: { place: {} } }));
-      putCard(sql, {
-        ...fixture("svc", { roomId: "team", placeId: "box", capabilities: { workload: { driver: "site" } } }),
-        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
-      });
-      putCard(
-        sql,
-        fixture("app", { roomId: "team", placeId: "box", capabilities: { workload: { driver: "compose" } } }),
-      );
-      const base: Job = {
-        id: "svc-publish",
-        placeId: "box",
-        cardId: "svc",
-        kind: "session",
-        caller: "ana",
-        state: "succeeded",
-        progress: null,
-        summary: "service.publish",
-        createdAt: Date.now(),
-      };
-      // Another Session of a service card, such as a shell, is no deployment.
-      const other = { ...base, id: "svc-other", summary: "exec.ssh" };
-      putJob(sql, other);
-      await instance.finishJob(other);
-      expect(getPluginKv(sql, "service-place", "svc")).toBeNull();
-      // A Compose card never reads the service record or a service Session.
-      const compose = { ...base, id: "app-publish", cardId: "app" };
-      putJob(sql, compose);
-      await instance.finishJob(compose);
-      expect(getPluginKv(sql, "deploy-place", "app")).toBeNull();
-      expect(getPluginKv(sql, "service-place", "app")).toBeNull();
-      expect(placements(sql, [getCard(sql, "app")!]).get("app")).toBeUndefined();
-      putJob(sql, base);
-      await instance.finishJob(base);
-      expect(new TextDecoder().decode(getPluginKv(sql, "service-place", "svc")!)).toBe("box");
-    });
-  });
   it("moves a site between place-edge and a machine, never a Worker to a machine, and never a site that holds data", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
@@ -8104,32 +7933,13 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const object = await seedDeploy();
     const minted = await op(object, "ana", "machine.join", {});
     const cardId = String(minted.body.data?.placeId);
-    const input = { ...composeInput, cardId, driver: "service", hostnames: [] };
+    const input = { ...composeInput, cardId, hostnames: [] };
     expect((await op(object, "agent", "deploy.ensure_card", input)).body).toMatchObject({ ok: true });
     const before = await inDb(object, (sql) => getCard(sql, cardId));
     const { x: publicKey } = await newMachineKey();
     const refused = await publicJoin(object, "/join/exchange", { code: minted.body.data?.token, publicKey });
     expect(refused.status).toBe(403);
     expect(await inDb(object, (sql) => getCard(sql, cardId))).toEqual(before);
-  });
-
-  it("places a service in the requested deploy set without granting host execution", async () => {
-    const object = await seedDeploy();
-    const input = { ...composeInput, cardId: "service-web", driver: "service", hostnames: [] };
-    const placed = await op(object, "agent", "deploy.ensure_card", input);
-    expect(placed.body).toMatchObject({ ok: true, data: { placeId: "m-a", created: true } });
-    expect(
-      await inDb(object, (sql) => getCard(sql, "service-web")?.capabilities.workload?.config),
-    ).toMatchObject({ driver: "service" });
-    expect(
-      (
-        await op(object, "agent", "deploy.ensure_card", {
-          ...input,
-          cardId: "other-service",
-          runsOn: "Missing",
-        })
-      ).body.ok,
-    ).toBe(false);
   });
 
   it("keeps automated sets to their keeper, and knows place.set_labels no more", async () => {
@@ -10569,7 +10379,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     return object;
   }
   const crashed = {
-    on: "service.crashed",
+    on: "app.event",
     where: { subject: "svc" },
     runOn: "mac",
     handler: { kind: "command", run: "restart-and-tell" },
@@ -10581,7 +10391,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     // bob holds nothing on team; an op namespace never grants an event.
     expect((await op(object, "bob", "subscriptions.create", crashed)).body.error?.code).toBe("refused");
     await inDb(object, (sql) =>
-      putWire(sql, wire("w-bob-ops", { who: "bob", level: "view", ops: ["service.*", "exec.run"] })),
+      putWire(sql, wire("w-bob-ops", { who: "bob", level: "view", ops: ["app.*", "exec.run"] })),
     );
     expect((await op(object, "bob", "subscriptions.create", crashed)).body.error?.code).toBe("refused");
     expect(
@@ -10591,10 +10401,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     expect(created.body.ok).toBe(true);
 
     const publish = {
-      type: "service.crashed",
+      type: "app.event",
       subject: "svc",
       id: "boot-1-7",
-      data: { exitCode: 137, restarts: 2 },
+      data: { cardId: "svc", name: "crash", data: { exitCode: 137 } },
     };
     // Only the machine that runs the card publishes its machine events; kitshn publishes the rest itself.
     expect((await op(object, "ana", "events.publish", publish)).body.error?.code).toBe("refused");
@@ -10662,7 +10472,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     const subscriptionId = created.body.data?.["subscriptionId"] as string;
     const summaries = () =>
       inDb(object, (sql) => store.recentChanges(sql, 5).map((change) => change.summary));
-    expect((await summaries())[0]).toBe(`subscriptions.create ${subscriptionId} service.crashed card:svc`);
+    expect((await summaries())[0]).toBe(`subscriptions.create ${subscriptionId} app.event card:svc`);
     expect(
       (
         await op(object, "ana", "subscriptions.update", {
@@ -10721,7 +10531,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       spec: { handler: { run?: string } };
     }[];
     expect(own[0]?.spec.handler.run).toBe("restart-and-tell");
-    const publish = { type: "service.crashed", subject: "svc", id: "c1", data: { exitCode: 1, restarts: 0 } };
+    const publish = { type: "app.event", subject: "svc", id: "c1", data: { cardId: "svc", name: "crash" } };
     expect((await op(object, mac, "events.publish", publish)).body.ok).toBe(true);
     const listedDeliveries = (await op(object, "ana", "deliveries.list", {})).body.data?.["deliveries"] ?? [];
     const deliveryId = (listedDeliveries as { id: string }[])[0]!.id;
@@ -10909,10 +10719,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
   const deliveriesOf = async (object: string) =>
     ((await op(object, "ana", "deliveries.list", {})).body.data?.["deliveries"] ?? []) as DeliveryRow[];
   const crash = (id: string) => ({
-    type: "service.crashed",
+    type: "app.event",
     subject: "svc",
     id,
-    data: { exitCode: 1, restarts: 0 },
+    data: { cardId: "svc", name: "crash" },
   });
 
   it("ends the delivery of a stored op handler whose op a later rule forbids, without running it", async () => {
@@ -10923,7 +10733,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
         "s-old",
         "ana" as MemberId,
         {
-          on: "service.crashed",
+          on: "app.event",
           where: { subject: "svc" as CardId },
           handler: { kind: "op", op: "card.set_data", input: { cardId: "app", notes: "changed" } },
         },
@@ -10942,7 +10752,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
   it("runs an op handler in kitshn as its subscriber, ends one that needs an Ask, and starts none during a Pause", async () => {
     const object = await seedEvents();
     const deleteOld = {
-      on: "service.crashed",
+      on: "app.event",
       where: { subject: "svc" },
       handler: { kind: "op", op: "files.delete", input: { cardId: "app", path: null } },
     };
@@ -10966,9 +10776,12 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     expect(await inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"])).toBe(0);
 
     // A Pause keeps the delivery; the Resume runs it.
+    const wakes = { ...deleteOld, on: "place.wake", where: { subject: "mac" } };
+    expect((await op(object, "ana", "subscriptions.create", wakes)).body.ok).toBe(true);
     expect((await op(object, "ana", "pause.set", { paused: true })).body.ok).toBe(true);
-    expect((await op(object, mac, "events.publish", crash("c2"))).body.ok).toBe(true);
-    expect((await deliveriesOf(object)).filter((each) => each.state === "pending")).toHaveLength(2);
+    const wake = { type: "place.wake", subject: "mac", id: "w1", data: { placeId: "mac", sleptMs: 60_000 } };
+    expect((await op(object, mac, "events.publish", wake)).body.ok).toBe(true);
+    expect((await deliveriesOf(object)).filter((each) => each.state === "pending")).toHaveLength(1);
     expect((await op(object, "ana", "pause.set", { paused: false })).body.ok).toBe(true);
     await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
   });
@@ -11062,7 +10875,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       );
     await until(async () => (await titles()).length > 0);
     await deliveriesOf(object);
-    expect(await titles()).toEqual(["service.crashed handler failed on svc"]);
+    expect(await titles()).toEqual(["app.event handler failed on svc"]);
   });
 
   it("records the offline runs of a machine during a Pause, and pushes a failure unless notify is never", async () => {
@@ -11194,7 +11007,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     // A crash of svc tears the Worker down; the end of each teardown tears it down again: a loop through Jobs.
     const teardown = { kind: "op", op: "cf-app.teardown", input: { cardId: "worker" } };
     const first = await op(object, "ana", "subscriptions.create", {
-      on: "service.crashed",
+      on: "app.event",
       where: { subject: "svc" },
       handler: teardown,
     });

@@ -14,7 +14,6 @@ import {
   unexplainedRows,
   type UsageSummary,
 } from "@kitshn/core/usage";
-import { holdsSecret } from "@kitshn/core";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
@@ -42,7 +41,6 @@ import {
   type BuiltinOutput,
   type RunOnTarget,
   DRIVERS,
-  steersPrograms,
   visitorLimitsOf,
 } from "@kitshn/core/client";
 import { hasActiveFeatures, type ActiveConfig } from "@kitshn/core/active-site";
@@ -76,7 +74,6 @@ import {
   dataOf,
   isRecord,
   missing,
-  nameWithId,
   pickNamed,
   safeText,
   usage,
@@ -122,7 +119,7 @@ import {
   type App,
 } from "./recipe.ts";
 import { StoredRecipe } from "./context.ts";
-import { applyMachine, portOf, shareEphemeral } from "./share.ts";
+import { portOf, shareEphemeral } from "./share.ts";
 import { nodeTryDeps, tryApp } from "./try.ts";
 import { gitCred } from "./git-cred.ts";
 import { mcpStdio } from "./mcp-stdio.ts";
@@ -487,11 +484,6 @@ async function storeValues(
     for (const secretKey of Array.isArray(named) ? named : Object.keys(data["values"]))
       secretKeys.add(String(secretKey));
     for (const [key, value] of Object.entries(data["values"])) {
-      // A service starts on the machine itself, so only its recipe says how.
-      if (app.service !== undefined && steersPrograms(key) && !Object.hasOwn(app.env ?? {}, key))
-        return fail(
-          `The store ${cardId} gives ${key}, which changes how programs start. If the service needs it, name it in its env. Else give the key another name.`,
-        );
       // Two stores with one key would leave the app with whichever came last.
       if (from.has(key)) return fail(`The stores ${from.get(key)} and ${cardId} both give ${key}.`);
       from.set(key, cardId);
@@ -659,7 +651,6 @@ async function deployComposeBundle(
           started,
           sessionKey,
           env,
-          "deploy.start",
           Object.keys(brings.actions).length > 0 || brings.subscriptions !== undefined,
         );
       }
@@ -680,194 +671,6 @@ async function deployComposeBundle(
     }
   });
   return hostnames.map((h) => `https://${h}`);
-}
-
-/**
- * `kitshn apply`: puts the `service` and `card-actions` apps of a local recipe (dotfiles, a home server) on a machine,
- * straight through `/op`, with no GitHub run. Each app goes to the card that the recipe names, else to the
- * card of the machine whose name is the app key, which apply makes when there is none.
- */
-async function apply(
-  target: remote.Remote,
-  dir: string,
-  only: string | null,
-  machine: string | undefined,
-): Promise<number> {
-  const { client, io } = target;
-  const params = readDeployParams(io);
-  const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), params.secrets);
-  if (only !== null && !Object.hasOwn(loaded.apps, only)) return usage(`No app has the key ${only}.`);
-  const place = await applyMachine(target, machine);
-  let state = await remote.readState(client);
-  let applied = 0;
-  const cards: Record<string, string> = {};
-  for (const [key, app] of Object.entries(loaded.apps)) {
-    if (only !== null && key !== only) continue;
-    const field = pluginFieldOf(app);
-    if (field !== "service" && field !== "card-actions") {
-      io.err(`kitshn: ${key} is a ${field} app: kitshn deploy puts it on its card.`);
-      continue;
-    }
-    if (app.service?.runsOn !== undefined)
-      return fail(
-        "runsOn selects the machine on first deploy. Use kitshn deploy or omit runsOn for kitshn apply.",
-      );
-    let cardId = app.card ?? null;
-    if (cardId === null) {
-      // Without `card`, the app's card is the one of this machine named by its key that apply made: a service card, or
-      // a card that holds only Actions. A card of anything else with that name is never taken over.
-      const named = state.cards.filter((card) => card.placeId === place.placeId && card.title === key);
-      const own = named.filter((card) =>
-        field === "service"
-          ? card.look === "service"
-          : Object.keys(card.configs).every((capability) => capability === "actions"),
-      );
-      if (named.length > own.length || own.length > 1)
-        return fail(
-          `${place.name} has ${named.length === 1 ? "a card" : "cards"} named ${key} that this app does not own: give the app its card id with card.`,
-        );
-      cardId = own[0]?.id ?? null;
-    }
-    if (cardId === null) {
-      const made = (await callData(client, "card.create", {
-        name: key,
-        roomId: "private",
-        placeId: place.placeId,
-        capabilities: field === "service" ? { workload: { driver: "service" } } : {},
-      })) as { cardId: string };
-      cardId = made.cardId;
-      io.err(`kitshn: made the card ${key} (${cardId}) on ${place.name}.`);
-      state = await remote.readState(client);
-    }
-    const title = state.cards.find((card) => card.id === cardId)?.title ?? key;
-    const label = nameWithId(title, cardId);
-    const appLabel = title === key ? label : `${key}: ${label}`;
-    if (field === "service") {
-      const env = await appEnv(client, io, app, cardId, false, params);
-      await deployService(
-        target,
-        dir,
-        app,
-        serviceInput(app.service!, { cardId, key, environment: "prod", env }),
-        {},
-      );
-      io.out(`${appLabel}: running \`${app.service!.command.join(" ")}\` on ${place.name}`);
-    } else {
-      const actions = app.actions ?? {};
-      saysStopped(
-        io,
-        cardId,
-        await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions }),
-      );
-      io.out(`${appLabel}: ${Object.keys(actions).length} Action(s)`);
-    }
-    cards[key] = cardId;
-    applied++;
-  }
-  if (applied === 0) {
-    io.err("kitshn: the recipe has no service or card-actions app to apply.");
-    return EXIT.ok;
-  }
-  const recipe = { source: loaded.source, revision: commitOf(dir, io.env) };
-  const synced = await syncSubscriptions(client, io, loaded.apps, cards, recipe, place.placeId);
-  if (synced === "asked") io.err(waitsText(true));
-  return synced === "ok" ? EXIT.ok : synced === "asked" ? EXIT.asked : EXIT.failed;
-}
-
-/** The input of `service.apply` for the `service` field of an app. */
-function serviceInput(
-  service: NonNullable<App["service"]>,
-  at: {
-    readonly cardId: string;
-    readonly key: string;
-    readonly environment: string;
-    readonly env: AppEnv;
-  },
-) {
-  return {
-    cardId: at.cardId,
-    command: [...service.command],
-    ...(service.cwd === undefined ? {} : { cwd: service.cwd }),
-    ...(service.restart === undefined ? {} : { restart: service.restart }),
-    ...(service.port === undefined ? {} : { port: service.port }),
-    // The recipe says all of a service. Without a `hostname`, the service gives up every address.
-    hostnames: service.hostname === undefined ? [] : [...hostnamesOf(service.hostname)],
-    env: at.env.values,
-    secretKeys: [...at.env.secretKeys],
-    recipeKey: at.key,
-    environment: at.environment,
-  };
-}
-
-async function deployService(
-  target: remote.Remote,
-  dir: string,
-  app: App,
-  input: ReturnType<typeof serviceInput>,
-  events: ReturnType<typeof broughtBy>,
-) {
-  const { client } = target;
-  const { env, secretKeys, ...settings } = input;
-  // kitshn gives them to the card when the service is live.
-  const brings = { ...(app.actions === undefined ? {} : { actions: app.actions }), ...events };
-  const start = (op: string, call: object) =>
-    callData(client, op, { ...call, ...brings }).catch((error: unknown) => {
-      // An older kitshn does not know a start that brings anything, and says that the machine is offline.
-      if (Object.keys(brings).length > 0 && error instanceof CliError && error.message.includes("is offline"))
-        return fail(
-          `${error.message} If the machine is online, this kitshn is older than the command line. Update kitshn first.`,
-        );
-      throw error;
-    });
-  let answer: unknown;
-  let result: unknown;
-  if (app.service?.source) {
-    // Only the machine gets the values, and it would refuse after everybody approved.
-    const shown = [...settings.command, ...settings.hostnames, settings.recipeKey, settings.environment];
-    if (holdsSecret(shown, env, secretKeys))
-      return fail(
-        "Pass the secrets of a service only through env. Its command and settings would show one to others. Let the program read the variable, or a file in the folder of the service.",
-      );
-    await withBundle("service", dir, undefined, async (bundle) => {
-      const sessionKey = await newSessionKey();
-      const call = {
-        ...settings,
-        files: bundle.files,
-        envNames: Object.keys(env).sort(),
-        key: sessionKey.thumbprint,
-      };
-      const grant = await start("service.publish", call);
-      answer = grant;
-      await openBundleSession(
-        target,
-        input.cardId,
-        bundle,
-        grant,
-        sessionKey,
-        { values: env, secretKeys: new Set(secretKeys) },
-        "service.publish",
-        (isRecord(grant) && grant["bringsActions"] === true) || events.subscriptions !== undefined,
-      );
-    });
-    result = { started: true };
-  } else {
-    answer = await start("service.apply", input);
-    result = answer;
-  }
-  if (app.actions !== undefined) {
-    const { cardId } = input;
-    const call = { cardId, actions: app.actions };
-    // An ordinary approval of the start does not cover them, so they ask by themselves.
-    if (!isOnce(answer) && (!isRecord(answer) || answer["bringsActions"] !== true))
-      answer = await callData(client, "actions.configure", call).catch((error: unknown) => {
-        target.io.err(
-          `kitshn: ${cardId} is live, but its Actions are not set up yet. To finish: kitshn op actions.configure '${JSON.stringify(call)}'`,
-        );
-        throw error;
-      });
-    saysStopped(target.io, cardId, answer);
-  }
-  return result;
 }
 
 /** `release.activate` runs at most this often, unless the release is live and only waits for its address. */
@@ -894,10 +697,9 @@ async function openBundleSession(
   started: unknown,
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
-  op: "deploy.start" | "service.publish" = "deploy.start",
   brings = false,
 ) {
-  const grant = remote.grantOf(op, started);
+  const grant = remote.grantOf("deploy.start", started);
   const machine = grant.placeId;
   target.io.err(`kitshn: sending ${cardId} to ${String(machine)}...`);
   const session = await remote.openSession(target, grant, sessionKey, await remote.sessionRoute(target));
@@ -911,15 +713,13 @@ async function openBundleSession(
   try {
     code = await remote.runJobSession(target.io, session, stdin());
   } catch (error) {
-    // A `service.publish` ends with its client.
-    if (op !== "deploy.start" || !(error instanceof SessionError)) throw error;
+    if (!(error instanceof SessionError)) throw error;
     target.io.err(
       `kitshn: ${error.message} A deploy that has all its files goes on at the machine. Its output from the start:`,
     );
     return followDeploy(target, cardId, grant.jobId);
   }
-  if (code !== 0)
-    fail(`the deploy of ${cardId} failed (exit ${code}).${op === "deploy.start" ? TRY_AGAIN : ""}`);
+  if (code !== 0) fail(`the deploy of ${cardId} failed (exit ${code}).${TRY_AGAIN}`);
   if (brings) await untilHeard(target, cardId, grant.jobId);
 }
 
@@ -1053,11 +853,6 @@ async function ensureCard(
         ({ handler, where }) => handler.kind !== "op" && where.subject === undefined,
       )
     : [];
-  // The buttons of a service run on its machine too, so its page names them.
-  const commands =
-    field === "service"
-      ? Object.values(app.actions ?? {}).flatMap(({ kind, title }) => (kind === "http" ? [] : [title]))
-      : [];
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
@@ -1071,7 +866,6 @@ async function ensureCard(
     ...(uploads.length > 0 ? { uploads } : {}),
     ...(builds.length > 0 ? { builds } : {}),
     ...(Object.keys(app.actions ?? {}).length > 0 ? { buttons: true } : {}),
-    ...(commands.length > 0 ? { commands } : {}),
     ...(takes?.enabled && takes.create !== "control" && takes.maxTotalBytes === undefined
       ? { unlimitedUploads: true }
       : {}),
@@ -1351,7 +1145,7 @@ async function deployApp(
   }
 
   /** The subscriptions of this app. Only a production deploy changes them. */
-  const events = preview ? {} : broughtBy(app, { appCard: prodCardId, machine: null }, recipe, io.env);
+  const events = preview ? {} : broughtBy(app, { appCard: prodCardId }, recipe, io.env);
   switch (field) {
     case "compose": {
       const compose = app.compose!;
@@ -1602,17 +1396,6 @@ async function deployApp(
       });
       return done([`${ports.protocol} ${ports.hostname}:${ports.port}`, JSON.stringify(data)]);
     }
-    case "service": {
-      const env = await appEnv(client, io, app, targetCardId, preview, deployParams, prodCardId);
-      const status = await deployService(
-        target,
-        dir,
-        app,
-        serviceInput(app.service!, { cardId: targetCardId, key, environment, env }),
-        events,
-      );
-      return done([`${app.service!.command.join(" ")}`, JSON.stringify(status)]);
-    }
     case "card-actions": {
       // Always sent, so an Action that the recipe drops leaves the card body too.
       const actions = app.actions ?? {};
@@ -1736,14 +1519,10 @@ async function deploy(
   const production = gh.eventName !== "pull_request" && Object.keys(cards).length > 0;
   if (production) for (const line of await fallbackProblems(dir, apps)) io.err(`kitshn: warning: ${line}`);
   const synced = production
-    ? await syncSubscriptions(
-        client,
-        io,
-        apps,
-        cards,
-        { source: loaded.source, revision: commitOf(dir, io.env) },
-        null,
-      )
+    ? await syncSubscriptions(client, io, apps, cards, {
+        source: loaded.source,
+        revision: commitOf(dir, io.env),
+      })
     : "ok";
   const viewed = production ? await syncViews(client, io, apps, cards) : "ok";
   // After the subscriptions, because their approvals cover the recipe too. Only the GitHub repo can save it.
@@ -1786,7 +1565,6 @@ async function saveRecipe(
  */
 function logsInput(kind: string, cardId: string, tail: number, now: number): object {
   if (kind === "compose") return { cardId, tail };
-  if (kind === "service") return { cardId, lines: tail };
   if (kind === "cf-app") return { cardId, text: "", from: now - 60 * 60_000, to: now };
   return { cardId };
 }
@@ -2485,8 +2263,6 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
           to: values.to,
           room: values.room,
         });
-      case "apply":
-        return await apply(withApprovals(asking, { resumes: true }), dir, values.app ?? null, values.machine);
       case "restart":
         return await restart(client, io, rest[0] ?? usage("restart needs a card."), values.service);
       case "rollback":
@@ -2510,8 +2286,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
           return usage("--tail takes a number from 1 to 5000.");
         const cardId = rest[0] ?? usage("logs needs a card.");
         const kind = await kindOfCard(client, io, dir, cardId, values.plugin);
-        if (values.tail !== undefined && kind !== "compose" && kind !== "service")
-          return usage(logLimitError(kind));
+        if (values.tail !== undefined && kind !== "compose") return usage(logLimitError(kind));
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
       case "publish":

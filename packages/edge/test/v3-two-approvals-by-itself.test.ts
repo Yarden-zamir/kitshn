@@ -20,7 +20,7 @@ import { checkView } from "../src/v3/kernel/commit-checks.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { type Holds, type RunsOn, revokedJobs } from "../src/v3/kernel/passes.ts";
+import { type Holds, type RunsOn } from "../src/v3/kernel/passes.ts";
 import { restartOf } from "../src/v3/kernel/run-restarts.ts";
 import { olderConfigs } from "../src/v3/kernel/site-standing.ts";
 import { readState } from "../src/v3/kernel/state.ts";
@@ -451,17 +451,8 @@ describe("review 1002, each test says what should be true", () => {
     vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
     machineOf(f);
     putCard(f.sql, card("box", { roomId: boxIn, capabilities: { place: {} } }));
-    const capabilities = { workload: { driver: "service" } } as never;
+    const capabilities = { workload: { driver: "compose" } } as never;
     putCard(f.sql, card("nas", { roomId: "garden", placeId: "box", capabilities }));
-    f.sites.plugins = [
-      {
-        plugin: "service",
-        version: "3.0.0",
-        external: false,
-        capability: { workload: ["service"] },
-        ops: [],
-      },
-    ];
     f.restart();
     f.changed();
     return vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
@@ -597,17 +588,8 @@ describe("review 1002, second look", () => {
     vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
     machineOf(f);
     putCard(f.sql, card("box", { roomId: boxIn, capabilities: { place: {} } }));
-    const capabilities = { workload: { driver: "service" } } as never;
+    const capabilities = { workload: { driver: "compose" } } as never;
     putCard(f.sql, card("nas", { roomId: "garden", placeId: "box", capabilities }));
-    f.sites.plugins = [
-      {
-        plugin: "service",
-        version: "3.0.0",
-        external: false,
-        capability: { workload: ["service"] },
-        ops: [],
-      },
-    ];
     f.restart();
     f.changed();
     return vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 });
@@ -3977,7 +3959,7 @@ describe("what the buttons of a Site keep to", () => {
       card("svc", {
         roomId: "garden",
         placeId: "box",
-        capabilities: { workload: { driver: "service" } } as never,
+        capabilities: { workload: { driver: "compose" } } as never,
       }),
     );
     f.changed();
@@ -3989,7 +3971,6 @@ describe("what the buttons of a Site keep to", () => {
     const asksFor: string[] = [];
     for (const [name, button] of Object.entries({
       run,
-      apply: { cardId: "svc", op: "service.apply" },
       entries: { cardId, op: "site.approvals" },
       jobs: { cardId: "app", op: "jobs.list" },
       state: { cardId: "app", op: "state.read" },
@@ -4375,31 +4356,6 @@ describe("what the buttons of a Site keep to", () => {
     const machine = { hooks: { hook }, ops: { lamp } };
     expect(olderConfigs(config)).toContainEqual(machine);
   });
-  scenario(
-    "an approved button for service.apply works with the machine there, or nobody is asked",
-    async (f) => {
-      await ready(f);
-      const workload = { driver: "service", hostnames: [] };
-      putCard(f.sql, card("svc", { roomId: "garden", placeId: "box", capabilities: { workload } as never }));
-      const ops = [{ name: "service.apply", mode: "call", level: "control" }];
-      f.sites.plugins = [
-        { plugin: "service", version: "3.0.0", external: false, capability: { workload: ["service"] }, ops },
-      ];
-      f.awake.add("box");
-      f.restart();
-      f.changed();
-      const only = {
-        ops: { apply: { cardId: "svc", op: "service.apply", fixedInput: { command: ["./run"] } } },
-      };
-      const asked = await set(f, only);
-      if (!(await page(f, asked.askId)).includes("Button apply · Signed-in")) return;
-      await both(f, asked.askId);
-      expect(await set(f, only)).toMatchObject({ ok: true });
-      const answer = await press(f, "owner", {}, "apply");
-      expect(answer.message ?? "").not.toMatch(/does not work any more|reaches only the card/);
-    },
-  );
-
   scenario("nobody approves a button for what kitshn asks nobody about", async (f) => {
     await ready(f);
     for (const op of [
@@ -4416,7 +4372,7 @@ describe("what the buttons of a Site keep to", () => {
     expect([...CARD_OPERATIONS].filter(notAsked)).toEqual([]);
   });
   const group = (op: string) =>
-    ["compose", "service"].includes(op.split(".")[0]!)
+    op.startsWith("compose.")
       ? "apps"
       : ["site", "jobs", "diagnostics"].includes(op.split(".")[0]!)
         ? "data"
@@ -4431,14 +4387,13 @@ describe("what the buttons of a Site keep to", () => {
       const workload = (driver: string) =>
         ({ workload: { driver }, repo: { repo: "acme/shop", repoId: "777" } }) as never;
       putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "studio" } } }));
-      putCard(f.sql, card("svc", { roomId: "garden", placeId: "box", capabilities: workload("service") }));
       putCard(f.sql, card("repo", { roomId: "garden", placeId: "box", capabilities: workload("compose") }));
       f.sites.plugins = kinds.map((plugin) => ({
         plugin,
         version: "3.0.0",
         external: false,
         capability: {
-          workload: plugin === "service" ? ["service"] : plugin === "compose" ? ["compose"] : [],
+          workload: plugin === "compose" ? ["compose"] : [],
         },
         ops: names
           .filter(
@@ -4463,7 +4418,6 @@ describe("what the buttons of a Site keep to", () => {
       } as never);
       const key = "k".repeat(43);
       const on: Record<string, string> = {
-        service: "svc",
         compose: "repo",
         github: "repo",
         "cf-app": "api",
@@ -5372,70 +5326,6 @@ describe("each entry of a request ends for itself", () => {
     },
   );
 
-  // ── a service that somebody stops while it starts ──
-  scenario("somebody stops the service while its deploy runs: what it brings never starts", async (f) => {
-    await app(f);
-    f.share(TWO);
-    putCard(
-      f.sql,
-      card("status", {
-        roomId: "garden",
-        placeId: "box",
-        capabilities: { workload: { driver: "service", hostnames: ["status.example.com"] } } as never,
-      }),
-    );
-    f.sites.plugins = [
-      {
-        plugin: "service",
-        version: "3.0.0",
-        external: false,
-        capability: { workload: ["service"] },
-        ops: [
-          { name: "service.publish", mode: "session", level: "control" },
-          { name: "service.apply", mode: "call", level: "control" },
-          { name: "service.stop", mode: "call", level: "control" },
-        ],
-      },
-    ];
-    f.restart();
-    f.changed();
-    const publish = () =>
-      f.op("bot", "service.publish", {
-        cardId: "status",
-        command: ["node", "server.js"],
-        port: 8080,
-        files: { count: 42, digest: "a".repeat(64) },
-        envNames: [],
-        key: f.thumbprint,
-        actions: { backup },
-      });
-    const asked = await publish();
-    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
-    await both(f, asked.askId);
-    const done = await publish();
-    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
-    expect(await f.opens(done.data)).toMatchObject({ ok: true });
-    f.report(done.data.jobId, { kind: "start" });
-    f.changed();
-    const noted = stands(f, asked.askId!).map(({ part }) => part !== undefined);
-    const holdsNow = () => f.sessionHolds({ request: asked.askId!, part: "backup" }, Date.now());
-    expect(holdsNow()).toBe(true);
-    const stop = await f.op("owner", "service.stop", { cardId: "status" });
-    expect(stop, JSON.stringify(stop)).toMatchObject({ ok: true });
-    // Any other change of the map in that time.
-    f.changed();
-    const closes = revokedJobs(f.sql, loadGraph(f.sql), Date.now(), (each: any, at: number) =>
-      f.sessionHolds(each, at),
-    );
-    expect(closes.size).toBe(1);
-    expect(noted).toEqual([true]);
-    f.report(done.data.jobId, { kind: "exit", code: 0, signal: null });
-    await f.done();
-    const { data } = await f.op("owner", "actions.schedules", { cardId: "status" });
-    const row = data.schedules.find((each: any) => each.actionName === "backup");
-    expect(row === undefined ? "not there" : (row.approval?.ended?.why ?? null)).not.toBeNull();
-  });
-
   scenario("hooks, webhooks and buttons of one Site end for themselves too", async (f) => {
     putRoom(f.sql, { id: "attic", name: "Attic", parentRoomId: null });
     putCard(f.sql, card("vault", { roomId: "attic" }));
@@ -5865,27 +5755,27 @@ describe("the hooks, webhooks and buttons of one request end for themselves", ()
       card("svc", {
         roomId: "r-app",
         placeId: "box",
-        capabilities: { workload: { driver: "service" } } as never,
+        capabilities: { workload: { driver: "port" } } as never,
       }),
     );
     f.sites.plugins = [
       {
-        plugin: "service",
+        plugin: "ports",
         version: "3.0.0",
         external: false,
-        capability: { workload: ["service"] },
-        ops: [{ name: "service.apply", mode: "call", level: "control" }],
+        capability: { workload: ["port"] },
+        ops: [{ name: "ports.set", mode: "call", level: "control" }],
       },
     ];
     f.restart();
     f.changed();
-    marks.add("service.apply");
+    marks.add("ports.set");
     try {
-      const fixedInput = { command: ["x"] };
-      await passed(f, () => set(f, { ops: { lamp: { cardId: "svc", op: "service.apply", fixedInput } } }));
+      const fixedInput = { hostname: "g.example.com", port: 25565, protocol: "tcp", srv: null, backup: null };
+      await passed(f, () => set(f, { ops: { lamp: { cardId: "svc", op: "ports.set", fixedInput } } }));
       expect(await press(f, "lamp")).toMatchObject({ status: "error", httpStatus: 403 });
     } finally {
-      marks.delete("service.apply");
+      marks.delete("ports.set");
     }
   });
 
@@ -6730,22 +6620,10 @@ describe("what the page of a request shows without a tap", () => {
     putMember(f.sql, { kind: "leaf", id: "denmember", verifier: "place", externalId: "den", body: {} });
     const on = (id: string, workload: object) =>
       putCard(f.sql, card(id, { roomId: "garden", placeId: "box", capabilities: { workload } as never }));
-    on("nas", { driver: "service" });
-    on("status", { driver: "service", hostnames: ["status.example.com"] });
+    on("nas", { driver: "compose" });
+    on("status", { driver: "compose", hostnames: ["status.example.com"] });
     const repo = { owner: "acme", name: "shop", slug: "shop", repoId: "777", defaultBranch: "main" };
     putCard(f.sql, card("shop", { roomId: "garden", capabilities: { repo } as never }));
-    f.sites.plugins = [
-      {
-        plugin: "service",
-        version: "3.0.0",
-        external: false,
-        capability: { workload: ["service"] },
-        ops: [
-          { name: "service.publish", mode: "session", level: "control" },
-          { name: "service.apply", mode: "call", level: "control" },
-        ],
-      },
-    ] as never;
     f.restart();
     f.changed();
   };
@@ -6811,26 +6689,6 @@ describe("what the page of a request shows without a tap", () => {
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
     return without((await f.view("jo", asked.askId!))!.decision);
   };
-  scenario("a service says without a tap what its command can do on another machine", async (f) => {
-    nas(f);
-    const wipe = {
-      on: "place.boot",
-      where: { subject: "box" },
-      runOn: "denmember",
-      handler: { kind: "command", run: "make wipe" },
-      recipe: { source: "acme/shop", name: "wipe" },
-    };
-    const asked = await f.op("bot", "service.apply", {
-      cardId: "status",
-      command: ["./archive.sh"],
-      cwd: "/srv/photos",
-      subscriptions: { source: "acme/shop", specs: [wipe] },
-    });
-    expect(await seenBy(f, asked)).toMatch(/do everything (there|on den)[^]*/);
-    expect(
-      (await seenBy(f, asked)).split("\n").filter((t) => /den/.test(t) && /everything/.test(t)),
-    ).not.toEqual([]);
-  });
   scenario("one approver sees without a tap that an Action gets every key", async (f) => {
     nas(f);
     await withKey(f);

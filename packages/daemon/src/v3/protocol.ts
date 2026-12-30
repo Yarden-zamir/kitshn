@@ -592,7 +592,6 @@ export const JobSpec = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("action"),
-    supervised: Schema.optionalKey(Schema.Boolean),
     cardId: CardId,
     service: Schema.NullOr(Text),
     /** The `timeoutMs` of the Action: the job-shim stops the program after it. */
@@ -1029,7 +1028,10 @@ const DropAccepts = Schema.Array(DropAccept).check(Schema.isMaxLength(5));
  * (`conflictsWith`); the Worker ignores `workload` and `targets` of an external plugin.
  */
 export const PluginCapability = Schema.Struct({
-  workload: Schema.optionalKey(Schema.Array(Schema.Literals(WORKLOAD_DRIVERS)).check(Schema.isUnique())),
+  // `service`: a machine from before 3.0.
+  workload: Schema.optionalKey(
+    Schema.Array(Schema.Literals([...WORKLOAD_DRIVERS, "service"])).check(Schema.isUnique()),
+  ),
   targets: Schema.optionalKey(Schema.Array(Schema.Literal("place")).check(Schema.isMaxLength(1))),
   requires: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMaxLength(80))).check(Schema.isMaxLength(10)),

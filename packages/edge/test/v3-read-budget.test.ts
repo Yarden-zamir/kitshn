@@ -24,7 +24,7 @@ import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../sr
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { KV_FATES } from "../src/v3/db/moves.ts";
-import { migrateV3, RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
+import { migrateV3, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
@@ -2344,7 +2344,7 @@ it("reads only the pages that a request approved to know which requests stay, ho
     expect(meter.cost().rowsRead).toBeLessThanOrEqual(5);
   }));
 
-it("uses partial indexes for service recovery, placements, active History and Ask deduplication", () =>
+it("uses partial indexes for placements, active History and Ask deduplication", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
     const db = state.storage.sql;
     const plan = (query: string) =>
@@ -2372,7 +2372,6 @@ it("uses partial indexes for service recovery, placements, active History and As
         "SELECT * FROM asks WHERE state='approved' AND expires_at>1 AND id<>'a' AND shape IN ('release.deploy','card.move')",
       asks_run: "SELECT id FROM asks WHERE json_extract(spec,'$.repoRun.runId')='1'",
       run_restarts_due: "SELECT * FROM run_restarts WHERE due IS NOT NULL ORDER BY due LIMIT 1",
-      jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,
       jobs_placement:
         "SELECT id FROM jobs WHERE " +
         PLACEMENT_JOBS +
@@ -2385,13 +2384,7 @@ it("uses partial indexes for service recovery, placements, active History and As
     };
     const after = Object.fromEntries(Object.entries(queries).map(([key, query]) => [key, plan(query)]));
     for (const [name, details] of Object.entries(after)) expect(details.join(" ")).toContain(name);
-    for (const index of [
-      "jobs_running_service",
-      "jobs_placement",
-      "jobs_active",
-      "jobs_card_created",
-      "changes_answers",
-    ])
+    for (const index of ["jobs_placement", "jobs_active", "jobs_card_created", "changes_answers"])
       db.exec("DROP INDEX " + index);
     const before = {
       ...queries,

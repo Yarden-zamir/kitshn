@@ -127,11 +127,11 @@ const CALLS: readonly Call[] = [
   ],
   [
     "ask-service",
-    "service.publish",
+    "deploy.start",
     "control",
     ["status-page", "Status page"],
     "The status page is ready. It answered on my machine.",
-    "service.publish control on card:status-page",
+    "deploy.start control on card:status-page",
     {
       headline: null,
       lines: [
@@ -441,11 +441,11 @@ const CALLS: readonly Call[] = [
   ],
   [
     "ask-long-command",
-    "service.apply",
+    "exec.run",
     "control",
     ["photo-archive", "Photo archive"],
     "This moves the old photos to the archive disk.",
-    "service.apply control on card:photo-archive",
+    "exec.run control on card:photo-archive",
     {
       headline: null,
       lines: [

@@ -6,7 +6,7 @@ Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, bu
 | --- | --- | --- |
 | `site` | Files in R2, served by the kitshn Worker; an Active Site keeps its data in a `SiteDO` | Releases on the disk of the machine, served by its daemon; an Active Site keeps its data in `site.db` beside them |
 | `cf-worker` | Your Worker JS (`cfApp`, with `main`) | No |
-| `compose`, `service`, `local-port`, `port` | No | Yes |
+| `compose`, `local-port`, `port` | No | Yes |
 
 A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own. Before deploying a Site, choose `place-edge` or a machine in its panel ([the card panel](cards.md#places-on-the-map)).
 

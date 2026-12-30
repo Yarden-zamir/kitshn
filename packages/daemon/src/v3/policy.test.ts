@@ -80,7 +80,7 @@ describe("machine policy", () => {
     const marked = { ...snapshot, identityProjection: true as const };
     expect(await policy.apply(marked, initial)).toBe(true);
     expect(grants.check(cardId, visitor, "control").allowed).toBe(true);
-    const rows = [{ ...owner, verifier: "repo" as const, level: "view" as const, needsPasskey: true }];
+    const rows = [{ ...owner, verifier: "place" as const, level: "view" as const, needsPasskey: true }];
     const invalid = { ...initial, tables: initial.tables.map((table) => ({ ...table, rows })) };
     expect(
       await policy.apply(

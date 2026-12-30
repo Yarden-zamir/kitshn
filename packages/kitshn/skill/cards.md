@@ -1,6 +1,6 @@
 # Cards and their capabilities
 
-A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a service, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a proxy, a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
+A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a proxy, a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
 
 ## Find a change
 
@@ -219,10 +219,9 @@ A request to delete a card says what stays on the machine.
 | App on a machine | What goes | What stays |
 | --- | --- | --- |
 | Compose | The containers, the images that kitshn built and the kept versions. With a tick also the volumes and the data. | The volumes and the data in `apps/<cardId>`, without the tick. Images that Docker pulled from a registry. |
-| Service | The process, its settings and its source. | The data and the logs in `apps/<cardId>`. Delete that folder yourself. |
 | Site | The files, the earlier versions and the data in `sites/<cardId>`. kitshn asks for a tick, because a Site goes only together with its data. | Nothing. |
 
-In a terminal, use `kitshn op compose.remove '{"cardId":"<cardId>","volumes":false}'`, `service.remove` or `site.remove`. The last two take only the `cardId`, and `site.remove` deletes the data without another question.
+In a terminal, use `kitshn op compose.remove '{"cardId":"<cardId>","volumes":false}'` or `site.remove`. The second one takes only the `cardId`, and deletes the data without another question.
 
 These folders are in the [data folder of kitshn](machines.md#what-stays-on-the-machine) on that machine. The ID of the card is in `kitshn show <card>`.
 
@@ -315,7 +314,6 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 - `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
 - **Configured place** shows where Kitshn directs the Card. For Compose, services and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
 - Use **Change place** before deployment. Changing place cannot transfer a release or its data. For a deployed app, deploy a separate Card on the destination and verify it before switching traffic. Keep the original available until then.
-- If a service launch loses its confirmation, Kitshn keeps the configured place reserved. Retry the deployment there or remove the service there before changing place.
 - For older Compose deployments with no recorded machine, Kitshn checks the release tag the machine removed. If it cannot match the tag, cleanup may have run. Kitshn keeps the deployment record and reports the uncertainty. Verify the original machine before redeploying and removing the app again.
 - If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.
 - Active Sites cannot change or restore place while they hold data. A confirmed release identifies where the code ran. It cannot show whether another place received later writes. Back up each place that may hold data. Verify the data on a separate Card before switching traffic.

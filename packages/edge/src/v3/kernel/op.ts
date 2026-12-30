@@ -6,7 +6,6 @@ import type { ChangeSummary } from "@kitshn/core/history";
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
 import { operationSet } from "@kitshn/core/client";
-import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
 import { type Asks, lastsAnHour, type NextStep, noRequest, writtenConditions } from "@kitshn/core";
@@ -78,13 +77,7 @@ import {
   removesOwnPreview,
   runOf,
 } from "./preview-access.ts";
-import {
-  SERVICE_STARTS,
-  teardownProblem,
-  moveProblem,
-  checkSiteMoves,
-  type CheckSiteFiles,
-} from "./workload-placement.ts";
+import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience, sameDrop } from "./site-drop.ts";
 import {
   endDayApprovals,
@@ -407,7 +400,7 @@ import {
   viewStillMay,
   waitsForPerson,
 } from "./through-view.ts";
-import type { Page } from "./service-page.ts";
+import type { Page } from "../plugins/contract.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
 import {
@@ -2951,8 +2944,8 @@ export const withPage = (
     try {
       const asked = several({ ...call, ...shown, requirements, beforeAsk: check ?? call.beforeAsk }, rule);
       if (asked || !give(call.requirements)) return asked;
-      // The operation knows what its caller may not see. A service leaves the right that is missing to the line below.
-      if (!SERVICE_STARTS.includes(call.op)) call.beforeAsk?.(true);
+      // The operation knows what its caller may not see.
+      call.beforeAsk?.(true);
       // Without its page nobody may be asked, because the page says what it can do and hides what is secret.
       const missing = needs.find((need) => !give([...call.requirements, need]));
       throw new OpFailure(
@@ -4044,7 +4037,6 @@ async function runPlugin(
     // Before anybody is asked for a part of it, such as its computer.
     checkCaller(loadGraph(storage.sql), caller, { requirements }, now);
   }
-  await askForComputer(storage, caller, name, rawInput, now, plugins);
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
   const repoId = caller.subscriber ? ownRepoOf(storage.sql, caller.memberId, call) : null;
@@ -4804,7 +4796,7 @@ async function withJob(
     caller: caller.memberId,
     state: "running",
     progress: context,
-    summary: call.name === "service.apply" || call.name === "service.remove" ? call.name : null,
+    summary: null,
     createdAt: now,
   };
   const save = (next: store.Job) => {
@@ -4828,11 +4820,6 @@ async function withJob(
       const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id, removedRelease);
       if (problem) throw new PluginError("refused", problem);
       output = null;
-    }
-    // A removal succeeds only when it clears the recorded service, never as a no-op on another machine.
-    if (call.name === "service.remove" && cardId !== null) {
-      const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id);
-      if (problem) throw new PluginError("refused", problem);
     }
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.

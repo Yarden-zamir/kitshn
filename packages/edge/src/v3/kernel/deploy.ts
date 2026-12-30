@@ -211,7 +211,6 @@ import {
   checkActions,
   definerHolds,
   laterNeeds,
-  ofItsApp,
   stampActions,
   standingActions,
   stoppedActions,
@@ -520,7 +519,7 @@ export const endedActions = (sql: SqlStorage, actions: Actions): string[] =>
 export function writeActions(
   sql: SqlStorage,
   start: StartRow,
-  { actions, before, ended, ofApp }: Landing,
+  { actions, before, ended }: Landing,
   now: number,
 ): boolean {
   const card = store.getCard(sql, start.card_id);
@@ -534,14 +533,7 @@ export function writeActions(
   const graph = loadGraph(sql);
   const kept = definerHolds(graph, card, now);
   const wanted = JSON.parse(actions) as Actions;
-  const stamped = stampActions(
-    wanted,
-    start.caller,
-    current,
-    kept,
-    severalOf(sql, start.approval),
-    ofItsApp(graph, card, now, ofApp ? start.caller : undefined),
-  );
+  const stamped = stampActions(wanted, start.caller, current, kept, severalOf(sql, start.approval));
   const config = Object.fromEntries([
     ...Object.entries(stamped).filter(([name]) => same(name)),
     ...Object.entries(current).filter(([name]) => !same(name)),
@@ -1138,7 +1130,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
            * The workload driver of the app: a Compose project on a machine, a Worker on the edge, or a site, on the
            * edge or, with `runsOn`, on a machine.
            */
-          driver: Schema.Literals(["compose", "cf-worker", "site", "service"]),
+          driver: Schema.Literals(["compose", "cf-worker", "site"]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           /** What a computer says the app is, in place of a `cardId`. A workflow run needs none (`deploys/claim`). */
@@ -1168,10 +1160,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ),
           /** Its recipe has Actions. Only the page of a first deploy reads it, because "once" gives none. */
           buttons: Schema.optionalKey(Schema.Boolean),
-          /** The titles of those that run a command on the machine of a new service. */
-          commands: Schema.optionalKey(
-            Schema.Array(Schema.String.check(Schema.isMaxLength(80))).check(Schema.isMaxLength(20)),
-          ),
           /** Whoever may use the new Site can upload to it, and its recipe limits no sum. Only that page reads it too. */
           unlimitedUploads: Schema.optionalKey(Schema.Boolean),
           /** The new Site is an Active Site: how much its visitors can write. Only that page reads it too. */
@@ -1316,8 +1304,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               // With a passkey alone it goes on, so whoever calls verifies here.
               (refused(need)
                 ? !several?.readers(caller.memberId, [need])
-                : runs(graph, caller, need, now).verdict === "refuse" ||
-                  (input.driver === "service" && !several))
+                : runs(graph, caller, need, now).verdict === "refuse")
             ) {
               severalFor([need]);
               await gateDeployEnsure(storage, gateCaller(caller), {
@@ -1414,13 +1401,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             "cf-worker": "cf-app.deploy",
             site: "release.deploy",
             compose: "deploy.start",
-            service: "service.publish",
           }[input.driver];
           const what = {
             "cf-worker": "Worker app",
             site: "site",
             compose: "Compose app",
-            service: "supervised service",
           }[input.driver];
           const where = onEdge
             ? ""
@@ -1652,9 +1637,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   }))
             );
           };
-          /** What each deploy of a service needs on its machine. Nobody can lend that, so kitshn asks for no app without it. */
-          const runsThere = (id: CardId): readonly Requirement[] =>
-            input.driver === "service" ? [{ ...cardTarget(id), level: "control", op: "exec.run" }] : [];
           const lacks = (missing: readonly Requirement[]) => {
             const parts = missing.map((requirement) => ({ requirement, conferredBy: [] }));
             const rule = {
@@ -1692,29 +1674,23 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const places = (
               onEdge ? [PLACE_EDGE_ID] : candidates.toSorted((a, b) => rank(a) - rank(b)).map(({ id }) => id)
             ).filter((id) => !given || id === (given.placeId ?? PLACE_EDGE_ID));
-            const usable = places.filter((id) =>
-              runsThere(id).every((need) => verdict(need) !== "refuse" || names([need]).length > 0),
-            );
-            if (!given && places.length > 0 && usable.length === 0) throw lacks(runsThere(places[0]!));
-            const options = usable.flatMap((placeId) => {
+            const options = places.flatMap((placeId) => {
               const own = [roomNeed, ...zoneNeeds];
               const app = [...own, ...(onEdge ? [] : [placeNeed(placeId)])];
-              const there = runsThere(placeId);
               const asks = app.filter((need) => verdict(need) === "ask");
               const first = asks.filter((need) => own.includes(need));
               const from = first.length > 0 ? first : asks;
-              const theirs = there.filter((need) => verdict(need) === "ask");
               // One person whom the shares ask for everything comes before one who would lend a part.
-              const whole = names([...asks, ...theirs]);
+              const whole = names(asks);
               const all = whole.length === 1 ? whole : names(from);
               // Together the needs can be more than their approver holds.
               const [one = null, ...others] =
                 all.length > 0 ? all : new Set(from.flatMap((need) => names([need])));
-              if (!given) together ||= giveTogether(names, graph, caller.memberId, [...app, ...there], now);
-              // Only several people can say yes to what the service starts, so nobody alone takes their place.
-              if (from.length === 0 || there.some((need) => verdict(need) === "refuse")) return [];
+              if (!given) together ||= giveTogether(names, graph, caller.memberId, app, now);
+              if (from.length === 0) return [];
               let who = others.length > 0 ? null : one;
-              // What their shares say comes first. The rest is as if a share said so.
+              /** What their shares say. The rest is as if a share said so. */
+              const theirs: Requirement[] = [];
               for (const need of asks)
                 if (who === null || names([...theirs, need]).join() === who) theirs.push(need);
               // Those whom the shares ask cannot give all that the shares ask them for: then only an owner can.
@@ -1723,11 +1699,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 who === null ? verdict(need) === "refuse" : verdict(need) !== "run" && !theirs.includes(need),
               );
               // Whoever gives a card away holds all of it, also where the repository has a share of it already.
-              return [{ placeId, needs: [...app, ...there, ...also], who, gaps: [...gaps, ...also] }];
+              return [{ placeId, needs: [...app, ...also], who, gaps: [...gaps, ...also] }];
             });
-            // Nobody can give it, so the refusal names the machine where the caller may start nothing alone.
-            const stuck = places.find((id) => runsThere(id).some((need) => verdict(need) === "refuse"));
-            if (!given && options.length === 0 && !together && stuck) throw lacks(runsThere(stuck));
             return requests.asksOne(caller.memberId, options, !together, session);
           };
           /**
@@ -1777,7 +1750,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 instead: one.instead,
                 gives: card.id,
               },
-              ...(input.driver === "service" && place ? { computer: place } : {}),
               after: { undo: "call", access: "forever" },
               headline: (names) => said`Give ${names.card(card.id)} to ${names.member(caller.memberId)}`.text,
               // The repository reads this too, and may not see the card.
@@ -1796,8 +1768,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     onLan,
                     deployer: names.member(caller.memberId),
                     repo: caller.deploysFrom ?? DEFAULT_DEPLOY_REFS,
-                    service: input.driver === "service",
-                    commands: input.commands ?? [],
                   },
                   names,
                 ),
@@ -1823,15 +1793,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ? onceWire(card.id, caller.memberId, at)
                 : controlWire(card.id, caller.memberId);
               writer.wire(wire.id, wire);
-              if (input.driver === "service")
-                for (const each of appWires(
-                  graph,
-                  caller.memberId,
-                  card.id,
-                  { machines: [placeId], keys: [] },
-                  wire.endsAt,
-                ))
-                  writer.wire(each.id, each);
               endRequests(sql, app.key, undefined, at);
               const by = { memberId: caller.memberId, gives: ENSURE_OP };
               const summary: ChangeSummary = `${ENSURE_OP} ${card.id}: goes to its repository`;
@@ -1851,8 +1812,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const byOwner = async (requests: DeployRequests, given?: Card) => {
             if (!app) return null;
             const { memberId } = caller;
-            // An approval from before gives a service no right on its machine, so its first deploy could ask nobody.
-            if (input.driver !== "service" && waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
+            if (waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
             const picks = onEdge || direct !== null || askedPlace !== null;
             const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
             if ("refused" in verdict || !verdict.owner) return null;
@@ -1874,7 +1834,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   roomNeed,
                   ...zoneNeeds,
                   ...(onEdge ? [] : [placeNeed(placeId)]),
-                  ...runsThere(placeId),
                   ...(given ? [wholeCard(given.id)] : []),
                 ],
                 who: null,
@@ -1999,18 +1958,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               },
             });
             if (input.driver === "site") reserveSite(sql, cardId);
-            /** The code of a service runs on its machine, and that of a build on its own, so the app needs that there too. */
+            /** The code of a build runs on its own machine, so the app needs that there too. */
             const starts = (endsAt: number | null, more?: typeof builds) => {
-              const machines = [
-                ...(input.driver === "service" && placeId !== null ? [placeId] : []),
-                ...(more?.machines ?? []),
-              ];
               const keys = more?.keys ?? [];
               for (const wire of appWires(
                 current,
                 caller.memberId,
                 cardId,
-                { machines: [...new Set(machines)], keys },
+                { machines: more?.machines ?? [], keys },
                 endsAt,
               ))
                 writer.wire(wire.id, wire);
@@ -2071,11 +2026,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               let placeId: CardId = PLACE_EDGE_ID;
               if (!onEdge) {
                 const allowed = candidates.filter(
-                  ({ id }) =>
-                    runsThere(id).every(covered) &&
-                    (covered(placeNeed(id)) ||
-                      // Whoever says yes to what the service starts can lend its machine too (`giveTogether`).
-                      lends(mayGive([...needs, ...runsThere(id)]), graph, placeNeed(id), now)),
+                  ({ id }) => covered(placeNeed(id)) || lends(mayGive(needs), graph, placeNeed(id), now),
                 );
                 // The people read which machine it is, so an open request keeps its own, also while that one sleeps.
                 const asked = combined.askedPlace(caller.memberId, cardId);
@@ -2089,12 +2040,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 placeId = place.id;
                 needs.push(placeNeed(placeId));
               }
-              const may = mayGive([...needs, ...runsThere(placeId)]);
+              const may = mayGive(needs);
               // Nobody lends the Room, as with one approver: whoever may not ask for it there asks nobody.
               const lent = needs.filter(
                 (need) => need !== roomNeed && !covered(need) && lends(may, graph, need, now),
               );
-              const requirements = [...needs.filter((need) => !lent.includes(need)), ...runsThere(placeId)];
+              const requirements = needs.filter((need) => !lent.includes(need));
               const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
               // Nobody who must say yes can give it either.
               if (missing.length > 0) throw lacks(missing);
@@ -2125,15 +2076,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               one?.leaves ?? combined.readers(caller.memberId, requirements, caller.session) ?? [];
             /**
              * It keeps control only where each of those who can say yes could give it. They verify for their yes. Whoever
-             * controls the Room already has it, but not the right that a service needs on its machine.
+             * controls the Room already has it.
              */
-            const keeps =
-              controlsRoom && input.driver !== "service"
-                ? "already"
-                : controlsRoom ||
-                  givers
-                    .flatMap((id) => [...leavesOf(graph, id)])
-                    .every((id) => holdsGrant(graph, id, true, { ...grant, asks: null, endsAt: null }, now));
+            const keeps = controlsRoom
+              ? "already"
+              : controlsRoom ||
+                givers
+                  .flatMap((id) => [...leavesOf(graph, id)])
+                  .every((id) => holdsGrant(graph, id, true, { ...grant, asks: null, endsAt: null }, now));
             const gives = (need: Requirement) =>
               givers.every((id) =>
                 [...leavesOf(graph, id)].every(
@@ -2169,7 +2119,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               builds,
               computers: [placeId, ...(builds?.machines ?? [])].map((id) => clientOf(graph, id) ?? null),
             });
-            const computer = input.driver === "service" ? clientOf(graph, placeId) : undefined;
             // The needs, the machine and the Wires come from this map.
             if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
             const gated = combined.gate(caller, {
@@ -2177,7 +2126,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               hash,
               requirements,
               deploys: { cardId, lent, place: placeId, instead, newApp },
-              ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
                 ...("memberId" in who ? [who.memberId] : []),
@@ -2229,9 +2177,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                     deployer: names.member(caller.memberId),
                     repo: repoRun === undefined ? null : (caller.deploysFrom ?? DEFAULT_DEPLOY_REFS),
                     several: one === null,
-                    service: input.driver === "service",
                     buttons: input.buttons === true,
-                    commands: input.commands ?? [],
                     builds,
                   },
                   names,

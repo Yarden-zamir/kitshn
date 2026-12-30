@@ -74,7 +74,7 @@ import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } fro
 import { appSocketFolder } from "./apphost.ts";
 import { recoverReleases, setComposeContainment } from "./plugins/compose-release.ts";
 import { sitePlugin } from "./plugins/site.ts";
-import { servicePlugin, serviceActionContext } from "./plugins/service.ts";
+import { oldServices } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { holds } from "../kept.ts";
 import { opening } from "./opening.ts";
@@ -641,16 +641,17 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   /** What every command of a person starts with. The daemon itself keeps its own PATH, also to choose a runtime. */
   const { commandPath } = options;
   const commandEnv = () => commandPath?.env() ?? daemonEnv();
-  const service = servicePlugin({
+  const service = oldServices({
     data,
-    get baseEnv() {
-      return commandEnv();
+    onEnd: () => {
+      nameOldServices();
+      host.refreshExposures();
     },
-    access,
-    log,
-    onPublished: () => host.refreshExposures(),
-    inUse: (folder) => jobs.uses(folder),
   });
+  const nameOldServices = () => {
+    for (const [cardId, issue] of service.issues(placeId))
+      cardIssues.report("kitshn-services", cardId, [issue]);
+  };
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const sites = sitePlugin({
     data,
@@ -744,7 +745,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       return commandEnv();
     },
     projectOf: (cardId) => activeProjectOf(data, cardId),
-    serviceContext: (cardId) => serviceActionContext(data, cardId),
   });
   sessions.listen(listen);
 
@@ -1094,6 +1094,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     cardIssues.report("kitshn-backups", placeId, issues);
   };
   checkMarkers();
+  nameOldServices();
   const markerTimer = setInterval(checkMarkers, METRICS_INTERVAL_MS);
   markerTimer.unref?.();
   factsTimer.unref?.();
@@ -1263,7 +1264,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         get env() {
           return commandEnv();
         },
-        serviceContext: (cardId) => serviceActionContext(data, cardId),
       }),
       health,
       ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),

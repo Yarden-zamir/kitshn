@@ -5,7 +5,6 @@ export const APP_FIELDS: readonly string[] = [
   "site",
   "file",
   "ports",
-  "service",
   "card-actions",
   "plugin",
   "card",

@@ -27,7 +27,6 @@ const PAST_COMMIT: Readonly<Record<string, readonly [number, string]>> = {
   "kernel/deploy.ts": [2, "a preview, and the shares of the run that made it on it"],
   "kernel/preview-access.ts": [1, "the same share of a run, shorter"],
   "kernel/app-rights.ts": [1, "a right of an app, shorter"],
-  "kernel/connected-again.ts": [1, "a machine connects again, and people approved what its apps get back"],
 };
 const WRITES =
   /\b(putWire|insertExtendedWire|putMember|addMemberEdge|removeMemberEdge|putRoom|putCard|putCardRow)\(|\b(INTO|UPDATE) (wires|members|member_edges|rooms|cards|wire_requirements)\b/g;

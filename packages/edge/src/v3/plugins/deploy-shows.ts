@@ -184,11 +184,8 @@ export interface SettledApp extends NewApp {
   /** The deployer is a repository: its branches and tags that deploy. Whoever can push to them decides what runs. */
   readonly repo: readonly string[] | null;
   readonly several: boolean;
-  readonly service: boolean;
   /** Its recipe has Actions. */
   readonly buttons: boolean;
-  /** The titles of those that run a command on the machine. */
-  readonly commands: readonly string[];
   /** What its builds get with it. `left`: nobody who says yes can give these, so the builds ask for them later. */
   readonly builds: {
     readonly machines: readonly CardId[];
@@ -253,7 +250,7 @@ export function notUsedLine(
 
 /** A repository gets the card that a computer made for it, in place of a new one. */
 export function givenCardLines(
-  card: Pick<SettledApp, "placeId" | "deployer" | "repo" | "service" | "commands"> & {
+  card: Pick<SettledApp, "placeId" | "deployer" | "repo"> & {
     readonly cardId: CardId;
     readonly addresses: readonly string[];
     readonly controllers: readonly { readonly id: MemberId; readonly limited: boolean }[];
@@ -315,20 +312,6 @@ export const forGood = line.choice(
 
 /** What "Approve once" does. */
 export const onceSays = (does: string) => line.choice(`Approve once: ${does}.`);
-/** The code of a service on its machine. `repo`: whose code it is. */
-export const runsSay = (repo: Said | null, machine: Said) =>
-  line.power(
-    said`Each new version of ${repo ? said`the code of ${repo}` : said`this app`} runs on the machine ${machine} as the user of kitshn, and can do what that user can.`
-      .text,
-  );
-/** The buttons of a service run on its machine too, by the same right. */
-export const buttonsSay = (titles: readonly string[]) =>
-  line.power(
-    (titles.length === 0
-      ? said`Buttons that later versions bring run there too.`
-      : said`Its buttons run there too: ${titles}. Also buttons that later versions bring.`
-    ).text,
-  );
 /** `refs`: only these branches and tags count. Missing: each push counts, as for a build or a preview. */
 export const pushersSay = (repo: Said, can: Said, refs?: readonly string[]) =>
   line.power(
@@ -359,15 +342,7 @@ export function buildLines(
 
 /** What a yes that lasts gives whoever deploys. None of it may fold away, so nobody says yes to what they did not see. */
 function keepsLines(
-  {
-    deployer,
-    several,
-    service,
-    repo,
-    placeId,
-    builds,
-    commands,
-  }: Pick<SettledApp, "deployer" | "several" | "service" | "repo" | "placeId" | "builds" | "commands">,
+  { deployer, several, repo, builds }: Pick<SettledApp, "deployer" | "several" | "repo" | "builds">,
   names: AskNames,
 ): AskLine[] {
   return [
@@ -377,7 +352,6 @@ function keepsLines(
     ),
     ...(repo ? [pushersSay(deployer, said`do all of this`, repo)] : []),
     ...(several ? [severalSay(deployer)] : []),
-    ...(service ? [runsSay(repo ? deployer : null, names.card(placeId)), buttonsSay(commands)] : []),
     ...(builds ? buildLines(builds, names).map(({ text }) => line.power(text)) : []),
     ...(repo && builds ? [pushersSay(deployer, said`change what its builds run`)] : []),
     ...(builds && builds.left.length > 0

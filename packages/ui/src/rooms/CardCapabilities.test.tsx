@@ -382,33 +382,11 @@ describe("card capabilities", () => {
     const { section } = renderCard("handbook");
     expect(section.textContent).toContain("Last deploymentNo deployment recorded");
   });
-  it.each([
-    [true, "Activation unconfirmed"],
-    [false, "studio"],
-  ] as const)("reports service placement when unconfirmed is %s", (unconfirmed, label) => {
-    const base = graph.cards.get("riffle" as CardId)!;
-    const card = {
-      ...base,
-      capabilities: {
-        ...base.capabilities,
-        workload: { ...base.capabilities.workload!, config: { driver: "service" } },
-      },
-    };
-    const { section } = renderCard(
-      "riffle",
-      {
-        placements: {
-          riffle: {
-            unconfirmed,
-            deployed: !unconfirmed,
-            busy: false,
-            lastDeploy: unconfirmed ? null : "studio",
-          },
-        },
-      },
-      card,
-    );
-    expect(section.textContent).toContain("Last deployment" + label);
+  it("names the machine of the last deployment", () => {
+    const { section } = renderCard("riffle", {
+      placements: { riffle: { deployed: true, busy: false, lastDeploy: "studio" } },
+    });
+    expect(section.textContent).toContain("Last deploymentstudio");
     expect(within(section).queryByText("Change place")).toBeNull();
   });
 

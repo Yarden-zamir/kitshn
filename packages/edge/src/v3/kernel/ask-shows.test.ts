@@ -257,10 +257,6 @@ describe("the page of a request", () => {
         "secrets.read.cardId",
         "secrets.set.cardId",
         "secrets.set.value",
-        "service.apply.env{}.value",
-        "service.publish.files.digest",
-        "service.remove.cardId",
-        "service.stop.cardId",
         "site.configure.active.crons{}.value.payload",
         "site.configure.active.hooks{}.value.approval",
         "site.configure.active.hooks{}.value.grantedBy",
@@ -393,10 +389,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "beam.send.sha256",
     "deploy.recipe_save.params",
     "github.link_repo.expectedRepoId",
-    "service.apply.environment",
-    "service.apply.recipeKey",
-    "service.publish.environment",
-    "service.publish.recipeKey",
   ],
   "Another line says it: the name of the check, the text of the request, or a line that the Worker adds.": [
     "exec.ssh.user",
@@ -407,14 +399,10 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
   "Only a preview has these limits, and the machine sets them for each preview alike.": [
     "deploy.start.previewLimits",
   ],
-  "Nobody is asked for a deploy that names no files and no variables (`requireFiles`).": [
-    "service.publish.envNames",
-    "service.publish.files",
-  ],
+  "Nobody is asked for a deploy that names no files and no variables (`requireFiles`).": [],
   "The new thing gets a name or an ID that kitshn makes.": ["machine.join.name", "site.rows_mutate.id"],
   "Only what a call names goes, so without it nothing does.": ["stores.set_bindings.remove"],
   "The call only reads, and it reads no more than its access allows.": [
-    "service.logs.lines",
     "site.deliveries.hook",
     "site.deliveries.limit",
     "site.deliveries.status",
@@ -511,16 +499,6 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     ["Runs on the machine itself, in the home folder"],
   ],
   [
-    "service.apply",
-    { command: ["node", "a b.js"], hostnames: ["a.example.com"], env: { TOKEN: "s3cret" } },
-    ['Command: node "a b.js"', "Address: a.example.com", "Variables (values hidden): TOKEN"],
-  ],
-  [
-    "service.publish",
-    { command: ["node", "server.js"], hostnames: ["a.example.com"], key: "k" },
-    ["Command: node server.js", "Address: a.example.com"],
-  ],
-  [
     "github.link_repo",
     { repo: "example/shop", previewTrust: "strict", trustedActors: ["dana"] },
     [
@@ -568,16 +546,6 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
   ["compose.restart", { service: "web" }, []],
   ["compose.rollback", {}, ["The app gets the values that its keys have now."]],
   ["compose.rollback", { env: { MODE: "s3cret" } }, ["Variables (values hidden): MODE"]],
-  [
-    "service.apply",
-    { command: ["node"] },
-    ["Folder: the folder of the app", "Variables (values hidden): (none)"],
-  ],
-  [
-    "service.apply",
-    { command: ["node"], hostnames: ["a.example.com"] },
-    ["Port of the machine: none, so no address reaches the app"],
-  ],
   [
     "cf-app.deploy",
     { module: "export {}" },
@@ -697,25 +665,16 @@ it.each([
   expect(first[0]!.kind).toBe("final");
 });
 
-it.each([
-  ["service.apply", { command: ["node"] }],
-  ["service.publish", { command: ["node"] }],
-  ["cf-app.deploy", { module: "export {}" }],
-])("says which addresses %s keeps when it names none", (name, input) => {
+it("says which addresses a deploy keeps when it names none", () => {
   const says = (more: object) =>
     inputLines(
-      { shows: all[name]!.shows! },
-      { cardId: "app", ...input, ...more },
+      { shows: all["cf-app.deploy"]!.shows! },
+      { cardId: "app", module: "export {}", ...more },
       { ...NAMES, hostnames: () => ["old.example.com"] },
       false,
     ).map(({ text }) => text);
-  const noPort = "Port of the machine: none, so no address reaches the app";
-  const service = name !== "cf-app.deploy";
-  expect(says({})).toEqual(
-    expect.arrayContaining(["Address: old.example.com", ...(service ? [noPort] : [])]),
-  );
+  expect(says({})).toContain("Address: old.example.com");
   expect(says({ hostnames: [] })).toContain("Address: (none)");
-  expect(says({ hostnames: [] })).not.toContain(noPort);
 });
 
 it("says what a preview does not get, whatever the call sends", () => {

@@ -627,10 +627,6 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
       await wait();
       return null;
     },
-    async removeService() {
-      await wait();
-      return { ok: true, data: {} };
-    },
     async removeSite() {
       await wait();
       return { ok: true, data: {} };

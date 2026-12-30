@@ -878,8 +878,6 @@ function checkIdentitySchema(sql: SqlStorage) {
   }
 }
 
-export const RUNNING_SERVICE =
-  "state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))";
 export const PLACEMENT_JOBS = `(kind IN ('deploy','rollback','teardown') OR (kind='session' AND summary='service.publish'))
     AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL AND state IN ('running','queued','succeeded')`;
 
@@ -925,7 +923,6 @@ export const DELETED_SITES = `plugin_kind='${DELETED_SITES_KIND}'`;
 const BUDGET_INDEXES = [
   "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
   `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
-  `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
   "jobs_card_created ON jobs(card_id,created_at DESC)",
   "jobs_backup ON jobs(card_id,created_at DESC,id) WHERE kind='backup' AND state='succeeded' AND card_id IS NOT NULL",
   `jobs_active ON jobs(created_at DESC,id DESC) WHERE state IN (${sqlList(ACTIVE_JOB_STATES)})`,
@@ -1181,6 +1178,9 @@ export const ADDITIONS: readonly Addition[] = [
     "routes_place_client",
   ].map((name) => `DROP TRIGGER IF EXISTS ${name}`),
   "DROP TABLE IF EXISTS gateway_routes",
+  // Of the apps without Docker (`service()`). No machine ever sent this event.
+  "DELETE FROM event_subscriptions WHERE event_type='service.crashed'",
+  "DROP INDEX IF EXISTS jobs_running_service",
   "DELETE FROM meta WHERE key GLOB 'gateway-review:*'",
   // `missing-app` says that another computer took over the machine of an app (`markMissing`).
   `CREATE TRIGGER IF NOT EXISTS missing_app_delete AFTER DELETE ON cards

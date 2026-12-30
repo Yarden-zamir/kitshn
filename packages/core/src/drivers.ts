@@ -8,7 +8,7 @@ interface DriverContract {
   readonly machine: string | null;
   readonly edge: readonly string[];
   readonly logs: {
-    readonly transport: "session" | "tail" | "snapshot";
+    readonly transport: "session" | "tail";
     readonly ops: readonly [BuiltinName, ...BuiltinName[]];
   } | null;
 }
@@ -19,7 +19,6 @@ export const DRIVERS = {
     edge: [],
     logs: { transport: "session", ops: ["compose.logs_live", "compose.logs"] },
   },
-  service: { machine: "service", edge: [], logs: { transport: "snapshot", ops: ["service.logs"] } },
   "cf-worker": {
     machine: null,
     edge: ["cf-app"],
@@ -49,11 +48,6 @@ const LEFT = {
     folder: "apps",
     remove: "compose.remove",
   },
-  service: {
-    stays: "Its process stays as it is, running or stopped. So do its data and its logs.",
-    folder: "apps",
-    remove: "service.remove",
-  },
   site: {
     stays: "Its files, its earlier versions and its data stay.",
     folder: "sites",
@@ -65,7 +59,7 @@ const LEFT = {
 export function leftOnMachine(card: Pick<Card, "id" | "placeId" | "capabilities">) {
   const driver = workloadDriver(card);
   const placeId = machinePlace(card);
-  if (placeId === null || (driver !== "compose" && driver !== "service" && driver !== "site")) return null;
+  if (placeId === null || (driver !== "compose" && driver !== "site")) return null;
   const { stays, folder, remove } = LEFT[driver];
   /** `folder`: in the data folder of kitshn on that machine. */
   return { driver, placeId, stays, folder: `${folder}/${card.id}`, remove };

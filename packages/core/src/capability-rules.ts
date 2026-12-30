@@ -171,7 +171,7 @@ export function defaultPlaceOf(capabilities: {
 
 /**
  * Why a workload of `driver` cannot run on `placeId`, or null. `cf-worker` runs on `place-edge` only, `compose`,
- * `service`, `local-port` and `port` on a machine only, and `site` on either.
+ * `local-port` and `port` on a machine only, and `site` on either.
  */
 export function workloadPlaceProblem(driver: unknown, placeId: string | null): string | null {
   if (typeof driver !== "string" || !(WORKLOAD_DRIVERS as readonly string[]).includes(driver)) return null;
@@ -187,7 +187,6 @@ export function workloadPlaceProblem(driver: unknown, placeId: string | null): s
 export interface Placement {
   readonly lastDeploy: string | null;
   readonly tunnelReported?: boolean;
-  readonly unconfirmed?: boolean;
   /** Another computer took over the machine, and this app is not on it yet. */
   readonly missing?: boolean;
   /** It ran on another machine last, which this viewer does not see. */
@@ -198,8 +197,6 @@ export interface Placement {
 
 export function placementProblem(placement: Placement, target: string | null): string | null {
   if (placement.busy) return "Wait for the deployment or cleanup to finish before changing place.";
-  if (placement.unconfirmed)
-    return "Service activation was not confirmed. Retry the deployment or remove the service on the configured machine before changing place.";
   if (placement.tunnelReported && !placement.deployed)
     return "The machine reported a tunnel for this Card. Verify a separate Card on the destination before switching traffic.";
   if (!placement.deployed || (target !== null && target === placement.lastDeploy)) return null;

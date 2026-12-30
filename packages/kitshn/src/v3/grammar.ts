@@ -60,7 +60,7 @@ function extra(name: string) {
 }
 
 export function logLimitError(kind: string) {
-  return `--tail is unavailable for ${kind} logs. Omit --tail or use it with Compose or supervised service history.`;
+  return `--tail is unavailable for ${kind} logs. Omit --tail or use it with Compose history.`;
 }
 
 /** A null result permits parsing by the handler. This never reads files, credentials or server state. */
@@ -266,8 +266,7 @@ export function validateCommand(typed: readonly string[], scope: Scope): string 
     if (!(Number.isInteger(Number(v.tail)) && Number(v.tail) >= 1 && Number(v.tail) <= 5000))
       return "--tail takes a number from 1 to 5000.";
     if (has("live")) return logLimitError("live");
-    if (typeof v.plugin === "string" && v.plugin !== "compose" && v.plugin !== "service")
-      return logLimitError(v.plugin);
+    if (typeof v.plugin === "string" && v.plugin !== "compose") return logLimitError(v.plugin);
   }
   if (has("plugin") && has("dir")) return "--dir looks up the plugin. Omit it when using --plugin.";
   if (name === "run" || label === "vault run") {

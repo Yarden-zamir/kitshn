@@ -118,11 +118,7 @@ export function useRequestClock() {
 export const requestWords = ({ op, target, text }: Pick<RequestView, "op" | "target" | "text">) =>
   op === "card.look" && text?.startsWith(DATA_WORDS)
     ? capital(DATA_WORDS)
-    : op === "service.publish"
-      ? "Start a new version of"
-      : op === "service.apply"
-        ? "Start"
-        : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card", several: true }));
+    : capital(wantWords(op, { kind: target.startsWith("room:") ? "room" : "card", several: true }));
 
 /** Its caller and target as people know them. An older installation sends only the ids. */
 export const namesOf = ({ names, caller, target }: Pick<RequestView, "names" | "caller" | "target">) =>
@@ -166,7 +162,6 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   return (
     <>
       {requestWords(request)} <RequestText value={namesOf(request).target} />
-      {request.op === "service.apply" && " with this command"}
     </>
   );
 }

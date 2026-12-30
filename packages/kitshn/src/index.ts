@@ -313,7 +313,6 @@ export type EventPayloads = {
     readonly branch?: string;
     readonly pr?: number;
   };
-  readonly "service.crashed": { readonly exitCode: number | null; readonly restarts: number };
   readonly "github.pushed": {
     readonly repo: string;
     readonly repoId: string;
@@ -536,8 +535,7 @@ export type Healthcheck = {
 
 export type DeployStrategy = "recreate" | "blue-green";
 
-export type RecipeField =
-  "compose" | "cf-app" | "site" | "file" | "ports" | "service" | "card-actions" | "plugin";
+export type RecipeField = "compose" | "cf-app" | "site" | "file" | "ports" | "card-actions" | "plugin";
 export type EventType = keyof EventPayloads;
 export type LocalEventType = "place.login" | "place.wake" | "place.boot";
 export type PayloadField<E extends EventType> = keyof EventPayloads[E] & string;
@@ -1030,25 +1028,6 @@ export const ports = (
  * The Actions of a card that already runs on a machine: the machine itself, or a card placed on one. `card` defaults to
  * the app key. `kitshn deploy` sends them with `actions.configure`, so an Action that the recipe drops goes.
  */
-/**
- * One process that the daemon of a machine keeps running (`kitshn apply` on this machine, `kitshn deploy` on its card):
- * `command` is its argv; `restart` is `on-failure` by default; `port` and `hostname` when it serves HTTP.
- */
-export const service = (
-  options: AppCommon &
-    Viewed &
-    WithEnv & {
-      readonly command: readonly [string, ...string[]];
-      /** Deploy committed files from the recipe directory over a direct Session. */
-      readonly source?: boolean;
-      readonly runsOn?: RunOn;
-      readonly actions?: { readonly [name: string]: Action };
-      readonly cwd?: string;
-      readonly restart?: "always" | "on-failure" | "never";
-      readonly port?: number;
-      readonly hostname?: Hostname | readonly Hostname[];
-    },
-): AppSpec => app("service", options);
 
 export const cardActions = (
   options: AppCommon & { readonly actions: { readonly [name: string]: Action } },
@@ -1178,16 +1157,6 @@ function compileApps(
         };
         break;
       }
-      case "service":
-        out["service"] = {
-          ...config,
-          ...(config["hostname"] === undefined
-            ? {}
-            : {
-                hostname: hosts(config["hostname"]),
-              }),
-        };
-        break;
       case "ports":
         out["ports"] = { ...config, hostname: host(config["hostname"]) };
         break;

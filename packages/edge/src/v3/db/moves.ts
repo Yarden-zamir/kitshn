@@ -96,8 +96,8 @@ export const OLD_TABLE_FATES = {
   library_addresses: "moves",
 } as const satisfies Record<string, Fate>;
 
-/** The other tables of kitshn 2 that a copy can hold. Nothing reads them any more, so they do not come back. */
-export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage"];
+/** Other tables that an older copy can hold. Nothing reads them any more, so they do not come back. */
+export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage", "gateway_routes"];
 
 /** The keys of `meta`. `*` stands for the id at the end of a key. */
 export const META_FATES = {
@@ -205,6 +205,7 @@ export const KV_FATES = {
   "plugin-state-shared": "moves",
   /** What runs where: no machine tells it again before it connects. */
   "deploy-place": "moves",
+  // Of the apps without Docker, before 3.0. Nothing reads these three.
   "service-place": "moves",
   "service-stopped": "moves",
   "service-unconfirmed": "moves",

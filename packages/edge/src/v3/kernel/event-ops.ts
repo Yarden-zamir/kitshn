@@ -74,7 +74,7 @@ import {
   type StandingNeeds,
 } from "./standing.ts";
 import { readOnce, type RecipePart } from "./operation-references.ts";
-import type { Page } from "./service-page.ts";
+import type { Page } from "../plugins/contract.ts";
 import { stopPage, subscriptionNeeds, subscriptionPage, type StopOp } from "./subscription-page.ts";
 import { totalChanges, valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";

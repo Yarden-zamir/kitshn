@@ -1387,12 +1387,11 @@ describe("pruning", () => {
       expect(store.pruneHistory(sql, due + 2 * DAY)).toEqual({ jobs: 0, changes: 0 });
     }));
 
-  it("keeps legacy placement and matching teardown evidence, including service publish Sessions", () =>
+  it("keeps legacy placement and matching teardown evidence", () =>
     withDb((sql) => {
       for (const id of ["a", "b"])
         putCard(sql, fixture(id, { capabilities: { place: { kind: "machine" } } }));
-      for (const driver of ["compose", "service"])
-        putCard(sql, fixture(driver, { placeId: "a", capabilities: { workload: { driver } } }));
+      putCard(sql, fixture("compose", { placeId: "a", capabilities: { workload: { driver: "compose" } } }));
       const put = (
         id: string,
         cardId: string,
@@ -1410,25 +1409,19 @@ describe("pruning", () => {
           caller: "ana",
           state,
           progress: null,
-          summary: kind === "session" ? "service.publish" : null,
+          summary: null,
         });
       put("old", "compose", "a", "deploy", 1);
       put("latest", "compose", "b", "rollback", 2);
       put("other", "compose", "a", "teardown", 3);
       put("live", "compose", "a", "exec.run", 4, "queued");
       put("running", "compose", "a", "exec.run", 5, "running");
-      put("publish", "service", "a", "session", 6);
-      const evidence = () =>
-        placements(
-          sql,
-          ["compose", "service"].map((id) => getCard(sql, id)!),
-        );
+      const evidence = () => placements(sql, [getCard(sql, "compose")!]);
       expect(pruneJobs(sql, NOW)).toBe(1);
       expect(getJob(sql, "old")).toBeNull();
       expect(getJob(sql, "live")).not.toBeNull();
       expect(getJob(sql, "running")).not.toBeNull();
       expect(evidence().get("compose")?.lastDeploy).toBe("b");
-      expect(evidence().get("service")?.lastDeploy).toBe("a");
       put("correct", "compose", "b", "teardown", 7);
       put("unrelated", "compose", "a", "teardown", 8);
       pruneJobs(sql, NOW);

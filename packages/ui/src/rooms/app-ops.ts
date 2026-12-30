@@ -1,6 +1,6 @@
 import { builtinClient, leftOnMachine, readinessResult, type Card, isRecord } from "@kitshn/core/client";
 // The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
-// that remove the app but keep the card (`compose.remove`, `service.remove` and `site.remove` on its machine,
+// that remove the app but keep the card (`compose.remove` and `site.remove` on its machine,
 // `cf-app.teardown` on Cloudflare).
 import type { CardId, BuiltinOutput, Graph, MemberId } from "@kitshn/core/client";
 import { appKindOf, type AppKind } from "./app-kind.ts";
@@ -23,8 +23,6 @@ export interface AppOpsSource {
    * and nothing happens and nobody is asked.
    */
   readonly cardStays: (cardId: CardId) => Promise<string | null>;
-  /** `service.remove`: stops the process; its data and logs stay. */
-  readonly removeService: (cardId: CardId) => Promise<PluginOpResult>;
   /** `site.remove`: deletes the files, the versions and the data of a Site on a machine. */
   readonly removeSite: (cardId: CardId) => Promise<PluginOpResult>;
   /** `cf-app.teardown`: deletes the Worker script and its KV namespaces. */
@@ -44,7 +42,7 @@ export type RedeployOutput = BuiltinOutput<"deploy.redeploy">;
 export { appKindOf, type AppKind };
 
 /** What the removal of the app of a card is about: an app on its machine, or a Worker. */
-export type RemovalKind = AppKind | "service" | "site";
+export type RemovalKind = AppKind | "site";
 export const removalOf = (card: Card): RemovalKind | null => leftOnMachine(card)?.driver ?? appKindOf(card);
 
 /**
@@ -67,15 +65,13 @@ export function mayRemoveWithCard(
   ].some(({ kind }) => kind === "deny");
 }
 
-/** `data`: also the volumes and the data folder of a Compose app. A Site always loses its data, a service never. */
+/** `data`: also the volumes and the data folder of a Compose app. A Site always loses its data. */
 export const removeApp = (source: AppOpsSource, cardId: CardId, kind: RemovalKind, data: boolean) =>
   kind === "compose"
     ? source.remove(cardId, data)
-    : kind === "service"
-      ? source.removeService(cardId)
-      : kind === "site"
-        ? source.removeSite(cardId)
-        : source.teardown(cardId);
+    : kind === "site"
+      ? source.removeSite(cardId)
+      : source.teardown(cardId);
 
 /** The rows that failed or wait for a retry: the Problems of a card. */
 export const problemsOf = (rows: readonly CfObject[]) =>
@@ -108,7 +104,6 @@ export const httpAppOps: AppOpsSource = {
     if (answer.decision === "passkey") answer = await check(UNLOCK);
     return answer.decision === "ready" || answer.decision === "approval" ? null : answer.message;
   },
-  removeService: (cardId) => appClient()("service.remove", { cardId }),
   removeSite: (cardId) => appClient()("site.remove", { cardId }),
   teardown: (cardId) => appClient()("cf-app.teardown", { cardId }),
   restart: (cardId, opts) => appClient(opts)("compose.restart", { cardId }),

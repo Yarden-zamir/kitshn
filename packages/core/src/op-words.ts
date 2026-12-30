@@ -22,7 +22,6 @@ const READ_VALUES: OpWords = ["read the values in", "read the values in"];
 const CONNECT: OpWords = ["connect to", "connected to"];
 const PORT: OpWords = ["open a port of", "opened a port of"];
 const LOGS: OpWords = ["read the logs of", "read the logs of"];
-const STATUS: OpWords = ["read the status of", "read the status of"];
 const DATA: OpWords = ["change the data of", "changed the data of"];
 const READ_DATA: OpWords = ["read the data of", "read the data of"];
 const COMMAND: OpWords = ["run a command on", "ran a command on", "run a command with the values in"];
@@ -78,13 +77,10 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "deploy.preview_remove": ["remove the preview of", "removed the preview of"],
   "deploy.recipe_save": ["save the recipe of", "saved the recipe of", "save the recipe of"],
   "deploy.ask_again": ["let a repository ask again in", "let a repository ask again in"],
-  "service.apply": DEPLOY,
-  "service.publish": DEPLOY,
   "github.rerun_on_allow": DEPLOY,
   teardown: REMOVE,
   "compose.remove": REMOVE,
   "cf-app.teardown": REMOVE,
-  "service.remove": REMOVE,
   "site.remove": REMOVE,
   "localhost.stop": REMOVE,
   restart: RESTART,
@@ -97,10 +93,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "backup.list": ["read the backups of", "read the backups of"],
   restore: RESTORE,
   "backup.restore": RESTORE,
-  "service.start": ["start", "started"],
-  "service.stop": ["stop", "stopped"],
-  "service.status": STATUS,
-  "service.logs": LOGS,
   "compose.logs": LOGS,
   "compose.stats": ["read the metrics of", "read the metrics of"],
   "place.stats": ["read the metrics of", "read the metrics of"],

@@ -102,7 +102,6 @@ const LINES: Readonly<Record<string, string>> = {
   "ready wire.set 0": `ready wire.set @ m-1 ${GRANT}`,
   "ready wire.set 1": `ready wire.set x7fk2p @ ${GRANT}`,
   "ready wire.set --approver": `ready wire.set x7fk2p m-0 ${GRANT} --approver @`,
-  "apply --machine": "apply --machine @",
   "deploy --room": "deploy --room @",
   "deploy --to": "deploy --to @",
   "redeploy 0": "redeploy @",
@@ -155,8 +154,8 @@ const MORE = [
   "stats @ --kind compose",
   "run p-1 --json --secrets y-1,@ -- ls",
   "logs @ --plugin compose --live",
-  "logs @ --plugin service",
-  "logs @ --plugin service --live",
+  "logs @ --plugin compose",
+  "logs @ --plugin compose --live",
   "logs @",
   "stats @ --kind place",
   "jobs @ j-1",
@@ -281,11 +280,6 @@ it.each([
   const [word, id] = WORDS[kind];
   const words = line.split(" ");
   const at = words.findIndex((each) => each.includes("@"));
-  if (line.startsWith("apply"))
-    writeFileSync(
-      join(dir, "kitshn.recipe.ts"),
-      'import { defineApps, service } from "kitshn";\nexport default defineApps({ sync: service({ command: ["x"] }) });\n',
-    );
   if (line.startsWith("deploy")) {
     writeFileSync(
       join(dir, "kitshn.recipe.ts"),

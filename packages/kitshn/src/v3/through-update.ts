@@ -30,13 +30,8 @@ const DONE_IS_ENOUGH = operationSet(
   "deploy.preview_remove",
   "deploy.recipe_save",
   "ports.set",
-  "service.apply",
   "site.remove",
 );
-/** The answer of a service says whether kitshn gave it its Actions too. */
-const needsNoAnswer = (name: string, input: unknown) =>
-  DONE_IS_ENOUGH.has(name) && !(name === "service.apply" && isRecord(input) && "actions" in input);
-
 /**
  * Why kitshn gave no answer, in words that hold nothing of what it sent, or null: it answered, or another call cannot
  * help. `answered`: kitshn answered this command before. Without that, no connection means a wrong address or no network.
@@ -90,7 +85,7 @@ export function throughUpdate<R extends Target>(remote: R): R {
         if (pauses > 0) io.err("kitshn: kitshn answers again, so this goes on.");
         answered = true;
         pauses = 0;
-        if (repeat && !answer.ok && "error" in answer && needsNoAnswer(name, input)) {
+        if (repeat && !answer.ok && "error" in answer && DONE_IS_ENOUGH.has(name)) {
           const { requestId } = same;
           const receipt = await client.call("command.status", { requestId }).catch(() => null);
           const data = receipt?.ok ? receipt.data : null;

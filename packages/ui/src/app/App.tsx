@@ -31,7 +31,6 @@ import {
   isMachineCard,
   siteFile,
   workloadDriver,
-  resourceLogs,
   isOwner,
 } from "@kitshn/core/client";
 import {
@@ -3139,7 +3138,7 @@ function CardPanel({
             askSource={(intent) => source.logs(card, { intent }) ?? logs}
             gate={logsGated ?? undefined}
             label={`Logs of ${face.title}`}
-            startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
+            startLabel="Open live logs"
           />
         )}
         {mayPublish &&

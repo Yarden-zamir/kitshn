@@ -75,10 +75,6 @@ const WAYS: Record<
       }),
     lands: true,
   },
-  "a deploy of a service": {
-    cardId: "nas",
-    send: (_f, call) => call("service.apply", { cardId: "nas", command: ["./archive.sh"], actions }),
-  },
 };
 
 const ready = (f: Fixture, share: keyof typeof SHARES) => {
@@ -86,18 +82,8 @@ const ready = (f: Fixture, share: keyof typeof SHARES) => {
   SHARES[share](f);
   vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
   machineOf(f);
-  const workload = { driver: "service" };
+  const workload = { driver: "compose" };
   putCard(f.sql, card("nas", { roomId: "garden", placeId: "box", capabilities: { workload } as never }));
-  const operation = { name: "service.apply", level: "control", mode: "call" };
-  f.sites.plugins = [
-    {
-      plugin: "service",
-      version: "3.0.0",
-      external: false,
-      capability: { workload: ["service"] },
-      ops: [operation],
-    },
-  ] as never;
   f.restart();
   f.changed();
   return vi.spyOn(ConnectBridge.prototype, "startJob").mockResolvedValue({ pid: 1 } as never);
@@ -191,7 +177,7 @@ scenario("asks again for a change, also just after another passkey", async (f) =
 
 scenario("one from before stays stopped, says so, and starts with one passkey", async (f) => {
   const start = ready(f, "with a passkey");
-  const workload = { driver: "service" };
+  const workload = { driver: "compose" };
   const old = { backup: { ...backup, grantedBy: "kim" } };
   putCard(
     f.sql,

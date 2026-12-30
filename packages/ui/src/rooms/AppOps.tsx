@@ -61,10 +61,6 @@ const WHAT: Record<RemovalKind, { readonly action: string; readonly done: string
     action: "Remove app",
     done: "Removed the app and its data. The card stays, so a new deploy brings the app back.",
   },
-  service: {
-    action: "Remove app",
-    done: "Removed the app. Its data and its logs stay on the machine. The card stays, so a new deploy brings it back.",
-  },
   site: {
     action: "Remove app",
     done: "Removed the Site and its data. The card stays, so a new deploy brings its files back.",
@@ -308,12 +304,6 @@ function AppLifecycle({ card, kind, source, onDone }: AppLifecycleProps) {
                 unless you delete them here.
               </p>
             </>
-          ) : kind === "service" ? (
-            <p>
-              kitshn stops the process of {title} and removes its source from the machine. Its data and its
-              logs in <code>apps/{card.id}</code>, in the data folder of kitshn, stay. The card stays too, so
-              a new deploy brings the app back.
-            </p>
           ) : (
             <p>
               kitshn removes the files, the earlier versions and the data of {title} from the machine. The
@@ -446,9 +436,8 @@ export function AppDeleteDialog({
               </p>
               {removes ? (
                 <p>
-                  Or remove the app first.{" "}
-                  {left.driver === "service" && "Its data and its logs stay in that folder even then. "}
-                  Undo in History can bring back the card, but not an app that you removed.
+                  Or remove the app first. Undo in History can bring back the card, but not an app that you
+                  removed.
                 </p>
               ) : (
                 <p>Undo in History can bring back the card. Whoever controls it can remove the app.</p>

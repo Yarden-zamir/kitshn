@@ -72,7 +72,6 @@ describe("replacementPlan", () => {
 });
 
 const APP = { source: "o/app", revision: "d".repeat(40) };
-const HOME = { source: "local:dotfiles-ba9876543210" };
 
 describe("recipeSource", () => {
   it("names a GitHub recipe by its repo, and a local one by its folder name and a hash of its path", () => {
@@ -92,7 +91,7 @@ describe("recipeSource", () => {
 describe("syncSubscriptions", () => {
   const apps = {
     app: {
-      service: { command: ["x"] },
+      site: { output: "x" },
       subscriptions: {
         build: {
           on: "github.pushed",
@@ -103,7 +102,7 @@ describe("syncSubscriptions", () => {
         login: { on: "place.login", where: {}, runOn: "mac-1", handler: { kind: "command", run: "true" } },
       },
     },
-    other: { service: { command: ["y"] }, subscriptions: { kept: spec("kept") } },
+    other: { site: { output: "y" }, subscriptions: { kept: spec("kept") } },
   } as unknown as Apps;
 
   const fake = (
@@ -145,7 +144,7 @@ describe("syncSubscriptions", () => {
       view("s-applied", "m-me", spec("build", { recipe: { repo: "mac-1", source: "o/app", name: "build" } })),
     ]);
     const { lines, io: cliIo } = io();
-    expect(await syncSubscriptions(client, cliIo, apps, { app: "app-card" }, APP, null)).toBe("ok");
+    expect(await syncSubscriptions(client, cliIo, apps, { app: "app-card" }, APP)).toBe("ok");
     expect(
       calls.filter(([name]) => name.startsWith("subscriptions.") && name !== "subscriptions.list"),
     ).toEqual([
@@ -204,7 +203,7 @@ describe("syncSubscriptions", () => {
     const sync = async (on: string, replaced: object | undefined, listed: object) => {
       const { client, calls } = fake([same(on)], replaced, listed);
       const { lines, io: cliIo } = io();
-      const result = await syncSubscriptions(client, cliIo, only(on), { app: "app-card" }, APP, null);
+      const result = await syncSubscriptions(client, cliIo, only(on), { app: "app-card" }, APP);
       return { result, lines, calls: calls.map(([name]) => name) };
     };
     const READS = ["state.read", "subscriptions.list"];
@@ -213,7 +212,7 @@ describe("syncSubscriptions", () => {
       const line = "GitHub does not tell kitshn about pushes yet. Tick Push on https://github.com/x.";
       for (const [on, says] of [
         ["github.pushed", [`kitshn: ${line}`]],
-        ["service.crashed", []],
+        ["job.ended", []],
       ] as const) {
         // What another recipe lacks is no reason to ask.
         const done = await sync(on, undefined, { github: [line], lacks: ["s-other"] });
@@ -226,7 +225,7 @@ describe("syncSubscriptions", () => {
         const other = view("s-web", "m-me", spec("ci", { recipe: { source, name: "ci" }, ...over }));
         const { client } = fake([same(on), other]);
         const { lines, io: cliIo } = io();
-        await syncSubscriptions(client, cliIo, only(on), { app: "app-card" }, APP, null);
+        await syncSubscriptions(client, cliIo, only(on), { app: "app-card" }, APP);
         return lines.err;
       };
       expect(await said("github.tagged", "o/app:web")).toEqual([
@@ -261,15 +260,14 @@ describe("syncSubscriptions", () => {
 
   it("a deploy brings exactly what the comparison sends afterwards", async () => {
     const { client, calls } = fake([]);
-    await syncSubscriptions(client, io().io, apps, { app: "app-card" }, APP, null);
+    await syncSubscriptions(client, io().io, apps, { app: "app-card" }, APP);
     const [, sent] = calls.find(([name]) => name === "subscriptions.replace")!;
-    const at = { appCard: "app-card", machine: null };
+    const at = { appCard: "app-card" };
     expect(broughtBy(apps["app"]!, at, APP, {})).toEqual({
       subscriptions: { source: APP.source, specs: (sent as { specs: unknown }).specs },
     });
     // The comparison says what is wrong with these.
     expect(broughtBy(apps["app"]!, at, { ...APP, revision: "main" }, {})).toEqual({});
-    expect(broughtBy(apps["app"]!, { ...at, machine: "mac-1" }, APP, {})).toEqual({});
     expect(broughtBy({}, at, APP, {})).toEqual({});
   });
 
@@ -289,7 +287,7 @@ describe("syncSubscriptions", () => {
       const app = { app: { subscriptions: { ci: recipeSpec } } } as unknown as Apps;
       const { client, calls } = fake([kept], { ok: true, data: { changed: 1, stopped: ["ci"] } });
       const log = io();
-      expect(await syncSubscriptions(client, log.io, app, { app: "app-card" }, APP, null)).toBe("ok");
+      expect(await syncSubscriptions(client, log.io, app, { app: "app-card" }, APP)).toBe("ok");
       return { err: log.lines.err, replaced: calls.some(([name]) => name === "subscriptions.replace") };
     };
     const same = kept.spec.handler.kind === "command" ? kept.spec.handler.run : "";
@@ -302,7 +300,7 @@ describe("syncSubscriptions", () => {
   it("stays green with a request for one more machine, and prints its link", async () => {
     const log = io();
     const { client } = fake([], { ok: true, data: { changed: 2, askId: "ask-2" } });
-    expect(await syncSubscriptions(client, log.io, apps, { app: "app-card" }, APP, null)).toBe("ok");
+    expect(await syncSubscriptions(client, log.io, apps, { app: "app-card" }, APP)).toBe("ok");
     // stdout can be a pipe that nobody reads.
     expect(log.lines.err).toEqual([
       "kitshn: one more machine can run the builds after an approval: https://k.example/ask/ask-2",
@@ -312,46 +310,21 @@ describe("syncSubscriptions", () => {
   it("fails when a changed subscription is refused, and says what GitHub lacks after a change", async () => {
     const no = { ok: false, error: { code: "refused", message: "Refused: no." } };
     const failing = io();
-    expect(
-      await syncSubscriptions(fake([], no).client, failing.io, apps, { app: "app-card" }, APP, null),
-    ).toBe("failed");
+    expect(await syncSubscriptions(fake([], no).client, failing.io, apps, { app: "app-card" }, APP)).toBe(
+      "failed",
+    );
     const github = ["Tick Push."];
     const done = io();
     const { client } = fake([], { ok: true, data: { changed: 2, github, warning: "club gets no files." } });
-    expect(await syncSubscriptions(client, done.io, apps, { app: "app-card" }, APP, null)).toBe("ok");
+    expect(await syncSubscriptions(client, done.io, apps, { app: "app-card" }, APP)).toBe("ok");
     expect(done.lines.err).toEqual(["kitshn: warning: club gets no files.", "kitshn: Tick Push."]);
-  });
-
-  it("marks a local apply with its machine card, and refuses a function, which needs GitHub", async () => {
-    const { client, calls } = fake([]);
-    const { lines, io: cliIo } = io();
-    expect(await syncSubscriptions(client, cliIo, apps, { app: "svc" }, HOME, "mac-1")).toBe("failed");
-    expect(lines.err.join("\n")).toContain("build runs a function of the recipe");
-    expect(calls.map(([op]) => op)).toEqual(["state.read"]);
-  });
-
-  it("never touches the subscriptions of another recipe applied on the same machine", async () => {
-    const qlik = { source: "local:dotfiles-qlik-0123456789ab" };
-    const theirs = (name: string) =>
-      view(`s-${name}`, "m-me", spec(name, { recipe: { repo: "mac-1", source: qlik.source, name } }));
-    const { client, calls } = fake([theirs("login"), theirs("vpn")]);
-    const only = {
-      app: { service: { command: ["x"] }, subscriptions: { mail: apps["app"]!.subscriptions!["login"] } },
-    } as unknown as Apps;
-    expect(await syncSubscriptions(client, io().io, only, { app: "svc" }, HOME, "mac-1")).toBe("ok");
-    expect(calls.filter(([name]) => name === "subscriptions.delete")).toEqual([]);
-    expect(calls.find(([name]) => name === "subscriptions.replace")?.[1]).toMatchObject({
-      expected: [],
-      keep: [],
-      specs: [{ recipe: { repo: "mac-1", source: HOME.source, name: "mail" } }],
-    });
   });
 
   it("rejects a floating callback without sending the other changes", async () => {
     const { client, calls } = fake([]);
     const log = io();
     expect(
-      await syncSubscriptions(client, log.io, apps, { app: "app-card" }, { ...APP, revision: "main" }, null),
+      await syncSubscriptions(client, log.io, apps, { app: "app-card" }, { ...APP, revision: "main" }),
     ).toBe("failed");
     expect(log.lines.err).toEqual(["kitshn: subscription build needs the full Git revision of the recipe."]);
     expect(calls.map(([op]) => op)).toEqual(["state.read"]);
@@ -359,7 +332,7 @@ describe("syncSubscriptions", () => {
 
   it("costs one call for a recipe that never had subscriptions", async () => {
     const { client, calls } = fake([view("s-mine", "m-me", manual)]);
-    expect(await syncSubscriptions(client, io().io, {} as Apps, {}, APP, null)).toBe("ok");
+    expect(await syncSubscriptions(client, io().io, {} as Apps, {}, APP)).toBe("ok");
     expect(calls.map(([name]) => name)).toEqual(["subscriptions.list"]);
   });
 });
@@ -367,7 +340,7 @@ describe("syncSubscriptions", () => {
 describe("snapshotOf", () => {
   it("stores no subscriptions, whose handlers only their subscriber reads", () => {
     const apps = {
-      app: { service: { command: ["x"] }, subscriptions: { kept: spec("kept") } },
+      app: { site: { output: "x" }, subscriptions: { kept: spec("kept") } },
     } as unknown as Apps;
     const loaded = {
       apps,
@@ -375,7 +348,7 @@ describe("snapshotOf", () => {
       sha256: "0".repeat(64),
       source: "o/app",
     } as LoadedRecipe;
-    expect(snapshotOf(loaded, { app: "svc" }, {}).apps).toEqual({ app: { service: { command: ["x"] } } });
+    expect(snapshotOf(loaded, { app: "svc" }, {}).apps).toEqual({ app: { site: { output: "x" } } });
     expect(apps["app"]!.subscriptions).toBeDefined();
   });
 });

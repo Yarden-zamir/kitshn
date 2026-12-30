@@ -9,7 +9,6 @@ import {
   param,
   plugin,
   secret,
-  service,
   site,
   value,
   type Inputs,
@@ -268,11 +267,10 @@ describe("recipe constructors (K-801, K-804)", () => {
       page: site({ output: "dist", view }),
       worker: cfApp({ main: "w.ts", compatibilityDate: "2026-12-01", hostname: true, view }),
       stack: compose({ file: "c.yml", view }),
-      tool: service({ command: ["tool"], port: 8080, view }),
       gone: site({ output: "old", view: false }),
     });
     const compiled = compile(apps) as Record<string, { view: unknown }>;
-    expect(Object.values(compiled).map((each) => each.view)).toEqual([view, view, view, view, false]);
+    expect(Object.values(compiled).map((each) => each.view)).toEqual([view, view, view, false]);
     expect(validateRecipe(compiled)).toEqual([]);
     const problem = (may: string) =>
       validateRecipe(

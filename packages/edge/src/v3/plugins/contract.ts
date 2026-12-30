@@ -28,8 +28,33 @@ import {
   type Target,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import type { Inputs } from "../kernel/ask-names.ts";
+import type { ShownCommand } from "../kernel/command-page.ts";
 import type { JobKind } from "../db/schema.ts";
 import type { Identity } from "../kernel/router.ts";
+
+/** What the page of a request with several approvals says. */
+export interface Page {
+  /** They take the place of the lines of an ordinary request. */
+  readonly inputs?: Inputs;
+  /** They follow the lines of an ordinary request. */
+  readonly adds?: Inputs;
+  readonly command?: (names: AskNames) => ShownCommand;
+  readonly headline?: string;
+  /** Takes the place of what the operation itself found. */
+  readonly found?: Found;
+  /**
+   * No part of the app itself: the start writes its addresses there, and would end the approvals that it runs on. What
+   * the page reads of it counts until the start (`askNames`). A deploy has a rule of its own.
+   */
+  readonly fields?: readonly [];
+  /** What the caller lacks besides what the operation needs from everybody. The approvals give it too. */
+  readonly needs?: readonly Requirement[];
+  /** Throws why several people are not asked. With `needs`, it takes the place of the check of an ordinary request. */
+  readonly check?: () => void;
+  /** A workflow run that asks goes on by itself after the last approval, as for any deploy. */
+  readonly restartsRun?: true;
+}
 
 /** The schema of a card id, taken from the kernel ops so that plugin and kernel ids never differ. */
 export const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
@@ -452,9 +477,9 @@ interface OpBase<I extends Schema.Top> {
     /** It throws why the call cannot work. `parts`: whether the share also reaches `partsBy`. */
     find(input: I["Type"], parts: boolean, memberId: MemberId): Promise<Found>;
     /** What takes the place of the lines of an ordinary request. */
-    readonly page?: import("../kernel/service-page.ts").Page;
+    readonly page?: Page;
     /** The same for a page that depends on the caller. Its `check` throws `Unchanged` for a call that does nothing. */
-    pageFor?(input: I["Type"], caller: PluginCaller): import("../kernel/service-page.ts").Page | null;
+    pageFor?(input: I["Type"], caller: PluginCaller): Page | null;
     /**
      * What the call sets up that runs by itself later as this caller, and all that each run needs. Nobody gives a passkey
      * then, so a request keeps the one that its person gives for this call (`restsOnPasskey`).

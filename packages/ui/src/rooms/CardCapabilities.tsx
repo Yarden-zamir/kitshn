@@ -350,21 +350,17 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                           <dd>LAN only</dd>
                         </div>
                       )}
-                      {(workloadDriver(card) === "compose" ||
-                        workloadDriver(card) === "site" ||
-                        workloadDriver(card) === "service") && (
+                      {(workloadDriver(card) === "compose" || workloadDriver(card) === "site") && (
                         <div>
                           <dt>Last deployment</dt>
                           <dd>
                             {placement.missing
                               ? NOT_HERE
-                              : placement.unconfirmed
-                                ? "Activation unconfirmed"
-                                : !placement.deployed
-                                  ? "No deployment recorded"
-                                  : placement.lastDeploy
-                                    ? placeName(placement.lastDeploy)
-                                    : "Place unknown"}
+                              : !placement.deployed
+                                ? "No deployment recorded"
+                                : placement.lastDeploy
+                                  ? placeName(placement.lastDeploy)
+                                  : "Place unknown"}
                           </dd>
                         </div>
                       )}

@@ -110,6 +110,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_unguarded: "Machine does not check its apps",
   machine_disk: "Disk nearly full",
   machine_marker: "Backup or restore did not finish",
+  machine_no_docker: "App runs without Docker",
   app_health: "App not well",
   app_drift: "App runs with old settings",
   app_missing: "App not on its new computer",
@@ -169,6 +170,7 @@ const CARD_LINE: Readonly<Record<string, string>> = {
   machine_offline: "Offline",
   machine_disk: "Disk nearly full",
   machine_marker: "A backup or restore did not finish",
+  machine_no_docker: "Ran without Docker, from before 3.0",
   machine_unguarded: "Needs an update",
   daemon_legacy: "Runs an old version",
   update_waits: "An update waits",
@@ -1406,6 +1408,12 @@ function reportedAdvice({ kind, advice }: CardIssue, cardId: CardId): Advice {
       ],
       command: command(["service", "logs"], null, { on: cardId }),
     };
+  if (kind === "machine_no_docker")
+    return look(
+      "Give the app a compose.yaml, and deploy it to a card of its own.",
+      "Copy its data from apps/<card>/data, in the data folder of kitshn on that machine.",
+      "Stop the old one if it still runs, and delete this card.",
+    );
   const [first, second, third] = advice?.steps ?? [];
   if (kind.includes(".") && first !== undefined)
     return {
