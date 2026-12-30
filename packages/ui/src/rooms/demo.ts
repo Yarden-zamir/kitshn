@@ -1002,6 +1002,11 @@ export function demoRoomsSource({
   const screensNow = (): readonly ScreenShown[] => {
     const cards = snapshot.graph.cards.filter((each) => screenOf(each) !== null);
     const start = startScreen(cards);
+    // A map of a test can have no Screen, and its tiles still need one.
+    if (!start) {
+      const alone = { tiles: FIRST_TILES, views: null, first: null, start: true, arranges: true };
+      return [{ id: DEMO_SCREEN as CardId, name: "Screen", ...alone, layout: tilesOf(DEMO_SCREEN) }];
+    }
     return [...(start ? [start] : []), ...cards.filter((each) => each !== start)].map((each) => ({
       id: each.id,
       name: each.name,

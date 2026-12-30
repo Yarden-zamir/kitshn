@@ -578,16 +578,12 @@ export function App({
   const everyScreen = useRooms(source, dispatchEvent);
   const prefs = useUiPrefs();
   const screenAddress = useScreenAddress();
-  const { screens = NO_SCREENS } = everyScreen.snapshot ?? {};
-  const shownScreen = useMemo(
-    () => chosenScreen(screens, screenAddress, { screen: prefs.screen }),
-    [screens, screenAddress.screen, screenAddress.bars, prefs.screen],
-  );
-  const onThisScreen = useMemo(
-    () => everyScreen.snapshot && onScreen(everyScreen.snapshot, shownScreen.screen),
-    [everyScreen.snapshot, shownScreen.screen],
-  );
-  const store = { ...everyScreen, snapshot: onThisScreen };
+  const screens = everyScreen.snapshot?.screens ?? NO_SCREENS;
+  const shownScreen = chosenScreen(screens, screenAddress, prefs);
+  const store = {
+    ...everyScreen,
+    snapshot: everyScreen.snapshot && onScreen(everyScreen.snapshot, shownScreen.screen),
+  };
   // The one that somebody chose here went, so this device forgets it, and says which one it shows now.
   const goneTo = shownScreen.gone ? shownScreen.screen : null;
   useEffect(() => {
@@ -670,21 +666,18 @@ export function App({
   useInsertionEffect(() => {
     seenNow.current = store.snapshot?.graph ?? null;
   });
-  const saveTiles = useMemo(
-    () =>
-      saveTo === null
-        ? null
-        : async (tiles: ViewTilesPatch, view: MemberId | undefined) => {
-            const seen = seenNow.current;
-            const here = new Set<string>([
-              ...(seen?.rooms ?? []).map(({ id }) => `room:${id}`),
-              ...(seen?.cards ?? []).map(({ id }) => `card:${id}`),
-            ]);
-            const known = patchOf(tiles, (target) => here.has(targetKey(target)));
-            if (known !== null) await source.saveTiles(known, saveTo, view);
-          },
-    [source, saveTo],
-  );
+  const saveTiles =
+    saveTo === null
+      ? null
+      : async (tiles: ViewTilesPatch, view: MemberId | undefined) => {
+          const seen = seenNow.current;
+          const here = new Set<string>([
+            ...(seen?.rooms ?? []).map(({ id }) => `room:${id}`),
+            ...(seen?.cards ?? []).map(({ id }) => `card:${id}`),
+          ]);
+          const known = patchOf(tiles, (target) => here.has(targetKey(target)));
+          if (known !== null) await source.saveTiles(known, saveTo, view);
+        };
   const [layout, setLayout] = useSyncedLayout(
     store.snapshot?.layout ?? null,
     saveTiles,
@@ -1491,7 +1484,8 @@ export function App({
       ? () => openAsk(id, account)
       : null;
   };
-  const calledSearch = useRef("");
+  /** The search that a call put there. Another call may take its place, but never what somebody typed. */
+  const [calledSearch, setCalledSearch] = useState("");
   const hostNow =
     ready === null || screen === undefined
       ? null
@@ -1506,7 +1500,7 @@ export function App({
                 : isTouchDevice()
                   ? "tablet"
                   : "computer",
-            search: search === calledSearch.current ? "" : search,
+            search: search === calledSearch ? "" : search,
           },
           {
             openCard: openCardPanel,
@@ -1518,7 +1512,7 @@ export function App({
               selectCards(ids);
             },
             search: (text) => {
-              calledSearch.current = text;
+              setCalledSearch(text);
               toMap();
               setSearch(text);
             },

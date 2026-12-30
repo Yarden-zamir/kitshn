@@ -110,17 +110,17 @@ export function useSyncedLayout(
   if (screen !== synced.screen) setSynced(follow({ ...INITIAL, screen }, server, saves));
   else if (server !== synced.server) setSynced(follow(synced, server, saves));
 
-  const last = useRef({ synced, save });
+  const last = useRef({ synced, save, onError });
   useEffect(
     () => () => {
-      const { synced: left, save: saveLeft } = last.current;
+      const { synced: left, save: saveLeft, onError: say } = last.current;
       const edit = left.dirty ? { layout: left.layout, by: left.by } : left.outbox.at(-1);
       const patch = edit && tilesPatch(left.base, edit.layout);
-      if (patch && saveLeft) saveLeft(patch, edit.by).catch((error: unknown) => onError(whyUnsaved(error)));
+      if (patch && saveLeft) saveLeft(patch, edit.by).catch((error: unknown) => say(whyUnsaved(error)));
     },
-    [screen, onError],
+    [screen],
   );
-  useEffect(() => void (last.current = { synced, save }));
+  useEffect(() => void (last.current = { synced, save, onError }));
 
   // The save timer only accepts the layout that is still current; the effect below sends it.
   useEffect(() => {

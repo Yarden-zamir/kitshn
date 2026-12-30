@@ -377,7 +377,7 @@ describe("Rooms map", () => {
     const onRender = vi.fn();
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     // Left on the map, so the Access Matrix beside it has room to move.
-    await source.saveTiles({ rooms: { "home-lab": { x: -900, y: 20, cols: 4 } } }, "screen" as CardId);
+    await source.saveTiles({ rooms: { "home-lab": { x: -900, y: 20, cols: 4 } } }, DEMO_SCREEN as CardId);
     const check = vi.spyOn(source.stores, "checkMany");
     render(
       <Profiler id="app" onRender={onRender}>
@@ -1459,7 +1459,7 @@ describe("room snap to grid", () => {
       {
         rooms: { private: { x: 0, y: 20, cols: 4 }, games: { x: 546, y: 20, cols: 3 } },
       },
-      "screen" as CardId,
+      DEMO_SCREEN as CardId,
     );
     const save = vi.spyOn(source, "saveTiles");
     renderApp(source);

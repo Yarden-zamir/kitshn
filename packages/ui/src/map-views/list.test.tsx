@@ -67,11 +67,14 @@ describe("the switch", () => {
     await userEvent.click(within(views).getByRole("button", { name: /^List/ }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Map" }));
     expect(await screen.findByRole("application", { name: "Rooms map" })).toBeTruthy();
-    expect(JSON.parse(localStorage.getItem(UI_PREFS_KEY)!).roomsView).toBe("map");
+    expect(JSON.parse(localStorage.getItem(UI_PREFS_KEY)!).roomsViews[DEMO_SCREEN]).toBe("map");
   });
 
   it("falls back to a view of kitshn when the card of the chosen view is gone", async () => {
-    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: "a-card-that-is-gone" }));
+    localStorage.setItem(
+      UI_PREFS_KEY,
+      JSON.stringify({ roomsViews: { [DEMO_SCREEN]: "a-card-that-is-gone" } }),
+    );
     render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
     expect(await screen.findByRole("application", { name: "Rooms map" })).toBeTruthy();
   });
@@ -93,11 +96,14 @@ describe("what the page asks of the open view", () => {
     await palette(entry);
     expect(await screen.findByText(`List does not know “${word}”. Choose another view for it.`)).toBeTruthy();
     expect(row("minecraft")).toBeTruthy();
-    expect(JSON.parse(localStorage.getItem(UI_PREFS_KEY)!).roomsView).toBe("list");
+    expect(JSON.parse(localStorage.getItem(UI_PREFS_KEY)!).roomsViews[DEMO_SCREEN]).toBe("list");
   });
 
   it("goes to the Map when that is open", async () => {
-    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: "map", knowsViews: true }));
+    localStorage.setItem(
+      UI_PREFS_KEY,
+      JSON.stringify({ roomsViews: { [DEMO_SCREEN]: "map" }, knowsViews: true }),
+    );
     await renderApp();
     await palette("Arrange Rooms");
     expect(await screen.findByText(/^Arranged \d+ Rooms\.$/)).toBeTruthy();
@@ -195,7 +201,10 @@ describe("Rooms", () => {
 /** What the frame hands on from the page. Both views go through it, so a path that gets lost there is lost in both. */
 describe.each(["map", "list"])("the frame around the view %s", (view) => {
   const menu = async (item: string, id = "minecraft") => {
-    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: view, knowsViews: true }));
+    localStorage.setItem(
+      UI_PREFS_KEY,
+      JSON.stringify({ roomsViews: { [DEMO_SCREEN]: view }, knowsViews: true }),
+    );
     const { call } = await renderApp();
     fireEvent.contextMenu(document.querySelector(`.map-host [data-card="${id}"]`)!, {
       clientX: 5,

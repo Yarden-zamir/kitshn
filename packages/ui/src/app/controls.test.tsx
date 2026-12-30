@@ -677,6 +677,7 @@ describe("topbar + menu", () => {
       "Add a machine",
       "Invite someone",
       "New Room",
+      "New Screen",
       "Something else",
     ]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Invite someone" }));
