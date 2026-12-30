@@ -19,7 +19,7 @@ import {
 } from "@kitshn/core";
 import { operationSet } from "@kitshn/core/client";
 import { actingPage, NO_YES, SAID_YES, saidYesNow, type Through } from "./acting.ts";
-import { moreThanHeld } from "./gives.ts";
+import { giftsNeed, moreThanHeld } from "./gives.ts";
 import { OpFailure, refused } from "./op.ts";
 import { viewName } from "./shown-members.ts";
 
@@ -116,7 +116,12 @@ export function checkView(
   // A share with several approvals is not in this graph, so only an outright yes says that the person may.
   const { verdict } = evaluateRule(graph, { caller: memberId, passkey: true, requirements }, now);
   const holds = onlyPerson(its);
-  throw no(graph, { view, memberId }, holds ? "person" : verdict === "run" ? "view" : "both", passkeyHelps);
+  throw no(
+    graph,
+    { view, memberId },
+    holds ? "person" : verdict === "run" ? "view" : "both",
+    passkeyHelps ? requirements : null,
+  );
 }
 
 /**
@@ -133,7 +138,7 @@ export function viewReadRefusal(
     const need = { ...cardTarget(cardId), level: "view", op: "state.read" } as const;
     const asks = checkView(graph, through, { requirements: [need] }, now);
     return asks && asks.pending.length > 0
-      ? no(graph, { view: through.view!, memberId: through.memberId }, "view", false)
+      ? no(graph, { view: through.view!, memberId: through.memberId }, "view", null)
       : null;
   } catch (cause) {
     if (cause instanceof OpFailure) return cause;
@@ -167,11 +172,13 @@ const no = (
   graph: Graph,
   { view, memberId: reader }: { readonly view: MemberId; readonly memberId: MemberId },
   lacks: "person" | "view" | "both",
-  passkeyHelps: boolean,
+  /** What a passkey would open. null: none helps. */
+  passkey: readonly Requirement[] | null,
 ) =>
   new OpFailure(
-    passkeyHelps ? "passkey" : "refused",
-    refusalSentence(viewRefusal({ lacks, passkeyHelps }, viewName(graph, view, reader))),
+    passkey ? "passkey" : "refused",
+    refusalSentence(viewRefusal({ lacks, passkeyHelps: passkey !== null }, viewName(graph, view, reader))),
+    passkey ?? undefined,
   );
 
 /** The view gives nobody more than it holds either, whoever approved the change (`gives.ts`). */
@@ -185,8 +192,15 @@ export function viewGivesNoMore(
 ): void {
   if (view === undefined) return;
   const gives = (proved: boolean) =>
-    moreThanHeld(before, after, [{ memberId: view, passkey: proved, said }], false, now).length > 0;
-  if (gives(passkey)) throw no(before, { view, memberId }, "view", !passkey && !gives(true));
+    moreThanHeld(before, after, [{ memberId: view, passkey: proved, said }], false, now);
+  const gifts = gives(passkey);
+  if (gifts.length > 0)
+    throw no(
+      before,
+      { view, memberId },
+      "view",
+      !passkey && gives(true).length === 0 ? giftsNeed(gifts) : null,
+    );
 }
 
 /**

@@ -45,6 +45,16 @@ export interface Gift {
   readonly to: readonly MemberId[];
 }
 
+/** What somebody needs who may give this access. */
+export const giftsNeed = (gifts: readonly Gift[]): readonly Requirement[] =>
+  gifts.flatMap(({ wire, on }) => wireNeeds({ ...wire, ...on }));
+export const wireNeeds = ({
+  ops,
+  level,
+  ...wire
+}: Target & Pick<Wire, "level" | "ops">): readonly Requirement[] =>
+  (ops ?? [null]).map((op) => ({ ...asTarget(wire), level, op }));
+
 /** What gives access by a rule of its own, with the reason. Anything else goes through `moreThanHeld`. */
 export const OWN_RULES = {
   "wire.set": "compares the share itself with what its caller or its approver holds (`capWire`)",

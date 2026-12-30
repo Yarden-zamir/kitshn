@@ -452,6 +452,7 @@ scenario(
     expect(await (await other.op("room.rename", input, id)).json()).toEqual({
       ok: false,
       identityRequest: true,
+      onlyCaller: true,
       askId: id,
     });
     expect((await run(crypto.randomUUID())).ok).toBe(false);
@@ -545,7 +546,7 @@ scenario(
       (await admin.post("/op/room.rename", input, { "x-kitshn-request-parent": crypto.randomUUID() })).status,
     ).toBe(403);
     expect((await admin.op("state.read", {}, crypto.randomUUID())).status).toBe(403);
-    expect((await admin.op("wire.set", {})).status).toBe(403);
+    expect((await admin.op("wire.set", {})).status).toBe(400);
     expect((await admin.op("room.rename", input, crypto.randomUUID())).ok).toBe(false);
     expect(room()).toBe("Garden");
     const proposal = {

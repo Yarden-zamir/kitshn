@@ -23,7 +23,7 @@ import {
 import { retiredOp } from "../plugins/registry.ts";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
-import { INTENT_ARG, INTENT_MAX_CHARS, RAW_BODY_META } from "@kitshn/core";
+import { INTENT_ARG, INTENT_MAX_CHARS, passOn, RAW_BODY_META } from "@kitshn/core";
 import type { AnyOpResult, OpOutcome } from "./op.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
@@ -40,7 +40,7 @@ const CallParams = Schema.Struct({ name: Schema.String, arguments: Schema.option
 const DURATION_ARG = "_duration";
 
 const INSTRUCTIONS = `kitshn tools are the same ops as /op, under the same rule. A call that needs approval answers \
-with ok: false, askId and askUrl: share askUrl with a person, read ask.read { askId } and follow its next instruction. Never retry an unconfirmed Job. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
+with ok: false, askId and askUrl: do what message says with askUrl, read ask.read { askId } and follow its next instruction. Never retry an unconfirmed Job. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
 approver) and ${DURATION_ARG} (${ASK_DURATIONS.join(", ")}: the window you want).`;
 
 /** A passkey session comes only from a person in the browser, so an MCP agent cannot retry on `/op/passkey/*`. */
@@ -245,9 +245,11 @@ function splitArguments(args: unknown): { readonly input: unknown; readonly hint
 function toolResult(result: AnyOpResult, run: McpRun): object {
   let structured: object = result;
   if (!result.ok && "askId" in result) {
-    const url = run.askUrl(result.askId);
+    const url = run.askUrl(result.askId) + ("identityRequest" in result ? "?request=1" : "");
     const message =
-      `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.` +
+      `Waiting for ${"onlyCaller" in result ? "a passkey" : "approval"}. ` +
+      passOn(url, "onlyCaller" in result ? "the person of this login" : null) +
+      ` When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.` +
       (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "");
     structured = { ...result, state: "pending", askUrl: url, message };
   } else if (!result.ok && result.error.code === "passkey")

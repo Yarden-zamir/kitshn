@@ -15,7 +15,7 @@ import {
   type UsageSummary,
 } from "@kitshn/core/usage";
 import { holdsSecret } from "@kitshn/core";
-import { identityClient } from "./identity.ts";
+import { identityClient, lastingLogin } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -2466,6 +2466,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       if (rest.length > 0) return usage("export takes no argument. It writes to stdout.");
       return await (await import("./export.ts")).exportCopy(server, io, fetcher, store);
     }
+    /** What this kitshn offers. A call takes the personal login too. */
     const mcp: McpTarget = { server, credentials: auth, fetch: fetcher };
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
     const flags: remote.RunFlags = {
@@ -2651,13 +2652,17 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
         if (values.input !== undefined && rest[2] !== undefined)
           return usage("tool call takes its input as an argument or with --input, not both.");
         const json = values.input === undefined ? rest[2] : await inputText(io, values.input);
-        return await toolCall(asking, mcp, name, toolArguments(json, values.arg ?? []), {
+        const caller = { ...mcp, credentials: identity?.credentials ?? auth };
+        return await toolCall(asking, caller, name, toolArguments(json, values.arg ?? []), {
           json: values.json ?? false,
           intent: values.intent,
         });
       }
       case "mcp":
-        return await mcpStdio(mcp, io);
+        return await mcpStdio(
+          identity ? { ...mcp, credentials: lastingLogin(new URL(server).origin, store, fetcher, io) } : mcp,
+          io,
+        );
       case "run":
         // With no command, `remote.run` says what the line lacks, before anything is sent.
         if (values.sync === true && (values.sh !== undefined || rest.length + tail.length > 1))

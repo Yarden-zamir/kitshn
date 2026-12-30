@@ -262,10 +262,6 @@ const REASONS = {
     "Somebody changed these settings in the meantime.",
     "Look at them again, then try once more.",
   ),
-  "needs-its-review": says(
-    "This change of access takes effect only after somebody read what it does.",
-    "Change it on the map. For the share of a card, kitshn access does it too.",
-  ),
   "owners-only": says("Only an owner of this kitshn can change this.", null),
   // A share that the ordinary rules leave out (`limited-share.ts`).
   "limited-share": own<{ readonly what: string; readonly why: string }>(({ what, why }) => ({

@@ -575,6 +575,15 @@ export const givesAccess = (access: Access | null | undefined): boolean =>
 
 /** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, of a service on a machine that
  * was connected again, or of a preview. */
+/**
+ * What to do with the link of a waiting request. Every text about one takes it from here. `caller`: who confirms with
+ * their own passkey, where nothing else is missing. null: an approver answers.
+ */
+export const passOn = (link: string, caller: string | null) =>
+  caller === null
+    ? `Share ${link} with an approver.`
+    : `Only ${caller} can open ${link} and confirm it there with a passkey.`;
+
 const MAKES_APP = operationSet("deploy.ensure_card", "service.publish");
 export const canSayOnce = (request: {
   readonly op: string;
