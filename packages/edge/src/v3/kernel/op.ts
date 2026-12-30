@@ -482,7 +482,7 @@ import {
   withMachine,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
-import { isNewDomain, ofDomain } from "./domain-needs.ts";
+import { domainNeed, isNewDomain, ofDomain } from "./domain-needs.ts";
 import { zoneCardOf, zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
@@ -857,7 +857,7 @@ export interface OpOutcome {
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
   /** What a caller reads about an address whose domain they may not use, the same whether kitshn has it or not. */
-  readonly unknownDomain?: (hostname: string) => PluginError;
+  readonly unknownDomain?: (hostname: string, mayAdd?: boolean) => PluginError;
   readonly restartPages?: (id: string, authorize: () => void) => Promise<void>;
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
@@ -1465,14 +1465,22 @@ async function dispatch(
       caller.memberId !== EVERYONE_MEMBER_ID
     )
       return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
-    if (error instanceof HiddenDomain && plugins.unknownDomain) {
-      const host = hostIn(loadGraph(storage.sql), rawInput, error.zone);
-      if (host) {
-        const said = toOpError(plugins.unknownDomain(host));
-        return {
-          result: { ok: false, error: { ...said, message: `${said.message}${error.hint}` } },
-          events: [],
-        };
+    const domain = plugins.unknownDomain && withoutDomain(error);
+    if (domain) {
+      const graph = loadGraph(storage.sql);
+      const host = firstWithoutDomain(storage.sql, graph, caller, name, rawInput, now) ?? domain.host;
+      if (host !== undefined) {
+        // Whoever may add domains may read that kitshn does not have this one.
+        const adds =
+          zoneCardOf(graph, host) === null &&
+          evaluateRule(
+            graph,
+            { caller: caller.memberId, passkey: caller.passkey, requirements: [domainNeed] },
+            now,
+          ).verdict === "run";
+        const said = toOpError(plugins.unknownDomain!(host, adds));
+        const message = said.message + domain.hint;
+        return { result: { ok: false, error: { ...said, message } }, events: [] };
       }
     }
     const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
@@ -1843,12 +1851,22 @@ async function run(
     ? [{ ...roomTarget(draft.roomId), level: "control", op: "release.deploy" }, ...askable]
     : [];
   /** What the people of a share say yes to, and what one of them lends besides: the address of the new page. */
+  const hidden = askable.find((need) => !seesTarget(graph, caller.memberId, need, now));
   const pageShare =
     draft && call.op === "card.create"
-      ? lentToPage(graph, caller, [...kernelRequirements(graph, call), ...publishing], askable, now, plugins)
+      ? lentToPage(
+          graph,
+          caller,
+          [...kernelRequirements(graph, call), ...publishing].filter((need) => need !== hidden),
+          askable.filter((need) => need !== hidden),
+          now,
+          plugins,
+        )
       : null;
   if (draft?.siteDrop && call.op === "card.create") {
-    const requirements = [...kernelRequirements(graph, call), ...publishing];
+    const requirements = [...kernelRequirements(graph, call), ...publishing].filter(
+      (need) => need !== hidden,
+    );
     const verdict = askableVerdict(
       graph,
       { caller: caller.memberId, passkey: caller.passkey },
@@ -1876,6 +1894,8 @@ async function run(
       );
     }
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
+    // The same as for a domain that kitshn does not have, which the next check refuses.
+    if (hidden) throw new HiddenDomain(hidden.targetId as CardId);
     for (const host of address) {
       plugins.validateCardHostname?.(host, true, false);
       const held = claimed.has(host) ? { ask: null } : reservedAddress(sql, host, own, now);
@@ -4432,14 +4452,59 @@ export class HiddenDomain extends OpFailure {
     super("refused", `Refused: needs use on a domain that you do not see.${hint}`);
   }
 }
-/** The first address of a call in this domain. */
-function hostIn(graph: Graph, input: unknown, zone: CardId): string | undefined {
-  // A first deploy names its addresses in a field of their own, and other fields can look like one.
-  const from = isRecord(input) && Array.isArray(input["hostnames"]) ? input["hostnames"] : input;
-  const named = JSON.stringify(from ?? null).toLowerCase();
-  return (named.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) ?? []).find(
-    (host) => (zoneCardOf(graph, host) ?? PLACE_EDGE_ID) === zone,
-  );
+/** Whether a call failed only for the domain of an address. `hint`: what the refusal adds at its end. */
+function withoutDomain(error: unknown): { readonly host?: string; readonly hint: string } | null {
+  if (error instanceof HiddenDomain) return { hint: error.hint };
+  const call = error instanceof PluginError ? error.needs?.call : undefined;
+  if (call?.op !== domainNeed.op || !isRecord(call.input)) return null;
+  const { message } = error as PluginError;
+  const end = `${domainNeed.op}.`;
+  return { host: String(call.input["hostname"]), hint: message.slice(message.indexOf(end) + end.length) };
+}
+/** The addresses that a call names, in its order. */
+function namedHosts(input: Readonly<Record<string, unknown>>): string[] {
+  const { manifest, siteDrop, config, capabilities } = input;
+  const from = [
+    input,
+    manifest,
+    siteDrop,
+    config,
+    ...(isRecord(capabilities) ? Object.values(capabilities) : []),
+  ];
+  return [...new Set(from.flatMap((each) => configHostnames(each)))].map((host) => host.toLowerCase());
+}
+/**
+ * The first address of a call whose domain its caller may not use, whether kitshn has that domain or not. With several
+ * addresses, the one that the refusal names would tell the two apart.
+ */
+function firstWithoutDomain(
+  sql: SqlStorage,
+  graph: Graph,
+  { memberId, passkey }: Caller,
+  op: string,
+  input: unknown,
+  now: number,
+): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const claimed = claimedHostnames(sql, graph);
+  const card = graph.cards.get(input["cardId"] as CardId);
+  const workload = isRecord(input["capabilities"]) ? input["capabilities"]["workload"] : input["config"];
+  // Where an outside address works, it is not what is missing.
+  const outsideWorks =
+    input["ingress"] === "lan" ||
+    (card !== undefined && workloadIngress(graph, card) === "lan") ||
+    (workload !== undefined && !(isRecord(workload) && workload["driver"] === "site"));
+  return namedHosts(input).find((host) => {
+    if (card && claimed.get(host) === card.id) return false;
+    const zone = zoneCardOf(graph, host);
+    if (zone === null) return !outsideWorks;
+    const need = { ...cardTarget(zone), level: "use", op } as const;
+    // They see a domain that a share lets them ask for.
+    return (
+      evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, now).verdict === "refuse" &&
+      !holdsLimited(graph, memberId, [need], now)
+    );
+  });
 }
 
 export function refusal(
