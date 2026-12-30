@@ -302,8 +302,8 @@ export default defineApps({
       });
       return (await answer.json()) as { data: { offConfirm: string } };
     };
-    const { data } = await ask("identity.status", {});
-    expect(await ask("identity.set", { enabled: false, confirm: data.offConfirm })).toMatchObject({
+    const { offConfirm: confirm } = (await ask("identity.status", {})).data;
+    expect(await ask("identity.set", { enabled: false, confirm })).toMatchObject({
       ok: true,
       data: { state: "off", moves: false },
     });
