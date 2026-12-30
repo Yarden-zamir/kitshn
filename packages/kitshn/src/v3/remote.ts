@@ -2282,9 +2282,15 @@ async function readAsk(
   { client, io }: Remote,
   askId: string,
   signal: AbortSignal,
+  waitMs: number,
 ): Promise<{ readonly data: Record<string, unknown> } | ReturnType<typeof readProblem>> {
   try {
-    const data = await callData(client, "ask.read", { askId }, { signal });
+    const data = await callData(
+      client,
+      "ask.read",
+      { askId, ...(waitMs > 0 ? { waitMs } : {}) },
+      { signal, limitMs: waitMs + READ_MS },
+    );
     return isRecord(data) && text(data["state"]) !== ""
       ? { data }
       : { problem: "ask.read answered no state.", again: true };
@@ -2320,10 +2326,15 @@ export async function pollAsk(
   let last: Record<string, unknown> = { askId, state: "pending" };
   let failing = false;
   let waited = false;
+  /** How long kitshn holds the next read. */
+  let hold = 0;
+  /** How often a held read came back early, and nobody had finished the request. */
+  let returned = 0;
   for (;;) {
     if (signal?.aborted) return { state: "aborted", data: null, waited };
-    const limit = AbortSignal.timeout(Math.min(READ_MS, Math.max(LAST_READ_MS, until - Date.now())));
-    const read = await readAsk(remote, askId, signal ? AbortSignal.any([signal, limit]) : limit);
+    const asked = Date.now();
+    const limit = AbortSignal.timeout(hold + Math.min(READ_MS, Math.max(LAST_READ_MS, until - asked)));
+    const read = await readAsk(remote, askId, signal ? AbortSignal.any([signal, limit]) : limit, hold);
     if (signal?.aborted) return { state: "aborted", data: null, waited };
     const over = Date.now() >= until;
     if ("data" in read) {
@@ -2339,8 +2350,15 @@ export async function pollAsk(
       failing = true;
     }
     const long = Math.min(Math.floor((Date.now() - began) / 10), LONG_WAIT_MOST_MS);
-    const delay = Math.min(Math.max(interval, long), Math.max(0, until - Date.now()));
+    let delay = Math.min(Math.max(interval, long), Math.max(0, until - Date.now()));
     interval = Math.min(interval * 2, POLL_MOST_MS);
+    // One of several approvers answered, or kitshn could not hold it. So each time that comes back early waits longer.
+    const early = hold > 0 && Date.now() - asked < hold;
+    if (early) returned += 1;
+    hold = last["holds"] === true && !failing ? delay : 0;
+    // kitshn waits in place of this command, and answers as soon as somebody did.
+    if (hold > 0) delay = early ? Math.min(delay, returned * POLL_MS) : 0;
+    if (delay === 0 && hold > 0) continue;
     if (signal === undefined) {
       await sleep(delay);
     } else {

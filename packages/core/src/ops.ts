@@ -377,6 +377,8 @@ const ApprovalGrants = Schema.Struct({
   revoked: Schema.Boolean,
 });
 
+/** The longest `waitMs` of `ask.read`. */
+export const ASK_WAIT_MOST_MS = 60_000;
 const AskStatus = Schema.Struct({
   askId: AskId,
   state: Schema.Literals(ASK_STATES),
@@ -402,6 +404,8 @@ const AskStatus = Schema.Struct({
   job: Schema.NullOr(Schema.String),
   /** The approval was consumed. This does not confirm execution. */
   used: Schema.Boolean,
+  /** It is pending, and a read with `waitMs` hears of the next change at once. */
+  holds: Schema.optionalKey(Schema.Literal(true)),
   /** The change that the approval made. Missing where the caller sends its call itself, or nothing was left to change. */
   changeId: Schema.optionalKey(ChangeId),
   /** What the caller does next, in plain words. */
@@ -1106,7 +1110,15 @@ export const kernelOps = {
     read: "caller",
   }),
   "ask.read": defineOp({
-    input: Schema.Struct({ askId: AskId }),
+    input: Schema.Struct({
+      askId: AskId,
+      waitMs: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: ASK_WAIT_MOST_MS })),
+      ).annotate({
+        description:
+          "While the Ask is pending, kitshn holds the answer until something about it changes, at most this long. Only for a call to /op, and only for an Ask whose last answer said holds.",
+      }),
+    }),
     output: AskStatus,
     description:
       "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",

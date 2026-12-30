@@ -755,6 +755,12 @@ const startsDeliveries = (name: string, data: unknown) =>
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
 export const TAB_TAG = "kitshn:tab";
+/** The held reads of one request. */
+const askTag = (id: string) => "ask:" + id;
+/** Somebody still has to answer it. */
+const REQUEST_WAITS = `SELECT 1 FROM request_rows r JOIN request_parents p ON p.id=r.parent
+  WHERE r.parent=? AND p.closed IS NULL
+    AND NOT EXISTS (SELECT 1 FROM request_answers a WHERE a.parent=r.parent AND a.row_id=r.id) LIMIT 1`;
 /** The release of the Worker that a tab socket last heard of (`tellTabs`). */
 interface TabAttachment {
   readonly release: string;
@@ -1158,6 +1164,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const requests = [...this.changedRequests];
     this.changedRequests.clear();
     invalidate(this.ctx, runtime, { requests, members });
+    for (const id of requests)
+      for (const socket of this.ctx.getWebSockets(askTag(id))) socket.close(1000, "Changed");
     this.tellHistory(runtime, requests);
     // Who shows it on the Member of the repository.
     if (requests.some((id) => isNo(this.ctx.storage.sql, id)))
@@ -7362,6 +7370,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const asks = callerAsks(sql, graph, memberId, now);
       const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
+    }
+    if (path.startsWith(ASKS_PREFIX) && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      // The Worker holds a read of this request (`holdRead`). Nobody hears about one that is not for them, and one that
+      // everybody answered since has nothing to wait for.
+      const id = path.slice(ASKS_PREFIX.length);
+      const waits =
+        this.combined() !== null &&
+        sql.exec(REQUEST_WAITS, id).toArray().length > 0 &&
+        isFor(sql, id, audiencesFor(sql, graph, memberId));
+      if (!waits) return error(409, "refused", "Nothing to wait for. Read the request.");
+      const { 0: client, 1: server } = new WebSocketPair();
+      this.ctx.acceptWebSocket(server, [askTag(id)]);
+      return new Response(null, { status: 101, webSocket: client });
     }
     if (path.startsWith(ASKS_PREFIX) && request.method === "GET") {
       const askId = path.slice(ASKS_PREFIX.length);
