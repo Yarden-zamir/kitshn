@@ -35,6 +35,7 @@ import {
   getAsk,
   getMeta,
   identityEnabled,
+  LAST_REPORTS_KEY,
   leafIdOf,
   putCard,
   putMember,
@@ -233,14 +234,12 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
         {
           method: "POST",
           body: JSON.stringify(input),
-          // An owner turns it off on the map.
-          ...(name === "identity.set" ? { headers: { origin } } : {}),
         },
         age,
       )
     ).json<Answer>();
-  const status = async () => {
-    const answer = await op("identity.status", {}, { passkey: false });
+  const status = async (passkey = false) => {
+    const answer = await op("identity.status", {}, { passkey });
     if (!answer.ok) throw new Error(JSON.stringify(answer));
     return answer.data;
   };
@@ -270,7 +269,9 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
     view,
     fetchAs,
     advance: clock.passes,
-    set: (enabled: boolean, extra: object = {}) => op("identity.set", { enabled, ...extra }),
+    /** An owner reads what ends before they turn it off. */
+    set: async (enabled: boolean, extra: object = {}) =>
+      op("identity.set", { enabled, ...(enabled ? {} : confirms(await status(true))), ...extra }),
     history: () => recentChanges(sql, 20).map((change) => change.summary),
   };
 }
@@ -313,6 +314,7 @@ const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) =
       test(await fixture(object, state)),
     ),
   );
+const confirms = ({ offConfirm }: IdentityStatus) => (offConfirm === null ? {} : { confirm: offConfirm });
 const place = (id: string) => card(id, { capabilities: { place: {} } });
 const codes = (status: IdentityStatus) => status.blockers.map((each) => each.code);
 
@@ -321,7 +323,9 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
     state: "off",
     readyAt: null,
     blockers: [],
+    startNotes: [],
     offEnds: [],
+    offConfirm: null,
     moves: true,
     movesAt: null,
     suspendedWires: 0,
@@ -333,7 +337,9 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
       state: "starting",
       readyAt: expect.any(Number),
       blockers: [],
+      startNotes: [],
       offEnds: [],
+      offConfirm: null,
       moves: false,
       movesAt: null,
       suspendedWires: 0,
@@ -435,14 +441,14 @@ scenario("the map stays readable while a combined Wire is suspended", async (f) 
   expect((await f.fetchAs("owner", "/api/state")).status).toBe(200);
 });
 
-scenario("only an owner with a passkey starts it", async (f) => {
-  expect(await f.op("identity.set", { enabled: true }, { passkey: false })).toMatchObject({
-    ok: false,
-    error: { code: "passkey" },
-  });
+scenario("only an owner starts it, and needs no passkey, as kitshn does by itself", async (f) => {
   expect(await f.op("identity.set", { enabled: true }, { person: "sam" })).not.toMatchObject({ ok: true });
   expect(await f.op("identity.status", {}, { person: "sam" })).not.toMatchObject({ ok: true });
   expect((await f.status()).state).toBe("off");
+  expect(await f.op("identity.set", { enabled: true }, { passkey: false })).toMatchObject({
+    ok: true,
+    data: { state: "starting" },
+  });
 });
 
 scenario("a caller who loses control while Cloudflare answers starts nothing", async (f) => {
@@ -737,7 +743,7 @@ scenario(
       f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
     const [asked, soon] = [await create(), await run("soon")];
     online.mockReturnValue(false);
-    expect(await f.set(true, { acceptOffline: ["place-a"] })).toMatchObject({ ok: true });
+    expect(await f.set(true)).toMatchObject({ ok: true });
     f.advance(DRAIN_MS);
     await f.map.alarm();
     online.mockReturnValue(true);
@@ -1238,47 +1244,149 @@ scenario("an approver reads how long combined access lasts, and all of what Undo
   });
 });
 
-scenario("an old daemon and an unaccepted offline machine stop the start", async (f) => {
+scenario("an old daemon stops the start, and an offline machine does not", async (f) => {
   putCard(f.sql, place("place-old"));
   putCard(f.sql, place("place-gone"));
   f.machines.set("place-old", false);
-  expect(codes(await f.status())).toEqual(["old-machines", "offline-machines"]);
-  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
-    ok: false,
-    error: { code: "refused" },
-  });
-  f.machines.set("place-old", true);
-  expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
-  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
-  expect((await f.status()).blockers).toMatchObject([{ machines: ["place-gone"] }]);
-  // The consent names machines, so it does not cover one that drops later.
-  f.machines.set("place-old", null);
-  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
+  expect(codes(await f.status())).toEqual(["old-machines"]);
+  expect(await f.set(true)).toMatchObject({
     ok: false,
     error: { code: "refused", message: expect.stringMatching(/place-old/) },
   });
-  f.machines.set("place-old", true);
-  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
-    ok: true,
-    data: { state: "starting" },
-  });
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+  f.machines.set("place-old", null);
+  expect(codes(await f.status())).toEqual([]);
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting" } });
 });
 
-scenario("a start names the machines that may stay offline, and takes no other name", async (f) => {
-  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
-  putCard(f.sql, { ...place("place-gone"), name: "Old\nbox" });
-  const ask = (...acceptOffline: string[]) =>
-    f.op("identity.set", { enabled: true, acceptOffline }, { person: "bot", passkey: false });
-  expect(await ask("place-gone", "nowhere at all")).toMatchObject({
-    ok: false,
-    error: { code: "invalid", message: 'There is no machine with this ID: "nowhere at all"' },
-  });
-  const { askId } = approve(await ask("place-gone"));
-  const { effects } = await (await f.fetchAs("owner", `/api/asks/${askId}`)).json<{ effects: string[] }>();
-  expect(effects).toContain(
-    'These machines may stay offline and keep their current rules until they reconnect: "Old\\nbox".',
+scenario(
+  "an offline machine that may be old is named in the status and the request, and only then",
+  async (f) => {
+    expect((await f.status()).startNotes).toEqual([]);
+    putCard(f.sql, place("place-gone"));
+    putCard(f.sql, place("place-known"));
+    putMeta(f.sql, LAST_REPORTS_KEY, JSON.stringify({ "place-known": { at: Date.now(), version: "abc" } }));
+    const { startNotes } = await f.status();
+    expect(startNotes).toEqual([
+      expect.stringMatching(/current daemon: place-gone\. .*until it connects again/),
+    ]);
+    putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
+    const asked = approve(await f.op("identity.set", { enabled: true }, { person: "bot", passkey: false }));
+    const page = JSON.stringify(await (await f.fetchAs("owner", `/api/asks/${asked.askId}`)).json());
+    expect(page).toContain("place-gone");
+    expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting", startNotes: [] } });
+  },
+);
+
+for (const before of ["nobody said no", "somebody said no before"])
+  scenario(
+    `a no while the first start by hand keeps its copy ends that start, after ${before}`,
+    async (f) => {
+      if (before !== "nobody said no") await f.set(false);
+      vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+      vi.spyOn(Copies.prototype, "beforeMove").mockImplementationOnce(async () => {
+        expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off", moves: false } });
+      });
+      expect(await f.set(true)).toMatchObject({
+        ok: false,
+        error: { code: "refused", message: "Somebody said no while kitshn got ready. Nothing changed." },
+      });
+      expect(await f.status()).toMatchObject({ state: "off", moves: false });
+      expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting" } });
+    },
   );
+
+scenario("a passkey login that changes while the first start keeps its copy stops it", async (f) => {
+  vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+  vi.spyOn(Copies.prototype, "beforeMove").mockImplementationOnce(async () => {
+    f.live.session = "24h";
+    f.advance(MINUTE);
+  });
+  expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect((await f.status()).state).toBe("off");
 });
+
+scenario(
+  "the code changes with every share that ends, also with one that the text only counts",
+  async (f) => {
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    const pair = (at: number, who = "sam") => combined(["owner", "sam"], { id: "pair-" + at, who });
+    f.share(...Array.from({ length: 12 }, (_, at) => pair(at)));
+    const old = await f.status();
+    expect(old.offEnds[0]).toContain("and 2 more");
+    f.share({ id: "pair-0", delete: true }, pair(20));
+    const now = await f.status();
+    expect(now.offEnds).toEqual(old.offEnds);
+    const answer = await f.op("identity.set", { enabled: false, ...confirms(old) });
+    expect(JSON.stringify(answer)).toContain("This code is not the current one.");
+    expect(await f.op("identity.set", { enabled: false, ...confirms(now) })).toMatchObject({ ok: true });
+  },
+);
+
+scenario("the name of a machine never reads like a sentence of kitshn", async (f) => {
+  const name = "box. Every machine is current";
+  putCard(f.sql, { ...place("place-box"), name } as never);
+  expect((await f.status()).startNotes[0]).toContain(`daemon: "${name}". One with`);
+  f.machines.set("place-box", false);
+  expect((await f.status()).blockers[0]!.message).toBe(`Update these machines first: "${name}".`);
+});
+
+scenario("the first start by hand keeps a copy too, and starts nothing without it", async (f) => {
+  vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+  const copy = vi.spyOn(Copies.prototype, "beforeMove").mockRejectedValueOnce(new Error("full"));
+  expect(await f.set(true)).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringContaining("could not keep a copy") },
+  });
+  expect((await f.status()).state).toBe("off");
+  copy.mockResolvedValue();
+  await f.turnOn();
+  expect(copy).toHaveBeenCalledTimes(2);
+  // The next one loses nothing.
+  await f.set(false);
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "on" } });
+  expect(copy).toHaveBeenCalledTimes(2);
+});
+
+for (const [who, from] of [
+  ["a person in a terminal", { person: "owner", passkey: false }],
+  ["an agent with full control", { person: "bot", passkey: false }],
+] as const)
+  scenario(`${who} reads what ends, and then turns it off`, async (f) => {
+    putWire(f.sql, { ...admin, id: "bot", who: "bot" });
+    await f.turnOn();
+    const off = (more: object = {}) => f.op("identity.set", { enabled: false, ...more }, from);
+    const first = await off();
+    const { offConfirm, offEnds } = await f.status();
+    expect(first).toMatchObject({ ok: false, error: { code: "refused" } });
+    for (const part of [...offEnds, `"confirm":"${offConfirm}"`])
+      expect(JSON.stringify(first)).toContain(JSON.stringify(part).slice(1, -1));
+    expect((await off({ confirm: "0000" })).ok).toBe(false);
+    // Another share ends too since they read it.
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    f.share(combined(["owner", "sam"], { id: "pair" }));
+    expect((await off({ confirm: offConfirm })).ok).toBe(false);
+    expect((await f.status()).state).toBe("on");
+    expect(await off(confirms(await f.status()))).toMatchObject({ ok: true, data: { state: "off" } });
+  });
+
+scenario(
+  "a script from before starts it with acceptOffline, and reads what to send to turn it off",
+  async (f) => {
+    putCard(f.sql, place("place-gone"));
+    const input = { enabled: true, acceptOffline: ["place-gone"] };
+    expect(await f.op("identity.set", input)).toMatchObject({ ok: true, data: { state: "starting" } });
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    const message = expect.stringMatching(/^Nothing changed\. .*"confirm":"\w+"/);
+    const off = await f.op("identity.set", { enabled: false });
+    expect(off).toMatchObject({ ok: false, error: { code: "refused", message } });
+    // A Pause ends more at once, and asks for no code.
+    expect(await f.op("pause.set", { paused: true }, { passkey: false })).toMatchObject({ ok: true });
+    expect((await f.status()).state).toBe("on");
+  },
+);
 
 scenario("the wait covers the leases that were sent while Cloudflare answered", async (f) => {
   f.live.onRead = () => {
@@ -1311,6 +1419,8 @@ scenario(
   async (f) => {
     putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
     putCard(f.sql, place("place-gone"));
+    const known = { "place-gone": { at: Date.now(), version: "abc" } };
+    putMeta(f.sql, LAST_REPORTS_KEY, JSON.stringify(known));
     const change = async (input: object) => {
       const call = () => f.op("identity.set", input, { person: "bot", passkey: false });
       const asked = await call();
@@ -1328,28 +1438,19 @@ scenario(
       expect(await f.op("ask.answer", answer)).toMatchObject({ ok: true });
       return { ask, result: await call() };
     };
-    const on = await change({ enabled: true, acceptOffline: ["place-gone"] });
-    expect(on.ask.text).toBe(
-      "set combined approvals and trusted devices to true, even with the offline machines place-gone",
-    );
+    const on = await change({ enabled: true });
+    expect(on.ask.text).toBe("set combined approvals and trusted devices to true");
     const oneWay =
       "This kitshn can never go back to a release from before combined approvals, even after you turn this off.";
-    const machines =
-      "These machines may stay offline and keep their current rules until they reconnect: place-gone.";
     const says = (what: string) => `Turns ${what} combined approvals and trusted devices.`;
-    expect(on.ask.effects).toEqual([oneWay, COMBINED_LIMIT, machines, says("on")]);
+    expect(on.ask.effects).toEqual([oneWay, COMBINED_LIMIT, says("on")]);
     expect(on.ask.decision).toEqual({
       headline: "Turn on combined approvals and trusted devices",
-      lines: [
-        line.final(oneWay),
-        line.change(COMBINED_LIMIT),
-        line.change(machines),
-        line.decides(says("on")),
-      ],
+      lines: [line.final(oneWay), line.change(COMBINED_LIMIT), line.decides(says("on"))],
       undo: { lost: oneWay },
       access: "none",
     });
-    expect(on.ask.needsPasskey).toBe(true);
+    expect(on.ask.needsPasskey).toBe(false);
     expect(on.result).toMatchObject({ ok: true, data: { state: "starting" } });
     const off = await change({ enabled: false });
     expect(off.ask.decision).toEqual({
@@ -1385,13 +1486,12 @@ scenario(
     const endsAt = Date.now() + 60 * MINUTE;
     f.share(combined(["owner", "sam"], { endsAt }), combined(["owner"], { id: "one" }));
     expect(await f.set(false)).toMatchObject({ ok: true });
-    const again = await change({ enabled: true, acceptOffline: ["place-gone"] });
+    const again = await change({ enabled: true });
     expect(again.ask.decision).toEqual({
       headline: "Turn on combined approvals and trusted devices",
       lines: [
         line.change(COMBINED_LIMIT),
         line.change("1 share that needs combined approvals gives access again."),
-        line.change(machines),
         line.decides(says("on")),
       ],
       undo: "call",
@@ -1401,45 +1501,38 @@ scenario(
   },
 );
 
-scenario("an agent with full control turns it off alone, but cannot turn it on", async (f) => {
+scenario("an agent with full control turns it on and off alone, as kitshn itself turns it on", async (f) => {
   putWire(f.sql, { ...admin, id: "bot", who: "bot" });
   const asBot = (enabled: boolean) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
-  expect(await asBot(true)).toMatchObject({ ok: false, error: { code: "passkey" } });
-  await f.set(true);
+  expect(await asBot(true)).toMatchObject({ ok: true, data: { state: "starting" } });
   expect(await asBot(false)).toMatchObject({ ok: true, data: { state: "off" } });
 });
 
-scenario("only a person with a passkey can approve that an agent turns it on", async (f) => {
+scenario("whoever the share names approves that an agent turns it on or off", async (f) => {
   putMember(f.sql, { kind: "leaf", id: "pad", verifier: "token", externalId: "pad-client", body: {} });
-  for (const id of ["pad", "sam"]) putWire(f.sql, { ...admin, id, who: id as MemberId });
-  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "pad" as MemberId });
-  const asBot = (enabled = true) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
-  // No person could answer this request.
-  expect(await asBot()).toMatchObject({
-    ok: false,
-    error: { code: "refused", message: expect.stringContaining("No person can approve") },
-  });
   putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
-  for (const id of ["pad", "sam"]) addMemberEdge(f.sql, "crew", id);
+  for (const id of ["pad", "sam"]) {
+    putWire(f.sql, { ...admin, id, who: id as MemberId });
+    addMemberEdge(f.sql, "crew", id);
+  }
   putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "crew" as MemberId });
+  const asBot = (enabled = true) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
+  for (const enabled of [true, false]) {
+    const answer = approve(await asBot(enabled));
+    const view = await f.fetchAs("sam", `/api/asks/${answer.askId}`);
+    expect((await view.json<{ needsPasskey: boolean }>()).needsPasskey).toBe(false);
+    expect(await f.op("ask.answer", answer, { person: "pad", passkey: false })).toMatchObject({ ok: true });
+    expect(await asBot(enabled)).toMatchObject({ ok: true, data: { state: enabled ? "starting" : "off" } });
+  }
+  // A share that wants a person asks for a passkey.
+  putWire(f.sql, { ...admin, id: "sam", who: "sam" as MemberId, needsPasskey: true });
+  putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "sam" as MemberId });
   const answer = approve(await asBot());
-  const view = await (await f.fetchAs("sam", `/api/asks/${answer.askId}`)).json<{ needsPasskey: boolean }>();
-  expect(view.needsPasskey).toBe(true);
-  expect(await f.op("ask.answer", answer, { person: "pad", passkey: false })).toMatchObject({
-    ok: false,
-    error: { code: "refused" },
-  });
   expect(await f.op("ask.answer", answer, { person: "sam", passkey: false })).toMatchObject({
     ok: false,
     error: { code: "passkey" },
   });
-  expect((await f.status()).state).toBe("off");
   expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
-  expect(await asBot()).toMatchObject({ ok: true, data: { state: "starting" } });
-  // Turning off needs no person, so an agent can approve it.
-  const off = approve(await asBot(false));
-  expect(await f.op("ask.answer", off, { person: "pad", passkey: false })).toMatchObject({ ok: true });
-  expect(await asBot(false)).toMatchObject({ ok: true, data: { state: "off" } });
 });
 
 scenario(
@@ -2486,7 +2579,8 @@ describe("kitshn moves over by itself", () => {
         expect(identitySwitchState(f.sql)).toBe("on");
         const map = await f.fetchAs("owner", "/api/state", { headers: { "Kitshn-Identity": "1" } });
         expect([map.status, await map.text()]).toEqual([200, expect.stringContaining('"rooms"')]);
-        const off = await f.op("identity.set", { enabled: false }, { passkey: false });
+        const input = { enabled: false, ...confirms(await f.status(true)) };
+        const off = await f.op("identity.set", input, { passkey: false });
         expect(off.ok).toBe(!needsPasskey);
         if (needsPasskey) offByInstaller(f.storage, "value", Date.now());
         expect(identitySwitchState(f.sql)).toBe("off");
@@ -2494,7 +2588,8 @@ describe("kitshn moves over by itself", () => {
     );
   scenario("somebody turns it on, and off for good, while the copy goes into the storage", async (f) => {
     const kept = copies();
-    kept.mockImplementation(async () => {
+    // Their own start keeps a copy too.
+    kept.mockImplementationOnce(async () => {
       await f.set(true);
       await f.set(false);
     });

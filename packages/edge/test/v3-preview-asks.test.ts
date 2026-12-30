@@ -266,6 +266,7 @@ describe("a read of a run of a pull request", () => {
     });
     const lines = (await f.view("owner", asked.askId!))!.decision!.lines.map(({ text }) => text);
     expect(lines).toContain("The code of pull request 5 gets the answer.");
+    expect(lines).toContain("This counts for this pull request only.");
     // Another pull request and the main branch ask for themselves.
     const others = [await read(f, push(2, 6)), await read(f, main)];
     expect(new Set([asked, ...others].map(({ askId }) => askId)).size).toBe(3);
