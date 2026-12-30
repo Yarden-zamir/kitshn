@@ -1851,7 +1851,11 @@ async function run(
     ? [{ ...roomTarget(draft.roomId), level: "control", op: "release.deploy" }, ...askable]
     : [];
   /** What the people of a share say yes to, and what one of them lends besides: the address of the new page. */
-  const hidden = askable.find((need) => !seesTarget(graph, caller.memberId, need, now));
+  // Everybody reads the domain of the map in its address.
+  const ofMap = plugins.host ? zoneCardOf(graph, plugins.host) : null;
+  const hidden = askable.find(
+    (need) => need.targetId !== ofMap && !seesTarget(graph, caller.memberId, need, now),
+  );
   const pageShare =
     draft && call.op === "card.create"
       ? lentToPage(
