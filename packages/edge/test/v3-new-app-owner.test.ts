@@ -376,16 +376,18 @@ scenario("the Map reads a no only for a repository that its viewer sees", async 
       { key: `${repo}:www`, asked: caller, what: "www" },
       { caller, request: `ask-${caller}`, by: "owner", at: 1 },
     );
-  for (let gone = 0; gone < 120; gone++) no(String(90_000 + gone), `gone-${gone}`);
   const read = () => {
     const graph = loadGraph(f.sql);
     const { sql, cost } = trackSql(f.sql);
     const list = noesFor(sql, graph, "owner" as MemberId, [...graph.members.values()], Date.now());
     return { list: list.map(({ request }) => request), rows: cost().rowsRead };
   };
-  const none = read();
-  expect(none.list).toEqual([]);
-  expect(none.rows).toBeLessThanOrEqual(5);
+  // No refusal: 1 to see that there is any, 2 for the one repository here, 2 to look its number up, and 2 to sort nothing.
+  const none = { list: [], rows: 7 };
+  no("90000", "gone");
+  expect(read()).toEqual(none);
+  for (let gone = 1; gone < 120; gone++) no(String(90_000 + gone), `gone-${gone}`);
+  expect(read()).toEqual(none);
   no("777", "shop");
   // From before kitshn kept the number of a repository.
   putMember(f.sql, { kind: "leaf", id: "old", verifier: "repo", externalId: "acme/old", body: {} });
