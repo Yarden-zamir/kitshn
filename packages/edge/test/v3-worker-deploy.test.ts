@@ -1,4 +1,5 @@
 // The deploy of a Worker: one call with the whole plan, one approval, and the same call again until it is live.
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deleteWire, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
