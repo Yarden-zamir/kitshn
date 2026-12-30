@@ -212,6 +212,7 @@ import {
   actionsOfDeploy,
   checkActions,
   definerHolds,
+  laterNeeds,
   ofItsApp,
   stampActions,
   standingActions,
@@ -879,7 +880,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       if (asks?.readers(memberId, requirements)) return;
     }
     const reserved = config.reservedTargets();
-    checkActions(graph, { ...caller, passkey }, found.card, input.actions!, Date.now(), reserved);
+    // What the passkey of the caller gives is asked for with the deploy itself.
+    const proven = passkey || (rule.verdict === "refuse" && rule.reason === "missing" && rule.passkeyHelps);
+    checkActions(graph, { ...caller, passkey: proven }, found.card, input.actions!, Date.now(), reserved);
   }
 
   function ready(input: StartInput, memberId: MemberId, asks: boolean) {
@@ -2930,6 +2933,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         beforeAsk: ready,
         several: {
           find: () => Promise.resolve({}),
+          runsLater(input, memberId) {
+            const found = actionsOfStart(input, { memberId, passkey: false, preview: false });
+            return found ? laterNeeds(loadGraph(sql), found.card, found.changed, memberId) : [];
+          },
           pageFor(input, caller) {
             const found = actionsOfStart(input, caller);
             const events = eventsOfStart(input, caller);

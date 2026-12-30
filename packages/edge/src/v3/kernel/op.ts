@@ -3173,6 +3173,16 @@ function asksNoOne(
   return call.op === "cf-app.logs_live" ? refused({ reason: "no-live-logs" }) : null;
 }
 
+/**
+ * Whether the caller holds what they set up only with their passkey. Each run comes without one, so their verification
+ * goes into a request that the runs rest on, as the approvals of several people do (standing.ts).
+ */
+const restsOnPasskey = (graph: Graph, caller: MemberId, needs: readonly Requirement[], now: number) => {
+  const verdict = (passkey: boolean) =>
+    evaluateRule(graph, { caller, passkey, requirements: needs }, now).verdict;
+  return needs.length > 0 && verdict(false) !== "run" && verdict(true) === "run";
+};
+
 /** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
 const passkeyRuns = (
   graph: Graph,
@@ -3356,6 +3366,8 @@ function decideCall(
     computer?: AskSpec["computer"];
     command?: Describing["command"];
     found?: Found | undefined;
+    /** The verification of the caller goes into a request, because something runs by itself on it (`restsOnPasskey`). */
+    keepsPasskey?: boolean;
   },
   paused: boolean,
   now: number,
@@ -3501,7 +3513,7 @@ function decideCall(
       ? askOwner(graph, call.requirements, now)
       : null;
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
-  const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
+  const verifies = !owner && !call.keepsPasskey && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
     (call.personPasskey === "asks" || call.asksPerson !== undefined) &&
     rule.verdict === "run" &&
@@ -4208,6 +4220,14 @@ async function runPrepared(
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
   const { several: more } = call.op;
+  const later = () => more?.runsLater?.(call.input, caller.memberId) ?? [];
+  const keepsPasskey = restsOnPasskey(loadGraph(storage.sql), caller.memberId, later(), now);
+  if (keepsPasskey) {
+    const { passkeyAt: _at, lately: _lately, ...rest } = caller;
+    caller = { ...rest, passkey: false };
+    if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
+    if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
+  }
   const reached = (requirements: readonly Requirement[]) =>
     !!requirements.length &&
     requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&
@@ -4222,7 +4242,7 @@ async function runPrepared(
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: call.requirements }, now);
     // One approver reads the same page as several.
     return rule.verdict === "refuse"
-      ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
+      ? rule.reason === "missing" && (keepsPasskey || !rule.passkeyHelps) && reached(call.requirements)
       : rule.verdict === "ask" && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;
@@ -4466,6 +4486,7 @@ async function runPrepared(
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(keepsPasskey ? { keepsPasskey } : {}),
             ...(call.op.reachesPage ? { asksThere: () => void (asksAtPage = true) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),

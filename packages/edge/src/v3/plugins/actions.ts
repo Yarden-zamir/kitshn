@@ -32,6 +32,7 @@ import {
   stoppedActions,
   changedActions,
   definerHolds,
+  laterNeeds,
   type Actions,
   type ScheduleView,
 } from "../kernel/schedules.ts";
@@ -101,6 +102,7 @@ const ScheduleViewSchema = Schema.Struct({
     }),
   ),
   approval: Schema.NullOr(ApprovalViewSchema),
+  stopped: Schema.Boolean,
 });
 
 const SHOWS = { cardId: TARGET, actions: allActions, append: addedAction, again: startedAgain };
@@ -186,6 +188,21 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         beforeAsk: (input, memberId) => void checked(input, { memberId, passkey: true }, Date.now()),
         several: {
           find: () => Promise.resolve({}),
+          runsLater(input, memberId) {
+            const card = config.graph().cards.get(input.cardId);
+            if (card === undefined) return [];
+            try {
+              return laterNeeds(
+                config.graph(),
+                card,
+                changedActions(config.graph(), card, input, memberId),
+                memberId,
+              );
+            } catch {
+              // The call itself says why it cannot work.
+              return [];
+            }
+          },
           pageFor(input, { memberId }) {
             const card = config.graph().cards.get(input.cardId);
             if (card === undefined) return null;

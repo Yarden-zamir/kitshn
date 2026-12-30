@@ -266,6 +266,8 @@ export interface ActionSchedule {
   readonly tells?: FailureTells | null | undefined;
   /** Who approved that it runs by itself, and how that ended. None: it needs no approval. */
   readonly approval?: ActionApproval | null;
+  /** It never runs by itself until somebody starts it again. Missing: an older kitshn. */
+  readonly stopped?: boolean;
 }
 /** Whoever controls the card gets the push. `anybody`: one of them has a device. `you`: whether that is the viewer. */
 export interface FailureTells {
@@ -316,6 +318,8 @@ export function approvalText(
   nameOf: (id: MemberId) => string | null,
   words = { runs: "Runs by itself", over: "It does not run by itself." },
 ): string {
+  // Nobody else was asked: whoever set it up gave their passkey for it.
+  if (ended === null && people === 0) return `${words.runs}, with the passkey given on ${dayOf(at)}`;
   if (ended === null) {
     const names = by.map(nameOf);
     const seen = names.every((name) => name !== null) && names.length === people && people > 0;
@@ -353,6 +357,7 @@ const scheduleOf = (value: unknown): ActionSchedule | null =>
         lastError: textOrNull(value.lastError),
         tells: tellsOf(value.tells),
         approval: approvalOf(value.approval),
+        stopped: value.stopped === true,
       }
     : null;
 
