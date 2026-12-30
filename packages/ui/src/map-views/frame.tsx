@@ -50,6 +50,7 @@ import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { useHold } from "../lib/reload.ts";
 import { useMachineBadges } from "../panels/Connection.tsx";
 import { Button } from "../primitives/Button.tsx";
+import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
@@ -369,16 +370,19 @@ function useSettings(): ViewSettings {
 
 /** A view that knows only the contract, with all that kitshn shows over it. */
 export function ViewFrame({
-  id = "view",
+  id,
   view: View,
   ...facts
-}: FrameFacts & { readonly id?: string; readonly view: ComponentType<ViewProps> }) {
+}: FrameFacts & { readonly id: string; readonly view: ComponentType<ViewProps> }) {
   const { graph, snapshot, now, store, activity, selection, onOpenCard, requested, page, layout } = facts;
   const { askSource, onAsksChanged, onOpenHistory, onInspectMember, onChangeIcon, removedApps } = facts;
   const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
   const myAsks = facts.myAsks ?? NO_ASKS;
   const actions = facts.actions ?? NO_ACTIONS;
   const frame = useRef<HTMLDivElement>(null);
+  /** A view can hold `ask` for as long as it likes: it always works with what the last render knew (`serve`). */
+  const serving = useRef<ViewProps["ask"]>(async () => "unknown");
+  const ask = useCallback((request: ViewRequest) => serving.current(request), []);
 
   // --- what a view reads ------------------------------------------------------------------------------------
   const pending = useMemo(
@@ -446,20 +450,38 @@ export function ViewFrame({
   const sharedTarget = shared && targetOf(shared.of);
   const matrix = useRef<HTMLDivElement>(null);
   const spot = useRef<ViewSpot | null>(null);
+  /** On a phone the panel is a sheet at the bottom. */
+  const isSheet = useRef(narrow);
   /** The box of the view, measured once until it moves: a view can place the panel on every frame of a pan. */
-  const viewBox = useRef<DOMRect | null>(null);
+  const viewBox = useRef<{
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+    /** Inside its border, which a screen draws in whole pixels. */
+    readonly margin: string;
+  } | null>(null);
   const placeShare = useCallback(() => {
     const [panel, view] = [matrix.current, frame.current?.firstElementChild];
     if (!panel || !view) return;
     const at = spot.current;
     panel.toggleAttribute("data-placed", at !== null);
-    if (at === null || PHONE.now()) {
+    if (viewBox.current === null) {
+      const { left, top, width, height } = view.getBoundingClientRect();
+      viewBox.current = {
+        left,
+        top,
+        width: width || view.clientWidth,
+        height: height || view.clientHeight,
+        margin: `${view.clientTop}px ${view.clientLeft}px`,
+      };
+    }
+    const { width, height, margin, ...box } = viewBox.current;
+    panel.style.margin = at === null ? "" : margin;
+    if (at === null || isSheet.current) {
       panel.style.left = panel.style.top = panel.style.maxHeight = "";
       return;
     }
-    const box = (viewBox.current ??= view.getBoundingClientRect());
-    const width = box.width || view.clientWidth;
-    const height = box.height || view.clientHeight;
     const left = Math.max(SHARE_EDGE, Math.min(width - SHARE_WIDTH - SHARE_EDGE, at.x - box.left));
     const top = Math.max(SHARE_EDGE, Math.min(Math.max(SHARE_EDGE, height - SHARE_HEIGHT), at.y - box.top));
     panel.style.left = `${left}px`;
@@ -496,6 +518,10 @@ export function ViewFrame({
       window.removeEventListener("scroll", forget, true);
     };
   }, []);
+  useInsertionEffect(() => {
+    isSheet.current = narrow;
+  }, [narrow]);
+  useEffect(placeShare, [placeShare, narrow]);
   const onEscape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || shared === null) return;
     // The sharing panel is a dialog too, and has the focus when it opens.
@@ -521,6 +547,7 @@ export function ViewFrame({
     }
     return answerOf(result);
   };
+  // The drag starts in a panel of kitshn, so it is the person who gives access here, and not the view.
   const member = useMemberDrag(graph, ({ memberId, target, tier }) => {
     if (tier !== null && store.access) {
       reviewDrop.current?.(target, newWireCall(target, memberId, tier));
@@ -537,13 +564,12 @@ export function ViewFrame({
     member.over !== null && sharedTarget && targetKey(member.over.target) === targetKey(sharedTarget)
       ? member.over.tier
       : null;
-  const memberOver = member.over === null || member.over.tier !== null ? null : targetKey(member.over.target);
+  const { memberId: carried, over: carriedOver } = member;
   const dropMember = useMemo<ViewState["dropMember"]>(() => {
-    if (member.memberId === null) return null;
-    const over = memberOver === null || member.over === null ? null : subjectOf(member.over.target);
-    return { memberId: member.memberId, over };
-    // `member.over` is new in each render, and `memberOver` says when it differs.
-  }, [member.memberId, memberOver]);
+    if (carried === null) return null;
+    const over = carriedOver === null || carriedOver.tier !== null ? null : subjectOf(carriedOver.target);
+    return { memberId: carried, over };
+  }, [carried, carriedOver]);
 
   // --- moves ------------------------------------------------------------------------------------------------
   /** The cards whose "Move to…" is open, and the view that waits for the choice. */
@@ -552,6 +578,13 @@ export function ViewFrame({
     readonly chosen: (answer: ViewAnswer) => void;
   } | null>(null);
   const movingCards = (moving?.cardIds ?? []).flatMap((cardId) => graph.cards.get(cardId) ?? []);
+  // Somebody else can delete or hide the cards meanwhile. Then nothing is left to choose for.
+  const nothingToMove = moving !== null && movingCards.length === 0;
+  useEffect(() => {
+    if (!nothingToMove) return;
+    moving?.chosen("refused");
+    setMoving(null);
+  }, [nothingToMove, moving]);
   /** The Ask of the pending move whose dialog is open. */
   const [openMoveId, setOpenMoveId] = useState<AskId | null>(null);
   const openMove = pending.find((move) => move.ask.id === openMoveId);
@@ -663,7 +696,10 @@ export function ViewFrame({
       );
     });
   const showMenu = (request: Extract<ViewAsk, { ask: "menu" }>): Promise<ViewAnswer> | "refused" => {
-    const { of, entries = NO_LIST, also = NO_LIST, nameHere = false } = request;
+    const { of } = request;
+    const entries = request.entries ?? NO_LIST;
+    const also = request.also ?? NO_LIST;
+    const nameHere = request.nameHere === true;
     const key = JSON.stringify(of);
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // A second press on the button of the open menu closes it.
@@ -791,7 +827,8 @@ export function ViewFrame({
       case "menu":
         return told(await showMenu(request));
       case "share": {
-        const { of, at = null } = request;
+        const { of } = request;
+        const at = request.at ?? null;
         spot.current = at;
         if (of === null) setShare(null);
         else if (at !== null && share !== null && sameSubject(share.of, of)) placeShare();
@@ -800,8 +837,8 @@ export function ViewFrame({
         return "done";
       }
       case "edit-name": {
-        const { of, here = false } = request;
-        setNaming(of === null ? null : { of, name: nameOf(graph, of) ?? "", here });
+        const { of } = request;
+        setNaming(of === null ? null : { of, name: nameOf(graph, of) ?? "", here: request.here === true });
         return "done";
       }
       case "choose-room":
@@ -897,8 +934,8 @@ export function ViewFrame({
           ...(slot && { slot }),
           onAnswer: (given) => (result = given),
           onCommit: (roomId) => {
-            if (slot)
-              facts.onLayout((current) => patchTiles(current, { slots: { [folderKey(roomId)]: slot } }));
+            const key = folderKey(roomId);
+            if (slot) facts.onLayout((current) => patchTiles(current, { slots: { [key]: slot } }));
             setMade((before) => ({ roomId, turn: (before?.turn ?? 0) + 1 }));
           },
         });
@@ -939,12 +976,10 @@ export function ViewFrame({
     if (given.refused !== null) store.setNotice(given.refused);
     return "refused";
   };
-  /** A view can hold `ask` for as long as it likes: it always works with what the last render knew. */
-  const serving = useRef(serve);
+  // Before the layout effects of the view, which can ask already.
   useInsertionEffect(() => {
     serving.current = serve;
   });
-  const ask = useCallback((request: ViewRequest) => serving.current(request), []);
 
   const state: ViewState = {
     contract: VIEW_CONTRACT,
@@ -979,7 +1014,8 @@ export function ViewFrame({
   const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
   const knowsLens = page.knows("lens");
   return (
-    <div ref={frame} className="view-frame" {...outside.handlers}>
+    // The panel of the drag fades, so a drop reaches what lies under it (who-panel.css).
+    <div ref={frame} className={cx("view-frame", carried !== null && "who-drag")} {...outside.handlers}>
       <View state={cutFor(id, state)} ask={ask} />
       {outside.pill}
       {member.pill}

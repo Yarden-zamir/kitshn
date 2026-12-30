@@ -469,6 +469,8 @@ function MenuButton({
       aria-expanded={open}
       onClick={({ currentTarget }) => {
         const box = currentTarget.getBoundingClientRect();
+        // Safari gives a pressed button no focus, and the frame gives it back to what had it.
+        currentTarget.focus({ preventScroll: true });
         setOpen(true);
         void onOpen({ x: box.left, y: box.bottom + 4 }).then(() => setOpen(false));
       }}
@@ -2766,7 +2768,6 @@ function MapView(props: ViewProps) {
           uiPrefs.snapRoomsToGrid && "snap-grid",
           mode === "hand" && !phone && "hand",
           space && "space",
-          // A Member dragged out of the Who panel: who-panel.css lets the drop through a Split view panel.
           state.dropMember !== null && "who-drag",
         )}
         aria-label="Rooms map"

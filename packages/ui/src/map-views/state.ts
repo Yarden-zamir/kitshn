@@ -144,7 +144,7 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
     const key = targetKey(
       subject.kind === "card" ? cardTarget(subject.card.id) : roomTarget(subject.room.id),
     );
-    // The first request wins when two move the same card, as on the Map.
+    // The first request wins when two move the same card.
     if (byTarget.get(key)?.toRoomId != null) return;
     byTarget.set(key, { kind: "move", toRoomId: to.id, ...more, label: `Moves to ${to.name}${tail}` });
   };
@@ -163,7 +163,7 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
   return { byTarget, plan };
 }
 
-/** The Rooms and cards of the state, in the order of the Map. */
+/** The Rooms and cards of the state, in the order of every view. */
 export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "cards"> {
   const { graph, snapshot, now, activity, machines } = facts;
   const { byTarget, plan } = pendingOf(facts);
@@ -237,7 +237,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
     const issue = ill.get(card.id);
     const down = card.placeId === null ? undefined : ill.get(card.placeId);
     const blocked = facts.checks.get(card.id)?.blocksDeploy.length ?? 0;
-    // What Health says comes first, then what only a tile of the Map warned of until now.
+    // What Health says comes first, then what no page of Health counts.
     const waits =
       blocked > 0
         ? `${plural(blocked, "env key blocks", "env keys block")} the next deploy`

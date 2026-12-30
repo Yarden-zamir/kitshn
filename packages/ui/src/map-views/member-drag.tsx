@@ -1,7 +1,7 @@
 // A Member that somebody drags out of the Who panel onto a view: a Room, a card, or a tier of the sharing panel. The page
 // holds the drag, and the view only marks what is under it (`dropMember`).
 import type { Graph, Level, MemberId, Target } from "@kitshn/core/client";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Icon } from "../primitives/Icons.tsx";
 import { parseDrop } from "../rooms/drop.ts";
 import { dropAt } from "../rooms/drop-at.ts";
@@ -107,7 +107,8 @@ export function useMemberDrag(graph: Graph, onDrop: (drop: MemberDrop) => void) 
     onDropRef.current = onDrop;
   });
 
-  const over = carried?.over == null ? null : spotOf(carried.over);
+  const value = carried?.over ?? null;
+  const over = useMemo(() => (value === null ? null : spotOf(value)), [value]);
   const member = carried === null ? undefined : graph.members.get(carried.memberId);
   return {
     start,
