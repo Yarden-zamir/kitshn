@@ -61,6 +61,7 @@ import {
 } from "@kitshn/core/usage";
 import { getJson } from "../lib/kernel.ts";
 import { plural } from "../lib/format.ts";
+// oxlint-disable-next-line no-restricted-imports -- Mute needs no more than the login.
 import { fetchWithAuthRedirect } from "../lib/op.ts";
 import { copiesFailing, machineBehind } from "../panels/copies.ts";
 import { leftToDo } from "../panels/returned.ts";

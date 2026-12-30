@@ -56,8 +56,44 @@
       "plugins": ["unicorn", "typescript", "oxc", "react"],
       "rules": {
         "react/forbid-dom-props": ["error", { "forbid": ["title"] }],
-        "react/forbid-elements": ["error", { "forbid": ["select"] }]
+        "react/forbid-elements": ["error", { "forbid": ["select", "dialog"] }]
       }
+    },
+    {
+      "files": ["packages/ui/src/{app,map-views,panels,primitives,rooms,viewers,views}/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "fetch",
+            "message": "Use callPluginOp or store.run, so an open dialog waits for its change."
+          }
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/lib/op.ts"],
+                "importNames": ["callOp", "postOp", "fetchWithAuthRedirect"],
+                "message": "Use callPluginOp of lib/plugin-op.ts, which asks for the passkey by itself."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/ui/src/**/*.test.{ts,tsx}", "packages/ui/src/ask/**"],
+      "rules": {
+        "no-restricted-globals": "off",
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": ["packages/ui/src/ask/PageQuestions.tsx"],
+      "plugins": ["unicorn", "typescript", "oxc", "react"],
+      "rules": { "react/forbid-elements": ["error", { "forbid": ["select"] }] }
     }
   ]
 }
