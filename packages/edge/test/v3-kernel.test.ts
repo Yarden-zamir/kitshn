@@ -1134,7 +1134,7 @@ describe("Asks", () => {
     expect(await reason("agent", "change.undo", undo)).not.toContain("secret-guest");
     expect(await reason("ana", "change.undo", undo)).toContain("secret-guest");
   });
-  it("asks again when a thread gets another title before the call runs", async () => {
+  it("keeps a membership approval valid across signed thread title updates", async () => {
     const object = await seed();
     const rename = (title: string) =>
       inDb(object, (sql) =>
@@ -1159,10 +1159,8 @@ describe("Asks", () => {
     expect(askId).toBeTruthy();
     await rename("After");
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
-    // Its page named the thread by the old title. Known limit: a title says nothing about who it is, so the yes could go on.
-    const again = (await op(object, "agent", "member.set", input)).body;
-    expect(again.askId).toBeTruthy();
-    expect(again.askId).not.toBe(askId);
+    await rename("Newest");
+    expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
   });
 
   it("shows transferred access and approval duties and binds nested Wires to a Member edit", async () => {

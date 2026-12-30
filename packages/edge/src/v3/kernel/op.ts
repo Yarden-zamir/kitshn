@@ -447,6 +447,9 @@ import {
   nameOf,
   serviceTokenIdOf,
   wholeGraph,
+  type Titles,
+  titlesIn,
+  withTitles,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
@@ -2595,7 +2598,7 @@ async function run(
       const outcome = write(used, gated.id);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
-        const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql));
+        const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql), spec.titles);
         // This throws inside the transaction, so nothing of it stays.
         if (saysOnPage(page) !== saysOnPage(spec)) throw new OtherMap();
       }
@@ -5232,15 +5235,19 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
 /** What a request says and rests on. `readers`: the one approver, or everybody whom a request with several people asks. */
 export function describeAsk(
   sql: SqlStorage,
-  graph: Graph,
+  today: Graph,
   caller: Caller,
   call: Describing,
   readers: MemberId | readonly MemberId[],
   argsHash: string,
   now: number,
   /** The map with the change in it (`COMPARES_MAP`). */
-  finished?: Graph,
+  after?: Graph,
+  /** Of an open request, to say what its page would say now. */
+  titles?: Titles,
 ): AskSpec & Classified {
+  const graph = withTitles(today, titles);
+  const finished = after && withTitles(after, titles);
   const approver = typeof readers === "string" ? readers : null;
   // The page of a deploy to several people says all of it itself. In any other, a name shows only to who may see it.
   // Whoever approves a share reads who gets it, as one approver does. Without the name it would only be an ID.
@@ -5405,7 +5412,7 @@ export function describeAsk(
     (words !== null
       ? said`Undo: ${words}`.text
       : typeof ask.headline === "function"
-        ? ask.headline(names, (map) => reads().shown(map))
+        ? ask.headline(names, (map) => reads().shown(withTitles(map, titles)))
         : ask.headline) ?? proposal.headline;
   const stated = new Set(lines.map(({ text }) => text));
   const inputs = ask.inputs?.(names, headline !== undefined, allSee(graph, readers, now)) ?? [];
@@ -5414,9 +5421,11 @@ export function describeAsk(
     access: unknown ? null : access !== "graph" ? access : ask.gained === null ? null : accessOf(gained),
     headline,
   });
+  const written = titlesIn(finished ?? graph, [base.text, review]);
   return {
     ...base,
     ...review,
+    ...(Object.keys(written).length > 0 ? { titles: written } : {}),
     ...(ask.brings ? { brings: ask.brings } : {}),
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }

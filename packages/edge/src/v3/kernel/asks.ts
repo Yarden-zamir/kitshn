@@ -249,6 +249,8 @@ const AskSpec = Schema.Struct({
   fields: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the lines of the inputs read from the map, so that a reader learns when they would say something else. */
   names: Schema.optionalKey(Schema.Struct({ asked: Schema.Array(Schema.String), heard: Schema.String })),
+  /** The titles of the threads that its page names, as they were then (`withTitles`). */
+  titles: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The version of the Site that was live when the call asked, for a call that replaces or deletes it. */
   release: Schema.optionalKey(Schema.Struct({ cardId: Schema.String, live: Schema.NullOr(Schema.String) })),
   oneUse: Schema.optionalKey(Schema.Boolean),

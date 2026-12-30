@@ -72,7 +72,7 @@ import {
   readOnce,
   type RecipePart,
 } from "./operation-references.ts";
-import { graphEntities, loadGraph, nameOf, reviewGraph } from "./graph.ts";
+import { graphEntities, loadGraph, nameOf, reviewGraph, type Titles, withTitles } from "./graph.ts";
 import { askNames, heardNow, targetText } from "./ask-names.ts";
 import { type Hides, shownGraph, shownRequest } from "./shown-members.ts";
 import { encodePatch } from "./changes.ts";
@@ -473,7 +473,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       // A share never lasts longer because its approval came late.
       if (!started && gives && gives.endsAt !== null && gives.endsAt <= s.now()) return null;
       const { names } = spec;
-      const heard = () => heardNow(s.sql, graph, readers, s.now(), caller, names!.asked);
+      const heard = () =>
+        heardNow(s.sql, withTitles(graph, spec.titles), readers, s.now(), caller, names!.asked);
       if (!started && names && heardAs({ argsHash: op }, heard()) !== names.heard) return null;
       return {
         target: targetKey(app ? cardTarget(app.cardId) : spec.requirements[0]!),
@@ -893,12 +894,12 @@ export function gateSeveral(
   const starts = call.run ?? call.starts;
   const newApp = deploys?.newApp ?? call.asked;
   const lent = deploys?.lent ?? call.lent;
-  const project = (finished?: Graph): Projection => ({
+  const project = (finished?: Graph, titles?: Titles): Projection => ({
     identity: projectIdentity(caller),
     ...(caller.asItself && { asItself: true as const }),
     review: {
       op,
-      spec: describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished),
+      spec: describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished, titles),
       readers,
       ...(app ? { app } : {}),
       ...(lent ? { lent } : {}),
@@ -1034,7 +1035,7 @@ export function gateSeveral(
     spec.sources === reads?.sources &&
     // The run compares such a change of the map with what it really did.
     canonicalJson(spec.command ?? null) === canonicalJson(projection.review.spec.command ?? null) &&
-    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(projection.review.spec));
+    (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(project(undefined, spec.titles).review.spec));
   if (!same) return again();
   // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
   for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
