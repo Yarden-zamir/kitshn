@@ -5,6 +5,7 @@ import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v
 import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
+import { testClock } from "./clock.ts";
 import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
@@ -142,9 +143,7 @@ type Answer =
 async function fixture(object: object, state: DurableObjectState, more: Partial<typeof settings> = {}) {
   Object.assign(object, { alarm: async () => {} });
   const live = stubCloudflare();
-  let offset = 0;
-  const clock = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  const clock = testClock();
   const machines = new Map<string, boolean | null>();
   vi.spyOn(ConnectBridge.prototype, "speaksIdentity").mockImplementation((id) => machines.get(id) ?? null);
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -257,7 +256,7 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
     shares: () => identitySnapshot(sql).wires.filter((wire) => "requirements" in wire),
     turnOn: async () => {
       expect(await op("identity.set", { enabled: true })).toMatchObject({ ok: true });
-      offset += DRAIN_MS;
+      clock.passes(DRAIN_MS);
       await map.alarm();
     },
     live,
@@ -270,9 +269,7 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
     identity,
     view,
     fetchAs,
-    advance: (ms: number) => {
-      offset += ms;
-    },
+    advance: clock.passes,
     set: (enabled: boolean, extra: object = {}) => op("identity.set", { enabled, ...extra }),
     history: () => recentChanges(sql, 20).map((change) => change.summary),
   };
