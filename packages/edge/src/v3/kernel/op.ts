@@ -2442,8 +2442,14 @@ async function run(
   const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
   /** The people whom an Undo puts back as they were. */
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
+  const receivers =
+    planned?.wires.map(({ who }) => who) ??
+    undoes?.patch.flatMap(({ table, before }) =>
+      table === "wires" ? (before?.who ?? []) : table === "members" ? (before?.memberIds ?? []) : [],
+    );
   const asked = {
     ...request,
+    receivers,
     ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
     ...(attempt && givesAccess(call.op)
       ? { makes: { map: tried, back: undoes !== null, written: true as const } }
@@ -5143,6 +5149,7 @@ export interface Describing {
   share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
+  receivers?: AskSpec["receivers"];
   gaining?: readonly MemberId[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   /** Where else the call can name an address (`plainAddresses`). */
@@ -5285,6 +5292,7 @@ export function describeAsk(
       ? { applies: true }
       : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
+    ...(ask.receivers?.length ? { receivers: ask.receivers } : {}),
     ...(ask.gaining?.length ? { gains: [...ask.gaining] } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(typed.length > 0 ? { typed } : {}),

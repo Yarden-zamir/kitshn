@@ -781,16 +781,21 @@ describe("an Undo", () => {
     const { lines } = await undo(f, "member.set", next);
     expect(lines).toContain("power: Whoever holds the Access token old-token then opens what Tablet opens.");
   });
-  scenario("is not asked of several people yet, and changes nothing", async (f) => {
+  scenario("asks everybody whom the share names, and changes nothing before the last yes", async (f) => {
     setUp(f);
     addMemberEdge(f.sql, "owners", "sam");
     f.changed();
     const done = await f.op("jo", "member.set", set("owners", "Owners", ["owner"]));
-    const asked = await f.op("bot", "change.undo", { changeId: done.data.changeId });
-    expect(asked).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(
-      f.sql.exec("SELECT 1 FROM member_edges WHERE member_id='sam' AND set_id='owners'").toArray(),
-    ).toEqual([]);
+    const call = () => f.op("bot", "change.undo", { changeId: done.data.changeId });
+    const inOwners = () =>
+      f.sql.exec("SELECT 1 FROM member_edges WHERE member_id='sam' AND set_id='owners'").toArray().length;
+    const { askId } = await call();
+    expect(askId).toBeTruthy();
+    await f.approve("owner", askId);
+    expect([(await call()).askId, inOwners()]).toEqual([askId, 0]);
+    await f.approve("jo", askId);
+    await call();
+    expect(inOwners()).toBe(1);
   });
   scenario("nobody approves the one that gives them more", async (f) => {
     setUp(f);

@@ -701,7 +701,7 @@ for (const [op, named] of mapOperations
     expect(written()).toBe(before + 1);
   });
 
-test("asks nobody for a change that cannot work, or that gives access back", async (f) => {
+test("asks nobody for a change that cannot work, and everybody for one that gives access", async (f) => {
   const { call } = await twoPeople(f);
   store.putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
   const before = f.count("changes");
@@ -729,11 +729,8 @@ test("asks nobody for a change that cannot work, or that gives access back", asy
   });
   const deleted = await call("card.delete", { cardId: "apple" }, "owner");
   if (!("data" in deleted)) throw Error(JSON.stringify(deleted));
-  await refused(
-    "change.undo",
-    { changeId: (deleted.data as { changeId: string }).changeId },
-    "Ask an owner to do this.",
-  );
+  const { changeId } = deleted.data as { changeId: string };
+  expect(pending(await call("change.undo", { changeId }))).toEqual(expect.any(String));
   // A new Room with shares is sharing, also when everybody may see the Room around it.
   store.putWire(f.sql, {
     ...f.grant,
@@ -749,8 +746,8 @@ test("asks nobody for a change that cannot work, or that gives access back", asy
     cards: [{ cardId: "app", fromRoomId: "garden" }],
   };
   const share = { who: "jo", level: "view", ops: null, needsPasskey: false, asks: null, endsAt: null };
-  await refused("organize.createRoomAndMove", { ...room, wires: [share] }, "Ask an owner to do this.");
-  expect(pending(await call("organize.createRoomAndMove", room))).toEqual(expect.any(String));
+  for (const wires of [[share], []])
+    expect(pending(await call("organize.createRoomAndMove", { ...room, wires }))).toEqual(expect.any(String));
 });
 
 test("names a Room and a person only when both people may see them", async (f) => {
@@ -1005,6 +1002,8 @@ for (const count of [1, 2]) {
         call: ["change.undo", { changeId }] as const,
         meanwhile: () => store.addMemberEdge(f.sql, "crew", "jo"),
         says: "Current recipients (2)",
+        // The request names who gets the share back, so it ends as soon as that is somebody else.
+        ends: true,
       };
     },
   };
@@ -1018,7 +1017,8 @@ for (const count of [1, 2]) {
       const id = pending(await send(op, args, "mine"));
       expect(page(id).join("\n")).not.toContain(made.says);
       await Promise.resolve(made.meanwhile());
-      await approveAll(id);
+      if ("ends" in made) await expect(approveAll(id)).rejects.toThrow("null");
+      else await approveAll(id);
       const before = f.count("changes");
       // The same request ID starts anew, because nothing of the first run stayed.
       const next = pending(await send(op, args, "mine"));

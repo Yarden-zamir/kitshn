@@ -6900,14 +6900,21 @@ describe("a join code that people approved", () => {
       },
     );
 
-  scenario("a stolen computer is cut off by somebody who needs nobody", async (f) => {
+  scenario("cuts off a stolen computer once everybody whom the share names said yes", async (f) => {
     machineOf(f);
     cloudflare(f);
     f.changed();
-    const cut = await f.op("bot", "machine.join", { placeId: "box", cutOff: true });
-    expect(cut.askId).toBeUndefined();
-    expect(cut.ok).toBe(false);
-    expect(f.requests()).toEqual([]);
+    const cut = () => f.op("bot", "machine.join", { placeId: "box", cutOff: true });
+    const asked = await cut();
+    expect(asked, JSON.stringify(asked)).toMatchObject(asks);
+    await f.approve("owner", asked.askId);
+    expect((await cut()).askId).toBe(asked.askId);
+    expect(clientOf(f)).toBe("studio.access");
+    await f.approve("jo", asked.askId);
+    expect(await cut()).toMatchObject({ ok: true });
+    expect(
+      loadGraph(f.sql).cards.get("box" as never)!.capabilities.place!.config["machine"],
+    ).not.toHaveProperty("clientId");
   });
 });
 
