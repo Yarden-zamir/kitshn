@@ -26,6 +26,7 @@ import {
   type Refusal,
 } from "@kitshn/core/client";
 import type { JobCause } from "@kitshn/core/active-site";
+import { HISTORY_KEPT, HISTORY_KEPT_MIN_DAYS, type HistoryKept } from "@kitshn/core/history";
 import type { KvKind, MetaKey } from "./moves.ts";
 import { storageKey } from "./cost.ts";
 import { type GraphTable, sameRows } from "./graph-revision.ts";
@@ -60,10 +61,6 @@ import {
 export type Json = string | number | boolean | null | ReadonlyArray<Json> | { readonly [key: string]: Json };
 
 const DAY = 24 * 60 * 60 * 1000;
-/** K-1503 */
-export const CHANGES_KEPT_DAYS = 90;
-export const CHANGES_KEPT_COUNT = 5000;
-export const JOBS_KEPT_DAYS = 30;
 /** Section 2.3: active pending Asks per caller. */
 export const PENDING_ASKS_PER_CALLER = 10;
 
@@ -1154,6 +1151,13 @@ export const recentChanges = (sql: SqlStorage, limit: number): ReadonlyArray<Cha
     .toArray()
     .map(change);
 
+export const HISTORY_KEPT_KEY = "history_kept";
+/** How long kitshn keeps what is over (`diagnostics.set_history`). */
+export function historyKept(sql: SqlStorage): HistoryKept {
+  const value = getMeta(sql, HISTORY_KEPT_KEY);
+  return value === null ? HISTORY_KEPT : { ...HISTORY_KEPT, ...(JSON.parse(value) as Partial<HistoryKept>) };
+}
+
 const BATCH = 250;
 const RETENTION = "history_retention_due";
 export const nextRetention = (sql: SqlStorage, now: number) => Number(getMeta(sql, RETENTION) ?? now + DAY);
@@ -1163,10 +1167,13 @@ export function deferRetention(sql: SqlStorage, now: number) {
   putMeta(sql, RETENTION, String(now + DAY / 4));
 }
 
-/** Run inside the alarm transaction. At most four batches per rolling day, including across restarts. */
-export function pruneHistory(sql: SqlStorage, now: number, also?: () => void) {
+/**
+ * Run inside the alarm transaction. At most four batches per rolling day, including across restarts. `also`: another
+ * clean-up at the same time, which says whether it left something.
+ */
+export function pruneHistory(sql: SqlStorage, now: number, also?: () => boolean) {
   if (Number(getMeta(sql, RETENTION)) > now) return;
-  also?.();
+  const more = also?.() === true;
   // A Pass lives for minutes, so a Job that did not start within a day never starts. Nobody else ends it.
   // The list of states is the condition of the index `jobs_active`, so SQLite reads only the open Jobs.
   sql.exec(
@@ -1184,10 +1191,11 @@ export function pruneHistory(sql: SqlStorage, now: number, also?: () => void) {
     now,
     now - DAY,
   );
-  const jobs = pruneJobs(sql, now);
-  const changes = pruneChanges(sql, now);
-  const requests = identityEnabled(sql) ? prunePastRequests(sql, now) : 0;
-  if (jobs === BATCH || changes === BATCH || requests === BATCH) deferRetention(sql, now);
+  const kept = historyKept(sql);
+  const jobs = pruneJobs(sql, now, kept);
+  const changes = pruneChanges(sql, now, kept);
+  const requests = identityEnabled(sql) ? prunePastRequests(sql, now, kept) : 0;
+  if (more || jobs === BATCH || changes === BATCH || requests === BATCH) deferRetention(sql, now);
   else putMeta(sql, RETENTION, String(now + DAY));
   return { jobs, changes };
 }
@@ -1199,12 +1207,12 @@ export const forgetAudiences = (sql: SqlStorage) =>
       (SELECT 1 FROM request_history h WHERE h.audience=request_audiences.audience)`,
   );
 /** The pages of requests of several people go as old changes do (`requests/past.ts`). */
-const prunePastRequests = (sql: SqlStorage, now: number): number => {
+const prunePastRequests = (sql: SqlStorage, now: number, { days }: HistoryKept): number => {
   const gone = sql
     .exec(
       `DELETE FROM past_requests WHERE id IN
         (SELECT id FROM past_requests WHERE closed_at < ? ORDER BY closed_at LIMIT ?) RETURNING 1`,
-      now - CHANGES_KEPT_DAYS * DAY,
+      now - days * DAY,
       BATCH,
     )
     .toArray().length;
@@ -1212,16 +1220,20 @@ const prunePastRequests = (sql: SqlStorage, now: number): number => {
   return gone;
 };
 
-/** K-1503: deletes changes older than 90 days and beyond the newest 5,000; returns how many went. */
-export const pruneChanges = (sql: SqlStorage, now: number): number =>
+/**
+ * K-1503: deletes changes that are too old, and those beyond the newest ones that stay; returns how many went. The last
+ * days always stay, for the number too: the same call can come back, and nobody hides what they just did.
+ */
+export const pruneChanges = (sql: SqlStorage, now: number, { days, changes } = historyKept(sql)): number =>
   sql
     .exec(
       `DELETE FROM changes WHERE id IN (
-         SELECT id FROM changes WHERE at < ?
-         OR id <= (SELECT id FROM changes ORDER BY id DESC LIMIT 1 OFFSET ?)
+         SELECT id FROM changes WHERE at < ?1
+         OR (at < ?2 AND id <= (SELECT id FROM changes ORDER BY id DESC LIMIT 1 OFFSET ?3))
          ORDER BY id LIMIT ${BATCH}) RETURNING id`,
-      now - CHANGES_KEPT_DAYS * DAY,
-      CHANGES_KEPT_COUNT,
+      now - days * DAY,
+      now - HISTORY_KEPT_MIN_DAYS * DAY,
+      changes,
     )
     .toArray().length;
 
@@ -1346,8 +1358,9 @@ export const jobsOfCard = (
  * Keep the last teardown per place too. A newer teardown on another machine must never
  * resurrect a removed release. Job causes cascade, and live Passes keep their parent.
  * Use the creation index to skip recent Jobs, then age completed Sessions from their end.
- * Match restorePoints' ordering to retain the newest successful backup per Card. */
-export const pruneJobs = (sql: SqlStorage, now: number): number =>
+ * Match restorePoints' ordering to retain the newest successful backup per Card, and each one that its storage still has:
+ * without the Job nobody finds it to restore it. */
+export const pruneJobs = (sql: SqlStorage, now: number, { jobDays } = historyKept(sql)): number =>
   sql
     .exec(
       `DELETE FROM jobs WHERE rowid IN (
@@ -1356,6 +1369,10 @@ export const pruneJobs = (sql: SqlStorage, now: number): number =>
          AND (kind!='backup' OR state!='succeeded' OR card_id IS NULL OR rowid != (
            SELECT b.rowid FROM jobs b WHERE b.kind='backup' AND b.state='succeeded'
              AND b.card_id=jobs.card_id ORDER BY b.created_at DESC,b.id LIMIT 1
+         ) AND NOT EXISTS (
+           SELECT 1 FROM json_each((SELECT json_extract(b.progress,'$.kept') FROM jobs b WHERE b.kind='backup' AND b.state='succeeded'
+             AND b.card_id=jobs.card_id AND json_type(b.progress,'$.kept')='array' ORDER BY b.created_at DESC,b.id LIMIT 1))
+           WHERE value=json_extract(jobs.progress,'$.runId')
          ))
          AND NOT EXISTS (SELECT 1 FROM passes WHERE job_id=jobs.id)
          AND rowid NOT IN (
@@ -1367,7 +1384,7 @@ export const pruneJobs = (sql: SqlStorage, now: number): number =>
            ) WHERE rank=1
          ) ORDER BY created_at LIMIT ${BATCH}
        ) RETURNING id`,
-      now - JOBS_KEPT_DAYS * DAY,
+      now - jobDays * DAY,
     )
     .toArray().length;
 

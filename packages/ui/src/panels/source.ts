@@ -14,6 +14,7 @@ import {
   type ChangeDetail,
   type HistoryItem,
   type HistoryQuery,
+  type HistoryKept,
   type HistoryResponse,
 } from "@kitshn/core/history";
 import type { CloudflarePlan, UsageSummary } from "@kitshn/core/usage";
@@ -168,6 +169,8 @@ export interface PanelsSource {
   readonly diagnostics: () => Promise<HealthDiagnostics>;
   /** What the account used today (`GET /api/usage`), under the rule of the diagnostics. */
   readonly usage: () => Promise<UsageSummary>;
+  /** Changes how long kitshn keeps History (`diagnostics.set_history`). */
+  readonly setHistory: (kept: Partial<HistoryKept>) => Promise<void>;
   /** Says which plan the Cloudflare account has (`diagnostics.set_plan`). */
   readonly setPlan: (plan: CloudflarePlan) => Promise<void>;
   /** The newest changes first; `cardId` keeps the ones that touch that card. */
@@ -333,6 +336,9 @@ const HISTORY_ITEM: Readonly<Record<HistoryItem["kind"], Readonly<Record<string,
   },
 };
 
+const isKept = (value: unknown): value is HistoryKept =>
+  isRecord(value) && num(value.days) && num(value.jobDays) && num(value.changes);
+
 /** Checks the frame of `GET /api/history` and the fields of each entry that the panel reads. */
 export function decodeHistory(body: unknown): HistoryResponse {
   const path = "/api/history";
@@ -358,9 +364,10 @@ export function decodeHistory(body: unknown): HistoryResponse {
     !orNull(str)(frame.next) ||
     !bool(frame.includeChanges) ||
     // Counts are null on later pages or when the caller skips them.
+    !isKept(frame.kept) ||
     (counts !== null && (!isRecord(counts) || !num(counts.running) || !num(counts.failed)))
   )
-    throw new Error(`${path}: bad next, includeChanges or counts`);
+    throw new Error(`${path}: bad next, includeChanges, kept or counts`);
   return body as HistoryResponse;
 }
 
@@ -586,6 +593,9 @@ export const httpPanelsSource: PanelsSource = {
     )
       throw new Error("/api/usage: expected the usage summary.");
     return body as unknown as UsageSummary;
+  },
+  async setHistory(kept) {
+    pluginData(await callPluginOp("diagnostics.set_history", kept));
   },
   async setPlan(plan) {
     pluginData(await callPluginOp("diagnostics.set_plan", { plan }));

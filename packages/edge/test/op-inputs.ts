@@ -32,6 +32,7 @@ export const inputs: Record<string, object> = {
   "exec.forward": { cardId: "m1", port: 5432, key },
   "exec.ssh_key": { cardId: "m1", purpose: "ssh-auth" },
   "diagnostics.set_plan": { plan: "paid" },
+  "diagnostics.set_history": { days: 30 },
   "action.run": { cardId: "c1", action: "restart" },
   "ports.connect": { cardId: "c1", key },
   "jobs.get": { cardId: "c1", jobId: "j1" },

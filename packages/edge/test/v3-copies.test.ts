@@ -202,6 +202,42 @@ describe("who gets a copy or the key", () => {
     expect(await op(object, "ana", "copies.make")).toMatchObject({ ok: true });
   });
 
+  it("tells every owner who shortened History, and from what to what, and nobody of a longer time", async () => {
+    const object = await seed();
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => {
+      store.putMember(sql, {
+        id: "olga",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "olga@example.com",
+        body: {},
+      });
+      store.addMemberEdge(sql, "owners", "olga");
+      store.putMeta(sql, VAPID_META_KEY, jwk);
+      for (const id of ["ana", "olga", "bob"]) giveDevice(sql, id);
+    });
+    const set = (input: object) => op(object, "ana", "diagnostics.set_history", input as never);
+    expect(await set({ days: 365 })).toMatchObject({ ok: true });
+    // The same numbers again change nothing.
+    expect(await set({ days: 365 })).toMatchObject({ ok: true });
+    expect(await set({ days: 30, jobDays: 60, changes: 100 })).toMatchObject({ ok: true });
+    await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+      await instance.backgroundDone();
+      const steps = "365 to 30 days, Jobs 30 to 60 days, changes 5000 to 100";
+      const told = instance.pushes.map(
+        ({ endpoint, message }) => `${endpoint} ${(message as { title: string }).title}`,
+      );
+      expect(told.sort()).toEqual(
+        ["ana", "olga"].map((id) => `https://push.example/${id} ana shortened History: ${steps}`),
+      );
+      expect(store.recentChanges(sql, 2).map(({ summary }) => summary)).toEqual([
+        `diagnostics.set_history ${steps}`,
+        "diagnostics.set_history 90 to 365 days",
+      ]);
+    });
+  });
+
   it("stands in History, and every owner hears of it", async () => {
     const object = await seed();
     const jwk = await generateVapidJwk();

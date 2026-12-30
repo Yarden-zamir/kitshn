@@ -655,7 +655,7 @@ function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, 
  * Whether the approval of this Ask wrote an `ask.answer` change: that change shows it, once. Its ID ends the summary or
  * stands before a space, and "!" is the next character after the space. An OR would keep SQLite from the index.
  */
-const answeredByChange = (sql: SqlStorage, id: string): boolean =>
+export const answeredByChange = (sql: SqlStorage, id: string): boolean =>
   sql
     .exec(
       "SELECT 1 FROM changes WHERE summary GLOB 'ask.answer *' AND summary >= ?1 AND summary < ?1 || '!' LIMIT 1",
@@ -994,6 +994,7 @@ export function history(request: Request, source: HistoryContext): Response {
       };
     };
     const answer: HistoryResponse = {
+      kept: store.historyKept(sql),
       items,
       next: next === null ? null : cursorText(next),
       includeChanges: context.includeChanges,
