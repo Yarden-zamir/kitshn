@@ -1,0 +1,297 @@
+// An update from an old release, and from a copy that it made, with everything that people have in it. The releases are
+// the real ones, each with its own installer, and only Cloudflare is a stand-in.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { type Fate, fateOfKind, fateOfMeta, isCopied, TABLE_FATES } from "./db/moves.ts";
+import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
+
+/** The SHA-256 of what this test runs, so that it is the same each time. */
+const RELEASES = {
+  /** The last hours without the key of the check: no update can start from it. */
+  "28986c37d9bd": {
+    "kitshn-edge.tar.gz": "f99a082c71c3a900da1a8ef26b56c006e14982d61aad0e8c9c868a6a8c27157c",
+    "kitshn-install.sh": "98c5c4b2fb0138677b556a51f824a13924701dd4ec85b66ffb4ad91bbdf79fcd",
+  },
+  /** 22 December 2026: the oldest one that this version updates at once. */
+  b01d1f5f7393: {
+    "kitshn-edge.tar.gz": "f059a873ce90b343e66b69699a57a3996c92e2359201b8646b0a3376a2c0f2b0",
+    "kitshn-install.sh": "bc31a7664c235876a8e40ba627269b3498fd5ae9d2142bd3fcebd3e14f5a90b9",
+  },
+  /** 23 December 2026: the first one that keeps copies. */
+  fbd084731e73: {
+    "kitshn-edge.tar.gz": "6a0eadb2e214b810a9275730cd6ca40b2b2e8d187aafff1236e1d6a751f0df46",
+    "kitshn-install.sh": "9594e973d65a2cdb798d798016fbe1a1c837b7eb33588458f8838bf39cd280e9",
+  },
+  /** 27 December 2026. */
+  "22cfa4ad479d": {
+    "kitshn-edge.tar.gz": "1ff8f0bb470e27340c62acbdfaa660a0712bd6ef007f95c766f7d8d4526c8bc4",
+    "kitshn-install.sh": "85700ec6d9b8f3f08b1181bac03485a48065f6479c5b894918ad9fa0e44b6fe3",
+  },
+} as const;
+type Old = keyof typeof RELEASES;
+const ANA = "ana@example.com";
+const BOB = "bob@example.com";
+const SECRET = "s3cret-of-the-shop";
+
+const release = releaseFolder();
+const file = (old: Old, name: string) => join(release.dir, old, name);
+let cloudflare: LocalCloudflare;
+beforeAll(async () => {
+  for (const [old, files] of Object.entries(RELEASES)) {
+    mkdirSync(join(release.dir, old));
+    for (const [name, sum] of Object.entries(files)) {
+      const url = `https://github.com/Yarden-zamir/kitshn/releases/download/edge-${old}/${name}`;
+      const to = file(old as Old, name);
+      execFileSync("curl", [
+        "-fsSL",
+        "--retry",
+        "5",
+        "--retry-all-errors",
+        "--max-time",
+        "60",
+        url,
+        "-o",
+        to,
+      ]);
+      expect(createHash("sha256").update(readFileSync(to)).digest("hex"), name).toBe(sum);
+    }
+  }
+  // Nobody waits a day until combined approvals come on, nor until the rules of older machines ran out.
+  buildRelease(release, (worker) =>
+    [/\bMOVE_DAY_MS\d* = 24 \* HOUR\d*/g, /\bDRAIN_MS\d* = LEASE_MS\d* \+ [\de]+/g].reduce((text, wait) => {
+      expect(text.match(wait)).toHaveLength(1);
+      return text.replace(wait, (found) => `${found.split("=")[0]}= 5000`);
+    }, worker),
+  );
+}, 300_000);
+afterEach(() => cloudflare.stop());
+afterAll(() => rmSync(release.dir, { recursive: true, force: true }));
+
+const call = async (who: string, name: string, input: object, passkey = false) =>
+  (await (await cloudflare.as(who, `/op/${passkey ? "passkey/" : ""}${name}`, input, passkey)).json()) as {
+    ok: boolean;
+    askId?: string;
+    data: Record<string, any>;
+    error?: { code: string; message: string };
+  };
+const op = async (name: string, input: object, passkey = false) => {
+  const answer = await call(ANA, name, input, passkey);
+  expect(answer, `${name} ${JSON.stringify(answer.error)}`).toMatchObject({ ok: true });
+  return answer.data;
+};
+
+type Row = Record<string, unknown>;
+type Tables = Record<string, Row[]>;
+const tables = (path: string): Tables => {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const names = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB '_cf_*' AND name NOT GLOB 'sqlite_*'",
+      )
+      .all();
+    return Object.fromEntries(
+      names.map(({ name }) => [name, db.prepare(`SELECT * FROM "${String(name)}"`).all()]),
+    );
+  } finally {
+    db.close();
+  }
+};
+const data = () => ({
+  map: tables(cloudflare.databases("Kitshn")[0]!),
+  sites: cloudflare.databases("SiteDO").map(tables),
+});
+
+/** Each row of `before` that `now` does not have. A newer version can add columns. */
+const lost = (before: Tables, now: Tables, keeps: (table: string, row: Row) => boolean) =>
+  Object.entries(before).flatMap(([table, rows]) =>
+    rows
+      .filter((row) => keeps(table, row))
+      .filter(
+        (row) =>
+          !(now[table] ?? []).some((each) =>
+            Object.entries(row).every(
+              ([column, value]) => JSON.stringify(each[column]) === JSON.stringify(value),
+            ),
+          ),
+      )
+      .map((row) => `${table} ${JSON.stringify(row)}`),
+  );
+/** `kernel/copy.ts` says what kitshn finds out again. Everything else stays in an update, also History and Jobs. */
+const fate = (table: string, row: Row) =>
+  table === "meta"
+    ? fateOfMeta(String(row["key"]))
+    : table === "plugin_kv"
+      ? fateOfKind(String(row["plugin_kind"]))
+      : TABLE_FATES[table as keyof typeof TABLE_FATES];
+const stays = (table: string, row: Row) =>
+  // What Cloudflare has, and which copy is the last one: the new version compares the first and makes another copy.
+  table !== "cf_objects" && row["key"] !== "installation_copy" && fate(table, row) !== "again";
+/** Bob asked again, so his new request took the place of the older one. */
+const staysLater = (table: string, row: Row) => table !== "asks" && stays(table, row);
+const moves = (table: string, row: Row) => stays(table, row) && isCopied(fate(table, row) as Fate | null);
+
+/** Puts one of each thing into an old kitshn, through its own operations. */
+async function fill() {
+  const { roomId: team } = await op("room.create", { name: "Team", parentRoomId: null });
+  const { roomId: tools } = await op("room.create", { name: "Tools", parentRoomId: team });
+  const card = async (name: string, roomId: string, capabilities: object) =>
+    (await op("card.create", { name, roomId, placeId: null, capabilities }))["cardId"] as string;
+  const vault = await card("Vault", team, { values_meta: {} });
+  const page = await card("Page", tools, { workload: { driver: "site", hostname: "page.example.com" } });
+  await op("secrets.set", { cardId: vault, key: "TOKEN", value: SECRET, preview: false });
+  await op("values.set", { cardId: vault, key: "PORT", value: "8080", preview: false });
+  await op("site.configure", { cardId: page, active: { kv: true, collections: { notes: {} } } });
+  const row = { cardId: page, collection: "notes", action: "create", data: { text: "the first note" } };
+  await op("site.rows_mutate", row);
+  await op("site.kv_set", { cardId: page, key: "mark", value: "pressed" });
+
+  const person = { memberId: null, kind: "leaf", verifier: "person" };
+  const { memberId: bob } = await op("member.set", { ...person, name: "Bob", externalId: BOB });
+  const { memberId: phone } = await op("member.set", {
+    ...person,
+    name: "Bob",
+    externalId: "bob@example.org",
+  });
+  await op("member.set", { memberId: null, name: "Bob", kind: "identity", leafIds: [bob, phone] });
+  const { memberId: friends } = await op("member.set", {
+    memberId: null,
+    name: "Friends",
+    kind: "set",
+    memberIds: [bob],
+  });
+  const share = { wireId: null, ops: null, needsPasskey: false, asks: null, endsAt: null };
+  await op("wire.set", { ...share, targetKind: "card", targetId: page, who: friends, level: "use" });
+  await op("wire.set", {
+    ...share,
+    targetKind: "card",
+    targetId: vault,
+    who: bob,
+    level: "control",
+    ops: ["secrets.read.*"],
+    asks: "owners",
+    endsAt: Date.now() + 30 * 24 * 60 * 60_000,
+  });
+  await op("wire.set", {
+    ...share,
+    targetKind: "room",
+    targetId: tools,
+    who: bob,
+    level: "control",
+    needsPasskey: true,
+  });
+  const layout = await cloudflare.as(ANA, "/api/layout", { scope: "map", body: { zoom: 2 } }, false, "PUT");
+  expect(layout.status, await layout.text()).toBe(200);
+  return { vault, page, team };
+}
+type Filled = Awaited<ReturnType<typeof fill>>;
+
+/** What each share still opens, asks and refuses. */
+async function works({ vault, page, team }: Filled, site = true) {
+  expect(await op("secrets.read", { cardId: vault, key: "TOKEN" })).toEqual({ value: SECRET });
+  expect(await op("values.read", { cardId: vault, key: "PORT" })).toMatchObject({ value: "8080" });
+  if (site) {
+    const notes = { cardId: page, collection: "notes" };
+    const list = await call(BOB, "site.rows_list", notes);
+    expect(list.data["rows"], JSON.stringify(list)).toMatchObject([{ data: { text: "the first note" } }]);
+    expect((await op("site.kv_get", { cardId: page, key: "mark" }))["value"]).toBe("pressed");
+  }
+  const asks = await call(BOB, "secrets.read", { cardId: vault, key: "TOKEN" });
+  expect([asks.ok, typeof asks.askId], JSON.stringify(asks)).toEqual([false, "string"]);
+  const passkey = await call(BOB, "site.configure", { cardId: page, active: { kv: true, collections: {} } });
+  expect(passkey.error?.code, JSON.stringify(passkey)).toBe("passkey");
+  const no = await call(BOB, "room.create", { name: "Mine", parentRoomId: team });
+  expect([no.error?.code, no.askId], JSON.stringify(no)).toEqual(["refused", undefined]);
+}
+
+const start = async (old: Old) => {
+  cloudflare = await new LocalCloudflare(file(old, "kitshn-edge.tar.gz")).start();
+  const { status, text } = await cloudflare.install({}, undefined, file(old, "kitshn-install.sh"));
+  expect(status, text).toBe(0);
+  await cloudflare.as(ANA, "/api/state");
+};
+
+it(
+  "stops at a release that is too old, in words, before the first change",
+  { timeout: 240_000 },
+  async () => {
+    await start("28986c37d9bd");
+    const before = data();
+    const writes = cloudflare.writes.length;
+    const { status, text } = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
+    expect(status, text).toBe(1);
+    expect(text).toContain(
+      "this kitshn is from before 22 December 2026, and this version cannot read data that old. Nothing changed. Take two steps:\n1. Install the version of 24 December 2026",
+    );
+    expect(cloudflare.writes.slice(writes).filter((write) => !write.endsWith("/query"))).toEqual([]);
+    expect(data()).toEqual(before);
+  },
+);
+
+describe.each(["b01d1f5f7393", "22cfa4ad479d"] as const)("a kitshn of the release %s", (old) => {
+  it(
+    "keeps everything in the update, gets combined approvals, and an older build over it goes back",
+    { timeout: 600_000 },
+    async () => {
+      await start(old);
+      const filled = await fill();
+      await works(filled);
+      const before = data();
+
+      const update = await cloudflare.install({ KITSHN_BUNDLE: release.tarball });
+      expect(update.status, update.text).toBe(0);
+      expect(lost(before.map, data().map, stays)).toEqual([]);
+      expect(before.sites.flatMap((site, at) => lost(site, data().sites[at]!, () => true))).toEqual([]);
+      await works(filled);
+      // Its day begins with the first alarm, which a change brings.
+      await op("room.create", { name: "Later", parentRoomId: null });
+      const state = async () => (await op("identity.status", {}))["state"];
+      await expect.poll(state, { timeout: 60_000, interval: 1000 }).toBe("on");
+      expect(lost(before.map, data().map, staysLater)).toEqual([]);
+      await works(filled);
+
+      const newer = data();
+      cloudflare.waitsAtOnce = true;
+      const back = await cloudflare.install({ KITSHN_BUNDLE: file(old, "kitshn-edge.tar.gz") });
+      expect(back.status, back.text).toBe(3);
+      expect(back.text).toContain(`the check of ${old} failed: the map does not load its data.`);
+      expect(back.text).toContain(
+        "went back to bbbbbbbbbbbb: its code, variables and secrets. It passes the same check.",
+      );
+      expect(cloudflare.variable("KITSHN_VERSION")).toBe("bbbbbbbbbbbb");
+      expect(lost(newer.map, data().map, staysLater)).toEqual([]);
+      expect(data().sites).toEqual(newer.sites);
+      await works(filled);
+    },
+  );
+});
+
+it.each(["fbd084731e73", "22cfa4ad479d"] as const)(
+  "a copy that the release %s made comes back with everything that a person decided",
+  { timeout: 600_000 },
+  async (old) => {
+    await start(old);
+    const filled = await fill();
+    const { name } = await op("copies.make", {}, true);
+    const copy = await cloudflare.as(ANA, "/op/passkey/copies.read", { name }, true);
+    const path = join(release.dir, "copy.json");
+    writeFileSync(path, Buffer.from(await copy.arrayBuffer()));
+    const before = data().map;
+    const key = cloudflare.variable("KITSHN_STORES_KEY")!;
+    await cloudflare.stop();
+
+    cloudflare = await new LocalCloudflare(release.tarball).start();
+    const back = await cloudflare.install({ KITSHN_IMPORT: path, KITSHN_IMPORT_KEY: key });
+    expect(back.status, back.text).toBe(0);
+    // This kitshn has a key of its own, so `works` reads the secret in place of its row.
+    const kept = (table: string, row: Row) => moves(table, row) && row["encrypted"] !== 1;
+    expect(lost(before, data().map, kept)).toEqual([]);
+    await op("pause.set", { paused: false }, true);
+    // The rows of a Site are in no copy.
+    await works(filled, false);
+  },
+);
