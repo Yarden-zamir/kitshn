@@ -315,20 +315,29 @@ const REASONS = {
     "Ask somebody with control for it.",
   ),
   "page-not-yet": says("A share can't ask the person at the page yet.", "Choose a Member who approves."),
-  "view-cannot": says(
-    "You may do this, but this view may not.",
-    "Somebody with control can share it with the view.",
-  ),
-  "view-with-passkey": says(
-    "Through this view, this needs a passkey login from the last ten minutes.",
-    "Sign in with your passkey, then try again.",
-  ),
+  // `view`: its name, as Who shows it. The person at the page has it in front of them.
+  "view-cannot": own<{ readonly view: string }>(({ view }) => ({
+    message: `You may do this, but "${view}" may not.`,
+    next: "Somebody with control can share it with the view, or do it in a panel of kitshn.",
+  })),
+  "view-with-passkey": own<{ readonly view: string }>(({ view }) => ({
+    message: `Through "${view}", this needs a passkey login from the last ten minutes.`,
+    next: "Sign in with your passkey, then try again.",
+  })),
+  "view-gone": says("This view is not here any more, so nothing changed.", "Reload the page."),
+  "view-cannot-ask": says("No view can ask for this.", "Do it in a panel of kitshn."),
   "view-takes-less": says(
     "A view can ask for one approval and for a passkey login at Cloudflare, and kitshn cannot check more for it yet.",
     "Leave the rest out. For a passkey, allow the one at Cloudflare and choose ten minutes or more.",
   ),
-  "only-view-can": says("This view may do this, but you may not.", "Ask somebody with control for it."),
-  "neither-can": says("Neither you nor this view may do this.", "Ask somebody with control for it."),
+  "only-view-can": own<{ readonly view: string }>(({ view }) => ({
+    message: `"${view}" may do this, but you may not.`,
+    next: "Ask somebody with control for it.",
+  })),
+  "neither-can": own<{ readonly view: string }>(({ view }) => ({
+    message: `"${view}" may not do this.`,
+    next: "Ask somebody with control for it.",
+  })),
   "no-access": says("You don't have the access that this needs.", "Ask somebody with control for it."),
   "needs-control": says("You need control here to share it.", "Ask somebody with control to share it."),
   "more-than-you-hold": says(

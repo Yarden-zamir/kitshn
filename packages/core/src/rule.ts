@@ -34,6 +34,7 @@ import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
+import type { ScreenName } from "./view-contract.ts";
 
 export { covers, coversScope, isApprover, loginAlone, mayAskThemselves } from "./rule-scope.ts";
 
@@ -164,6 +165,18 @@ export function portRequires(
 /** The port that the settings of this card open. */
 export const cardPort = (card: Card | undefined) => portOf(card && capabilityConfig(card, "workload"));
 
+/**
+ * What everybody may do on their own page: select, open and search there. It gives nobody access to anything, so no Wire on
+ * the Screen says it. The Wires of a view still say whether it may.
+ */
+const ON_OWN_PAGE: ReadonlySet<string | null> = new Set([
+  "screen.read",
+  "screen.select",
+  "screen.open",
+  "screen.search",
+] satisfies ScreenName[]);
+export const isOwnPage = ({ op }: Pick<Requirement, "op">) => ON_OWN_PAGE.has(op);
+
 const isPersonLeaf = (graph: Graph, id: MemberId) => {
   const member = graph.members.get(id);
   return member?.kind === "leaf" && member.verifier === "person";
@@ -250,7 +263,7 @@ function confirms(
 ): Ask["pending"] | null {
   if (!isPersonLeaf(graph, page.person)) return null;
   // Their own Wire asks them to confirm what they do.
-  if (caller === page.person) return [];
+  if (caller === page.person || isOwnPage(requirement)) return [];
   const { passkey } = page;
   const own = { caller: page.person, passkey, requirements: [requirement], gains, page };
   const verdict = evaluateRule(graph, own, now);

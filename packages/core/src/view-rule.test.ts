@@ -162,11 +162,11 @@ describe("access/view: the smaller of two", () => {
       passkeyHelps: false,
     });
     for (const [lacks, says] of [
-      ["person", "This view may do this, but you may not."],
-      ["view", "You may do this, but this view may not."],
-      ["both", "Neither you nor this view may do this."],
+      ["person", '"View: Map" may do this, but you may not.'],
+      ["view", 'You may do this, but "View: Map" may not.'],
+      ["both", '"View: Map" may not do this.'],
     ] as const)
-      expect(refusalSentence(viewRefusal({ lacks, passkeyHelps: false }))).toContain(says);
+      expect(refusalSentence(viewRefusal({ lacks, passkeyHelps: false }, "View: Map"))).toContain(says);
   });
 
   it("looks at each need, and lets an expired Wire count for neither", () => {
@@ -211,7 +211,9 @@ describe("access/view: the smaller of two", () => {
     expect(through(wires, "alice", { passkey: true })).toEqual({ verdict: "run" });
     const without = through(wires);
     expect(without).toMatchObject({ verdict: "refuse", lacks: "view", person: null, passkeyHelps: true });
-    expect(refusalSentence(viewRefusal(without as ViewRefuse))).toContain("needs a passkey login");
+    expect(refusalSentence(viewRefusal(without as ViewRefuse, "View: Map"))).toContain(
+      "needs a passkey login",
+    );
     // The reverse: only the Wire of the person needs it.
     const theirs = [control("a", "alice", { needsPasskey: true }), control("v", "map")];
     expect(through(theirs)).toMatchObject({ lacks: "person", passkeyHelps: true });

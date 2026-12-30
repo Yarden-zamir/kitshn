@@ -351,7 +351,7 @@ export type ViewAsk =
 /** One request. It names its Screen, also while there is only one. */
 export type ViewRequest = ViewAsk & { readonly screen: CardId };
 
-/** What a view may do with the page itself. */
+/** What a view may do with the page itself. Each is a right on the card of the Screen. */
 export type ScreenName =
   /** Reads what is selected and open, never the search text. */
   | "screen.read"
@@ -361,46 +361,69 @@ export type ScreenName =
   | "screen.search"
   | "screen.arrange";
 
+/** The level that each of them needs on the Screen. */
+export const SCREEN_LEVELS = {
+  "screen.read": "view",
+  "screen.select": "use",
+  "screen.open": "use",
+  "screen.search": "use",
+  "screen.arrange": "control",
+} as const satisfies Readonly<Record<ScreenName, Level>>;
+
+/** A right that somebody gives a view: a name of the page, an operation, or the Actions of a card. */
+export type ViewName = ScreenName | BuiltinName | "action.*";
+
 /**
- * The name of each request: what somebody shares with a view so that it may ask. The page itself has names of its own,
- * and a change of a card, Room or Wire has the name of its operation. A request without a name does not compile.
+ * The names of each request: what somebody shares with a view so that it may ask. All of them are needed. The page itself
+ * has names of its own, and a change of a card, Room or Wire has the names that kitshn checks for it. A request without a
+ * name does not compile.
  *
  * A request that opens something has the name `screen.open` alone. What somebody then chooses there is a request too, with
  * its own name: "Delete card" in a menu is `delete-card`.
  */
 export const VIEW_REQUESTS = {
-  knows: "screen.read",
-  select: "screen.select",
-  lens: "screen.select",
-  highlight: "screen.select",
-  "open-card": "screen.open",
-  "open-member": "screen.open",
-  "open-history": "screen.open",
-  "open-icons": "screen.open",
-  visit: "screen.open",
-  "open-request": "screen.open",
-  menu: "screen.open",
-  share: "screen.open",
-  "edit-name": "screen.open",
-  "choose-room": "screen.open",
-  new: "screen.open",
-  search: "screen.search",
-  "place-tiles": "screen.arrange",
-  "read-pages": "state.read",
-  "check-env": "stores.check",
-  "run-action": "action.run",
-  "move-cards": "card.move",
-  "move-room": "room.move",
-  "turn-into-room": "room.turn_into_room",
-  "rename-card": "card.set_data",
-  "rename-room": "room.rename",
-  "new-folder": "room.create",
-  "make-folder": "organize.createRoomAndMove",
-  "make-room": "organize.createRoomAndMove",
-  "delete-card": "card.delete",
-  "delete-room": "room.delete",
-  "give-access": "wire.set",
-} as const satisfies Readonly<Record<ViewAsk["ask"], ScreenName | BuiltinName>>;
+  knows: ["screen.read"],
+  select: ["screen.select"],
+  lens: ["screen.select"],
+  highlight: ["screen.select"],
+  "open-card": ["screen.open"],
+  "open-member": ["screen.open"],
+  "open-history": ["screen.open"],
+  "open-icons": ["screen.open"],
+  visit: ["screen.open"],
+  "open-request": ["screen.open"],
+  menu: ["screen.open"],
+  share: ["screen.open"],
+  "edit-name": ["screen.open"],
+  "choose-room": ["screen.open"],
+  new: ["screen.open"],
+  search: ["screen.search"],
+  "place-tiles": ["screen.arrange"],
+  "read-pages": ["state.read"],
+  "check-env": ["stores.check"],
+  "run-action": ["action.*"],
+  "move-cards": ["card.move"],
+  "move-room": ["room.move"],
+  "turn-into-room": ["room.turn_into_room"],
+  "rename-card": ["card.set_data"],
+  "rename-room": ["room.rename"],
+  "new-folder": ["room.create"],
+  "make-folder": ["room.create", "card.move"],
+  "make-room": ["room.create", "card.move", "wire.set"],
+  "delete-card": ["card.delete"],
+  "delete-room": ["room.delete"],
+  "give-access": ["wire.set"],
+} as const satisfies Readonly<Record<ViewAsk["ask"], readonly [ViewName, ...ViewName[]]>>;
+
+/**
+ * What the frame leaves out of a request when the view may not do that part. The cards still move, the Folder that they
+ * leave empty stays, and the tiles find a place of their own.
+ */
+export const VIEW_LEFT_OUT = {
+  "move-cards": { slots: "screen.arrange", folders: "room.delete" },
+  "move-room": { slots: "screen.arrange" },
+  "make-folder": { slots: "screen.arrange" },
+} as const satisfies { readonly [Request in ViewAsk["ask"]]?: Readonly<Record<string, ViewName>> };
 
 /** What the frame did with a request. The words for the person come from the frame, so a view needs none. */
 export type ViewAnswer =

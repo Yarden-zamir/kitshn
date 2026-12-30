@@ -6,6 +6,7 @@ import { AT_PAGE, asTarget, isView, type Graph, type MemberId } from "./model.ts
 import {
   evaluateRule,
   holdsGrant,
+  isOwnPage,
   type Ask,
   type CallRequest,
   type PageOfCall,
@@ -40,19 +41,35 @@ export interface ViewRefuse {
   readonly passkeyHelps: boolean;
 }
 
-export function evaluateViewRule(graph: Graph, call: ViewCall, now: number): Run | Ask | ViewRefuse {
-  const { view, page: at, grant, ...request } = call;
+/** What a view may do here, whoever is at the page: one half of `evaluateViewRule`. null: there is no such view. */
+export function viewHalf(graph: Graph, call: ViewCall, now: number): Run | Ask | Refuse | null {
+  if (!isView(graph.members.get(call.view))) return null;
+  // The passkey of its person counts for its Wires.
+  return halfOf(graph, call, { caller: call.view, passkey: call.passkey }, now);
+}
+
+function halfOf(
+  graph: Graph,
+  { view: _, page: at, grant, ...request }: ViewCall,
+  one: Pick<CallRequest, "caller" | "passkey">,
+  now: number,
+): Run | Ask | Refuse {
   const page: PageOfCall = { ...at, person: request.caller, passkey: request.passkey };
-  const of = (one: Pick<CallRequest, "caller" | "passkey">) => {
-    const rule = evaluateRule(graph, { ...request, ...one, page }, now);
-    return grant && rule.verdict !== "refuse" ? giving(graph, one, grant, page, rule, now) : rule;
-  };
-  const theirs = of(request);
-  // A view that went meanwhile, or that never was one, may do nothing. The passkey of its person counts for its Wires.
-  const its = isView(graph.members.get(view)) ? of({ caller: view, passkey: request.passkey }) : null;
+  const rule = evaluateRule(graph, { ...request, ...one, page }, now);
+  return grant && rule.verdict !== "refuse" ? giving(graph, one, grant, page, rule, now) : rule;
+}
+
+export function evaluateViewRule(graph: Graph, call: ViewCall, now: number): Run | Ask | ViewRefuse {
+  const ownNeeds = call.requirements.filter((need) => !isOwnPage(need));
+  const theirs: Run | Ask | Refuse =
+    ownNeeds.length === 0 && call.requirements.length > 0
+      ? { verdict: "run" }
+      : halfOf(graph, { ...call, requirements: ownNeeds }, call, now);
+  // A view that went meanwhile, or that never was one, may do nothing.
+  const its = viewHalf(graph, call, now);
   if (theirs.verdict !== "refuse" && its && its.verdict !== "refuse") return both(theirs, its);
   const person = theirs.verdict === "refuse" ? theirs : null;
-  const lacking = its === null ? request.requirements : its.verdict === "refuse" ? missingOf(its, call) : [];
+  const lacking = its === null ? call.requirements : its.verdict === "refuse" ? missingOf(its, call) : [];
   return {
     verdict: "refuse",
     lacks: person === null ? "view" : lacking.length > 0 ? "both" : "person",
@@ -105,12 +122,16 @@ const unique = <T>(items: readonly T[]): T[] => [
   ...new Map(items.map((item) => [canonicalJson(item), item])).values(),
 ];
 
-/** Which of the two lacks the right. It names neither what the call is about nor a Wire: the person may not see them. */
-export const viewRefusal = ({
-  lacks,
-  passkeyHelps,
-}: Pick<ViewRefuse, "lacks" | "passkeyHelps">): Refusal => ({
+/**
+ * Which of the two lacks the right. It names the view, which is in front of the person, and neither what the call is about
+ * nor a Wire: they may not see those.
+ */
+export const viewRefusal = (
+  { lacks, passkeyHelps }: Pick<ViewRefuse, "lacks" | "passkeyHelps">,
+  view: string,
+): Refusal => ({
   reason: passkeyHelps
     ? "view-with-passkey"
     : ({ person: "only-view-can", view: "view-cannot", both: "neither-can" } as const)[lacks],
+  view,
 });

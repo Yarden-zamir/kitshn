@@ -6,56 +6,10 @@ import {
   type RoomId,
   type ViewRect,
   type ViewTiles,
-  type ViewTilesPatch,
 } from "@kitshn/core/client";
-import {
-  computePushLayout,
-  decodeLayout,
-  placeBatch,
-  toSpan,
-  type GridRect,
-  type Slot,
-} from "../rooms/grid.ts";
+import { computePushLayout, placeBatch, toSpan, type GridRect, type Slot } from "../rooms/grid.ts";
+export { patchTiles, tilesPatch } from "@kitshn/core/client";
 import { DEFAULT_WINDOW, packRoom } from "../rooms/model.ts";
-
-const PARTS = ["rooms", "slots", "windows", "display"] as const;
-
-const sameEntry = (a: object | undefined, b: object | undefined): boolean => {
-  if (a === b) return true;
-  if (a === undefined || b === undefined) return false;
-  const [one, two] = [Object.entries(a), Object.entries(b)];
-  return (
-    one.length === two.length && one.every(([key, value]) => (b as Record<string, unknown>)[key] === value)
-  );
-};
-
-/** What changes `before` into `after`. null: nothing. */
-export function tilesPatch(before: ViewTiles, after: ViewTiles): ViewTilesPatch | null {
-  const patch: Record<string, Record<string, object | null>> = {};
-  for (const part of PARTS) {
-    const [old, next]: Readonly<Record<string, object>>[] = [before[part], after[part]];
-    if (old === next) continue;
-    const changed: Record<string, object | null> = {};
-    for (const [key, value] of Object.entries(next!)) if (!sameEntry(old![key], value)) changed[key] = value;
-    for (const key of Object.keys(old!)) if (!Object.hasOwn(next!, key)) changed[key] = null;
-    if (Object.keys(changed).length > 0) patch[part] = changed;
-  }
-  return Object.keys(patch).length === 0 ? null : (patch as ViewTilesPatch);
-}
-
-/** `tiles` with `patch` on top. What no Screen can show drops out, so a view cannot store it. */
-export function patchTiles(tiles: ViewTiles, patch: ViewTilesPatch): ViewTiles {
-  const next: Record<string, unknown> = { ...tiles };
-  const good = decodeLayout({ ...patch, version: 1 });
-  for (const part of PARTS) {
-    const changes = patch[part];
-    if (changes === undefined) continue;
-    const gone = new Set(Object.keys(changes).filter((key) => changes[key] === null));
-    const kept = Object.entries(tiles[part]).filter(([key]) => !gone.has(key));
-    next[part] = { ...Object.fromEntries(kept), ...good[part] };
-  }
-  return next as unknown as ViewTiles;
-}
 
 /** The grid of a Room or of the window of a Folder, as it shows now. */
 export function roomGrid(graph: Graph, tiles: ViewTiles, roomId: RoomId) {
