@@ -147,4 +147,32 @@ describe("with a login of kitshn in the browser", () => {
     expect(page).toContain("Removes settings of 2 keys.");
     expect(page.join()).not.toMatch(/DEPLOY_KEY|FEED_TOKEN/);
   });
+
+  scenario("a request says when the code of a pull request can get keys after it", async (f) => {
+    start(
+      f,
+      { requirements: [], ops: ["secrets.list"] },
+      { requirements: [approval("jo")], ops: ["card.set_capability"] },
+    );
+    const says = async (config: JsonObject) =>
+      (await f.view("jo", (await set(f, config)).askId!))!.effects.filter(
+        (line) => !line.startsWith("Settings"),
+      );
+    const rest =
+      "Pull request previews can get each key of the card that has no setting of its own for them.";
+    expect(await says({ allowInPreviews: null })).toEqual(["Removes from the card: allowInPreviews", rest]);
+    expect(await says({ allowInPreviews: true })).toEqual([rest]);
+    expect(await says({ offlineCacheTtl: null })).toEqual(["Removes from the card: offlineCacheTtl"]);
+    expect(await says({ keys: { DEPLOY_KEY: { allowInPreviews: true } } })).toEqual([
+      "Pull request previews can get 1 key.",
+    ]);
+    expect(await says({ keys: { DEPLOY_KEY: null } })).toEqual([
+      "Removes settings of 1 key.",
+      "For 1 key, the setting of the card says whether pull request previews get them.",
+    ]);
+    expect(await says({ keys: { DEPLOY_KEY: { description: null } } })).toEqual([
+      "Removes settings of 1 key.",
+    ]);
+    expect(await says({ allowInPreviews: false })).toEqual([]);
+  });
 });
