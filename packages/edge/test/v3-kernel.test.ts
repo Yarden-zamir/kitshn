@@ -5832,7 +5832,7 @@ describe("parity routes", () => {
     expect([older.undoable, older.isLatestForRows, older.undoBlockedReason]).toEqual([
       false,
       false,
-      "A later change modified the same rows.",
+      `A later change touches the same rows, so change ${first} cannot be undone.`,
     ]);
     const newer = await detail(second);
     expect(newer.entries[0]?.after?.notes).toBe("y");
@@ -5878,8 +5878,17 @@ describe("parity routes", () => {
     ] as const) {
       const shown = await detail(id);
       expect([shown.undoable, shown.undoBlockedReason], id).toEqual([false, expect.stringContaining(why)]);
-      expect(await refusal(id), id).toContain(why);
+      expect(await refusal(id), id).toBe(shown.undoBlockedReason);
     }
+    // A reason that no code names: the Undo itself refuses, so History says so too, and nothing changed.
+    const moved = await op(object, "ana", "card.set_data", { cardId: "app", notes: "x" });
+    const movedId = String(moved.body.data?.changeId);
+    expect((await detail(movedId)).undoable).toBe(true);
+    await inDb(object, (sql) =>
+      sql.exec("CREATE TRIGGER still BEFORE UPDATE ON cards BEGIN SELECT RAISE(ABORT, 'no'); END"),
+    );
+    expect((await detail(movedId)).undoable).toBe(false);
+    expect(await inDb(object, (sql) => getCard(sql, "app")?.notes)).toBe("x");
   });
 
   it("GET /api/history: a job of the viewer on a hidden card names neither its card nor its Room", async () => {

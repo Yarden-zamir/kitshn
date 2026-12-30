@@ -4,6 +4,7 @@
 import { MAX_SMALL_BODY_BYTES } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
 import {
+  type OpError,
   BUILT_IN_ISSUE_KINDS,
   ISSUE_KIND_PATTERN,
   KITSHN_ROOM_ID,
@@ -17,8 +18,6 @@ import {
   opPatternCovers,
   parseIssueMuteKey,
   type CardIssue,
-  type CapabilityKey,
-  type CapabilityRules,
   type Card,
   type CardId,
   type Graph,
@@ -36,6 +35,7 @@ import {
   jobExecution,
   isPlaceCard,
 } from "@kitshn/core";
+import type { LocalCall } from "./operation-references.ts";
 import { evaluateRule } from "./acting.ts";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { Option, Schema } from "effect";
@@ -83,14 +83,13 @@ export interface MachineStatus {
 }
 
 export interface ParityContext {
-  readonly checkSiteFiles?: import("./workload-placement.ts").CheckSiteFiles;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly now: number;
   readonly machineStatus: (placeId: CardId) => MachineStatus;
-  /** The rules of each capability, with those of plugins, as `change.undo` reads them. */
-  readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
+  /** Why kitshn would refuse a call of this viewer now, or null (`refusalOf`). */
+  readonly refusal: (call: LocalCall) => Promise<OpError | null>;
   /** The requests of several people, as their pages show them to this viewer (`HistoryContext.requests`). */
   readonly requests?: () => HistoryContext["requests"];
 }
