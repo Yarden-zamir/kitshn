@@ -52,6 +52,8 @@ export interface Authority {
   // Only passkeyPolicyConfirmed can authorize proof or an enrollment.
   passkeyPolicyPossible?(): boolean;
   passkeyPolicyConfirmed(): boolean;
+  // A passkey login from before this time (ms) proves nothing (`passkey-trust.ts`). Missing: each one counts.
+  passkeyTrustedFrom?(): number;
 }
 export type IdentityStore = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Login = {
@@ -254,6 +256,7 @@ export class Sessions {
       reason: "another-account",
     });
     allow(this.auth.passkeyPolicyConfirmed(), { reason: "passkey-unconfirmed" });
+    allow(evidence.issued >= (this.auth.passkeyTrustedFrom?.() ?? 0), { reason: "passkey-from-before" });
     allow(
       evidence.expires > this.now() &&
         !this.signedOut(evidence.digest) &&
