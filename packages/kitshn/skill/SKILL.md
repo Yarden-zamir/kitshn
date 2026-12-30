@@ -55,7 +55,7 @@ Run `kitshn publish <path> --json` and give the person the `address`. The same p
 
 Inspect the existing recipe and workflow first. Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. For one local app with a target Card use `kitshn deploy --app <key>`. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user.
 
-**What only a person can do,** such as to buy a domain, comes as `needs`. Show its `what`, `where` and `next` to the person, then go on. `needs.call` is a call that makes yours possible. `deploy`, `address` and `share` ask for a new domain themselves. See `infrastructure`.
+**What only a person can do,** such as to buy a domain, comes as `needs`. Show its `what`, `where` and `next` to the person, then go on. `needs.call` is a call that makes yours possible. `deploy`, `address` and `share` ask for a domain themselves. See `infrastructure`.
 
 ## Share with a person
 

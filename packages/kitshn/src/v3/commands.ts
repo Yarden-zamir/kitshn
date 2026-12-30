@@ -787,7 +787,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: ["kitshn domains", "kitshn domains add app.example.com --wait-for-approval 600"],
     notes: [
       "Without a share for it, an owner is asked. Exit 3: run the same command again after the yes.",
-      "Whoever asked may use the new domain for a day. deploy, address and share ask for a missing domain by themselves.",
+      "A yes gives you every free address of the domain for a day. deploy, address and share ask for a domain by themselves.",
       "If kitshn cannot do it, such as buying a domain, it says what a person has to do and where.",
       "remove works only while nothing uses the domain.",
     ],

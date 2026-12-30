@@ -43,8 +43,8 @@ const useText = (domain: string, until: unknown) =>
     : "";
 
 /**
- * The same target, for a command that gives something an address. Where kitshn does not have the domain yet, it asks for
- * the domain and sends the same call once more. Without a wait, the command ends with the link of that request.
+ * The same target, for a command that gives something an address. Where its caller may not use the domain, it asks for
+ * that and sends the same call once more. Without a wait, the command ends with the link of that request.
  */
 export function withDomains<R extends Remote>(remote: R): R {
   const { client, io } = remote;
@@ -58,7 +58,7 @@ export function withDomains<R extends Remote>(remote: R): R {
     const added = dataOf(client, ADD, await adding.call(ADD, add.input, options));
     if (isRecord(added))
       io.err(
-        `kitshn: added the domain ${safeText(String(added["name"]))}.${useText(safeText(String(added["name"])), added["until"])}`,
+        `kitshn: ${added["state"] === "added" ? "added the domain" : "you may use"} ${safeText(String(added["name"]))}.${useText(safeText(String(added["name"])), added["until"])}`,
       );
     const { requestId: _, ...rest } = options ?? {};
     return client.call(name, input, rest);
@@ -107,7 +107,7 @@ export async function domains(
     return print(data, [
       data.state === "added"
         ? `Added ${data.name}.${useText(data.name, data.until)}`
-        : `kitshn has ${data.name} already.`,
+        : `kitshn has ${data.name} already.${useText(data.name, data.until)}`,
     ]);
   }
   if (action === "remove") {
