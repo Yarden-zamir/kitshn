@@ -15,6 +15,7 @@ import type { SessionHandlers } from "../lib/session.ts";
 import type { SessionTransport, StreamLine, StreamSource } from "../lib/stream.ts";
 import type { ActionSchedulesSource, RunAction } from "./actions.ts";
 import { demoKeySchedules } from "./demo-keys.ts";
+import type { IssueMutesSource } from "../views/health.ts";
 import type { JobsSource } from "./jobs.ts";
 
 export function demoJob<T extends Omit<JobView, "execution">>(job: T): T & JobView {
@@ -382,10 +383,18 @@ export type DemoRuns = ReadonlyMap<string, { readonly jobId: string; readonly at
 export function demoActionSchedules(
   wait: () => Promise<unknown>,
   runs: DemoRuns = new Map(),
+  mutes: Pick<IssueMutesSource, "read"> = { read: async () => ({}) },
 ): ActionSchedulesSource {
   return async (cardId) => {
+    const muted = await mutes.read();
+    const you = muted["action_failing"]
+      ? ("muted-everywhere" as const)
+      : muted[`action_failing@${cardId}`]
+        ? ("muted" as const)
+        : ("hears" as const);
     const rows = await nightlyRows(wait, cardId);
-    return rows.map((row) => {
+    return rows.map((each) => {
+      const row = { ...each, tells: { anybody: true, you } };
       const ran = runs.get(`${cardId}:${row.actionName}`);
       return ran === undefined
         ? row

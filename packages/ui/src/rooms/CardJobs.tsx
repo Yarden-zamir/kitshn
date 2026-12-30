@@ -23,6 +23,8 @@ import {
   actionsOf,
   manualActions,
   notifyText,
+  runsByItself,
+  tellsText,
   outcomeText,
   paramsOf,
   type ActionSchedule,
@@ -31,6 +33,7 @@ import {
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
+import type { IssueMutesSource } from "../views/health.ts";
 import { OutcomeNote, StandingRow, standingCall, type Outcome } from "./Standing.tsx";
 import { cardFace, cardTitle, memberName } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
@@ -59,6 +62,8 @@ export interface CardActionsProps {
   readonly schedules: ActionSchedulesSource;
   /** The reads that wait for `LookInside`. */
   readonly shut?: ReadonlySet<string>;
+  /** Mutes the pushes of the failing Actions of this card for the viewer (`action_failing`, as Health does). */
+  readonly mutes: Pick<IssueMutesSource, "mute">;
   /** Changes when a job of the card moves, so the schedules load again (a scheduled run moved them). */
   readonly refreshKey: string;
   /** A run started this Job: show its output. */
@@ -70,12 +75,7 @@ const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : url);
 
 /** An Action that needs a row of its own to say how it runs, not only a button. */
 const hasDetails = (action: CardAction) =>
-  action.http !== null ||
-  action.schedule !== null ||
-  action.trigger !== null ||
-  notifyText(action.notify) !== null ||
-  action.cwd !== null ||
-  action.secrets.length > 0;
+  action.http !== null || notifyText(action) !== null || action.cwd !== null || action.secrets.length > 0;
 
 /**
  * One button for each Action of the card that the viewer may run, and a row for each that runs on a schedule, trigger,
@@ -91,10 +91,8 @@ export function CardActions(props: CardActionsProps) {
   const all = actionsOf(card);
   const shown = manualActions(all, graph, viewer, card, now, gateOptions);
   const selected = open && selectedAction(open, card, viewer, shown);
-  const hiddenAuto = all.filter(
-    (action) => action.hidden && (action.schedule !== null || action.trigger !== null),
-  );
-  const scheduled = all.some((action) => action.schedule !== null || action.trigger !== null);
+  const hiddenAuto = all.filter((action) => action.hidden && runsByItself(action));
+  const scheduled = all.some(runsByItself);
   const rows = useLoad(
     async (call) => (scheduled && !shut ? schedules(card.id, call) : null),
     `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled} ${shut}`,
@@ -176,6 +174,17 @@ export function CardActions(props: CardActionsProps) {
   const plain = shown.filter(({ action }) => !hasDetails(action));
   const detailed = shown.filter(({ action }) => hasDetails(action));
   const views = rows.state.status === "ready" ? rows.state.data : null;
+  const tells = views?.find((view) => view.tells)?.tells;
+  const mute = async (until: "forever" | null) => {
+    setBusy("mute");
+    try {
+      await props.mutes.mute("action_failing", card.id, until);
+      rows.reload();
+    } catch (error) {
+      setOutcome({ text: error instanceof Error ? error.message : String(error), askId: null });
+    }
+    setBusy(null);
+  };
 
   return (
     <section className="card-ops" aria-label="Actions">
@@ -205,6 +214,20 @@ export function CardActions(props: CardActionsProps) {
             </li>
           ))}
         </ul>
+      )}
+      {tells && (
+        <p className="muted card-ops-hint">
+          {tellsText(tells)}{" "}
+          {(tells.you === "hears" || tells.you === "muted") && (
+            <Button
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void mute(tells.you === "muted" ? null : "forever")}
+            >
+              {tells.you === "muted" ? "Unmute" : "Mute for me"}
+            </Button>
+          )}
+        </p>
       )}
       <Blocked load={rows} what="the next runs" />
       {scheduled && rows.state.status === "failed" && !rows.locked && !rows.asks && (
@@ -254,7 +277,7 @@ function ActionDetails({
   /** The schedule row of the Action; null before it loads, or for an Action with no schedule. */
   readonly view: ActionSchedule | null;
 }) {
-  const notify = notifyText(action.notify);
+  const notify = notifyText(action);
   const ranAt = view?.lastOutcome === "started" || view?.lastOutcome === "failed" ? view.lastRunAt : null;
   const stores = action.secrets.map((storeId) => cardTitle(graph, storeId));
   return (
@@ -266,7 +289,7 @@ function ActionDetails({
               <Tag tone="info">{`${action.schedule} UTC`}</Tag>
             </span>
           )}
-          {notify !== null && <Tag tone={action.notify === "on-fail" ? "warning" : "plain"}>{notify}</Tag>}
+          {notify !== null && <Tag tone={action.notify === "never" ? "warning" : "plain"}>{notify}</Tag>}
         </span>
       )}
       {view !== null && view.nextRunAt !== null && !view.approval?.ended && (

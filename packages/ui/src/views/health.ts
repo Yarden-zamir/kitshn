@@ -64,10 +64,11 @@ import { copiesFailing, machineBehind } from "../panels/copies.ts";
 import { leftToDo } from "../panels/returned.ts";
 import type { HealthDiagnostics, InstallationRead, WaitingRun } from "../panels/source.ts";
 import type { IconName } from "../primitives/Icons.tsx";
+import { actionsOf } from "../rooms/actions.ts";
 import { configDriftOf } from "../rooms/deployments.ts";
 import { NOT_HERE, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { cardFace } from "../rooms/face.ts";
-import { alertBadge, healthText } from "../rooms/health.ts";
+import { alertBadge, alertsOf, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { missedFilesText } from "@kitshn/core/client";
@@ -106,7 +107,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   app_health: "App unhealthy",
   app_drift: "App runs with old values",
   app_missing: "App not on its new computer",
-  key_expired: "Key expired or failing",
+  key_expired: "Key expired",
   key_expiring: "Key expiring",
   wire_expiring: "Wire ending soon",
   action_failing: "Action failing",
@@ -532,20 +533,41 @@ function permissionIssues(input: HealthInput): Issue[] {
   const { graph, now } = input;
   const keys = Object.entries(input.cardAlerts).flatMap(([cardId, alerts]): Issue[] => {
     const card = graph.cards.get(cardId as CardId);
-    return card === undefined
-      ? []
-      : [
-          issue({
-            id: `keys:${cardId}`,
-            kind: alerts.expired > 0 || alerts.failing > 0 ? "key_expired" : "key_expiring",
-            when: "later",
-            icon: "key",
-            name: cardFace(card).title,
-            text: alertBadge(alerts).text,
-            cardId: card.id,
-            fix: { kind: "card", cardId: card.id },
-          }),
-        ];
+    if (card === undefined) return [];
+    const { expired, expiring, failing } = alerts;
+    const base = {
+      when: "later",
+      name: cardFace(card).title,
+      cardId: card.id,
+      fix: { kind: "card", cardId: card.id },
+    } as const;
+    return [
+      ...(expired + expiring > 0
+        ? [
+            issue({
+              ...base,
+              id: `keys:${cardId}`,
+              kind: expired > 0 ? "key_expired" : "key_expiring",
+              icon: "key",
+              text: alertBadge({ ...alerts, failing: 0 }).text,
+            }),
+          ]
+        : []),
+      ...(failing > 0
+        ? [
+            issue({
+              ...base,
+              id: `actions:${cardId}`,
+              kind: "action_failing",
+              icon: "command",
+              text:
+                failing === 1
+                  ? "An Action that runs by itself is failing."
+                  : `${failing} Actions that run by themselves are failing.`,
+            }),
+          ]
+        : []),
+    ];
   });
   const wires = [...graph.wires.values()].flatMap((wire): Issue[] => {
     if (!isActive(wire, now)) return [];
@@ -758,6 +780,15 @@ const JOB_NAME: Readonly<Record<string, string>> = {
   backup: "A backup",
 };
 
+/** The titles of the Actions of a card that are failing. */
+function failingTitles({ graph, cardAlerts }: HealthInput, cardId: string): string[] {
+  const card = graph.cards.get(cardId as CardId);
+  const names = alertsOf(cardAlerts, cardId)?.actions ?? [];
+  return card === undefined
+    ? []
+    : actionsOf(card).flatMap(({ name, title }) => (names.includes(name) ? [title] : []));
+}
+
 function actionIssues(input: HealthInput): Issue[] {
   const { graph } = input;
   /** The newest failure of each card and kind: one broken Action is one issue, however often it ran. */
@@ -767,6 +798,10 @@ function actionIssues(input: HealthInput): Issue[] {
     .flatMap((item): Issue[] => {
       if (item.kind !== "job" || item.cardId === null) return [];
       const { job } = item;
+      // Another issue of the card names the Actions that are failing already.
+      const byItself = job.kind === "action" && (job.execution?.origin ?? "request") !== "request";
+      if (byItself && failingTitles(input, item.cardId).some((name) => job.summary?.includes(`: ${name}`)))
+        return [];
       const what = JOB_NAME[job.kind];
       const key = `${item.cardId} ${job.kind}`;
       if (what === undefined || seen.has(key)) return [];

@@ -128,13 +128,13 @@ export function cardAlertsOf(
   cards: readonly Card[],
   now: number,
 ): Readonly<Record<string, CardAlerts>> {
-  const failing = new Map(
+  const failing = Map.groupBy(
     sql
-      .exec<{ card_id: string; n: number }>(
-        "SELECT card_id, COUNT(*) AS n FROM action_schedules WHERE last_status = 'failing' GROUP BY card_id",
+      .exec<{ card_id: string; action_name: string }>(
+        "SELECT card_id, action_name FROM action_schedules WHERE last_status = 'failing'",
       )
-      .toArray()
-      .map((row) => [row.card_id, row.n]),
+      .toArray(),
+    (row) => row.card_id,
   );
   const result: Record<string, CardAlerts> = {};
   for (const card of cards) {
@@ -159,8 +159,14 @@ export function cardAlertsOf(
         else if (status === "expired") expired += 1;
       }
     }
-    const fails = failing.get(card.id) ?? 0;
-    if (expiring + expired + fails > 0) result[card.id] = { expiring, expired, failing: fails };
+    const actions = (failing.get(card.id) ?? []).map((row) => row.action_name);
+    if (expiring + expired + actions.length > 0)
+      result[card.id] = {
+        expiring,
+        expired,
+        failing: actions.length,
+        ...(actions.length > 0 ? { actions } : {}),
+      };
   }
   return result;
 }

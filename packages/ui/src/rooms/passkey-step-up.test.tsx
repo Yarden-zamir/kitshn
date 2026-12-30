@@ -186,6 +186,7 @@ describe("the card panel", () => {
       <CardOps
         card={card}
         source={httpAppOps}
+        mutes={{ mute: async () => {} }}
         // The output of the Job stays closed here: only its Pass matters.
         jobs={{ ...httpJobs, sessions: { thumbprint: async () => "key-1", open: () => () => {} } }}
         runAction={httpRunAction}
