@@ -1,5 +1,5 @@
 // The four views of the Rooms app (docs/v3/pillars.md, "Make ordinary tasks ordinary"): each answers one question
-// about the same cards, Members and jobs. The Map stays the home; the address keeps the open view (`#activity`), so a
+// about the same cards, Members and jobs. `map` is the home: the Rooms, as the Map or in another view (map-views/); the address keeps the open view (`#activity`), so a
 // link or a reload lands on it.
 import { REQUEST_ID, type AskId, type CardId } from "@kitshn/core/client";
 import type { IconName } from "../primitives/Icons.tsx";

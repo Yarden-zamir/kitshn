@@ -1,7 +1,7 @@
 // The UI preferences of this browser: global defaults that each card's display settings can override. They live in
 // `localStorage`, so the Settings panel and the map read and write the same key.
-import { isRecord } from "@kitshn/core/client";
-import { useSyncExternalStore } from "react";
+import { isRecord, type ViewSettings } from "@kitshn/core/client";
+import { createContext, use, useSyncExternalStore } from "react";
 
 export const PAN_MODES = ["select", "hand"] as const;
 export type PanMode = (typeof PAN_MODES)[number];
@@ -12,7 +12,11 @@ export type OverviewZoom = (typeof OVERVIEW_ZOOM_OPTIONS)[number];
 export const LIVE_PREVIEW_ZOOM_OPTIONS = [0, 0.65, 0.85, 1] as const;
 export type LivePreviewZoom = (typeof LIVE_PREVIEW_ZOOM_OPTIONS)[number];
 
-export interface UiPrefs {
+export interface UiPrefs extends ViewSettings {
+  /** The view of the Rooms: `map`, `list` or the ID of a card that brings one. null: the List on a phone, else the Map. */
+  readonly roomsView: string | null;
+  /** Somebody closed the hint of the switch, or used it. */
+  readonly knowsViews: boolean;
   /** Card tiles show the favicon of their site in place of the type icon. */
   readonly favicons: boolean;
   /** Large card tiles show a live frame of their site. */
@@ -34,6 +38,8 @@ export interface UiPrefs {
 
 export const UI_PREFS_KEY = "kitshn.ui.prefs";
 export const DEFAULT_UI_PREFS: UiPrefs = {
+  roomsView: null,
+  knowsViews: false,
   favicons: true,
   livePreviews: true,
   tooltips: true,
@@ -68,6 +74,8 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   }
   if (!isRecord(value)) return DEFAULT_UI_PREFS;
   return {
+    roomsView: typeof value.roomsView === "string" ? value.roomsView : null,
+    knowsViews: flag(value.knowsViews, DEFAULT_UI_PREFS.knowsViews),
     favicons: flag(value.favicons, DEFAULT_UI_PREFS.favicons),
     livePreviews: flag(value.livePreviews, DEFAULT_UI_PREFS.livePreviews),
     tooltips: flag(value.tooltips, DEFAULT_UI_PREFS.tooltips),
@@ -133,6 +141,14 @@ function subscribe(onChange: () => void) {
 function snapshot(): UiPrefs {
   return subscribers === 0 ? refreshCache() : cached.prefs;
 }
+
+/** The preferences that a view got with its state. null: outside a view, the ones of this browser. */
+export const TilePrefs = createContext<ViewSettings | null>(null);
+/** The preferences for a tile or a mark, which stands in a view and in the panels. */
+export const useTilePrefs = (): ViewSettings => {
+  const own = useUiPrefs();
+  return use(TilePrefs) ?? own;
+};
 
 /** The preferences, live: a change in this tab (`writeUiPrefs`) or in another tab renders again. */
 export const useUiPrefs = (): UiPrefs => useSyncExternalStore(subscribe, snapshot, () => DEFAULT_UI_PREFS);

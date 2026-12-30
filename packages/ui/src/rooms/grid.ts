@@ -1,7 +1,7 @@
 // The pure logical grid of the Rooms map, adapted from the kitshn 2 launcher grid. Every hit test runs on
 // logical cells, not on DOM boxes, so CSS transitions never make a drop target jitter. The `ui_layout` body
 // is visual only: security never reads it (docs/v3/pillars.md section 6).
-import { isRecord } from "@kitshn/core/client";
+import { isRecord, type ViewShow, type ViewTiles } from "@kitshn/core/client";
 
 export const CELL_W = 112;
 export const CELL_H = 88;
@@ -413,40 +413,21 @@ export function mobileSnapView(box: Box, viewportWidth: number, top = 12): View 
 
 // --- ui_layout -------------------------------------------------------------------------------------------
 
-export interface RoomPlace {
-  readonly x: number;
-  readonly y: number;
-  readonly cols: number;
-}
-export interface WindowPlace {
-  readonly x: number;
-  readonly y: number;
-  readonly cols: number;
-  readonly rows: number;
-}
+export type RoomPlace = ViewTiles["rooms"][string];
+export type WindowPlace = ViewTiles["windows"][string];
 
 /** `auto` follows the global preference and the size of the tile; `on` and `off` override both. */
-export const SHOW_MODES = ["auto", "on", "off"] as const;
-export type ShowMode = (typeof SHOW_MODES)[number];
+export const SHOW_MODES = ["auto", "on", "off"] as const satisfies readonly ViewShow[];
+export type ShowMode = ViewShow;
 
 /** How one card tile shows its site. Visual only, like the rest of `ui_layout`. A missing field means `auto`. */
-export interface CardDisplay {
-  readonly livePreview?: ShowMode;
-  readonly showAddress?: boolean;
-  readonly showDescription?: ShowMode;
-}
+export type CardDisplay = ViewTiles["display"][string];
 
 /**
  * The `ui_layout` body: canvas positions and card display settings. Slot and display keys are core `targetKey`s
  * (`card:<id>`, `room:<id>`).
  */
-export interface Layout {
-  readonly version: 1;
-  readonly rooms: Readonly<Record<string, RoomPlace>>;
-  readonly slots: Readonly<Record<string, Slot>>;
-  readonly windows: Readonly<Record<string, WindowPlace>>;
-  readonly display: Readonly<Record<string, CardDisplay>>;
-}
+export type Layout = ViewTiles;
 
 export const EMPTY_LAYOUT: Layout = { version: 1, rooms: {}, slots: {}, windows: {}, display: {} };
 

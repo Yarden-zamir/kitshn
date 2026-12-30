@@ -1,6 +1,6 @@
 // What runs on a card right now: kernel jobs from `job.updated` (deploy, backup, exec) and the uploads of this tab.
 // A card shows it as a text badge with a status color, never as an animation.
-import { ACTIVE_JOB_STATES, type CardId } from "@kitshn/core/client";
+import { ACTIVE_JOB_STATES, type CardId, type ViewActivity } from "@kitshn/core/client";
 import type { TagTone } from "../primitives/Tag.tsx";
 import type { LiveEvent } from "./source.ts";
 
@@ -9,15 +9,7 @@ const ACTIVE_STATES: readonly string[] = ACTIVE_JOB_STATES;
 /** A succeeded job or upload keeps its badge this long, so the end shows. */
 export const DONE_SHOWN_MS = 6000;
 
-export interface Activity {
-  readonly id: string;
-  readonly cardId: CardId | null;
-  /** `deploy`, `backup`, `exec.run`, `upload`, or null when the event does not name it. */
-  readonly kind: string | null;
-  readonly state: string;
-  /** One line of progress, or the reason of a failure. */
-  readonly text: string | null;
-}
+export type Activity = ViewActivity;
 
 type JobEvent = Extract<LiveEvent, { type: "job.updated" }>;
 

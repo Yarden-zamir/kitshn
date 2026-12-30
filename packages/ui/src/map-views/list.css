@@ -1,0 +1,768 @@
+/* The List (ListView.tsx): Rooms under each other on a phone (`stacked`), side by side where there is room (`columns`). */
+.list-view {
+  /* The stickers of the Map size themselves with it. */
+  --text-min: 11px;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(var(--dots) 1.2px, transparent 1.2px) var(--canvas);
+  background-size: 18px 18px;
+}
+.view-frame {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+/* Framed like the Map, Activity and Health. A phone needs the width. */
+.list-view.columns {
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  overflow: clip;
+}
+/* A view that says where the sharing panel goes gets it there (`placeShare` in frame.tsx). */
+.view-frame > .matrix:not([data-placed]) {
+  top: 12px;
+  right: 12px;
+}
+.list-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  & .grow {
+    flex: 1;
+  }
+}
+.columns .list-tools {
+  padding: 8px 16px 6px;
+}
+.list-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-inline-start: -6px;
+  padding: 0 6px;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+  & .icon {
+    width: 0.7rem;
+    height: 0.7rem;
+  }
+  &:hover {
+    color: var(--ink);
+  }
+}
+.list-jump-item {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 11rem;
+  & .list-count {
+    margin-inline-start: auto;
+    padding-inline-start: 16px;
+  }
+}
+.list-rooms {
+  /* The hidden texts for screen readers stay inside. Without it they make the page itself scroll. */
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.stacked .list-rooms {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 0 12px calc(max(96px, var(--covered-bottom) + 12px) + env(safe-area-inset-bottom));
+}
+.columns .list-rooms {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  padding: 2px calc(16px + var(--covered-right)) 14px 16px;
+  scroll-padding-inline: 16px;
+}
+
+/* --- a Room --- */
+.list-section {
+  --rc: var(--stone);
+  --room: color-mix(in srgb, var(--rc) 14%, var(--surface));
+}
+.stacked .list-section {
+  margin-bottom: 14px;
+}
+.columns .list-section {
+  flex: 0 0 292px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  background: var(--room);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  &.private {
+    background: var(--canvas);
+    border-style: dashed;
+  }
+  &.folded {
+    flex-basis: 48px;
+    align-self: stretch;
+  }
+  &.over {
+    background: var(--tint);
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+}
+/* A short Room takes a drop on its whole height. */
+.columns.dragging .list-section {
+  align-self: stretch;
+}
+/* All Rooms folded: a compact list of them, and no row of empty strips. */
+.compact .list-rooms {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  align-content: start;
+  gap: 10px;
+  overflow: hidden auto;
+}
+.compact .list-section.folded {
+  align-self: start;
+}
+.list-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  & :is(h2, h3) {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font: inherit;
+  }
+  & [data-stop] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 4px;
+    font: inherit;
+    font-weight: 800;
+    font-size: 1rem;
+    letter-spacing: -0.02em;
+    text-align: start;
+    color: var(--ink);
+    background: none;
+    border: 0;
+    border-radius: var(--r-ctl);
+    cursor: pointer;
+    & > .icon {
+      flex: none;
+      width: 0.95rem;
+      height: 0.95rem;
+    }
+    & > .icon:first-child {
+      width: 0.8rem;
+      height: 0.8rem;
+      transition: transform 150ms var(--spring);
+    }
+    &[aria-expanded="false"] > .icon:first-child {
+      transform: rotate(-90deg);
+    }
+  }
+  &.folder [data-stop] {
+    font-weight: 700;
+    font-size: 0.9rem;
+  }
+}
+/* The name of the Room stays on top of its cards. It reaches over the shadow of the cards on both sides. */
+.stacked .list-section > .list-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: 0 -12px 8px;
+  padding: 0 12px;
+  background: var(--room);
+  border-block: var(--bw) solid var(--hairline);
+}
+.stacked .private > .list-head {
+  background: var(--canvas);
+  border-block-style: dashed;
+}
+.stacked .folded {
+  margin-bottom: 0;
+  & > .list-head {
+    margin-bottom: 0;
+    border-top: 0;
+  }
+}
+.columns .list-section > .list-head {
+  flex: none;
+  padding: 3px 6px;
+}
+.list-room {
+  min-width: 0;
+}
+.list-color {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  background: var(--rc);
+  border: var(--bw) solid var(--border);
+  border-radius: 3px;
+}
+.list-count {
+  font: 400 0.75rem var(--mono);
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.list-sums {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-inline-start: auto;
+  font: 600 0.75rem var(--mono);
+  letter-spacing: 0;
+  & > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+}
+.btn.list-more {
+  flex: none;
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+.columns:not(.compact) .folded > .list-head {
+  flex: 1;
+  flex-direction: column;
+  padding: 6px 0;
+  & h2 {
+    flex: 1;
+    min-height: 0;
+  }
+  & [data-stop] {
+    writing-mode: vertical-rl;
+    height: 100%;
+    justify-content: flex-start;
+  }
+  & .list-sums {
+    flex-direction: row;
+  }
+  & .list-waits {
+    display: none;
+  }
+  & .list-more {
+    display: none;
+  }
+}
+.columns .list-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 2px 9px 10px;
+}
+
+/* --- a Folder --- */
+.list-folder {
+  margin-bottom: 9px;
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-card);
+  background: color-mix(in srgb, var(--rc) 9%, var(--surface));
+  & > .list-head {
+    padding-inline: 6px;
+  }
+  & > .list-empty {
+    padding: 4px 10px 10px;
+  }
+  &.over {
+    background: var(--tint);
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+}
+
+/* --- cards --- */
+.list-section ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.stacked .list-section ul {
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.list-section .list-folder > ul {
+  margin: 0 7px 8px 6px;
+}
+.list-folder > .list-all {
+  margin: 0 7px 8px 6px;
+  width: calc(100% - 13px);
+}
+.columns .list-section ul {
+  display: grid;
+  gap: 8px;
+}
+.list-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.stacked .list-card + .list-card {
+  border-top: var(--bw) solid var(--hairline);
+}
+.columns .list-card {
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.list-card.picked {
+  background: var(--tint);
+}
+.columns .list-card:is(.picked, .open) {
+  box-shadow: 0 0 0 2.5px var(--accent);
+}
+.stacked .list-card.open {
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+.list-card.lifted {
+  opacity: 0.4;
+}
+/* The lift and the press of a tile of the Map. */
+@media (hover: hover) {
+  .columns .list-card:not(.coming) {
+    transition:
+      transform 150ms var(--spring),
+      box-shadow 150ms var(--spring);
+  }
+  .columns:not(.dragging) .list-card:not(.coming, .picked, .open):hover {
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0 0 var(--shadow-ink);
+  }
+  .columns .list-card:not(.coming):active {
+    transform: translate(1px, 1px);
+    box-shadow: none;
+  }
+}
+.list-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 58px;
+  padding: 8px 10px;
+  font: inherit;
+  text-align: start;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--r-card);
+  cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-touch-callout: none;
+  & > .icon {
+    flex: none;
+    width: 0.85rem;
+    height: 0.85rem;
+    color: var(--muted);
+  }
+}
+.columns .list-row {
+  min-height: 52px;
+  padding: 7px 9px;
+}
+.list-view :is([data-stop], .list-waits, .list-jump):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 5px var(--focus);
+}
+.list-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  overflow: hidden;
+  font-size: 1.1rem;
+  color: #19191b;
+  background: color-mix(in srgb, var(--rc, var(--stone)) 55%, #fff);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  & > .icon {
+    width: 1.1rem;
+    height: 1.1rem;
+  }
+  & img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  &[data-color="yellow"] {
+    background: var(--accent);
+  }
+  &[data-color="green"] {
+    background: var(--green);
+  }
+  &[data-color="blue"] {
+    background: var(--info);
+  }
+  &[data-color="pink"] {
+    background: var(--pink);
+  }
+}
+.list-check {
+  border-color: var(--muted);
+  background: var(--surface);
+  &.on {
+    background: var(--accent);
+  }
+}
+.alone .list-icon:not(.list-check) {
+  filter: grayscale(1);
+}
+.list-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.list-name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  & mark {
+    color: var(--accent-fg);
+    background: var(--accent);
+    border-radius: 2px;
+  }
+}
+.list-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+  &.loud {
+    font-weight: 700;
+    color: var(--ink);
+  }
+}
+/* What to fix now is read to its end, also in a narrow column. */
+.columns .list-line.loud .clip {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+.list-led {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  [data-theme="dark"] & {
+    border-color: var(--muted);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) & {
+      border-color: var(--muted);
+    }
+  }
+  &.ok {
+    background: var(--green);
+  }
+  &.attention {
+    background: var(--warning);
+  }
+  &.problem {
+    background: var(--coral);
+  }
+}
+.list-run {
+  flex: none;
+  max-width: 40%;
+  padding: 1px 5px;
+  overflow: hidden;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent-fg);
+  background: var(--info);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  &.done {
+    background: var(--green);
+  }
+  &.failed {
+    background: var(--coral);
+  }
+}
+.btn.list-main {
+  flex: none;
+  margin-inline-end: 8px;
+  box-shadow: none;
+}
+.stacked .btn.list-main {
+  width: 44px;
+  height: 44px;
+  border-color: var(--hairline);
+}
+@media (hover: hover) {
+  /* It takes no width until it shows, so the line under the name keeps the room, and then it covers nothing. It stays in
+     the page, so a screen reader finds it. */
+  .columns .list-card:not(:hover, :focus-within) .btn.list-main {
+    width: 0;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    opacity: 0;
+  }
+  .stacked .list-row:hover {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+}
+.list-card.coming {
+  & .list-icon {
+    border-style: dashed;
+    opacity: 0.6;
+  }
+  & .list-name {
+    color: var(--muted);
+  }
+}
+.columns .list-card.coming {
+  background: none;
+  border-style: dashed;
+  box-shadow: none;
+}
+/* The sticker of something that waits. It is as large as a finger, and draws small. */
+.list-waits {
+  flex: none;
+  display: grid;
+  place-items: center;
+  max-width: 50%;
+  min-height: 44px;
+  padding: 0 9px 0 4px;
+  font: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--r-ctl);
+  & .pending-sticker {
+    max-width: 100%;
+    padding: 1px 5px;
+    line-height: 1.5;
+  }
+}
+button.list-waits {
+  cursor: pointer;
+}
+span.list-waits .pending-sticker {
+  cursor: default;
+}
+.list-all {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 8px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink);
+  background: none;
+  border: var(--bw) dashed var(--hairline);
+  border-radius: var(--r-card);
+  cursor: pointer;
+  &:hover {
+    border-color: var(--border);
+  }
+}
+.list-empty {
+  margin: 0;
+  padding: 10px 6px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.stacked .list-section > .list-body > .list-empty {
+  border: var(--bw) dashed var(--hairline);
+  border-radius: var(--r-card);
+  padding: 14px;
+}
+.list-none {
+  flex: 1;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 48px 16px;
+  text-align: center;
+}
+
+/* --- selection and drag --- */
+.list-bar {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+  & strong {
+    flex: 1;
+    text-align: center;
+    white-space: nowrap;
+  }
+  & small {
+    display: block;
+    white-space: normal;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  & .btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+.columns .list-bar {
+  inset-inline: auto;
+  left: 50%;
+  translate: -50% 0;
+  width: min(34rem, calc(100% - 32px));
+}
+@media (pointer: coarse) {
+  .list-tools .btn,
+  .list-jump {
+    min-height: 44px;
+  }
+  .list-head .btn.icon.list-more {
+    width: 44px;
+    height: 44px;
+  }
+}
+body:has(.list-bar) {
+  --toast-bottom: calc(84px + env(safe-area-inset-bottom));
+}
+.list-ghost {
+  position: fixed;
+  z-index: 80;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  pointer-events: none;
+}
+.list-ghost-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 260px;
+  min-height: 52px;
+  padding: 7px 9px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-up);
+  transform-origin: 0 0;
+  &.many {
+    box-shadow:
+      4px 4px 0 0 var(--surface),
+      4px 4px 0 1.5px var(--border),
+      8px 8px 0 0 var(--surface),
+      8px 8px 0 1.5px var(--border);
+  }
+}
+.dragging * {
+  cursor: grabbing !important;
+}
+.view-home .view-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  & .icon {
+    width: 0.65rem;
+    height: 0.65rem;
+  }
+}
+.view-menu .create-item {
+  width: 100%;
+}
+/* The hint of the switch, once on each device. A row of its own under the topbar, so it covers nothing. */
+.view-hint {
+  position: relative;
+  flex: none;
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  margin: 12px 12px 4px;
+  padding: 6px 6px 6px 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: var(--bw) solid #19191b;
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+  & .view-hint-text {
+    min-height: 32px;
+    padding: 0;
+    font: inherit;
+    text-align: start;
+    color: inherit;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+  /* It points at the first tab. */
+  &::before {
+    content: "";
+    position: absolute;
+    top: -8px;
+    left: 26px;
+    width: 12px;
+    height: 12px;
+    background: inherit;
+    border: inherit;
+    border-right: 0;
+    border-bottom: 0;
+    rotate: 45deg;
+  }
+}
+.view-menu .create-item .icon:last-child:not(:first-child) {
+  margin-inline-start: auto;
+}

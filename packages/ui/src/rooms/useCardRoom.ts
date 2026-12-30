@@ -6,7 +6,13 @@ import { kernelGate } from "./impact.ts";
 import { PRIVATE_ROOM_ID, mapRooms } from "./model.ts";
 import type { RoomsSnapshot } from "./source.ts";
 
-export function useCardRoom(graph: Graph, snapshot: RoomsSnapshot, now: number) {
+/** `wanted`: the Room whose menu opened the dialog. */
+export function useCardRoom(
+  graph: Graph,
+  snapshot: RoomsSnapshot,
+  now: number,
+  wanted: RoomId | null = null,
+) {
   const rooms = mapRooms(graph);
   // Default only to a Room with visible authority. Private cannot be chosen implicitly on a partial denial.
   const gateFor = (targetRoomId: RoomId, complete = true) =>
@@ -20,7 +26,7 @@ export function useCardRoom(graph: Graph, snapshot: RoomsSnapshot, now: number) 
       now,
       { complete, requireVisibleWire: true, pauseMode: snapshot.pauseMode },
     );
-  const [selected, setRoomId] = useState<RoomId | null>(null);
+  const [selected, setRoomId] = useState<RoomId | null>(wanted);
   const [defaultRoom] = useState<RoomId>(() => {
     // Prefer Private whenever the viewer can create there (including behind a passkey or Ask) so an owner never
     // accidentally drops a new card into a shared Room.

@@ -119,12 +119,24 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 
 ## 4. Mobile & `/ask/<askId>` Rules
 
-- **Map on mobile:** Top-aligned room-snap with thumb-reachable controls.
+- **Map on mobile:** Top-aligned room-snap with thumb-reachable controls. A phone opens the List first (`isPhoneDevice`, by the kind of device and not by the width). A computer opens the Map.
 - **Standalone approval** keeps `ask.html` separate from the map and `effect`, including lazy imports. Render the Worker's review and access changes directly. The embedded Inbox uses the map's pending queue and socket. An answer stays pending until confirmed. Show which grants remain after revocation.
 - **One decision screen:** every request, on the page, in the Inbox, on the map and in the desktop tray, goes through `Decision.tsx`. A new kind supplies its sentence, pills and lines, never its own buttons. `consequences.ts` puts each line that the Worker marks `final`, `public` or `decides` in `musts`, where it never folds, does not depend on the title and Approve waits for it. A `detail` line stands in Details only. Never derive a meaning from the text of a line. If a meaning is missing, add it to `after` of the operation, and for an input to `shows`. Keep the lifetime of the access (a pill) apart from the lifetime of the approval (the bar). Buttons that replace others rest first. Add a sample to `demo-kinds.ts`, `demo-calls.ts` (checked against the Worker by `ask-demo.test.ts`) or `demo-requests.ts` and its id to `scripts/overflow.ts`, which proves the first screen at 390×844 and 1280×800.
 - **Check cold loads** after a production UI build with `pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts`. The Playwright check includes vendor chunks, styles, data and the socket. It measures time to read the effects and make a decision and checks completion on constrained mobile and desktop. Keep map-only helpers and styles in the map.
 
-## 5. Map Rules
+## 5. Views of the Rooms
+
+- **Every view knows only the contract:** `ViewProps` of `packages/core/src/view-contract.ts`, so `state` in and `ask` out, all of it plain data that `structuredClone` takes. The Map (`src/rooms/RoomsMap.tsx`) and the List (`src/map-views`) are views like the one that a card brings, and neither imports from the other. No request, field or check names a view.
+- **What acts lives in the frame** (`map-views/frame.tsx`): menus, dialogs, moves, sharing, drops from outside, passkeys and Undo. If a view needs more, add a field or a request to the contract, and every view has it. A request gets its name in `VIEW_REQUESTS`, or it does not compile.
+- **The frame checks at the moment of the change** (`refusalOf` in `map-views/rights.ts`), also for what somebody chooses in a menu or a dialog. Such a choice is a request too, so send it through `ask`. `cutFor` in `map-views/cut.ts` is the one place that decides what a view may read.
+- **A tile that a view shares with the panels reads the state of the view** (`Given` in `map-views/given.tsx`). A context of the page or `useUiPrefs` inside a view goes around the contract.
+- **The lens and the commands of the page** (Fit, Arrange) go to the open view, which says what it `knows`. For a view that does not know one, the page says so. It never opens another view for it.
+- **One source for how a card is:** `state.ts` takes the level and the words from Health. Red means "Fix now", orange means "Can wait". No dot where nothing watches the card. A `line` never names another card or a person.
+- **Scroll inside the view only** (`reveal` in `ListView.tsx`). `scrollIntoView` also moves the page and pushes the topbar off a phone.
+- **Check the List** with `pnpm --filter @kitshn/ui overflow --only list`. The Map checks set `roomsView: "map"`, because a phone shows the List first.
+- **A message about a change carries its own Undo** (`undoable` in `store.ts`) and leaves after ten seconds. A refusal stays until somebody closes it.
+
+## 6. Map Rules
 
 - **Map text shows at 11 px or more on the screen at every zoom.** Set each font size in `.world` as `max(<size>, var(--text-min))`. `rooms/lod.ts` holds the fixed zoom steps. `[data-lod~="3"]` in `rooms.css` applies at step 3 and further out. A tile drops its address first, then its status text, then its tags, and the LED takes the color of the most severe tag. Room titles always stay text. Run `pnpm --filter @kitshn/ui overflow --only map` after a change to a tile: it zooms out over both demo maps and checks text sizes and overlaps.
 - **Never remove Overview mode. The owner decided on it.** Below the zoom of the setting "Overview mode below", names of cards turn into lines. Restyle the lines if that helps. Keep one line for each word, where the word stood, so nothing moves at the threshold. Size the inside of a tile with `--tile-text` and `[data-tile-lod~="N"]`, which stop at the step of the threshold. Keep the name in the accessibility tree and show it on hover and keyboard focus. On a phone, lines also need a zoom further out than its view of the Room that the pager names (`phoneOverviewBelow`), because it shows a big Room at a small zoom.
@@ -137,12 +149,12 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 - **Drag motion is spring physics:** a dragged card, Folder or Room moves and tilts through `rooms/physics.ts`, which writes `transform` (`.ghost.lift`, `.ghost-stack`) and `--tilt` (`.room.moving`) on animation frames. Never set those from JSX, or give them a CSS transition or keyframes: React would overwrite the frame loop and CSS would lag behind it.
 - **Show pending changes.** Use a `PendingAction` for a move, creation, deletion, rename, placement or access change. Keep the ghost, mark or connector until the Worker confirms the change. A cancelled passkey must leave the original map in place.
 - **Create a Room or Folder in one command.** Send the cards, source Rooms and Wire changes through `organize.createRoomAndMove`. Keep one request ID across retries. Leave permission checks, commit and Undo to the Worker.
-- **A drop saves its slot only once its move lands, against the room as it shows then:** a card or Folder dropped in another Room saves the layout in `onLanded` / `onCommit` through `rebaseSlot` (`rooms/drop.ts`) on the grids of the last render, never the grids captured at the drop.
+- **A drop saves its slot only once its move lands, against the room as it shows then:** a card or Folder dropped in another Room sends its slots with the request, and the frame saves them once the move landed (`landTiles` in `map-views/tiles.ts`) on the places of the last render, never those captured at the drop.
 - **No state sync in effects of `useRooms`:** an effect that calls `setActions` (or any setter) whenever the snapshot changes made the join test of `controls.test.tsx` (fake `setTimeout`) hang and ran the worker out of memory. Update derived state where the snapshot loads (`pruneLanded` in `rooms/store.ts`).
-- **Portaled overlays & map drag handlers:** React drag events bubble through portals to ancestor map handlers (`RoomsMap`), and `elementsFromPoint` sees through open menus and dialogs. Guard map-level drop/drag handlers with `event.target instanceof Node && event.currentTarget.contains(event.target)`.
+- **Portaled overlays & map drag handlers:** React drag events bubble through portals to the handlers of the frame (`outside-drop.tsx`), and `elementsFromPoint` sees through open menus and dialogs. Guard map-level drop/drag handlers with `event.target instanceof Node && event.currentTarget.contains(event.target)`.
 - **Drafts and reloads:** An open tab reloads itself for a new version (`src/lib/reload.ts`). Every reason to reload goes through that file and shows in `ReloadPrompt`. A form outside a `Dialog`, an upload or a running batch calls `useDraftHold(draft, saved)`, `useHold(active)` or `holdWhile(promise)`, so the reload waits. A read that a timer or a live event starts goes through `whenVisible` (`src/lib/visible.ts`), so a hidden tab requests nothing.
 
-## 6. Done Checklist
+## 7. Done Checklist
 
 - [ ] Strict radius grammar respected (`12px` / `8px` / `5px` / `4px`; `50%` only for LEDs & resize knobs).
 - [ ] Zero native `title` tooltips, `<select>`, or unstyled form controls.

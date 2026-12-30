@@ -282,13 +282,17 @@ export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number 
 const topOrder = (a: Room, b: Room) =>
   Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b);
 
-const topRooms = (graph: Graph): Room[] =>
+export const topRooms = (graph: Graph): Room[] =>
   mapRooms(graph)
     .filter((room) => room.parentRoomId === null)
     .sort(topOrder);
 
+/** Every Room with its Folders after it, in the order that each view and each list of Rooms has. */
+export const orderedRooms = (graph: Graph): Room[] =>
+  topRooms(graph).flatMap((room) => [room, ...foldersOf(graph, room.id).sort(byName)]);
+
 /** The accent of each top-level Room, in turn. Private has none: it stays flush. */
-const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
+export const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 
 const colorCache = new WeakMap<Graph, ReadonlyMap<RoomId, string>>();
 
@@ -567,16 +571,24 @@ export const reachedRooms = (graph: Graph, highlight: Highlight): number => {
   return rooms.size;
 };
 
-/** The cards whose title, kind or address holds `query`. */
+/** The Rooms and Folders whose name holds `query`, all their cards, and the cards whose title, kind or address holds it. */
 export function searchReach(graph: Graph, query: string): Highlight {
   const needle = query.trim().toLowerCase();
   const cards = new Map<CardId, null>();
+  /** The Rooms and Folders that the name finds: each shows all its cards. */
+  const named = new Set<RoomId>();
+  for (const room of mapRooms(graph)) if (room.name.toLowerCase().includes(needle)) named.add(room.id);
   for (const card of graph.cards.values()) {
     const face = cardFace(card);
+    const parent = graph.rooms.get(card.roomId)?.parentRoomId;
+    if (named.has(card.roomId) || (parent != null && named.has(parent))) {
+      cards.set(card.id, null);
+      continue;
+    }
     if ([face.title, cardLook(card), face.address ?? ""].some((part) => part.toLowerCase().includes(needle)))
       cards.set(card.id, null);
   }
-  return { label: query, cards, rooms: new Set() };
+  return { label: query, cards, rooms: named };
 }
 
 /** Whether a room box takes part in a highlight: it is reached itself, or holds a reached card. */

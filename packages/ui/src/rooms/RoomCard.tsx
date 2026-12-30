@@ -2,7 +2,16 @@ import { usePlacementWarning, placementWarning, Placements } from "./placement.t
 import { useNoFile, useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
 import { cardLook, isMachineCard, ownWorkloadIngress } from "@kitshn/core/client";
-import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
+import type {
+  Card,
+  CardAlerts,
+  CardHealth,
+  CardId,
+  Level,
+  Room,
+  RoomId,
+  ViewMove,
+} from "@kitshn/core/client";
 import {
   memo,
   useContext,
@@ -11,12 +20,13 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { useUiPrefs } from "../lib/prefs.ts";
+import { useTilePrefs } from "../lib/prefs.ts";
 import { cx } from "../primitives/cx.ts";
 import { DOT_TEXT, Dot } from "../primitives/Dot.tsx";
 import { CardMark, SiteCardMark } from "./CardMark.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import type { MenuAnchor } from "../primitives/Menu.tsx";
+import { MoveSticker } from "../primitives/MoveSticker.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { activityLabel, activityTone, type Activity } from "./activity.ts";
@@ -38,7 +48,7 @@ import { HEALTH_BADGES, alertBadge, effectiveStatus, healthText } from "./health
 import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import { markText, markWords, type PendingMark } from "./pending-actions.ts";
-import type { FlightMove, PendingMove } from "./pending-moves.ts";
+import type { FlightMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
@@ -72,7 +82,7 @@ interface TileProps {
    * A move of this card or Folder waits for an approval, or for the Worker (a move of this tab under way): it shows
    * dimmed where it still is, with a sticker.
    */
-  readonly pendingMove?: PendingMove | FlightMove | undefined;
+  readonly pendingMove?: ViewMove | FlightMove | undefined;
   /** A click on the pending sticker: opens the dialog of the move. */
   readonly onOpenMove?: OpenMove | undefined;
   /** A change of this tab to this card or Folder waits for the Worker (a delete, a rename, an access change). */
@@ -119,7 +129,7 @@ export const wirePill = (
   );
 
 /** `Pending move to Home lab (asks dana)`: the tooltip and the accessible name of the pending sticker. */
-export const pendingText = (move: PendingMove | FlightMove): string =>
+export const pendingText = (move: ViewMove | FlightMove): string =>
   "flight" in move
     ? `Moving to ${move.to.name}${move.flight.passkey ? " (waits for your passkey)" : ""}`
     : `Pending move to ${move.to.name} (${move.mine ? `asks ${move.ask.approver}` : `from ${move.ask.caller.name}`})`;
@@ -130,7 +140,7 @@ export const pendingText = (move: PendingMove | FlightMove): string =>
  * the same dialog, and the tile name says that a move waits.
  */
 const pendingSticker = (
-  move: PendingMove | FlightMove | undefined,
+  move: ViewMove | FlightMove | undefined,
   onOpen: OpenMove | undefined,
   tips: boolean,
 ) =>
@@ -138,12 +148,11 @@ const pendingSticker = (
   tip(
     tips,
     pendingText(move),
-    <span
-      className={cx(
-        "pending-sticker",
-        ("flight" in move || move.mine) && "mine",
-        "flight" in move && "flight",
-      )}
+    <MoveSticker
+      to={move.to.name}
+      mine={"flight" in move || move.mine}
+      passkey={"flight" in move && move.flight.passkey}
+      className={cx("flight" in move && "flight")}
       data-pending-ask={"ask" in move ? move.ask.id : undefined}
       aria-hidden="true"
       onPointerDown={(event) => event.stopPropagation()}
@@ -151,16 +160,10 @@ const pendingSticker = (
         event.stopPropagation();
         if ("ask" in move) onOpen?.(move.ask.id);
       }}
-    >
-      {"flight" in move && move.flight.passkey ? "🔑" : "⏳"}
-      <span className="pending-to">
-        {" "}
-        → <span className="clip">{move.to.name}</span>
-      </span>
-    </span>,
+    />,
   );
 
-type OpenMove = (askId: PendingMove["ask"]["id"]) => void;
+type OpenMove = (askId: ViewMove["ask"]["id"]) => void;
 
 /** The `⏳ Deleting…` sticker of a change under way, in the marks of its tile. A source card of a flow has none. */
 export const markSticker = (mark: PendingMark | undefined, tips: boolean) =>
@@ -568,7 +571,7 @@ function useTileSite(
   siteMeta: SiteMetaStore,
   liveZoom: boolean,
 ): TileSite {
-  const prefs = useUiPrefs();
+  const prefs = useTilePrefs();
   const meta = readyMeta(useSiteMeta(siteMeta, cardId, address).state);
   return {
     look: tileLook(address, span, display, prefs, meta, liveZoom),
@@ -633,7 +636,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
     liveZoom,
   );
   /** Settings → "Show card part tooltips". */
-  const tips = useUiPrefs().tooltips;
+  const tips = useTilePrefs().tooltips;
   const style = place(rect, props.pushedTo);
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
   const noFile = useNoFile(card);
@@ -887,7 +890,7 @@ export interface FolderTileProps extends TileProps {
 /** A Folder (a child Room) in its parent's grid: a preview of its cards, a count and its direct-Wire pill. */
 export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
   const { item, room, cards, roomId, rect, onPointerDown, onResizeStart, onOpen } = props;
-  const tips = useUiPrefs().tooltips;
+  const tips = useTilePrefs().tooltips;
   return (
     <div
       role="button"

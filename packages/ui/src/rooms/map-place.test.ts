@@ -6,7 +6,7 @@ import type { RoomBox } from "./model.ts";
 const box = (id: string, x: number, y: number, width = 500, height = 300) =>
   ({ room: { id, name: id, parentRoomId: null } as unknown as Room, x, y, width, height }) as RoomBox;
 const SCREEN = { width: 1200, height: 800 };
-const NOTHING_OPEN = { folder: null, matrix: null };
+const NOTHING_OPEN = { folder: null };
 const HOME = box("home", 0, 20);
 const GAMES = box("games", 2000, 900);
 const VIEW = { x: -1700, y: -500, s: 0.9 };
@@ -18,7 +18,7 @@ beforeEach(() => {
 
 describe("the remembered view", () => {
   it("brings back the pan and the zoom", () => {
-    saveMapPlace(VIEW, [HOME, GAMES], SCREEN, { folder: "sites" as RoomId, matrix: null });
+    saveMapPlace(VIEW, [HOME, GAMES], SCREEN, { folder: "sites" as RoomId });
     const place = readMapPlace();
     expect(place.folder).toBe("sites" as RoomId);
     const back = restoredView(place.view, [HOME, GAMES], SCREEN)!;
