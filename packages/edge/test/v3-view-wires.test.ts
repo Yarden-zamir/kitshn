@@ -495,5 +495,16 @@ describe("what somebody said yes to through one view", () => {
     for (const view of [LIST, null])
       expect(await rename(view)).toMatchObject({ ok: false, error: { code: "invalid" } });
     expect(await rename(MAP)).toMatchObject({ ok: true, data: first.data });
+    // The page asks what became of its call after a lost answer, and names no view for that.
+    const { [REQUEST_HEADER]: requestId } = more;
+    expect(await f.onPage("owner", null, "/op/command.status", { requestId })).toMatchObject({
+      data: { outcome: "confirmed" },
+    });
+    // A view without its share hears nothing of what its person did without it.
+    const mine = { [REQUEST_HEADER]: crypto.randomUUID() };
+    const again = (view: string | null) => f.onPage("owner", view, "/op/card.set_data", NAME, { more: mine });
+    expect(await again(null)).toMatchObject({ ok: true });
+    f.sql.exec("DELETE FROM wires WHERE who=?", LIST);
+    expect((await again(LIST)).data).toBeUndefined();
   });
 });
