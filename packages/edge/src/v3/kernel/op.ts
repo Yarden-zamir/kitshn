@@ -261,6 +261,7 @@ import {
   machinePlace,
   type Said,
   type Ask,
+  AT_PAGE,
   type CallRequest,
   type PageQuestion,
 } from "@kitshn/core";
@@ -378,7 +379,7 @@ import {
 } from "./standing.ts";
 import { actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
 import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
-import { quietWays } from "./quiet-ways.ts";
+import { placeName, quietWays } from "./quiet-ways.ts";
 import { checkUngated, checkView, viewGivesNoMore, viewStillMay } from "./through-view.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
@@ -1649,6 +1650,15 @@ async function run(
   // Before the gate, so no one is asked to approve an op that can only fail.
   const gone = call.op === "wire.set" || call.op === "wire.share" ? goneWireProblem(call.input.ops) : null;
   if (gone !== null) throw invalid(gone);
+  const shares =
+    call.op === "wire.set" || call.op === "wire.share"
+      ? [call.input]
+      : call.op === "organize.createRoomAndMove"
+        ? call.input.wires
+        : [];
+  // Its row of requirements is a table of combined approvals, which an older kitshn gets when it moves over.
+  if (shares.some(({ asks }) => asks === AT_PAGE) && !store.identityEnabled(storage.sql))
+    throw refused({ reason: "switched-off" });
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // Structural ownership: each capability names the ops that write it (`CapabilityRules.ops`), so `card.create` and
@@ -3515,7 +3525,9 @@ function confirmAtPage(
     decision,
     target: {
       kind: first.targetKind,
-      name: askNames(sql, graph, [memberId], now, memberId)[first.targetKind](first.targetId as never).text,
+      name: seesTarget(graph, memberId, asTarget(first), now)
+        ? placeName(graph, asTarget(first))
+        : "something that you do not see",
     },
     ...(command ? { command: command as NonNullable<PageQuestion["command"]> } : {}),
     quiet: quietWays(graph, caller, requirements, now),

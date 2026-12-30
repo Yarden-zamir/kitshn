@@ -1,7 +1,10 @@
 // The question to the person at the page, drawn by kitshn over whatever asks (`access/person-at-page`). One shows at a time.
 // Its buttons rest first, so a press that was meant for a view answers nothing, and only a press on Yes is a yes.
 import {
+  endsIn,
+  localTimeZone,
   wantWords,
+  type AskDecision,
   type MemberId,
   type OpResult,
   type PageQuestion,
@@ -36,6 +39,7 @@ import {
   warningsOf,
 } from "./consequences.ts";
 import { Decision, Pill, useSettled } from "./Decision.tsx";
+import { plain } from "./RequestText.tsx";
 import "./page-question.css";
 
 const setWire = ({ wireId, endsAt, needsPasskey, ops, level, who, ...on }: QuietWay["wires"][number]) =>
@@ -93,7 +97,7 @@ function QuietWays(props: {
         <div key={way.says.join()} className="page-quiet-way">
           <ul>
             {way.says.map((line) => (
-              <li key={line}>{line}</li>
+              <li key={line}>{plain(line)}</li>
             ))}
           </ul>
           <Button size="sm" disabled={busy || !rested} onClick={() => void choose(way)}>
@@ -109,16 +113,40 @@ function QuietWays(props: {
   );
 }
 
+/** The texts can hold names that somebody else chose, and times of another zone. */
+function shown(decision: AskDecision): AskDecision {
+  const text = (each: string) => plain(endsIn(each, localTimeZone()));
+  return {
+    ...decision,
+    headline: decision.headline === null ? null : text(decision.headline),
+    lines: decision.lines.map((line) => ({
+      ...line,
+      text: text(line.text),
+      ...(line.row === undefined ? {} : { row: text(line.row) }),
+    })),
+    ...(decision.things && {
+      things: decision.things.map((thing) => ({
+        ...thing,
+        name: plain(thing.name),
+        short: plain(thing.short),
+        ...(thing.news === undefined ? {} : { news: plain(thing.news) }),
+      })),
+    }),
+  };
+}
+
 function Question({ open, more }: { readonly open: OpenQuestion; readonly more: number }) {
   const { question, again, answer } = open;
   const { view, op, target, command } = question;
   const [quiet, setQuiet] = useState(false);
-  const decision = decisionOf(question);
+  const decision = shown(decisionOf(question));
   const { headline } = decision;
-  const name = view?.name ?? "Your own share";
+  const name = view ? plain(view.name) : "Your own share";
+  const place = plain(target.name);
   const access = accessText(decision.access, op);
   const details = detailsOf(decision);
-  const exact = command === undefined && headline === null ? [exactly(op, question.text, decision)] : [];
+  const exact =
+    command === undefined && headline === null ? [exactly(op, plain(question.text), decision)] : [];
   if (quiet) return <QuietWays question={question} done={() => answer(true)} back={() => setQuiet(false)} />;
   return (
     <Decision
@@ -129,11 +157,11 @@ function Question({ open, more }: { readonly open: OpenQuestion; readonly more: 
         verifier: view ? "view" : "person",
         from: view ? "wants to do this for you" : "asks you before this",
       }}
-      title={headline ?? `${capital(wantWords(op, { kind: target.kind }))} ${target.name}`}
+      title={headline ?? `${capital(wantWords(op, { kind: target.kind }))} ${place}`}
       lead={leadOf(decision)}
       pills={
         <>
-          <Pill icon={target.kind === "card" ? "card" : "box"}>{target.name}</Pill>
+          <Pill icon={target.kind === "card" ? "card" : "box"}>{place}</Pill>
           {access && (
             <Pill icon="clock" tone="info">
               {access}

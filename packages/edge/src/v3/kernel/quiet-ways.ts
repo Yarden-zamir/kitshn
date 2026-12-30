@@ -30,7 +30,8 @@ import type { Through } from "./acting.ts";
 
 type Quiet = QuietWay["wires"][number];
 
-const nameOf = (graph: Graph, on: Target): string => {
+/** Its name for a sentence to whoever sees it. */
+export const placeName = (graph: Graph, on: Target): string => {
   if (on.targetKind === "room")
     return on.targetId === KITSHN_ROOM_ID
       ? "all of kitshn"
@@ -41,13 +42,13 @@ const nameOf = (graph: Graph, on: Target): string => {
 
 /** One sentence with all that the share lets the view do. */
 function says(graph: Graph, wire: Quiet): string {
-  const target = { kind: wire.targetKind, name: nameOf(graph, asTarget(wire)) };
+  const target = { kind: wire.targetKind, name: placeName(graph, asTarget(wire)) };
   const does =
     wire.ops === null
-      ? `do anything with ${target.name} that ${wire.level === "control" ? "you may do" : `the level "${wire.level}" allows`}`
+      ? `do anything with ${target.name} that ${wire.level === "control" ? "the person who uses it may do" : `the level "${wire.level}" allows`}`
       : wire.ops.map((op) => mayDo(op, target)).join(", ");
   const passkey = wire.needsPasskey ? ", with your passkey" : "";
-  return `"${publicName(graph, wire.who)}" may ${does} without asking${passkey}.`;
+  return `"${publicName(graph, wire.who)}" may ${does}, without asking${passkey}.`;
 }
 
 export function quietWays(

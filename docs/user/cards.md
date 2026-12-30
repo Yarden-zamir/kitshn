@@ -156,7 +156,16 @@ The panel starts with the name and notes of the card. With `control` on the card
 
 kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it places what they see for everybody. Everybody else moves tiles only in their own tab. You can rename the card or move it to another Room, but the only Screen stays.
 
-The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, set the share of the Map to **Use**. Then nobody can move or delete a card from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only. **Who has access** lists the views below the people. If you remove the share of a view, that view shows a message in the place of your Rooms, with a button to share everything with it again. kitshn never brings the share back by itself.
+The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, set the share of the Map to **Use**. Then nobody can move or delete a card from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only.
+
+A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. Nothing happens without **Yes, do it**. Escape, a reload or another view means no.
+
+- **Do not ask again…** lists shares that end the question, the smallest first. Each says exactly what the view may do from then on. **Ask me first** brings the question back.
+- **No, and pause this view** refuses all that waits. The view changes nothing in this tab until you select **Let it go on**.
+
+Any other share can ask the person at the page too: choose **The person at the page** where a share names who approves, or use `--ask-at-page` with `kitshn access`. A program has no page, so it gets nothing from such a share.
+
+**Who has access** lists the views below the people. If you remove the share of a view, that view shows a message in the place of your Rooms, with a button to share everything with it again. kitshn never brings the share back by itself.
 
 ## Change a card icon
 

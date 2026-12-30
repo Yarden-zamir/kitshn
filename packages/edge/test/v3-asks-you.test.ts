@@ -207,9 +207,9 @@ describe("do not ask again", () => {
     asks(f);
     const ways = await quietOf(f, "owner", ["card.set_data", { cardId: "site", notes: "x" }]);
     expect(ways.map(({ says }) => says)).toEqual([
-      ['"View: Map" may edit site without asking.'],
-      ['"View: Map" may edit each card in Garden without asking.'],
-      ['"View: Map" may do anything with all of kitshn that you may do without asking.'],
+      ['"View: Map" may edit site, without asking.'],
+      ['"View: Map" may edit each card in Garden, without asking.'],
+      ['"View: Map" may do anything with all of kitshn that the person who uses it may do, without asking.'],
     ]);
     const [smallest] = ways;
     for (const wire of smallest!.wires)
@@ -242,7 +242,7 @@ describe("do not ask again", () => {
     // jo controls Garden, and may share only that.
     const rename = ["room.rename", { roomId: "folder", name: "New" }] as const;
     expect((await quietOf(f, "jo", rename)).map(({ says }) => says)).toEqual([
-      ['"View: Map" may rename Folder, and each Folder in it without asking.'],
+      ['"View: Map" may rename Folder, and each Folder in it, without asking.'],
     ]);
     f.shareAll([{ id: "k", targetId: "garden", who: "kim", requirements: [], ops: ["room.rename"] }]);
     expect(await quietOf(f, "kim", rename)).toEqual([]);
