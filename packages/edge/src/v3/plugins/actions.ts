@@ -188,9 +188,9 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         several: {
           find: () => Promise.resolve({}),
           runsLater(input, memberId) {
-            const card = config.graph().cards.get(input.cardId);
-            if (card === undefined) return [];
             try {
+              const card = config.graph().cards.get(input.cardId);
+              if (card === undefined) return [];
               return laterNeeds(
                 config.graph(),
                 card,
