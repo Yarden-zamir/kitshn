@@ -7,6 +7,8 @@ The [release workflow](../../.github/workflows/edge.yml) runs on pull requests a
 - **`kitshn / checks`** runs [the parts of `scripts/checks.ts`](../../scripts/checks.ts) on a Mac of the owner, through [the recipe](../../kitshn.recipe.ts): static checks, the tests of all packages but the daemon, and the browser checks. It checks the head commit as it is, not merged with `main`. A Mac runs one of them at a time, and the others wait in line. A commit that no Mac could take within two hours ends as cancelled, "Not checked". That says nothing about the commit, and the check is not required.
 - **`kitshn v3 checks`** runs at GitHub, on the revision combined with `main`. It requires success from source selection, all the parts above, the tests that no Mac runs (the daemon, Docker, the installer, the updater, the delivery scripts and a real `sshd`), an update of the daemon under traffic, planning and packaging.
 
+A push to `main` does not run the tests again when it holds exactly the files that the pull request was checked with. [`proved.ts`](../../scripts/proved.ts) decides it from what GitHub says: the last push of the pull request has a green run in this repository, and the merge that this run checked out has the same Git tree as the commit of `main`. It names that run in the summary. A run of a fork never counts, and neither does one that somebody started by hand. A change below `.github` or `scripts` always runs everything, and so does a commit about which GitHub gives no answer. The plan, the build, the publication and the deployment with its own check run each time.
+
 So GitHub runs [the parts](../../.github/workflows/checks.yml) once for every pull request, whatever a Mac does. They leave `kitshn v3 checks` for the pull requests of this repository only after `kitshn / checks` had good runs and is required too. In the same step, [the recipe](../../kitshn.recipe.ts) gets `fallback: "checks.yml"`, so that GitHub runs them when no Mac can.
 
 kitshn runs no code of a fork, so a pull request from one never gets `kitshn / checks`. When kitshn itself is down, that check does not arrive either. Once it is required, the owner merges with the bypass of the rule in both cases, and only when `kitshn v3 checks` is green. When kitshn is down then, start [`checks.yml`](../../.github/workflows/checks.yml) by hand for the head commit first, because nothing else runs its parts.
@@ -22,7 +24,7 @@ Bun formats and type-checks the packages. The required lint check runs `bun lint
 Run these additional release checks from the repository root.
 
 ```sh
-bun test scripts/delivery.test.ts
+bun test scripts/delivery.test.ts scripts/proved.test.ts
 pnpm --filter @kitshn/ui exec playwright install chromium
 pnpm --filter @kitshn/ui overflow
 pnpm --filter @kitshn/ui site-worker
