@@ -273,8 +273,8 @@ export function asksForBoth(request: ViewAsk, rights: Rights): boolean {
 }
 
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
-export const refusalOf = (request: ViewAsk, rights: Rights): string | null =>
-  unreadBy(request, rights) ?? personRefusalOf(request, rights) ?? viewRefusalOf(request, rights);
+export const refusalOf = (request: ViewAsk, rights: Rights, say = refusalSentence): string | null =>
+  unreadBy(request, rights) ?? personRefusalOf(request, rights) ?? viewRefusalOf(request, rights, say);
 
 /** The same without what to do next, where the share of the view is the only thing in the way. Else null. */
 export const viewRefusesOnly = (request: ViewAsk, rights: Rights): string | null =>

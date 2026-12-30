@@ -29,7 +29,7 @@ export interface MenuFacts {
   readonly history: boolean;
   readonly icons: boolean;
   readonly ask: (request: ViewAsk) => void;
-  /** Why the view that opened the menu may not do this, or null (`viewRefusalOf`). */
+  /** Why this person or the view that opened the menu may not do this, or null (`refusalOf`). */
   readonly stops: (request: ViewAsk) => string | null;
   readonly copy: (text: string) => void;
 }
@@ -49,8 +49,8 @@ const movesOf = ({ graph }: MenuFacts, cardIds: readonly CardId[]): ViewAsk[] =>
     .map((roomId) => ({ ask: "move-cards", cardIds, roomId }));
 
 /**
- * An entry that asks for something. It looks off, with the reason, where the view may not do it. `then`: what the person
- * can go on to there. The entry is off too when the view may do none of that.
+ * An entry that asks for something. It looks off, with the reason, where the person or the view may not do it. `then`:
+ * what the person can go on to there. The entry is off too when none of that is allowed.
  */
 function entry(
   facts: MenuFacts,
@@ -75,7 +75,9 @@ export function cardItems(facts: MenuFacts, card: Card): MenuItem[] {
   return [
     entry(facts, { id: "open", label: "Open" }, { ask: "open-card", cardId }),
     // The card panel holds the name and notes (`CardAbout`).
-    entry(facts, { id: "rename", label: "Rename or edit notes" }, { ask: "open-card", cardId }),
+    entry(facts, { id: "rename", label: "Rename or edit notes" }, { ask: "open-card", cardId }, [
+      { ask: "rename-card", cardId, name: card.name },
+    ]),
     ...(facts.icons && kernelGate(graph, snapshot.viewer, edit, now, gateOptionsOf(snapshot)).kind !== "deny"
       ? [entry(facts, { id: "icon", label: "Change icon…" }, { ask: "open-icons", cardId })]
       : []),
