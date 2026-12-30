@@ -240,7 +240,7 @@ export function RequestPrompt(props: RequestPromptProps) {
 function Review(props: RequestPromptProps) {
   const { request, onRespond, onClose, onDisown, arriving, onLookAgain, next } = props;
   const now = useRequestClock();
-  const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
+  const [submission, setSubmission] = useState<"idle" | "busy" | "sent">("idle");
   const [disowning, disown] = useState(false);
   const locked = useRef(false);
   /** Everybody approved, and the reader is the one who has to send it again. */
@@ -257,8 +257,9 @@ function Review(props: RequestPromptProps) {
       await onRespond(response);
       setSubmission("sent");
     } catch {
+      // The host says why. The buttons are for another try.
       locked.current = false;
-      setSubmission("failed");
+      setSubmission("idle");
     }
   }
 
@@ -474,11 +475,6 @@ function Review(props: RequestPromptProps) {
         done: approvals.filter((row) => row.answered && !row.expired).length,
         total: approvals.length,
       }}
-      notice={
-        submission === "failed" && (
-          <div role="alert">Response unconfirmed. Check the details before trying again.</div>
-        )
-      }
       outcome={
         text
           ? {

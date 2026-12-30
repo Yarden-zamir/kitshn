@@ -449,6 +449,9 @@ export function Decision(props: DecisionProps) {
   useEffect(() => {
     // The pressed button is gone, so focus follows what replaced it.
     if (outcome && shown.current !== offer) result.current?.focus({ preventScroll: true });
+    // The buttons came back, because the answer did not go out. The focus was on what they replaced.
+    if (!outcome && shown.current !== offer && document.activeElement === document.body)
+      heading.current?.focus({ preventScroll: true });
     shown.current = offer;
   }, [offer]);
   useEffect(() => {

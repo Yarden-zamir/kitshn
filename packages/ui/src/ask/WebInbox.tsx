@@ -7,7 +7,7 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { identityLogin, OpTransportError } from "../lib/op.ts";
 import { holdWhile } from "../lib/reload.ts";
-import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
+import { NotSent, RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
 import { titleOf, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
@@ -200,7 +200,18 @@ function Connected({
       check(Array.isArray(requirements));
       return requirements;
     };
+    /** The last proof did not work, such as with a key that is not in this browser. Then the person chooses the way. */
+    let failed = false;
     async function collect(response: RequestResponse, requirement?: unknown) {
+      try {
+        await proof(response, requirement);
+        failed = false;
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+    async function proof(response: RequestResponse, requirement?: unknown) {
       const request = snapshot?.requests.find((item) => item.id === response.requestId);
       check(snapshot && request && Date.now() < validThrough(request));
       const { devices } = snapshot;
@@ -232,7 +243,7 @@ function Connected({
       const known = ways.find((way) => way === localStorage.getItem(WAY_KEY));
       // The press chose already. Only a browser that blocks the window, or a way that is not here, wants another one.
       const direct =
-        response.action !== "attest" && ways.length > 0
+        response.action !== "attest" && (ways.length === 1 || (ways.length > 1 && !failed))
           ? await verifyBy(known ?? ways[0]!, active).catch((error: unknown) => {
               if (error instanceof OpTransportError && error.popupBlocked) return null;
               throw error;
@@ -267,7 +278,11 @@ function Connected({
           purpose: choice.purpose,
           ...(isRecord(requirement) && typeof requirement.id === "string" && { requirement: requirement.id }),
         });
-        localStorage.setItem(WAY_KEY, choice.purpose);
+        try {
+          localStorage.setItem(WAY_KEY, choice.purpose);
+        } catch {
+          // A browser without room for it must not lose the answer.
+        }
       }
     }
     return {
@@ -349,14 +364,18 @@ function Connected({
             );
           // The answer follows its proof at once. It counts only for the version that the person read, here and in kitshn.
           const proved = new Set<string>();
-          for (;;) {
-            const [next] = await requirements(response);
-            same();
-            if (next === undefined) break;
-            const id = JSON.stringify(next);
-            check(!proved.has(id));
-            proved.add(id);
-            await collect(response, next);
+          try {
+            for (;;) {
+              const [next] = await requirements(response);
+              same();
+              if (next === undefined) break;
+              const id = JSON.stringify(next);
+              check(!proved.has(id));
+              proved.add(id);
+              await collect(response, next);
+            }
+          } catch (error) {
+            throw new NotSent(error);
           }
           check((await client.send("respond", { response }, signal)).accepted === true);
         } finally {
