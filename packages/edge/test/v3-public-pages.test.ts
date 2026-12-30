@@ -16,8 +16,10 @@ import { revisionPrefix, pruneAt } from "../src/v3/kernel/release-store.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { DELETED_SITES_KIND, SITE_RETENTION_MS, canRestoreSite } from "../src/v3/kernel/site-retention.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
+import { runAlarm } from "./alarm.ts";
 import { PageWriter, pagesPending, pageStatus, nextPage } from "../src/v3/kernel/public-pages.ts";
 import { pageKey, PUBLIC_ROOT, type Publication } from "../src/v3/public-page.ts";
+import { ALARM_RETRY_MS } from "../src/v3/kernel/do.ts";
 import { createSiteCache, serveHost, type V3Env } from "../src/v3/worker.ts";
 
 const settings = env as unknown as V3Env;
@@ -593,4 +595,43 @@ it("asks the public pages only for a deleted Site whose Undo window ended, and n
     page(60, "old", "closed");
     expect(await instance.purgeDeletedSites(now)).toEqual(["old"]);
   });
+});
+
+it("looks every minute at a deleted Site that is due while a page names it, and purges it soon after the page is gone", async () => {
+  const object = stub();
+  const look = () =>
+    runInDurableObject(object, async (_, { storage }) => ({
+      waits: store.getPluginKv(storage.sql, DELETED_SITES_KIND, "old") !== null,
+      wait: ((await storage.getAlarm()) ?? Infinity) - Date.now(),
+    }));
+  await runInDurableObject(object, async (_, { storage }) => {
+    const { sql } = storage;
+    seedOwners(storage, ["owner@example.com"], Date.now());
+    await new PageWriter().sync(storage, bucket, () => {});
+    store.putPluginKv(
+      sql,
+      DELETED_SITES_KIND,
+      "old",
+      new TextEncoder().encode(
+        JSON.stringify({ deletedAt: Date.now() - SITE_RETENTION_MS - DAY, hadLive: false }),
+      ).buffer,
+    );
+    // Its own next step comes only tomorrow, so nothing but the Site itself asks for an alarm.
+    sql.exec(
+      "INSERT INTO public_pages(host,card,id,until_ms,state,due) VALUES('old.example.com','old','x',0,'closing',?)",
+      Date.now() + DAY,
+    );
+    await storage.setAlarm(Date.now() + DAY);
+  });
+  for (let minute = 0; minute < 2; minute++) {
+    await runAlarm(object);
+    const { waits, wait } = await look();
+    expect(waits).toBe(true);
+    expect(wait).toBeLessThanOrEqual(ALARM_RETRY_MS);
+  }
+  await runInDurableObject(object, (_, { storage: { sql } }) => {
+    sql.exec("UPDATE public_pages SET state='closed'");
+  });
+  await runAlarm(object);
+  expect(await look()).toMatchObject({ waits: false });
 });
