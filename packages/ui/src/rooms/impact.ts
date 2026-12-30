@@ -68,12 +68,10 @@ export const ALLOW: Gate = { kind: "allow", reason: "Allowed." };
 export interface GateOptions {
   /**
    * Whether `graph` is the full admin graph (`snapshot.admin`). A non-admin receives `visibleGraph`, which omits
-   * set leaves and nested sets, so a local `deny` can be a false positive; when `false`, `deny` from rule
-   * evaluation becomes `ALLOW` so the control stays enabled and the kernel decides.
+   * set leaves and nested sets. When `false`, a Wire of such a set can still give what the viewer seems to lack, so the
+   * control stays enabled and the kernel decides. Without such a Wire on the map, nothing can.
    */
   readonly complete?: boolean;
-  /** On a partial map, enable a write with missing membership only when a visible Wire can confer it. */
-  readonly requireVisibleWire?: boolean;
   /** Current pause mode (`snapshot.pauseMode`). Pause and lockdown refuse every op that can raise access, and new Asks. */
   readonly pauseMode?: PauseMode;
   /** Everybody who approves a Wire, where that is more than the one that the graph names. */
@@ -195,7 +193,7 @@ export function gateOf(
     ({ requirement }) => `${requirement.level} on ${targetName(graph, asTarget(requirement))}`,
   );
   const denial: Gate = { kind: "deny", reason: `Needs ${needs.join(", ")}.` };
-  if (options?.complete === false && options.requireVisibleWire) {
+  if (options?.complete === false) {
     // A projected map omits intermediate memberships and can omit the leaves of an approver set.
     const possible = (id: Wire["id"]) => {
       const wire = graph.wires.get(id);
