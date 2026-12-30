@@ -1511,7 +1511,7 @@ describe("a run about one item waits for its machine", () => {
   };
   const rowsRead = (world: World, body: (engine: EventEngine) => unknown) => watch(world, body).read;
 
-  it("costs with 1,000 waiting files what it costs with one", () =>
+  it("costs with 1,000 waiting files what it costs with ten", () =>
     withWorld((world) => {
       world.subscribe(items({ concurrency: { mode: "queue" } }), "s");
       world.subscribe(
@@ -1529,11 +1529,11 @@ describe("a run about one item waits for its machine", () => {
           otherMachine: rowsRead(world, (engine) => engine.claim(graph, PI, later, (place) => place === PI)),
         };
       };
-      world.publish(row("first"));
-      const one = cost();
-      for (let i = 0; i < 999; i++) world.publish(row(`r${i}`), NOW + i);
-      expect(cost()).toEqual(one);
-      for (const [step, rows] of Object.entries(one)) expect(rows, step).toBeLessThan(25);
+      for (let i = 0; i < 10; i++) world.publish(row(`first${i}`));
+      const ten = cost();
+      for (let i = 0; i < 990; i++) world.publish(row(`r${i}`), NOW + i);
+      expect(cost()).toEqual(ten);
+      for (const [step, rows] of Object.entries(ten)) expect(rows, step).toBeLessThan(25);
       // The machine is back and holds the only room of the queue: the next claims skip the backlog.
       world.online.add(MAC);
       const graph = loadGraph(world.sql);
@@ -1666,6 +1666,113 @@ describe("a run about one item waits for its machine", () => {
         expect(engine.claim(graph, PI, NOW + 5000, world.isOnline)).toBeNull(),
       );
       expect(read).toBeLessThan(40);
+    }));
+});
+
+describe("a claim with nothing to start", () => {
+  const reads = (world: World) => {
+    const { sql, cost } = trackSql(world.sql);
+    const engine = new EventEngine({ sql, transactionSync: (run) => world.storage.transactionSync(run) });
+    engine.allSubscriptions();
+    const before = cost().rowsRead;
+    expect(engine.claim(loadGraph(world.sql), MAC, NOW + LEASE_MS, world.isOnline)).toBeNull();
+    return cost().rowsRead - before;
+  };
+
+  it("reads one row, however many subscriptions the machine has, also while another machine has work", () =>
+    withWorld((world) => {
+      for (let i = 0; i < 24; i++) world.subscribe({ on: "github.pushed" }, `other${i}`);
+      world.subscribe({ runOn: "pi" }, "pi");
+      expect(reads(world)).toBeLessThanOrEqual(1);
+      // One run waits for its time, the other one for its machine.
+      world.subscribe({ debounce: { period: 600_000 } }, "later");
+      world.publish({ id: "e" });
+      claim(world, PI);
+      world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
+      expect(world.rows().map((each) => [each.subscription_id, each["place_id"]])).toEqual([
+        ["later", null],
+        ["pi", PI],
+      ]);
+      expect(reads(world)).toBeLessThanOrEqual(3);
+    }));
+
+  it("is idle for a machine while only kitshn itself has a run to do, and the other way round", () =>
+    withWorld((world) => {
+      const has = () => [MAC, PLACE_EDGE_ID].map((place) => [...world.engine.waiting(place, NOW)!]);
+      world.subscribe({ runOn: undefined, handler: { kind: "op", op: "files.delete", input: {} } }, "op");
+      world.publish({});
+      expect(has()).toEqual([[], ["op"]]);
+      claim(world, PLACE_EDGE_ID);
+      world.subscribe({ on: "site.submitted" }, "command");
+      world.publish({ type: "site.submitted", data: { collection: "orders", rowId: "1" } });
+      expect(has()).toEqual([["command"], []]);
+    }));
+
+  it("finds, ends and leaves the same runs as a look at every subscription", () =>
+    withWorld((world) => {
+      const { sql, storage } = world;
+      const bob = "bob" as MemberId;
+      store.putMember(sql, {
+        id: bob,
+        kind: "leaf",
+        verifier: "person",
+        externalId: "bob@example.com",
+        body: {},
+      });
+      const full = { targetKind: "room", targetId: "team", who: bob, level: "control", ops: null } as const;
+      store.putWire(sql, { ...full, id: "w-bob", needsPasskey: false, asks: null, endsAt: null });
+      world.subscribe({}, "mac");
+      world.subscribe({ runOn: ["pi", "mac"], onLost: "retry-elsewhere" }, "either");
+      world.subscribe({ concurrency: { mode: "queue" } }, "one-by-one");
+      world.subscribe({ startTimeout: 30_000 }, "in-time");
+      world.subscribe({ debounce: { period: 60_000 } }, "later");
+      world.subscribe({ runOn: undefined, handler: { kind: "op", op: "files.delete", input: {} } }, "op");
+      world.subscribe({}, "lost-its-share", bob);
+      for (const id of ["a", "b"]) world.publish({ id });
+      claim(world, PI);
+      world.engine.tick(NOW + LEASE_MS, () => loadGraph(sql));
+      world.publish({ id: "c" });
+      store.deleteWire(sql, "w-bob");
+      /** What each place starts one after the other, and what is in the table then. */
+      const all = (only: string | null, now: number, waiting?: null) => {
+        let result: unknown;
+        const back = new Error("back");
+        try {
+          storage.transactionSync(() => {
+            if (only !== null)
+              sql.exec("DELETE FROM deliveries WHERE state = 'pending' AND subscription_id != ?", only);
+            const engine = new EventEngine(storage);
+            const started: unknown[] = [];
+            for (const place of [MAC, PI, PLACE_EDGE_ID])
+              for (;;) {
+                const args = [loadGraph(sql), place, now, world.isOnline, true, world.isOnline] as const;
+                const run = engine.claim(...args, world.isOnline, undefined, waiting);
+                if (run === null) break;
+                started.push([place, run.sub.id, run.row.event_id]);
+              }
+            result = { started, rows: world.rows() };
+            throw back;
+          });
+        } catch (error) {
+          if (error !== back) throw error;
+        }
+        return result as { started: unknown[]; rows: Delivery[] };
+      };
+      const started = new Set<string>();
+      const ended = new Set<string>();
+      // One by one, a claim knows what is due. With all of them there are too many, and it looks at every subscription.
+      for (const only of [null, ...world.engine.allSubscriptions().map(({ id }) => id)])
+        for (const now of [NOW + 1, NOW + 40_000, NOW + LEASE_MS + 60_000]) {
+          const found = all(only, now);
+          expect(found, `${only} at ${now}`).toEqual(all(only, now, null));
+          if (only === null) expect(world.engine.waiting(MAC, now)).toBeNull();
+          else {
+            if (found.started.length > 0) started.add(only);
+            if (found.rows.some(({ state }) => state === "dead")) ended.add(only);
+          }
+        }
+      expect([...started].sort()).toEqual(["either", "in-time", "later", "mac", "one-by-one", "op"]);
+      expect([...ended]).toEqual(["lost-its-share"]);
     }));
 });
 

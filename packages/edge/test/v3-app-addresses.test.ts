@@ -65,6 +65,7 @@ function account() {
     const { method } = request;
     calls.push(`${method} ${kind ?? url.pathname}${url.search}`);
     if (url.pathname.endsWith("/identity_providers")) return page([{ id: "pin", type: "onetimepin" }], 50);
+    if (url.pathname.endsWith("/access/organizations")) return ok({ name: "team" });
     if (kind === undefined) return page([], 50);
     const list = rows[kind as "apps" | "policies"];
     const listed = method === "GET" && !id ? (at.lists?.(url.search) ?? null) : null;

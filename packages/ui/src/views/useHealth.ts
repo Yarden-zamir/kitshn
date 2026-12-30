@@ -95,6 +95,7 @@ export function useHealth(props: HealthReadProps) {
           github: owner ? (dataOf(installation.state)?.github ?? null) : null,
           oldPrograms: owner ? (dataOf(installation.state)?.oldPrograms ?? null) : null,
           approvalsWait: owner ? (dataOf(installation.state)?.approvalsWait ?? null) : null,
+          passkeyLogin: owner ? (dataOf(installation.state)?.passkeyLogin ?? null) : null,
           returned: left ? dataOf(returned.state) : null,
           failures: dataOf(failures.state) ?? [],
           waitingRuns: (dataOf(runs.state) ?? []).filter((run) => !allowed.has(run.runId)),

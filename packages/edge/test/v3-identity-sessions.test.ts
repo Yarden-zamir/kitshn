@@ -25,7 +25,7 @@ import {
 
 async function fixture(storage: DurableObjectStorage) {
   for (const statement of identitySchema) storage.sql.exec(statement);
-  const time = { now: 1800000000000, cutoff: 0, version: "1", policy: true };
+  const time = { now: 1800000000000, cutoff: 0, version: "1", policy: true, trusted: 0 };
   const keys = await generateKeyPair("RS256");
   const auth: Authority = {
     issuer: "https://team.example.com",
@@ -40,6 +40,7 @@ async function fixture(storage: DurableObjectStorage) {
         : null,
     trustVersion: () => time.version,
     passkeyPolicyConfirmed: () => time.policy,
+    passkeyTrustedFrom: () => time.trusted,
   };
   const restart = () => new Sessions(storage, auth, () => time.now);
   const s = restart();
@@ -166,6 +167,36 @@ test("Access requires the protected audience, same leaf and confirmed policy, ne
   expect(() => checkProof(s, a, id)).toThrow();
   s.sweep();
   expect(s.nextExpiry()).toBe(time.now + 3000000);
+});
+test("a passkey login from before the time that kitshn trusts proves nothing, in a new proof, an old one and for a device", async ({
+  s,
+  attempt,
+  token,
+  time,
+}) => {
+  const a = { ...attempt, maxAgeMs: 600000 };
+  let id = "";
+  const answer = (nonce: string, token: string) =>
+    prove(s, a, nonce, { method: "access", token }, (value) => {
+      id = value;
+      return true;
+    });
+  const early = await token("step");
+  await answer(issue(s, a, "access").nonce, early);
+  expect(checkProof(s, a, id)).toBeTruthy();
+  time.now += 60000;
+  // While no login counts, and later for one from that time.
+  for (const trusted of [Infinity, time.now]) {
+    time.trusted = trusted;
+    expect(() => checkProof(s, a, id)).toThrow();
+    await expect(answer(issue(s, a, "access").nonce, early)).rejects.toThrow();
+    // Both ways to trust a device start with this.
+    await expect(s.passkey(early, attempt.session)).rejects.toThrow();
+  }
+  const late = await token("step");
+  await expect(s.passkey(late, attempt.session)).resolves.toBeTruthy();
+  await answer(issue(s, a, "access").nonce, late);
+  expect(checkProof(s, a, id)).toBeTruthy();
 });
 for (const alg of ["ES256", "RS256"] as const) {
   test(
