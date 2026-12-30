@@ -1911,7 +1911,9 @@ async function run(
   if (call.op === "organize.createRoomAndMove") {
     if (canonicalJson(binding) !== canonicalJson(planOrganization(sql, call.input, now)))
       throw invalid("Access changed. Check the map again.");
-    for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
+    // With combined approvals, whoever says yes can hold what the caller does not. `check` has the call without a yes.
+    if (!identitySwitchedOn(sql))
+      for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
   }
   const share = call.op === "wire.share" ? call.input : undefined;
   if (share && caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("refused", "Sign in to share.");
@@ -2318,6 +2320,8 @@ async function run(
     }
     // An outright run, including a caller with only wire.set, has no approver to confer access.
     if (requestedWire && !approved) capWire(graph, caller, requestedWire, now);
+    if (call.op === "organize.createRoomAndMove" && !approved)
+      for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
     if (share) {
       checkShare(graph, share, now);
       if (!approved) capWire(graph, caller, shareGrant(share), now, "wire.share");
