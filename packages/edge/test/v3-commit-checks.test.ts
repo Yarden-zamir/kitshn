@@ -1,6 +1,5 @@
 // What a commit shows on GitHub for a run of kitshn, and the run on GitHub Actions that takes its place
 // (events/commit-check, events/fallback). The real calls of `github-app.ts` go to a stand-in for GitHub.
-import "./old-approvals.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import type { CardId, Printed } from "@kitshn/core";
 import { decodeJwt, exportPKCS8, generateKeyPair } from "jose";

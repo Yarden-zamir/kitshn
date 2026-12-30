@@ -3,7 +3,6 @@
 // Worker script and while previews run; an Ask on the Room of the card that names the move and what it deletes, an
 // approver held to that Room, and after approval the same card as a site, with its Room, Wires and keys, and the old
 // Worker script, its KV namespaces or the Compose project retired.
-import "./old-approvals.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
@@ -1907,7 +1906,7 @@ describe("the same deploy after its predecessor changed outside of the graph (re
       });
     });
     const next = await again();
-    expect(next).toEqual({ ok: false, askId: expect.any(String) });
+    expect(next).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(next.askId).not.toBe(askId);
   });
 

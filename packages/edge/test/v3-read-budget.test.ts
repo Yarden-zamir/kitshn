@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";

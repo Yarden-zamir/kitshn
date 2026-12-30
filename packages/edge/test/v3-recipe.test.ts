@@ -1,6 +1,5 @@
 // The recipe contracts of the Worker: typed env checks and values (`stores.check`, `stores.env`, `stores.consumers`,
 // `stores.set_bindings`), stored compiled recipes (`deploy.recipe_*`), and the `suggest` of a first deploy.
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { KERNEL_NAMESPACES, KITSHN_ROOM_ID, PLACE_EDGE_ID, REQUEST_HEADER } from "@kitshn/core";
 import { BUILT_IN_PLUGINS, RECIPE_RESERVED_NAMES, pluginNameProblem } from "@kitshn/core/plugin-names";

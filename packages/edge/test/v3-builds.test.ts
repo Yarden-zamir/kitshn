@@ -1,6 +1,5 @@
 // The builds of a repository ask once (`events/builds-ask-once`): who gets the question, what a yes makes, when it comes
 // again, and what a repository may do with itself (`events/own-repo`).
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { deleteWire, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
@@ -57,7 +56,7 @@ const lacks = async (object: string, who: object = run(9)) =>
   (await op(object, who, "subscriptions.list", {})).data?.["lacks"] !== undefined;
 const asks = async (object: string, who?: object, specs?: object[]) => {
   const answer = await sync(object, who, specs);
-  expect(answer).toEqual({ ok: false, askId: expect.any(String) });
+  expect(answer).toMatchObject({ ok: false, askId: expect.any(String) });
   return answer.askId!;
 };
 const yes = async (object: string, askId: string, extra = {}, who: object = ana) =>

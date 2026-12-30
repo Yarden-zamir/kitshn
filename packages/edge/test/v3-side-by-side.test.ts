@@ -1,6 +1,5 @@
 // Issue #786: two approvals for one app stand side by side, and a request that nobody can approve any more ends, says
 // so to both sides, and leads to the one that takes its place.
-import "./old-approvals.ts";
 import { describe, expect, it } from "vitest";
 import { addMemberEdge, getAsk, getCard, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card, withCapability } from "../src/v3/db/testkit.ts";
