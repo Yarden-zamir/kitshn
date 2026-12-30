@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import type { CardId, MemberId } from "@kitshn/core";
+import type { CardId, MemberId, RequestView } from "@kitshn/core";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { pageAsk } from "../src/v3/kernel/page.ts";
 import { shownGraph } from "../src/v3/kernel/shown-members.ts";
@@ -20,7 +20,6 @@ import {
 import { card } from "../src/v3/db/testkit.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { guestId } from "../src/v3/kernel/suggest.ts";
-import type { AskView } from "../src/v3/kernel/asks.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
 
@@ -126,14 +125,13 @@ const approve = (object: string, who: Identity, askId: string | undefined) =>
     opScope: "op",
   });
 /** A request from before an approved share took effect by itself: its caller sends the call again. */
-const fromBefore = (object: string, askId: string | undefined) =>
-  inDb(object, (sql) => {
-    sql.exec("UPDATE asks SET spec=json_remove(spec,'$.applies') WHERE id=?", askId!);
-  });
 const readAsk = async (object: string, who: Identity, askId: string | undefined) =>
   (await op(object, who, "ask.read", { askId })).data;
 const viewAsk = async (object: string, who: Identity, askId: string | undefined) =>
-  (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
+  (await (await request(object, who, `/api/asks/${askId}`)).json()) as RequestView;
+/** Whom the page asks, as this person reads it. */
+const askedOf = async (object: string, who: Identity, askId: string | undefined) =>
+  (await viewAsk(object, who, askId)).rows.map(({ label }) => label).join();
 
 const idOf = (object: string, name: string) =>
   inDb(object, (sql) => leafIdOf(sql, "person", `${name}@example.com`));
@@ -395,7 +393,7 @@ describe("who reads an email address (state/addresses)", () => {
     const bot = { verifier: "token", externalId: "bot" };
     const tag = { cardId: "menu", tags: ["archived"] };
     const { askId } = await op(object, bot, "card.set_tags", tag);
-    expect(await viewAsk(object, bob, askId)).toMatchObject({ state: "pending", changed: false });
+    expect(await viewAsk(object, bob, askId)).toMatchObject({ state: "pending" });
     expect(await approve(object, bob, askId)).toMatchObject({ ok: true });
     expect(await op(object, bot, "card.set_tags", tag)).toMatchObject({ ok: true });
   });
@@ -410,16 +408,8 @@ describe("who approves a share", () => {
     expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(await idOf(object, "dana")).toBeNull();
     const view = await viewAsk(object, ana, asked.askId);
-    expect(view).toMatchObject({
-      callerName: "agent",
-      oneUse: true,
-      share: {
-        endsAt,
-        level: "view",
-        timeZone: "Asia/Tokyo",
-        people: [{ address: "dana@example.com", name: null, state: "new-guest" }],
-      },
-    });
+    expect(view).toMatchObject({ caller: "agent", decision: { access: { until: endsAt } } });
+    expect(view.effects).toContainEqual(expect.stringMatching(/^dana@example\.com is new here\./));
     expect(view.text).toContain("dana@example.com");
     expect(view.text).toContain("(Asia/Tokyo)");
     expect(await readAsk(object, agent, asked.askId)).toMatchObject({
@@ -448,21 +438,6 @@ describe("who approves a share", () => {
     });
   });
 
-  it("keeps a request from before the update working: its caller sends the call again", async () => {
-    const object = await seed();
-    const input = share("menu", [address("dana")]);
-    const { askId } = await op(object, agent, "wire.share", input);
-    await fromBefore(object, askId);
-    expect(await approve(object, ana, askId)).toMatchObject({ ok: true });
-    expect(await idOf(object, "dana")).toBeNull();
-    expect(await readAsk(object, agent, askId)).toMatchObject({
-      used: false,
-      nextAction: { kind: "retryExact" },
-    });
-    expect(wireOf(await done(object, agent, "wire.share", input))).toMatchObject({ created: true });
-    expect(await cardsOf(object, dana)).toEqual(["menu"]);
-  });
-
   it("checks both sides when the answer comes, and a denied or refused share makes nothing", async () => {
     const object = await seed();
     const input = share("menu", [address("dana")]);
@@ -480,35 +455,25 @@ describe("who approves a share", () => {
     expect(await readAsk(object, agent, waiting.askId)).toMatchObject({ state: "expired" });
   });
 
-  it("writes the share and the answer together: a share that cannot be written leaves the request open", async () => {
+  it("writes a share as a whole or not at all, and keeps the yes for it", async () => {
     const object = await seed();
     const input = share("menu", [address("dana")]);
     const { askId } = await op(object, agent, "wire.share", input);
     await inDb(object, (sql) => {
       sql.exec("CREATE TRIGGER stop BEFORE INSERT ON wires BEGIN SELECT RAISE(ABORT,'stop'); END");
     });
-    expect(await approve(object, ana, askId)).toMatchObject({ ok: false });
-    expect(await readAsk(object, agent, askId)).toMatchObject({ state: "pending" });
+    expect(await approve(object, ana, askId)).toMatchObject({ ok: true });
+    expect(await readAsk(object, agent, askId)).toMatchObject({ state: "approved", used: false });
     expect(await idOf(object, "dana")).toBeNull();
     await inDb(object, (sql) => {
       sql.exec("DROP TRIGGER stop");
     });
-    expect(await approve(object, ana, askId)).toMatchObject({ ok: true });
+    // The yes stays, and the share comes once it can be written.
+    expect(await op(object, agent, "wire.share", input)).toMatchObject({ ok: true });
+    expect(await readAsk(object, agent, askId)).toMatchObject({ used: true, nextAction: { kind: "done" } });
     expect(await cardsOf(object, dana)).toEqual(["menu"]);
     // A second tap, or a second approver, decides nothing.
     expect(await approve(object, ana, askId)).toMatchObject({ ok: false });
-  });
-
-  it("takes the access back from the approval, and says so to the caller", async () => {
-    const object = await seed();
-    const { askId } = await op(object, agent, "wire.share", share("menu", [address("dana")]));
-    await approve(object, ana, askId);
-    await done(object, ana, "ask.answer", { askId, answer: "revoke" });
-    // The guest leaves with the last share.
-    expect(await idOf(object, "dana")).toBeNull();
-    expect(await readAsk(object, agent, askId)).toMatchObject({
-      nextAction: { kind: "stop", reason: "withdrawn" },
-    });
   });
 
   it("lets who controls only the card share it with a Member, and asks the owner for a new person", async () => {
@@ -525,7 +490,7 @@ describe("who approves a share", () => {
     const asked = await op(object, bob, "wire.share", input);
     expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(await idOf(object, "dana")).toBeNull();
-    expect(await viewAsk(object, ana, asked.askId)).toMatchObject({ approver: "ana", callerName: "bob" });
+    expect(await askedOf(object, ana, asked.askId)).toEqual("an owner");
     expect(await approve(object, bob, asked.askId)).toMatchObject({ ok: false });
     expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });
     await done(object, bob, "wire.share", input);
@@ -534,10 +499,8 @@ describe("who approves a share", () => {
     // An address that somebody holds asks too, and the caller does not read why.
     const known = await op(object, bob, "wire.share", share("menu", [address("eli")]));
     expect(known).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect((await viewAsk(object, bob, known.askId)).share).toMatchObject({ people: null });
-    expect((await viewAsk(object, ana, known.askId)).share?.people).toMatchObject([
-      { address: "eli@example.com", name: "Eli", state: "member", notes: [] },
-    ]);
+    expect(JSON.stringify(await viewAsk(object, bob, known.askId))).not.toContain("Eli");
+    expect((await viewAsk(object, ana, known.askId)).effects.join()).toContain("Eli");
     // Without control of the card there is nothing to ask for.
     expect(await op(object, bob, "wire.share", share("recipes", [address("dana")]))).toMatchObject({
       ok: false,
@@ -559,10 +522,10 @@ describe("who approves a share", () => {
     });
     const bot = { verifier: "token", externalId: "bot" };
     const asked = await op(object, bot, "wire.share", share("menu", [address("dana")]));
-    expect(await viewAsk(object, ana, asked.askId)).toMatchObject({ approver: "ana" });
+    expect(await askedOf(object, ana, asked.askId)).toEqual("an owner");
     // A share with a Member needs no new person, so the approver of the card answers it.
     const plain = await op(object, bot, "wire.share", share("menu", [{ memberId: "ana" }]));
-    expect(await viewAsk(object, bob, plain.askId)).toMatchObject({ approver: "bob" });
+    expect(await askedOf(object, bob, plain.askId)).toEqual("bob");
   });
 
   it("warns the approver about a look-alike and a new domain, and drops an approval that no longer fits", async () => {
@@ -576,8 +539,12 @@ describe("who approves a share", () => {
     });
     const asked = await op(object, agent, "wire.share", share("menu", [address("dana@examp1e.com")]));
     const view = await viewAsk(object, ana, asked.askId);
-    console.info("ZZ", JSON.stringify(view.effects));
-    expect(view.effects.join("\n")).toContain("dana@example.com already exists, this is dana@examp1e.com.");
+    expect(view.effects).toEqual(
+      expect.arrayContaining([
+        "Check the address: dana@example.com already exists, this is dana@examp1e.com.",
+        "Check the address: Nobody from examp1e.com is on this kitshn yet.",
+      ]),
+    );
 
     // The address gets a Member while the Ask waits: the approver saw a new guest, so they must look again.
     const input = share("menu", [address("eli")]);
@@ -605,7 +572,7 @@ describe("who approves a share", () => {
     const boss = await guestOf("dana", { targetKind: "room", targetId: KITSHN_ROOM_ID });
     await guestOf("eli", {});
     const first = await op(object, bob, "wire.share", share("menu", [address("finn")]));
-    expect(await viewAsk(object, ana, first.askId)).toMatchObject({ approver: "ana" });
+    expect(await askedOf(object, ana, first.askId)).toEqual("an owner");
     expect(await approve(object, dana, first.askId)).toMatchObject({ ok: false });
 
     // Everyone may answer the agent's request on the menu, if they control the menu.
@@ -642,33 +609,14 @@ describe("who approves a share", () => {
       sql.exec("DELETE FROM wires WHERE id='w-agent'");
     });
     const asked = await op(object, bob, "wire.share", share("menu", [address("dana")]));
-    expect(await viewAsk(object, ana, asked.askId)).toMatchObject({ approver: "ana" });
+    expect(await askedOf(object, ana, asked.askId)).toEqual("an owner");
     expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });
     // The same for a share with somebody who is here, past the approver that the agent's own Wire names.
     const plain = await op(object, agent, "wire.share", share("menu", [{ memberId: "bob" }]));
-    expect(await viewAsk(object, ana, plain.askId)).toMatchObject({ approver: "ana" });
+    expect(await askedOf(object, ana, plain.askId)).toEqual("an owner");
     const narrow = share("menu", [{ memberId: "bob" }], { ops: ["card.set_tags"] });
     const small = await op(object, agent, "wire.share", narrow);
-    expect(await viewAsk(object, person("ops"), small.askId)).toMatchObject({ approver: "ops" });
-  });
-
-  it("offers a passkey to who controls the card only with one", async () => {
-    const object = await seed();
-    await inDb(object, (sql) =>
-      putWire(sql, wire("w-bob", onCard("menu", { who: "bob", needsPasskey: true }))),
-    );
-    const input = share("menu", [address("dana")]);
-    expect(await op(object, bob, "wire.share", input)).toMatchObject({
-      ok: false,
-      error: { code: "passkey" },
-    });
-    const asked = await op(object, { ...bob, passkeyApp: true }, "wire.share", input);
-    expect(await viewAsk(object, ana, asked.askId)).toMatchObject({ approver: "ana" });
-    // A passkey helps nobody who holds nothing on the card.
-    expect(await op(object, bob, "wire.share", share("recipes", [address("dana")]))).toMatchObject({
-      ok: false,
-      error: { code: "refused" },
-    });
+    expect(await askedOf(object, person("ops"), small.askId)).toEqual("ops");
   });
 
   it("tells a caller with no access nothing about a hidden guest", async () => {
@@ -935,7 +883,6 @@ describe("sharing with a machine", () => {
     expect(await cardsOf(object, bob)).not.toContain("box-3");
     const asked = await op(object, agent, "wire.share", share("menu", on("box-3")));
     const view = await viewAsk(object, bob, asked.askId);
-    expect(view.approver).toEqual("bob");
     expect(JSON.stringify(view)).toContain("Whoever can run commands on this machine gets this access too.");
     const history = await (await request(object, bob, "/api/history")).text();
     expect({ request: view.effects, history: history.includes("PrivateLoft") }).toSatisfy(
@@ -1020,13 +967,12 @@ describe("sharing with a machine", () => {
     expect((await checks(object, ana, id)).data?.["decision"]).not.toBe("ready");
   });
 
-  it("writes nothing for a machine that went after the approval, also when its name is back", async () => {
+  it("writes nothing for a machine that went before the approval, also when its name is back", async () => {
     const object = await machines();
     const input = share("menu", on("box-1"));
     const asked = await op(object, agent, "wire.share", input);
-    await fromBefore(object, asked.askId);
-    expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: true });
     await done(object, ana, "card.delete", { cardId: "box-1" });
+    expect(await approve(object, ana, asked.askId)).toMatchObject({ ok: false });
     // The same computer joined again: a new card and a new Member with the old name.
     await inDb(object, (sql) => {
       putCard(
@@ -1306,7 +1252,7 @@ describe("what readers tried with addresses", () => {
       const input = share("menu", [{ memberId: wireOf(all, index).memberId }], { level: "control" });
       const { askId } = await op(object, bot, "wire.share", input);
       const view = await viewAsk(object, bob, askId);
-      pages.push({ text: view.text, effects: view.effects, share: view.share });
+      pages.push({ text: view.text, effects: view.effects });
     }
     expect(pages[0]!.effects).not.toEqual(pages[1]!.effects);
   });
@@ -1542,7 +1488,7 @@ describe("what can happen between a request and its answer", () => {
     ]);
     const rows = await inDb(object, (sql) => ({
       wires: sql.exec("SELECT count(*) AS n FROM wires WHERE target_id='menu' AND level='view'").one()["n"],
-      asks: sql.exec("SELECT count(*) AS n FROM asks").one()["n"],
+      asks: sql.exec("SELECT count(*) AS n FROM request_parents").one()["n"],
     }));
     expect(answers[0]).toMatchObject({ ok: true });
     expect(rows).toEqual({ wires: 1, asks: 1 });

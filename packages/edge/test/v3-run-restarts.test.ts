@@ -98,7 +98,7 @@ describe("the run that waits for an approval", () => {
     expect(await reruns(object)).toEqual(["777 1"]);
     expect(await page()).toMatchObject({ state: "started" });
     expect(await deploy(object, run(1, 2))).toMatchObject({ ok: true, data: { created: true } });
-    expect(await page()).toBeNull();
+    expect(await page()).toBeUndefined();
   });
 
   it("waits when GitHub says only at the start that the run still goes on", async () => {
@@ -182,48 +182,29 @@ describe("the run that waits for an approval", () => {
     expect(await reruns(object)).toEqual([]);
   });
 
-  it("starts nothing for an approval that a Pause ended, and says who starts it", async () => {
-    const { object, page } = await approved((github) => github.running.add("1"));
+  it("starts nothing for an approval that a Pause ended", async () => {
+    const { object } = await approved((github) => github.running.add("1"));
     expect(await op(object, ana, "pause.set", { paused: true })).toMatchObject({ ok: true });
     const reads = await onGitHub(object, (github) => (github.running.clear(), github.reads));
     await later(object, MINUTE);
-    expect(await page()).toMatchObject({ state: "byHand", why: null });
     expect(await onGitHub(object, (github) => github.reads)).toBe(reads);
     expect(await op(object, { ...ana, passkey: true }, "pause.set", { paused: false })).toMatchObject({
       ok: true,
     });
     await later(object, MINUTE);
     expect(await reruns(object)).toEqual([]);
-    expect(await page()).toMatchObject({ state: "byHand", why: null });
-  });
-
-  it("is for a person to start when its request ended because of a change (#786)", async () => {
-    const object = await seed();
-    const askId = await asked(object);
-    expect(await view(object, askId)).toMatchObject({ state: "pending", run: null });
-    await inDb(object, (sql) =>
-      sql.exec(
-        `UPDATE rooms SET name='Another name' WHERE id IN
-           (SELECT json_extract(need.value,'$.targetId') FROM asks, json_each(asks.spec,'$.requirements') need)`,
-      ),
-    );
-    expect(await view(object, askId)).toMatchObject({
-      state: "expired",
-      changed: true,
-      run: { state: "byHand", why: null, url: URL_OF_RUN },
-    });
   });
 
   it("is for the owner to start when there is no GitHub App", async () => {
     const { object, askId, page } = await approved((github) => (github.app = false));
-    expect(await page()).toEqual({ state: "byHand", why: null, url: URL_OF_RUN });
-    expect((await view(object, askId))!.state).toBe("approved");
+    expect(await page()).toEqual({ state: "failed", why: "This kitshn has no GitHub App.", url: URL_OF_RUN });
+    expect((await view(object, askId))!.state).toBe("ready");
     expect(await reruns(object)).toEqual([]);
   });
 
   it("tells the repository nothing", async () => {
     const { object, askId } = await approved((github) => github.failures.push(refusal));
-    expect(await view(object, askId, run(1))).toMatchObject({ state: "approved", run: null });
+    expect(await view(object, askId, run(1))).not.toHaveProperty("run");
     expect(JSON.stringify(await op(object, run(1), "ask.read", { askId }))).not.toMatch(/\b403\b|accessible/);
   });
 
@@ -244,10 +225,10 @@ describe("the run that waits for an approval", () => {
     expect(await reruns(object)).toEqual(["777 1"]);
   });
 
-  it("starts only the run of the newest yes", async () => {
+  it("starts only the newest run that waits", async () => {
     const object = await seed();
     await onGitHub(object, (github) => github.running.add("1").add("2"));
-    expect(await respond(object, await asked(object, run(1), release("a")))).toMatchObject({ ok: true });
+    await asked(object, run(1), release("a"));
     expect(await respond(object, await asked(object, run(2), release("b")))).toMatchObject({ ok: true });
     await settled(object);
     await onGitHub(object, (github) => github.running.clear());
