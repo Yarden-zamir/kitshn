@@ -1847,6 +1847,16 @@ export default defineApps({
       expect(sent().suggest).toEqual({ room: "garden" });
       expect(err.join("\n")).toContain("goes to the Room Garden.");
     });
+    it("names the Room of --room again for the card that is there", async () => {
+      page();
+      const workload = { config: { claim: "github:acme/shop", appKey: "page" } };
+      const cards = [{ id: "live", name: "Shop", roomId: "garden", capabilities: { workload } }];
+      remote("https://github.com/Acme/Shop.git");
+      expect(await cli(["deploy", "--room", "Garden"], stateWith({ cards })), err.join("\n")).toBe(EXIT.ok);
+      expect(sent().suggest).toEqual({ room: "garden" });
+      expect(await cli(["deploy", "--room", "Private"], stateWith({ cards }))).not.toBe(EXIT.ok);
+      expect(err.join("\n")).toContain("is in another Room");
+    });
     it("stops where everyone can open the Room Private", async () => {
       page();
       const open = { rooms: [{ id: "private", name: "Private", publicView: true }] };
