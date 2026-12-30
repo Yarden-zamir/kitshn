@@ -196,7 +196,6 @@ describe("NewMemberWizard", () => {
       memberId: null,
       name: "Pixel 9",
       kind: "set",
-      memberIds: [],
     });
     expect(store.runBatch.mock.calls[0]?.[0]).toEqual([
       expect.objectContaining({
