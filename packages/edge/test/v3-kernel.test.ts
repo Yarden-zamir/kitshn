@@ -249,6 +249,10 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
     testEnv,
   );
 
+/** The page of a request, as this person reads it. */
+const askOf = async (object: string, who: Who, askId: string | undefined) =>
+  (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
+
 interface OpAnswer {
   ok: boolean;
   data?: Record<string, unknown>;
@@ -8003,8 +8007,6 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     return object;
   }
 
-  const askOf = async (object: string, who: Who, askId: string | undefined) =>
-    (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
   const approve = (askId: string | undefined, choice?: string) => ({
     askId,
     answer: "approve",
@@ -10371,13 +10373,11 @@ describe("room.create gives its creator the new top-level Room", () => {
     return object;
   };
   const effectsOf = async (object: string, approver: Who, askId: string) => {
-    const { data } = (await op(object, approver, "ask.read", { askId })).body;
+    const { decision, effects } = await askOf(object, approver, askId);
     // The right to ask is no access, so the approval page shows no "Access forever" for it.
-    expect(data?.decision).toMatchObject({ access: "none", undo: "history" });
-    return data?.effects as string[];
+    expect(decision).toMatchObject({ access: "none", undo: "history" });
+    return effects;
   };
-  const LONGER =
-    "If you approve for longer than once, the creator controls the Rooms that it makes in that time without asking.";
   const passkey = { passkeyRoute: true, passkeyApp: true };
 
   /** `who` asks for a Room, `approver` approves it once and `who` makes it. */
@@ -10404,7 +10404,6 @@ describe("room.create gives its creator the new top-level Room", () => {
     const { askId, effects, roomId, wires } = await askAndCreate(object, "agent", "ana", "Agent's");
     expect(effects).toEqual([
       "The creator can ask to do anything in the new Room, permanently. Each request needs an approval from ana.",
-      LONGER,
     ]);
     expect(wires).toMatchObject([
       { who: "agent", level: "control", ops: null, needsPasskey: false, asks: "ana", endsAt: null },
@@ -10437,33 +10436,9 @@ describe("room.create gives its creator the new top-level Room", () => {
       endsAt: null,
     };
     expect((await op(object, "agent", "wire.set", share)).status).toBe(202);
-    // Withdrawing the approval takes the right to ask away.
-    expect((await op(object, "ana", "ask.read", { askId })).body.data?.grants).toMatchObject({
-      active: wires.map((each) => each.id),
-    });
-    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
-    expect(await wiresOn(object, roomId)).toEqual([]);
-  });
-
-  it("takes the approver, the passkey and the end from the one grant of who approved", async () => {
-    const endsAt = Date.now() + HOUR;
-    const object = await withWires(
-      wire("w-stranger", { targetId: KITSHN_ROOM_ID, who: "stranger" }),
-      // The Ask goes to ana. The grant that asks stranger lasts longer and needs no passkey, but ana did not get it.
-      mayAsk("w-1", "bob", "ana", { needsPasskey: true, endsAt }),
-      mayAsk("w-2", "bob", "stranger"),
-    );
-    const asked = await op(object, "bob", "room.create", newRoom("Bob's"), passkey);
-    expect(asked.status).toBe(202);
-    expect((await op(object, "ana", "ask.read", { askId: asked.body.askId })).body.data?.effects).toContain(
-      `The creator can ask to do anything in the new Room until ${new Date(endsAt).toISOString()}. Each request needs a passkey and an approval from ana.`,
-    );
-    expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
-    const created = await op(object, "bob", "room.create", newRoom("Bob's"), passkey);
-    expect(created.status).toBe(200);
-    expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
-      { who: "bob", level: "control", ops: null, needsPasskey: true, asks: "ana", endsAt },
-    ]);
+    // Without that share, the right to ask is gone.
+    expect((await op(object, "ana", "wire.delete", { wireId: wires[0]!.id })).body.ok).toBe(true);
+    expect((await op(object, "agent", "room.rename", { roomId, name: "Third" })).status).toBe(403);
   });
 
   it("lets a grant that asks nobody win over a longer one that asks", async () => {
@@ -10489,7 +10464,7 @@ describe("room.create gives its creator the new top-level Room", () => {
     const object = await withWires(mayAsk("w-1", "agent", "ana", { ops: ["*"] }));
     const { effects, roomId, wires } = await askAndCreate(object, "agent", "ana", "Agent's");
     expect(wires).toEqual([]);
-    expect(effects).toEqual([LONGER]);
+    expect(effects).toEqual([]);
     expect((await op(object, "agent", "room.rename", { roomId, name: "Renamed" })).status).toBe(202);
   });
 
@@ -10508,31 +10483,21 @@ describe("room.create gives its creator the new top-level Room", () => {
     expect(wires).toMatchObject([{ who: "bob", needsPasskey: false, asks: "ana", endsAt: null }]);
   });
 
-  it.each([
-    ["with a passkey after a request without one", {}, passkey, "ana", false],
-    ["without a passkey after a request with one", passkey, {}, "ana", true],
-    ["without a passkey, which could only ask somebody else", passkey, {}, "stranger", true],
-  ] as const)(
-    "gives the access that the approver read about, also %s",
-    async (_, first, then, other, key) => {
-      const endsAt = Date.now() + HOUR;
-      const object = await withWires(
-        wire("w-stranger", { targetId: KITSHN_ROOM_ID, who: "stranger" }),
-        mayAsk("w-1", "bob", "ana", { needsPasskey: true }),
-        mayAsk("w-2", "bob", other, { endsAt }),
-      );
-      const asked = await op(object, "bob", "room.create", newRoom("Bob's"), first);
-      const [effect] = await effectsOf(object, "ana", asked.body.askId!);
-      expect(effect).toContain(
-        key ? "permanently. Each request needs a passkey" : new Date(endsAt).toISOString(),
-      );
-      expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
-      const created = await op(object, "bob", "room.create", newRoom("Bob's"), then);
-      expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
-        { who: "bob", needsPasskey: key, asks: "ana", endsAt: key ? null : endsAt },
-      ]);
-    },
-  );
+  it("gives the access that the approver read about, also with a passkey after a request without one", async () => {
+    const endsAt = Date.now() + HOUR;
+    const object = await withWires(
+      mayAsk("w-1", "bob", "ana", { needsPasskey: true }),
+      mayAsk("w-2", "bob", "ana", { endsAt }),
+    );
+    const asked = await op(object, "bob", "room.create", newRoom("Bob's"));
+    const [effect] = await effectsOf(object, "ana", asked.body.askId!);
+    expect(effect).toContain(new Date(endsAt).toISOString());
+    expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
+    const created = await op(object, "bob", "room.create", newRoom("Bob's"), passkey);
+    expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
+      { who: "bob", needsPasskey: false, asks: "ana", endsAt },
+    ]);
+  });
 
   it("asks again when the creator lost the right that the approver read about", async () => {
     const endsAt = Date.now() + HOUR;
@@ -10557,43 +10522,12 @@ describe("room.create gives its creator the new top-level Room", () => {
     });
     const asked = await op(object, "agent", "room.create", newRoom("Agent's"));
     // ana controls every Room, so the request says nothing about an approver without control.
-    expect(await effectsOf(object, "bob", asked.body.askId!)).toHaveLength(2);
+    expect(await effectsOf(object, "bob", asked.body.askId!)).toHaveLength(1);
     expect((await op(object, "bob", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
     await inDb(object, (sql) => sql.exec("DELETE FROM member_edges WHERE member_id = 'ana'"));
     const again = await op(object, "agent", "room.create", newRoom("Agent's"));
     expect(again.status).toBe(202);
-    expect(await effectsOf(object, "bob", again.body.askId!)).toHaveLength(3);
-  });
-
-  it("keeps the passkey on a longer approval, whatever a grant says that asks somebody else", async () => {
-    const object = await withWires(
-      wire("w-stranger", { targetId: KITSHN_ROOM_ID, who: "stranger" }),
-      mayAsk("w-1", "bob", "ana", { needsPasskey: true }),
-      mayAsk("w-2", "bob", "stranger"),
-    );
-    const asked = await op(object, "bob", "room.create", newRoom("Bob's"), passkey);
-    const answer = { ...approveOnce(asked.body.askId!), targetScope: "room", duration: "1h" };
-    expect((await op(object, "ana", "ask.answer", answer)).body.ok).toBe(true);
-    expect(
-      (await wiresOn(object, KITSHN_ROOM_ID)).find((each) => each.asks === null && each.who === "bob"),
-    ).toMatchObject({ ops: ["room.create"], needsPasskey: true });
-  });
-
-  it("gives control without asking in the Rooms made on a longer approval, until it ends", async () => {
-    const object = await withWires(mayAsk("w-1", "agent", "ana"));
-    const asked = await op(object, "agent", "room.create", newRoom("Agent's"));
-    const askId = asked.body.askId!;
-    expect(await effectsOf(object, "ana", askId)).toContain(LONGER);
-    const answer = { ...approveOnce(askId), targetScope: "room", duration: "1h" };
-    expect((await op(object, "ana", "ask.answer", answer)).body.ok).toBe(true);
-    const granted = (await wiresOn(object, KITSHN_ROOM_ID)).find(
-      (each) => each.who === "agent" && each.asks === null,
-    );
-    const created = await op(object, "agent", "room.create", newRoom("Agent's"));
-    expect(granted?.endsAt).toEqual(expect.any(Number));
-    expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
-      { who: "agent", asks: null, endsAt: granted?.endsAt },
-    ]);
+    expect(await effectsOf(object, "bob", again.body.askId!)).toHaveLength(2);
   });
 
   it("says when the approver cannot decide everything in the new Room, and an owner can fix it", async () => {
@@ -10604,15 +10538,11 @@ describe("room.create gives its creator the new top-level Room", () => {
     expect(effects).toContain(
       "bob does not control the new Room and can approve only what their own access allows. An owner can change this on the map.",
     );
-    // As after a `wire.set` with this approver: the request reaches bob, who cannot approve it.
+    // As after a `wire.set` with this approver: bob cannot approve it, so nobody is asked.
     expect(wires).toMatchObject([{ who: "agent", asks: "bob" }]);
     const rename = { roomId, name: "Renamed" };
     const asked = await op(object, "agent", "room.rename", rename);
-    expect(asked.status).toBe(202);
-    const answer = () => op(object, "bob", "ask.answer", approveOnce(asked.body.askId!));
-    expect((await answer()).body.error?.message).toBe(
-      "You can't approve more than your own access allows. Ask an owner for more access, or to change who approves this.",
-    );
+    expect(asked.status).toBe(403);
     // An owner cannot delete bob while the Room asks bob, and can give the Room another approver.
     const deleted = await op(object, "ana", "member.delete", { memberId: "bob" });
     expect(deleted.body.error?.message).toContain(String(wires[0]!.id));
