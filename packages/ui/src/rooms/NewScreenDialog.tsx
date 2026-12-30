@@ -2,8 +2,9 @@
 // make one. It starts with the places of the Screen that is open, if somebody wants that.
 import { type CardId, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type Graph, type RoomId } from "@kitshn/core/client";
 import { useState } from "react";
-import { screenName } from "../lib/screens.ts";
+import { linkForDisplay, screenName } from "../lib/screens.ts";
 import { Button } from "../primitives/Button.tsx";
+import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
@@ -24,7 +25,8 @@ export function NewScreenDialog({
   graph,
   snapshot,
   layout,
-  onMade,
+  onShow,
+  onSettings,
   onClose,
 }: {
   readonly store: Pick<RoomsStore, "run" | "setNotice"> & { readonly reload: () => Promise<unknown> };
@@ -33,8 +35,10 @@ export function NewScreenDialog({
   readonly snapshot: RoomsSnapshot;
   /** The tiles of the open Screen, as this page shows them. */
   readonly layout: Layout;
-  /** `show`: this device shall show it. */
-  readonly onMade: (id: CardId, show: boolean) => void;
+  /** This device shows it from now on. */
+  readonly onShow: (id: CardId) => void;
+  /** Opens its card, with its views and its shares. */
+  readonly onSettings: (id: CardId) => void;
   readonly onClose: () => void;
 }) {
   const now = Date.now();
@@ -52,7 +56,8 @@ export function NewScreenDialog({
     () => (rooms.find(({ id }) => id === PRIVATE_ROOM_ID) ?? rooms[0])?.id ?? null,
   );
   const [copies, setCopies] = useState(true);
-  const [shows, setShows] = useState(true);
+  const [shows, setShows] = useState(false);
+  const [made, setMade] = useState<CardId | null>(null);
   const [busy, setBusy] = useState(false);
   const title = name.trim();
   const ready = title !== "" && roomId !== null && !busy;
@@ -60,9 +65,9 @@ export function NewScreenDialog({
   const make = async () => {
     if (roomId === null) return;
     setBusy(true);
-    const made = await store.run("card.create", newScreen(title, roomId));
-    if (!made.ok) return setBusy(false);
-    const { cardId } = made.data;
+    const answer = await store.run("card.create", newScreen(title, roomId));
+    if (!answer.ok) return setBusy(false);
+    const { cardId } = answer.data;
     if (copies)
       try {
         const { rooms: places, slots, windows, display } = layout;
@@ -73,9 +78,44 @@ export function NewScreenDialog({
         );
       }
     await store.reload();
-    onMade(cardId, shows);
-    onClose();
+    if (shows) onShow(cardId);
+    setMade(cardId);
   };
+
+  if (made !== null)
+    return (
+      <Dialog
+        open
+        onClose={onClose}
+        heading={`${title} is ready`}
+        footer={
+          <>
+            <Button
+              onClick={() => {
+                onClose();
+                onSettings(made);
+              }}
+            >
+              Its views and shares
+            </Button>
+            <Button variant="primary" onClick={onClose}>
+              Done
+            </Button>
+          </>
+        }
+      >
+        <p>
+          {shows
+            ? `This device shows ${title} now. What you move here changes only ${title}.`
+            : `This device still shows what it did. Open the link on the display that shall show ${title}.`}
+        </p>
+        <CopyButton
+          text={linkForDisplay(made)}
+          label={`Copy the link that shows ${title} without the bars of kitshn`}
+          idle="Copy link for a display"
+        />
+      </Dialog>
+    );
 
   return (
     <Dialog

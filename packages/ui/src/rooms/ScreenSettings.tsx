@@ -7,7 +7,7 @@ import {
   screenOf,
   type ScreenSettings as Settings,
 } from "@kitshn/core/client";
-import { chooseScreen, linkToScreen } from "../lib/screens.ts";
+import { chooseScreen, linkForDisplay } from "../lib/screens.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -42,7 +42,12 @@ export function ScreenSettings({
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
   /** Every view that is there for this person. */
-  readonly views: readonly { readonly id: string; readonly name: string }[];
+  readonly views: readonly {
+    readonly id: string;
+    readonly name: string;
+    /** false: only whoever added it has it, unless the Screen names it here. Missing: every Screen has it. */
+    readonly everywhere?: boolean;
+  }[];
   readonly store: Pick<RoomsStore, "runBatch">;
 }) {
   const settings = screenOf(card);
@@ -55,12 +60,14 @@ export function ScreenSettings({
   const save = (next: Partial<Settings>, ...also: readonly Call[]) =>
     void store.runBatch([setScreen(card.id, { ...settings, ...next }), ...also], { click: true });
   const { first, start } = settings;
-  const offered = settings.views ?? views.map(({ id }) => id);
+  const byItself = views.filter(({ everywhere }) => everywhere !== false).map(({ id }) => id);
+  // Only what the choice of views on this Screen has for everybody.
+  const offered = settings.views ?? byItself;
   const nameOf = (id: string) => views.find((each) => each.id === id)?.name ?? "A view that is not here";
   const toggle = (id: string, on: boolean) => {
     const next = on ? [...offered, id] : offered.filter((each) => each !== id);
-    const all = views.every((each) => next.includes(each.id)) && next.length === views.length;
-    save({ views: all ? null : next, ...(first !== null && !next.includes(first) ? { first: null } : {}) });
+    const same = byItself.length === next.length && byItself.every((each) => next.includes(each));
+    save({ views: same ? null : next, ...(first !== null && !next.includes(first) ? { first: null } : {}) });
   };
   const makeStart = () => {
     // One Screen is the start. Another one that says so too loses it, if this person may change it.
@@ -119,7 +126,7 @@ export function ScreenSettings({
           {shown ? "This device shows it" : "Show it on this device"}
         </Button>
         <CopyButton
-          text={linkToScreen(card.id, false)}
+          text={linkForDisplay(card.id)}
           label={`Copy the link that shows ${name} without the bars of kitshn`}
           idle="Copy link for a display"
         />

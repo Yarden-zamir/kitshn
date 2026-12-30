@@ -38,6 +38,8 @@ interface ViewNavProps {
 
 export function ViewNav({ rooms, home, current, onSelect, inbox, health, disabled }: ViewNavProps) {
   const [choice, setChoice] = useState<MenuAnchor | null>(null);
+  // With one Screen there is nothing to tell apart.
+  const onScreen = rooms.screens.length > 1 && rooms.screen ? ` · ${screenName(rooms.screen)}` : "";
   return (
     <nav className="view-nav" aria-label="Views">
       {VIEW_IDS.map((id) => {
@@ -58,7 +60,7 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
               aria-current={current === "map" ? "page" : undefined}
               aria-haspopup={current === "map" ? "menu" : undefined}
               aria-expanded={current === "map" ? choice !== null : undefined}
-              aria-label={current === "map" ? `${rooms.current.name}, choose a view` : rooms.current.name}
+              aria-label={rooms.current.name + onScreen + (current === "map" ? ", choose a view" : "")}
               onClick={() => {
                 const box = home.current!.getBoundingClientRect();
                 if (current !== "map") onSelect(id);
@@ -72,7 +74,12 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
                 <Icon name={rooms.current.icon.symbol as IconName} />
               </span>
               <span className="view-tab-label">
-                {rooms.current.name}
+                <span className="view-tab-name">
+                  {/* A phone has room for one name, and the icon says which view it is. */}
+                  <span className={cx(onScreen !== "" && "view-tab-view")}>{rooms.current.name}</span>
+                  {onScreen !== "" && <span className="view-tab-view"> · </span>}
+                  {rooms.screen && onScreen !== "" && screenName(rooms.screen)}
+                </span>
                 {current === "map" && <Icon name="down" />}
               </span>
             </button>

@@ -5,18 +5,23 @@ import { useSyncExternalStore } from "react";
 import type { RoomsSnapshot, ScreenShown } from "../rooms/source.ts";
 import { type UiPrefs, writeUiPrefs } from "./prefs.ts";
 
-/** `/?screen=<id>` shows a Screen in this tab alone, and `&bars=off` shows nothing around it, such as on a kitchen wall. */
+/**
+ * `/?screen=<id>` shows a Screen in this tab alone, and `&bars=off` shows nothing around it, such as on a kitchen wall.
+ * `&bars=on`: somebody looks at the bars of such a display for a while, and can hide them again.
+ */
 const [SCREEN, BARS] = ["screen", "bars"] as const;
 const MOVED = "kitshn-screen-address";
 
 export interface ScreenAddress {
   readonly screen: string | null;
   readonly bars: boolean;
+  /** It is a display, whether its bars show now or not. */
+  readonly display: boolean;
 }
 const read = () => window.location.search;
 export function addressOf(search: string): ScreenAddress {
   const params = new URLSearchParams(search);
-  return { screen: params.get(SCREEN), bars: params.get(BARS) !== "off" };
+  return { screen: params.get(SCREEN), bars: params.get(BARS) !== "off", display: params.has(BARS) };
 }
 function watch(listener: () => void) {
   window.addEventListener("popstate", listener);
@@ -30,7 +35,7 @@ export const useScreenAddress = (): ScreenAddress => addressOf(useSyncExternalSt
 
 /** `null` takes a part away. The rest of the address stays. */
 export function screenUrl(
-  next: { readonly screen?: string | null; readonly bars?: boolean },
+  next: { readonly screen?: string | null; readonly bars?: "show" | "hide" | null },
   from: URL,
 ): URL {
   const url = new URL(from);
@@ -38,17 +43,17 @@ export function screenUrl(
     if (next.screen === null) url.searchParams.delete(SCREEN);
     else url.searchParams.set(SCREEN, next.screen);
   }
-  if (next.bars === true) url.searchParams.delete(BARS);
-  if (next.bars === false) url.searchParams.set(BARS, "off");
+  if (next.bars === null) url.searchParams.delete(BARS);
+  else if (next.bars !== undefined) url.searchParams.set(BARS, next.bars === "hide" ? "off" : "on");
   return url;
 }
 export function setScreenAddress(next: Parameters<typeof screenUrl>[0]): void {
   window.history.replaceState(window.history.state, "", screenUrl(next, new URL(window.location.href)));
   window.dispatchEvent(new Event(MOVED));
 }
-/** The address that opens a Screen, with nothing around it if `bars` is false. */
-export const linkToScreen = (id: string, bars: boolean): string =>
-  screenUrl({ screen: id, bars }, new URL("/", window.location.origin)).href;
+/** The address that opens a Screen on a display, with nothing around it. */
+export const linkForDisplay = (id: string): string =>
+  screenUrl({ screen: id, bars: "hide" }, new URL("/", window.location.origin)).href;
 
 /** This device shows this Screen from now on. */
 export function chooseScreen(id: CardId): void {

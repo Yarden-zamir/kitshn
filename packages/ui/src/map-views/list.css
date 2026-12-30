@@ -724,9 +724,23 @@ body:has(.list-bar) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  & .view-tab-name {
+    max-width: 11rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   & .icon {
+    flex: none;
     width: 0.65rem;
     height: 0.65rem;
+  }
+}
+@media (max-width: 720px) {
+  .view-tab-view {
+    display: none;
   }
 }
 .view-menu .create-item {

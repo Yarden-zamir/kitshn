@@ -62,8 +62,15 @@ describe("the views of a Screen", () => {
 
 it("puts a Screen into the address and leaves the rest of it alone", () => {
   const at = new URL("https://home.example.com/?demo=1#card/shop");
-  const shown = screenUrl({ screen: "wall", bars: false }, at);
+  const shown = screenUrl({ screen: "wall", bars: "hide" }, at);
   expect(shown.href).toBe("https://home.example.com/?demo=1&screen=wall&bars=off#card/shop");
-  expect(addressOf(shown.search)).toEqual({ screen: "wall", bars: false });
-  expect(screenUrl({ screen: null, bars: true }, shown).href).toBe(at.href);
+  expect(addressOf(shown.search)).toEqual({ screen: "wall", bars: false, display: true });
+  // Its bars can show for a while, and it stays a display.
+  expect(addressOf(screenUrl({ bars: "show" }, shown).search)).toEqual({
+    screen: "wall",
+    bars: true,
+    display: true,
+  });
+  expect(screenUrl({ screen: null, bars: null }, shown).href).toBe(at.href);
+  expect(addressOf(at.search)).toEqual({ screen: null, bars: true, display: false });
 });

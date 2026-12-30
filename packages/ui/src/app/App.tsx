@@ -106,7 +106,7 @@ import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace, lookName, lookOf, placeLabel } from "../rooms/face.ts";
+import { cardTitle as cardTitleOf, cardFace, lookName, lookOf, placeLabel } from "../rooms/face.ts";
 import { HIDDEN_PLACE, NOT_HERE, Placements, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logOps, logsGate } from "../rooms/logs.ts";
@@ -1499,7 +1499,7 @@ export function App({
           ready,
           {
             screen: screen.id,
-            device: !screenAddress.bars
+            device: screenAddress.display
               ? "display"
               : isPhoneDevice()
                 ? "phone"
@@ -1521,6 +1521,24 @@ export function App({
               setCalledSearch(text);
               toMap();
               setSearch(text);
+            },
+            here: () => {
+              if (route.view !== "map")
+                return {
+                  name: VIEWS[route.view].label,
+                  show: () => {
+                    closePanel();
+                    closeCardPanel();
+                    go(route);
+                  },
+                };
+              if (openCard !== null)
+                return {
+                  name: cardTitleOf(ready, openCard),
+                  card: openCard,
+                  show: () => openCardPanel(openCard),
+                };
+              return panel === null ? null : { name: PANELS[panel].label, show: () => openPanel(panel) };
             },
           },
         );
@@ -1681,9 +1699,13 @@ export function App({
         <OpenPrompt show={showInPlace} />
         <PageQuestions />
         <ScreenCalls />
-        {!screenAddress.bars && (
-          <Button size="sm" className="bars-back" onClick={() => setScreenAddress({ bars: true })}>
-            Show the bars
+        {screenAddress.display && (
+          <Button
+            size="sm"
+            className="bars-back"
+            onClick={() => setScreenAddress({ bars: screenAddress.bars ? "hide" : "show" })}
+          >
+            {screenAddress.bars ? "Hide the bars" : "Show the bars"}
           </Button>
         )}
         {snapshot?.pageStop && (
@@ -2063,7 +2085,8 @@ export function App({
             graph={ready}
             snapshot={snapshot}
             layout={layout}
-            onMade={(id, show) => (show ? showScreen(id) : openCardPanel(id))}
+            onShow={showScreen}
+            onSettings={openCardPanel}
             onClose={() => setNewScreen(false)}
           />
         )}
@@ -2818,7 +2841,8 @@ function CardPanel({
           {mismatch && mismatch !== HIDDEN_PLACE && !(app && mismatch === NOT_HERE) && (
             <Tag tone="warning">{mismatch}</Tag>
           )}
-          {!machine && !routing && mismatch !== HIDDEN_PLACE && (
+          {/* Nothing runs on a Screen or a note, so there is no status to know. */}
+          {!machine && !routing && mismatch !== HIDDEN_PLACE && (app || site || status !== "unknown") && (
             <>
               <Dot state={status} />
               <span className="muted">{DOT_TEXT[status]}</span>
