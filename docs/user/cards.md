@@ -152,6 +152,24 @@ Open a card on the map to see its panel. The panel has one section for each capa
 
 The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only.
 
+## Delete a card
+
+**Delete card** in the menu of a card takes the card and its direct Wires off the map. **Undo** in History can bring both back. On a machine it removes nothing, so an app loses no data when somebody deletes the wrong card. Its public address closes, and its folder, data and images stay until somebody removes them. The map asks first and names the machine and the folder. A request to delete the card says the same.
+
+To remove the app too, do it **before** you delete the card:
+
+| App on a machine | How to remove it | What stays after that |
+| --- | --- | --- |
+| Compose | **Remove app…** in the card. It removes the containers, the images that kitshn built and the kept versions. | The volumes and the data in `apps/<cardId>`, unless you tick **Also delete its volumes and data folder**. Images that Docker pulled from a registry. |
+| Service | `kitshn op service.remove '{"cardId":"<cardId>"}'` | The data and the logs in `apps/<cardId>`. Delete that folder yourself. |
+| Site | `kitshn op site.remove '{"cardId":"<cardId>"}'` | Nothing in `sites/<cardId>`. It deletes the data as well, and Undo does not bring that back. |
+
+These folders are in the [data folder of kitshn](machines.md#what-stays-on-the-machine) on that machine. The ID of the card is in `kitshn show <card>`.
+
+If the card is gone already, bring it back with **Undo** in History and remove the app then. If Undo cannot do that any more, look on the machine: `docker ps -a`, `docker volume ls` and `docker image ls` show what a Compose app left. Its names start with the ID of the card, and the images of kept versions with `kitshn-rel/<cardId>`. Copy the data that you need before you delete anything.
+
+While an app is in use, kitshn keeps its last five versions with their images (`KITSHN_KEEP_RELEASES` on the machine), and a deploy removes older ones. Nothing cleans up after a card that is gone.
+
 ## Change a card icon
 
 Open a card and click the icon beside its name, or choose **Change icon…** in its menu. The two previews show how the icon looks at different sizes. **Save icon** changes the shared map for everyone who can see the card. The website and its browser tab keep their own favicon.
