@@ -20,10 +20,13 @@ import {
   hasFullControl,
   isJsonObject,
   isMachineCard,
+  isOwnView,
+  isView,
   leavesOf,
   opPatternCovers,
   secretReadOp,
   valueReadOp,
+  viewOfCard,
   roomTarget,
   targetKey,
   type Card,
@@ -36,6 +39,7 @@ import {
   type PauseMode,
   type PlaceLive,
   type Room,
+  type RoomId,
   type Target,
   type Wire,
   type WireRequirement,
@@ -95,6 +99,8 @@ export interface V3State {
   /** The open looks inside (`card.look`) of the viewer, and those into the cards that they control. */
   readonly looks?: readonly OpenLook[];
   readonly pageClosures?: ReturnType<typeof pageStatus>;
+  /** What each view may read of `rooms` and `cards` (`access/view`), by its Member. Without a view it is not there. */
+  readonly views?: Readonly<Record<string, ViewReads>>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map (`READ_MAP` on the top Room): the UI offers owner-only actions only then. */
@@ -223,6 +229,43 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
         return member.kind === "set" ? { ...member, memberIds: children } : { ...member, leafIds: children };
       }),
   };
+}
+
+export interface ViewReads {
+  readonly rooms: readonly RoomId[];
+  readonly cards: readonly CardId[];
+}
+/**
+ * `access/view`: what each view may read for this person, the smaller of what the two see. The view is looked at on the
+ * whole map, because a person who sees one Room does not see the Wire above it that lets the view read that Room. A view
+ * of a card that they do not see is left out, so nobody learns of it.
+ */
+export function viewReads(
+  { graph, authority = graph }: { readonly graph: Graph; readonly authority?: Graph | undefined },
+  visible: { readonly rooms: readonly Room[]; readonly cards: readonly Card[] },
+  now: number,
+): Readonly<Record<string, ViewReads>> | null {
+  const cards = new Set(visible.cards.map((card) => viewOfCard(card.id)));
+  const views = [...graph.members.values()]
+    .filter(isView)
+    .filter((view) => isOwnView(view) || cards.has(view.externalId));
+  if (views.length === 0) return null;
+  return Object.fromEntries(
+    views.map(({ id }) => {
+      const all = holdsTopRoom(authority, id, READ_MAP, now);
+      const seen = all ? visible : visibleGraph(graph, id, now, authority);
+      const [roomIds, cardIds] = [seen.rooms, seen.cards].map(
+        (list) => new Set<string>(list.map((each) => each.id)),
+      );
+      return [
+        id,
+        {
+          rooms: visible.rooms.flatMap(({ id: room }) => (roomIds!.has(room) ? [room] : [])),
+          cards: visible.cards.flatMap(({ id: card }) => (cardIds!.has(card) ? [card] : [])),
+        },
+      ];
+    }),
+  );
 }
 
 /**
@@ -456,6 +499,11 @@ export function readState(
     JSON.stringify([viewer, apps, sources, store.getMeta(sql, store.STORES_REVISION_KEY)]),
   );
   const heads = siteHeads(sql);
+  const views = viewReads(
+    map ? { graph: map.display, authority: map.authority } : { graph },
+    { rooms, cards },
+    now,
+  );
   return {
     rooms,
     cards: shownCards,
@@ -474,6 +522,7 @@ export function readState(
     // Who reads the whole map also follows an address whose Card is gone.
     pageClosures: pageStatus(sql, admin ? undefined : new Set(shownCards.map((card) => card.id)), now),
     admin,
+    ...(views ? { views } : {}),
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),

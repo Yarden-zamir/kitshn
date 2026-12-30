@@ -257,8 +257,11 @@ export type LeafMember = {
   readonly guest?: true;
 };
 /** Whether this Member is a view of kitshn (`access/view`). */
-export const isView = (member: Member | undefined): boolean =>
+export const isView = (member: Member | undefined): member is LeafMember =>
   member?.kind === "leaf" && member.verifier === "view";
+/** The `externalId` of a view: `kitshn:<name>` for one that kitshn brings, and `card:<card id>` for one of a card. */
+export const viewOfCard = (cardId: CardId) => `card:${cardId}`;
+export const isOwnView = (view: LeafMember) => view.externalId.startsWith("kitshn:");
 /**
  * One person or account behind several leaves, such as an email and the tokens of their phones. A Wire to it reaches
  * each of its leaves, and `principalOf` names it for any of them.

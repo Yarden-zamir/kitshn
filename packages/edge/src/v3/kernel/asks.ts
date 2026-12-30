@@ -31,7 +31,6 @@ import {
   type WireRequirement,
   getLeaf,
   childrenOf,
-  type OpInput,
   effectiveAudience,
   wantWords,
   effectiveWires,
@@ -1300,8 +1299,13 @@ export const requirementsOf = (graph: Graph, grant: Permission) => {
   const id = grant.source?.wireId ?? grant.id;
   return id === undefined ? undefined : combinedRequirements(graph, id);
 };
-const rowsOfGrant = (graph: Graph, { requirements: _, ...plain }: Permission, grant: Permission = plain) =>
-  requirementsOf(graph, grant) ?? normalizeWireRequirements(plain);
+const rowsOfGrant = (graph: Graph, grant: Permission) => {
+  const { asks, needsPasskey, self } = grant;
+  return (
+    requirementsOf(graph, grant) ??
+    normalizeWireRequirements({ asks, needsPasskey, ...(self === false ? { self } : {}) })
+  );
+};
 /** Every approval that a Wire needs. A combined Wire can need several. */
 export const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
   rowsOfGrant(graph, wire).filter((row) => row.kind === "approval");

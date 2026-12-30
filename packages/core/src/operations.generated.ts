@@ -2893,7 +2893,6 @@ export type AdapterOperations = {
             | { readonly op: "wire.delete"; readonly input: { readonly wireId: string } };
           readonly expectedWire?:
             | {
-                readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
                 readonly requirements?: never;
@@ -2901,11 +2900,11 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
               }
             | {
-                readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
                 readonly requirements?: never;
@@ -2913,8 +2912,9 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
               };
         };
     readonly output:
@@ -2926,7 +2926,6 @@ export type AdapterOperations = {
           readonly directWiresComplete: boolean;
           readonly wires: globalThis.ReadonlyArray<
             | {
-                readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
                 readonly requirements?: globalThis.ReadonlyArray<
@@ -2949,13 +2948,13 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
                 readonly self?: false;
                 readonly defaultAgeMs?: number;
               }
             | {
-                readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
                 readonly requirements?: globalThis.ReadonlyArray<
@@ -2978,15 +2977,15 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
                 readonly self?: false;
                 readonly defaultAgeMs?: number;
               }
           >;
           readonly inheritedWires: globalThis.ReadonlyArray<
             | {
-                readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
                 readonly requirements?: globalThis.ReadonlyArray<
@@ -3009,13 +3008,13 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
                 readonly self?: false;
                 readonly defaultAgeMs?: number;
               }
             | {
-                readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
                 readonly requirements?: globalThis.ReadonlyArray<
@@ -3038,8 +3037,9 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
                 readonly self?: false;
                 readonly defaultAgeMs?: number;
               }
@@ -3108,7 +3108,6 @@ export type AdapterOperations = {
           readonly directWiresComplete: boolean;
           readonly wires: globalThis.ReadonlyArray<
             | {
-                readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
                 readonly requirements?: globalThis.ReadonlyArray<
@@ -3131,13 +3130,13 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
                 readonly self?: false;
                 readonly defaultAgeMs?: number;
               }
             | {
-                readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
                 readonly requirements?: globalThis.ReadonlyArray<
@@ -3160,15 +3159,15 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
                 readonly self?: false;
                 readonly defaultAgeMs?: number;
               }
           >;
           readonly inheritedWires: globalThis.ReadonlyArray<
             | {
-                readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
                 readonly requirements?: globalThis.ReadonlyArray<
@@ -3191,13 +3190,13 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
                 readonly self?: false;
                 readonly defaultAgeMs?: number;
               }
             | {
-                readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
                 readonly requirements?: globalThis.ReadonlyArray<
@@ -3220,8 +3219,9 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
                 readonly self?: false;
                 readonly defaultAgeMs?: number;
               }
@@ -3361,7 +3361,6 @@ export type AdapterOperations = {
           readonly partial: boolean;
           readonly previous:
             | {
-                readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
                 readonly requirements?: never;
@@ -3369,11 +3368,11 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
               }
             | {
-                readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
                 readonly requirements?: never;
@@ -3381,8 +3380,9 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
               }
             | null;
           readonly proposed:
@@ -3534,7 +3534,6 @@ export type AdapterOperations = {
           readonly partial: boolean;
           readonly previous:
             | {
-                readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
                 readonly requirements?: never;
@@ -3542,11 +3541,11 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
               }
             | {
-                readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
                 readonly requirements?: never;
@@ -3554,8 +3553,9 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
               }
             | null;
           readonly proposed:
@@ -3712,7 +3712,6 @@ export type AdapterOperations = {
           readonly partial: boolean;
           readonly previous:
             | {
-                readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
                 readonly requirements?: never;
@@ -3720,11 +3719,11 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
               }
             | {
-                readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
                 readonly requirements?: never;
@@ -3732,8 +3731,9 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
+                readonly id: string;
               }
             | null;
           readonly proposed:

@@ -1,0 +1,302 @@
+// `access/view`: a map that holds the Member of a view, and a Wire that asks the person at the page. No operation makes
+// either of them yet, so these tests write the rows that a later version writes.
+import {
+  AT_PAGE,
+  KITSHN_ROOM_ID,
+  EVERYONE_MEMBER_ID,
+  evaluateViewRule,
+  type MemberId,
+  type WireRequirement,
+} from "@kitshn/core";
+import { describe, expect } from "vitest";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { addMemberEdge, getMember, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { policyMap } from "../src/v3/sharing/map.ts";
+import { type Fixture, scenario } from "./two-approvals.ts";
+
+const PAGE: WireRequirement = { kind: "page" };
+const view = ({ sql }: Fixture, id = "map", externalId = "kitshn:map") =>
+  putMember(sql, { kind: "leaf", id, verifier: "view", externalId, body: { name: `View: ${id}` } });
+const stateOf = ({ sql }: Fixture, who: string) =>
+  readState(
+    sql,
+    loadGraph(sql),
+    who as MemberId,
+    Date.now(),
+    undefined,
+    policyMap(identitySnapshot(sql), who as MemberId, Date.now()),
+  );
+const top = { targetId: KITSHN_ROOM_ID, level: "view" };
+
+describe("a map with views", () => {
+  scenario("a kitshn makes no view and no Wire that asks at the page by itself", async (f) => {
+    expect(f.sql.exec("SELECT id FROM members WHERE verifier='view'").toArray()).toEqual([]);
+    expect(
+      f.sql.exec("SELECT 1 FROM wire_requirements WHERE conditions GLOB '*\"page\"*'").toArray(),
+    ).toEqual([]);
+    expect(stateOf(f, "owner")).not.toHaveProperty("views");
+  });
+
+  scenario("the map holds the Member and its Wire, and kitshn goes on", async (f) => {
+    view(f);
+    f.share([PAGE], { id: "asks", who: "map" });
+    const graph = loadGraph(f.sql);
+    expect(graph.members.get("map" as MemberId)).toMatchObject({ verifier: "view", name: "View: map" });
+    // The ordinary kernel holds the Wire too, so the rule can ask.
+    expect(graph.wires.get("asks" as never)).toMatchObject({ who: "map", asks: AT_PAGE });
+    expect(reviewGraph(graph).wires.get("asks" as never)).toMatchObject({ asks: AT_PAGE });
+    const state = stateOf(f, "owner");
+    expect(state.wires.find(({ id }) => id === "asks")).toMatchObject({ asks: AT_PAGE });
+    const access = await f.own("owner", "state.access", { _passive: true, roomId: "garden" });
+    expect(access.error?.message).toBeUndefined();
+    expect(JSON.stringify(access.data)).toContain('"requirements":[{"kind":"page"}]');
+    // The CLI and agents read the same map.
+    const read = await f.own("owner", "state.read", { _passive: true });
+    expect(read.error?.message).toBeUndefined();
+    expect(JSON.stringify(read.data)).toContain("View: map");
+    // Something ordinary still works, and nobody new holds anything.
+    expect(await f.op("owner", "card.move", { cardId: "site", toRoomId: "shed" })).toMatchObject({
+      ok: true,
+    });
+    expect(await f.op("kim", "card.move", { cardId: "site", toRoomId: "garden" })).toMatchObject({
+      ok: false,
+    });
+  });
+
+  scenario("no set and no account takes a view, and nothing becomes one", async (f) => {
+    view(f);
+    const sets = f.sql.exec("SELECT set_id FROM member_edges WHERE member_id='map'").toArray();
+    expect(sets).toEqual([]);
+    putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+    putMember(f.sql, { kind: "identity", id: "me", body: { name: "Me" } });
+    for (const home of ["crew", "me"])
+      expect(() => addMemberEdge(f.sql, home, "map")).toThrow(/a view joins no set or identity/);
+    for (const change of ["verifier='person' WHERE id='map'", "verifier='view' WHERE id='kim'"])
+      expect(() => f.sql.exec(`UPDATE members SET ${change}`)).toThrow(/a view cannot change identity/);
+
+    const leaf = { kind: "leaf", name: "Mine" };
+    const set = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["map"] };
+    for (const input of [
+      { ...leaf, memberId: null, verifier: "view", externalId: "mine" },
+      { ...leaf, memberId: "map", verifier: "view", externalId: "kitshn:map" },
+    ])
+      expect(await f.op("owner", "member.set", input)).toMatchObject({ ok: false });
+    expect(
+      await f.op("owner", "member.set", {
+        ...leaf,
+        memberId: "map",
+        verifier: "person",
+        externalId: "a@example.com",
+      }),
+    ).toMatchObject({
+      error: { message: expect.stringContaining("A view is neither a person nor a login") },
+    });
+    expect(await f.op("owner", "member.set", set)).toMatchObject({
+      error: { message: expect.stringContaining("View: map is a view, so it joins no group") },
+    });
+    expect(getMember(f.sql, "map")).toMatchObject({ verifier: "view", body: { name: "View: map" } });
+  });
+
+  scenario("nobody signs in as a view", async (f) => {
+    view(f);
+    putWire(f.sql, {
+      id: "v",
+      who: "map",
+      targetKind: "room",
+      targetId: KITSHN_ROOM_ID,
+      level: "control",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+    const answer = await f
+      .as({ verifier: "view", externalId: "kitshn:map" }, "card.move", { cardId: "site", toRoomId: "shed" })
+      .catch((cause: unknown) => ({ ok: false, thrown: cause }));
+    expect(answer).toMatchObject({ ok: false });
+    expect(f.sql.exec("SELECT room_id FROM cards WHERE id='site'").one()).toEqual({ room_id: "garden" });
+  });
+
+  scenario("no operation writes a Wire that asks a view, or the person at the page", async (f) => {
+    view(f);
+    const wire = {
+      wireId: null,
+      who: "kim",
+      targetKind: "card",
+      targetId: "site",
+      level: "use",
+      ops: null,
+      needsPasskey: false,
+      endsAt: null,
+    };
+    const said = (text: string) => ({ ok: false, error: { message: expect.stringContaining(text) } });
+    expect(await f.op("owner", "wire.set", { ...wire, asks: "map" })).toMatchObject(
+      said("A view cannot approve requests."),
+    );
+    expect(await f.op("owner", "wire.set", { ...wire, asks: AT_PAGE })).toMatchObject(
+      said("A share can't ask the person at the page yet."),
+    );
+    const { wireId: _, who: __, ...share } = wire;
+    expect(
+      await f.op("owner", "wire.share", { ...share, asks: "map", who: [{ memberId: "kim" }] }),
+    ).toMatchObject(said("A view cannot approve requests."));
+    expect(f.sql.exec("SELECT 1 FROM wires WHERE who='kim'").toArray()).toEqual([]);
+    // Nor does the page where a person shares with several approvals.
+    const proposal = {
+      viewer: "owner",
+      requestId: crypto.randomUUID(),
+      revision: identitySnapshot(f.sql).revision,
+      wires: [
+        {
+          id: crypto.randomUUID(),
+          who: "kim",
+          targetKind: "card",
+          targetId: "site",
+          level: "use",
+          ops: null,
+          endsAt: null,
+          requirements: [PAGE],
+        },
+      ],
+    };
+    const review = await f.identity("owner", "sharing/review", proposal);
+    expect(JSON.stringify(review)).toContain("page-not-yet");
+  });
+});
+
+describe("a call whose Wire asks at a page", () => {
+  scenario("is refused with the reason, also beside a named approver", async (f) => {
+    const move = () => f.op("bot", "card.move", { cardId: "site", toRoomId: "shed" });
+    f.shareAll([
+      { id: "share", delete: true } as never,
+      { id: "one", targetId: "garden", requirements: [PAGE] },
+      { id: "two", targetId: "shed", requirements: [PAGE] },
+    ]);
+    expect((await move()).error?.message).toContain("asks the person at the page first");
+    const jo = { kind: "approval", memberId: "jo" as MemberId, self: true } as const;
+    f.shareAll([
+      { id: "one", targetId: "garden", requirements: [PAGE, jo] },
+      { id: "two", targetId: "shed", requirements: [PAGE, jo] },
+    ]);
+    // The yes of jo alone is not enough, so nobody is asked for it.
+    expect((await move()).error?.message).toContain("asks the person at the page first");
+    expect(f.told).toEqual([]);
+    expect(f.sql.exec("SELECT 1 FROM request_parents").toArray()).toEqual([]);
+  });
+
+  scenario("Undo brings such a Wire back as it was", async (f) => {
+    view(f);
+    f.share([PAGE], { id: "asks", who: "map" });
+    const gone = await f.op("owner", "member.delete", { memberId: "map" });
+    expect(gone).toMatchObject({ ok: true });
+    expect(f.sql.exec("SELECT 1 FROM wires WHERE id='asks'").toArray()).toEqual([]);
+    expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
+    expect(loadGraph(f.sql).wires.get("asks" as never)).toMatchObject({ who: "map", asks: AT_PAGE });
+  });
+});
+
+describe("what a view may read", () => {
+  scenario("is worked out before the map is cut, so a guest with one card gets that card", async (f) => {
+    view(f);
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "guest",
+      verifier: "person",
+      externalId: "guest@example.com",
+      body: { name: "guest", guest: true },
+    });
+    const site = { targetKind: "card", targetId: "site", level: "view" };
+    f.shareAll([
+      { id: "g", ...site, who: "guest", requirements: [] },
+      { id: "v", ...top, who: "map", requirements: [] },
+    ]);
+    const guest = stateOf(f, "guest");
+    // They do not see the top Room, nor the view, nor its Wire.
+    expect(guest.rooms.map(({ id }) => id)).toEqual(["garden"]);
+    expect(guest.members.map(({ id }) => id)).toEqual(["guest"]);
+    expect(guest.wires.map(({ id }) => id)).toEqual(["g"]);
+    expect(guest.views).toEqual({ map: { rooms: ["garden"], cards: ["site"] } });
+    const owner = stateOf(f, "owner");
+    expect(owner.views!["map"]!.cards.toSorted()).toEqual(owner.cards.map(({ id }) => id).toSorted());
+  });
+
+  scenario("is never more than its own Wires, and what everybody sees gives it nothing", async (f) => {
+    view(f);
+    const site = { targetKind: "card", targetId: "site", level: "view" };
+    f.shareAll([
+      { id: "open", ...site, targetId: "app", who: EVERYONE_MEMBER_ID, requirements: [] },
+      { id: "v", ...site, who: "map", requirements: [] },
+    ]);
+    expect(stateOf(f, "owner").views).toEqual({ map: { rooms: ["garden"], cards: ["site"] } });
+    f.shareAll([{ id: "v", delete: true } as never]);
+    expect(stateOf(f, "owner").views).toEqual({ map: { rooms: [], cards: [] } });
+    // Kim sees what everybody sees, and a view with more rights shows no more than that.
+    f.shareAll([{ id: "all", ...top, level: "control", who: "map", requirements: [] }]);
+    expect(stateOf(f, "kim").views).toEqual({ map: { rooms: ["garden"], cards: ["app"] } });
+  });
+
+  scenario("follows an end and a Wire that asks as it does for a person", async (f) => {
+    view(f);
+    const ends = Date.now() + 1_000;
+    f.shareAll([
+      { id: "v", targetId: "garden", who: "map", level: "view", endsAt: ends, requirements: [] },
+      { id: "k", targetId: "garden", who: "kim", level: "view", endsAt: ends, requirements: [] },
+      { id: "v2", targetId: "shed", who: "map", level: "view", requirements: [PAGE] },
+      { id: "k2", targetId: "shed", who: "kim", level: "view", requirements: [PAGE] },
+    ]);
+    const seen = () => {
+      const { cards, rooms, views } = stateOf(f, "kim");
+      return {
+        person: { rooms: rooms.map(({ id }) => id), cards: cards.map(({ id }) => id) },
+        view: views!["map"],
+      };
+    };
+    const before = seen();
+    expect(before.view).toEqual(before.person);
+    expect(before.person.cards).toContain("site");
+    const { setSystemTime } = (await import("vitest")).vi;
+    setSystemTime(ends);
+    expect(seen().view).toEqual(seen().person);
+    expect(seen().person.cards).not.toContain("site");
+  });
+
+  scenario("a view of a card is not named to whoever does not see that card", async (f) => {
+    view(f, "machines", "card:secret");
+    putCard(f.sql, card("secret", { roomId: "shed" }));
+    f.shareAll([
+      { id: "v", ...top, who: "machines", requirements: [] },
+      { id: "k", targetId: "garden", who: "kim", level: "view", requirements: [] },
+    ]);
+    expect(stateOf(f, "kim")).not.toHaveProperty("views");
+    expect(Object.keys(stateOf(f, "owner").views!)).toEqual(["machines"]);
+  });
+
+  scenario(
+    "a Pause changes nothing about the rule of a view, and stops its calls as all others",
+    async (f) => {
+      view(f);
+      f.shareAll([{ id: "v", targetId: "garden", who: "map", requirements: [] }]);
+      const call = {
+        caller: "jo" as MemberId,
+        passkey: false,
+        requirements: [
+          { targetKind: "room", targetId: "garden", level: "control", op: "card.move" } as never,
+        ],
+        view: "map" as MemberId,
+        page: { id: "tab", change: "x", yes: null },
+      };
+      const rule = () => evaluateViewRule(loadGraph(f.sql), call, Date.now());
+      expect(rule()).toEqual({ verdict: "run" });
+      expect(await f.op("owner", "pause.set", { paused: true })).toMatchObject({ ok: true });
+      expect(rule()).toEqual({ verdict: "run" });
+      expect(await f.op("jo", "card.set_data", { cardId: "site", name: "New" })).toMatchObject({
+        ok: false,
+        error: { code: "paused" },
+      });
+      expect(stateOf(f, "jo").views!["map"]!.cards).toContain("site");
+    },
+  );
+});

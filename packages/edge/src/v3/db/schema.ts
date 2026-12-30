@@ -768,8 +768,11 @@ if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
  * What an update compares before it uploads (`public/install`): the newest data that this code reads, and the oldest
  * reader that still reads the data after this code started. Raise the second when an older Worker can no longer read
  * what this one writes: in this database, in the object of a Site or in R2. Then no update to it can go back.
+ *
+ * 22 is no version of the schema: since then kitshn reads a map with a view, or with a Wire that asks the person at the
+ * page (`access/view`). An older one refuses such a whole map. The first version that writes one needs a reader of 22.
  */
-export const READS_DATA = IDENTITY_SCHEMA_VERSION;
+export const READS_DATA = 22;
 export const NEEDS_READER = V3_BASE_SCHEMA_VERSION;
 export const V3_VERSION_KEY = "v3_schema_version";
 
