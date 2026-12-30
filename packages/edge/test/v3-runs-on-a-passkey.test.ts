@@ -6,7 +6,17 @@ import { putCard, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { accessToken } from "./access.ts";
-import { type Answer, asks, DAY, type Fixture, kimVerifies, machineOf, scenario } from "./two-approvals.ts";
+import { manifestOf } from "./site.ts";
+import {
+  type Answer,
+  asks,
+  DAY,
+  FILES,
+  type Fixture,
+  kimVerifies,
+  machineOf,
+  scenario,
+} from "./two-approvals.ts";
 
 const backup = { title: "Backup", level: "control", run: ["restic", "backup"], schedule: "0 3 * * *" };
 const actions = { backup };
@@ -253,12 +263,16 @@ scenario(
       (await f.site().resolveHook("site", "contact", false)).ok,
       await f.site().inboundSecretMatches("site", "ci", "ci-token"),
     ];
+    const manifest = await manifestOf(FILES, { hostnames: [], active } as never);
+    const deploy = () => f.own("kim", "release.deploy", { cardId: "site", manifest });
     const asked = await set();
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
     await kimVerifies(f, asked.askId!);
     const done = await set();
     expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
     expect(await works()).toEqual([true, true]);
+    // The next deploy keeps what rests on that request.
+    expect(await deploy()).toMatchObject({ ok: true });
     f.sql.exec("DELETE FROM wires WHERE id='kims'");
     f.changed();
     expect(await works()).toEqual([false, false]);
