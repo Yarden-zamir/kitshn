@@ -373,7 +373,7 @@ export class TestKitshnV3 extends KitshnV3 {
     return { online: this.online.has(placeId), version: null, os: this.os.get(placeId) ?? null };
   }
 
-  /** An endpoint that holds `gone` answers 410, as a push service does for a subscription that ended. */
+  /** An endpoint with `gone` answers 410, as for a subscription that ended, and one with `down` does not answer. */
   /** The urgency of each push, in the order of `pushes`. */
   readonly pushUrgencies: string[] = [];
   protected override sendPush(
@@ -385,6 +385,7 @@ export class TestKitshnV3 extends KitshnV3 {
   ): Promise<PushResult> {
     this.pushes.push({ endpoint: target.endpoint, message });
     this.pushUrgencies.push(options?.urgency ?? "normal");
+    if (target.endpoint.includes("down")) return Promise.reject(new Error("The push service is down."));
     return Promise.resolve(target.endpoint.includes("gone") ? "gone" : "delivered");
   }
 

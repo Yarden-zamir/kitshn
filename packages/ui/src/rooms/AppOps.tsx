@@ -339,6 +339,8 @@ function AppLifecycle({ card, kind, source, onDone }: AppLifecycleProps) {
   );
 }
 
+/** What went before the card: the app, or its data too. null: neither. */
+export type Removed = "app" | "data" | null;
 export interface AppDeleteDialogProps {
   readonly card: Card;
   /** Null: a later version of kitshn put something here that this one does not know. */
@@ -350,7 +352,7 @@ export interface AppDeleteDialogProps {
   readonly mayRemove: boolean;
   readonly onOpenCard: () => void;
   /** `removed`: the app went just before. */
-  readonly onDelete: (removed: boolean) => void;
+  readonly onDelete: (removed: Removed) => void;
   readonly onClose: () => void;
 }
 
@@ -398,7 +400,7 @@ export function AppDeleteDialog({
     try {
       const result = await removeApp(source, card.id, kind, data);
       if (closed.current) return;
-      if (result.ok) return onDelete(true);
+      if (result.ok) return onDelete(data ? "data" : "app");
       const { text, askId } = outcomeOf(result, "");
       const waits = "identityRequest" in result && result.identityRequest === true;
       setOutcome({
@@ -431,7 +433,7 @@ export function AppDeleteDialog({
         <>
           <Button onClick={onClose}>Cancel</Button>
           {left === null && <Button onClick={onOpenCard}>Open card</Button>}
-          <Button variant={removes ? "default" : "danger"} onClick={() => onDelete(false)}>
+          <Button variant={removes ? "default" : "danger"} onClick={() => onDelete(null)}>
             {left === null ? "Delete card anyway" : "Delete only the card"}
           </Button>
           {removes && outcome?.waits !== true && (

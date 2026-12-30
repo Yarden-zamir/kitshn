@@ -1,7 +1,8 @@
 // What a look at events and keys shows, and what approvals to stop something or to store a recipe cover.
+import { runtimeConfig } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
-import { addMemberEdge, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
+import { addMemberEdge, getCard, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { openLooks } from "../src/v3/kernel/looks.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
@@ -159,6 +160,48 @@ describe("a look at keys", () => {
     const got = JSON.stringify(await look(f, "stores.check", "app"));
     expect(got).not.toContain("hidden-vault");
   });
+  scenario(
+    "a change of the bindings keeps what it does not name, and the request says what goes",
+    async (f) => {
+      for (const id of ["one", "two", "hidden-vault"])
+        putCard(
+          f.sql,
+          card(id, { roomId: id === "hidden-vault" ? "shed" : "garden", capabilities: { values_meta: {} } }),
+        );
+      f.changed();
+      const set = (who: string, bindings: object, remove?: object) =>
+        f.op(who, "stores.set_bindings", { cardId: "app", bindings, ...(remove && { remove }) });
+      const kept = () => runtimeConfig(getCard(f.sql, "app") as never)!["envBindings"];
+      const TWO_KEYS = { A: "hidden-vault", B: "one" };
+      const alias = { C: { storeId: "one", key: "D" } };
+      const all = { stores: ["hidden-vault", "one"], pins: TWO_KEYS, aliases: alias, noConvention: true };
+      expect(await set("owner", all)).toMatchObject({ ok: true });
+      // An older page sends the whole list, as far as it saw it.
+      expect(await set("owner", { stores: ["one", "two"], pins: { B: "two" } })).toMatchObject({ ok: true });
+      expect(kept()).toEqual({
+        ...all,
+        stores: ["hidden-vault", "one", "two"],
+        pins: { ...TWO_KEYS, B: "two" },
+      });
+      // Somebody who asks: the page says what comes and what goes.
+      const change = [
+        { stores: ["one"], noConvention: false },
+        { stores: ["two"], keys: ["B", "C"] },
+      ] as const;
+      const { askId } = await set("bot", ...change);
+      const says = JSON.stringify((await f.view("jo", askId!))!.decision!.lines);
+      for (const part of ["Takes its keys from: one", "No longer uses: two", "the chosen card for the key B"])
+        expect(says).toContain(part);
+      await both(f, askId);
+      expect(await set("bot", ...change)).toMatchObject({ ok: true });
+      expect(kept()).toEqual({
+        stores: ["hidden-vault", "one"],
+        pins: { A: "hidden-vault" },
+        aliases: {},
+        noConvention: false,
+      });
+    },
+  );
 });
 
 describe("stopping what somebody else set up", () => {
