@@ -60,13 +60,21 @@ function setup(sync = async () => {}, renewDoors = async () => {}) {
   return { grants, access, reach, policy, initial, snapshot, closed, clock };
 }
 describe("machine policy", () => {
-  it("requires a new projection instead of extending a marked lease", async () => {
+  it("renews an identity projection only while nothing in it ends", async () => {
+    const marked = { identityProjection: true as const, transitions: [] };
     const { policy, snapshot, initial, clock } = setup();
-    expect(await policy.apply({ ...snapshot, identityProjection: true, transitions: [] }, initial)).toBe(
-      true,
-    );
+    expect(await policy.apply({ ...snapshot, ...marked }, initial)).toBe(true);
     clock.elapsed += 60000;
-    expect(policy.extend(1, snapshot.expiresAt + 60000)).toBe(false);
+    expect(policy.extend(1, snapshot.expiresAt + 60000)).toBe(true);
+    // Without another renewal it ends as before.
+    clock.elapsed += LEASE_MS;
+    expect(policy.fresh()).toBe(false);
+    expect(policy.extend(1, snapshot.expiresAt + 2 * LEASE_MS)).toBe(false);
+    // A share that ends within the lease, or a gateway, needs the whole policy.
+    const ends = setup();
+    expect(await ends.policy.apply({ ...ends.snapshot, identityProjection: true }, ends.initial)).toBe(true);
+    ends.clock.elapsed += 30000;
+    expect(ends.policy.extend(1, ends.snapshot.expiresAt + 30000)).toBe(false);
   });
   it("checks future identity views before admission and closes a superseded lease on failure", async () => {
     const { policy, initial, snapshot, grants, clock } = setup();

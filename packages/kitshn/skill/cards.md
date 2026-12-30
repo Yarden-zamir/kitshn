@@ -169,6 +169,31 @@ Any other share can ask the person at the page too: choose **The person at the p
 
 **Who has access** lists the views below the people. If you remove the share of a view, that view shows a message in the place of your Rooms, with a button to share everything with it again. kitshn never brings the share back by itself.
 
+## Delete a card
+
+**Delete card** in the menu of a card takes the card and its direct Wires off the map. If an app of the card is on a machine, the map names the machine and the folder and gives you two buttons:
+
+- **Delete only the card** removes nothing on the machine, so an app loses no data when somebody deletes the wrong card. Its public address closes, and its folder, data and images stay until somebody removes them. **Undo** in History can bring the card back, and the app is still there.
+- **Remove app and delete card** first checks that the card may go. A card that holds secrets or values, or that another card links to, has to stay. The dialog then says why, and nothing was removed. Else it removes the app, and deletes the card only once that worked. If the machine is offline, refuses it or gives no answer, the card stays and the dialog says what is known. **Undo** then brings back only the card, not the app. You see this button if you may do both. Each of the two asks for the passkey or the approval that it needs. If the removal waits for an approval, delete the card after the app is gone.
+
+A request to delete a card says what stays on the machine.
+
+**Remove app…** in the card removes the app and keeps the card, so a new deploy brings the app back. Both ways leave the same:
+
+| App on a machine | What goes | What stays |
+| --- | --- | --- |
+| Compose | The containers, the images that kitshn built and the kept versions. With a tick also the volumes and the data. | The volumes and the data in `apps/<cardId>`, without the tick. Images that Docker pulled from a registry. |
+| Service | The process, its settings and its source. | The data and the logs in `apps/<cardId>`. Delete that folder yourself. |
+| Site | The files, the earlier versions and the data in `sites/<cardId>`. kitshn asks for a tick, because a Site goes only together with its data. | Nothing. |
+
+In a terminal, use `kitshn op compose.remove '{"cardId":"<cardId>","volumes":false}'`, `service.remove` or `site.remove`. The last two take only the `cardId`, and `site.remove` deletes the data without another question.
+
+These folders are in the [data folder of kitshn](machines.md#what-stays-on-the-machine) on that machine. The ID of the card is in `kitshn show <card>`.
+
+If you deleted only the card, bring it back with **Undo** in History and remove the app then. If Undo cannot do that any more, look on the machine: `docker ps -a`, `docker volume ls` and `docker image ls` show what a Compose app left. Its names start with the ID of the card, and the images of kept versions with `kitshn-rel/<cardId>`. Copy the data that you need before you delete anything.
+
+While an app is in use, kitshn keeps its last five versions with their images (`KITSHN_KEEP_RELEASES` on the machine), and a deploy removes older ones. Nothing cleans up after a card that is gone.
+
 ## Change a card icon
 
 Open a card and click the icon beside its name, or choose **Change icon…** in its menu. The two previews show how the icon looks at different sizes. **Save icon** changes the shared map for everyone who can see the card. The website and its browser tab keep their own favicon.

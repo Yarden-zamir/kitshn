@@ -259,11 +259,16 @@ class Authority implements RequestAuthority {
     return holder !== undefined && holder === this.s.holder(leaf) && !this.s.standsSince(leaf, at);
   }
   valid(review: Review, row: Row, answer: Answer) {
+    let waits = false;
+    const valid = this.holds(review, row, answer, () => (waits = true));
+    return valid && waits ? "waits" : valid;
+  }
+  private holds(review: Review, row: Row, answer: Answer, away: () => void) {
     const plan = this.plan(review);
     if (plan.actor(answer.leaf as MemberId)?.principal !== answer.principal) return false;
     const rule = plan.rows.get(row.id);
     if (rule?.kind === "verification")
-      return answer.action === "verify" && !!callerProof(this.s, plan, review, row, answer);
+      return answer.action === "verify" && !!callerProof(this.s, plan, review, row, answer, away);
     if (rule?.kind === "signed-check")
       return (
         answer.action === "attest" &&
@@ -285,13 +290,15 @@ class Authority implements RequestAuthority {
     if (!rule || (answer.action !== "approve" && answer.action !== "deny")) return false;
     if (answer.action === "deny") {
       // Refresh has checked every reservation. Check the denial with only this row's proof.
-      const proofs = answerProofs(this.s, plan, { ...review, rows: [{ ...row, answer }] });
+      const proofs = answerProofs(this.s, plan, { ...review, rows: [{ ...row, answer }] }, undefined, away);
       return plan.canDeny(rule.memberId, answer.leaf as MemberId, proofs.verified);
     }
     const proposed = { ...review, rows: review.rows.map((r) => (r.id === row.id ? { ...r, answer } : r)) };
     return (
-      plan.evaluate(reservations(plan, proposed), answerProofs(this.s, plan, proposed).verified).verdict !==
-      "refuse"
+      plan.evaluate(
+        reservations(plan, proposed),
+        answerProofs(this.s, plan, proposed, undefined, away).verified,
+      ).verdict !== "refuse"
     );
   }
   asked(review: Review, actor: Actor) {
@@ -357,7 +364,12 @@ class Authority implements RequestAuthority {
     }
   }
   commit(review: Review) {
-    steady(review.rows.every((row) => row.answer && this.valid(review, row, row.answer)));
+    const valid = review.rows.map((row) => row.answer && this.valid(review, row, row.answer));
+    const waits = review.rows.filter((_, at) => valid[at] === "waits");
+    // The verification of whoever asked is their own.
+    const own = waits.every(({ kind }) => kind === "verification");
+    allow(waits.length === 0, { reason: own ? "provider-unreachable" : "approval-waits" });
+    steady(valid.every((each) => each === true));
     const ref = review.origin.reference;
     // Another path must never dispatch a command already reserved by this parent.
     if (ref.kind === "command")
@@ -594,16 +606,16 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     steady(row.kind === "approval");
     const rule = plan.rows.get(row.id);
     steady(rule?.kind === "approval");
-    const proofs = answerProofs(s, plan, review, {
-      row,
-      leaf: actor.leaf,
-      session: login?.sessionRef ?? null,
-    });
+    let waits = false;
+    const candidate = { row, leaf: actor.leaf, session: login?.sessionRef ?? null };
+    const proofs = answerProofs(s, plan, review, candidate, () => (waits = true));
     if (action === "deny")
       return { proofs, ready: plan.canDeny(rule.memberId, actor.leaf as MemberId, proofs.verified) };
     const answers = reservations(plan, review);
     answers.set(rule.memberId, actor.leaf as MemberId);
     const result = plan.evaluate(answers, proofs.verified);
+    // The yes of somebody else waits for Cloudflare, so this one cannot be the last.
+    allow(!waits, { reason: "approval-waits" });
     return { proofs, ready: result.verdict !== "refuse" };
   }
   function binding(response: RequestResponse, requirement?: string) {

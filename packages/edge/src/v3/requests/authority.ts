@@ -103,8 +103,8 @@ export interface RequestAuthority {
   /** Revalidate the original reservation or exact non-command origin, including repo constraints. */
   origin(review: Review): boolean;
   session(review: Review, sessionRef: string): "live" | "ended";
-  /** Check every held grant, proof, expiry and provider against the frozen row. */
-  valid(review: Review, row: Row, answer: Answer): boolean;
+  /** Check every held grant, proof, expiry and provider against the frozen row. "waits": Cloudflare does not answer now. */
+  valid(review: Review, row: Row, answer: Answer): boolean | "waits";
   /** Whether signing out everywhere took this yes back. The same person can say it again. */
   takenBack?(answer: Answer): boolean;
   /** Match the remaining rows with the supplied reservations fixed. */

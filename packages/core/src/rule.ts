@@ -500,6 +500,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "place.set_ingress":
     case "place.set_mesh":
     case "place.set_local_network":
+    case "place.set_build_cache":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":
     case "room.delete":
@@ -554,4 +555,21 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       // The place card lands in roomId; with none it lands in Private, whose only Wires are those of the top Room.
       return [call.input.roomId === undefined ? admin() : room(call.input.roomId)];
   }
+}
+
+/** What moves, and the Room that it goes to. */
+export interface MoveTargets {
+  readonly what: Target;
+  readonly toRoomId: RoomId;
+}
+/**
+ * The move that a request asks for, read from what the call needs (`requirementsOf`) and never from the words of the
+ * request, which are for people. null: it moves nothing.
+ */
+export function movedBy(op: string, requirements: readonly Target[]): MoveTargets | null {
+  const [what, to] = requirements;
+  if (what === undefined || (op !== "card.move" && op !== "room.move")) return null;
+  // A move into Private needs only the card.
+  if (to === undefined) return op === "card.move" ? { what, toRoomId: PRIVATE_ROOM_ID } : null;
+  return to.targetKind === "room" ? { what, toRoomId: to.targetId as RoomId } : null;
 }
