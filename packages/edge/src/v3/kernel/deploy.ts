@@ -156,8 +156,8 @@ import {
   previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
-import type { HostClaim, HostClaimant } from "./zones.ts";
-import { domainNeed, newDomainLines, type InfrastructureManager, within } from "./infrastructure.ts";
+import { type HostClaim, type HostClaimant, seenZones } from "./zones.ts";
+import { domainNeed, type InfrastructureManager, within } from "./infrastructure.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -585,6 +585,8 @@ export interface DeployPluginConfig {
   readonly context?: () => {
     readonly zone: string | null;
     readonly zones: readonly string[];
+    /** The address of the map, which every caller knows. */
+    readonly host: string | null;
     readonly trustedOwners: readonly string[];
   };
   /** The plugins that a connected machine reports, for the external plugin schemas of `deploy.context`. */
@@ -2777,7 +2779,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       }),
       context: callOp({
         description:
-          "Read what a recipe may use on this kitshn: its zones, the Rooms, identities, Member sets and store keys that the caller sees, external plugin schemas, and the trusted GitHub owners. Never a value.",
+          "Read what a recipe may use on this kitshn: the domains, Rooms, identities, Member sets and store keys that the caller sees, external plugin schemas, and the trusted GitHub owners. Never a value.",
         input: Schema.Struct({}),
         output: DeployContext,
         level: "view",
@@ -2789,7 +2791,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (memberId === EVERYONE_MEMBER_ID)
             throw new PluginError("refused", "Sign in to read what a recipe may use on this kitshn.");
           const graph = loadGraph(sql);
-          const facts = config.context?.() ?? { zone: null, zones: [], trustedOwners: [] };
+          const facts = config.context?.() ?? { zone: null, zones: [], host: null, trustedOwners: [] };
           const passkey = context.caller.passkey;
           const rooms = cardRooms(graph)
             .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now, passkey))
@@ -2831,7 +2833,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           }
           return {
             zone: facts.zone,
-            zones: [...facts.zones],
+            zones: seenZones(graph, memberId, facts, context.now),
             rooms,
             members,
             stores,

@@ -4460,7 +4460,11 @@ function pluginAskText(
 }
 
 function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
-  if (!seesTarget(graph, viewer, target, now)) return targetKey(target);
+  if (!seesTarget(graph, viewer, target, now)) {
+    const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
+    // The ID of its card is the name of a domain.
+    return card && isZoneCard(card) ? "a domain that you do not see" : targetKey(target);
+  }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
     return room ? `Room "${room.name}" (${targetKey(target)})` : targetKey(target);
