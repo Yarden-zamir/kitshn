@@ -1,6 +1,7 @@
 import { useSiteFace } from "./site-face.ts";
 import { parseCardIcon, suppliedIcon, type Card } from "@kitshn/core/client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { onComeBack } from "../lib/visible.ts";
 import { useTilePrefs } from "../lib/prefs.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { cardFace, type CardIcon } from "./face.ts";
@@ -60,6 +61,8 @@ export function CardMark({
 // Key by URL so a late decode can only update the image that started it.
 export function ImageMark({ src, fallback }: { readonly src: string; readonly fallback: CardIcon }) {
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  // An image that a short outage broke loads again once somebody is back.
+  useEffect(() => (status === "failed" ? onComeBack(() => setStatus("loading")) : undefined), [status]);
   return (
     <>
       {status !== "ready" && glyph(fallback)}

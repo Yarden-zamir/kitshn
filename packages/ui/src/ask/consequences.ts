@@ -284,25 +284,55 @@ export function shortCommand({ argv, script, http, query, service }: Command): s
   const short = !script && !http && !query && !service && more.length === 0 && text.length <= SHORT_COMMAND;
   return short ? text : null;
 }
+/** What the sentence on top names, and the operation. */
+export interface CommandAt {
+  readonly target: string;
+  readonly op: string;
+}
+/** What holds for almost every command, in the words of the Worker. Another word shows again on the page. */
+const USUAL: Readonly<Record<string, string>> = {
+  Folder: "the home folder",
+  Input: "none",
+  "What it runs": "programs and scripts as they are at that moment",
+  Output: "goes to the one who asked",
+};
+/**
+ * Accounts that can do everything on their machine, as `userInfo()` of the daemon names them: root, and on Windows
+ * `SYSTEM`, `Administrator` or the machine itself (`BOX$`), also with a domain in front. A machine says no more than the
+ * name, so an administrator with another name is not among them. One that never said it is unknown, and shows too. A
+ * service of an app can have any account.
+ */
+const SHOWN_ACCOUNT =
+  /^(?:.*\\)?(?:root|system|administrator|.*\$)$|^the one that (?:kitshn runs as there|the service sets)$/i;
 /** What the sentence says already, or what holds for almost every command. Details keep it. */
-const usualFact = (target: string | undefined, { label, value }: Command["facts"][number]) =>
-  (label === "Machine" && value === target) || (label === "Folder" && value === "the home folder");
-export const usualFacts = ({ facts }: Command, target: string) =>
-  facts.filter((fact) => usualFact(target, fact)).map(({ label, value }) => `${label} · ${value}`);
+const usualFact = (
+  at: CommandAt | undefined,
+  { label, value }: Command["facts"][number],
+  facts: Command["facts"],
+) =>
+  at !== undefined &&
+  // Whoever gets the output of a command with keys can read the keys in it.
+  !(label === "Output" && facts.some((fact) => fact.label.startsWith("Every key of "))) &&
+  (USUAL[label] === value ||
+    (label === "Machine" && value === at.target) ||
+    // kitshn runs both as the account of its own program on that machine.
+    (label === "As the user" && !SHOWN_ACCOUNT.test(value) && ["exec.run", "action.run"].includes(at.op)));
+export const usualFacts = ({ facts }: Command, at: CommandAt) =>
+  facts.filter((fact) => usualFact(at, fact, facts)).map(({ label, value }) => `${label} · ${value}`);
 
 /**
- * The boxes of a command: what somebody can type into it, the command itself, and where it runs. `target`: what the
- * sentence on top names.
+ * The boxes of a command: what somebody can type into it, the command itself, and where it runs. With `at`, it leaves
+ * out what the sentence on top says and what is usual.
  */
 export function commandMusts(
   command: Command,
   caller: string,
   now = Date.now(),
-  target?: string,
+  at?: CommandAt,
 ): readonly Must[] {
   const { query, schedule } = command;
   const page = commandPage(
-    { ...command, facts: command.facts.filter((fact) => !usualFact(target, fact)) },
+    { ...command, facts: command.facts.filter((fact) => !usualFact(at, fact, command.facts)) },
     caller,
   );
   return [
@@ -313,7 +343,7 @@ export function commandMusts(
       tone: "warning",
       lines: [page.program.join("\n")],
       mono: true,
-      inTitle: target !== undefined && shortCommand(command) !== null,
+      inTitle: at !== undefined && shortCommand(command) !== null,
     },
     {
       title: "How the script starts",

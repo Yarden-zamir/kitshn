@@ -239,14 +239,65 @@
   }
 }
 
-/* In the corner where the screen has room for it beside the other toasts, which stand in the middle. On a narrower one it
-   stands with them in one stack, so it covers none. */
-@media (min-width: 1472px) {
-  .ask-toasts {
-    position: fixed;
-    right: 16px;
-    bottom: 16px;
+/* A new request with its buttons. The way to close it stands on the line of who asks. */
+.ask-arrived {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+}
+/* It changes sides when a panel opens or closes. The second of two quick taps never lands on it then. */
+@keyframes ask-rests {
+  from,
+  to {
+    pointer-events: none;
+  }
+}
+@keyframes ask-rests-beside {
+  from,
+  to {
+    pointer-events: none;
+  }
+}
+.ask-arrived {
+  animation: ask-rests 0.5s;
+  /* Nothing moves, so it holds for less motion too (tokens.css). */
+  animation-duration: 0.5s !important;
+}
+body:has(.overlay) .ask-arrived {
+  animation-name: ask-rests-beside;
+}
+.ask-arrived .decision {
+  max-height: 62dvh;
+}
+.ask-arrived-end {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+/* A hint waits until nothing asks. It keeps its row, so the list below it does not move under a finger. */
+body:has(.ask-arrived) .view-hint {
+  visibility: hidden;
+}
+
+/* In the corner of a wide screen, with the other toasts above it in one stack, so none covers another. */
+@media (min-width: 721px) {
+  body:has(.ask-toasts) .toasts {
+    inset-inline: auto 16px;
+    margin-inline: 0;
     width: 24rem;
+  }
+  /* An open panel stands there, with its newest lines at the bottom. So they go to the other side. */
+  body:has(.ask-toasts):has(.overlay:not(.enlarged)) .toasts {
+    inset-inline: 16px auto;
   }
   body:has(.reload-prompt) .ask-toasts {
     margin-bottom: 46px;
@@ -260,7 +311,7 @@ body:has(.menu) .ask-toasts {
   display: none;
 }
 /* It lies over the end of an open panel. With this room below it, the last button there scrolls free. */
-body:has(.ask-toasts) .overlay > .panel-body,
+body:has(.ask-toasts) .overlay.enlarged > .panel-body,
 body:has(.ask-toasts) .matrix:not(.panel-body .matrix) {
   padding-bottom: 6rem;
 }
@@ -373,4 +424,10 @@ body:has(.ask-toasts) .matrix:not(.panel-body .matrix) {
   background: var(--tint);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
+}
+/* Up to here a panel and the request do not fit beside each other, so the end of the panel scrolls free above it. */
+@media (min-width: 721px) and (max-width: 1271px) {
+  body:has(.ask-arrived) .overlay > .panel-body {
+    padding-bottom: 62dvh;
+  }
 }

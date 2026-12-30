@@ -15,6 +15,19 @@ export const onTabVisible = (onVisible: () => void) =>
     if (!tabHidden()) onVisible();
   });
 
+/** Calls back when somebody sees this tab again, or when it has a network again while they look. Returns the unsubscribe. */
+export function onComeBack(callback: () => void): () => void {
+  const online = () => {
+    if (!tabHidden()) callback();
+  };
+  const stop = onTabVisible(callback);
+  window.addEventListener("online", online);
+  return () => {
+    stop();
+    window.removeEventListener("online", online);
+  };
+}
+
 export interface VisibleWork {
   /** Runs the work now. In a hidden tab: once, when it comes back into view, however often this is called. */
   readonly run: () => void;
