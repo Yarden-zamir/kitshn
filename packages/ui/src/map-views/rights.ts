@@ -2,6 +2,7 @@
 // shares of the view allow it too (`access/view`). The frame asks it once for each request, at the moment of the change. So a
 // right that somebody took away while a menu or a list of Rooms was open is gone here too. The kernel looks again.
 import {
+  isRecord,
   PRIVATE_ROOM_ID,
   SCREEN_LEVELS,
   VIEW_LEFT_OUT,
@@ -122,6 +123,8 @@ export function needsOf(request: ViewAsk, rights: Rights): readonly Requirement[
   switch (request.ask) {
     case "read-pages":
       return request.cardIds.map((cardId) => onCard(cardId, "view", "state.read"));
+    case "show-previews":
+      return request.previews.map(({ cardId }) => onCard(cardId, "view", "state.read"));
     case "run-action": {
       const card = graph.cards.get(request.cardId);
       const { viewer } = rights.snapshot;
@@ -190,11 +193,18 @@ export function viewRefusalOf(request: ViewAsk, rights: Rights, say = refusalSen
   return say(viewRefusal({ lacks: "view", passkeyHelps: false }, says.name));
 }
 
-/** A view can ask for the pages of many cards at once, and gets those that it may read. */
-export function readablePages(request: Extract<ViewAsk, { ask: "read-pages" }>, rights: Rights) {
-  const may = (cardId: CardId) => viewRefusalOf({ ...request, cardIds: [cardId] }, rights) === null;
-  const cardIds = request.cardIds.filter(may);
-  return cardIds.length > 0 ? { cardIds } : {};
+/** A view can ask for the pages or the previews of many cards at once, and gets those that it may read. */
+export function readableOnly(request: ViewAsk, rights: Rights): object {
+  const may = (cardId: CardId) => refusalOf({ ask: "read-pages", cardIds: [cardId] }, rights) === null;
+  if (request.ask === "read-pages") {
+    const cardIds = request.cardIds.filter(may);
+    return cardIds.length > 0 ? { cardIds } : {};
+  }
+  if (request.ask === "show-previews") {
+    const previews = request.previews.filter(({ cardId }) => may(cardId));
+    return previews.length > 0 ? { previews } : {};
+  }
+  return {};
 }
 
 /** Whether the view may do a part that its request can go on without (`VIEW_LEFT_OUT`). */
@@ -257,8 +267,8 @@ export const leavesToPerson = (op: string, on: Target, rights: Rights): boolean 
   ["run", "page"].includes(saysOf(rights, [{ ...on, level: "control", op }])?.may ?? "run");
 
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
-export const refusalOf = (request: ViewAsk, rights: Rights): string | null =>
-  unreadBy(request, rights) ?? personRefusalOf(request, rights) ?? viewRefusalOf(request, rights);
+export const refusalOf = (request: ViewAsk, rights: Rights, say = refusalSentence): string | null =>
+  unreadBy(request, rights) ?? personRefusalOf(request, rights) ?? viewRefusalOf(request, rights, say);
 
 /** The same without what to do next, where the share of the view is the only thing in the way. Else null. */
 export const viewRefusesOnly = (request: ViewAsk, rights: Rights): string | null =>
@@ -267,12 +277,26 @@ export const viewRefusesOnly = (request: ViewAsk, rights: Rights): string | null
     : null;
 
 /** Every Room, card and Member that a request names. */
-const NAMES = ["cardId", "cardIds", "roomId", "toRoomId", "folderId", "wiresOf", "memberId", "of"] as const;
+const NAMES = [
+  "cardId",
+  "cardIds",
+  "roomId",
+  "toRoomId",
+  "folderId",
+  "wiresOf",
+  "memberId",
+  "of",
+  "previews",
+] as const;
 function namedBy(request: object): readonly string[] {
   return Object.entries(request).flatMap(([key, value]: [string, unknown]) => {
     if (!NAMES.some((each) => each === key) || value === null || value === undefined) return [];
     if (typeof value === "string") return [value];
-    return Array.isArray(value) ? value.filter((id) => typeof id === "string") : namedBy(value);
+    return Array.isArray(value)
+      ? value.flatMap((each: unknown) =>
+          typeof each === "string" ? each : isRecord(each) ? namedBy(each) : [],
+        )
+      : namedBy(value);
   });
 }
 /**
@@ -383,6 +407,7 @@ function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
     case "search":
     case "place-tiles":
     case "read-pages":
+    case "show-previews":
     // The kernel looks at what it names.
     case "call":
       return null;

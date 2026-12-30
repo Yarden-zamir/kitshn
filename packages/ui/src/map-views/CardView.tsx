@@ -204,6 +204,8 @@ function Page({
       onDrag: () => setDragged(true),
       onUnder: setUnder,
     });
+    // The places of the page before are not those of this one.
+    void request({ ask: "show-previews", previews: [], screen: state.screen });
     page.contentWindow?.postMessage(HELLO, new URL(url).origin, [port2]);
     send();
   });

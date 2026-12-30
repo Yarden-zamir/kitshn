@@ -67,6 +67,7 @@ import {
   isDeploy,
   isMapOperation,
   isShareCall,
+  isSharing,
   projectIdentity,
   type Projection,
   readOnce,
@@ -451,7 +452,9 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
           return null;
       } else if (!started && instead?.only) {
         // An owner says yes to what the caller could do alone. Without that, this caller may not ask an owner.
-        if (!spec.requirements.every((need) => runs(graph, caller, false, need, s.now()))) return null;
+        const { proved } = projection;
+        if (!spec.requirements.every((need) => runs(graph, caller, proved !== undefined, need, s.now())))
+          return null;
         // The closest person has to be able to decide it still. For a view, its share says who (above).
         const also = spec.approverHolds as readonly Requirement[] | undefined;
         const { pending } = askPerson(graph, spec.requirements, s.now(), also);
@@ -579,7 +582,21 @@ export type SeveralCall = Describing & {
     | undefined;
 };
 type Asking = Asker &
-  Partial<Pick<Caller, "ask" | "login" | "onlyOn" | "pressed" | "siteButton" | "view">> & {
+  Partial<
+    Pick<
+      Caller,
+      | "ask"
+      | "device"
+      | "lately"
+      | "login"
+      | "onlyOn"
+      | "passkey"
+      | "passkeyAt"
+      | "pressed"
+      | "siteButton"
+      | "view"
+    >
+  > & {
     asItself?: true;
     noAsk?: boolean;
     repeats?: boolean;
@@ -921,6 +938,14 @@ export function gateSeveral(
         }
       : {}),
     ...(call.window ? { window: call.window } : {}),
+    // Whoever answers in the place of the shares says nothing about the passkey that one of them needs.
+    ...(caller.passkey && {
+      proved: {
+        ...(caller.passkeyAt !== undefined && { passkeyAt: caller.passkeyAt }),
+        ...(caller.lately && { lately: caller.lately }),
+        ...(caller.device && { device: caller.device }),
+      },
+    }),
     ...(call.recipe ? { recipe: call.recipe } : {}),
     provenBy: provenBy(graph, caller.memberId),
     ...(caller.view ? { view: caller.view } : {}),
@@ -1145,6 +1170,31 @@ export const ONLY_GAINERS =
 const COPY_READ_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Before a call. The look at the passkey login takes most of a second, and only what rests on a passkey needs it: the
+ * proof of a login that still counts, whether it is of this caller or of somebody who approved. Without any, the call
+ * goes on and the look follows. After a look that found no passkey login every call waits: it can be back since,
+ * and nobody could be asked for a passkey.
+ *
+ * A change of shares waits too, because `sharing.changed` decides from the look whether it is saved. An Undo of a share,
+ * `member.set` and `member.delete` can take a way in as well, but nothing in them asks the look, so they do not wait.
+ */
+export async function prepareCall(sessions: Sessions, name: string): Promise<void> {
+  const counts = () =>
+    sessions.sql
+      .exec("SELECT 1 FROM verification_proofs WHERE expires>? AND method='access' LIMIT 1", sessions.now())
+      .toArray().length > 0;
+  if (
+    isSharing(name) ||
+    isShareCall(name) ||
+    name.startsWith("identity.") ||
+    !sessions.canPlanPasskey() ||
+    counts()
+  )
+    await sessions.preparePlanning();
+  else sessions.lookAhead();
+}
+
+/**
  * Waits for the login settings from Cloudflare, but not for long. Without them `holds` says itself what it cannot know,
  * and other work goes on.
  */
@@ -1224,7 +1274,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         );
       return looks(caller, first.targetId, covers)[0]?.id ?? null;
     },
-    prepare: () => sessions.preparePlanning(),
+    /** `name`: the operation, where it may go on without the look (`prepareCall`). */
+    prepare: (name?: string) =>
+      name === undefined ? sessions.preparePlanning() : prepareCall(sessions, name),
     gate: (caller: Asking, call: SeveralCall, command?: Command) =>
       gateSeveral({ ...hooks, login: caller.session ?? null }, caller, call, command),
     /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
