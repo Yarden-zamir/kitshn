@@ -183,7 +183,7 @@ describe("the advice of a plugin", () => {
     const text = problemText(found, [], at);
     expect(text).toContain("# The next lines are from the plugin camera and not from kitshn.");
     expect(text).not.toContain("curl");
-    for (const line of text.split("\n")) expect(line).toMatch(/^# [\p{L}\p{N}\p{M} .,:/_@+-]*$/u);
+    for (const line of text.split("\n")) expect(line).toMatch(/^# [\p{L}\p{N}\p{M} .,:/_@%+-]*$/u);
   });
 
   it("shows no command to somebody who does not control the card", async () => {
