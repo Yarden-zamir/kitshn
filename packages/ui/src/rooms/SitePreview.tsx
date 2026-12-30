@@ -66,17 +66,23 @@ export function SitePage({
   title,
   unlocked = false,
   onLoad,
+  onStop,
 }: {
   readonly src: string;
   readonly title: string;
   readonly unlocked?: boolean;
   readonly onLoad?: (() => void) | undefined;
+  /** It took the keyboard and says so, perhaps before it loaded. */
+  readonly onStop?: () => void;
 }) {
   const [root, setRoot] = useState<ShadowRoot | null>(null);
   const host = useCallback((element: HTMLElement | null) => {
     if (element) setRoot(element.shadowRoot ?? element.attachShadow({ mode: "open" }));
   }, []);
   const runs = useKeepsOff(root, unlocked);
+  useEffect(() => {
+    if (!runs) onStop?.();
+  }, [runs]);
   const page = runs ? (
     <iframe
       src={src}

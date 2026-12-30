@@ -7,7 +7,6 @@ import {
   SCREEN_LEVELS,
   VIEW_LEFT_OUT,
   VIEW_REQUESTS,
-  atLeast,
   firstViewWire,
   kernelRequirements,
   organizeRequirements,
@@ -344,6 +343,7 @@ function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
       if (gone.some(([kind]) => kind === "cards")) return GONE;
       if (gone.length > 0) return ROOM_GONE;
       return plan(roomPlan(graph, graph.cards.get(request.cardId)!, request.wiresOf, now));
+    default:
   }
   if (gone.length > 0) return GONE;
   switch (request.ask) {
@@ -374,6 +374,7 @@ function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
       break;
     case "give-access":
       return accessRefusal(rights, request.of, request.memberId, request.level);
+    default:
   }
   return rule(viewCall(request));
 }

@@ -237,6 +237,9 @@ const rightsOf = ({ needs }: ViewWish): readonly ViewRight[] =>
       asks: asks ? ("page" as const) : false,
     }));
   });
+/** What this view may ask for, as kitshn tells it. */
+export const tryMay = (view: ViewWish) => viewMayAsk(rightsOf(view), SAMPLE_STATE.facts.graph, SCREEN);
+
 /** What kitshn would answer, and why, for whoever writes the page. */
 export function tryAnswer(
   view: ViewWish,
@@ -267,9 +270,8 @@ export function tryAnswer(
 /** A \`Map\` goes to the page as a list of its entries under this name. */
 const MAP = "$map";
 const sampleFor = (view: ViewWish) =>
-  JSON.stringify(
-    { ...SAMPLE_STATE, may: viewMayAsk(rightsOf(view), SAMPLE_STATE.facts.graph, SCREEN) },
-    (_key, value: unknown) => (value instanceof Map ? { [MAP]: [...value] } : value),
+  JSON.stringify({ ...SAMPLE_STATE, may: tryMay(view) }, (_key, value: unknown) =>
+    value instanceof Map ? { [MAP]: [...value] } : value,
   ).replaceAll("<", "\\u003c");
 
 const page = (view: ViewWish) => `<!doctype html>

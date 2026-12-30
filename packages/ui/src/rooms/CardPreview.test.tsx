@@ -122,3 +122,16 @@ it("cannot be pressed, take the focus or download", async () => {
   expect(frame.tabIndex).toBe(-1);
   expect(frame.getAttribute("sandbox")).not.toMatch(/download|top-navigation/);
 });
+
+it("says that a website took the keyboard, also when it did so before it loaded", async () => {
+  show(1);
+  await wait();
+  const host = document.querySelector<HTMLElement>(".site-page")!;
+  const active = vi.spyOn(document, "activeElement", "get").mockReturnValue(host);
+  await wait(300);
+  active.mockRestore();
+  expect(host.shadowRoot!.textContent).toMatch(/took the keyboard/);
+  // Nothing hides it, and nothing says that it still loads.
+  expect(host.closest(".waits")).toBeNull();
+  expect(document.querySelector("img")).toBeNull();
+});
