@@ -25,9 +25,12 @@ import {
   AT_PAGE,
   askedMember,
   isView,
+  isOwnView,
   isActive,
+  mayDo,
 } from "@kitshn/core/client";
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode, useSyncExternalStore } from "react";
+import { capital } from "../ask/consequences.ts";
 import { wants, type AskView } from "../ask/model.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
@@ -192,15 +195,17 @@ export function WhoInspector(props: WhoInspectorProps) {
   const holder = account ?? group;
   /** An automated set (`all:people`, `place:docker`): its keeper holds its members, so nothing here edits it. */
   const app = isConnectedApp(member);
+  /** `member.set` never writes these: nobody signs in as a view, and a proxy token is issued anew. */
+  const fixed = isView(member) || leaf?.verifier === "proxy_token";
   const automated = group?.managedBy !== undefined;
   const dragMember = props.onDragMember;
   /** A `place` set holds what each daemon reports of itself: it picks machines and takes no Wire. */
   const reported = isSelfReportedSet(group ?? undefined);
   const menu: MenuItem[] = [
-    ...((leaf !== null || account !== null) && !everyone && !guest
+    ...((leaf !== null || account !== null) && !everyone && canJoin(member)
       ? [{ id: "join", label: "Add to group…", onSelect: () => setOpen({ kind: "add-group" }) }]
       : []),
-    ...(!everyone && !automated && !app
+    ...(!everyone && !automated && !app && !fixed
       ? [{ id: "edit", label: "Edit identity…", onSelect: () => props.onEditMember(member.id) }]
       : []),
     {
@@ -222,6 +227,7 @@ export function WhoInspector(props: WhoInspectorProps) {
     !automated &&
     member.id !== DEPLOY_SET_ID &&
     leaf?.verifier !== "place" &&
+    !(isView(member) && isOwnView(member)) &&
     leaf?.verifier !== "token"
       ? [
           {
@@ -349,7 +355,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           <Button size="sm" pressed={props.focused} onClick={props.onToggleFocus}>
             Focus on map
           </Button>
-          {!everyone && !automated && !app && (
+          {!everyone && !automated && !app && !fixed && (
             <Button size="sm" pressed={open?.kind === "rename"} onClick={() => setOpen({ kind: "rename" })}>
               Rename
             </Button>
@@ -549,7 +555,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           </p>
         </section>
       )}
-      {group === null && !everyone && !guest && (
+      {group === null && !everyone && canJoin(member) && (
         <LeafGroups
           graph={graph}
           snapshot={snapshot}
@@ -643,6 +649,22 @@ function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
   );
 }
 
+/** What a share lets a view do, in one short line. */
+function shareWords(graph: Graph, wire: Wire): string {
+  const place = targetLabel(graph, wire);
+  const all = wire.targetKind === "room" && wire.targetId === KITSHN_ROOM_ID;
+  if (wire.ops !== null)
+    return wire.ops
+      .map((op) => capital(mayDo(op, { kind: wire.targetKind, name: all ? "all of kitshn" : place })))
+      .join(", ");
+  const [can, everything] = {
+    view: ["See", "See everything in kitshn"],
+    use: ["Use", "Use everything in kitshn"],
+    control: [wire.targetKind === "room" ? "Everything in" : "Everything with", "Everything in kitshn"],
+  }[wire.level] as [string, string];
+  return all ? everything : `${can} ${place}`;
+}
+
 /**
  * Whether kitshn asks its person before a view changes something. "Do not ask again" on a question ends that, and it comes
  * back here. Each share of the view has its own answer.
@@ -679,15 +701,13 @@ function ViewQuestions(props: {
             name: "wire.set",
             input: wireSetInput(wire, wire.id, { who, level, ops, needsPasskey, asks, endsAt }),
           });
-        const on = `${targetLabel(graph, wire)}${ops === null ? "" : `: ${ops.join(", ")}`}`;
+        const may = shareWords(graph, wire);
         const approver = askedMember(wire.asks);
         return (
           <div key={wire.id} className="who-question">
-            <span>
-              {LEVEL_MARK[level]} on {on}
-            </span>
+            <span>{may}</span>
             {approver === null ? (
-              <div className="pick" role="group" aria-label={`Questions for ${on}`}>
+              <div className="pick" role="group" aria-label={`Questions for ${may}`}>
                 <Button
                   size="sm"
                   disabled={props.sending}
@@ -1385,6 +1405,14 @@ function DangerZone(props: {
       <section className="who-section who-danger" aria-label="Danger zone">
         <p className="panel-note">
           Everyone is a built-in identity. Revoke its Wires above to remove public access.
+        </p>
+      </section>
+    );
+  if (isView(member) && isOwnView(member))
+    return (
+      <section className="who-section who-danger" aria-label="Danger zone">
+        <p className="panel-note">
+          kitshn brings this view, so it stays. Change or remove its share above: then it may do less.
         </p>
       </section>
     );

@@ -12,7 +12,9 @@ import { card } from "../src/v3/db/testkit.ts";
 
 const MAP = "view:map" as MemberId;
 const SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
-const COMPARES_NOTHING = "kitshn has nothing to compare with the shares of a view";
+/** The second one says where a view finds the same. */
+const COMPARES_NOTHING =
+  /kitshn has nothing to compare with the shares of a view|A view does not call state\.(read|access)\..* in its `state` already/;
 const OF_THE_VIEW = /"View: Map" (may not|does not have)/;
 
 /** The operations that no view calls, by the cause. One that names a share by now fails here. */
@@ -113,9 +115,7 @@ describe("every operation of kitshn", () => {
     storage.sql.exec("DELETE FROM wires WHERE who=?", MAP);
     const { answers, ran, changed } = await everyAnswer(storage);
     expect(answers.size).toBeGreaterThan(190);
-    const unseen = [...answers].filter(
-      ([, said]) => !OF_THE_VIEW.test(said) && !said.includes(COMPARES_NOTHING),
-    );
+    const unseen = [...answers].filter(([, said]) => !OF_THE_VIEW.test(said) && !COMPARES_NOTHING.test(said));
     expect(unseen).toEqual([]);
     expect(ran).toEqual([]);
     expect(changed).toEqual([]);
@@ -125,8 +125,10 @@ describe("every operation of kitshn", () => {
     setup(storage);
     const { answers } = await everyAnswer(storage);
     expect([...answers].filter(([, said]) => OF_THE_VIEW.test(said))).toEqual([]);
-    const none = [...answers].filter(([, said]) => said.includes(COMPARES_NOTHING)).map(([name]) => name);
+    const none = [...answers].filter(([, said]) => COMPARES_NOTHING.test(said)).map(([name]) => name);
     expect(none.toSorted()).toEqual(Object.values(NOT_COMPARED).flat().toSorted());
+    for (const op of ["state.read", "state.access"])
+      expect(answers.get(op)).toContain("in its `state` already");
   });
 });
 

@@ -27,6 +27,12 @@ export interface ViewNeeds {
   readonly grant?: WireGrant | undefined;
 }
 
+/** What its `state` answers for a view (`useCut`). */
+const IN_ITS_STATE: ReadonlySet<string> = new Set(["state.read", "state.access"]);
+/** An operation that says nothing of what it needs, so no view runs it. */
+export const noNeeds = (op: string) =>
+  refused({ reason: IN_ITS_STATE.has(op) ? "view-has-state" : "view-not-compared", op });
+
 /**
  * For a call that no gate looks at, because its handler checks the person itself or an earlier approval covers it.
  * `requirements`: what the operation says that it needs. One that says nothing has nothing to compare, so no view runs it.
@@ -41,7 +47,7 @@ export function checkUngated(
   approved = false,
 ): void {
   if (through.view === undefined) return;
-  if (requirements.length === 0) throw refused({ reason: "view-not-compared", op });
+  if (requirements.length === 0) throw noNeeds(op);
   const asks = checkView(graph, through, { requirements }, now);
   if (asks === null || approved) return;
   const view = publicName(graph, through.view);

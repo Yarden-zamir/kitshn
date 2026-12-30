@@ -380,7 +380,7 @@ import {
 import { actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
 import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
 import { placeName, quietWays } from "./quiet-ways.ts";
-import { checkUngated, checkView, viewGivesNoMore, viewStillMay } from "./through-view.ts";
+import { checkUngated, checkView, noNeeds, viewGivesNoMore, viewStillMay } from "./through-view.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -1627,8 +1627,7 @@ async function run(
     // Before anything of it answers. The gate looks again, with the share that it makes.
     const map = loadGraph(storage.sql);
     // These look at a record of their own, such as a request, and `client.grant` at the app that it connects.
-    if (!isKernelCall(call) || call.op === "client.grant")
-      throw refused({ reason: "view-not-compared", op: call.op });
+    if (!isKernelCall(call) || call.op === "client.grant") throw noNeeds(call.op);
     if (call.op === "wire.set" || call.op === "wire.delete") {
       const { wireId } = call.input;
       if (wireId !== null && !mayKnow(storage.sql, map, caller, wireId, call.op, now))
@@ -2036,6 +2035,8 @@ async function run(
     ...(inputs ? { inputs } : {}),
     ...(moved ? { headline: moved.headline } : {}),
     ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
+    // The words of the operation say Room, also for a Folder.
+    ...(call.op === "room.create" ? { headline: ((names) => capital(named(names))) satisfies Headline } : {}),
     ...(call.op === "member.set" || call.op === "member.delete"
       ? {
           headline: ((_, shown) => memberHeadline(sql, shown(graph), call.input)) satisfies Headline,
@@ -3782,7 +3783,7 @@ async function runPlugin(
 ): Promise<OpOutcome> {
   if (caller.view) {
     const { requirements } = plugins.registry.prepare(name, rawInput);
-    if (requirements.length === 0) throw refused({ reason: "view-not-compared", op: name });
+    if (requirements.length === 0) throw noNeeds(name);
     // Before anybody is asked for a part of it, such as its computer.
     checkView(loadGraph(storage.sql), caller, { requirements }, now);
   }
@@ -5072,6 +5073,7 @@ const saidBefore =
     red(grant) ||
     (grant.leafId !== EVERYONE_MEMBER_ID &&
       over.some(({ wire, to }) => wire.id === grant.source.wireId && to.includes(grant.leafId)));
+const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 /** What Undo sets back besides places and shares, in the words of the calls that would set it. */
 function settingsBack(before: Graph, after: Graph, names: AskNames): readonly AskLine[] {
   const same = (one: unknown, other: unknown) => canonicalJson(one ?? null) === canonicalJson(other ?? null);
@@ -5079,7 +5081,7 @@ function settingsBack(before: Graph, after: Graph, names: AskNames): readonly As
     const contract = kernelOps[op] as { readonly ask: AskTemplate; readonly shows: AnyShows };
     const { named } = askTextOf((each: OpInput<K>) => renderText(contract.ask, each, {}), input);
     const text = named(names);
-    return [line.change(text[0]!.toUpperCase() + text.slice(1)), ...inputsOf(contract, input)(names, false)];
+    return [line.change(capital(text)), ...inputsOf(contract, input)(names, false)];
   };
   return [
     ...[...after.rooms.values()].flatMap(({ id, name }) =>

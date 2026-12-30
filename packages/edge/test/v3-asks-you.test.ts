@@ -135,7 +135,8 @@ describe("a share that asks the person at the page", () => {
   scenario("names each Room, and never by its ID", async (f) => {
     asks(f);
     const { question } = (await send(f, "room.create", { name: "Herbs", parentRoomId: "garden" })).error!;
-    expect(question!.text).toBe("create the Room Herbs in Garden");
+    expect(question!.text).toBe("create the Folder Herbs in Garden");
+    expect(question!.decision.headline).toBe("Create the Folder Herbs in Garden");
     expect((await send(f, ...MOVE)).error!.question!.text).toContain("Shed");
   });
 

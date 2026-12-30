@@ -348,6 +348,11 @@ const REASONS = {
     message: `This also needs a share that "${view}" does not have.`,
     next: "Do it in a panel of kitshn, or ask somebody with control to share the rest with the view.",
   })),
+  /** What a view gets without a call, so its next step is another one. */
+  "view-has-state": own<{ readonly op: string }>(({ op }) => ({
+    message: `A view does not call ${op}. What its shares let it read of the map is in its \`state\` already.`,
+    next: "Use the state that the view gets. It gets a new one after each change.",
+  })),
   "view-not-compared": own<{ readonly op: string }>(({ op }) => ({
     message: `kitshn has nothing to compare with the shares of a view here, because ${op} names no share that it needs.`,
     next: "Do it in a panel of kitshn, on the command line or with an agent.",

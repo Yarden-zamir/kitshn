@@ -811,7 +811,7 @@ export const kernelOps = {
     input: Schema.Struct({ name: Name, parentRoomId: Schema.NullOr(RoomId) }),
     output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
     description: "Create a top-level Room, or a Folder inside the Room parentRoomId.",
-    ask: { text: "create the Room {name}[ in {parentRoomId}]" },
+    ask: { text: "create the {kind} {name}[ in {parentRoomId}]" },
     shows: {
       name: decides("Name"),
       parentRoomId: decides("Inside the Room", (id: string | null, _input, names) =>
@@ -1222,6 +1222,8 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
       end: endText(share.endsAt, share.timeZone),
     };
   }
+  if (name === "room.create")
+    return { kind: (input as OpInput<"room.create">).parentRoomId === null ? "Room" : "Folder" };
   if (name === "card.look")
     return {
       look: (input as OpInput<"card.look">).ops.some(looksIntoData) ? DATA_WORDS : "look inside",
