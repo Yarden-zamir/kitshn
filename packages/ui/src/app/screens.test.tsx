@@ -104,7 +104,11 @@ describe("two Screens", () => {
       capability: "screen",
       config: { views: ["list"], first: "list", start: true },
     });
-    await source.call("card.set_capability", { cardId: DEMO_SCREEN, capability: "screen", config: {} });
+    await source.call("card.set_capability", {
+      cardId: DEMO_SCREEN as CardId,
+      capability: "screen",
+      config: {},
+    });
     cleanup();
     await start(source);
     expect(names()).toEqual({ computer: "List · Kitchen", phone: "List" });
