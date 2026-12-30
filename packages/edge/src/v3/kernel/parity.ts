@@ -547,6 +547,8 @@ export const PushDevice = Schema.Struct({
   keys: Schema.Struct({ p256dh: Base64Url, auth: Base64Url }),
   label: Schema.NullOr(Schema.String),
   createdAt: Schema.Int,
+  /** The push service did not take the last message. */
+  failed: Schema.optionalKey(Schema.Boolean),
 });
 const PushDevices = Schema.Array(PushDevice);
 export type PushDevice = typeof PushDevice.Type;
@@ -569,9 +571,10 @@ const encoder = new TextEncoder();
 /** The devices of a viewer, in one `plugin_kv` row per member. A row that does not decode throws. */
 function readDevices(sql: SqlStorage, viewer: MemberId): readonly PushDevice[] {
   const blob = store.getPluginKv(sql, PUSH_KIND, viewer);
-  if (blob === null) return [];
-  return Schema.decodeUnknownSync(Schema.fromJsonString(PushDevices))(new TextDecoder().decode(blob));
+  return blob === null ? [] : decodeDevices(blob);
 }
+const decodeDevices = (blob: ArrayBuffer) =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(PushDevices))(new TextDecoder().decode(blob));
 
 export function writeDevices(sql: SqlStorage, viewer: string, devices: readonly PushDevice[]): void {
   if (devices.length === 0) store.deletePluginKv(sql, PUSH_KIND, viewer);
@@ -653,11 +656,18 @@ export interface PushDeviceTarget {
   readonly device: PushDevice;
 }
 
-/** The people who have a push device. The device row of a member that left the map, or that is no person, hears nothing. */
-const deviceOwners = (sql: SqlStorage, graph: Graph): MemberId[] =>
+/**
+ * The people who have a push device. The device row of a member that left the map, or that is no person, hears nothing.
+ * `works`: only those with a device that got the last message.
+ */
+const deviceOwners = (sql: SqlStorage, graph: Graph, works = false): MemberId[] =>
   sql
-    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
+    .exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+      PUSH_KIND,
+    )
     .toArray()
+    .filter(({ blob }) => !works || decodeDevices(blob).some(({ failed }) => !failed))
     .map((row) => row.scope_key as MemberId)
     .filter((viewer) => canReadState(graph, viewer));
 
@@ -928,9 +938,11 @@ export function failureTells(
   now: number,
 ): FailureTells {
   const controllers = issueControllers(graph, cardId, ACTION_FAILING, now);
+  const reached = deviceOwners(sql, graph, true).filter((each) => controllers.has(each));
+  const mute = controllers.has(viewer) ? failureMute(sql, viewer, cardId, now) : null;
   return {
-    anybody: deviceOwners(sql, graph).some((each) => controllers.has(each)),
-    you: controllers.has(viewer) ? (failureMute(sql, viewer, cardId, now) ?? "hears") : "no",
+    anybody: reached.length > 0,
+    you: mute ?? (reached.includes(viewer) ? "hears" : "no"),
   };
 }
 
@@ -1381,6 +1393,17 @@ export function takeOfflineDue(sql: SqlStorage, now: number): CardId[] {
     JSON.stringify(Object.fromEntries(waiting.filter((each) => !ended(each)))),
   );
   return waiting.filter(ended).map(([placeId]) => placeId as CardId);
+}
+
+/** Keeps whether the push service took the last message for this device. It writes only when that changed. */
+export function notePush(sql: SqlStorage, viewer: MemberId, id: string, worked: boolean): void {
+  const devices = readDevices(sql, viewer);
+  if (devices.some((device) => device.id === id && !device.failed !== worked))
+    writeDevices(
+      sql,
+      viewer,
+      devices.map((device) => (device.id === id ? { ...device, failed: !worked } : device)),
+    );
 }
 
 /** Removes one device that the push service no longer takes (404 or 410). */
