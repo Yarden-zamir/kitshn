@@ -55,13 +55,20 @@ die() {
   exit 1
 }
 
+# with_build TAG ARGUMENTS...: the command that runs the setup of one release with the files of that release.
+with_build() {
+  release=https://github.com/Yarden-zamir/kitshn/releases/download/$1
+  step="curl -fsSL $release/kitshn-install.sh | KITSHN_BUNDLE=$release/kitshn-edge.tar.gz sh${2:+ -s -- $2}"
+  # Only the entry for Windows brings jq as a function. It reads the script of the supported version, and that of an old
+  # release the release `edge`, so this names the exact one.
+  [ "$(command -v jq)" != jq ] || step="\$env:KITSHN_BUNDLE='$release/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('$release/kitshn-install.ps1').Replace('/edge/', '/$1/').Replace('https://kitshn.com/install.sh', '$release/kitshn-install.sh'))); \$env:KITSHN_BUNDLE=\$null"
+  printf '%s' "$step"
+}
+
 # too_old WHAT HOW ARGUMENTS...: stops, because WHAT holds data that this version cannot read, and names the version that
 # can. HOW: how the run after it differs. ARGUMENTS: those of this script.
 too_old() {
-  release=https://github.com/Yarden-zamir/kitshn/releases/download/edge-7cd5d3534c44
-  step="curl -fsSL $release/kitshn-install.sh | KITSHN_BUNDLE=$release/kitshn-edge.tar.gz sh${3:+ -s -- $3}"
-  # Only the entry for Windows brings jq as a function. That entry reads the old release `edge`, so this names the exact one.
-  [ "$(command -v jq)" != jq ] || step="\$env:KITSHN_BUNDLE='$release/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('$release/kitshn-install.ps1').Replace('/edge/', '/${release##*/}/'))); \$env:KITSHN_BUNDLE=\$null"
+  step=$(with_build edge-7cd5d3534c44 "${3:-}")
   die "$1, and this version cannot read data that old. Nothing changed. Take two steps:
 1. Install the version of 24 December 2026, with the same settings:
   $step
@@ -254,7 +261,7 @@ if [ "${KITSHN_IMPORT:-none}" != none ]; then
     (.account | type == "string") and (.at | type == "string")) | {form, schema, account, at, address, seal}' "$KITSHN_IMPORT" 2>/dev/null) ||
     die "$KITSHN_IMPORT is no whole copy of a kitshn. Use the file as kitshn wrote it."
   printf '%s' "$copy" | jq -e '.form <= 2' >/dev/null ||
-    die "$KITSHN_IMPORT comes from a newer kitshn. Get the newest installer and run it again."
+    die "$KITSHN_IMPORT comes from a newer kitshn. Get the newest installer and run it again. If the build that made it is no supported version yet, take kitshn-install.sh and kitshn-edge.tar.gz of a newer release and name the second one in KITSHN_BUNDLE: https://github.com/Yarden-zamir/kitshn/releases"
   printf '%s' "$copy" | jq -e '.schema >= 19' >/dev/null ||
     too_old "$KITSHN_IMPORT is a copy from before 18 December 2026" " without KITSHN_IMPORT" "$@"
   printf '%s' "$copy" | jq -e '.seal | strings | test("^[0-9a-f]{64}$")' >/dev/null ||
@@ -1173,6 +1180,15 @@ esac
 mkdir "$WORK/bundle"
 tar -xzf "$WORK/bundle.tar.gz" -C "$WORK/bundle"
 say "  bundle version $(cat "$WORK/bundle/version")"
+# The supported version can be older than the build that runs here. Then only somebody who names it wants it.
+COMMIT_TIME=$(cat "$WORK/bundle/commit-time" 2>/dev/null) || COMMIT_TIME=0
+if [ -z "${KITSHN_BUNDLE:-}" ] && printf '%s' "$settings" | jq -e --argjson at "$COMMIT_TIME" '
+  any(.bindings[]?; .name == "KITSHN_COMMIT_TIME" and (.text | tonumber? // 0) > $at)' >/dev/null; then
+  die "this kitshn runs $OLD_NAME, a newer build than the supported version $(cat "$WORK/bundle/version"). Nothing changed.
+To run setup and keep that build, use the same settings with this command:
+  $(with_build "edge-$OLD_NAME" "$@")
+To install the older version, set KITSHN_BUNDLE to $BUNDLE and run this setup again."
+fi
 manifest=$(jq -c 'map_values({hash, size})' "$WORK/bundle/assets.json")
 
 # Refresh after confirmation, before the first write.
@@ -1705,7 +1721,7 @@ metadata=$(jq -nc --rawfile jwt "$WORK/jwt" --arg date "$COMPATIBILITY_DATE" --a
   --arg host "$KITSHN_HOST" --arg old_host "$KITSHN_OLD_HOST" --arg team "$TEAM" --arg admin_aud "$ADMIN_AUD" --arg connect_aud "$CONNECT_AUD" --arg agent_aud "$AGENT_AUD" --arg device_aud "$DEVICE_AUD" \
   --arg owners "$KITSHN_OWNER_EMAILS" --arg account "$ACCOUNT" \
   --arg zone "$ZONE" --arg zone_name "$ZONE_NAME" --arg zones "$ZONES_JSON" --arg deployers "$DEPLOY_OWNER_IDS" \
-  --arg version "$(cat "$WORK/bundle/version")" --arg r2 "$R2" --arg pages_login "$PAGES_LOGIN_AUD" \
+  --arg version "$(cat "$WORK/bundle/version")" --arg commit_time "$COMMIT_TIME" --arg r2 "$R2" --arg pages_login "$PAGES_LOGIN_AUD" \
   --arg pages_passkey "$PAGES_PASSKEY_AUD" --arg files_login "$FILES_LOGIN_AUD" --arg files_passkey "$FILES_PASSKEY_AUD" \
   --slurpfile plain "$WORK/plain" --slurpfile secrets "$WORK/secrets" '
   {
@@ -1736,6 +1752,7 @@ metadata=$(jq -nc --rawfile jwt "$WORK/jwt" --arg date "$COMPATIBILITY_DATE" --a
       {type: "plain_text", name: "KITSHN_ZONES", text: $zones},
       {type: "plain_text", name: "DEPLOY_OWNER_IDS", text: $deployers},
       {type: "plain_text", name: "KITSHN_VERSION", text: $version},
+      {type: "plain_text", name: "KITSHN_COMMIT_TIME", text: $commit_time},
       {type: "plain_text", name: "PAGES_LOGIN_AUD", text: $pages_login},
       {type: "plain_text", name: "PAGES_PASSKEY_AUD", text: $pages_passkey},
       {type: "plain_text", name: "FILES_LOGIN_AUD", text: $files_login},
@@ -1858,7 +1875,7 @@ if [ -n "$COPY" ]; then
   "replaced "*) why="another run installed another version meanwhile, so this one stopped. Look at what that run says." ;;
   "waiting "*) why="kitshn cannot read its storage now, and it goes on trying. Look at https://www.cloudflarestatus.com. $again" ;;
   *" seal") why="the recovery key does not belong to this copy, or somebody changed the file. Run the script again with the key of the kitshn that made the copy, or with an untouched file." ;;
-  *" newer") why="the copy comes from a newer kitshn than $(cat "$WORK/bundle/version"). Run the newest installer, without KITSHN_BUNDLE." ;;
+  *" newer") why="the copy comes from a newer kitshn than $(cat "$WORK/bundle/version"). Run the newest installer, without KITSHN_BUNDLE. If the build that made the copy is no supported version yet, set KITSHN_BUNDLE to kitshn-edge.tar.gz of a newer release: https://github.com/Yarden-zamir/kitshn/releases" ;;
   *" not-a-copy") why="the file is no whole copy of a kitshn. Run the script again with the file as kitshn wrote it." ;;
   *" too-large") why="the file is larger than 40 MB, so it is no copy of a kitshn." ;;
   *" file-missing") why="the file is not in the bucket any more, which deletes it within two days. $again" ;;

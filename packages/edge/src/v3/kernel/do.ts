@@ -41,6 +41,7 @@ import {
   requestAsAsk,
   requestStatus,
   deployRequests,
+  prepareCall,
   inTime,
   type OperationRequest,
   type DeployRequests,
@@ -3973,10 +3974,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const why = requestEnds(sessions.sql, loadGraph(sessions.sql), request);
       if (why !== null) throw end(why);
       const until = restartOf(sessions.sql, request)?.until ?? 0;
-      const view = operationReference(sessions.sql, request)?.view;
+      const { view, proved } = operationReference(sessions.sql, request) ?? {};
+      // As for a call by hand: its device was removed, or no passkey login of that time counts any more.
+      if (by && proved) {
+        const { device, passkeyAt = 0 } = proved;
+        if (!(device ? sessions.keeps(by, device) : passkeyAt >= passkeyTrustedFrom(sessions.sql)))
+          throw end("The passkey that was given for it does not count any more. Somebody has to ask again.");
+      }
       const as: Caller = {
         ...caller,
-        passkey: false,
+        // `proven` has checked that the login which verified goes on. Without a login, nobody could say so.
+        ...(proved && session ? { ...proved, passkey: true } : { passkey: false }),
         plugin: null,
         ask: NO_ASK_HINT,
         // Each check before the start takes time, and the hour can end meanwhile.
@@ -7037,7 +7045,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // A command that waits for its approval asks again and again, and only looks.
         if (opName === "ask.read") runtime.sessions.lookAhead();
         // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        else if (opName !== "pause.set") await runtime.sessions.preparePlanning();
+        else if (opName !== "pause.set") await prepareCall(runtime.sessions, opName);
         // A verification counts only next to login settings that kitshn read within the last minute.
         else if (
           hasProof(runtime.sessions, actor.id) &&
@@ -7293,7 +7301,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (!policy || caller.plugin || caller.preview)
           return error(403, "refused", "Unsupported automated request.");
         try {
-          await automated.sessions.preparePlanning();
+          await prepareCall(automated.sessions, opName);
           const hooks = operations(automated.sessions, policy);
           const outcome = await this.runOperation(
             caller,
@@ -7466,6 +7474,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           "refused",
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
+      const newest = path === INSTALLATION_PATH ? await this.newestVersion(now) : null;
       const read =
         path === USAGE_PATH
           ? this.usageRead(now, await planView(sql, this.planBucket()))
@@ -7475,7 +7484,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               copies: this.copies.status(),
               history: historyRead(sql),
               github: await this.githubHook.missing(),
-              newest: await this.newestVersion(now),
+              newest: newest?.version ?? null,
+              ahead: newest !== null && (this.deployment()?.at ?? 0) > newest.at,
               approvalsWait: moveWaits(sql, now),
               passkeyLogin: await this.passkeyLogin(),
               ...this.outdated.read(this.oldHost(), now),
@@ -8108,7 +8118,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sessions } = runtime;
     const session = pageSession(request, sessions, caller.memberId);
     if (session === null) return undefined;
-    if (name !== "pause.set") await inTime(sessions.preparePlanning());
+    if (name !== "pause.set") await inTime(prepareCall(sessions, name));
     return { ...operationRequest(sessions, policy, session), page: true };
   }
 

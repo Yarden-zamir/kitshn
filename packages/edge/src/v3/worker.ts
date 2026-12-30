@@ -170,6 +170,8 @@ export interface V3Env {
   readonly KITSHN_ZONES?: string;
   /** K-617: the release of this Worker. */
   readonly KITSHN_VERSION: string;
+  /** When somebody made the commit of that release, in seconds. */
+  readonly KITSHN_COMMIT_TIME?: string;
   /** The version of the Worker that runs, as Cloudflare names it. */
   readonly CF_VERSION_METADATA?: WorkerVersionMetadata;
   /** The key of `/deploy/check`, which `public/install` makes once. Without it the check does not exist. */
@@ -677,6 +679,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return {
       version: this.env.KITSHN_VERSION,
       ...(this.env.CF_VERSION_METADATA && { id: this.env.CF_VERSION_METADATA.id }),
+      at: Number(this.env.KITSHN_COMMIT_TIME) || 0,
       host: this.env.KITSHN_HOST,
       zone: this.env.KITSHN_ZONE || null,
     };

@@ -604,8 +604,8 @@ it("says what kitshn waits for before it changes over, and nothing else", () => 
 
 it("names each person who still calls with an old program, for an owner", () => {
   const [one, two] = [...input().graph.members.values()];
-  const found = (oldPrograms: HealthInput["oldPrograms"]) =>
-    only("client_old", healthIssues(input({ oldPrograms: oldPrograms ?? null })));
+  const found = (oldPrograms: HealthInput["oldPrograms"], version = "0123456789ab") =>
+    only("client_old", healthIssues(input({ oldPrograms: oldPrograms ?? null, version })));
   expect(
     found([
       { memberId: one!.id, program: "cli", at: NOW - HOUR },
@@ -623,8 +623,14 @@ it("names each person who still calls with an old program, for an owner", () => 
       when: "later",
       name: two!.name,
       text: "Uses an old Kitshn Desktop. Update kitshn there.",
-      fix: { label: "Download", href: "https://github.com/Yarden-zamir/kitshn/releases/latest" },
+      fix: {
+        label: "Download",
+        href: "https://github.com/Yarden-zamir/kitshn/releases/tag/edge-0123456789ab",
+      },
     },
+  ]);
+  expect(found([{ memberId: one!.id, program: "cli", at: NOW }], "local")).toMatchObject([
+    { fix: { href: "https://github.com/Yarden-zamir/kitshn/releases/latest" } },
   ]);
   expect(found(null)).toEqual([]);
 });

@@ -35,6 +35,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLater } from "../lib/hooks.ts";
+import { onLeave } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, retiltIcons, scheduleRetilt } from "../primitives/Icons.tsx";
@@ -2278,11 +2279,11 @@ function MapView(props: ViewProps) {
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
-    window.addEventListener("blur", release);
+    const stay = onLeave(release);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);
-      window.removeEventListener("blur", release);
+      stay();
     };
   }, [cancelDrag]);
 
