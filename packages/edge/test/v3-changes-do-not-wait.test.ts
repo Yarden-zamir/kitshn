@@ -40,6 +40,41 @@ scenario(
   },
 );
 
+scenario("a passkey login that is back counts for the first call", async (f) => {
+  await f.grant([verification]);
+  const page = await f.login("sam", true);
+  f.flags.confirmed = false;
+  f.flags.old = true;
+  f.flags.look = async () => {
+    await later(20);
+    f.flags.confirmed = true;
+  };
+  expect(await json(page.op("room.rename", input))).toMatchObject({ askId: expect.any(String) });
+});
+
+for (const [who, conditions] of [
+  ["the person", [verification]],
+  ["an approver", [approval]],
+] as const)
+  scenario(`an answer of ${who} counts for nothing once a look found another passkey login`, async (f) => {
+    await f.grant([...conditions]);
+    if (who === "an approver") putWire(f.sql, { ...owner, needsPasskey: true });
+    const sam = await f.login("sam", true);
+    const from = who === "an approver" ? await f.login("owner", true) : sam;
+    f.flags.old = true;
+    f.flags.look = async () => {
+      await later(20);
+      f.flags.confirmed = false;
+    };
+    const { askId } = await json(sam.op("room.rename", input));
+    const response = await from.action(askId!, who === "an approver" ? "approve" : "verify");
+    await later(60);
+    const answer = await from.post("/op/passkey/identity/answer", { response, purpose: "access" });
+    expect(await answer.json()).toMatchObject({ error: expect.anything() });
+    expect((await json(sam.op("room.rename", input, askId))).ok).not.toBe(true);
+    expect(f.room()).toBe("Garden");
+  });
+
 scenario("a change of shares waits", async (f) => {
   const page = await f.login("owner", true);
   const go = slow(f);
