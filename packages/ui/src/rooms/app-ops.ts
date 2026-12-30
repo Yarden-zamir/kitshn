@@ -1,4 +1,4 @@
-import { builtinClient, workloadDriver, type Card, isRecord } from "@kitshn/core/client";
+import { builtinClient, isRecord } from "@kitshn/core/client";
 // The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
 // that stop the app but keep the card (`compose.remove` on its machine, `cf-app.teardown` on Cloudflare).
 import type { CardId, BuiltinOutput } from "@kitshn/core/client";
@@ -29,12 +29,7 @@ export interface AppOpsSource {
 export type GateCall = Pick<CallOpOptions, "passkey" | "intent">;
 export type RedeployOutput = BuiltinOutput<"deploy.redeploy">;
 
-export type AppKind = "compose" | "worker";
-/** The lifecycle controls match the running workload even on a Card with several capabilities. */
-export function appKindOf(card: Card): AppKind | null {
-  const driver = workloadDriver(card);
-  return driver === "compose" ? "compose" : driver === "cf-worker" ? "worker" : null;
-}
+export { appKindOf, type AppKind } from "./app-kind.ts";
 
 /** The rows that failed or wait for a retry: the Problems of a card. */
 export const problemsOf = (rows: readonly CfObject[]) =>

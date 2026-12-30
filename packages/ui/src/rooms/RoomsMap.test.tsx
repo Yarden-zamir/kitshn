@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
-import { UI_PREFS_KEY, writeUiPrefs } from "../lib/prefs.ts";
+import { writeUiPrefs } from "../lib/prefs.ts";
 import { demoRoomsSource, DEMO_SCREEN } from "./demo.ts";
 import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, ROOM_GRID } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
@@ -1305,7 +1305,6 @@ describe("canvas lenses", () => {
     const check = vi.spyOn(source.stores, "checkMany");
     renderApp(source);
     await room("Games");
-    // Env alerts start on, so the checks run at once.
     await waitFor(() => expect(check).toHaveBeenCalled());
     await act(async () => {
       await Promise.allSettled(check.mock.results.map((result) => result.value));
@@ -1313,42 +1312,12 @@ describe("canvas lenses", () => {
     const calls = check.mock.calls.length;
     expect(calls).toBe(1);
     expect(check.mock.calls[0]![0]).toEqual(["notes", "notes-api"]);
-    // With Env alerts off, Links needs the checks and Clean does not.
+    // Health needs them too, so neither a lens nor Env alerts asks again.
     await userEvent.keyboard("{Shift>}E{/Shift}");
     await userEvent.keyboard("2");
     await userEvent.keyboard("1");
     await userEvent.keyboard("2");
     expect(check).toHaveBeenCalledTimes(calls);
-  });
-
-  it("lets a batch that a hover started finish, so quick hovers with Env alerts off fetch once", async () => {
-    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ envAlerts: false }));
-    const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const answer = source.stores.checkMany.bind(source.stores);
-    const held: (() => void)[] = [];
-    const check = vi
-      .spyOn(source.stores, "checkMany")
-      .mockImplementation((ref) => new Promise((done) => held.push(() => done(answer(ref)))));
-    renderApp(source);
-    await room("Web apps");
-    // Clean with Env alerts off needs no check until an app or store has the focus.
-    expect(check).not.toHaveBeenCalled();
-    const notes = mapTile(/^notes, /);
-    fireEvent.pointerOver(notes);
-    await waitFor(() => expect(check).toHaveBeenCalled());
-    const burst = check.mock.calls.length;
-    for (let pass = 0; pass < 3; pass += 1) {
-      fireEvent.pointerOver(document.body);
-      fireEvent.pointerOver(notes);
-    }
-    expect(check).toHaveBeenCalledTimes(burst);
-    // The checks that the first hover started still land, and the focused links show their key counts.
-    await act(async () => {
-      for (const release of held) release();
-      await Promise.allSettled(check.mock.results.map((result) => result.value));
-    });
-    await waitFor(() => expect(document.querySelector(".lens-label")?.textContent).toMatch(/\d+ keys?$/));
-    expect(check).toHaveBeenCalledTimes(burst);
   });
 
   it("counts the pill's rooms from the Member's reach while a search takes over the highlight", async () => {

@@ -62,7 +62,7 @@ async function state(object: string, who: Who) {
   );
   return (await response.json()) as {
     cards: { id: string; capabilities: { values_meta?: { config: Record<string, unknown> } } }[];
-    cardAlerts: Record<string, { expiring: number; expired: number; failing: number }>;
+    cardAlerts: Record<string, { expiring: number; expired: number; failing: number; actions?: string[] }>;
   };
 }
 
@@ -397,7 +397,12 @@ describe("the retest after a production write of a key", () => {
     expect(calls).toEqual(["Bearer tok-4"]);
     // The failures in a row started again from 0, so this is the first one.
     expect(await health(object)).toMatchObject({ lastStatus: "failing", consecutiveFailures: 1 });
-    expect((await state(object, "ana")).cardAlerts["vault"]).toEqual({ expiring: 0, expired: 0, failing: 1 });
+    expect((await state(object, "ana")).cardAlerts["vault"]).toEqual({
+      expiring: 0,
+      expired: 0,
+      failing: 1,
+      actions: ["verify"],
+    });
   });
 });
 

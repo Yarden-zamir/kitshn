@@ -377,6 +377,10 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "site.configure.active",
     "site.configure.again",
   ],
+  "The other of the two inputs says it, and the call refuses without either.": [
+    "domains.check.hostname",
+    "domains.check.name",
+  ],
   "It only checks the call or labels its result.": [
     "beam.send.sha256",
     "deploy.recipe_save.params",

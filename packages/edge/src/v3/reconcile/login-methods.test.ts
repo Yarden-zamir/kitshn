@@ -24,7 +24,7 @@ const live = {
   allow_authenticate_via_warp: true,
 };
 
-it("counts provider pages, pins only non-Google methods on creation and preserves a subsequent opt-in on replacement", async () => {
+it("counts provider pages, names every login method on creation and preserves a later choice on replacement", async () => {
   const calls: string[] = [];
   const writes: unknown[] = [];
   const api: Api = async <T>(method: string, path: string, data?: unknown) => {
@@ -44,7 +44,7 @@ it("counts provider pages, pins only non-Google methods on creation and preserve
   expect(await reconcile({ ...input, maxCalls: 2 })).toMatchObject({ calls: 2, settled: false });
   expect(writes).toHaveLength(0);
   expect(await reconcile(input)).toMatchObject({ calls: 3, settled: true });
-  expect(writes).toMatchObject([{ allowed_idps: ["pin"] }]);
+  expect(writes).toMatchObject([{ allowed_idps: ["google", "pin"] }]);
   const changed = {
     ...input,
     desired: [{ ...desired[0], body: { ...desired[0].body, session_duration: "10m" } }],
@@ -105,24 +105,4 @@ it("keeps inherited selections and discards stale admin fields during policy att
   const stale = { ...body, policies: [], allowed_idps: ["obsolete"], auto_redirect_to_identity: true };
   await cloudflareClient(api, "acct").put({ kind: "access_app", key: "admin", body: stale }, "owned");
   expect(writes).toEqual([{ ...body, policies: [], allowed_idps: [] }]);
-});
-
-it("names the Google providers on creation when the account has no other login method", async () => {
-  const writes: unknown[] = [];
-  const api: Api = async <T>(method: string, path: string, data?: unknown) => {
-    if (method !== "GET") writes.push(data);
-    return (
-      path.includes("identity_providers")
-        ? {
-            result: [{ id: "google", type: "google" }],
-            result_info: { page: 1, count: 1, per_page: 50, total_count: 1 },
-          }
-        : { id: "new", aud: "aud" }
-    ) as T;
-  };
-  await cloudflareClient(api, "acct").put(
-    { kind: "access_app", key: "example", body: { ...body, policies: [] } },
-    null,
-  );
-  expect(writes).toMatchObject([{ allowed_idps: ["google"] }]);
 });

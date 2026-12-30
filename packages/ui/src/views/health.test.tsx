@@ -15,12 +15,15 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { demoUsage } from "../panels/demo-usage.ts";
+import { when } from "../panels/load.tsx";
 import type { HealthDiagnostics } from "../panels/source.ts";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import { healthIssues, kindLabel, type HealthInput, type Issue } from "./health.ts";
 import { HealthView } from "./HealthView.tsx";
+import type { EnvRound } from "../rooms/use-env-checks.ts";
 import { useHealth } from "./useHealth.ts";
 
+const NO_ENV: EnvRound = { checks: new Map(), failed: false, missesSince: null, retry: () => {} };
 const NOW = Date.UTC(2026, 11, 21, 9);
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -210,7 +213,22 @@ describe("what counts as Fix now", () => {
     const found = healthIssues(input({ cardIssues })).find((each) => each.kind === "machine_disk");
     expect(found).toMatchObject({ when: "later", icon: "machine", text: detail, cardId: "studio" });
     expect(found?.name).toBe("studio");
-    expect(kindLabel("machine_disk")).toBe("Disk of a machine nearly full");
+    expect(kindLabel("machine_disk")).toBe("Disk nearly full");
+  });
+
+  it("names the env keys that stop the next deploy, among what can wait", () => {
+    const check = { cardId: "jellyfin", blocksDeploy: ["TOKEN", "MAIL_PASS"] };
+    const envChecks = new Map([[C("jellyfin"), check]]) as unknown as EnvRound["checks"];
+    const find = (over: Partial<HealthInput>, online?: boolean) =>
+      healthIssues(input({ envChecks, ...over }, online)).find((each) => each.kind === "env_blocked");
+    expect(find({})).toMatchObject({
+      when: "later",
+      cardId: "jellyfin",
+      text: "2 env keys stop the next deploy.",
+      facts: [["Keys", "TOKEN, MAIL_PASS"]],
+      fix: { kind: "card", cardId: "jellyfin" },
+    });
+    expect(find({ envChecks: new Map() })).toBeUndefined();
   });
 
   it("replays the storage notice of 21 December: a cost that can wait, also above the free 10 GB", () => {
@@ -481,6 +499,31 @@ describe("what counts as Fix now", () => {
     const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
     expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
   });
+  it("shows an Action that fails by itself apart from the keys, also one that starts no Job any more", () => {
+    const issues = healthIssues(input({ cardAlerts: { riffle: { expiring: 0, expired: 1, failing: 2 } } }));
+    expect(only("key_expired", issues)).toMatchObject([{ text: "1 key expired." }]);
+    // Of the Jobs by themselves, only the one of an Action that is failing already says nothing new.
+    const alerts = { riffle: { expiring: 0, expired: 0, failing: 1, actions: ["check_api"] } };
+    const ran = (id: string, title: string) => {
+      const item = failed(id, NOW) as Extract<HistoryItem, { kind: "job" }>;
+      return {
+        ...item,
+        job: { ...item.job, summary: `scheduled: ${title}`, execution: { origin: "schedule" } },
+      } as HistoryItem;
+    };
+    const ids = (failures: HistoryItem[]) =>
+      only("action_failing", healthIssues(input({ cardAlerts: alerts, failures })))
+        .map(({ id }) => id)
+        .toSorted();
+    expect(ids([ran("j1", "Check feed API: HTTP 502")])).toEqual(["actions:riffle"]);
+    expect(ids([ran("j1", "Check feed API"), ran("j2", "Snapshot media")])).toEqual([
+      "actions:riffle",
+      "job:j2",
+    ]);
+    expect(only("action_failing", issues)).toMatchObject([
+      { id: "actions:riffle", cardId: "riffle", text: "2 Actions that run by themselves are failing." },
+    ]);
+  });
   it.each([
     ["one approver", false],
     ["several approvers and a passkey, as the Worker shows it", true],
@@ -682,7 +725,7 @@ describe("useHealth", () => {
       const graph = buildGraph(snapshot.graph);
       const read = vi.spyOn(source.panels, "diagnostics");
       const usage = vi.spyOn(source.panels, "usage");
-      const props = { panels: source.panels, graph, snapshot, now: NOW, liveTick: 0 };
+      const props = { panels: source.panels, graph, snapshot, now: NOW, liveTick: 0, env: NO_ENV };
       const { rerender } = renderHook(useHealth, { initialProps: { ...props, open: false, systemTick: 0 } });
       const step = async (open: boolean, systemTick: number, now = NOW) => {
         rerender({ ...props, now, open, systemTick });
@@ -715,6 +758,7 @@ describe("the state of the copies", () => {
       open: true,
       liveTick: 0,
       systemTick: 0,
+      env: NO_ENV,
     };
     const { result, rerender } = renderHook(useHealth, { initialProps: props });
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -743,6 +787,7 @@ describe("another viewer in the same tab", () => {
       open: true,
       liveTick: 0,
       systemTick: 0,
+      env: NO_ENV,
     };
     const { result, rerender } = renderHook(useHealth, { initialProps: props });
     const shown = () => result.current.later.some((issue) => issue.id === "job:secret-job");
@@ -757,7 +802,12 @@ describe("another viewer in the same tab", () => {
 
 describe("HealthView", () => {
   /** `admin`: the viewer reads the whole map and the state of Cloudflare, which alone changes nothing. */
-  async function open(viewer?: string, wires: GraphInput["wires"] = [], admin = viewer === undefined) {
+  async function open(
+    viewer?: string,
+    wires: GraphInput["wires"] = [],
+    admin = viewer === undefined,
+    env = NO_ENV,
+  ) {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const demo = await source.load();
     const loaded = { ...demo, graph: { ...demo.graph, wires: [...demo.graph.wires, ...wires] } };
@@ -784,6 +834,7 @@ describe("HealthView", () => {
         open: true,
         liveTick: 0,
         systemTick: 0,
+        env,
       });
       return (
         <HealthView
@@ -818,11 +869,29 @@ describe("HealthView", () => {
     expect(screen.getByText("dns docs.example.com")).toBeTruthy();
   });
 
+  it("says since when it misses changes to the env of the apps, and reads them on Retry", async () => {
+    const retry = vi.fn();
+    await open(undefined, undefined, undefined, { ...NO_ENV, missesSince: NOW, retry });
+    const line = screen.getByText(`Changes to the env of the apps since ${when(NOW)} are not read yet.`);
+    // It is no failure, so no alert.
+    expect(screen.queryByRole("alert")).toBeNull();
+    await userEvent.click(within(line.parentElement!).getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("says nothing about the env of the apps while it is current", async () => {
+    await open();
+    expect(screen.queryByText(/Changes to the env/)).toBeNull();
+  });
+
   it("gives every row one button for the owner", async () => {
     await open();
     for (const region of [/^Fix now/, /^Can wait/])
       for (const item of within(screen.getByRole("region", { name: region })).getAllByRole("listitem"))
-        expect(item.querySelectorAll(".row-action :is(button, a)"), item.textContent ?? "").toHaveLength(1);
+        expect(
+          item.querySelectorAll(".row-action :is(button, a):not(.problem-mark)"),
+          item.textContent ?? "",
+        ).toHaveLength(1);
   });
 
   it("names who can fix it for somebody who cannot", async () => {
