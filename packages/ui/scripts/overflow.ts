@@ -738,7 +738,7 @@ const CHECKS: readonly Check[] = [
   // Every request of the Inbox stands there with its buttons.
   map("inbox-list", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
-    await page.locator(".inbox-list .decision", { hasText: "dana@example.com" }).waitFor();
+    await page.locator(".inbox-list .decision", { hasText: "dana@example.com" }).first().waitFor();
     const all = page.locator(".inbox-list .decision");
     for (let at = 0; at < (await all.count()); at += 1) {
       const buttons = all.nth(at).locator(".decision-actions .btn").first();
