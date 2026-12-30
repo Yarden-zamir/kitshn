@@ -317,7 +317,9 @@ async function answer(
   const challenge = path === "challenge";
   if (path === "requirements") {
     wellFormed(!passkey && (response.action === "approve" || response.action === "deny"));
-    let requirements = actions.answerRequirements(response);
+    let requirements = await withLook(runtime, actor, () =>
+      requests.actions(s.current(actor.id)).answerRequirements(response),
+    );
     if (requirements?.length && hasProof(s, actor.id)) {
       await requests.prepare?.();
       requirements = requests.actions(s.current(actor.id)).answerRequirements(response);
@@ -360,10 +362,10 @@ async function answer(
     if (challenge) allow(fingerprint(body.key as NativeKey) === keyId, { reason: "wrong-key" });
   }
   if (challenge) {
-    const { nonce, expires } = actions.issueProof(
-      response,
-      keyId === null ? "access" : { keyId },
-      requirement,
+    const { nonce, expires } = await withLook(runtime, actor, () =>
+      requests
+        .actions(s.current(actor.id))
+        .issueProof(response, keyId === null ? "access" : { keyId }, requirement),
     );
     return json({ purpose, nonce, expires });
   }
@@ -493,7 +495,8 @@ export async function identityHttp(
     const ahead =
       path === "inbox" ||
       path === "requirements" ||
-      path === "answer" ||
+      // The passkey address looked already. A key of this browser comes here, and an earlier yes can rest on a passkey.
+      (path === "answer" && passkey) ||
       (path === "challenge" && body.response !== null) ||
       (path === "respond" && body.purpose === undefined);
     await requests?.prepare?.(ahead);

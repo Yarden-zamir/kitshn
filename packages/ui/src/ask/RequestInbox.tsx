@@ -100,6 +100,14 @@ function useLooked(frame: RefObject<HTMLElement | null>, from: boolean) {
   return looked;
 }
 
+/** Whether kitshn can still say something new about it, such as how its command ended. */
+const goesOn = ({ state, ran, run, code }: RequestView) =>
+  state === "pending" ||
+  state === "ready" ||
+  code === "open" ||
+  (ran !== undefined && ["waits", "starts", "runs"].includes(ran)) ||
+  (run !== undefined && ["waits", "starts", "retries"].includes(run.state));
+
 type Status = "loading" | "offline" | "mismatch" | "read";
 
 function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: Props) {
@@ -137,7 +145,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const height = useRef<number | null>(null);
   const looked = useLooked(frame, standing === undefined);
 
-  /** In a list, an answered request keeps its last text. It reads no more, so it costs the open ones nothing. */
+  /** In a list, a request that is over keeps its last text. It reads no more, so it costs the open ones nothing. */
   const finished = useRef(false);
 
   async function read(token: number, reconnect = false) {
@@ -158,8 +166,8 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
         setStatus("mismatch");
         return;
       }
-      const state = data.requests.find(({ id }) => id === opened)?.state;
-      finished.current = standing !== undefined && state !== "pending" && state !== "ready";
+      const latest = data.requests.find(({ id }) => id === opened);
+      finished.current = standing !== undefined && !(latest && goesOn(latest));
       setList(data.requests);
       setStatus("read");
       setQuiet(!data.requests.some((item) => item.state === "pending"));
