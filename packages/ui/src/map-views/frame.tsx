@@ -121,7 +121,7 @@ import {
   folderPlan,
   isHere,
   NO_SCREEN,
-  readablePages,
+  readableOnly,
   mayAsk,
   mayShareView,
   refusalOf,
@@ -137,7 +137,8 @@ import {
   type Rights,
   GONE,
 } from "./rights.ts";
-import { roomsAndCards, searchOf, withSiteIcons } from "./state.ts";
+import { PreviewLayer, type PlacedPreviews } from "./PreviewLayer.tsx";
+import { roomsAndCards, searchOf, withSites } from "./state.ts";
 import { folderKey, landTiles, patchTiles, slotIsFree, type Coming } from "./tiles.ts";
 
 const media = (query: string) => ({
@@ -286,7 +287,11 @@ const TOLD: Answer = { refused: null };
 /** The name goes into an address, so nothing else may stand there. */
 const isOperation = (name: string): name is PluginOpName => /^[a-z][a-z0-9-]*(\.[A-Za-z0-9_-]+)+$/.test(name);
 /** What a view asks for by itself, as it draws. Nobody waits for it, so a refusal shows no message each time. */
-const BY_ITSELF: ReadonlySet<ViewAsk["ask"]> = new Set(["knows", "read-pages"]);
+const BY_ITSELF: ReadonlySet<ViewAsk["ask"]> = new Set(["knows", "read-pages", "show-previews"]);
+const NO_PREVIEWS: PlacedPreviews = [];
+/** Where the view itself is. The page of a card has a bar of kitshn above it. */
+const viewBoxIn = (frame: Element) =>
+  frame.querySelector(".card-view-body") ?? frame.querySelector(":scope > :not(.view-paused)")!;
 const told = (answer: ViewAnswer): Answer => (answer === "refused" ? TOLD : answer);
 /** The store said already why it refused. */
 const answerOf = (result: OpResult<OpName> | undefined): Answer =>
@@ -480,11 +485,11 @@ export function ViewFrame({
     [graph, snapshot, now, activity, actions, pending, levels],
   );
   const { pages } = viewFacts;
-  const { favicons } = settings;
   const cards = useMemo(
-    () => withSiteIcons(drawn.cards, graph, pages, favicons),
-    [drawn.cards, graph, pages, favicons],
+    () => withSites(drawn.cards, graph, layout, pages, settings),
+    [drawn.cards, graph, layout, pages, settings],
   );
+  const [previews, setPreviews] = useState<PlacedPreviews>(NO_PREVIEWS);
   const isCard = (cardId: CardId | null | undefined) =>
     cardId != null && graph.cards.has(cardId) ? cardId : null;
   const spotlight = isCard(facts.spotlight);
@@ -990,6 +995,9 @@ export function ViewFrame({
           if (address !== undefined) store.siteMeta.load(cardId, address, by);
         }
         return "done";
+      case "show-previews":
+        setPreviews(request.previews);
+        return "done";
       case "move-cards": {
         const { cardIds, roomId, reason } = request;
         // Without the right on the Screen the cards still move, and find a place of their own.
@@ -1118,7 +1126,7 @@ export function ViewFrame({
         store.setNotice(`You paused ${name}, so nothing happened. Press "Let it go on" first.`);
       return "refused";
     }
-    const request = sent.ask === "read-pages" ? { ...sent, ...readablePages(sent, rights) } : sent;
+    const request = { ...sent, ...readableOnly(sent, rights) };
     const named = request.ask === "rename-card" || request.ask === "rename-room";
     if (named && naming !== null && sameSubject(naming.of, request)) setNaming(null);
     const refused =
@@ -1189,6 +1197,9 @@ export function ViewFrame({
         </div>
       )}
       <View state={cut} ask={ask} />
+      {previews.length > 0 && frame.current && (
+        <PreviewLayer previews={previews} state={cut} over={viewBoxIn(frame.current)} />
+      )}
       {outside.pill}
       {member.pill}
       {menu && (menu.of === null || isHere(graph, menu.of)) && (

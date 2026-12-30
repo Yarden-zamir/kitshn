@@ -70,6 +70,10 @@ const ROWS: { readonly [Ask in keyof typeof VIEW_REQUESTS]: Row<Ask> } = {
     { ask: "place-tiles", tiles: { rooms: { garden: { x: 1, y: 2, cols: 4 } } } },
     ["PUT /api/layout"],
   ],
+  "show-previews": [
+    { ask: "show-previews", previews: [{ cardId: APP, at: { x: 0, y: 0, width: 160, height: 90 } }] },
+    PAGE,
+  ],
   "read-pages": [{ ask: "read-pages", cardIds: [APP] }, ["GET /api/cards/app/meta"]],
   "run-action": [{ ask: "run-action", cardId: BELL }, PAGE],
   "move-cards": [{ ask: "move-cards", cardIds: [SITE], roomId: SHED }, ["POST /op/card.move"]],

@@ -3,9 +3,10 @@ import { buildGraph, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { cardLevels } from "../rooms/card-level.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
+import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
 import type { Issue } from "../views/health.ts";
-import { roomsAndCards, searchOf, withSiteIcons } from "./state.ts";
+import { roomsAndCards, searchOf, withSites } from "./state.ts";
 
 const NOW = Date.now();
 const drawn = async (
@@ -35,7 +36,7 @@ describe("searchOf", () => {
   });
 });
 
-describe("withSiteIcons", () => {
+describe("withSites", () => {
   it("follows the choice of each card, and has a new address when the icon changes", async () => {
     const { graph } = await demoRoomsSource({ latencyMs: 0, live: false }).load();
     const { cards } = await drawn();
@@ -58,7 +59,9 @@ describe("withSiteIcons", () => {
         cards: graph.cards.map((card) => (card.id === id ? { ...card, icon } : card)),
       });
       const pages = { [id]: { address: "trek.example.com", state: "ready" as const, about } };
-      return withSiteIcons(cards, chosen, pages, favicons).find((card) => card.id === id)!.icon.image;
+      return withSites(cards, chosen, EMPTY_LAYOUT, pages, { favicons, livePreviews: true }).find(
+        (card) => card.id === id,
+      )!.icon.image;
     };
     const address = "/api/cards/trek-site/favicon?v=7";
     expect([shown(null, true), shown(null, false)]).toEqual([address, null]);

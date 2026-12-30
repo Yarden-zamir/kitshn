@@ -57,6 +57,13 @@
     flex: 1;
   }
 }
+/* One line on a phone too. */
+.stacked .list-tools {
+  gap: 6px;
+  & .grow {
+    margin-inline: -3px;
+  }
+}
 .columns .list-tools {
   padding: 8px 16px 6px;
 }
@@ -316,6 +323,32 @@
     background: var(--tint);
     box-shadow: 0 0 0 3px var(--accent);
   }
+}
+
+/* The website of a card, below its row. A press on it is a press on the row, which reaches over the whole card. */
+.list-card:has(> .list-preview) {
+  flex-wrap: wrap;
+  & > .list-row {
+    flex: 1 1 60%;
+    position: static;
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+    }
+  }
+  & > :not(.list-row, .list-preview) {
+    z-index: 1;
+  }
+}
+.list-preview {
+  flex: 0 0 100%;
+  height: 150px;
+  border-top: var(--bw) solid var(--hairline);
+  border-radius: 0 0 var(--r-card) var(--r-card);
+}
+.stacked .list-card:not(:last-child) > .list-preview {
+  border-radius: 0;
 }
 
 /* --- cards --- */

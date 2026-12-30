@@ -95,6 +95,11 @@ export interface ViewCard {
   readonly isPublic: boolean;
   /** Nobody but its owner can reach it. Views show it quieter. */
   readonly isAlone: boolean;
+  /**
+   * What kitshn shows of its website where a view asks for it (`show-previews`): the page itself, or its picture. The
+   * person chose that on the card, for all views. null: nothing, or nobody read its page yet (`read-pages`).
+   */
+  readonly preview: "live" | "image" | null;
   /** The one thing that somebody wants from this card most: visit its address, or start its first Action. */
   readonly main: ViewMain | null;
   /** A change of this card that is not done yet: this viewer asked for it, or has to answer it. */
@@ -244,6 +249,12 @@ export interface ViewSpot {
   readonly y: number;
 }
 
+/** A box in the window of the view, in pixels. */
+export interface ViewBox extends ViewSpot {
+  readonly width: number;
+  readonly height: number;
+}
+
 /** An entry that a view adds to a menu of kitshn. The answer of `menu` names the one that somebody chose. */
 export interface ViewMenuEntry {
   /** An ID that the menu of kitshn has too takes the place of that entry. */
@@ -321,6 +332,20 @@ export type ViewAsk =
   // --- what kitshn has to read first
   /** Reads the page behind the address of these cards, once each (`facts.pages`). */
   | { readonly ask: "read-pages"; readonly cardIds: readonly CardId[] }
+
+  /**
+   * Shows the website of each of these cards there (`preview`), and no other one any more. kitshn draws it over the view,
+   * because the website can need the login of the person. A press goes through it to the view, and the view cannot read it.
+   * `within`: the part of the view that it stays in, such as a list that scrolls.
+   */
+  | {
+      readonly ask: "show-previews";
+      readonly previews: readonly {
+        readonly cardId: CardId;
+        readonly at: ViewBox;
+        readonly within?: ViewBox;
+      }[];
+    }
 
   // --- the Rooms, cards and Wires
   /** Starts the Action that is the `main` of a card. One that needs a passkey, a yes or values opens its question first. */
@@ -429,6 +454,7 @@ export const VIEW_REQUESTS = {
   search: ["screen.search"],
   "place-tiles": ["screen.arrange"],
   "read-pages": ["state.read"],
+  "show-previews": ["state.read"],
   "run-action": ["action.*"],
   "move-cards": ["card.move"],
   "move-room": ["room.move"],

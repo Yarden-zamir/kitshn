@@ -7,6 +7,7 @@ import type {
   ViewCard,
   ViewHealth,
   ViewIcon,
+  ViewPage,
   ViewPending,
   ViewProps,
   ViewRoom,
@@ -34,7 +35,9 @@ import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { MoveSticker } from "../primitives/MoveSticker.tsx";
 import { ProblemSign } from "../primitives/ProblemSign.tsx";
+import { Tooltip } from "../primitives/Tooltip.tsx";
 import { glyph, ImageMark } from "../rooms/CardMark.tsx";
+import { CardPreview } from "../rooms/CardPreview.tsx";
 import { useListDrag, type Lift } from "./list-drag.ts";
 import { useAsk } from "./view.ts";
 import "./list.css";
@@ -70,6 +73,8 @@ interface Kept {
   readonly opened: ReadonlySet<string>;
   /** The long Rooms that show all their cards. */
   readonly full: ReadonlySet<string>;
+  /** The cards show their websites. */
+  readonly previews: boolean;
 }
 /** What this device remembers of the List. */
 function readKept(): Kept & { readonly top: number; readonly left: number } {
@@ -81,6 +86,7 @@ function readKept(): Kept & { readonly top: number; readonly left: number } {
     folded: ids(kept["folded"]),
     opened: ids(kept["opened"]),
     full: ids(kept["full"]),
+    previews: kept["previews"] !== false,
     top: px(kept["top"]),
     left: px(kept["left"]),
   };
@@ -276,12 +282,14 @@ interface RowProps {
   readonly saysPicked: boolean;
   readonly open: boolean;
   readonly lifted: boolean;
+  /** The website of the card, where it shows. */
+  readonly page: ViewPage | undefined;
   /** The name of the Room that it waits to move to. */
   readonly to: string | null;
 }
 
 const Row = memo(function Row(props: RowProps) {
-  const { card, acts, find, picked, picking, saysPicked, open, lifted, to } = props;
+  const { card, acts, find, picked, picking, saysPicked, open, lifted, page, to } = props;
   const { pending, main } = card;
   const real = exists(card.id);
   // Where it runs says more than what it is, which its icon shows.
@@ -362,6 +370,9 @@ const Row = memo(function Row(props: RowProps) {
           <Icon name={main.kind === "visit" ? "out" : "bolt"} />
         </Button>
       )}
+      {page !== undefined && card.preview !== null && (
+        <CardPreview className="list-preview" shows={card.preview} page={page} title={card.name} />
+      )}
     </li>
   );
 });
@@ -383,6 +394,7 @@ export function ListView(props: ViewProps) {
         folded: [...latest.current.folded],
         opened: [...latest.current.opened],
         full: [...latest.current.full],
+        previews: latest.current.previews,
         ...place.current,
       });
     save();
@@ -480,6 +492,7 @@ export function ListView(props: ViewProps) {
         const outer = room.parentId ?? room.id;
         const index = card === undefined ? -1 : cardsIn(room).indexOf(card);
         return {
+          ...current,
           folded: excluding(current.folded, outer),
           opened: room.parentId === null ? current.opened : including(current.opened, room.id),
           full: index >= FIRST_CARDS ? including(current.full, room.id) : current.full,
@@ -830,6 +843,7 @@ export function ListView(props: ViewProps) {
       saysPicked={picking !== null || state.selected.length > 1}
       open={state.openCard === card.id || (state.selected.length === 1 && state.selected[0] === card.id)}
       lifted={lifted.has(card.id)}
+      page={kept.previews && card.preview !== null ? state.facts.pages[card.id] : undefined}
       to={card.pending?.toRoomId == null ? null : (roomById.get(card.pending.toRoomId)?.name ?? null)}
     />
   );
@@ -1030,6 +1044,21 @@ export function ListView(props: ViewProps) {
             </button>
           )}
           <span className="grow" />
+          {state.cards.some((card) => card.preview !== null) && (
+            <Tooltip
+              content={kept.previews ? "Hide the previews of websites" : "Show the previews of websites"}
+            >
+              <Button
+                size="sm"
+                icon={look.phone}
+                aria-label="Previews of websites"
+                pressed={kept.previews}
+                onClick={() => setKept((current) => ({ ...current, previews: !current.previews }))}
+              >
+                {look.phone ? <Icon name="eye" /> : "Previews"}
+              </Button>
+            </Tooltip>
+          )}
           {picking === null && state.cards.length > 1 && (
             <Button
               ref={selectButton}

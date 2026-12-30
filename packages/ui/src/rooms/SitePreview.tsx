@@ -19,6 +19,36 @@ const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-
 const SANDBOX_UNLOCKED = `${SANDBOX} allow-downloads`;
 export const UNLOCK_TIP = "Double-click to use the site here";
 
+/**
+ * The website itself. Locked, nobody can press or focus anything in it, and it downloads nothing. The page cannot take the
+ * focus by itself either.
+ */
+export function SitePage({
+  src,
+  title,
+  unlocked = false,
+  onLoad,
+}: {
+  readonly src: string;
+  readonly title: string;
+  readonly unlocked?: boolean;
+  readonly onLoad?: (() => void) | undefined;
+}) {
+  return (
+    <iframe
+      src={src}
+      onLoad={onLoad}
+      // `aria-label`, not `title`: a native title shows as a browser tooltip (kitshn-ui skill).
+      aria-label={`Live preview of ${title}`}
+      sandbox={unlocked ? SANDBOX_UNLOCKED : SANDBOX}
+      loading="lazy"
+      referrerPolicy="strict-origin-when-cross-origin"
+      tabIndex={unlocked ? 0 : -1}
+      inert={!unlocked}
+    />
+  );
+}
+
 /** The social image of a site, or nothing when it fails to load. */
 export function OgImage({ src, className }: { readonly src: string; readonly className: string }) {
   const [broken, setBroken] = useState<string | null>(null);
@@ -117,16 +147,7 @@ export function SiteFrame({ src, title, variant, actions, onAttempt }: SiteFrame
       ref={variant === "tile" ? root : undefined}
       className={cx("site-frame", variant, unlocked && "unlocked")}
     >
-      <iframe
-        src={src}
-        onLoad={onAttempt}
-        // `aria-label`, not `title`: a native title shows as a browser tooltip (kitshn-ui skill).
-        aria-label={`Live preview of ${title}`}
-        sandbox={unlocked ? SANDBOX_UNLOCKED : SANDBOX}
-        loading="lazy"
-        referrerPolicy="strict-origin-when-cross-origin"
-        tabIndex={unlocked ? 0 : -1}
-      />
+      <SitePage src={src} title={title} unlocked={unlocked} onLoad={onAttempt} />
       {unlocked ? (
         <button
           type="button"

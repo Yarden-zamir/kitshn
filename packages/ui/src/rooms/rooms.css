@@ -2456,6 +2456,36 @@ body:has(.pick-bar) {
   border-radius: var(--r-card);
   box-shadow: var(--shadow-sm);
 }
+/* The website of a card as a picture (CardPreview.tsx). A press goes through it. */
+.card-preview {
+  position: relative;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--tint);
+}
+.card-preview-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* Those that the page of a view asked for lie over it, and none leaves it. */
+.preview-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  & div {
+    overflow: hidden;
+  }
+  & > div,
+  & > div > div {
+    position: absolute;
+  }
+  & .card-preview {
+    height: 100%;
+  }
+}
 .site-og {
   display: block;
   width: 100%;
