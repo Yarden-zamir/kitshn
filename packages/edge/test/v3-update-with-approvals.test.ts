@@ -38,10 +38,10 @@ const olderKitshn = (order: string) => async (storage: DurableObjectStorage) => 
   sql.exec("PRAGMA foreign_keys = ON");
   expect(sql.exec("PRAGMA foreign_keys").one()).toEqual({ foreign_keys: 1 });
 };
-/** What a person would miss, without the first share of All Members, which an update makes too: the shares with what they ask, and the open request with its answer. */
+/** Without the shares that kitshn gives to all Members by itself (`default-shares.ts`), what a person would miss: the shares with what they ask, and the open request with its answer. */
 const kept = (sql: SqlStorage) =>
   [
-    "SELECT w.id, w.who, w.level, r.scoped_ops, r.conditions FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.requirements_id WHERE w.who NOT GLOB 'view:*' AND w.who<>'all:members' ORDER BY w.id",
+    "SELECT w.id, w.who, w.level, r.scoped_ops, r.conditions FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.requirements_id WHERE w.who NOT GLOB 'view:*' AND w.who NOT GLOB 'all:*' ORDER BY w.id",
     "SELECT id, caller, frozen, closed FROM request_parents",
     "SELECT * FROM request_answers",
     "SELECT * FROM ui_layout",
