@@ -407,6 +407,9 @@ summary.ask-row {
   width: auto;
   max-width: none;
 }
+.decision-outcome .toggle {
+  margin-top: 10px;
+}
 .decision-outcome {
   font-size: 0.95rem;
 }
