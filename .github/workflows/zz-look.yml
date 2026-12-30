@@ -5,7 +5,7 @@ jobs:
   look:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy: { fail-fast: false, matrix: { file: [zz-old, compose-docker], during: [calm, calm2, second] } }
+    strategy: { fail-fast: false, matrix: { file: [zz-old, compose-docker], during: [second, second2] } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -17,10 +17,12 @@ jobs:
       - env: { KITSHN_REAL_DOCKER: "1" }
         run: |
           cd packages/daemon; n=40
-          if [ ${{ matrix.during }} = second ]; then
+          if [ ${{ matrix.during }} != calm ]; then
+            sudo python3 -c "import json,os; p='/etc/docker/daemon.json'; d=json.load(open(p)) if os.path.exists(p) else {}; d['builder']={'gc':{'enabled':False}}; json.dump(d,open(p,'w'))"
+            sudo systemctl restart docker; docker info --format "{{.Driver}}"
             # Docker looks at its cache all the time, but only during the build of the second image.
-            n=20; mkdir /tmp/w; real=$(command -v docker)
-            printf '#!/bin/bash\ncase "$*" in build*kitshn-test-cache:two*) (while :; do %s buildx du >/dev/null 2>&1; done) & p=$!; %s "$@"; c=$?; kill $p; exit $c;; esac\nexec %s "$@"\n' $real $real $real > /tmp/w/docker
+            n=40; mkdir /tmp/w; real=$(command -v docker)
+            printf '#!/bin/bash\ncase "$*" in build*kitshn-test-cache:two*) touch /tmp/on; (while [ -e /tmp/on ]; do %s buildx du >/dev/null 2>&1; done) & %s "$@"; c=$?; rm /tmp/on; wait; exit $c;; esac\nexec %s "$@"\n' $real $real $real > /tmp/w/docker
             chmod +x /tmp/w/docker; export PATH=/tmp/w:$PATH
           fi
           ok=0; bad=0
