@@ -76,7 +76,7 @@ describe.each([
       for (const part of [
         "nothing here publishes at garden.example",
         HOST,
-        "every address of its domain that is free",
+        "They may use every free address of this domain, not only the one they named. An address that they take stays.",
       ])
         expect(text).toContain(part);
       // Whoever only controls a Room does not decide about the domains of all of kitshn.
@@ -151,7 +151,7 @@ describe.each([
         const add = () => f.op("bot", "domains.add", { hostname: HOST });
         const { askId } = await add();
         const text = await lines(f, combined, askId!, "jo");
-        expect(text).toContain("until the right of whoever approves it ends");
+        expect(text).toContain("every free address of this domain");
         if (endsAt)
           expect(text).toContain(`ends on ${utcTime(endsAt)}. With their yes, the use ends then too.`);
         else expect(text).not.toContain("With their yes");
@@ -330,6 +330,36 @@ it("whoever asks reads the same for every name, also on their own page", () =>
       );
     }
     expect([...told]).toHaveLength(1);
+  }));
+
+it.each([true, false])("the page of the bucket says only what is true of it, there: %s", (there) =>
+  inside(true, async (f) => {
+    Object.assign(f.cloudflare, { exists: there, bound: true });
+    const { askId } = await f.op("bot", "storage.create_bucket", {});
+    const { decision } = (await f.view("owner", askId!))!;
+    const text = JSON.stringify(decision!.lines);
+    expect(text.includes("nothing changes")).toBe(there);
+    expect(text.includes("can cost money")).toBe(!there);
+    expect(text.includes("The bucket is empty")).toBe(!there);
+    expect(decision!.undo).toEqual(there ? "nothing" : { lost: expect.stringContaining("at Cloudflare") });
+    // Somebody makes the bucket by hand before the yes: it still counts.
+    f.cloudflare.exists = true;
+    vi.setSystemTime(Date.now() + 61_000);
+    await yes(f, true, askId!);
+    expect((await f.op("bot", "storage.create_bucket", {})).data).toMatchObject({ state: "already" });
+  }),
+);
+
+it("what is wrong with a domain comes first, in words of kitshn without quotation marks", () =>
+  inside(true, async (f) => {
+    const { askId } = await f.op("bot", "domains.add", { hostname: "app.nothing.example" });
+    const { decision } = (await f.view("owner", askId!))!;
+    expect(decision!.lines[0]!.text).toMatch(
+      /^kitshn cannot add the domain of app\.nothing\.example yet\. The /,
+    );
+    expect(decision!.lines.map(({ text }) => text)).toContainEqual(
+      expect.stringMatching(/: https:\/\/dash[^"]+$/),
+    );
   }));
 
 it("whoever asks for the storage reads the same in every state of it, also on their own page", async () => {

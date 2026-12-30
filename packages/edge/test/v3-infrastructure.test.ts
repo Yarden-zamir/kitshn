@@ -215,7 +215,9 @@ it("asks the owners by the default share, and whoever asked then has the address
     for (const text of [
       "Until now, nothing here publishes at garden.example",
       "changes nothing at Cloudflare",
-      "app.garden.example, and gets more: they may use every address of its domain that is free, for one day",
+      "Use of the domain of app.garden.example for a day",
+      "They may use every free address of this domain, not only the one they named. An address that they take stays.",
+      "This makes a share on the card of the domain",
     ])
       expect(page).toContain(text);
     // Nobody but an owner answers it.

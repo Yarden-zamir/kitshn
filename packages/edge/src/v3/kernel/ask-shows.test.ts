@@ -378,7 +378,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "site.configure.again",
   ],
   "The other of the two inputs says it, and the call refuses without either.": [
-    "domains.add.hostname",
     "domains.check.hostname",
     "domains.check.name",
   ],
