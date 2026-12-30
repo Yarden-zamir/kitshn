@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { appSocketFolder } from "./apphost.ts";
 import { HELPER_IMAGE, markerIssues } from "./backup.ts";
+import { BuildCacheKeeper } from "./build-cache.ts";
 import { PluginHost } from "./plugin.ts";
 import { composePlugin } from "./plugins/compose.ts";
 import { activeProjectOf, readRecord, recoverReleases, stopProxy } from "./plugins/compose-release.ts";
@@ -126,6 +127,36 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     await expect(deploy("kitshn-test-old", "image: kitshn-test-maker-web")).rejects.toThrow(
       "image:kitshn-test-maker-web",
     );
+  }, 120_000);
+
+  it("removes the build cache that was used longest ago until the rest fits, and nothing before somebody says so", async () => {
+    // 600 MB each, and no image keeps them.
+    const build = (name: string) =>
+      sh(
+        `printf 'FROM ${IMAGE}\\nRUN ["/busybox", "dd", "if=/dev/zero", "of=/${name}", "bs=1M", "count=600"]\\n' | ` +
+          "docker build --progress plain --output type=cacheonly - 2>&1",
+      );
+    for (const name of ["one", "two", "three"]) await build(name);
+    const keep = async (set: 1 | null) => {
+      const keeper = new BuildCacheKeeper({
+        data: tempFolder(),
+        runner: bunRunner,
+        log: () => {},
+        set: () => set,
+        onChanged: () => {},
+      });
+      await keeper.clean();
+      return keeper.report();
+    };
+    // The Docker of the runner is one of the whole computer.
+    expect(await keep(null)).toEqual({ docker: "shared" });
+    expect(await build("one")).toContain("CACHED");
+    const report = await keep(1);
+    expect(report).toEqual({ docker: "shared", last: { at: expect.any(Number), freed: expect.any(Number) } });
+    expect(report!.last!.freed).toBeGreaterThan(1_100_000_000);
+    // The first one was used last.
+    expect(await build("one")).toContain("CACHED");
+    expect(await build("two")).not.toContain("CACHED");
   }, 120_000);
 
   it("a paused app that a lost marker of a backup leaves is found and woken as Health says", async () => {

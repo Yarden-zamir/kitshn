@@ -273,6 +273,14 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       if (parts.length === 3)
         return ["Set the direct route on the local network of ", cardPart(parts[1]!), ` to ${parts[2]}`];
       break;
+    case "place.set_build_cache":
+      if (parts.length === 3)
+        return [
+          "Set the build cache of ",
+          cardPart(parts[1]!),
+          parts[2] === "off" ? " to off" : ` to at most ${parts[2]} GB`,
+        ];
+      break;
     case "organize.createRoomAndMove":
       if (parts.length === 4)
         return [

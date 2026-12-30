@@ -203,6 +203,7 @@ describe("CHANGE_WORDS", () => {
       "place.set_ingress": "place.set_ingress studio lan",
       "place.set_mesh": "place.set_mesh studio off",
       "place.set_local_network": "place.set_local_network studio off",
+      "place.set_build_cache": "place.set_build_cache studio 20",
       "routes.configure": "routes.configure app studio",
       "card.set_place": "card.set_place app place-edge",
       "room.create": "room.create Games",

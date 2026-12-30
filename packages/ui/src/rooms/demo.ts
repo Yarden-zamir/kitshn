@@ -214,7 +214,7 @@ export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]
  * The machines that reported to the demo tab: attic runs protocol 4.6 on a host without the OS user check, beside the
  * plugin that copies its models, and studio runs an older daemon that reports no mesh and no Compose guard.
  */
-export const demoLiveMachines = (): Record<string, PlaceLive> => ({
+export const demoLiveMachines = (now = Date.now()): Record<string, PlaceLive> => ({
   attic: {
     version: "4.6.0-demo",
     os: "linux arm64",
@@ -224,6 +224,7 @@ export const demoLiveMachines = (): Record<string, PlaceLive> => ({
     mesh: "loopback",
     uidCheck: "unsupported",
     composeGuard: true,
+    buildCache: { docker: "own", last: { at: now - 2 * DAY, freed: 14_250_000_000 } },
   },
   studio: {
     version: "4.4.2",

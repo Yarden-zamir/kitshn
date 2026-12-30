@@ -9,7 +9,15 @@
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { PLAN_LIMIT_CLOSE, parseReset, planMessage, planReset } from "@kitshn/core/usage";
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/core/machine";
-import type { CardHealth, CardId, CardIssue, JobId, PlaceMeshMode, UidCheckMode } from "@kitshn/core/client";
+import type {
+  BuildCacheReport,
+  CardHealth,
+  CardId,
+  CardIssue,
+  JobId,
+  PlaceMeshMode,
+  UidCheckMode,
+} from "@kitshn/core/client";
 import type { MachinePolicy } from "./policy.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
@@ -263,6 +271,8 @@ export interface ConnectionDeps {
   };
   /** The `docker` and `gpu` facts for `status`; null before the first probe ends, so `status` names none. */
   readonly facts?: () => { readonly docker: boolean; readonly gpu: boolean } | null;
+  /** The build cache for `status`; null before the first look at Docker. */
+  readonly buildCache?: () => BuildCacheReport | null;
   /** The `events` message (subscribed types and offline triggers). Missing: the daemon ignores it. */
   readonly events?: (message: EventsMessage) => void;
   /** Claims deliveries (deliveries.ts) on `deliveries.wake`, and on each accept after a heartbeat. */
@@ -493,6 +503,7 @@ export class Connection {
   #sendStatus() {
     const sshProblem = this.deps.sshProblem?.();
     const facts = this.deps.facts?.() ?? null;
+    const buildCache = this.deps.buildCache?.() ?? null;
     this.#send({
       type: "status",
       version: this.deps.version,
@@ -506,6 +517,7 @@ export class Connection {
       ...(sshProblem === undefined ? {} : { sshProblem }),
       ...(facts === null ? {} : { facts: { docker: facts.docker, gpu: facts.gpu } }),
       ...(this.deps.containment === undefined ? {} : this.deps.containment()),
+      ...(buildCache === null ? {} : { buildCache }),
     });
   }
 

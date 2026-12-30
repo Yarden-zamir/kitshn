@@ -271,7 +271,8 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
       });
     }
     case "place.set_mesh":
-    case "place.set_local_network": {
+    case "place.set_local_network":
+    case "place.set_build_cache": {
       const { placeId, ...setting } = call.input;
       return withGraph({
         cards: graph.cards.map((card) => {

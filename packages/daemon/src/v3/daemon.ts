@@ -61,7 +61,7 @@ import {
   connectLoop,
   redeemOverLink,
 } from "./connect.ts";
-import { cacheCleaner } from "./build-cache.ts";
+import { BuildCacheKeeper } from "./build-cache.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { LocalDoor } from "./local-door.ts";
@@ -626,7 +626,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   });
   const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
-  const cleanCache = cacheCleaner({ data, runner, log });
+  const buildCache = new BuildCacheKeeper({
+    data,
+    runner,
+    log,
+    set: () => policy?.buildCache(),
+    onChanged: () => current?.refreshStatus(),
+  });
   const metrics = new Metrics({
     runner,
     apps: () => new Map(composeApps(data).map((app) => [activeProjectOf(data, app.cardId), app.cardId])),
@@ -685,7 +691,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         metrics.deployed(cardId);
         host.refreshExposures();
       },
-      onBuilt: () => void cleanCache(),
+      onBuilt: () => void buildCache.clean(),
       onRemoved: (cardId) => metrics.remove(cardId),
     }),
     localhost,
@@ -1087,8 +1093,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     facts = next;
     if (changed) current?.refreshStatus();
   };
-  void probeFactsNow();
-  const factsTimer = setInterval(() => void probeFactsNow(), FACTS_INTERVAL_MS);
+  const lookNow = () => {
+    void probeFactsNow();
+    void buildCache.look();
+  };
+  lookNow();
+  const factsTimer = setInterval(lookNow, FACTS_INTERVAL_MS);
   let shownMarkers = "[]";
   const checkMarkers = () => {
     const issues = markerIssues(data);
@@ -1278,6 +1288,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       drops,
       copies,
       facts: () => facts,
+      buildCache: () => buildCache.report(),
       containment,
       cardIssues: () => cardIssues.syncSnapshot(),
       events: (message) => {
