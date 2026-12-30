@@ -1312,7 +1312,7 @@ async function lookFirst(
   // Most reads need nobody, and the rest of this costs rows.
   if (reads(before) === "run") return null;
   // Until this ran, a share that needs a verification counts as not there.
-  await combined.prepare();
+  await combined.prepare(name);
   const graph = loadGraph(storage.sql);
   const card = graph.cards.get(cardId as CardId);
   if (!card || !mayLook(graph, caller.memberId)) return null;
@@ -1795,7 +1795,7 @@ async function run(
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
     (isLocalCall(call) && !pausesAlone(loadGraph(storage.sql), call, caller, now)) ||
     call.op === "machine.join"
-      ? plugins.combined?.()?.prepare()
+      ? plugins.combined?.()?.prepare(call.op)
       : null,
   ]);
   const replay = plugins.command?.replay();
@@ -4023,13 +4023,13 @@ async function runPlugin(
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
     // Until this ran, a share that needs a verification counts as not there.
-    await combined?.prepare();
+    await combined?.prepare(name);
     return { rule, combined };
   };
   const several =
     op.asksFor && !call.requirements.length && !asksNobody(name, caller) ? plugins.combined?.() : null;
   if (several) {
-    await several.prepare();
+    await several.prepare(name);
     const requirements = op.asksFor!(call.input, pluginCaller(caller)).map((need) => ({
       ...need,
       op: need.op ?? name,
@@ -4045,7 +4045,7 @@ async function runPlugin(
   // A workflow run asks for each read by itself, so it reads the data at the level of its share as well.
   if (isLook(name) && looksIntoData(name) && caller.oidcRunId !== undefined) {
     const combined = plugins.combined?.();
-    await combined?.prepare();
+    await combined?.prepare(name);
     const graph = loadGraph(storage.sql);
     const [need] = call.requirements;
     const card = need && graph.cards.get(need.targetId as CardId);

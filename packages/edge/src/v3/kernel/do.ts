@@ -40,6 +40,7 @@ import {
   requestAsAsk,
   requestStatus,
   deployRequests,
+  prepareCall,
   inTime,
   type OperationRequest,
   type DeployRequests,
@@ -7008,7 +7009,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // A command that waits for its approval asks again and again, and only looks.
         if (opName === "ask.read") runtime.sessions.lookAhead();
         // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        else if (opName !== "pause.set") await runtime.sessions.preparePlanning();
+        else if (opName !== "pause.set") await prepareCall(runtime.sessions, opName);
         // A verification counts only next to login settings that kitshn read within the last minute.
         else if (
           hasProof(runtime.sessions, actor.id) &&
@@ -7264,7 +7265,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (!policy || caller.plugin || caller.preview)
           return error(403, "refused", "Unsupported automated request.");
         try {
-          await automated.sessions.preparePlanning();
+          await prepareCall(automated.sessions, opName);
           const hooks = operations(automated.sessions, policy);
           const outcome = await this.runOperation(
             caller,
@@ -8085,7 +8086,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sessions } = runtime;
     const session = pageSession(request, sessions, caller.memberId);
     if (session === null) return undefined;
-    if (name !== "pause.set") await inTime(sessions.preparePlanning());
+    if (name !== "pause.set") await inTime(prepareCall(sessions, name));
     return { ...operationRequest(sessions, policy, session), page: true };
   }
 

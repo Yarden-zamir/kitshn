@@ -67,6 +67,7 @@ import {
   isDeploy,
   isMapOperation,
   isShareCall,
+  isSharing,
   projectIdentity,
   type Projection,
   readOnce,
@@ -1145,6 +1146,21 @@ export const ONLY_GAINERS =
 const COPY_READ_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Before a call. The look at the passkey login takes most of a second, and only what rests on a passkey needs it: the
+ * proof of a login that still counts, whether it is of this caller or of somebody who approved. Without any, the call
+ * goes on and the look follows. A change of shares always waits, because no owner may lose the last way in.
+ */
+export async function prepareCall(sessions: Sessions, name: string): Promise<void> {
+  const counts = () =>
+    sessions.sql
+      .exec("SELECT 1 FROM verification_proofs WHERE expires>? AND method='access' LIMIT 1", sessions.now())
+      .toArray().length > 0;
+  if (isSharing(name) || isShareCall(name) || name.startsWith("identity.") || counts())
+    await sessions.preparePlanning();
+  else sessions.lookAhead();
+}
+
+/**
  * Waits for the login settings from Cloudflare, but not for long. Without them `holds` says itself what it cannot know,
  * and other work goes on.
  */
@@ -1224,7 +1240,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         );
       return looks(caller, first.targetId, covers)[0]?.id ?? null;
     },
-    prepare: () => sessions.preparePlanning(),
+    /** `name`: the operation, where it may go on without the look (`prepareCall`). */
+    prepare: (name?: string) =>
+      name === undefined ? sessions.preparePlanning() : prepareCall(sessions, name),
     gate: (caller: Asking, call: SeveralCall, command?: Command) =>
       gateSeveral({ ...hooks, login: caller.session ?? null }, caller, call, command),
     /** Whether the login of this call may go on with a request that is used already (`mayGoOn`). */
