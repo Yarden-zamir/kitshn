@@ -2072,19 +2072,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               : oneIsEnough()
                 ? null
                 : severalFor([...requirements, ...(direct === null ? machines : [])]);
-          // Nobody asks an owner in the place of one approver here. So if that one may not give the domain, it is asked for first.
-          const rule = runs(graph, caller, roomNeed, now);
-          const lacksZone = zoneNeeds.filter((need) => runs(graph, caller, need, now).verdict !== "run");
-          if (!combined && rule.verdict === "ask" && lacksZone.length > 0) {
-            const logins = rule.pending
-              .flatMap(({ approvers }) => approvers)
-              .flatMap((id) => loginsOf(graph, id));
-            const gives = (memberId: MemberId) =>
-              lacksZone.every(
-                (need) => runs(graph, { memberId, passkey: true }, need, now).verdict === "run",
-              );
-            if (!logins.some(gives)) throw explain(new HiddenDomain(lacksZone[0]!.targetId as CardId));
-          }
           const noMachine = () =>
             new PluginError(
               "invalid",

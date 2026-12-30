@@ -251,18 +251,18 @@ describe.each([
       room(f, { asks: "jo" });
       const deploy = () =>
         f.op("bot", "deploy.ensure_card", { ...app, cardId: "shop", suggest: { room: "Garden" } });
-      const first = await deploy();
       if (combined) {
+        const first = await deploy();
         // An owner can give both, so one yes is enough.
         expect(await lines(f, combined, first.askId!)).toContain(GARDEN.name);
         await yes(f, combined, first.askId!);
         expect((await deploy()).data).toMatchObject({ created: true, domains: [GARDEN.name] });
         return;
       }
-      const { op, input } = needs(first)!.call!;
-      const { askId } = await f.op("bot", op, input);
+      const input = { hostname: HOST };
+      const { askId } = await f.op("bot", "domains.add", input);
       await yes(f, combined, askId!);
-      expect((await f.op("bot", op, input)).ok).toBe(true);
+      expect((await f.op("bot", "domains.add", input)).ok).toBe(true);
       const second = await deploy();
       expect(await lines(f, combined, second.askId!, "jo")).toContain(HOST);
     }));
