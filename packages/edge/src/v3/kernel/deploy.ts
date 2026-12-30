@@ -267,7 +267,9 @@ import {
 function titleOf(repo: string | null, key: string): string {
   if (repo === null) return key.slice(0, 120);
   const name = repo.split("/")[1] ?? repo;
-  return (key === "app" ? name : `${name} ${key}`).slice(0, 120);
+  // A key has only small letters.
+  const once = key === "app" || key === name.toLowerCase();
+  return (once ? name : `${name} ${key}`).slice(0, 120);
 }
 
 export const DEPLOY_PLUGIN = "deploy";
