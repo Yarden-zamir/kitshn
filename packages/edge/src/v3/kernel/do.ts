@@ -74,6 +74,7 @@ import {
   type ReviewSource,
 } from "./return.ts";
 import { ADD_OP, InfrastructureManager, runtimeZones, within as inDomain } from "./infrastructure.ts";
+import { dueDefaultShares } from "./default-shares.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import { forgetPublished } from "./site-file.ts";
@@ -1411,6 +1412,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.returned = returned?.resumedAt === null ? returned : null;
           this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
+          dueDefaultShares(ctx.storage, Date.now());
           this.turnedOff = this.offAsked();
         }),
       0,
@@ -3054,20 +3056,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (refusal !== null) throw new PluginError("refused", refusal);
   }
 
-  /** An address in a domain that kitshn does not have, with the call that adds the domain or asks an owner. */
+  /**
+   * An address in a domain that its caller may not use. It says the same whether kitshn has the domain or not, because only
+   * whoever may list them learns that. Whoever may add domains just makes the call that it names.
+   */
   private unknownDomain(host: string): PluginError {
-    const what = `kitshn does not publish at the domain of ${host} yet.`;
-    return new PluginError(
-      "refused",
-      `${what} Add it with domains.add. That asks an owner, if you may not do it.`,
-      undefined,
-      {
-        what,
-        where: `https://${this.deployment()?.host ?? "kitshn.com"}/`,
-        next: "Once the domain is there, make the same call again.",
-        call: { op: ADD_OP, input: { hostname: host } },
-      },
-    );
+    const what = `You may not use the domain of ${host} here yet.`;
+    return new PluginError("refused", `${what} Ask for it with domains.add.`, undefined, {
+      what,
+      where: `https://${this.deployment()?.host ?? "kitshn.com"}/`,
+      next: "Once you may use the domain, make the same call again.",
+      call: { op: ADD_OP, input: { hostname: host } },
+    });
   }
 
   /** The included domain, when pages of this kitshn can live there. */
@@ -3137,7 +3137,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };
     const { memberId, passkey, op, now } = claimant;
     const refused = zoneClaimRefusal(graph, claimed, [{ memberId, passkey }], claim, op, now);
-    if (refused !== null) throw new PluginError("refused", `Refused: ${refused}.`);
+    if (refused === null) return;
+    const held = new Set([...claimed].filter(([, holder]) => holder === cardId).map(([host]) => host));
+    throw this.unknownDomain(hostnames.map((raw) => raw.toLowerCase()).find((host) => !held.has(host)) ?? "");
   }
 
   /** The GitHub App of this kitshn, or null. */
@@ -7928,6 +7930,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
+      unknownDomain: (host) => this.unknownDomain(host),
       validateCardHostname: (host, managed, retainedSite, edge) =>
         this.validateCardHostname(host, managed, retainedSite, edge),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),

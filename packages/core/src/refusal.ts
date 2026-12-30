@@ -80,10 +80,6 @@ const REASONS = {
     "kitshn can't reach Cloudflare to check your passkey login.",
     "Try again in a minute.",
   ),
-  "guest-asks-nobody": says(
-    "A guest cannot ask kitshn for this.",
-    "Ask whoever shared with you, or an owner of this kitshn, to do it.",
-  ),
   "passkey-unconfirmed": says(
     "The passkey login of this kitshn has other settings than it needs.",
     "An owner runs the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",

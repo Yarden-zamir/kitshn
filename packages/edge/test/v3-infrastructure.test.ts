@@ -1,11 +1,12 @@
 // The publishing domains and the Site storage as ordinary operations, with one person who approves.
 // `v3-domains-asked.test.ts` has the same with combined approvals, and the domain of a new app.
-import { KITSHN_ROOM_ID, PLACE_EDGE_ID, type NextStep } from "@kitshn/core";
+import { KITSHN_ROOM_ID, KERNEL_SETS, PLACE_EDGE_ID, type NextStep } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import {
   addMemberEdge,
+  putCard,
   deleteWire,
   getCard,
   getCfObject,
@@ -14,6 +15,7 @@ import {
   putMeta,
   putWire,
 } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
 import { tunnelHostProblem } from "../src/v3/kernel/connect.ts";
 import { DOMAIN_USE_MS, runtimeZones } from "../src/v3/kernel/infrastructure.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -165,7 +167,9 @@ const storage = async (ctx: Awaited<ReturnType<typeof setup>>) =>
 it("lets an owner add a domain on the plain login, and an address in it then works", () =>
   fixture(async (ctx) => {
     const { op, sql, status } = ctx;
-    expect(() => ctx.map.validate("app.garden.example")).toThrow("does not publish at the domain");
+    expect(() => ctx.map.validate("app.garden.example")).toThrow(
+      "You may not use the domain of app.garden.example",
+    );
     expect(await domains(ctx)).toMatchObject({ available: [{ name: NAME, active: true }], needs: null });
     expect((await op("owner", "domains.check", { hostname: "app.garden.example" })).data).toEqual({
       name: NAME,
@@ -197,7 +201,7 @@ it("lets an owner add a domain on the plain login, and an address in it then wor
     expect(getCfObject(sql, stale.kind, stale.key)).toEqual(stale);
   }));
 
-it("asks one owner for an agent with no share, and the agent then has the address it needs", () =>
+it("asks the owners by the default share, and whoever asked then has the address they need", () =>
   fixture(async (ctx) => {
     const { op, sql, asks } = ctx;
     const input = { hostname: "app.garden.example" };
@@ -209,13 +213,9 @@ it("asks one owner for an agent with no share, and the agent then has the addres
     expect(asks()).toBe(1);
     const page = await ctx.page("owner", asked.askId!);
     for (const text of [
-      "no share lets whoever asks do this",
-      "Add the domain garden.example",
       "Until now, nothing here publishes at garden.example",
       "changes nothing at Cloudflare",
-      "app.garden.example",
-      "any address in garden.example",
-      "one day after the domain is added",
+      "app.garden.example, and gets more: they may use every address of its domain that is free, for one day",
     ])
       expect(page).toContain(text);
     // Nobody but an owner answers it.
@@ -234,10 +234,27 @@ it("asks one owner for an agent with no share, and the agent then has the addres
     expect((await op("bot", "domains.add", input)).askId).not.toBe(asked.askId);
   }));
 
-it("asks an owner for each of the other operations too, and says what each one does", () =>
+it("the default share asks for the list and for a domain, and an owner can let it ask for more", () =>
   fixture(async (ctx) => {
+    const share = () =>
+      [...loadGraph(ctx.sql).wires.values()].filter(({ who }) => who === KERNEL_SETS.members.id);
+    expect(share()).toMatchObject([
+      {
+        targetId: PLACE_EDGE_ID,
+        level: "control",
+        ops: ["domains.add", "domains.list"],
+        asks: "owners",
+        endsAt: null,
+        needsPasskey: false,
+      },
+    ]);
+    const list = await ctx.op("bot", "domains.list");
+    expect(await ctx.page("owner", list.askId!)).toContain("with every address in them");
+    expect((await ctx.approve(list.askId!)).ok).toBe(true);
+    expect((await ctx.op("bot", "domains.list")).data).toMatchObject({ available: [{ name: NAME }] });
+    expect((await ctx.op("bot", "storage.create_bucket")).error?.code).toBe("refused");
+    putWire(ctx.sql, { ...share()[0]!, ops: ["domains.*", "storage.*"] });
     for (const [name, input, text] of [
-      ["domains.list", {}, "with every address in them"],
       ["domains.check", { name: NAME }, NAME],
       ["storage.check", {}, "with the names of the apps"],
       ["storage.create_bucket", {}, "can cost money. Free each month: 10 GB"],
@@ -247,19 +264,134 @@ it("asks an owner for each of the other operations too, and says what each one d
       expect(await ctx.page("owner", askId!), name).toContain(text);
       expect((await ctx.approve(askId!)).ok, name).toBe(true);
     }
-    expect((await ctx.op("bot", "domains.list")).data).toMatchObject({ available: [{ name: NAME }] });
     expect((await ctx.op("bot", "storage.create_bucket")).data).toMatchObject({ state: "created" });
     expect(ctx.status.creates).toBe(1);
   }));
 
-it("refuses a guest, a visitor and a denied agent, and asks nobody", () =>
+it("makes the default share once, also for an older kitshn, and never again after somebody removed it", () =>
+  fixture(async (ctx) => {
+    const { sql } = ctx;
+    const ids = () =>
+      [...loadGraph(sql).wires.values()]
+        .filter(({ who }) => who === KERNEL_SETS.members.id)
+        .map(({ id }) => id);
+    const start = async () => {
+      ctx.restart();
+      await ctx.op("owner", "domains.check", { name: NAME });
+    };
+    deleteWire(sql, ids()[0]!);
+    await start();
+    expect(ids()).toEqual([]);
+    expect((await ctx.op("bot", "domains.add", { name: NAME })).error?.code).toBe("refused");
+    // As an update finds a kitshn from before.
+    const older = () => sql.exec("UPDATE meta SET value='due' WHERE key='default_shares'");
+    older();
+    await start();
+    expect(ids()).toHaveLength(1);
+    await start();
+    expect(ids()).toHaveLength(1);
+    // Beside a share that asks for more, it would be the easier way.
+    deleteWire(sql, ids()[0]!);
+    ctx.wire("strict", { who: "jo", asks: "owners", needsPasskey: true });
+    older();
+    await start();
+    expect(ids()).toEqual([]);
+  }));
+
+it("shows nobody the name of a domain by the default share", () =>
+  fixture(async (ctx) => {
+    expect((await ctx.op("owner", "domains.add", { name: NAME })).ok).toBe(true);
+    const seen = await (await ctx.send("jo", "/api/state")).text();
+    expect(seen).toContain("Cloudflare edge");
+    expect(seen).not.toContain("garden");
+    expect((await ctx.op("jo", "deploy.context")).data.zones).not.toContain(NAME);
+  }));
+
+it("answers the same for a name that kitshn has, can add, cannot add, or that is no domain at all", () =>
+  fixture(async (ctx) => {
+    const { op, status, sql } = ctx;
+    status.zones = [
+      GARDEN,
+      { name: "here.example", id: "e".repeat(32), status: "active" },
+      { name: "waits.example", id: "d".repeat(32), status: "pending" },
+    ];
+    expect((await op("owner", "domains.add", { name: "here.example" })).ok).toBe(true);
+    const names = ["here.example", "garden.example", "waits.example", "nothing.example"];
+    const told = [];
+    for (const name of names)
+      for (const input of [{ hostname: "app." + name }, { name }]) {
+        const asked = await op("bot", "domains.add", input);
+        const read = (await op("bot", "ask.read", { askId: asked.askId })).data;
+        const own = await ctx.page("bot", asked.askId!);
+        const plain = JSON.stringify([asked, read, own])
+          .replaceAll(asked.askId!, "ID")
+          .replaceAll(name, "NAME")
+          .replaceAll(/"review\\*":\\*"[^"]*"/g, "")
+          .replaceAll(/\d{13}/g, "TIME");
+        told.push([Object.keys(input)[0], plain]);
+      }
+    for (const [kind, plain] of told) expect(plain).toBe(told.find(([each]) => each === kind)![1]);
+    // Whoever decides reads the difference.
+    const page = async (hostname: string) =>
+      ctx.page("owner", (await op("bot", "domains.add", { hostname })).askId!);
+    expect(await page("app.here.example")).toContain("kitshn has this domain already: here.example.");
+    expect(await page("app.garden.example")).toContain("nothing here publishes at garden.example");
+    expect(await page("app.waits.example")).toContain(
+      "Set the two that it names where the domain was bought",
+    );
+    expect(await page("app.nothing.example")).toContain("has no domain for app.nothing.example. Buy one");
+    // The same for an address, whose domain the caller may not use.
+    putCard(sql, card("site", { roomId: "private", capabilities: { workload: { driver: "site" } } }));
+    ctx.wire("site", { who: "bot", targetKind: "card", targetId: "site" });
+    const refused = [];
+    for (const name of names) {
+      const { error } = await op("bot", "card.set_capability", {
+        cardId: "site",
+        capability: "workload",
+        config: { driver: "site", hostname: "app." + name },
+      });
+      expect(error?.needs?.call).toEqual({ op: "domains.add", input: { hostname: "app." + name } });
+      refused.push(JSON.stringify(error).replaceAll(name, "NAME"));
+    }
+    expect(new Set(refused).size).toBe(1);
+  }));
+
+it("lends a domain that kitshn has already for a day, after a yes", () =>
+  fixture(async (ctx) => {
+    const { op, sql } = ctx;
+    expect((await op("owner", "domains.add", { name: NAME })).ok).toBe(true);
+    const input = { hostname: "app.garden.example" };
+    const { askId } = await op("bot", "domains.add", input);
+    expect((await ctx.approve(askId!)).ok).toBe(true);
+    const until = Date.now() + DOMAIN_USE_MS;
+    expect((await op("bot", "domains.add", input)).data).toEqual({ name: NAME, state: "already", until });
+    const lent = [...loadGraph(sql).wires.values()].filter(({ targetId }) => targetId === CARD);
+    expect(lent).toMatchObject([{ who: "bot", level: "use", asks: null, endsAt: until }]);
+    // They may use it now, so nobody is asked again.
+    expect((await op("bot", "domains.add", input)).data).toEqual({
+      name: NAME,
+      state: "already",
+      until: null,
+    });
+  }));
+
+it("counts a yes that came after the owner added the domain at Cloudflare", () =>
+  fixture(async (ctx) => {
+    ctx.status.zones = [];
+    const input = { hostname: "app.garden.example" };
+    const { askId } = await ctx.op("bot", "domains.add", input);
+    expect(await ctx.page("owner", askId!)).toContain("Do it here, and approve after that");
+    ctx.status.zones = [GARDEN];
+    ctx.later();
+    expect((await ctx.approve(askId!)).ok).toBe(true);
+    expect((await ctx.op("bot", "domains.add", input)).data).toMatchObject({ name: NAME, state: "added" });
+  }));
+
+it("refuses whoever has no share, and asks nobody", () =>
   fixture(async (ctx) => {
     const { op, asks, status } = ctx;
-    const refused = await op("guest", "domains.add", { name: NAME });
-    expect(refused.error).toMatchObject({
-      code: "refused",
-      message: expect.stringContaining("Ask whoever shared with you, or an owner"),
-    });
+    const before = status.requests;
+    expect((await op("guest", "domains.add", { name: NAME })).error?.code).toBe("refused");
     const visitor = await routeKernel(
       new Request(`https://${host}/public/op/domains.add`, {
         method: "POST",
@@ -270,19 +402,19 @@ it("refuses a guest, a visitor and a denied agent, and asks nobody", () =>
       v3Verifier(settings),
     );
     expect((await visitor!.json<Answer>()).ok).toBe(false);
+    // Neither of them cost a call to Cloudflare.
+    expect(status.requests).toBe(before);
     expect((await op("bot", "domains.add", { name: NAME }, { "x-kitshn-no-ask": "1" })).error?.code).toBe(
       "approval",
     );
     expect(asks()).toBe(0);
-    // Neither the guest nor the visitor cost a call to Cloudflare.
-    const before = status.requests;
-    await op("guest", "domains.add", { name: "other.example" });
-    expect(status.requests).toBe(before);
   }));
 
 it("follows the shares: outright, with an approval, and with a passkey", () =>
   fixture(async (ctx) => {
     const { op, wire, sql } = ctx;
+    for (const { id, who } of loadGraph(sql).wires.values())
+      if (who === KERNEL_SETS.members.id) deleteWire(sql, id);
     wire("w", { ops: ["domains.add"], asks: "jo" });
     // The share names who is asked, and jo holds nothing of it.
     const { askId } = await op("bot", "domains.add", { name: NAME });
@@ -305,15 +437,13 @@ it("says what a person has to do, always in the same fields", () =>
     const { op, status, asks } = ctx;
     const why = async (what: string, input: object = { hostname: "app.garden.example" }) => {
       ctx.later();
-      const { error } = await op("bot", "domains.add", input);
+      const { error } = await op("owner", "domains.add", input);
       expect(error?.needs).toEqual({
         what: expect.stringContaining(what),
         where: expect.stringMatching(/^https:\/\//),
         next: expect.stringMatching(/\.$/),
       });
       expect(error!.message).toBe(error!.needs!.what);
-      // Whoever needs no approval reads the same.
-      expect((await op("owner", "domains.add", input)).error).toEqual(error);
       const checked = await op("owner", "domains.check", input);
       expect(checked.data).toMatchObject({ state: "blocked", needs: error!.needs });
     };
@@ -326,22 +456,7 @@ it("says what a person has to do, always in the same fields", () =>
     status.routes = [];
     status.zoneError = 403;
     status.error = 403;
-    ctx.later();
-    // What the token lacks is for an owner. Anybody else reads whom to ask, in the same fields.
-    const input = { hostname: "app.garden.example" };
-    const hidden = (await op("bot", "domains.add", input)).error!;
-    expect(hidden.needs).toEqual({
-      what: expect.stringContaining("An owner has to look at the Cloudflare connection"),
-      where: `https://${host}/`,
-      next: expect.stringContaining("Infrastructure"),
-    });
-    const bucket = (await op("bot", "storage.create_bucket")).error!;
-    for (const { message, needs } of [hidden, bucket])
-      expect(message + JSON.stringify(needs)).not.toMatch(/token|permission/);
-    for (const name of ["domains.add", "domains.check"]) {
-      const { error, data } = await op("owner", name, input);
-      expect((error?.needs ?? data.needs).what).toContain("lacks a permission");
-    }
+    await why("lacks a permission");
     status.error = 0;
     status.zoneError = 503;
     await why("gave no clear answer");
@@ -366,13 +481,9 @@ it("asks Cloudflare once a minute, whoever calls and however many names they try
       const before = ctx.status.requests;
       for (let index = 0; index < 30; index++)
         for (const who of ["bot", "jo"] as const)
-          expect(
-            (await ctx.op(who, "domains.add", { hostname: `a${index}.nothing.example` })).error?.needs,
-          ).toBeDefined();
+          await ctx.op(who, "domains.add", { hostname: `a${index}.nothing.example` });
       // The first page, and both pages where it does not name every domain.
       expect(ctx.status.requests - before).toBe(partial ? 3 : 1);
-      // Nobody was held up.
-      expect((await ctx.op("jo", "domains.add", { name: NAME })).askId).toEqual(expect.any(String));
     }
   }));
 
@@ -411,6 +522,7 @@ it("keeps a domain that something uses, and names it only to whoever reads the m
     expect((await op("owner", "domains.remove", { name: NAME })).error?.message).toContain(
       "Cloudflare records",
     );
+    ctx.wire("w", { ops: ["domains.remove"], asks: "owners" });
     const hidden = await op("bot", "domains.remove", { name: NAME });
     expect(hidden.error?.message).toMatch(/^Something still uses garden\.example, so it stays\. /);
     sql.exec("DELETE FROM cf_objects WHERE key='app.garden.example'");
@@ -603,6 +715,8 @@ it("lets a visitor and a guest cost no call to Cloudflare by a new app, and hold
 
 it("looks for the bucket once a minute, whoever asks", () =>
   fixture(async (ctx) => {
+    for (const who of ["bot", "jo"])
+      ctx.wire("w-" + who, { who, ops: ["storage.create_bucket"], asks: "owners" });
     await ctx.op("bot", "storage.create_bucket");
     const { requests } = ctx.status;
     for (let index = 0; index < 20; index++)

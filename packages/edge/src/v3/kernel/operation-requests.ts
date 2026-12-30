@@ -395,12 +395,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       }
       const gives = requestedGrant(spec);
       const { instead } = projection.review;
-      if (
-        !started &&
-        instead?.only &&
-        (op === MAKES_APP || op === MAKES_BUILDS || spec.unserved || ofApp(spec))
-      ) {
-        // A share of the caller names somebody now, so an owner is not in the place of anybody any more.
+      if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS || ofApp(spec))) {
+        // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
         if (spec.requirements.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
       } else if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
@@ -518,8 +514,6 @@ export type SeveralCall = Describing & {
   readonly recipe?: RecipePart | undefined;
   /** The caller could do it alone, and a person has to say yes: one owner. */
   readonly asksOwner?: true | undefined;
-  /** No share of the caller covers it (`OpBase.asksOwner`). */
-  readonly unserved?: true | undefined;
   /** In place of an owner: the closest person who may decide (`askPerson`). */
   readonly nearest?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */

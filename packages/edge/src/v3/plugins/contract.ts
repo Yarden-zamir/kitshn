@@ -474,12 +474,6 @@ interface OpBase<I extends Schema.Top> {
     caller: PluginCaller,
   ): { readonly lines: readonly AskLine[]; readonly holds: readonly Requirement[] } | null;
   /**
-   * Whoever signs in as itself and has no share for this asks one owner, instead of a refusal: people, agents, connected
-   * apps and the production runs of a repository. Not a guest, a visitor, a button of a Site or a pull request run,
-   * because unknown people and code that nobody read could fill the Inbox of the owners.
-   */
-  readonly asksOwner?: true;
-  /**
    * Whether this call needs a person with a passkey: the caller, or the one who approves its request. The Approval page
    * then asks for the passkey first. Needs `oneTimeReview`, so that the answer covers exactly this call.
    * `asks`: an agent whose Wires cover the call outright asks a person, instead of a refusal.

@@ -1,14 +1,15 @@
 // A domain that kitshn does not have yet, with combined approvals and without: asked for alone, and as a part of a new app.
-import { KITSHN_ROOM_ID, type NextStep } from "@kitshn/core";
+import type { NextStep } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getCard, putWire } from "../src/v3/db/store.ts";
+import { makeDefaultShares } from "../src/v3/kernel/default-shares.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { DOMAIN_USE_MS, runtimeZones } from "../src/v3/kernel/infrastructure.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { ACCOUNT, GARDEN, fakeAccount } from "./cloudflare-account.ts";
-import { type Answer, type Fixture, approval, fixture, settings } from "./two-approvals.ts";
+import { type Answer, type Fixture, fixture, settings } from "./two-approvals.ts";
 
 Object.assign(settings, {
   CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
@@ -28,6 +29,8 @@ const inside = (
     const f = await fixture(state);
     const { status } = fakeAccount(settings.KITSHN_HOST, settings.KITSHN_VERSION);
     f.flags.enabled = combined;
+    makeDefaultShares(f.sql, Date.now());
+    f.changed();
     await scenario(Object.assign(f, { cloudflare: status }));
   });
 const room = (f: Fixture, more: object = {}) =>
@@ -63,13 +66,17 @@ describe.each([
   ["with combined approvals", true],
   ["without combined approvals", false],
 ])("%s", (_name, combined) => {
-  it("an agent with no share asks one owner for a domain alone, and gets it for a day", () =>
+  it("an agent asks an owner for a domain by the default share, and gets it for a day", () =>
     inside(combined, async (f) => {
       const input = { hostname: HOST };
       const asked = await f.op("bot", "domains.add", input);
       expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
       const text = await lines(f, combined, asked.askId!);
-      for (const part of ["Add the domain garden.example", HOST, "one day after the domain is added"])
+      for (const part of [
+        "nothing here publishes at garden.example",
+        HOST,
+        "every address of its domain that is free",
+      ])
         expect(text).toContain(part);
       // Whoever only controls a Room does not decide about the domains of all of kitshn.
       if (combined) expect(await f.view("jo", asked.askId!)).toBeUndefined();
@@ -130,15 +137,22 @@ describe.each([
       });
     }));
 
-  it("a new app whose domain is not at Cloudflare asks nobody, and says what a person has to do", () =>
+  it("a new app whose domain is not at Cloudflare asks too, and only the owner reads what is missing", () =>
     inside(combined, async (f) => {
       f.cloudflare.zones = [];
-      const answer = await f.run("1", undefined, { name: "deploy.ensure_card", input: app });
-      expect(answer.askId).toBeUndefined();
+      const run = () => f.run("1", undefined, { name: "deploy.ensure_card", input: app });
+      const { askId } = await run();
+      expect(await lines(f, combined, askId!)).toContain(
+        "kitshn cannot add the domain of shop.garden.example yet",
+      );
+      await yes(f, combined, askId!);
+      // The yes is not used up, and the run says what a person has to do.
+      const answer = await run();
       expect(needs(answer)).toMatchObject({
         what: expect.stringContaining("Buy one"),
         next: expect.any(String),
       });
+      expect(runtimeZones(f.sql)).toEqual([]);
     }));
 
   it("a domain that a Worker took between the request and the yes is not added", () =>
@@ -153,17 +167,29 @@ describe.each([
     }));
 });
 
-it("an approved share of several people decides instead of an owner alone", () =>
+it("a yes counts that came after the owner added the domain at Cloudflare", () =>
   inside(true, async (f) => {
-    f.share([approval("owner")], {
-      targetKind: "room",
-      targetId: KITSHN_ROOM_ID,
-      level: "control",
-      ops: ["domains.add"],
-    });
-    const { askId } = await f.op("bot", "domains.add", { name: GARDEN.name });
-    const text = await lines(f, true, askId!);
-    expect(text).not.toContain("no share lets whoever asks do this");
+    f.cloudflare.zones = [];
+    const { askId } = await f.op("bot", "domains.add", { hostname: HOST });
+    expect(await lines(f, true, askId!)).toContain("Do it here, and approve after that");
+    f.cloudflare.zones = [GARDEN];
+    vi.setSystemTime(Date.now() + 61_000);
     await yes(f, true, askId!);
-    expect((await f.op("bot", "domains.add", { name: GARDEN.name })).ok).toBe(true);
+    expect((await f.op("bot", "domains.add", { hostname: HOST })).data).toMatchObject({ state: "added" });
+  }));
+
+it("whoever asks reads the same for every name, also on their own page", () =>
+  inside(true, async (f) => {
+    const told = new Set<string>();
+    for (const name of ["garden.example", "nothing.example"]) {
+      const asked = await f.op("bot", "domains.add", { hostname: "app." + name });
+      const { data } = await f.op("bot", "ask.read", { askId: asked.askId });
+      told.add(
+        JSON.stringify([asked, data])
+          .replaceAll(asked.askId!, "ID")
+          .replaceAll(name, "NAME")
+          .replaceAll(/\d{13}/g, "TIME"),
+      );
+    }
+    expect([...told]).toHaveLength(1);
   }));

@@ -479,7 +479,7 @@ import {
   withMachine,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
-import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
+import { zoneCardOf, zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -852,6 +852,8 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  /** What a caller reads about an address whose domain they may not use, the same whether kitshn has it or not. */
+  readonly unknownDomain?: (hostname: string) => PluginError;
   readonly restartPages?: (id: string, authorize: () => void) => Promise<void>;
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
@@ -1459,6 +1461,10 @@ async function dispatch(
       caller.memberId !== EVERYONE_MEMBER_ID
     )
       return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
+    if (error instanceof HiddenDomain && plugins.unknownDomain) {
+      const host = hostIn(loadGraph(storage.sql), rawInput, error.zone);
+      if (host) return { result: { ok: false, error: toOpError(plugins.unknownDomain(host)) }, events: [] };
+    }
     const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
     return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
   }
@@ -3073,8 +3079,6 @@ function decideCall(
     /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
     beforeAsk?: (asks: boolean) => void;
     oneUse?: boolean;
-    /** The op's `asksOwner`. */
-    ownerDecides?: true | undefined;
     /** The op's `personPasskey` for this call. */
     personPasskey?: boolean | "asks";
     /**
@@ -3229,23 +3233,6 @@ function decideCall(
       ? askOwner(graph, call.requirements, now)
       : null;
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
-  const unserved =
-    call.ownerDecides === true &&
-    bare.verdict === "refuse" &&
-    bare.reason === "missing" &&
-    !bare.passkeyHelps &&
-    caller.memberId !== EVERYONE_MEMBER_ID &&
-    !notInPerson(caller) &&
-    !caller.wrongRef &&
-    // A share that asks several people decides, also while nobody can ask them.
-    limitedShare(
-      storage.sql,
-      graph,
-      caller.memberId,
-      bare.missing.map(({ requirement }) => requirement),
-      now,
-      call.op,
-    ) === null;
   const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
     (call.personPasskey === "asks" || call.asksPerson !== undefined) &&
@@ -3272,12 +3259,6 @@ function decideCall(
           asked,
         ) ?? null);
   if (gated) return gated;
-  // Whoever a share serves asks the people of that share, so this comes after it.
-  if (unserved) {
-    if (isGuest(graph.members.get(caller.memberId))) throw refused({ reason: "guest-asks-nobody" });
-    const { ownerDecides: _, ...own } = call;
-    return askAnOwner(storage, graph, caller, own, paused, now, command, several);
-  }
   if (!owner && rule.verdict === "refuse" && bare.verdict === "ask")
     throw new OpFailure("refused", ONLY_GAINERS);
   const noOne = verifies || rule.verdict === "run" ? null : asksNoOne(storage.sql, graph, caller, call, now);
@@ -3374,46 +3355,6 @@ function decideCall(
     command,
   );
 }
-
-/** Asks one owner for a caller whom no share serves (`OpBase.asksOwner`), or runs on what an owner approved. */
-function askAnOwner(
-  storage: Storage,
-  graph: Graph,
-  caller: Caller,
-  call: Parameters<typeof decideCall>[3],
-  paused: boolean,
-  now: number,
-  command: Command | undefined,
-  several: ReturnType<typeof severalOf> | undefined,
-): Gated {
-  const verdict = askOwner(graph, call.requirements, now);
-  if (pickApprover(verdict.pending) === null) throw refused({ reason: "approvals-missing" });
-  const lines = [NO_SHARE_LINE, ...(call.lines ?? [])];
-  const asked = { ...call, lines };
-  const gated = several?.({ ...asked, personPasskey: false, asksOwner: true, unserved: true }, verdict);
-  if (gated) return gated;
-  call.beforeAsk?.(true);
-  if (caller.ask.noAsk) throw new OpFailure("approval", NO_ASK_MESSAGE);
-  if (caller.ask.repeats) throw new OpFailure("approval", GONE_MESSAGE);
-  return askOne(
-    storage,
-    graph,
-    caller,
-    {
-      ...asked,
-      needsPerson: false,
-      personAsks: false,
-      byOwner: true,
-      unserved: true,
-      review: call.oneTimeReview?.(),
-    },
-    verdict,
-    paused,
-    now,
-    command,
-  );
-}
-const NO_SHARE_LINE = line.change("An owner decides, because no share lets whoever asks do this.");
 
 /** What the open request of exactly this call says, where an answer of it still leads to the call. */
 function standingAsk(
@@ -3516,8 +3457,6 @@ function askOne(
     readonly needsPerson: boolean;
     readonly personAsks: boolean;
     readonly byOwner: boolean;
-    /** No share of the caller covers it (`askAnOwner`). */
-    readonly unserved?: true;
     readonly review: Reviewed | undefined;
     readonly proves?: Approvers["provers"];
   },
@@ -3606,7 +3545,6 @@ function askOne(
         personPasskey: needsPerson,
         personAsks,
         ...(call.byOwner ? { owner: true as const, oneUse: true } : {}),
-        ...(call.unserved ? { unserved: true as const } : {}),
         ...(provers.length > 0 ? { provers, lines: [...(call.lines ?? []), PROVERS_SAY] } : {}),
         pending,
         ...(repoRun === undefined ? {} : { repoRun }),
@@ -4092,7 +4030,6 @@ async function runPrepared(
             ...(call.op.joins ? { joins: () => call.op.joins!(call.input, caller.memberId) } : {}),
             ...(call.op.gains ? { gains: () => call.op.gains!(call.input, caller.memberId) } : {}),
             ...(call.op.makes ? { makes: { map: () => call.op.makes!(call.input, caller.memberId) } } : {}),
-            ...(call.op.asksOwner ? { ownerDecides: true as const } : {}),
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
@@ -4475,6 +4412,18 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
 }
 
+/** The caller may not use a domain that they do not see. `runOp` says it as for a domain that kitshn does not have. */
+export class HiddenDomain extends OpFailure {
+  constructor(readonly zone: CardId) {
+    super("refused", "Refused: needs use on a domain that you do not see.");
+  }
+}
+/** The first address of a call in this domain. */
+function hostIn(graph: Graph, input: unknown, zone: CardId): string | undefined {
+  const named = JSON.stringify(input ?? null).toLowerCase();
+  return (named.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) ?? []).find((host) => zoneCardOf(graph, host) === zone);
+}
+
 export function refusal(
   sql: SqlStorage,
   graph: Graph,
@@ -4498,6 +4447,11 @@ export function refusal(
     ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
   );
   const missing = verdict.missing.map(({ requirement }) => requirement);
+  const hidden = missing.find((need) => {
+    const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : undefined;
+    return card && isZoneCard(card) && !seesTarget(graph, viewer, need, now);
+  });
+  if (hidden) throw new HiddenDomain(hidden.targetId as CardId);
   const limit =
     limitedShare(sql, graph, viewer, missing, now, name, share) ?? passkeyShare(graph, viewer, missing, now);
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
@@ -4622,7 +4576,6 @@ export interface Describing {
   personAsks?: boolean;
   asksPerson?: readonly Requirement[] | undefined;
   owner?: true;
-  unserved?: true;
   /** Whose yes counts only with a passkey. */
   provers?: readonly MemberId[] | undefined;
   after: Aftermath;
@@ -4774,7 +4727,6 @@ export function describeAsk(
     ...(ask.personAsks ? { personAsks: true } : {}),
     ...(ask.asksPerson ? { approverHolds: [...ask.asksPerson] } : {}),
     ...(ask.owner ? { owner: true } : {}),
-    ...(ask.unserved ? { unserved: true } : {}),
     ...(ask.provers?.length ? { provers: [...ask.provers] } : {}),
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.again ? { again: true } : {}),
@@ -5670,7 +5622,7 @@ export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, n
   const may = () =>
     askableVerdict(graph, asker, spec.requirements, spec.askable ?? [], now).verdict !== "refuse";
   const verdict = spec.owner
-    ? spec.unserved || may()
+    ? may()
       ? askOwner(graph, spec.requirements, now)
       : rule
     : spec.personAsks && rule.verdict === "run"

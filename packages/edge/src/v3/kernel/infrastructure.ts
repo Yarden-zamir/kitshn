@@ -5,21 +5,22 @@ import {
   EVERYONE_MEMBER_ID,
   HOSTNAME,
   NextStepSchema,
-  KITSHN_ROOM_ID,
+  PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
   READS,
   always,
+  callerLeaves,
   cardTarget,
   checkK105,
+  covers,
   decides,
+  effectiveAudience,
   evaluateRule,
-  isGuest,
   isIncluded,
   isZoneCard,
   leftOut,
   line,
   machinePlace,
-  roomTarget,
   said,
   workloadDriver,
   zoneCardId,
@@ -49,7 +50,6 @@ import {
   ADD_DOMAIN,
   CONNECT_BUCKET,
   nextStep,
-  OWNER_LOOKS,
   Problem,
   provider,
   reason,
@@ -57,7 +57,8 @@ import {
   type Installation,
 } from "./infra-provider.ts";
 import { commit } from "./op.ts";
-import { onTopRoom, holdsTopRoom, READ_MAP, topRoomGrants } from "./top-room.ts";
+import { holdsTopRoom, READ_MAP } from "./top-room.ts";
+import { seesTarget } from "./state.ts";
 import { syncZoneCards } from "./zones.ts";
 
 const ZONES = "publishing_zones";
@@ -78,7 +79,9 @@ export function runtimeZones(sql: SqlStorage): Zone[] {
   return JSON.parse(store.getMeta(sql, ZONES) ?? "[]");
 }
 export const within = (host: string, name: string) => host === name || host.endsWith("." + name);
-export const domainNeed: Requirement = onTopRoom(ADD_OP);
+/** The domains and the storage are those of its Cloudflare account, so the built-in card of the edge stands for them. */
+const onEdge = (op: string): Requirement => ({ ...cardTarget(PLACE_EDGE_ID), level: "control", op });
+export const domainNeed: Requirement = onEdge(ADD_OP);
 
 /** What still uses a domain. Only somebody who reads the whole map may see it. */
 function dependents(
@@ -167,11 +170,9 @@ const Wanted = Schema.Struct({
 type Wanted = typeof Wanted.Type;
 const Step = Schema.NullOr(NextStepSchema);
 
-/** Whoever may do it on all of kitshn. Anybody else asks an owner. */
-const TOP = {
+const EDGE = {
   level: "control" as const,
-  requires: (): readonly Need[] => [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" }],
-  asksOwner: true as const,
+  requires: (): readonly Need[] => [{ ...cardTarget(PLACE_EDGE_ID), level: "control" }],
 };
 
 const COSTS =
@@ -191,6 +192,18 @@ export const newDomainLines = (name: string, app?: readonly string[]): AskLine[]
   ),
 ];
 
+/** What the page of `domains.add` says that can change until the yes. Only whoever decides reads it. */
+function factLines(facts: Facts | undefined, { name, hostname }: Wanted): AskLine[] {
+  if (!facts) return [];
+  if ("has" in facts) return [line.change(said`kitshn has this domain already: ${facts.has}.`.text)];
+  if ("zone" in facts) return newDomainLines(facts.zone.name);
+  return cannotAdd(name ?? hostname!, facts.problem);
+}
+export const cannotAdd = (host: string, { message, needs }: PluginError): AskLine[] => [
+  line.power(said`kitshn cannot add the domain of ${host} yet. ${message}`.text),
+  ...(needs ? [line.change(said`Do it here, and approve after that: ${needs.where}`.text)] : []),
+];
+
 export interface InfrastructureSource {
   readonly storage: DurableObjectStorage;
   /** null: this kitshn does not run at Cloudflare, or knows no account. */
@@ -199,10 +212,13 @@ export interface InfrastructureSource {
   changed(): void;
 }
 
-/** Whoever reads an answer about the account, and the op that they call. */
-interface Reader {
-  readonly memberId: MemberId;
-  readonly op: string;
+type Asker = Pick<OpContext["caller"], "memberId" | "passkey">;
+/** What kitshn found about the domain of a call: it has it, it can add it, or why it cannot. */
+type Facts = { readonly has: string } | { readonly zone: Zone } | { readonly problem: PluginError };
+/** The domains that a new app brings. `problem`: the first one that kitshn cannot add yet, for its page. */
+export interface NewDomains {
+  readonly zones: readonly Zone[];
+  readonly problem: { readonly host: string; readonly why: PluginError } | null;
 }
 
 export class InfrastructureManager {
@@ -212,12 +228,8 @@ export class InfrastructureManager {
     readonly answer: ReturnType<ReturnType<typeof provider>["zones"]>;
   } | null = null;
   private readonly kept = new Map<string, { readonly at: number; readonly answer: Promise<unknown> }>();
-  /** The domain of each call that looked, for its page and its run, or why kitshn cannot add it. */
-  private readonly found = new Map<string, Zone | PluginError>();
-  private zoneFor(wanted: Wanted): Zone | undefined {
-    const found = this.found.get(this.key(wanted));
-    return found instanceof PluginError ? undefined : found;
-  }
+  /** What each call found, for its page. */
+  private readonly found = new Map<string, Facts>();
   constructor(private readonly source: InfrastructureSource) {}
 
   private get sql() {
@@ -272,19 +284,21 @@ export class InfrastructureManager {
     );
   }
 
-  private mayDo = ({ memberId, op }: Reader) => holdsTopRoom(loadGraph(this.sql), memberId, op, Date.now());
+  /** Whether a share lets them do it without asking. Then they read what Cloudflare says. */
+  private mayDo({ memberId, passkey = false }: Asker, op: string): boolean {
+    const rule = { caller: memberId, passkey, requirements: [onEdge(op)] };
+    return evaluateRule(loadGraph(this.sql), rule, Date.now()).verdict === "run";
+  }
 
-  /** `reader`: who reads it. Missing: somebody whom a share lets read about the account. */
-  private stopped(error: unknown, name?: string, reader?: Reader): PluginError {
+  private stopped(error: unknown, name?: string): PluginError {
     if (error instanceof PluginError) return error;
     const why = reason(error);
-    const hides = why === "permission" && reader !== undefined && !this.mayDo(reader);
-    const step = hides ? OWNER_LOOKS(this.source.installation()!.host) : nextStep(why, name);
+    const step = nextStep(why, name);
     return new PluginError(why === "unavailable" ? "offline" : "refused", step.what, undefined, step);
   }
 
   /** The domain that a call means, checked at Cloudflare. It throws why kitshn cannot add it, with the next step. */
-  private async look(wanted: Wanted, reader?: Reader, fresh?: boolean): Promise<Zone> {
+  private async look(wanted: Wanted, fresh?: boolean): Promise<Zone> {
     const installation = this.installation();
     const name = (wanted.name ?? wanted.hostname!).toLowerCase();
     let domain = name;
@@ -315,24 +329,27 @@ export class InfrastructureManager {
       await this.validate(installation, zone, fresh);
       return { name: zone.name, id: zone.id };
     } catch (error) {
-      throw this.stopped(error, domain, reader);
+      throw this.stopped(error, domain);
     }
   }
 
-  /** The domains that a new app needs and kitshn does not have. It throws why one of them cannot be added. */
-  async missing(hostnames: readonly string[], asker: MemberId): Promise<Zone[]> {
+  /**
+   * The domains that a new app needs and kitshn does not have. Whoever may add them reads at once why one cannot be added.
+   * For anybody else that stands on the page, because a refusal would tell a name that somebody guessed from another one.
+   */
+  async missing(hostnames: readonly string[], caller: Asker): Promise<NewDomains> {
     const installation = this.source.installation();
-    // Whoever cannot ask reads only that kitshn does not have the domain (`unknownDomain`).
-    if (!installation?.enabled || !this.looksFor({ memberId: asker }, ADD_OP)) return [];
+    if (!installation?.enabled || !this.looksFor(caller, ADD_OP)) return { zones: [], problem: null };
     const names = this.names(installation.installed);
     const found = new Map<string, Zone>();
     for (const host of hostnames.map((each) => each.toLowerCase()))
       if (!isIncluded(host) && ![...names, ...found.keys()].some((name) => within(host, name))) {
-        const reader = { memberId: asker, op: ADD_OP };
-        const zone = await this.look({ hostname: host }, reader);
-        found.set(zone.name, zone);
+        const zone = await this.look({ hostname: host }).catch((why: PluginError) => why);
+        if (!(zone instanceof PluginError)) found.set(zone.name, zone);
+        else if (this.mayDo(caller, ADD_OP)) throw zone;
+        else return { zones: [...found.values()], problem: { host, why: zone } };
       }
-    return [...found.values()];
+    return { zones: [...found.values()], problem: null };
   }
 
   /** Writes a checked domain with its card, inside the transaction of the call. */
@@ -360,13 +377,13 @@ export class InfrastructureManager {
     this.source.changed();
   }
 
-  private async alone<T>(work: () => Promise<T>, reader?: Reader): Promise<T> {
+  private async alone<T>(work: () => Promise<T>): Promise<T> {
     if (this.busy) throw new PluginError("refused", "Another change goes on. Try again in a minute.");
     this.busy = true;
     try {
       return await work();
     } catch (error) {
-      throw this.stopped(error, undefined, reader);
+      throw this.stopped(error);
     } finally {
       this.busy = false;
     }
@@ -378,22 +395,27 @@ export class InfrastructureManager {
   }
 
   /** A share that ends lends the domain no longer than itself. Whoever needs a yes gets the day that its page names. */
-  private lentUntil({ memberId, passkey = false }: OpContext["caller"], now: number): number {
-    const ends = topRoomGrants(loadGraph(this.sql), memberId, ADD_OP, now).flatMap(
-      ({ needsPasskey, endsAt }) => (needsPasskey && !passkey ? [] : [endsAt ?? Infinity]),
+  private lentUntil({ memberId, passkey = false }: Asker, now: number): number {
+    const graph = loadGraph(this.sql);
+    const leaves = callerLeaves(graph, memberId);
+    const ends = effectiveAudience(graph, cardTarget(PLACE_EDGE_ID), now).grants.flatMap((grant) =>
+      leaves.has(grant.leafId) && grant.asks === null && covers(grant, domainNeed, passkey)
+        ? [grant.endsAt ?? Infinity]
+        : [],
     );
     return Math.min(now + DOMAIN_USE_MS, ends.length > 0 ? Math.max(...ends) : Infinity);
   }
 
-  private add(context: OpContext, zone: Zone, hostname: string | undefined): number | null {
+  /** `zone`: a domain that kitshn does not have yet. Without it, `name` is one that it has. */
+  private give(context: OpContext, name: string, hostname: string | undefined, zone?: Zone): number | null {
     const { sql } = this;
     const { caller } = context;
     const now = Date.now();
     const until = this.source.storage.transactionSync(() => {
       stillAllowed(context);
-      this.attach(zone);
+      if (zone) this.attach(zone);
       const writer = new Writer(sql);
-      const id = zoneCardId(zone.name)! as CardId;
+      const id = zoneCardId(name)! as CardId;
       const lends = hostname !== undefined && !this.usable(loadGraph(sql), id, caller, now);
       const endsAt = this.lentUntil(caller, now);
       if (lends) {
@@ -409,15 +431,16 @@ export class InfrastructureManager {
           endsAt,
         });
       }
-      commit(
-        sql,
-        writer,
-        { memberId: caller.memberId, gives: "domains.add" },
-        `${ADD_OP} ${zone.name}`,
-        now,
-        null,
-        "Remove the domain with domains.remove instead.",
-      );
+      if (zone || lends)
+        commit(
+          sql,
+          writer,
+          { memberId: caller.memberId, gives: "domains.add" },
+          `${ADD_OP} ${name}`,
+          now,
+          null,
+          ...(zone ? ["Remove the domain with domains.remove instead."] : []),
+        );
       return lends ? endsAt : null;
     });
     this.attached();
@@ -425,27 +448,16 @@ export class InfrastructureManager {
   }
 
   private key = ({ name, hostname }: Wanted) => `${name ?? ""} ${hostname ?? ""}`.toLowerCase();
-  /** Whoever has a share for it, or can ask. Anybody else learns nothing of the account, and costs no call. */
-  private looksFor(
-    {
-      memberId,
-      passkey = false,
-      preview = false,
-    }: Pick<OpContext["caller"], "memberId" | "passkey"> & {
-      readonly preview?: boolean;
-    },
-    op: string,
-  ) {
-    if (preview) return false;
-    const [graph, now, need] = [loadGraph(this.sql), Date.now(), onTopRoom(op)];
+  /** Whoever has a share for it, also one that asks. Anybody else costs no call to Cloudflare. */
+  private looksFor({ memberId, passkey = false }: Asker, op: string) {
+    const [graph, now, need] = [loadGraph(this.sql), Date.now(), onEdge(op)];
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, now);
     // A visitor without a login asks nobody.
     if (memberId === EVERYONE_MEMBER_ID) return rule.verdict === "run";
     return (
       rule.verdict !== "refuse" ||
       (rule.reason === "missing" && rule.passkeyHelps) ||
-      limitedShare(this.sql, graph, memberId, [need], now, op) !== null ||
-      !isGuest(graph.members.get(memberId))
+      limitedShare(this.sql, graph, memberId, [need], now, op) !== null
     );
   }
   private own(wanted: Wanted): string | undefined {
@@ -462,7 +474,7 @@ export class InfrastructureManager {
             "List the domains that this kitshn publishes at, what uses each one, and the other domains of its Cloudflare account that it could add. needs says what a person has to do at Cloudflare, or null.",
           input: Schema.Struct({}),
           output: DomainList,
-          ...TOP,
+          ...EDGE,
           read: "rule",
           ask: {
             text: "list the domains of this kitshn and of its Cloudflare account, with every address in them",
@@ -480,7 +492,7 @@ export class InfrastructureManager {
             state: Schema.Literals(["ready", "added", "blocked"]),
             needs: Step,
           }),
-          ...TOP,
+          ...EDGE,
           read: "rule",
           ask: { text: "check whether kitshn can add a domain" },
           shows: { name: decides("The domain"), hostname: decides("The address that it needs") },
@@ -504,61 +516,80 @@ export class InfrastructureManager {
         }),
         add: callOp({
           description:
-            "Add a domain of the Cloudflare account of this kitshn, so that apps and pages can have addresses in it. Give its name, or the hostname that you need: then you may use the domain for a day. It changes nothing at Cloudflare. If kitshn cannot do it, needs of the error says what a person has to do and where.",
+            "Get the use of a domain for a day: give the hostname that you need, and you may then use every free address of its domain. If this kitshn does not have the domain yet, it adds it from its Cloudflare account, and changes nothing there. Give only name to add a domain for others. A call that asks answers the same for every name. If kitshn cannot do it, needs of the error says what a person has to do and where.",
           input: Wanted,
           output: Schema.Struct({
             name: Schema.String,
             state: Schema.Literals(["added", "already"]),
             until: Schema.NullOr(Schema.Number),
           }),
-          ...TOP,
+          ...EDGE,
+          // Only for whoever knows it already. Anybody else asks, as for any other name.
           already: (input, memberId) => {
             const own = memberId === EVERYONE_MEMBER_ID ? undefined : this.own(input);
-            return own ? { name: own, state: "already" as const, until: null } : null;
+            const id = own && zoneCardId(own);
+            if (!own || !id) return null;
+            const [graph, now] = [loadGraph(this.sql), Date.now()];
+            const knows =
+              input.hostname === undefined
+                ? seesTarget(graph, memberId, cardTarget(id), now)
+                : this.usable(graph, id, { memberId, preview: false }, now);
+            return knows ? { name: own, state: "already" as const, until: null } : null;
           },
           ready: async (input, caller) => {
-            if (!this.looksFor(caller, ADD_OP) || this.own(input)) return;
-            this.found.delete(this.key(input));
-            const reader = { memberId: caller.memberId, op: ADD_OP };
-            const zone = await this.look(input, reader).catch((error: PluginError) => error);
+            if (!this.looksFor(caller, ADD_OP)) return;
+            const has = this.own(input);
+            const may = this.mayDo(caller, ADD_OP);
+            if (has !== undefined && may) return;
+            // Also for a domain that kitshn has, so that the answer takes no other way.
+            const looked = await this.look(input).then(
+              (zone): Facts => ({ zone }),
+              (problem: PluginError): Facts => ({ problem }),
+            );
+            const facts = has === undefined ? looked : { has };
             if (this.found.size > 50) this.found.clear();
-            this.found.set(this.key(input), zone);
-            if (zone instanceof PluginError) throw zone;
+            this.found.set(this.key(input), facts);
+            if ("problem" in facts && may) throw facts.problem;
           },
-          headline: (input) =>
-            `Add the domain ${this.zoneFor(input)?.name ?? input.name ?? `of ${input.hostname}`}`,
-          ask: { text: "add a domain to this kitshn" },
+          headline: ({ name, hostname }) =>
+            hostname === undefined
+              ? said`Add the domain ${name!}`.text
+              : said`Use of the domain of ${hostname} for a day`.text,
+          ask: { text: "use a domain of this kitshn, or add it" },
           shows: {
-            name: leftOut("A line of its own names the domain that kitshn found."),
+            name: leftOut("A line of its own says what kitshn found about the domain."),
             hostname: decides("The address that it is for"),
           },
           after: ({ hostname }) => ({ undo: "call", access: hostname ? { ms: DOMAIN_USE_MS } : "none" }),
-          oneTimeReview: (input) => {
-            const zone = this.found.get(this.key(input));
-            // The gate writes this page also for whoever needs no approval.
-            if (!zone || zone instanceof PluginError) throw zone ?? this.stopped(new Problem("unavailable"));
-            return [
-              ...newDomainLines(zone.name),
-              ...(input.hostname === undefined
-                ? []
-                : [
-                    line.power(
-                      said`Whoever asks for this can then take any address in ${zone.name}, not only this one. That ends one day after the domain is added. An address that they took stays.`
-                        .text,
-                    ),
-                  ]),
-            ];
+          oneTimeReview: (input) => [
+            ...factLines(this.found.get(this.key(input)), input),
+            ...(input.hostname === undefined
+              ? []
+              : [
+                  line.power(
+                    said`Whoever asks named one address, ${input.hostname}, and gets more: they may use every address of its domain that is free, for one day from the moment they go on. That share stands on the map, where you can change or end it. An address that they took stays.`
+                      .text,
+                  ),
+                ]),
+          ],
+          // The owner can repair at Cloudflare what the page says, and then say yes to the same request.
+          several: {
+            find: (input) => Promise.resolve({ now: factLines(this.found.get(this.key(input)), input) }),
           },
           run: (context, input) =>
             this.alone(async () => {
-              const zone = await this.look(input, { memberId: context.caller.memberId, op: ADD_OP }, true);
-              // Another domain than the page named asks anew.
-              const seen = this.zoneFor(input);
-              if (seen && seen.id !== zone.id) throw new Problem("conflict");
+              const has = this.own(input);
+              if (has !== undefined)
+                return {
+                  name: has,
+                  state: "already" as const,
+                  until: this.give(context, has, input.hostname),
+                };
+              const zone = await this.look(input, true);
               return {
                 name: zone.name,
                 state: "added" as const,
-                until: this.add(context, zone, input.hostname),
+                until: this.give(context, zone.name, input.hostname, zone),
               };
             }),
         }),
@@ -567,7 +598,7 @@ export class InfrastructureManager {
             "Stop publishing at a domain that somebody added. It works only while nothing uses the domain, so no app loses an address. The domain stays at Cloudflare. A domain of the installer stays too.",
           input: Schema.Struct({ name: Hostname }),
           output: Schema.Struct({ name: Schema.String }),
-          ...TOP,
+          ...EDGE,
           ready: async ({ name }, { memberId }) => this.removable(name.toLowerCase(), memberId),
           ask: { text: "stop publishing at the domain {name}" },
           shows: {
@@ -684,7 +715,7 @@ export class InfrastructureManager {
             "Check the storage of the Sites: the R2 bucket, its connection to the Worker and the last test upload. It changes nothing. needs says what a person has to do at Cloudflare, or null.",
           input: Schema.Struct({}),
           output: StorageCheck,
-          ...TOP,
+          ...EDGE,
           read: "rule",
           ask: { text: "check the storage of the Sites, with the names of the apps that use it" },
           shows: {},
@@ -700,14 +731,13 @@ export class InfrastructureManager {
             costs: Schema.String,
             needs: Step,
           }),
-          ...TOP,
+          ...EDGE,
           ready: async (_input, caller) => {
             if (!this.looksFor(caller, "storage.create_bucket")) return;
-            const reader = { memberId: caller.memberId, op: "storage.create_bucket" };
             const cf = provider(this.installation());
             await this.keep("bucket", () => Promise.all([cf.worker(), cf.bucketState()])).catch(
               (error: unknown) => {
-                throw this.stopped(error, undefined, reader);
+                throw this.stopped(error);
               },
             );
           },
@@ -720,50 +750,46 @@ export class InfrastructureManager {
           shows: {},
           after: { undo: { lost: "Only a person can delete the bucket, at Cloudflare." }, access: "none" },
           run: (context) =>
-            this.alone(
-              async () => {
-                const installation = this.installation();
-                const cf = provider(installation);
-                const before = await cf.deployed();
-                const bound = await cf.worker();
-                if (bound !== Boolean(installation.bucket)) throw new Problem("conflict");
-                const missing = (await cf.bucketState()) === "missing";
-                if (missing) {
-                  if ((await cf.deployed()) !== before) throw new Problem("conflict");
-                  stillAllowed(context);
-                  store.deleteMeta(this.sql, VERIFIED);
-                  const state = await cf
-                    .createBucket()
-                    .then(() => cf.bucketState())
-                    .catch(() => "unknown");
-                  if (state !== "present")
-                    throw new UnconfirmedCall(
-                      "Cloudflare did not confirm the new bucket. Check again with storage.check before another try.",
-                    );
-                }
-                return {
-                  state: missing ? ("created" as const) : ("already" as const),
-                  costs: COSTS,
-                  needs: bound ? null : CONNECT_BUCKET,
-                };
-              },
-              { memberId: context.caller.memberId, op: "storage.create_bucket" },
-            ),
+            this.alone(async () => {
+              const installation = this.installation();
+              const cf = provider(installation);
+              const before = await cf.deployed();
+              const bound = await cf.worker();
+              if (bound !== Boolean(installation.bucket)) throw new Problem("conflict");
+              const missing = (await cf.bucketState()) === "missing";
+              if (missing) {
+                if ((await cf.deployed()) !== before) throw new Problem("conflict");
+                stillAllowed(context);
+                store.deleteMeta(this.sql, VERIFIED);
+                const state = await cf
+                  .createBucket()
+                  .then(() => cf.bucketState())
+                  .catch(() => "unknown");
+                if (state !== "present")
+                  throw new UnconfirmedCall(
+                    "Cloudflare did not confirm the new bucket. Check again with storage.check before another try.",
+                  );
+              }
+              return {
+                state: missing ? ("created" as const) : ("already" as const),
+                costs: COSTS,
+                needs: bound ? null : CONNECT_BUCKET,
+              };
+            }),
         }),
         test: callOp({
           description:
             "Test the storage of the Sites: write, read and delete one small object. needs of the error says what is missing.",
           input: Schema.Struct({}),
           output: Schema.Struct({ verifiedAt: Schema.Number }),
-          ...TOP,
+          ...EDGE,
           ask: { text: "test the storage of the Sites" },
           oneTimeReview: () => [
             line.change("It writes, reads and deletes one small object of its own. Normal R2 rates apply."),
           ],
           shows: {},
           after: BY_CALL,
-          run: (context) =>
-            this.alone(() => this.test(context), { memberId: context.caller.memberId, op: "storage.test" }),
+          run: (context) => this.alone(() => this.test(context)),
         }),
       },
     };

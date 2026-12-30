@@ -157,7 +157,13 @@ import {
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
 import { type HostClaim, type HostClaimant, seenZones } from "./zones.ts";
-import { domainNeed, type InfrastructureManager, within } from "./infrastructure.ts";
+import {
+  cannotAdd,
+  domainNeed,
+  newDomainLines,
+  type InfrastructureManager,
+  within,
+} from "./infrastructure.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -1412,10 +1418,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
           const edge = onEdgeFirst && input.driver === "site";
-          const newDomains = lan
-            ? []
-            : ((await config.domains?.missing(input.hostnames, caller.memberId)) ?? []);
-          const adds = newDomains.map(({ name }) => name);
+          const { zones: newDomains, problem: noDomain } = (!lan &&
+            (await config.domains?.missing(input.hostnames, caller))) || { zones: [], problem: null };
+          // The address of a domain that kitshn cannot add yet stands on the page, and the run says why.
+          const adds = [...newDomains.map(({ name }) => name), ...(noDomain ? [noDomain.host] : [])];
           config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge, adds);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
@@ -1482,8 +1488,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const text =
             `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
             `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}` +
-            (containmentText === "" ? "" : `; ${containmentText}`) +
-            (adds.length === 0 ? "" : `; adds the domain ${adds.join(", ")}`);
+            (containmentText === "" ? "" : `; ${containmentText}`);
           let placeId: CardId | null = null;
           let answer: AskSpec["answer"] = null;
           let approvalId: AskId | undefined;
@@ -1492,12 +1497,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...(config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? []),
             ...(adds.length > 0 ? [domainNeed] : []),
           ];
-          const domainLines = adds.flatMap((name) =>
-            newDomainLines(
-              name,
-              hostnames.filter((host) => within(host, name)),
+          const domainLines = [
+            ...newDomains.flatMap(({ name }) =>
+              newDomainLines(
+                name,
+                hostnames.filter((host) => within(host, name)),
+              ),
             ),
-          );
+            ...(noDomain ? cannotAdd(noDomain.host, noDomain.why) : []),
+          ];
           // Only an app that kitshn finds itself, for a run whose token the Worker verified as a production run.
           const { releaseDigest: _release, builds: sent, ...rest } = input;
           // Another command of a build is nothing new: whoever says yes says it to the code of the repository.
@@ -1726,13 +1734,21 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const byOwner = async (requests: DeployRequests) => {
             if (!app) return null;
             const { memberId } = caller;
+            // Whoever controls all of kitshn may add its domain too, so a share that asks for one names nobody else.
+            const wants = (all: readonly Requirement[]) => all.filter((need) => need !== domainNeed);
             // An approval from before gives a service no right on its machine, so its first deploy could ask nobody.
             if (input.driver !== "service" && waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
             const picks = onEdge || direct !== null || askedPlace !== null;
-            const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
+            const verdict = newAppVerdict(
+              graph,
+              memberId,
+              wants(requirements),
+              picks ? undefined : machines,
+              now,
+            );
             if ("refused" in verdict || !verdict.owner) return null;
             // Several people decide about a part of it, and an owner is not in their place.
-            if (requirements.some((need) => requests.readers(memberId, [need]) !== null)) return null;
+            if (wants(requirements).some((need) => requests.readers(memberId, [need]) !== null)) return null;
             const held = ownerSaidNo(sql, memberId, app);
             if (held !== null) throw new PluginError("refused", held);
             const kept = requests.askedPlace(memberId, cardId);
@@ -1747,7 +1763,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 placeId,
                 needs: [
                   roomNeed,
-                  ...zoneNeeds,
+                  ...wants(zoneNeeds),
                   ...(onEdge ? [] : [placeNeed(placeId)]),
                   ...runsThere(placeId),
                 ],
@@ -1821,6 +1837,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
               throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
             config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge, adds);
+            // Nothing of the approval is used up, so the same call goes on once the domain is there.
+            if (noDomain) throw noDomain.why;
             for (const domain of newDomains) config.domains!.attach(domain);
             const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
             if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
