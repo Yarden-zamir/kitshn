@@ -1,5 +1,6 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { buildReads } from "./app-rights.ts";
 import { publicName } from "./shown-members.ts";
 import type { Holds } from "./passes.ts";
@@ -829,7 +830,11 @@ function listed(
 }
 
 /** The History summary of a subscription change: the op, the subscription, the event and its subject. */
-const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
+const summaryOf = (
+  op: `subscriptions.${"create" | "update" | "end" | "delete"}`,
+  id: string,
+  spec: SubscriptionSpec,
+): ChangeSummary => {
   const subject = subjectTarget(spec);
   return `${op} ${id} ${spec.on} ${subject.targetKind}:${subject.targetId}`;
 };

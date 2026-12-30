@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import { isNo, noesFor } from "./noes.ts";
 import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText, operationSet } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
@@ -1324,7 +1325,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     left: (names) =>
       this.ctx.storage.transactionSync(() => releaseSites(this.ctx.storage.sql, names, Date.now())),
     background: (work) => this.ctx.waitUntil(work),
-    record: (memberId, did) => void this.recordChange(memberId, did),
+    record: (memberId, did) => void this.recordChange(memberId, { says: did }),
     tellOwners: (memberId, did) => this.tellOwners(memberId, did),
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
@@ -5456,7 +5457,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** History says who asked when it starts, and what came of it only now. */
   private siteTimeEnded(cardId: CardId, record: GoBackRecord): void {
     const { state, to } = record;
-    const summary =
+    const summary: ChangeSummary =
       state === "open"
         ? `site.went_back ${cardId} ${new Date(to).toISOString()}`
         : `site.${state === "undone" ? "undid_go_back" : "go_back_failed"} ${cardId}`;
@@ -5614,7 +5615,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           changeId = this.ctx.storage.transactionSync(() => {
             if (blocked) block(sql, cardId, visitorId, now);
             else unblock(sql, cardId, visitorId);
-            const summary = `${op} ${cardId} ${visitorId}`;
+            const summary: ChangeSummary = `${op} ${cardId} ${visitorId}`;
             return commit(sql, new Writer(sql), memberId, summary, now, null, BLOCK_ON_PAGE);
           });
           this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
@@ -5709,7 +5710,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * A History change with an empty patch, for an op that writes no row but must leave a record, such as
    * `github.delete_run_logs` (K-1836). Nothing to undo.
    */
-  protected recordChange(memberId: MemberId, summary: string): string {
+  protected recordChange(memberId: MemberId, summary: ChangeSummary): string {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() =>
       commit(sql, new Writer(sql), memberId, summary, Date.now(), null),

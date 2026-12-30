@@ -1,6 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation, so the command
 // record holds digests and resource identities, and never hook inputs. The live release also keeps its files and how it
 // answers (`Serves`), so the page of the next one says what changes.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { approvedOnce, endOnce } from "./preview-access.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
@@ -1784,7 +1785,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         });
       if (active)
         setCapability(sql, writer, card.id, "data", { config: active as JsonObject, grantedBy: null });
-      const summary = plan.retire
+      const summary: ChangeSummary = plan.retire
         ? `${OP} ${card.id}: moved from ${plan.retire.kind} to site`
         : `${OP} ${card.id} ${row.revision}`;
       commit(

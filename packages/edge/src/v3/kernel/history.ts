@@ -21,7 +21,6 @@ import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { CHANGES_MEMBERS, NEWEST_FIRST, UNAPPROVED_ASKS, sqlList } from "../db/schema.ts";
 import {
-  CHANGE_WORDS,
   DEPLOY_CHANGE_OP,
   DEPLOY_JOB_KINDS,
   FAILED_JOB_STATES,
@@ -69,6 +68,8 @@ import {
 import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
 import { jobsFor } from "./job-builds.ts";
 import { SHOWN_JOB, shownJobArgs, type JobReader } from "./job-view.ts";
+import { changeText } from "@kitshn/core/change-text";
+import { TIMES } from "./member-page.ts";
 import { shownGraph, shownMembers, shownText } from "./shown-members.ts";
 import { error } from "./router.ts";
 import { seesTarget } from "./state.ts";
@@ -518,7 +519,6 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
       const linkedAsk = op === "ask.answer" ? linkedAskOf(context, row.summary) : null;
       const touches = touchesOf(graph, cards, rooms, [
         ...words,
-        CHANGE_WORDS[op] ?? "",
         row.undone_by === null ? "" : "undone",
         linkedAsk?.text ?? "",
         linkedAsk?.callerName ?? "",
@@ -529,7 +529,15 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
         context.viewer,
         context.now,
       );
-      if (!inScope(scope, row.member, touches, `${summary} ${actorName}`)) return null;
+      if (
+        !inScope(
+          scope,
+          row.member,
+          touches,
+          `${summary} ${changeText(summary, context.shown, TIMES)} ${actorName}`,
+        )
+      )
+        return null;
       const { touched, next } = later({ id: row.id, patch });
       const share = shareOf(context, op, patch, next);
       return {
