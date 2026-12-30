@@ -79,6 +79,13 @@ describe("the lines of a card", () => {
     const say = (over: Partial<UpdateWait>) => texts(studio(update({ ...none, ...over })), "studio")[0];
     // A daemon that is too old gives no reason, so the map gives none either.
     expect(say({ why: "unsaid" })).toBe("The update waits, since 09:12.");
+    const run = { jobId: "r", what: "command", run: true, who: "Alex" } as const;
+    expect(say({ count: 1, open: [run], takesRuns: false })).toBe(
+      "The update waits for 1 run of Alex, since 09:12. This machine takes no new runs until then.",
+    );
+    expect(texts(studio(update({ takesRuns: true })), "studio")).toEqual([
+      "The update waits for 1 open terminal of Alex, since 09:12. Runs of events go on.",
+    ]);
     expect(say({ why: "starting" })).toBe("The update is on its way, since 09:12.");
     expect(say({ why: "failed", since: null })).toContain("did not work");
     // Yesterday says so.

@@ -203,7 +203,7 @@ import {
 } from "./stats.ts";
 import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
 import type { MachineLive, MachineSays } from "./machine-copies.ts";
-import type { MachineUpdate } from "./waits.ts";
+import { endsByItself, type MachineUpdate } from "./waits.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import { COMPOSE_BUNDLE_OP } from "./starts.ts";
 import {
@@ -578,7 +578,15 @@ interface Attachment {
   readonly generation?: string;
   readonly tunnel?: TunnelReport;
   /** The update that the daemon said to wait with. null: it waits with none. Missing: it is too old to say. */
-  readonly update?: (Pick<MachineUpdate, "count" | "open"> & { readonly since: number }) | null;
+  readonly update?:
+    | (Pick<MachineUpdate, "count" | "open"> & {
+        readonly since: number;
+        /** `endsByItself`, when the daemon said it. */
+        readonly ends?: boolean;
+      })
+    | null;
+  /** The daemon has an update, and did not say yet what is open there. Its next report ends this. */
+  readonly updateTold?: true;
   readonly lastSeen?: number;
   /** The silence that kitshn noted (`lookForSilent`): when the machine last spoke before it. */
   readonly silent?: number;
@@ -673,6 +681,13 @@ const largeSince = (
   ...(lostMs === undefined ? {} : { lostSince: now - lostMs }),
   ...(changedMs === undefined ? {} : { changedAt: now - changedMs }),
 });
+/**
+ * An update waits, and all that is open there ends by itself. With a terminal open, holding runs back would not bring it
+ * any closer.
+ */
+const updatesFirst = (attachment: Attachment | undefined): boolean =>
+  attachment?.updateTold === true || attachment?.update?.ends === true;
+
 const waitingSince = ({ waitedMs, count, open }: WaitingUpdate, now: number) => ({
   since: now - waitedMs,
   count,
@@ -1201,7 +1216,12 @@ export class ConnectBridge {
     const attachment = this.socketOf(placeId)?.attachment;
     if (!attachment || !older(attachment)) return null;
     const { update, updateFailed, protocol = "" } = attachment;
-    if (update) return { why: update.count > 0 ? "open" : "starting", ...update };
+    if (update) {
+      const { ends, ...rest } = update;
+      return rest.count > 0
+        ? { why: "open", ...rest, ...(ends === undefined ? {} : { takesRuns: !ends }) }
+        : { why: "starting", ...rest };
+    }
     const failed = { why: "failed", since: null, count: 0, open: [] } as const;
     if (updateFailed === release) return failed;
     const sent = readUpdateAttempt(this.ctx.storage.sql, placeId);
@@ -1228,7 +1248,8 @@ export class ConnectBridge {
     if (attachment.update) {
       const open = attachment.update.open.filter(({ jobId }) => !jobIds.includes(jobId));
       const count = attachment.update.count - (attachment.update.open.length - open.length);
-      const next = { ...attachment, update: { ...attachment.update, count, open } };
+      const ends = endsByItself(this.ctx.storage.sql, placeId, { count, open });
+      const next = { ...attachment, update: { ...attachment.update, count, open, ends } };
       socket.serializeAttachment(next);
       this.publishConnection(next);
     }
@@ -1563,9 +1584,10 @@ export class ConnectBridge {
       case "session-health": {
         if (this.socketOf(attachment.placeId)?.socket !== socket || !attachment.generation) return;
         const now = Date.now();
+        const { updateTold: _told, ...known } = attachment;
         // The accepted socket orders frames even when the daemon clock steps back.
         const next = keep(socket, {
-          ...attachment,
+          ...known,
           lastSeen: now,
           ...this.heardBy(),
           tunnel: {
@@ -1576,10 +1598,17 @@ export class ConnectBridge {
           },
           ...(message.update === undefined
             ? {}
-            : { update: message.update && waitingSince(message.update, now) }),
+            : {
+                update: message.update && {
+                  ...waitingSince(message.update, now),
+                  ends: endsByItself(this.ctx.storage.sql, attachment.placeId, message.update),
+                },
+              }),
           ...(message.copies === undefined ? {} : { copies: message.copies }),
         });
         this.publishConnection(next);
+        // What waited in line for its update can start here again.
+        if (updatesFirst(attachment) && !updatesFirst(next)) this.wakeDeliveries(attachment.placeId);
         this.lookForSilent();
         // The daemon says it each minute, so only something new reads a row.
         const { copies: said } = attachment;
@@ -1660,7 +1689,7 @@ export class ConnectBridge {
       case "state-set":
         return this.setState(socket, attachment.placeId, message);
       case "jobProgress":
-        return this.jobProgress(attachment, message);
+        return this.jobProgress(socket, attachment, message);
       case "jobResult": {
         const attempt = readUpdateAttempt(this.ctx.storage.sql, attachment.placeId);
         if (message.updateVersion !== undefined) {
@@ -2059,9 +2088,16 @@ export class ConnectBridge {
     if (gone.length > 0) this.publish(gone.map(jobEvent));
   }
 
-  private jobProgress(attachment: Attachment, message: Extract<DaemonV3Message, { type: "jobProgress" }>) {
-    if (message.updateVersion !== undefined)
-      this.updateReceived(attachment.placeId, message.updateVersion, message.id);
+  private jobProgress(
+    socket: WebSocket,
+    attachment: Attachment,
+    message: Extract<DaemonV3Message, { type: "jobProgress" }>,
+  ) {
+    if (message.updateVersion === undefined) return;
+    this.updateReceived(attachment.placeId, message.updateVersion, message.id);
+    // Else one more run could start before its next report.
+    if (!attachment.update && message.updateVersion === this.config.release)
+      keep(socket, { ...attachment, updateTold: true });
   }
 
   /**
@@ -2124,9 +2160,10 @@ export class ConnectBridge {
     if (result.ok) return;
     store.deleteMeta(this.ctx.storage.sql, installedKey(attachment.placeId));
     // Nothing waits any more, so from here on nobody closes their work for it.
-    const { update: _ended, ...rest } = attachment;
+    const { update: _ended, updateTold: _told, ...rest } = attachment;
     this.publishConnection(keep(socket, { ...rest, updateFailed: release }));
     this.sendUpdate(socket);
+    this.wakeDeliveries(attachment.placeId);
   }
 
   /**
@@ -3511,9 +3548,15 @@ export class ConnectBridge {
       );
   }
 
-  /** Whether the connected daemon of the place runs the command of an event as a Job. */
+  /** Whether events may start something on this machine now: its daemon runs a command as a Job, and no update comes first. */
   takesRuns(placeId: CardId): boolean {
-    return speaksEventJobs(this.socketOf(placeId)?.attachment.protocol ?? "");
+    const attachment = this.socketOf(placeId)?.attachment;
+    return speaksEventJobs(attachment?.protocol ?? "") && !updatesFirst(attachment);
+  }
+
+  /** Whether this machine gets its update before the next run (`machines/update-turn`). */
+  updatesFirst(placeId: CardId): boolean {
+    return updatesFirst(this.socketOf(placeId)?.attachment);
   }
 
   /** Whether a connected daemon explicitly declined pinned recipe deliveries (`pinnedRecipes: false`). */

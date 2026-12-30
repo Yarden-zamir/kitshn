@@ -89,13 +89,19 @@ function runsWait(graph: Graph, facts: WaitFacts, card: Card, now: number): Wait
   });
 }
 
-export function updateText({ why, since, count, open }: UpdateWait, now: number): string {
+export function updateText({ why, since, count, open, takesRuns }: UpdateWait, now: number): string {
+  const runs =
+    takesRuns === undefined
+      ? ""
+      : takesRuns
+        ? " Runs of events go on."
+        : " This machine takes no new runs until then.";
   const from = since === null ? "" : `, since ${clock(since, now)}`;
   switch (why) {
     case "open":
       return closable({ count, open }).count === 0
-        ? `The update waits for ${staysText({ open })}${from}${from && ","} and then starts by itself.`
-        : `The update waits for ${openText({ count, open })}${from}.`;
+        ? `The update waits for ${staysText({ open })}${from}${from && ","} and then starts by itself.${runs}`
+        : `The update waits for ${openText({ count, open })}${from}.${runs}`;
     case "starting":
       return `The update is on its way${from}.`;
     case "unsaid":
