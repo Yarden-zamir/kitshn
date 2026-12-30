@@ -95,6 +95,14 @@ export const EnvBindings = Schema.Struct({
 });
 export type EnvBindings = typeof EnvBindings.Type;
 
+/** What a write takes out of the bindings. All that it does not name stays: whoever writes can see only a part of them. */
+export const BindingsRemoved = Schema.Struct({
+  stores: EnvBindings.fields.stores,
+  /** The pin and the alias of these keys. */
+  keys: Schema.optionalKey(Schema.Array(EnvKey)),
+});
+export type BindingsRemoved = typeof BindingsRemoved.Type;
+
 /** Every problem of an env schema that its decoder cannot see. */
 export function envSchemaIssues(env: EnvSchema): { readonly key: string; readonly message: string }[] {
   const issues: { key: string; message: string }[] = [];
