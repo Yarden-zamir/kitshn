@@ -57,7 +57,7 @@ Run the example with `kitshn do nas backup`. Use `kitshn op actions.schedules '{
 | `trigger` | What else starts it: `login` (the daemon of its machine starts), `wake` (the machine connects to kitshn again) or `webhook` (a `POST` with the token of `actions.webhook_token`). A triggered Action takes no params. |
 | `concurrency` | While its last scheduled or triggered run still runs: `forbid` (default) skips the new run, `replace` stops the last run first. |
 | `timeoutMs` | Stops the program after this long, from 1 s to 1 day: TERM, then KILL. |
-| `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. The same Action that keeps failing by itself rings once in the quiet time of each person, 6 hours unless they change it in **Settings → Notifications**. |
+| `notify` | When a run pushes a notification: `on-fail`, `always` or `never`. An Action that starts by itself says `on-fail` unless you change it, and [whoever controls its card](actions.md#who-hears-of-a-failure) hears of a failure. `always` also tells the Member who defined it when a run passed. A run by hand says `never` unless you change it, and tells its caller. A failed Job always shows in the bell. |
 | `cwd` | The folder of a host Action. An Action with a `service` takes no `cwd`. |
 | `secrets` | Up to 10 cards whose keys the process gets as variables, secrets and plain values alike. |
 | `hidden` | No button on the card. It still runs by name, and its schedule and Jobs still show. Use it for Actions that only a schedule or a script needs, such as a test of a key. |
@@ -206,7 +206,7 @@ kitshn op actions.schedules '{"cardId":"nas"}'
 
 Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:ended` (its [approvals](approval-details.md#actions-that-run-by-themselves) ended, which counts as no failure), `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
 
-On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, the method and host of an `http` call, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
+On the map, a scheduled Action shows its cron, its next run, its last run, when it notifies, the method and host of an `http` call, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
 
 ## Health: failing and recovered
 
@@ -214,9 +214,26 @@ Each row also keeps the health of its Action: `lastStatus` (`ok`, `failing`, or 
 
 - A run that passes makes the Action `ok` at once.
 - One failure is not enough, so a network blip alerts nobody: the Action becomes `failing` after 2 failures in a row. A `401` or `403` of an `http` Action means that its key is wrong or ended, so it fails at once.
-- When an Action becomes `failing`, kitshn publishes `action.failed` and pushes the Member who defined it: "The Action Test the API token on Cloudflare keys is failing". The push names the titles only, never the error. An `http` Action pushes nothing for a failure before that. A command Action still pushes each failed Job as before.
+- When an Action becomes `failing`, kitshn publishes `action.failed`.
 - When it passes again, kitshn publishes `action.recovered`.
 - When an Action is the `testAction` of a key ([key details](cards.md#key-details-expiry-and-tests)), a new production value of that key forgets its failures in a row and runs it once at once, so a rotated key turns `ok` in seconds.
+
+### Who hears of a failure
+
+Each person who controls the card gets a push on their devices when an Action there fails by itself, whoever set it up: "The Action Test the API token on Cloudflare keys is failing". It names the titles only, never the error.
+
+- **When:** a command rings at its first failure, also when its machine lost the run. An `http` Action rings when it becomes `failing`. A run that is skipped because the Member who defined the Action lost access rings at once.
+- **How often:** once, and once more after the quiet time of that person if it still fails (6 hours unless they change it in **Settings → Notifications**). Then nothing until a run passed.
+- **Before anything fails,** the card says who hears. It also says when nobody would, because nobody who controls it has notifications on a device.
+- **For yourself:** press **Mute for me** on the card. To mute it for every card, ignore "Action failing" in Health, or mute Jobs in **Settings → Notifications**.
+- **For everybody:** set `notify: "never"` on the Action. The card and Health still show that it fails.
+- **Somebody else, or another way:** subscribe to `action.failed`.
+
+Whoever only sees the card gets no push. A failed Job still shows in their bell. A run that somebody starts by hand tells people as any other Job does.
+
+### When the one who set it up is gone
+
+The runs go on after an agent ends its work, and stop only when the Member who defined the Action loses access. To take such an Action over, deploy or configure it yourself with a change of it, such as its title. If that Member lost access already, no change is needed. From then on it runs with your rights.
 
 The health lives outside the card, so a run never changes the card, its History or Undo. On the map, a failing Action shows `Failing · 2 in a row` and its last error; a healthy one shows nothing more.
 

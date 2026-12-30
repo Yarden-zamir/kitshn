@@ -150,25 +150,13 @@ describe.each([
     ).toEqual({ passkey: "job.ended handler failed on Vault", nobody: "job.ended handler failed" });
   });
 
-  it("names the card of an Action that started failing, for whoever set it up", async () => {
+  it("tells whoever controls the card that an Action fails, whoever set it up", async () => {
     expect(
       await heard((instance) => {
-        const change = { kind: "failed", consecutiveFailures: 2, error: null } as const;
-        for (const grantedBy of ["passkey", "nobody"])
-          instance["announceActionHealth"](
-            vault() as never,
-            "verify",
-            { title: "Test token", kind: "http", grantedBy } as never,
-            change as never,
-            false,
-            null,
-            null,
-          );
+        const action = { title: "Test token", kind: "http", grantedBy: "nobody" };
+        instance["pushFailingAction"](vault() as never, "verify", action as never);
       }),
-    ).toEqual({
-      passkey: "The Action Test token on Vault is failing",
-      nobody: "The Action Test token is failing",
-    });
+    ).toEqual(all("The Action Test token on Vault is failing", ...controls));
   });
 
   it("tells whoever may name a key that it expires", async () => {

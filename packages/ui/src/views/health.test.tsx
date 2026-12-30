@@ -481,6 +481,13 @@ describe("what counts as Fix now", () => {
     const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
     expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
   });
+  it("shows an Action that fails by itself apart from the keys, also one that starts no Job any more", () => {
+    const issues = healthIssues(input({ cardAlerts: { riffle: { expiring: 0, expired: 1, failing: 2 } } }));
+    expect(only("key_expired", issues)).toMatchObject([{ text: "1 key expired." }]);
+    expect(only("action_failing", issues)).toMatchObject([
+      { id: "actions:riffle", cardId: "riffle", text: "2 Actions that run by themselves are failing." },
+    ]);
+  });
   it.each([
     ["one approver", false],
     ["several approvers and a passkey, as the Worker shows it", true],

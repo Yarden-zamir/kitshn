@@ -556,11 +556,14 @@ describe("scheduled Actions", () => {
 
     const backgroundDone = await watchBackground(kernel());
     let at = Date.now();
+    // Each time, so that no run here holds back the push of a later one.
+    const quiet = { method: "POST", headers: { "content-type": "application/json" }, body: '{"hours":0}' };
+    expect((await send("/api/notifications/quiet", quiet)).status).toBe(200);
     /** One scheduled run of an Action with `notify` that exits with `code`; the pushes it sent. */
-    const runWith = async (notify: string, code: number) => {
-      expect(
-        (await op("actions.configure", { cardId: box.app, actions: { backup: { ...backup, notify } } })).ok,
-      ).toBe(true);
+    const runWith = async (notify: string | null, code: number) => {
+      const { notify: _, ...plain } = backup as typeof backup & { notify?: string };
+      const action = notify === null ? plain : { ...plain, notify };
+      expect((await op("actions.configure", { cardId: box.app, actions: { backup: action } })).ok).toBe(true);
       pushed = [];
       await runSchedules((at += 2 * HOUR));
       const jobId = String((await scheduleRow(box.app))?.["lastJobId"]);
@@ -580,6 +583,13 @@ describe("scheduled Actions", () => {
     expect(await runWith("on-fail", 1)).toEqual(["https://push.example.com/sched-push"]);
     expect(await runWith("always", 0)).toEqual(["https://push.example.com/sched-push"]);
     expect(await runWith("never", 0)).toEqual([]);
+    expect(await runWith("never", 1)).toEqual([]);
+    expect(await scheduleRow(box.app)).toMatchObject({ consecutiveFailures: 1, tells: null });
+    expect(await runWith(null, 0)).toEqual([]);
+    // Without a word it tells of a failure, once.
+    expect(await runWith(null, 1)).toEqual(["https://push.example.com/sched-push"]);
+    expect(await runWith(null, 1)).toEqual([]);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastStatus: "failing" });
     box.socket?.close(1000);
   });
 

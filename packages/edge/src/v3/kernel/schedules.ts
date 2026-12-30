@@ -113,6 +113,18 @@ export const BACKUP_SCHEDULE = {
 /** The health of an Action that starts on its own: null until its first run ended. */
 export type HealthStatus = "ok" | "failing";
 
+/**
+ * Who gets the pushes of the failing Actions of a card: whoever controls it. `anybody`: one of them has a device. `you`:
+ * whether the viewer is one of them, and what they muted themselves. It never says that somebody else muted something.
+ */
+export interface FailureTells {
+  readonly anybody: boolean;
+  readonly you: "hears" | "muted" | "muted-everywhere" | "no";
+}
+
+/** When an Action that starts by itself tells people: `on-fail` until it says something else. */
+export const notifyWhen = (action: Pick<RecipeAction, "notify">) => action.notify ?? "on-fail";
+
 /** One row of `action_schedules`, as `actions.schedules` answers it. */
 export interface ScheduleView {
   readonly actionName: string;
@@ -127,6 +139,8 @@ export interface ScheduleView {
   readonly consecutiveFailures: number;
   /** Why the last run failed, with no secret of the card; null after a pass. */
   readonly lastError: string | null;
+  /** Who gets a push when it fails, as this viewer may know it. Null: nobody, because it says `notify: "never"`. */
+  readonly tells: FailureTells | null;
   /** The people who approved that it runs by itself, and how that ended. Null: it needs none. */
   readonly approval: ApprovalView | null;
 }
@@ -663,7 +677,7 @@ export function nextScheduleAt(sql: SqlStorage): number | null {
 }
 
 /** The schedule rows of one card, by Action name. */
-export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
+export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => FailureTells): ScheduleView[] {
   const card = getCard(sql, cardId);
   const actions = card === null ? {} : actionsOf(card);
   // Another Member can set it up again with an ordinary share, and then it carries no request.
@@ -671,7 +685,7 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
     const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
     return request === undefined ? null : approvalView(sql, request, name);
   };
-  return sql
+  const rows = sql
     .exec<{
       action_name: string;
       schedule: string | null;
@@ -685,27 +699,35 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
       consecutive_failures: number;
       last_error: string | null;
     }>("SELECT * FROM action_schedules WHERE card_id = ? ORDER BY action_name", cardId)
-    .toArray()
-    .map((row) => ({
-      actionName: row.action_name,
-      schedule: row.schedule,
-      trigger: row.trigger,
-      nextRunAt: row.next_run_at,
-      lastRunAt: row.last_run_at,
-      lastJobId: row.last_job_id,
-      lastOutcome: row.last_outcome,
-      lastStatus: row.last_status,
-      lastCheckedAt: row.last_checked_at,
-      consecutiveFailures: row.consecutive_failures,
-      lastError: row.last_error,
-      approval: approvalOf(row.action_name),
-    }));
+    .toArray();
+  const told = rows.length === 0 ? null : tells();
+  return rows.map((row) => ({
+    actionName: row.action_name,
+    schedule: row.schedule,
+    trigger: row.trigger,
+    nextRunAt: row.next_run_at,
+    lastRunAt: row.last_run_at,
+    lastJobId: row.last_job_id,
+    lastOutcome: row.last_outcome,
+    lastStatus: row.last_status,
+    lastCheckedAt: row.last_checked_at,
+    consecutiveFailures: row.consecutive_failures,
+    lastError: row.last_error,
+    tells:
+      Object.hasOwn(actions, row.action_name) && notifyWhen(actions[row.action_name]!) === "never"
+        ? null
+        : told,
+    approval: approvalOf(row.action_name),
+  }));
 }
 
 /** How one run of an Action ended, for its health. */
 export interface ActionRunEnd {
   readonly cardId: CardId;
   readonly actionName: string;
+  readonly kind: ActionKind;
+  /** Somebody started it, so its failed Job tells people as any other. */
+  readonly byHand: boolean;
   readonly passed: boolean;
   /** An `http` Action got 401 or 403: it fails at once, with no second try. */
   readonly authError: boolean;
@@ -721,13 +743,21 @@ export type HealthChange =
   | { readonly kind: "recovered" }
   | null;
 
+/** `rings`: people hear of it now, which is once until it passes again. A command may do so before it is `failing`. */
+export interface HealthStep {
+  readonly change: HealthChange;
+  readonly rings: boolean;
+}
+const NO_STEP: HealthStep = { change: null, rings: false };
+
 /**
  * Writes the end of one run into the health of its row, which only an Action that starts on its own has; a run by
  * hand counts too. A pass makes it `ok` at once. A failure counts, and the Action becomes `failing` only at
  * `FAILING_AFTER` failures in a row, or at the first auth error, so one network blip never alerts anybody. The row
- * keeps `failing` until a pass. Returns the change that an event and a push announce.
+ * keeps `failing` until a pass. People hear of a command at its first failure, because a nightly one runs again only a
+ * day later, and of a lost right at once. An `http` Action waits until it is `failing`.
  */
-export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthChange {
+export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthStep {
   const where = [end.cardId, end.actionName] as const;
   const [row] = sql
     .exec<{
@@ -739,14 +769,14 @@ export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthChange {
       ...where,
     )
     .toArray();
-  if (row === undefined || (row.last_checked_at !== null && row.last_checked_at > end.at)) return null;
+  if (row === undefined || (row.last_checked_at !== null && row.last_checked_at > end.at)) return NO_STEP;
   if (end.passed) {
     sql.exec(
       "UPDATE action_schedules SET last_status = 'ok', consecutive_failures = 0, last_error = NULL, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
       end.at,
       ...where,
     );
-    return row.last_status === "failing" ? { kind: "recovered" } : null;
+    return row.last_status === "failing" ? { change: { kind: "recovered" }, rings: false } : NO_STEP;
   }
   const failures = row.consecutive_failures + 1;
   const starts = row.last_status !== "failing" && failures >= (end.authError ? 1 : FAILING_AFTER);
@@ -759,7 +789,13 @@ export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthChange {
     end.at,
     ...where,
   );
-  return starts ? { kind: "failed", consecutiveFailures: failures, error } : null;
+  return {
+    change: starts ? { kind: "failed", consecutiveFailures: failures, error } : null,
+    rings:
+      end.kind === "http" || end.authError
+        ? starts
+        : row.last_status !== "failing" && failures === 1 && !end.byHand,
+  };
 }
 
 /** Whether an Action has a row, so its runs keep a health. */
@@ -788,12 +824,12 @@ export interface ScheduleDeps {
   /** Whether the approvals of an Action hold now, asked again at the start of each run. Missing: this kitshn has none. */
   readonly holds?: () => Promise<Holds>;
   readonly dailyBackups?: ((now: number) => Promise<readonly CardId[] | null>) | null;
-  /** Announces a health change that happened without a Job (such as `skipped:unauthorized`). */
-  readonly onHealthChange?: (
+  /** Announces what a run without a Job did to the health (such as `skipped:unauthorized`). */
+  readonly onHealth?: (
     card: Card,
     actionName: string,
     action: RecipeAction,
-    change: NonNullable<HealthChange>,
+    step: HealthStep,
     authError: boolean,
   ) => void;
 }
@@ -1030,15 +1066,17 @@ async function runOne(
     return ended;
   const grantedBy = definerOf(graph, action);
   const fails = (error: string, authError: boolean) => {
-    const change = recordHealth(deps.sql, {
+    const step = recordHealth(deps.sql, {
       cardId: card.id,
       actionName,
+      kind: actionKindOf(action),
+      byHand: false,
       passed: false,
       authError,
       error,
       at: now,
     });
-    if (change !== null) deps.onHealthChange?.(card, actionName, action, change, authError);
+    deps.onHealth?.(card, actionName, action, step, authError);
   };
   const unauthorized = (): { readonly outcome: ScheduleOutcome } => {
     fails("The Member who defined this Action lost access.", true);

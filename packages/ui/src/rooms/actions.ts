@@ -51,7 +51,7 @@ export interface CardAction {
   readonly schedule: string | null;
   /** What else starts it on its own (`login`, `wake`, `webhook`); null for none. */
   readonly trigger: string | null;
-  /** When a run pushes its caller; null: the default, `never`. */
+  /** When a run tells people; null: the default, `on-fail` for one that starts by itself and `never` by hand. */
   readonly notify: ActionNotify | null;
   /** The folder that a host Action runs in; null: the default folder of the machine. */
   readonly cwd: string | null;
@@ -261,8 +261,15 @@ export interface ActionSchedule {
   readonly consecutiveFailures: number;
   /** Why the last run failed, with no secret in it. */
   readonly lastError: string | null;
+  /** Who gets a push when it fails. Null: nobody, as its `notify` says. Missing: an older kitshn. */
+  readonly tells?: FailureTells | null | undefined;
   /** Who approved that it runs by itself, and how that ended. None: it needs no approval. */
   readonly approval?: ActionApproval | null;
+}
+/** Whoever controls the card gets the push. `anybody`: one of them has a device. `you`: whether that is the viewer. */
+export interface FailureTells {
+  readonly anybody: boolean;
+  readonly you: "hears" | "muted" | "muted-everywhere" | "no";
 }
 export interface ActionApproval {
   readonly request: string;
@@ -294,6 +301,13 @@ export function approvalOf(value: unknown): ActionApproval | null {
         : null,
   };
 }
+const TOLD = ["hears", "muted", "muted-everywhere"] as const;
+const tellsOf = (value: unknown): FailureTells | null | undefined =>
+  isRecord(value) && typeof value.anybody === "boolean"
+    ? { anybody: value.anybody, you: TOLD.find((each) => each === value.you) ?? "no" }
+    : value === null
+      ? null
+      : undefined;
 const dayOf = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long" });
 /** Whether an Action runs by itself on approvals, or why it stopped. `nameOf`: null for somebody whom the viewer does not see. */
 export function approvalText(
@@ -336,6 +350,7 @@ const scheduleOf = (value: unknown): ActionSchedule | null =>
         lastCheckedAt: numberOrNull(value.lastCheckedAt),
         consecutiveFailures: typeof value.consecutiveFailures === "number" ? value.consecutiveFailures : 0,
         lastError: textOrNull(value.lastError),
+        tells: tellsOf(value.tells),
         approval: approvalOf(value.approval),
       }
     : null;
@@ -361,6 +376,27 @@ const OUTCOME_TEXT: Readonly<Record<ScheduleOutcome, string>> = {
 export const outcomeText = (outcome: string): string =>
   Object.hasOwn(OUTCOME_TEXT, outcome) ? OUTCOME_TEXT[outcome as ScheduleOutcome] : outcome;
 
-/** The notify policy of an Action in words; null for the default, which needs no word. */
-export const notifyText = (notify: ActionNotify | null): string | null =>
-  notify === "on-fail" ? "Notify on fail" : notify === "always" ? "Notify always" : null;
+/** Whether kitshn starts an Action by itself. */
+export const runsByItself = ({ schedule, trigger }: Pick<CardAction, "schedule" | "trigger">) =>
+  schedule !== null || trigger !== null;
+
+/** When an Action tells people, in words; null for one that runs by hand and tells nobody, which needs no word. */
+export function notifyText(action: Pick<CardAction, "notify" | "schedule" | "trigger">): string | null {
+  const notify = action.notify ?? (runsByItself(action) ? "on-fail" : null);
+  if (notify === "on-fail") return "Notify on fail";
+  if (notify === "always") return "Notify always";
+  return notify === "never" && runsByItself(action) ? "No push if it fails" : null;
+}
+
+/** Who hears when one of the Actions of a card that start by themselves fails, before anything fails. */
+export function tellsText({ anybody, you }: FailureTells): string {
+  if (!anybody)
+    return "If one of these fails, nobody gets a push: nobody who controls this card turned on notifications on a device.";
+  const mine =
+    you === "muted"
+      ? " You muted this."
+      : you === "muted-everywhere"
+        ? " You muted this for every card, in Health or in Settings → Notifications."
+        : "";
+  return `If one of these fails, whoever controls this card gets a push.${mine}`;
+}

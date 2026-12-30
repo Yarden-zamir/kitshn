@@ -82,6 +82,7 @@ import type { Installation } from "./infra-provider.ts";
 import { forgetPublished } from "./site-file.ts";
 import type { CheckSiteFiles } from "./workload-placement.ts";
 import {
+  jobExecution,
   type RecipeEvents,
   EVERYONE_MEMBER_ID,
   type KeyRef,
@@ -459,7 +460,7 @@ import {
   syncBackupSchedule,
   syncSchedules,
   type Actions,
-  type HealthChange,
+  type HealthStep,
   type ScheduleDeps,
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
@@ -591,6 +592,7 @@ import {
   VAPID_META_KEY,
   MAX_ISSUE_PUSH_TARGETS,
   actionFailingPush,
+  failureTells,
   askPushes,
   deliveryPush,
   devicesOf,
@@ -1714,9 +1716,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The end of an `action` Job writes the health of its Action (`recordHealth`) when the Action has a schedule row, and
-   * announces a change: `action.failed` with a push to the Member who defined the Actions, or `action.recovered`. A
-   * canceled Job tells nothing about health. Answers whether the failure push of the Job stays quiet: an `http` Action
-   * with a row pushes only when it starts failing, so one network blip pushes nothing. It never throws.
+   * announces what it changed. A canceled Job tells nothing about health. Answers whether the Job itself pushes no
+   * failure: people hear of the Action instead (`pushFailingAction`), and of an `http` one also after a run by hand, so
+   * one network blip pushes nothing. It never throws.
    */
   private actionJobEnded(jobId: string): boolean {
     try {
@@ -1728,14 +1730,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return false;
       const progress = job.progress as Readonly<Record<string, store.Json>>;
       const actionName = progress["action"];
-      // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
-      if (typeof actionName !== "string" || progress["health"] === true) return false;
+      if (typeof actionName !== "string") return false;
       const graph = unattendedGraph(sql);
       const card = graph.cards.get(job.cardId as CardId);
       const action = card === undefined ? undefined : actionsOf(card)[actionName];
       if (card === undefined || action === undefined || !hasScheduleRow(sql, card.id, actionName))
         return false;
       const kind = actionKindOf(action);
+      const byHand = jobExecution(job).origin === "request";
+      const quiet = kind === "http" || !byHand;
+      // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
+      if (progress["health"] === true) return quiet;
       const passed = job.state === "succeeded";
       const authError = progress["authError"] === true;
       const httpError = progress["error"];
@@ -1750,9 +1755,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             : typeof job.exitCode === "number"
               ? `The command ended with exit code ${job.exitCode}.`
               : "The Job did not start.";
-      const change = recordHealth(sql, {
+      const step = recordHealth(sql, {
         cardId: card.id,
         actionName,
+        kind,
+        byHand,
         passed,
         authError,
         error,
@@ -1760,25 +1767,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       });
       store.putJob(sql, { ...job, progress: { ...progress, health: true } });
       const cause = store.getJobCause(sql, job.id);
-      if (change !== null)
-        this.announceActionHealth(card, actionName, action, change, authError, job.id, cause);
-      return kind === "http";
+      this.announceActionHealth(card, actionName, action, step, authError, job.id, cause);
+      return quiet;
     } catch (healthError) {
       console.error(`v3 health of the Action of job ${jobId} not written`, healthError);
       return false;
     }
   }
 
-  /** Publishes `action.failed` (with an owner push) or `action.recovered` for one health change. */
+  /** Publishes `action.failed` or `action.recovered` for a change of the health, and tells people when it `rings`. */
   private announceActionHealth(
     card: Card,
     actionName: string,
     action: Actions[string],
-    change: NonNullable<HealthChange>,
+    { change, rings }: HealthStep,
     authError: boolean,
     jobId: string | null,
     cause: store.JobCause | null,
   ): void {
+    if (rings) this.pushFailingAction(card, actionName, action);
+    if (change === null) return;
     const sql = this.ctx.storage.sql;
     const kind = actionKindOf(action);
     const job = jobId === null ? null : store.getJob(sql, jobId);
@@ -1798,24 +1806,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         cause,
         origin,
       );
-      const owner = action.grantedBy as MemberId | undefined;
-      if (owner !== undefined)
-        this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
-          const batch = actionFailingPush(
-            sql,
-            pushGraph(sql),
-            card,
-            action.title,
-            owner,
-            actionName,
-            Date.now(),
-          );
-          if (batch !== null)
-            await this.sendRinging((quiet, now) =>
-              ringing(batch, now, (viewer) => quiet.happened({ viewer, about: batch.message.tag })),
-            );
-        });
-    } else if (change.kind === "recovered")
+    } else
       this.publishKernelEvent(
         "action.recovered",
         card.id,
@@ -1825,6 +1816,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         origin,
       );
     this.publish([{ event: { type: "card.alerts", cardId: card.id }, to: { card: card.id } }]);
+  }
+
+  /** Tells whoever controls the card that one of its Actions fails (`actionFailingPush`). */
+  private pushFailingAction(card: Card, actionName: string, action: Actions[string]): void {
+    const sql = this.ctx.storage.sql;
+    this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
+      const batch = actionFailingPush(sql, pushGraph(sql), card, actionName, action, Date.now());
+      if (batch !== null)
+        await this.sendRinging((quiet, now) =>
+          ringing(batch, now, (viewer) => quiet.happened({ viewer, about: batch.message.tag })),
+        );
+    });
   }
 
   /** Marks any `place-edge` action Job stuck in `running` after a Durable Object restart (older than 60 s) as `lost`. */
@@ -4120,7 +4123,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       graph: () => loadGraph(sql),
       reservedTargets: () => this.reservedTargets(),
       configure: (cardId, configured, memberId) => this.configureActions(cardId, configured, memberId),
-      schedules: (cardId) => scheduleViews(sql, cardId),
+      schedules: (cardId, viewer) =>
+        scheduleViews(sql, cardId, () => failureTells(sql, pushGraph(sql), cardId, viewer, Date.now())),
       seen: (memberId) => seenMembers(sql, memberId, Date.now()),
       webhookToken: (cardId, actionName, grantedBy, nonce) =>
         this.webhookToken(cardId, actionName, grantedBy, nonce),
@@ -5540,8 +5544,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish: (events) => this.publish(events),
       holds: () => this.requestHolds(),
       dailyBackups: this.backups() === null ? null : (now) => this.dailyBackups(now),
-      onHealthChange: (card, actionName, action, change, authError) =>
-        this.announceActionHealth(card, actionName, action, change, authError, null, null),
+      onHealth: (card, actionName, action, step, authError) =>
+        this.announceActionHealth(card, actionName, action, step, authError, null, null),
     };
   }
 
@@ -8059,11 +8063,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         invalidate(this.ctx, this.identityRuntime(), { requests: [progress["request"]], members: [] });
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
       // A run of an event pushes once, at the end of its delivery.
-      const quiet = this.actionJobEnded(event.jobId) || runOfJob(event.jobId) !== null;
+      const told = this.actionJobEnded(event.jobId);
+      const quiet = told || runOfJob(event.jobId) !== null;
       const lost = event.state === "lost" && (event.kind === "backup" || event.kind === "restore");
       if ((event.state === "failed" || lost) && !quiet)
         this.pushLater(`the failed job ${event.jobId}`, () => this.pushFailedJob(event.jobId));
-      this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
+      // An Action that runs by itself tells of a lost run as of any other failure.
+      if (!(told && event.state === "lost"))
+        this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
       // The Job id is the event id, so a second broadcast of the same end reaches no subscriber twice.
       this.jobEnded(event.jobId);
     }
