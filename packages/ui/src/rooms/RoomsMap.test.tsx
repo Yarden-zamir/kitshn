@@ -700,7 +700,12 @@ describe("Who panel on the map", () => {
     // Window blur or a mouse move with buttons=0 cancels an active drag so the panel never stays stuck faded.
     fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
     fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
+    // A website in a preview that takes the focus leaves the drag as it is, because the page still has it.
     fireEvent.blur(window);
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(true);
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    fireEvent.blur(window);
+    focus.mockRestore();
     expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
 
     fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
