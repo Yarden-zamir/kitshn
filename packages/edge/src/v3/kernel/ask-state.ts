@@ -202,9 +202,9 @@ export function replacedBy(sql: SqlStorage, from: string, to: string): boolean {
   for (let id: string | undefined = from; id !== undefined;) {
     const ask = store.getAsk(sql, id as AskId);
     if (ask?.state !== "expired") return false;
-    const { endedByPause, newer } = decodeSpec(ask.spec);
+    const { endedByPause, changed, newer } = decodeSpec(ask.spec);
     // Nothing ran, so the same call may ask anew.
-    if (endedByPause) return true;
+    if (endedByPause || changed) return true;
     id = newer;
     if (id === to) return true;
   }

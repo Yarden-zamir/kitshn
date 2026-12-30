@@ -3523,6 +3523,21 @@ describe("a Cloudflare account that takes the second step of a sign-in provider 
     expect(await rename(f)).toMatchObject({ ok: true });
     expect(getRoom(f.sql, "garden")!.name).toBe("Yard");
   });
+  scenario("a setting that kitshn cannot read opens nothing: such a share is refused", async (f) => {
+    await garden(f);
+    expect(await rename(f)).toMatchObject({ askId: expect.any(String) });
+    for (const broken of ["{", "null", '{"state":"maybe"}']) {
+      f.sql.exec("UPDATE meta SET value=? WHERE key='identity-switch'", broken);
+      expect(await rename(f), broken).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(await f.op("room.rename", { roomId: "garden", name: "Mine" }, { person: "bot" })).toMatchObject({
+        ok: false,
+      });
+    }
+    expect(getRoom(f.sql, "garden")!.name).toBe("Garden");
+    // Nor does one about a Pause, which stops everything until somebody repaired it.
+    f.sql.exec("INSERT OR REPLACE INTO meta(key,value) VALUES ('pause_mode','maybe')");
+    expect((await mine(f)).ok).toBe(false);
+  });
   scenario("a token that may not read the account: Health says which right it needs", async (f) => {
     await garden(f);
     f.live.mfa = "refused";

@@ -733,6 +733,13 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
   },
 ];
 
+/**
+ * Ends each open request that asks one person in the way from before combined approvals. Its end reads as one whose call
+ * changed, so whoever asked is told to send the call again. The switch itself still asks that way.
+ */
+export const END_OLDER_REQUESTS = `UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json('true'))
+  WHERE state='pending' AND json_extract(spec,'$.op') IS NOT 'identity.set'`;
+
 const NO_SCREEN = "NOT EXISTS (SELECT 1 FROM card_capabilities WHERE capability='screen')";
 /** `layout.set` was the right to place the tiles. Its name stays beside the new one, so that an update can go back. */
 const withArrange = (update: string, ops: string, where: string) =>
@@ -1284,6 +1291,10 @@ export const ADDITIONS: readonly Addition[] = [
   },
   REQUEST_HISTORY_REPAIR,
   REQUEST_STANDING,
+  {
+    when: `SELECT 1 FROM meta WHERE key='${IDENTITY_SWITCH_KEY}' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.state')='on' END`,
+    run: [END_OLDER_REQUESTS],
+  },
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.
   {
     when: `SELECT 1 WHERE ${there("worker_storage")}`,

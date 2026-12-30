@@ -30,6 +30,7 @@ import {
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../db/identity-migration.ts";
+import { END_OLDER_REQUESTS } from "../db/schema.ts";
 import { migrateV3 } from "../db/schema.ts";
 import { addChange, deleteMeta, getMeta, identityEnabled, putMeta } from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
@@ -57,6 +58,11 @@ export const COMPLETION_GRACE_MS = 15 * 60 * 1000;
 
 const encode = Schema.encodeSync(Stored);
 const store = (sql: SqlStorage, value: Stored) => putMeta(sql, IDENTITY_SWITCH_KEY, encode(value));
+/** From now on every request asks in the new way, so one from before would only stand beside its next one. */
+function turnOn(sql: SqlStorage, now: number) {
+  store(sql, { state: "on", since: now });
+  sql.exec(END_OLDER_REQUESTS);
+}
 
 /** An ordinary request from after this time never keeps another one with the ordinary requests. */
 export function switchedOnAt(sql: SqlStorage): number {
@@ -298,7 +304,7 @@ export function startNow(
   const alone = fresh && ![...loadGraph(sql).cards.values()].some(isMachineCard);
   const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
   if (identityEnabled(sql) && projectionReady(sql, now)) {
-    store(sql, { state: "on", since: now });
+    turnOn(sql, now);
     record(sql, member, TURNED_ON, now);
     if (member === "kitshn") noteMoved(sql, now);
   } else {
@@ -488,7 +494,7 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
   } else {
     migrateV3(storage, "activate-identity");
     storage.transactionSync(() => {
-      store(sql, { state: "on", since: now });
+      turnOn(sql, now);
       record(sql, by, TURNED_ON, now);
       if (by === "kitshn") noteMoved(sql, now);
     });

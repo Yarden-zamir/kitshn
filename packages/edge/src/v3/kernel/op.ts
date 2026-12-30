@@ -5638,9 +5638,6 @@ export function createAsk(
     const changed = prior !== null && over(prior);
     const same = prior && !changed ? prior.id : null;
     if (often && same === null) return null;
-    // Combined approvals ask for everything else, so what comes here has nobody who can say yes.
-    if (same === null && op !== "identity.set" && identitySwitchedOn(storage.sql))
-      throw refused({ reason: "approvals-missing" });
     if (same === null && identitySwitchedOn(storage.sql)) {
       leaveNewest(othersOf(prior));
       const older = olderOf(
@@ -5654,7 +5651,10 @@ export function createAsk(
       const asks = older.map((id) => store.getAsk(storage.sql, id)!);
       const audience = asks.flatMap((each) => askAudience(graph, each, now));
       endOlder(storage.sql, older);
-      if (older.length > 0) return new AsksAnew(asks, [...new Set(audience)]);
+      // Also a call that comes again with the ID of a request that ended.
+      if (older.length > 0 || command?.legacyAsk()) return new AsksAnew(asks, [...new Set(audience)]);
+      // Combined approvals ask for everything else, so what comes here has nobody who can say yes.
+      if (op !== "identity.set") throw refused({ reason: "approvals-missing" });
     }
     const id = same ?? crypto.randomUUID();
     if (spec.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);

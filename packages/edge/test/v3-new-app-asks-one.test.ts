@@ -1,7 +1,7 @@
 // A new app whose approver is a group, or cannot give everything. One yes must come from somebody who holds all of it:
 // the people of the share who do, or else one owner. The caller learns only that it is an owner.
 import { describe, expect } from "vitest";
-import { addMemberEdge, putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { addMemberEdge, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { type Answer, type Fixture, TWO, approval, scenario } from "./two-approvals.ts";
 
@@ -423,7 +423,7 @@ scenario("32 open requests of one caller", async (f) => {
   expect(f.requests()).toHaveLength(32);
 });
 
-scenario("a request from before is answered where it was made, and nothing asks beside it", async (f) => {
+scenario("a request from before stops nobody from asking anew", async (f) => {
   setUp(f, "team");
   f.grant(ZONE, "kim", { id: "zone", ...CARD });
   f.flags.enabled = false;
@@ -432,10 +432,77 @@ scenario("a request from before is answered where it was made, and nothing asks 
   expect(first.askId).toBeTruthy();
   f.flags.enabled = true;
   f.changed();
-  expect((await app(f)).askId).toBe(first.askId);
-  expect(f.requests()).toEqual([]);
-  const yes = { askId: first.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  const again = await app(f);
+  expect(again.askId).toBeTruthy();
+  expect(again.askId).not.toBe(first.askId);
+  const yes = { askId: again.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
   expect(await f.op("kim", "ask.answer", yes)).toMatchObject({ ok: true });
   expect(await app(f)).toMatchObject({ ok: true, data: { created: true } });
-  expect(f.requests()).toEqual([]);
+  expect(f.requests()).toEqual(["consumed"]);
+});
+
+scenario(
+  "the update ends a request from before, and tells whoever asked to send the call again",
+  async (f) => {
+    setUp(f, "team");
+    f.grant(ZONE, "kim", { id: "zone", ...CARD });
+    f.flags.enabled = false;
+    f.changed();
+    const { askId } = await app(f);
+    f.flags.enabled = true;
+    f.update();
+    const read = async (who: string) => (await f.op(who, "ask.read", { askId })).data;
+    expect(await read("bot")).toMatchObject({
+      state: "expired",
+      next: expect.stringContaining("Send the same call again"),
+      nextAction: { kind: "resubmit", reason: "changed" },
+    });
+    expect(await read("kim")).toMatchObject({ state: "expired", nextAction: { kind: "stop" } });
+    const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await f.op("kim", "ask.answer", yes)).toMatchObject({ ok: false });
+    expect((await app(f)).askId).not.toBe(askId);
+  },
+);
+
+scenario(
+  "an open request that kitshn cannot read ends too, gives nothing, and stops no update",
+  async (f) => {
+    setUp(f, "team");
+    f.grant(ZONE, "kim", { id: "zone", ...CARD });
+    f.flags.enabled = false;
+    f.changed();
+    const { askId } = await app(f);
+    f.sql.exec("UPDATE asks SET spec='{}' WHERE id=?", askId!);
+    f.flags.enabled = true;
+    f.update();
+    expect(f.sql.exec("SELECT state FROM asks WHERE id=?", askId!).one()).toEqual({ state: "expired" });
+    const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect(await f.op("kim", "ask.answer", yes)).toMatchObject({ ok: false });
+    expect(await app(f)).toMatchObject({ ok: false, askId: expect.any(String) });
+  },
+);
+
+scenario("a yes that kitshn cannot read runs nothing", async (f) => {
+  setUp(f, "team");
+  f.grant(ZONE, "kim", { id: "zone", ...CARD });
+  f.flags.enabled = false;
+  f.changed();
+  const { askId } = await app(f);
+  const yes = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await f.op("kim", "ask.answer", yes)).toMatchObject({ ok: true });
+  f.sql.exec("UPDATE asks SET spec='{}' WHERE id=?", askId!);
+  f.flags.enabled = true;
+  f.update();
+  expect((await app(f)).ok).toBe(false);
+  expect(getCard(f.sql, "web")).toBeNull();
+});
+
+scenario("the update leaves a request alone where combined approvals are off", async (f) => {
+  setUp(f, "team");
+  f.grant(ZONE, "kim", { id: "zone", ...CARD });
+  f.flags.enabled = false;
+  f.changed();
+  const { askId } = await app(f);
+  f.update();
+  expect((await f.op("bot", "ask.read", { askId })).data).toMatchObject({ state: "pending" });
 });
