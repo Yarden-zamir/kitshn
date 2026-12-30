@@ -6,7 +6,7 @@
 // the page (`useHold`, `holdPage`), and a held page never reloads itself. Each version gets one automatic reload in a
 // tab, so a stale cache, or two versions that alternate during a deploy, end at the button and never in a loop.
 //
-// After a change of combined approvals only the button reloads. Work that no form holds could still be unfinished.
+// It is the same after combined approvals came on or went off. The kernel reads this page as before until then.
 import { useEffect, useState } from "react";
 import { onTabVisible, tabHidden } from "./visible.ts";
 
@@ -105,7 +105,7 @@ function decide(fresh = false) {
   clearTimeout(idle);
   if (need === null || holds.size > 0) return;
   if (asked) return reloadAnyway();
-  if (need.reason === "rules" || tried(need)) return;
+  if (tried(need)) return;
   // The login page needs a person.
   if (tabHidden() && need.reason === "login") return;
   const wait = tabHidden() ? 0 : quietFor(need.blank);
@@ -171,8 +171,17 @@ export function checkVersionSoon() {
 /** The login expired: only a page load can bring the person to the login page. */
 export const loginExpired = (blank: boolean) => setNeed({ reason: "login", id: "login", blank });
 
-/** An owner turned combined approvals on or off after this page loaded, so the Worker refuses its reads. */
-export const rulesChanged = () => setNeed({ reason: "rules", id: "rules", blank: false });
+/** Whether the server ever answered this page by its own rules. Until then nothing is on the screen. */
+let fits = false;
+export const rulesFit = () => void (fits = true);
+/**
+ * Combined approvals came on or went off after this page loaded, so the Worker refuses its reads. The first page of a
+ * new kitshn can be older than their start: it reloads at once, one time.
+ */
+export const rulesChanged = () => {
+  const next = { reason: "rules", id: "rules", blank: !fits } as const;
+  setNeed(next.blank && tried(next) ? { ...next, blank: false } : next);
+};
 
 /** The Worker answered with the login of this tab, so a later expiry may reload again. */
 export function loginWorks() {
@@ -281,6 +290,7 @@ export function resetReload() {
   need = null;
   asked = false;
   checking = null;
+  fits = false;
   touchedAt = shownAt = Date.now();
   load = () => window.location.reload();
   emit();

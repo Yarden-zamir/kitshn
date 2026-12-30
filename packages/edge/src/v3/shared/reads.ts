@@ -135,6 +135,11 @@ export interface InstallationRead {
     readonly program: "cli" | "desktop";
     readonly at: number;
   }[];
+  /**
+   * What an owner can do before kitshn changes over to combined approvals, or null (kernel/identity-move.ts). `stops`:
+   * kitshn waits for that.
+   */
+  readonly approvalsWait: { readonly text: string; readonly stops: boolean } | null;
   /** The address from before a move, and the last call to it. null: there is none, or nobody called since kitshn counts. */
   readonly oldAddress: { readonly host: string; readonly usedAt: number | null } | null;
   /** The copies of kitshn itself (kernel/copies.ts). */

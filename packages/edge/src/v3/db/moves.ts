@@ -102,10 +102,14 @@ export const LEFT_TABLES: readonly string[] = ["tunnel_objects", "worker_storage
 export const META_FATES = {
   pause_mode: "moves",
   "notify_mutes:*": "moves",
+  "notify_quiet_hours:*": "moves",
+  notify_quiet: "never",
   /** "Sign out everybody" also holds after a return: an older login must not work again. */
   signed_out_at: "moves",
   /** Only an "off": an owner wants no app here. */
   oauth_apps: "moves",
+  /** What a person said last: a "no" keeps kitshn from turning combined approvals on by itself. */
+  "identity-stays-off": "moves",
   recovery_key_seen: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets
@@ -167,6 +171,10 @@ export const META_FATES = {
   "site-hook-client:*": "never",
   /** Turning identity on checks the live passkey login, so an owner does it again. */
   "identity-switch": "never",
+  "identity-off-asked": "never",
+  "identity-move": "never",
+  "identity-move-bookmark": "never",
+  "identity-moved": "never",
   "identity-projection-drain": "never",
   "identity-sharing-sync": "never",
   "gateway-review:*": "never",
@@ -216,6 +224,7 @@ export const KV_FATES = {
   join: "never",
   "device-invites": "never",
   push: "never",
+  /** Until 28 December 2026. A kitshn from before it can still hold one row. */
   "issue-push-cooldown": "never",
   "address-takeover": "never",
   /** It names a moment of the one database of an app. */

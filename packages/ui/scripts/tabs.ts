@@ -99,7 +99,8 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
       return route.fulfill({ json: { entries: entries.map((entry) => nameIn(world.live, entry)) } });
     if (pathname === "/api/state" && world.rules)
       return route.fulfill({ status: 403, headers: { "Kitshn-Identity": "on" }, json: {} });
-    if (pathname === "/api/state") return route.fulfill({ json: { ...stateBody(), admin: true } });
+    if (pathname === "/api/state")
+      return route.fulfill({ headers: { "Kitshn-Identity": "off" }, json: { ...stateBody(), admin: true } });
     if (pathname === "/api/asks/ask-1") return route.fulfill({ json: ask });
     if (pathname === "/api/asks/pending") return route.fulfill({ json: { asks: [ask] } });
     if (pathname.startsWith("/api/asks")) return route.fulfill({ json: { asks: [] } });
@@ -282,20 +283,25 @@ const changeRules = async ({ world, send, page }: Tab) => {
 };
 
 const MAP: typeof BOTH = {
-  async "a change of combined approvals never reloads the tab, not even with a newer version"(tab) {
-    const { page, show, deploy, build, loads, pass, prompt } = tab;
+  async "a change of combined approvals reloads the tab once nobody uses it, and never one with a draft"(
+    tab,
+  ) {
+    const { page, build, loads, pass, world, prompt } = tab;
+    const field = await newRoom(page);
     await changeRules(tab);
-    await deploy();
-    await pass(IDLE_MS * 2);
-    await show(false);
-    await pass(IDLE_MS * 2);
-    await show(true);
     await pass(IDLE_MS * 2);
     assert.equal(loads(), 1);
-    assert.ok(await page.getByText("Riffle").first().isVisible());
-    await prompt.click();
-    assert.equal(await build(), "b");
-    assert.equal(await prompt.count(), 0);
+    assert.equal(await field.inputValue(), "Attic");
+    await page.keyboard.press("Escape");
+    await pass(IDLE_MS / 2);
+    assert.equal(loads(), 1);
+    assert.equal(await prompt.count(), 1);
+    // The new page has the new rules.
+    world.rules = false;
+    await pass(IDLE_MS);
+    await prompt.waitFor({ state: "detached" });
+    await build();
+    assert.equal(loads(), 2);
   },
   async "a draft survives the deploy, two idle minutes and a hidden tab, and the tab reloads after it"(tab) {
     const { page, show, deploy, build, loads, pass } = tab;

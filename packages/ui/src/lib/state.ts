@@ -38,6 +38,8 @@ export interface KernelState {
   readonly siteStorageBound?: boolean;
   /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
   readonly canSwitchIdentity?: boolean;
+  /** When kitshn changed over to combined approvals by itself, for a viewer who was here before. */
+  readonly changedOver?: number;
   readonly emptySites?: readonly string[];
   readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
@@ -140,6 +142,8 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: pauseMode is not a pause mode`);
   if (body.returned !== undefined && !RETURNED_STATES.some((state) => state === body.returned))
     throw new Error(`${where}: invalid returned state`);
+  if (body.changedOver !== undefined && typeof body.changedOver !== "number")
+    throw new Error(`${where}: changedOver is not a time`);
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.viewer !== "string") throw new Error(`${where}: viewer is not a Member id`);
   if (typeof body.pendingAsksCount !== "number")

@@ -1,7 +1,14 @@
 // Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
 // ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
-import { isRecord } from "@kitshn/core/client";
-import type { CardId, ConnectedApps, MemberId, StatsOpOutput, StatsWindow } from "@kitshn/core/client";
+import { isQuietHours, isRecord } from "@kitshn/core/client";
+import type {
+  CardId,
+  ConnectedApps,
+  MemberId,
+  QuietHours,
+  StatsOpOutput,
+  StatsWindow,
+} from "@kitshn/core/client";
 import {
   historySearch,
   type ChangeDetail,
@@ -82,6 +89,8 @@ export interface Notification {
 export interface NotificationFeed {
   readonly events: readonly Notification[];
   readonly mutes: Partial<Record<NotificationKind, MuteUntil>>;
+  /** After how many hours the same thing rings again. 0: each time. */
+  readonly quietHours: QuietHours;
 }
 
 export interface PushDevice {
@@ -185,6 +194,7 @@ export interface PanelsSource {
   readonly notifications: () => Promise<NotificationFeed>;
   /** `until: null` ends a mute or snooze. */
   readonly mute: (kind: NotificationKind, until: MuteUntil | null) => Promise<void>;
+  readonly quiet: (hours: QuietHours) => Promise<void>;
   readonly push: () => Promise<PushState>;
   readonly subscribePush: (device: NewPushDevice) => Promise<void>;
   readonly removePush: (id: string) => Promise<void>;
@@ -222,6 +232,10 @@ export interface IdentityStatus {
     readonly machines?: readonly string[];
   }[];
   readonly suspendedWires: number;
+  /** It is off, and kitshn turns it on by itself. */
+  readonly moves: boolean;
+  /** The next try of that, or null. */
+  readonly movesAt: number | null;
   /** What turning it off ends, one sentence each. */
   readonly offEnds: readonly string[];
 }
@@ -389,7 +403,9 @@ export function decodeFeed(body: unknown): NotificationFeed {
   for (const [kind, until] of Object.entries(rawMutes)) {
     if (isKind(kind) && isMuteUntil(until)) mutes[kind] = until;
   }
-  return { events, mutes };
+  const quietHours = isRecord(body) ? body.quietHours : undefined;
+  if (!isQuietHours(quietHours)) throw new Error(`${path}: bad quietHours`);
+  return { events, mutes, quietHours };
 }
 
 export function decodePush(body: unknown): PushState {
@@ -603,6 +619,9 @@ export const httpPanelsSource: PanelsSource = {
   async mute(kind, until) {
     await act("POST", "/api/notifications/mute", { kind, until });
   },
+  quiet: async (hours) => {
+    await act("POST", "/api/notifications/quiet", { hours });
+  },
   push: async () => decodePush(await getJson("/api/push")),
   async subscribePush(device) {
     await act("POST", "/api/push/subscribe", device);
@@ -632,6 +651,8 @@ export const httpPanelsSource: PanelsSource = {
         !["off", "starting", "on"].includes(String(data.state)) ||
         !(data.state === "starting" ? num : orNull(num))(data.readyAt) ||
         !num(data.suspendedWires) ||
+        typeof data.moves !== "boolean" ||
+        !orNull(num)(data.movesAt) ||
         !(Array.isArray(data.offEnds) && data.offEnds.every(str))
       )
         throw new Error("identity.status: bad answer");

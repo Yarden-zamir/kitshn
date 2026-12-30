@@ -45,6 +45,7 @@ async function show(read: Partial<InstallationRead> | Error, runtime: Partial<Ru
                 copies,
                 github: [],
                 oldPrograms: [],
+                approvalsWait: null,
                 oldAddress: null,
                 ...read,
               },

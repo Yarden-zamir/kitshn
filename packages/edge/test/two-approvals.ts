@@ -787,8 +787,8 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     grant: (targetId: string, who: string, more: object = {}) =>
       putWire(sql, { ...plain, id: `${targetId}-${who}`, targetId, who, ...more }),
     /** kitshn restarts, and a message of the machine wakes it. */
-    restart: () => {
-      map = new Integrated(state, settings);
+    restart: (more: Partial<V3Env> = {}) => {
+      map = new Integrated(state, { ...settings, ...more });
       machine = map.machine();
     },
     /** kim owns kitshn instead of the owner. */

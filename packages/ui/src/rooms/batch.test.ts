@@ -410,7 +410,7 @@ describe("Group into Folder", () => {
   /** A store that answers every call and records each batch with its options. */
   function recorder() {
     const batches: { readonly calls: readonly Call[]; readonly options: BatchOptions | undefined }[] = [];
-    const notices: (string | null)[] = [];
+    const notices: unknown[] = [];
     const store: RoomsStore = {
       runBatch: async (calls, options) => {
         batches.push({ calls, options });

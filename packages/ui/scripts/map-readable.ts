@@ -138,7 +138,7 @@ async function shots(browser: Browser, view: ViewName, theme: Theme) {
     await shot("hover");
     await page.mouse.move(0, 0);
   }
-  // Either side of the zoom where names turn into lines, which a phone never does.
+  // Either side of the zoom where names turn into lines.
   for (const zoom of view === "laptop" ? [60, 66, 100] : [45, 65, 100]) {
     await zoomTo(page, zoom);
     await shot(String(zoom));

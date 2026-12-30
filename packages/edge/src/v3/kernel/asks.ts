@@ -257,6 +257,8 @@ const AskSpec = Schema.Struct({
   owner: Schema.optionalKey(Schema.Literal(true)),
   /** No share of the caller covers the call, so one owner decides (`OpBase.asksOwner`). */
   unserved: Schema.optionalKey(Schema.Literal(true)),
+  /** Whose yes counts only with a passkey (`Approvers.provers`). */
+  provers: Schema.optionalKey(Schema.Array(Schema.String)),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
   /** When the login behind `callerPasskey` was made. */

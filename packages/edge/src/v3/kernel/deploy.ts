@@ -1724,7 +1724,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const byOwner = async (requests: DeployRequests) => {
             if (!app) return null;
             const { memberId } = caller;
-            if (waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
+            // An approval from before gives a service no right on its machine, so its first deploy could ask nobody.
+            if (input.driver !== "service" && waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
             const picks = onEdge || direct !== null || askedPlace !== null;
             const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
             if ("refused" in verdict || !verdict.owner) return null;

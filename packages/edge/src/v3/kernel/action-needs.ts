@@ -56,7 +56,7 @@ export function buttonStopped(graph: Graph, card: Card, action: RecipeAction, no
     return null;
   return lostComputer(graph, who, place, card.id, now) === null
     ? `Whoever deployed ${cardTitle(card)} may not run its code there any more. A deploy by somebody who may brings the button back.`
-    : `The machine of ${cardTitle(card)} was connected again. The next deploy asks for it, and then the button works again.`;
+    : `The machine of ${cardTitle(card)} was connected again. The next deploy asks for it while combined approvals are on, and then the button works again.`;
 }
 
 /** What a store gives at each run, whatever it holds by then. */

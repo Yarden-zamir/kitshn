@@ -557,12 +557,13 @@ describe("over the Worker", () => {
           },
         ],
         mutes: {},
+        quietHours: 6,
       },
       "POST /api/notifications/mute": { ok: true, data: { mutes: { machine: "forever" } } },
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
       "POST /op/identity.status": {
         ok: true,
-        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0 },
+        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0, moves: false, movesAt: null },
       },
       "GET /api/plugins": {
         ...pluginsBody,
@@ -690,7 +691,7 @@ describe("over the Worker", () => {
     const http = worker({
       "GET /api/plugins": pluginsBody,
       "GET /api/push": { vapidPublicKey: null, devices: [] },
-      "GET /api/notifications": { events: [], mutes: {} },
+      "GET /api/notifications": { events: [], mutes: {}, quietHours: 6 },
       "POST /api/sessions/sign-out-all": {
         ok: false,
         error: { code: "passkey", message: "Your Wire needs a passkey login." },

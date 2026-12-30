@@ -1408,15 +1408,19 @@ export async function connect(remote: Remote, target: string, local: number | nu
 // ── cp ──────────────────────────────────────────────────────────────────────
 
 type CpEnd =
-  | { readonly kind: "local"; readonly path: string }
+  | { readonly kind: "local"; readonly path: string; readonly typed: string }
   | { readonly kind: "remote"; readonly target: string; readonly path: string };
 
 /** `<machine>:<path>`, or a local path. A one-letter name before `:` is a Windows drive, not a machine. */
 export function cpEnd(arg: string, cwd: string): CpEnd {
   const target = remoteEndpoint(arg);
   if (target !== null) return { kind: "remote", target, path: arg.slice(target.length + 1) || "." };
-  return { kind: "local", path: resolve(cwd, arg) };
+  return { kind: "local", path: resolve(cwd, arg), typed: arg };
 }
+
+/** Whether the path itself says that it is a folder: it ends with `/`, `.` or `..`. */
+const saysFolder = (path: string, windows: boolean) =>
+  (windows ? /(^|[/\\:])\.{0,2}$/ : /(^|\/)\.{0,2}$/).test(path);
 
 /** A path that only Windows reads: it starts with a drive (`C:`) or holds a backslash. */
 export const isWindowsPath = (path: string) => /^[A-Za-z]:/.test(path) || path.includes("\\");
@@ -1560,7 +1564,7 @@ function valueOf<T>(result: PromiseSettledResult<T>): T {
 // The source identifies folders before a receiver starts. Each regular-file endpoint runs once,
 // under its own fresh Pass. Only a successful source exit becomes EOF at the receiver.
 async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: SessionRoute, file: FileCopy) {
-  const { COPY_COMMAND, copyEndpoint } = await import("./send.ts");
+  const { COPY_COMMAND, UNKNOWN_COPY_ROLE, copyEndpoint } = await import("./send.ts");
   /** After a break, kitshn or the machine can be away for a moment too. */
   const passing = async <T>(call: Promise<T>) => {
     try {
@@ -1619,6 +1623,10 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
       if (session.local && !abort.signal.aborted) file.tunnelOnly = true;
       throw error;
     });
+    if (exit.error === UNKNOWN_COPY_ROLE)
+      throw new CliError(
+        `${place.name} runs an older kitshn, which copies a file only into a folder. Update kitshn on it, or end the path with / to name a folder.`,
+      );
     if (exit.code !== 0 || exit.error !== undefined)
       throw new CliError(
         exit.error ?? "The file copy failed. Check that the machine runs a current kitshn daemon.",
@@ -1662,7 +1670,12 @@ async function copyOnce(remote: Remote, source: CpEnd, sink: CpEnd, route: Sessi
     }
     const sinkPlace = await placeOf(sink);
     abort.signal.throwIfAborted();
-    write = run(sinkPlace, [COPY_COMMAND, "write", sink.path, name, binding], data, async (bytes) => {
+    const folder =
+      sink.kind === "local"
+        ? saysFolder(sink.typed, process.platform === "win32")
+        : saysFolder(sink.path, onWindows(sinkPlace!, sink.path));
+    const role = folder ? "write" : "write-to";
+    write = run(sinkPlace, [COPY_COMMAND, role, sink.path, name, binding], data, async (bytes) => {
       awaitingOffset = true;
       await reply.push(bytes);
       reply.end();
@@ -1753,7 +1766,7 @@ const wayOf = (session: Session, route: SessionRoute) =>
 /**
  * `kitshn cp <from> <to>`: copies a verified file, or falls back to tar for a folder or link. Each tar side is one
  * `exec.run` Session. When the side that unpacks ends first, the side that packs stops, and only the code of the side
- * that unpacks counts. Known limit: from one machine to another, the bytes pass through this client; revisit with a
+ * that unpacks counts. A file goes where `cp` puts it, and a folder always goes into the folder `<to>`. Known limit: from one machine to another, the bytes pass through this client; revisit with a
  * direct stream between the two machines if large copies need it.
  */
 export async function cp(remote: Remote, from: string, to: string) {

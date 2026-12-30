@@ -420,7 +420,7 @@ describe("deletes", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
     expect(call).toHaveBeenCalledWith("card.delete", { cardId: "minecraft" });
     await waitFor(() => expect(screen.queryByRole("button", { name: /^minecraft/ })).toBeNull());
-    expect(await screen.findByText("Deleted minecraft. Undo brings it back.")).toBeTruthy();
+    expect(await screen.findByText("Deleted minecraft.")).toBeTruthy();
   });
 
   it("deletes an empty Room through room.delete, and keeps a full Room and Private", async () => {

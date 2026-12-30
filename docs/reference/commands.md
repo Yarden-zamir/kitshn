@@ -583,6 +583,7 @@ kitshn cp <from> <to>
 ~~~text
 kitshn cp ./dist my-box:/srv/app
 kitshn cp my-box:/var/log/app.log .
+kitshn cp notes.txt my-box:/tmp/today.txt
 ~~~
 
 ### `send` (npm and daemon)

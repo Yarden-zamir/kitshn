@@ -220,6 +220,87 @@ describe("a new app that somebody asked for before the start", () => {
   });
 });
 
+describe("a repeated call whose older request ended with the start", () => {
+  const bundle = {
+    file: "compose.yaml",
+    port: null,
+    environment: "production",
+    recipeKey: "app",
+    dump: null,
+    files: { count: 1, digest: "a".repeat(64) },
+    envNames: ["TOKEN"],
+  };
+  const CALLS: Record<string, object> = {
+    "deploy.ensure_card": {
+      cardId: "web",
+      key: "app",
+      driver: "site",
+      hostnames: [],
+      suggest: { room: "Garden" },
+    },
+    "deploy.start": { cardId: "app", hostnames: ["app.example.com"], bundle },
+  };
+  for (const [op, input] of Object.entries(CALLS))
+    scenario(`${op}: finds the one new request, runs after its yes, and may be sent again`, async (f) => {
+      f.unshare();
+      f.grant("garden", "bot", { asks: "owner" });
+      f.grant("shed", "bot", { id: "machine", asks: "owner" });
+      turn(f, false);
+      const key = f.thumbprint;
+      const id = crypto.randomUUID();
+      const send = async () =>
+        (
+          await f.post(
+            "bot",
+            "/op/" + op,
+            JSON.stringify(op === "deploy.start" ? { ...input, key } : input),
+            {
+              "x-kitshn-request-id": id,
+            },
+          )
+        ).json<Answer>();
+      const old = await send();
+      expect(old.askId, JSON.stringify(old)).toBeDefined();
+      expect((await send()).askId).toBe(old.askId);
+      turn(f, true);
+      expect((await send()).askId).toBe(old.askId);
+      // Something that the older request names is another one now.
+      await f.op("owner", "card.set_data", { cardId: "app", name: "Other" });
+      f.grant("garden", "kim", { id: "kims", level: "view" });
+      f.changed();
+      const next = await send();
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(next.askId).not.toBe(old.askId);
+      expect((await send()).askId).toBe(next.askId);
+      const open = () =>
+        f.sql.exec("SELECT id FROM request_parents").toArray().length +
+        f.sql.exec("SELECT id FROM asks WHERE state='pending'").toArray().length;
+      expect(open()).toBe(1);
+      expect(await yes(f, "owner", next.askId)).toMatchObject({ ok: true });
+      const ran = await send();
+      expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
+      const again = await send();
+      expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
+      expect(open()).toBe(1);
+    });
+});
+for (const approved of [false, true])
+  scenario(
+    `another new app of the same Room leaves a request alone${approved ? " that has its yes" : ""}`,
+    async (f) => {
+      f.unshare();
+      f.grant("garden", "bot", { asks: "owner" });
+      turn(f, false);
+      const { askId } = await ensure(f);
+      if (approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
+      f.advance(1000);
+      turn(f, true);
+      const other = await ensure(f, "site", { cardId: "other", key: "other" });
+      expect(other).toMatchObject({ identityRequest: true });
+      if (!approved) expect(await yes(f, "owner", askId)).toMatchObject({ ok: true });
+      expect(await ensure(f)).toMatchObject({ ok: true, data: { created: true } });
+    },
+  );
 describe("a request from before, and a newer push", () => {
   const TWO_FILES = { "index.html": "two" };
   const worker = async (f: Fixture, id: string, files = FILES) =>
@@ -254,13 +335,37 @@ describe("a request from before, and a newer push", () => {
           const second = await next(f);
           const late = await yes(f, "owner", first.askId);
           await f.settle();
-          expect(second.askId).toBeDefined();
-          // As before #1132, the old system keeps an older request for a Site or a Worker.
-          if (what !== "a new app") return;
+          expect(second.askId, JSON.stringify(second)).toBeDefined();
+          // Without the start in between, the old system keeps an older request for a Site or a Worker.
+          if (!start && what !== "a new app") return;
           expect(late.ok).toBe(false);
           expect(f.github.started).toEqual([]);
+          if (!start) return;
+          expect(second).toMatchObject({ identityRequest: true });
+          const page = await (await f.page("owner", first.askId!)).json<{ state: string; newer: string }>();
+          expect(page).toMatchObject({ state: "expired", newer: second.askId });
+          expect(await yes(f, "owner", second.askId)).toMatchObject({ ok: true });
+          await f.settle();
+          expect(f.github.started).toEqual(["2"]);
         },
       );
+  for (const [what, [old, next]] of Object.entries(KINDS))
+    byRun(
+      `${what}: an older run does not end the request of a newer one from before the start`,
+      async (f) => {
+        f.unshare();
+        f.grant("garden", "shop", { asks: "owner" });
+        turn(f, false);
+        const newer = await next(f);
+        turn(f, true);
+        const late = await old(f);
+        expect(late, JSON.stringify(late)).toMatchObject({ ok: false, error: { code: "refused" } });
+        expect(await yes(f, "owner", newer.askId)).toMatchObject({ ok: true });
+        await f.settle();
+        expect(f.github.started).toEqual(["2"]);
+        expect((await next(f)).askId).toBeUndefined();
+      },
+    );
   for (const what of Object.keys(KINDS))
     byRun(`${what}: an older request goes on by itself after the start`, async (f) => {
       f.unshare();
