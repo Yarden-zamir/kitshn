@@ -313,7 +313,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
         sites.inputs.push(input);
         if (sites.wait) await sites.wait;
         if (sites.fails) throw new PluginError("internal", "nft is missing");
-        return { records: [] };
+        return op === "compose.remove" ? { removedRelease: sites.compose } : { records: [] };
       };
       if (sites.real) {
         delete (bridge as Partial<ConnectBridge>).call;

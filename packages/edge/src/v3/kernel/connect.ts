@@ -10,6 +10,7 @@ import {
   machineProjectionMode,
   type Projection,
 } from "./external-projection.ts";
+import { awaitsResume } from "./closed.ts";
 // `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
 // 2. A daemon of protocol 4.8 or later gets `accepted`, then `grants` on accept and after each graph or reconciler
@@ -130,10 +131,12 @@ import {
   EnvNames,
   speaksBundleFiles,
   doorOp,
+  speaksProjectionLease,
   speaksDoors,
   speaksApprovedPorts,
   speaksExactInput,
   speaksScripts,
+  speaksKnownJobs,
   type PolicyView,
   decodeDaemonMessage,
   decodeUpgradeMessage,
@@ -193,7 +196,15 @@ import { sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";
 import { retiredOp } from "../plugins/registry.ts";
-import { endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
+import {
+  NEVER_CAME,
+  OTHER_COMPUTER,
+  endJob,
+  endUnheard,
+  jobEvent,
+  startedJob,
+  UnconfirmedJobRequest,
+} from "./exec.ts";
 import {
   STATS_TIMEOUT_MS,
   applyCardHealth,
@@ -213,6 +224,7 @@ import {
   type Basis,
   preparePass,
   lookEndsAt,
+  sessionOnApprovals,
   revokedJobs,
   type Holds,
   sessionUrls,
@@ -854,6 +866,8 @@ const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
 const jobOf = (short: string): JobKind | undefined =>
   Object.hasOwn(MACHINE_CALL_JOBS, short) ? MACHINE_CALL_JOBS[short] : undefined;
 
+/** What waits for a machine starts after this time at the latest, also when it does not say which Jobs it knows. */
+const SETTLE_MS = 15_000;
 const LOOK_AT_JOB = "Look at that Job before you try again.";
 /** Whoever repeats the command of a release gets its next step, and one that happened already changes nothing. */
 const RELEASE_STEPS: ReadonlySet<string> = new Set([
@@ -965,7 +979,12 @@ export class ConnectBridge {
       caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
     ) => Promise<StoreEnv> = async () => ({ values: {}, secretKeys: [] }),
     /** The machine is online again: on a new connection, or it speaks again on the one that it had. */
-    private readonly cameOnline: (placeId: CardId, connected: boolean) => void = () => {},
+    private readonly cameOnline: (
+      placeId: CardId,
+      connected: boolean,
+      /** The starts that never came to it, or to the computer before it. */
+      missed?: readonly JobId[],
+    ) => void = () => {},
     /** A daemon of the place reported a boot id that kitshn has not heard: its daemon started (a boot or a login). */
     private readonly startedDaemon: (placeId: CardId) => void = () => {},
     /** The event engine, for the `events` push; null pushes none. */
@@ -1000,9 +1019,7 @@ export class ConnectBridge {
   /** Whether Cloudflare confirmed that an address leads to this Worker (`routedScripts`). */
   private leadsHere(sql: SqlStorage): (host: string) => boolean {
     const { edgeScript } = this.config;
-    if (edgeScript === undefined) return () => false;
-    const scripts = routedScripts(sql);
-    return (host) => scripts.get(host) === edgeScript;
+    return (host) => edgeScript !== undefined && routedScript(sql, host) === edgeScript;
   }
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -1460,12 +1477,19 @@ export class ConnectBridge {
   ): Promise<void> {
     const before = placeKey(graph(), attachment.placeId);
     if (before === null) return refuse(socket, "The machine of this place has no key.");
-    const valid = await verifyForHosts(
-      before.publicKey,
-      this.config.hosts,
-      (host) => connectText(host, attachment.placeId, attachment.challenge),
-      answer.signature,
-    );
+    const protocol = answer.protocol ?? "2.0.0";
+    const phase = speaksIdentityProjection(protocol) ? "v3" : "legacy";
+    // Everything that needs time comes first. Once the connection counts, its first message is `accepted`: a daemon
+    // closes a connection that brings anything else before it.
+    const [valid, sshCaPublicKey] = await Promise.all([
+      verifyForHosts(
+        before.publicKey,
+        this.config.hosts,
+        (host) => connectText(host, attachment.placeId, attachment.challenge),
+        answer.signature,
+      ),
+      phase === "v3" ? this.caOf(attachment.placeId) : null,
+    ]);
     // The socket can close, and the key can change, during the check.
     if (socket.readyState !== WebSocket.OPEN) return;
     const now = placeKey(graph(), attachment.placeId);
@@ -1474,10 +1498,9 @@ export class ConnectBridge {
     if (!valid) return refuse(socket, `The answer does not carry a signature of ${before.fingerprint}.`);
     for (const old of this.ctx.getWebSockets(placeTag(attachment.placeId)))
       if (old !== socket) old.close(REPLACED, "A newer connection of this machine replaced it.");
-    const protocol = answer.protocol ?? "2.0.0";
     const accepted: Attachment = {
       ...attachment,
-      phase: speaksIdentityProjection(protocol) ? "v3" : "legacy",
+      phase,
       protocol,
       acceptedAt: Date.now(),
     };
@@ -1485,31 +1508,36 @@ export class ConnectBridge {
     // The daemon drops what it did for its old connection, and the close of that one can come much later, or never.
     const reads = this.leaveOld(attachment.placeId, socket);
     try {
-      await this.welcome(socket, accepted, before.fingerprint, graph);
+      await this.welcome(socket, accepted, before.fingerprint, sshCaPublicKey, graph);
     } finally {
       for (const read of reads) read();
     }
+  }
+
+  /** The CA that the SSH server of a machine trusts. */
+  private caOf(placeId: CardId): Promise<string | null> {
+    return this.sessions.sshCaPublicKey(placeId).catch((caError: unknown) => {
+      console.error("v3 SSH CA not read; exec.ssh stays off for this connection", caError);
+      return null;
+    });
   }
 
   private async welcome(
     socket: WebSocket,
     accepted: Attachment,
     fingerprint: string,
+    sshCaPublicKey: string | null,
     graph: () => Graph,
   ): Promise<void> {
     const attachment = accepted;
-    this.cameOnline(attachment.placeId, true);
-    this.publishConnection(accepted);
     const handshake = { type: "accepted", fingerprint, protocol: V3_PROTOCOL } as const;
-    if (accepted.phase !== "v3" || this.withheld(accepted)) return send(socket, handshake);
-    const sshCaPublicKey = await this.sessions
-      .sshCaPublicKey(attachment.placeId)
-      .catch((caError: unknown) => {
-        console.error("v3 SSH CA not read; exec.ssh stays off for this connection", caError);
-        return null;
-      });
-    if (socket.readyState !== WebSocket.OPEN) return;
-    if (this.withheld(accepted)) return send(socket, handshake);
+    if (accepted.phase !== "v3" || this.withheld(accepted)) {
+      send(socket, handshake);
+      this.publishConnection(accepted);
+      // A v3 daemon counts once it reported itself (`usable`).
+      if (accepted.phase !== "v3") this.cameOnline(attachment.placeId, true);
+      return;
+    }
     const current = graph();
     const place = current.cards.get(attachment.placeId);
     const zone = this.config.zone ?? "";
@@ -1519,6 +1547,7 @@ export class ConnectBridge {
       ...(zone === "" ? {} : { zone }),
       ...(sshCaPublicKey === null ? {} : { sshCaPublicKey }),
     });
+    this.publishConnection(accepted);
     await this.pushTo(socket, current, Date.now());
     // The daemon can go during the push. `message` never throws, so a closed socket ends the answer here.
     if (socket.readyState !== WebSocket.OPEN) return;
@@ -1644,9 +1673,15 @@ export class ConnectBridge {
           ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
         };
         keep(socket, { ...nextBase, plugins: fitAttachment(message.plugins) });
-        this.booted(attachment.placeId, message.bootId, message.installation);
+        const moved = this.booted(attachment.placeId, message.bootId, message.installation);
         if (message.jobs !== undefined && attachment.acceptedAt !== undefined)
           this.endForgotten(attachment.placeId, new Set(message.jobs.map(String)), attachment.acceptedAt);
+        if (attachment.version === null)
+          this.ctx.waitUntil(
+            this.usable(socket, attachment, moved).catch((error: unknown) => {
+              console.error(`v3 what waited for ${attachment.placeId} did not start`, error);
+            }),
+          );
         if (attachment.version === null && speaksCopies(attachment.protocol ?? ""))
           this.copies.connected(attachment.placeId, message.installation);
         // The `place` sets follow the report; a change is a change of the map, so every tab reloads its Members.
@@ -1886,18 +1921,18 @@ export class ConnectBridge {
    * (`installation`) no Job of the place runs, and its apps wait for a deploy. A daemon that names no installation says
    * nothing about it: it can be an older one on the same computer.
    */
-  private booted(placeId: CardId, bootId: string | undefined, installation: string | undefined) {
-    if (bootId === undefined) return;
+  private booted(placeId: CardId, bootId: string | undefined, installation: string | undefined): boolean {
+    if (bootId === undefined) return false;
     const sql = this.ctx.storage.sql;
     const before = store.getMeta(sql, bootKey(placeId));
-    if (before === bootId) return;
+    if (before === bootId) return false;
     store.putMeta(sql, bootKey(placeId), bootId);
     this.startedDaemon(placeId);
     const moved =
       installation !== undefined &&
       (store.getMeta(sql, installationKey(placeId)) ?? FIRST_INSTALLATION) !== installation;
     if (moved) store.putMeta(sql, installationKey(placeId), installation);
-    if (before === null && !moved) return;
+    if (before === null && !moved) return false;
     const now = Date.now();
     const lost = sql
       .exec<{ id: string; kind: string }>(
@@ -1911,6 +1946,71 @@ export class ConnectBridge {
       if (job.kind === "session" && job.summary === SERVICE_PUBLISH_OP) this.jobDone(job);
     if (lost.length > 0) this.publish(lost.map(jobEvent));
     if (moved && markMissing(sql, placeId, now)) this.mapChanged();
+    return moved;
+  }
+
+  /** When this kernel started. A start from before it has nobody who waits for its answer. */
+  private readonly since = Date.now();
+
+  /**
+   * The machine reported itself on a new connection, so what waited for it starts now. First it says what became of the
+   * starts that nobody confirmed, or a run would wait for one of them. `moved`: it is another computer, which cannot
+   * know what the one before did.
+   */
+  private async usable(socket: WebSocket, { placeId, protocol, acceptedAt }: Attachment, moved: boolean) {
+    const { sql } = this.ctx.storage;
+    const open = this.openStarts(placeId, acceptedAt ?? 0);
+    // Later connections of this computer do not say that it is another one, so these end now.
+    let missed: readonly JobId[] = [];
+    if (moved) {
+      const ended = open.flatMap((id) => endUnheard(sql, id, OTHER_COMPUTER, Date.now()) ?? []);
+      this.publish(ended.map(jobEvent));
+      missed = ended.map(({ id }) => id as JobId);
+    } else if (open.length > 0 && speaksKnownJobs(protocol ?? ""))
+      missed = await this.settleStarts(placeId, open);
+    if (socket.readyState === WebSocket.OPEN || missed.length > 0) this.cameOnline(placeId, true, missed);
+  }
+
+  /** The Jobs of a machine whose start has no answer, and gets none by itself. A Pass brings its own answer. */
+  private openStarts(placeId: CardId, acceptedAt: number): JobId[] {
+    const { sql } = this.ctx.storage;
+    return sql
+      .exec<{ id: string }>(
+        `SELECT id FROM jobs WHERE place_id = ? AND state = 'queued' AND kind IN ('exec.run','action')
+         AND NOT EXISTS (SELECT 1 FROM passes WHERE job_id = jobs.id)`,
+        placeId,
+      )
+      .toArray()
+      .flatMap(({ id }) => {
+        const job = store.getJob(sql, id);
+        const progress = isRecord(job?.progress) ? job.progress : {};
+        const lost = progress["unconfirmed"] === true || (job?.createdAt ?? Infinity) < this.since;
+        return job !== null && lost && job.createdAt < acceptedAt && progress["sessions"] === undefined
+          ? [id as JobId]
+          : [];
+      });
+  }
+
+  /** A machine that knows a Job started it, and reports its end by itself. One that it does not know never ran. */
+  private async settleStarts(placeId: CardId, jobIds: readonly JobId[]): Promise<readonly JobId[]> {
+    const { sql } = this.ctx.storage;
+    try {
+      const said = await this.request(placeId, (id) => ({ type: "jobs-known", id, jobIds }), {
+        timeoutMs: SETTLE_MS,
+      });
+      if (!Array.isArray(said)) return [];
+      const known = new Set(said);
+      const now = Date.now();
+      const settled = jobIds.flatMap(
+        (id) => (known.has(id) ? startedJob(sql, id) : endUnheard(sql, id, NEVER_CAME, now)) ?? [],
+      );
+      this.publish(settled.map(jobEvent));
+      return settled.flatMap(({ id, state }) => (state === "lost" ? [id as JobId] : []));
+    } catch (error) {
+      // They stay open, and the next connection asks again.
+      console.warn(`v3 open starts of ${placeId} not settled`, error);
+      return [];
+    }
   }
 
   private mapChanged() {
@@ -2648,7 +2748,9 @@ export class ConnectBridge {
     // Retain the first boundary even if it lies beyond this lease. Pending dispatch and
     // revocation work cannot be acknowledged from RAM after hibernation. Gateway routes
     // have their own kernel deadlines and require a full application on every renewal.
-    let next = permissionChanges(graph, now, Infinity)[0] ?? Infinity;
+    let next = projection
+      ? projection.nextEnd(now)
+      : (permissionChanges(graph, now, Infinity)[0] ?? Infinity);
     for (const table of current.tables)
       for (const grant of table.clientGrants?.grants ?? [])
         if (grant.endsAt !== null) next = Math.min(next, grant.endsAt);
@@ -2665,9 +2767,20 @@ export class ConnectBridge {
     const clipped = requiresObservation && deadline < now + LEASE_MS - KEEPALIVE_MS / 2;
     if (clipped && access && !access.pending) access.refresh(now, true);
     const awaitingEvidence = access?.pending && (clipped || !access.current(now));
+    // What several people approved can end by itself: an approver loses the right, the login that asked ends, or somebody
+    // takes it back. No fingerprint shows that, so a machine with such a thing open gets the whole policy each time.
+    const onApprovals =
+      projection !== undefined &&
+      (doors.some(({ cardId }) => {
+        const card = graph.cards.get(cardId);
+        return card !== undefined && ownerPlace(card) === placeId;
+      }) ||
+        exposures.some((exposure) => exposure.approved !== undefined && exposure.placeId === placeId) ||
+        sessionOnApprovals(sql, placeId) ||
+        awaitsResume(sql) !== null);
     if (
-      projection ||
-      graph !== loadGraph(sql) ||
+      onApprovals ||
+      (!projection && graph !== loadGraph(sql)) ||
       dispatch.length ||
       current.revoked === null ||
       current.revoked.length ||
@@ -2680,8 +2793,9 @@ export class ConnectBridge {
     const base = { ...attachment, revision, expiresAt };
     const extended = {
       ...base,
-      // The drain and schema triggers invalidate every outstanding legacy lease.
-      policyEpoch: projection ? undefined : policyEpoch(sql),
+      // The triggers of the drain, the switch and the schema renew it, so no lease outlives the kind of its policy.
+      policyEpoch:
+        projection && !speaksProjectionLease(attachment.protocol ?? "") ? undefined : policyEpoch(sql),
       policyConfig: this.policyConfig(),
       observeAccess: !!this.machineAccess?.observing && !!teamDomain,
       accessEvidence,
@@ -2764,6 +2878,13 @@ export class ConnectBridge {
                 .compileOffline(compile)
                 .map((trigger) => ({ ...trigger, until: Math.min(trigger.until ?? deadline, deadline) }))
             : compile(graph);
+      // These end with the lease, so a machine that has some gets them again with its whole policy.
+      const a = projection && triggers.length > 0 ? attachmentOf(socket) : null;
+      if (a)
+        socket.serializeAttachment({
+          ...a,
+          nextTransitionAt: Math.min(a.nextTransitionAt ?? deadline, deadline),
+        });
       await this.pushOnce(
         socket,
         { subscribed, triggers },
@@ -3945,27 +4066,31 @@ const accessRows = perPolicyEpoch(readAccessRows);
  * reconciler writes a route before its record, and only a record with the proxy on, in the zone of the route, leads to
  * it. An object that Cloudflare does not have any more (`gone`) proves nothing. A page Worker needs no record.
  */
-const routedScripts = perPolicyEpoch((sql): ReadonlyMap<string, string> => {
+const scriptsKnown = perPolicyEpoch(() => new Map<string, string | null>());
+function routedScript(sql: SqlStorage, host: string): string | null {
+  const known = scriptsKnown(sql);
+  const before = known.get(host);
+  if (before !== undefined) return before;
   const rows = sql
-    .exec<{ kind: string; host: string; script: string | null; zone: string | null; proxied: number | null }>(
-      `SELECT kind, lower(key) AS host,
+    .exec<{ kind: string; script: string | null; zone: string | null; proxied: number | null }>(
+      `SELECT kind,
          json_extract(applied, CASE kind WHEN 'page_worker' THEN '$.body.service' ELSE '$.body.script' END) AS script,
          json_extract(applied, '$.body.zoneId') AS zone, json_extract(applied, '$.body.proxied') AS proxied
-       FROM cf_objects WHERE kind IN ('worker_route', 'page_worker', 'dns') AND applied IS NOT NULL
+       FROM cf_objects WHERE kind IN ('worker_route', 'page_worker', 'dns') AND key=? AND applied IS NOT NULL
          AND CASE WHEN json_valid(error) THEN json_extract(error, '$.gone') END IS NOT 1`,
+      host,
     )
     .toArray();
-  const records = new Map(
-    rows.flatMap(({ kind, host, zone, proxied }) => (kind === "dns" && proxied === 1 ? [[host, zone]] : [])),
-  );
-  return new Map(
-    rows.flatMap(({ kind, host, script, zone }) =>
-      script !== null && (kind === "page_worker" || (kind === "worker_route" && records.get(host) === zone))
-        ? [[host, script]]
-        : [],
-    ),
-  );
-});
+  const record = rows.find(({ kind, proxied }) => kind === "dns" && proxied === 1);
+  const script =
+    rows.findLast(
+      (row) =>
+        row.script !== null &&
+        (row.kind === "page_worker" || (row.kind === "worker_route" && record?.zone === row.zone)),
+    )?.script ?? null;
+  known.set(host, script);
+  return script;
+}
 
 /** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
 export function cardAccess(
@@ -4085,10 +4210,12 @@ function reachOf(
     const machineId = machinePlace(card);
     if (machineId === null) {
       if (workloadDriver(card) !== "site") continue;
-      const address = cardHostnames(card).find(
-        (host) => rules.leadsHere(host) && rules.claimed.get(host) === card.id,
-      );
-      const level = address === undefined ? null : levelOn(card);
+      // The address costs reads, so only a Site that the machine reaches asks for it.
+      const level = levelOn(card);
+      const address =
+        level === null
+          ? undefined
+          : cardHostnames(card).find((host) => rules.claimed.get(host) === card.id && rules.leadsHere(host));
       if (address !== undefined && level !== null)
         peers.push({
           cardId: card.id,
