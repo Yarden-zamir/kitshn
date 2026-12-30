@@ -1,6 +1,5 @@
 // What the login of the map changes for a request and for a read, beside `v3-map-login`.
 import { describe, expect } from "vitest";
-import { getAsk } from "../src/v3/db/store.ts";
 import { accessToken } from "./access.ts";
 import { manifestOf } from "./site.ts";
 import { type Answer, FILES, type Fixture, kimVerifies, origin, scenario } from "./two-approvals.ts";
@@ -101,6 +100,10 @@ scenario("who asked for a read before can ask for another one of the same kind",
   f.advance(1000);
   f.flags.enabled = true;
   f.changed();
-  const other = await f.op("bot", "jobs.list", { cardId: "api" });
-  expect(getAsk(f.sql, other.askId as never), JSON.stringify(other)).toMatchObject({ approver: "jo" });
+  const other = () => f.op("bot", "jobs.list", { cardId: "api" });
+  const { askId } = await other();
+  expect(kinds(f, askId)).toEqual(["approval"]);
+  expect(await other()).toMatchObject({ ok: false, askId });
+  expect(await f.approve("jo", askId)).toEqual({ accepted: true });
+  expect(await other()).toMatchObject({ ok: true });
 });

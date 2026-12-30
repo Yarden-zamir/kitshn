@@ -586,7 +586,7 @@ function Work({
             icon="lock"
             tone={after ? "warning" : "stone"}
             name="Combined approvals are off"
-            text="They were on. Turn them on again in Settings."
+            text="They were on. Settings says how they come on again."
             now={props.now}
             {...(after && { action: button("Settings", "combined approvals", props.onOpenSettings) })}
           />
@@ -627,7 +627,7 @@ function GoodToKnow({ copy, returned, now, onOpenCopies, onOpenSettings }: PartP
             icon="lock"
             tone="stone"
             name="Combined approvals are off"
-            text={`If you used them, turn them on again in Settings${waits ? " after Resume" : ""}.`}
+            text={"If you used them, Settings says how they come on again."}
             now={now}
             {...(!waits && {
               action: (

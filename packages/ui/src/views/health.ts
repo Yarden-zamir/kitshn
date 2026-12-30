@@ -135,6 +135,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   edge_plugin_off: "Edge plugin off",
   daemon_legacy: "Old daemon",
   client_old: "Old command line",
+  approvals_wait: "New approvals",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -213,6 +214,7 @@ export interface HealthInput extends Pick<
   readonly github?: InstallationRead["github"] | null;
   /** Who still calls with an old program. null for anyone but an owner in person. */
   readonly oldPrograms?: InstallationRead["oldPrograms"] | null;
+  readonly approvalsWait?: InstallationRead["approvalsWait"];
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -1183,10 +1185,31 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
       fix: {
         kind: "link",
         label: "Download",
-        href: "https://github.com/Yarden-zamir/kitshn/releases/tag/edge",
+        href: "https://github.com/Yarden-zamir/kitshn/releases/latest",
       },
     });
   });
+
+/** What to do before kitshn changes over by itself. */
+const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
+  approvalsWait
+    ? [
+        issue({
+          id: "approvals:wait",
+          kind: "approvals_wait",
+          when: "later",
+          icon: "key",
+          name: "New approvals",
+          text: `${approvalsWait.stops ? "kitshn waits with a change." : "kitshn changes over soon."} ${approvalsWait.text}`,
+          detail: approvalsWait.stops
+            ? "Everything works as before until then. kitshn tries again each day."
+            : "kitshn does not wait for this. But if that passkey fails later, only the installer can turn the new approvals off.",
+          facts: [],
+          cardId: null,
+          fix: { kind: "settings" },
+        }),
+      ]
+    : [];
 
 /** The way back after a loss is missing. Nobody notices that today. */
 function copyIssues({ copies, now }: HealthInput): Issue[] {
@@ -1288,6 +1311,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...missedFiles(input),
     ...copyIssues(input),
     ...programIssues(input),
+    ...moveIssues(input),
     ...containmentIssues(input),
   ];
   return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];

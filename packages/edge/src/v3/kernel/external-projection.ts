@@ -134,8 +134,14 @@ function activationTime(value: string) {
 }
 
 /** Start only after deploying the send gate to every writer and retiring unleased
- * installations. Keep this local fence out of backups. A retry preserves its deadline. */
-export function beginProjectionDrain(sql: SqlStorage, now: number, unleasedRetired: boolean) {
+ * installations. Keep this local fence out of backups. A retry preserves its deadline. `waits`: 0 where no machine ever
+ * had rules. */
+export function beginProjectionDrain(
+  sql: SqlStorage,
+  now: number,
+  unleasedRetired: boolean,
+  waits = DRAIN_MS,
+) {
   if (
     unleasedRetired !== true ||
     !Number.isSafeInteger(now) ||
@@ -143,7 +149,7 @@ export function beginProjectionDrain(sql: SqlStorage, now: number, unleasedRetir
     !Number.isSafeInteger(now + DRAIN_MS)
   )
     throw new Error("Cannot drain machine policies");
-  return activationTime(putMetaIfAbsent(sql, DRAIN, String(now + DRAIN_MS)));
+  return activationTime(putMetaIfAbsent(sql, DRAIN, String(now + waits)));
 }
 
 /** Require this inside the activation transaction and before accepting extended writes. */
