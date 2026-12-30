@@ -61,10 +61,10 @@ it("runs only a few at once, those that somebody sees, and shows the picture of 
   // The next ones take the places of those that went out of sight, and the rest stays for whoever scrolls back.
   seenOnly(4, 8);
   await wait();
-  expect(running().toSorted()).toEqual([2, 3, 4, 5, 6, 7]);
+  expect(running()).toEqual([2, 3, 4, 5, 6, 7]);
   // Whoever stays there needs no memory for the others.
   await wait(10_000);
-  expect(running().toSorted()).toEqual([4, 5, 6, 7]);
+  expect(running()).toEqual([4, 5, 6, 7]);
 });
 
 it("loads nothing for somebody who scrolls past", async () => {

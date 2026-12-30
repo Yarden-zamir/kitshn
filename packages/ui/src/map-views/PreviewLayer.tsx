@@ -26,9 +26,11 @@ export function PreviewLayer({
   readonly over: Element;
 }) {
   const known = new Map(cards.map((card) => [card.id, card]));
+  // A card has one place, the last that the view says.
+  const placed = new Map(previews.map((each) => [each.cardId, each]));
   return createPortal(
     <div className="preview-layer" aria-hidden="true">
-      {previews.map(({ cardId, at, within = at }) => {
+      {[...placed.values()].map(({ cardId, at, within = at }) => {
         const card = known.get(cardId);
         const page = facts.pages[cardId];
         if (!card?.preview || !page) return null;

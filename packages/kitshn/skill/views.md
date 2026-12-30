@@ -167,9 +167,9 @@ A view can show the website behind a card, as the Map does on a large tile:
 2. Where `preview` of the card is not null, put an empty element with `data-preview="<its ID>"` at the place for it. `view.js` tells kitshn where that is, also while the page scrolls.
 
 ```js
-if (card.preview) {
+if (one.preview) {
   const place = document.createElement("div");
-  place.dataset.preview = card.id;
+  place.dataset.preview = one.id;
   place.style.height = "150px";
   item.append(place);
 }
