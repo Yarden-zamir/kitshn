@@ -89,7 +89,7 @@ async function open(browser: Browser, view: ViewName, theme: Theme, options: Ope
       theme,
       options.layout ?? "",
       JSON.stringify({
-        roomsView: "map",
+        roomsViews: { "screen-demo": "map" },
         knowsViews: true,
         ...(options.overviewBelow === undefined ? {} : { overviewBelow: options.overviewBelow }),
       }),

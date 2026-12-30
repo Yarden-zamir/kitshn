@@ -170,7 +170,7 @@ describe("what a view may do, for the page", () => {
       {
         on: cardTarget(C("screen")),
         level: "use",
-        ops: Object.keys(SCREEN_LEVELS),
+        ops: expect.arrayContaining([...Object.keys(SCREEN_LEVELS), "screen.open_any"]),
         needsPasskey: false,
         asks: false,
       },

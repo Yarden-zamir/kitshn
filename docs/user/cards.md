@@ -169,7 +169,7 @@ Another Screen shows the same Rooms and cards with places and views of its own, 
 Share the card of a Screen with your agent, at **Use**. Then it can open a card, a request or an address on the page that you used last:
 
 ```sh
-kitshn op screen.open '{"screen":"<screen card>","open":{"cardId":"<card>"}}'
+kitshn op screen.open '{"cardId":"<screen card>","open":{"cardId":"<card>"}}'
 ```
 
 - The page says who opened it. **Pause** stops them in this tab.
@@ -177,7 +177,7 @@ kitshn op screen.open '{"screen":"<screen card>","open":{"cardId":"<card>"}}'
 - The share editor proposes to ask you first. Under **Who**, choose the agent to change that.
 - Without an open page nothing happens, and the agent reads why.
 - An agent of nobody, a machine or a repository needs **Control** and `screen.open_any`. That also reaches every page of a Screen, such as the display in the kitchen: `"on":"all"`.
-- An event can do it too: `run: { op: "screen.open", input: { screen, open: { cardId } } }`. See [events](events.md).
+- An event can do it too: `run: { op: "screen.open", input: { cardId: "<screen card>", open: { cardId: "<card>" } } }`. See [events](events.md).
 
 The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, set the share of the Map to **Use**. Then nobody can move or delete a card from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only.
 

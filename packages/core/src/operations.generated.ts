@@ -2227,7 +2227,7 @@ export type AdapterOperations = {
   };
   readonly "screen.open": {
     readonly input: {
-      readonly screen: string;
+      readonly cardId: string;
       readonly open:
         | { readonly cardId: string }
         | { readonly memberId: string }
@@ -2244,7 +2244,7 @@ export type AdapterOperations = {
   };
   readonly "screen.open_any": {
     readonly input: {
-      readonly screen: string;
+      readonly cardId: string;
       readonly on: { readonly person: string } | "all";
       readonly open:
         | { readonly cardId: string }
@@ -2264,7 +2264,7 @@ export type AdapterOperations = {
     };
   };
   readonly "screen.search": {
-    readonly input: { readonly screen: string; readonly text: string };
+    readonly input: { readonly cardId: string; readonly text: string };
     readonly output: {
       readonly device?: "phone" | "tablet" | "computer" | "display";
       readonly inFront?: boolean;
@@ -2273,7 +2273,7 @@ export type AdapterOperations = {
     };
   };
   readonly "screen.select": {
-    readonly input: { readonly screen: string; readonly cardIds: globalThis.ReadonlyArray<string> };
+    readonly input: { readonly cardId: string; readonly cardIds: globalThis.ReadonlyArray<string> };
     readonly output: {
       readonly device?: "phone" | "tablet" | "computer" | "display";
       readonly inFront?: boolean;

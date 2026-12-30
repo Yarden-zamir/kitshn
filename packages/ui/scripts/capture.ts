@@ -750,7 +750,10 @@ try {
         await context.addInitScript((value) => {
           if (window !== window.top) return;
           localStorage.setItem("kitshn-theme", value);
-          localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ roomsView: "map", knowsViews: true }));
+          localStorage.setItem(
+            "kitshn.ui.prefs",
+            JSON.stringify({ roomsViews: { "screen-demo": "map" }, knowsViews: true }),
+          );
         }, theme);
         const stayingHere = await offline(context);
         const page = await context.newPage();

@@ -7066,9 +7066,16 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "device",
       "proxy",
       "clipboard",
+      "screen",
       "actions",
       "copies",
       "backup",
+    ]);
+    expect(byName.get("screen")?.ops).toEqual([
+      { name: "screen.open", level: "use", mode: "call" },
+      { name: "screen.open_any", level: "control", mode: "call" },
+      { name: "screen.select", level: "use", mode: "call" },
+      { name: "screen.search", level: "use", mode: "call" },
     ]);
     expect(byName.get("identity")?.ops).toEqual([
       { name: "identity.status", level: "view", mode: "call" },

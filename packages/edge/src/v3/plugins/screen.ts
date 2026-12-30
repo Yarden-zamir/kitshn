@@ -157,8 +157,8 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
 
   const onScreen = (level: "use" | "control") => ({
     level,
-    requires: ({ screen }: { readonly screen: CardId }): readonly Need[] => [
-      { ...cardTarget(screen), level },
+    requires: ({ cardId }: { readonly cardId: CardId }): readonly Need[] => [
+      { ...cardTarget(cardId), level },
     ],
   });
   const mine = { read: "rule", ownPage: true, reachesPage: true, after: READS, ...onScreen("use") } as const;
@@ -169,13 +169,13 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
       open: callOp({
         ...mine,
         description:
-          "Open something in front of your person: a card, a Member, a request (askId), the History, or the address of a card. It reaches the page of kitshn that they used last and that shows this Screen. The answer says which kind of device that was, and whether it opened or waits for a press there. If they have no page open, it is refused, and nothing waits.",
-        input: Schema.Struct({ screen: CardIdSchema, open: Thing }),
+          "Open something in front of your person: a card, a Member, a request (askId), the History, or the address of a card. It reaches the page of kitshn that they used last and that shows this Screen (cardId). The answer says which kind of device that was, and whether it opened or waits for a press there. If they have no page open, it is refused, and nothing waits.",
+        input: Schema.Struct({ cardId: CardIdSchema, open: Thing }),
         output: Answer,
         ask: { text: "open {open}[ on the Screen {card}]" },
-        shows: { screen: TARGET, open: opens },
-        beforeAsk: ({ screen, open }, memberId) => checkOwn(memberId, screen, { open }),
-        run: (context, { screen, open }) => own(context, screen, { open }, "screen.open"),
+        shows: { cardId: TARGET, open: opens },
+        beforeAsk: ({ cardId, open }, memberId) => checkOwn(memberId, cardId, { open }),
+        run: (context, { cardId, open }) => own(context, cardId, { open }, "screen.open"),
       }),
       open_any: callOp({
         read: "rule",
@@ -185,7 +185,7 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
         description:
           "The same as screen.open for somebody else: on the page that this person used last, or on every page that shows this Screen now, such as a kitchen display.",
         input: Schema.Struct({
-          screen: CardIdSchema,
+          cardId: CardIdSchema,
           on: Schema.Union([Schema.Struct({ person: MemberIdSchema }), Schema.Literal("all")]),
           open: Thing,
         }),
@@ -194,14 +194,14 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
         }),
         ask: { text: "open {open}[ on the Screen {card}] for {on}" },
         shows: {
-          screen: TARGET,
+          cardId: TARGET,
           open: opens,
           on: decides("In front of", (on: "all" | { readonly person: string }, _input: unknown, names) =>
             on === "all" ? said`everybody who has this Screen open` : names.member(on.person),
           ),
         },
-        beforeAsk: ({ screen, open }, memberId) => check(memberId, screen, { open }),
-        async run(context, { screen, on, open }) {
+        beforeAsk: ({ cardId: screen, open }, memberId) => check(memberId, screen, { open }),
+        async run(context, { cardId: screen, on, open }) {
           const { memberId } = context.caller;
           check(memberId, screen, { open });
           const people = on === "all" ? on : config.personOf(on.person);
@@ -225,31 +225,32 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
         description:
           "Select cards on the page of your person, as screen.open opens something. An empty list selects nothing.",
         input: Schema.Struct({
-          screen: CardIdSchema,
+          cardId: CardIdSchema,
           cardIds: Schema.Array(CardIdSchema).check(Schema.isMaxLength(200)),
         }),
         output: Answer,
         ask: { text: "select {cardIds}[ on the Screen {card}]" },
         shows: {
-          screen: TARGET,
+          cardId: TARGET,
           cardIds: decides(
             "Selects",
             (ids: readonly string[], _input: unknown, names) => said`${ids.map((id) => names.card(id))}`,
           ),
         },
-        beforeAsk: ({ screen, cardIds }, memberId) => checkOwn(memberId, screen, { select: cardIds }),
-        run: (context, { screen, cardIds }) => own(context, screen, { select: cardIds }, "screen.select"),
+        beforeAsk: ({ cardId: screen, cardIds }, memberId) => checkOwn(memberId, screen, { select: cardIds }),
+        run: (context, { cardId: screen, cardIds }) =>
+          own(context, screen, { select: cardIds }, "screen.select"),
       }),
       search: callOp({
         ...mine,
         description:
           "Put a text into the search of the page of your person, as screen.open opens something. An empty text clears it.",
-        input: Schema.Struct({ screen: CardIdSchema, text: Schema.String.check(Schema.isMaxLength(200)) }),
+        input: Schema.Struct({ cardId: CardIdSchema, text: Schema.String.check(Schema.isMaxLength(200)) }),
         output: Answer,
         ask: { text: "search for {text}[ on the Screen {card}]" },
-        shows: { screen: TARGET, text: decides("Searches for") },
-        beforeAsk: ({ screen, text }, memberId) => checkOwn(memberId, screen, { search: text }),
-        run: (context, { screen, text }) => own(context, screen, { search: text }, "screen.search"),
+        shows: { cardId: TARGET, text: decides("Searches for") },
+        beforeAsk: ({ cardId: screen, text }, memberId) => checkOwn(memberId, screen, { search: text }),
+        run: (context, { cardId: screen, text }) => own(context, screen, { search: text }, "screen.search"),
       }),
     },
   };

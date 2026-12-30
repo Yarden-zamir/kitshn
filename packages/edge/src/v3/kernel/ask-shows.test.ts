@@ -246,6 +246,8 @@ describe("the page of a request", () => {
         "github.set_check_run.text",
         "place.update.jobIds[]",
         "proxy.configure.proxy.headers{}.value",
+        "screen.open.open.askId",
+        "screen.open_any.open.askId",
         "secrets.delete.cardId",
         "secrets.read.cardId",
         "secrets.set.cardId",

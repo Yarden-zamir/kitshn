@@ -7,7 +7,7 @@ import { putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { type Fixture, scenario } from "./two-approvals.ts";
 
 const SCREEN = "wall" as CardId;
-const open = { screen: SCREEN, open: { cardId: "site" } };
+const open = { cardId: SCREEN, open: { cardId: "site" } };
 interface Opened {
   readonly ok: boolean;
   readonly data: {
@@ -115,7 +115,7 @@ describe("a call from outside", () => {
     await pageOf(f, "owner", { screen: "another" });
     await no("no page shows this Screen now");
     await no("No card nope", { ...open, open: { cardId: "nope" } });
-    await no("is no Screen", { ...open, screen: "site" });
+    await no("is no Screen", { ...open, cardId: "site" });
     f.sql.exec("DELETE FROM member_edges WHERE member_id='bot'");
     await no("belongs to nobody");
     await no("Call screen.open_any");
@@ -157,7 +157,7 @@ describe("a call from outside", () => {
         wires: [{ who: "bot", targetId: SCREEN, ops: ["screen.open"] }],
       });
       // The question is for this call alone. Another operation of the same agent still has no page to ask at.
-      expect(await call(f, "screen.select", { screen: SCREEN, cardIds: ["site"] })).toMatchObject({
+      expect(await call(f, "screen.select", { cardId: SCREEN, cardIds: ["site"] })).toMatchObject({
         ok: false,
       });
     },
@@ -230,8 +230,8 @@ describe("a call from outside", () => {
   scenario("selects and searches on that page too", async (f) => {
     agent(f);
     const got = await pageOf(f, "owner");
-    await call(f, "screen.select", { screen: SCREEN, cardIds: ["site", "app"] });
-    await call(f, "screen.search", { screen: SCREEN, text: "shop" });
+    await call(f, "screen.select", { cardId: SCREEN, cardIds: ["site", "app"] });
+    await call(f, "screen.search", { cardId: SCREEN, text: "shop" });
     expect(got.map(({ does }) => does)).toEqual([{ select: ["site", "app"] }, { search: "shop" }]);
   });
 
