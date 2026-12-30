@@ -8044,7 +8044,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (outcome.events.some(({ event }) => event.type !== "ask.used") ||
         (tracks(name, { registry }) && !unchanged(outcome.result.data)) ||
         (name.startsWith("release.") && name !== "release.upload" && !registry.ops.get(name)?.op.read) ||
-        (isEventOpName(name) && !eventOps[name].read && !keepsLease(name, input, outcome.result.data)))
+        recipeCapabilityDropped ||
+        (isEventOpName(name) &&
+          !eventOps[name].read &&
+          !outcome.idle &&
+          !keepsLease(name, input, outcome.result.data)))
     ) {
       if (startsDeliveries(name, outcome.result.data) || recipeCapabilityDropped) this.deliveriesDue();
       // End takes the address of a local port away as well.
