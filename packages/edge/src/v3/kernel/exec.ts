@@ -99,7 +99,7 @@ import { executionContext, neverStarted, runOfJob, type Broadcast } from "./even
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
-import { identitySwitchedOn } from "./identity-switch.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import { limitedShare } from "./limited-share.ts";
 import { notifyTargets } from "./parity.ts";
 import { unattendedGraph } from "./unattended.ts";

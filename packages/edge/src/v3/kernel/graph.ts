@@ -3,6 +3,7 @@ import {
   isRecord,
   AT_PAGE,
   AT_PAGE_NAME,
+  KITSHN_ROOM_ID,
   EVERYONE_MEMBER_ID,
   principalOf,
   VERIFIERS,
@@ -30,6 +31,7 @@ import { ACCESS_WINDOW_MS, type WireRequirement } from "@kitshn/core/client";
 import { sampleSql, storageKey } from "../db/cost.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import { awaitsResume, closedRows, ownersLeft } from "./closed.ts";
 
 export const toRoom = (row: store.Room): Room => ({
@@ -319,31 +321,42 @@ export function namedGraph(
   return named;
 }
 
-/** Whether these conditions are only about the person themselves: they verify, and nobody else has to say yes. */
-export const onlyVerifies = (rows: readonly WireRequirement[]) =>
-  rows.every((row) => row.kind === "verification");
+/**
+ * Whether this Wire opens the reads of a person without its proof: full control of the top Room that waits for nothing but the
+ * passkey of its holder. A Wire of one right, or of something below the top Room, opens none.
+ */
+export const opensReads = (
+  wire: Pick<Wire, "targetId" | "level" | "ops">,
+  conditions: readonly WireRequirement[],
+) =>
+  wire.targetId === KITSHN_ROOM_ID &&
+  wire.level === "control" &&
+  wire.ops === null &&
+  conditions.every((row) => row.kind === "verification");
 const readings = new WeakMap<Graph, Graph>();
 /**
- * The graph for a read of a person that changes nothing (`access/reads-without-proof`): also with a share whose only
- * condition is their own passkey, whatever its window. A call that does something asks for that passkey, and never comes here.
+ * The graph for a read of a person that changes nothing (`access/reads-without-proof`): also with the Wires of `opensReads`
+ * that only combined approvals can enforce. While those are off, such a Wire gives nothing, and this is the same graph. A call
+ * that does something asks for the passkey, and never comes here.
  */
-export function readingGraph(graph: Graph): Graph {
-  const known = readings.get(graph);
-  if (known) return known;
-  const more = [...reviewGraph(graph).wires.values()].filter(
-    ({ id }) => !graph.wires.has(id) && onlyVerifies(combinedRequirements(graph, id) ?? []),
-  );
-  const reading =
-    more.length === 0
-      ? graph
-      : buildGraph({
-          rooms: [...graph.rooms.values()],
-          cards: [...graph.cards.values()],
-          members: [...graph.members.values()],
-          wires: [...graph.wires.values(), ...more],
-        });
-  readings.set(graph, reading);
-  return reading;
+export function readingGraph(sql: SqlStorage, graph: Graph): Graph {
+  let reading = readings.get(graph);
+  if (!reading) {
+    const more = [...reviewGraph(graph).wires.values()].filter(
+      (wire) => !graph.wires.has(wire.id) && opensReads(wire, combinedRequirements(graph, wire.id) ?? []),
+    );
+    reading =
+      more.length === 0
+        ? graph
+        : buildGraph({
+            rooms: [...graph.rooms.values()],
+            cards: [...graph.cards.values()],
+            members: [...graph.members.values()],
+            wires: [...graph.wires.values(), ...more],
+          });
+    readings.set(graph, reading);
+  }
+  return reading === graph || identitySwitchedOn(sql) ? reading : graph;
 }
 
 /**

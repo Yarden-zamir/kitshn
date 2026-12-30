@@ -14,6 +14,7 @@ import { updateGate, UpdateNow } from "../rooms/CardWaits.tsx";
 import { CardChip } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { MenuButton } from "../viewers/MenuButton.tsx";
+import { NOT_ALL_SHOWN } from "./advice.ts";
 import { kindLabel, rulesHiding, type Issue, type Takeover } from "./health.ts";
 import { Responsible } from "./Responsible.tsx";
 import { IssueAction, whoFixes, type FixProps, type IssuePage, type Opened } from "./IssueAction.tsx";
@@ -69,7 +70,7 @@ export function HealthView(props: HealthViewProps) {
           {!snapshot.admin && (
             <span className="muted view-note">
               {isOwner(graph, snapshot.viewer, props.now)
-                ? "Your share needs an approval of somebody else, so not all machines and Cloudflare show here."
+                ? NOT_ALL_SHOWN
                 : "Only owners see all machines and Cloudflare."}
             </span>
           )}

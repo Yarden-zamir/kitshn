@@ -552,6 +552,29 @@ describe("Copies", () => {
 });
 
 describe("panel menu", () => {
+  it("tells an owner whose share needs an approval why Machines and Plugins stay closed, and reads neither", async () => {
+    const read = vi.fn(() => Promise.reject(new Error("refused")));
+    renderApp((source) => ({
+      ...source,
+      panels: { ...source.panels, machines: read, plugins: read },
+      load: async () => {
+        const all = await source.load();
+        const asks = all.graph.members.find(({ id }) => id !== all.viewer)!.id;
+        const wires = all.graph.wires.map((wire) => (wire.targetId === "kitshn" ? { ...wire, asks } : wire));
+        return { ...all, admin: false, graph: { ...all.graph, wires } };
+      },
+    }));
+    await screen.findByRole("region", { name: "Room Games" });
+    for (const name of ["Machines", "Plugins"]) {
+      await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+      await userEvent.click(screen.getByRole("menuitem", { name }));
+      const panel = screen.getByRole("dialog", { name });
+      expect(within(panel).getByText(/^Your share asks for more than your own passkey/)).toBeTruthy();
+      expect(within(panel).queryByRole("button", { name: "Retry" })).toBeNull();
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("hides the panels of an owner and Sign out everywhere from a viewer who is no owner", async () => {
     renderApp((source) => ({
       ...source,

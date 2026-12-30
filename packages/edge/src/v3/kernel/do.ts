@@ -58,13 +58,13 @@ import { invalidate, transport, type IdentityBindings } from "../identity/transp
 import { audiencesFor, isFor } from "../requests/history-index.ts";
 import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 import { severalState, SiteAction } from "./site-actions.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import {
   completeIdentitySwitch,
   offByInstaller,
   identityPlugin,
   identitySwitchDue,
   type IdentitySwitchSource,
-  identitySwitchedOn,
 } from "./identity-switch.ts";
 import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
@@ -2972,7 +2972,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     const member = store.leafIdOf(sql, "person", email);
     const owner =
-      member !== null && holdsTopRoom(readingGraph(loadGraph(sql)), member as MemberId, READ_MAP, Date.now());
+      member !== null &&
+      holdsTopRoom(readingGraph(sql, loadGraph(sql)), member as MemberId, READ_MAP, Date.now());
     return error(403, "refused", (owner && detail) || refusalSentence({ reason: "passkey-unconfirmed" }));
   }
 
@@ -7340,13 +7341,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path === STATE_PATH || placesTiles || checkIds) {
       if (!canReadState(graph, memberId))
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
-      if (checkIds) return this.storeChecks(sql, readingGraph(graph), memberId, now, checkIds);
+      if (checkIds) return this.storeChecks(sql, readingGraph(sql, graph), memberId, now, checkIds);
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return this.mapResponse(sql, readingGraph(graph), memberId, now);
+        return this.mapResponse(sql, readingGraph(sql, graph), memberId, now);
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
-      return this.putLayout(request, readingGraph(graph), caller, now);
+      return this.putLayout(request, readingGraph(sql, graph), caller, now);
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
@@ -7398,7 +7399,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       );
     }
     // What a page of a person only reads. Their passkey stands before a change, and each of those is a call of its own.
-    const reads = request.method === "GET" && verifier === "person" ? readingGraph(graph) : graph;
+    const reads = request.method === "GET" && verifier === "person" ? readingGraph(sql, graph) : graph;
     if (path === PLUGINS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");
       // A person who reads the whole map reads its plugins as `/api/state` and `/api/machines` do: on the plain login,

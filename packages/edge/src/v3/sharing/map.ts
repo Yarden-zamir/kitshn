@@ -21,7 +21,7 @@ import {
 } from "@kitshn/core";
 import { type identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { visibleDescendants } from "../kernel/descendants.ts";
-import { graphEntities, onlyVerifies } from "../kernel/graph.ts";
+import { graphEntities, opensReads } from "../kernel/graph.ts";
 import { shownMembers } from "../kernel/shown-members.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "../kernel/state.ts";
 
@@ -63,16 +63,20 @@ export function reviewGraphs(input: ReturnType<typeof policyInput>, defaultAgeMs
   return { projection, display: buildGraph({ ...entities, wires }), wires, details };
 }
 
-// Passive reads carry no action proof. A Wire that somebody else has to approve describes reach but cannot
-// confer whole-map access, control of a target, key visibility or route diagnostics. One that only asks for the passkey of the
-// person themselves does, as without combined approvals (`access/reads-without-proof`): each call asks for it then.
+// Passive reads carry no action proof. Conditional Wires describe reach but cannot
+// confer whole-map access, control of a target, key visibility or route diagnostics. The one exception is the Wire of
+// `opensReads`, as without combined approvals (`access/reads-without-proof`): each call still asks for its passkey.
 export function policyMap(snapshot: Snapshot, member: MemberId, now: number, input = policyInput(snapshot)) {
   const { wires: sources, ...entities } = input;
   const { projection, display, wires, details } = reviewGraphs(input, snapshot.trust.defaultAgeMs);
-  const alone = new Set(
-    sources.filter((wire) => onlyVerifies(normalizeWireRequirements(wire))).map(({ id }) => id),
+  const opens = new Set(
+    sources
+      .filter(
+        (wire) => projection.unconditional(wire.id) || opensReads(wire, normalizeWireRequirements(wire)),
+      )
+      .map(({ id }) => id),
   );
-  const authority = buildGraph({ ...entities, wires: wires.filter(({ id }) => alone.has(id)) });
+  const authority = buildGraph({ ...entities, wires: wires.filter(({ id }) => opens.has(id)) });
   const admin = holdsTopRoom(authority, member, READ_MAP, now);
   const seen = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority);
   const visible = { ...seen, members: shownMembers(authority, seen.members, member, now, display) };

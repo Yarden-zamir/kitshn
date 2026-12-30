@@ -361,17 +361,18 @@ function sshIssues({ graph, liveMachines }: HealthInput): Issue[] {
       text: `SSH waits for one command${one ? "" : " on each of them"}.`,
       detail: "Each machine trusts an SSH key of its own.",
       advice: {
-        steps:
-          first.anywhere === null
-            ? [
-                "Run this in an administrator PowerShell on the machine.",
-                "The entry goes within a minute after it.",
-              ]
-            : [
-                "Run the first command of each machine on any computer with kitshn.",
-                "If it asks for a password, run the second one in a terminal of the machine, as root or as a user with sudo.",
-                "The entry goes within a minute after it.",
-              ],
+        steps: waiting.every(({ anywhere }) => anywhere === null)
+          ? [
+              `Run this in an administrator PowerShell on ${one ? "the machine" : "each machine"}.`,
+              "The entry goes within a minute after it.",
+            ]
+          : [
+              `Run the first command${one ? "" : " of each machine"} on any computer with kitshn.`,
+              "If it says that a password is required, run the second one in a terminal of the machine, as root or as a user with sudo.",
+              waiting.some(({ anywhere }) => anywhere === null)
+                ? "Windows has one command only, for an administrator PowerShell on that machine. The entry goes within a minute after the last one."
+                : "The entry goes within a minute after it.",
+            ],
         command: {
           text: first.anywhere ?? first.there,
           needs: null,

@@ -5,8 +5,10 @@ import { isOwner, type MemberId, type WireRequirement } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { deleteWire, getRoom, putWire } from "../src/v3/db/store.ts";
+import { deleteWire, getRoom, putMeta, putWire } from "../src/v3/db/store.ts";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
+import { seenTargets } from "../src/v3/kernel/state.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { type Fixture, approval, fixture } from "./two-approvals.ts";
 
@@ -21,12 +23,13 @@ const again = (f: Fixture, requirements: readonly WireRequirement[]) => {
   deleteWire(f.sql, "admin");
   f.share(requirements, { id: "owns", who: "owner", targetId: "kitshn" });
 };
+const TIMED = "with a time of its own for the passkey";
 /** Each shape that the share of an owner with a passkey can have. */
 const PASSKEY: Readonly<Record<string, (f: Fixture) => void>> = {
   "from before combined approvals": (f) =>
     putWire(f.sql, { ...top, id: "admin", who: "owner", needsPasskey: true, asks: null }),
   "saved again since": (f) => again(f, [verifies(null)]),
-  "with a time of its own for the passkey": (f) => again(f, [verifies(300_000)]),
+  [TIMED]: (f) => again(f, [verifies(300_000)]),
 };
 interface State {
   readonly admin: boolean;
@@ -39,6 +42,7 @@ const inside = (on: boolean, share: (f: Fixture) => void, body: (f: Fixture) => 
   runInDurableObject((env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
     const f = await fixture(state);
     f.flags.enabled = on;
+    if (!on) putMeta(f.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "off" }));
     // Somebody else keeps kitshn, so that the share of the owner can be any.
     putWire(f.sql, { ...top, id: "kim-top", who: "kim", needsPasskey: false, asks: null });
     share(f);
@@ -55,13 +59,27 @@ describe.each([
   ["with combined approvals", true],
   ["without combined approvals", false],
 ])("%s", (_name, on) => {
-  it.each(Object.keys(PASSKEY))("an owner whose passkey share is %s reads what an owner reads", (shape) =>
+  // Without combined approvals nobody enforces a time of its own, so that share gives nothing, as their switch says.
+  const SHAPES = Object.keys(PASSKEY).filter((shape) => on || shape !== TIMED);
+  it.runIf(!on)("a share that only combined approvals can enforce opens nothing", () =>
+    inside(on, PASSKEY[TIMED]!, async (f) => {
+      const mine = await map(f, "owner");
+      expect([mine.admin, mine.cards]).toEqual([false, []]);
+      expect(new Set((await pages(f, "owner")).map(([, status]) => status))).toEqual(new Set([403]));
+      expect(seenTargets(f.sql, "owner" as MemberId, Date.now()).cards).toEqual([]);
+    }),
+  );
+
+  it.each(SHAPES)("an owner whose passkey share is %s reads what an owner reads", (shape) =>
     inside(on, PASSKEY[shape]!, async (f) => {
       const [mine, kims] = [await map(f, "owner"), await map(f, "kim")];
       expect(mine.admin).toBe(true);
       for (const part of ["members", "wires", "cards"] as const)
         expect(mine[part].map(({ id }) => id)).toEqual(kims[part].map(({ id }) => id));
       expect(await pages(f, "owner")).toEqual(PAGES.map((path) => [path, 200]));
+      expect(seenTargets(f.sql, "owner" as MemberId, Date.now())).toEqual(
+        seenTargets(f.sql, "kim" as MemberId, Date.now()),
+      );
     }),
   );
 
@@ -117,4 +135,20 @@ describe.each([
         expect(isOwner(reviewGraph(loadGraph(f.sql)), "jo" as MemberId, Date.now())).toBe(false);
       },
     ));
+
+  it.runIf(on)("a passkey share of one right on everything, or of one Room, opens no read of an owner", () =>
+    inside(
+      on,
+      (f) => {
+        f.share([verifies(null)], { id: "one-right", who: "jo", targetId: "kitshn", ops: ["state.read"] });
+        f.share([verifies(300_000)], { id: "one-room", who: "jo", targetId: "garden" });
+      },
+      async (f) => {
+        const jos = await map(f, "jo");
+        expect(jos.admin).toBe(false);
+        expect(jos.wires.map(({ id }) => id)).not.toContain("kim-top");
+        expect(new Set((await pages(f, "jo")).map(([, status]) => status))).toEqual(new Set([403]));
+      },
+    ),
+  );
 });

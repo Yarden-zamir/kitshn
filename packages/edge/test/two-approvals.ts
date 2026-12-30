@@ -91,7 +91,7 @@ async function unmarked(sql: SqlStorage, who: string, path: string, response: Re
   const others = [...text.matchAll(/([\w-]{1,40})@marked\.example|\b(owner|jo|kim)@example\.com/g)].filter(
     ([, name, login]) => (name ?? login) !== who,
   );
-  if (others.length > 0 && !readsAddresses(readingGraph(loadGraph(sql)), who as MemberId, Date.now()))
+  if (others.length > 0 && !readsAddresses(readingGraph(sql, loadGraph(sql)), who as MemberId, Date.now()))
     throw new Error(
       `${who} reads an address in ${path}: ${text.slice(Math.max(0, others[0]!.index - 160), others[0]!.index + 40)}`,
     );

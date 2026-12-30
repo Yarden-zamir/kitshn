@@ -32,7 +32,7 @@ import { loadGraph } from "./graph.ts";
 import { syncSchedules } from "./schedules.ts";
 import { copySealKey } from "./secrets.ts";
 import { open, seal, storeKey } from "../plugins/stores.ts";
-import { identitySwitchedOn } from "./identity-switch.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import { PLAN_JSON } from "./release-store.ts";
 
 /**

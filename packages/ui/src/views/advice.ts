@@ -55,6 +55,10 @@ export function command(
     : null;
 }
 
+/** For an owner whose share does not open the pages of an owner by itself (`access/reads-without-proof`). */
+export const NOT_ALL_SHOWN =
+  "Your share asks for more than your own passkey, so not all machines and Cloudflare show here.";
+
 export interface AdviceReader {
   readonly graph: Graph;
   readonly snapshot: Pick<RoomsSnapshot, "viewer" | "admin" | "liveMachines">;

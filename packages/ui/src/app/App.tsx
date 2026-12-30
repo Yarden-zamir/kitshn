@@ -195,6 +195,7 @@ import { SiteTime } from "../rooms/SiteTime.tsx";
 import { activeOf, isActive } from "../viewers/active-site.ts";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { issueMutesFor } from "../views/health.ts";
+import { NOT_ALL_SHOWN } from "../views/advice.ts";
 import { HealthView } from "../views/HealthView.tsx";
 import { useEnvChecks } from "../rooms/use-env-checks.ts";
 import type { IssuePage } from "../views/IssueAction.tsx";
@@ -1960,7 +1961,12 @@ export function App({
             {panel === "backups" && (
               <BackupsPanel source={source.panels} graph={ready} nav={entityNav} onClose={closePanel} />
             )}
-            {panel === "machines" && (
+            {panel !== null && PANELS[panel].owner && !snapshot.admin && (
+              <OverlayPanel heading={PANELS[panel].label} onClose={closePanel}>
+                <p className="muted">{NOT_ALL_SHOWN}</p>
+              </OverlayPanel>
+            )}
+            {panel === "machines" && snapshot.admin && (
               <MachinesPanel
                 source={source.panels}
                 onAdd={() => setJoining("new")}
@@ -2004,7 +2010,9 @@ export function App({
                 onClose={closePanel}
               />
             )}
-            {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
+            {panel === "plugins" && snapshot.admin && (
+              <PluginsPanel source={source.panels} onClose={closePanel} />
+            )}
             {panel === "settings" && (
               <SettingsPanel
                 rooms={{

@@ -130,6 +130,20 @@ it("lists every machine whose SSH waits for its command in one place, each with 
   expect(ssh({ attic: live({ sshAgain: again }) })).toMatchObject([
     { cardId: "attic", text: "SSH waits for one command." },
   ]);
+  const steps = (machines: Record<string, PlaceLive>) => ssh(machines)[0]!.advice.steps.join(" ");
+  const windows = live({ sshAgain: { windows: true } });
+  // `sudo -n` never asks: it says that a password is required.
+  expect(steps({ attic: live({ sshAgain: again }) })).toMatch(
+    /^Run the first command on .* says that a password is required, (?!.*Windows)/,
+  );
+  expect(steps({ attic: windows })).toMatch(/^Run this in an administrator PowerShell on the machine\./);
+  expect(steps({ attic: windows, studio: windows })).toMatch(/PowerShell on each machine\./);
+  // The order of the machines changes nothing.
+  for (const mixed of [
+    { attic: windows, studio: live({ sshAgain: again }) },
+    { attic: live({ sshAgain: again }), studio: windows },
+  ])
+    expect(steps(mixed)).toMatch(/^Run the first command of each machine on .*Windows has one command only/);
   const [both, ...more] = ssh({
     attic: live({ sshAgain: again }),
     studio: live({ sshAgain: { windows: true } }),
