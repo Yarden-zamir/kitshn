@@ -1,4 +1,5 @@
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,3 +26,26 @@ it.skipIf(process.platform === "win32")(
     expect(await isServed(`${socket}.left`)).toBe(false);
   },
 );
+
+it.each([
+  ["goes on after a request that failed", {}, 0, "still here"],
+  [
+    "ends while an update waits for its confirmation, so the version before comes back",
+    { state: "pending" },
+    1,
+    "",
+  ],
+])("%s", (_, marker, code, said) => {
+  const folder = mkdtempSync(join(tmpdir(), "kitshn-boot-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  // Nobody can run the version before here, so the end is an ordinary one.
+  const update = { jobId: 0, from: "v1", to: "v2", previous: "", deadline: 0, starts: 0, ...marker };
+  writeFileSync(join(folder, "update.json"), JSON.stringify(update));
+  const daemon = `import { exitLog } from ${JSON.stringify(join(import.meta.dirname, "boot.ts"))};
+    exitLog("win32", ${JSON.stringify(folder)}, "v2", () => {});
+    void Promise.reject(new Error("one request failed"));
+    setTimeout(() => console.log("still here"), 50);`;
+  const { status, stdout } = spawnSync(process.execPath, ["-e", daemon], { encoding: "utf8" });
+  expect([status, stdout.trim()]).toEqual([code, said]);
+  expect(readFileSync(join(folder, "daemon.log"), "utf8")).toContain("one request failed");
+});
