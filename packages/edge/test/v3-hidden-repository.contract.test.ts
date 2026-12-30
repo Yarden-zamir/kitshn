@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { UNSEEN_RECIPIENT } from "@kitshn/core/client";
 import { expect, it } from "vitest";
 import { access } from "../../kitshn/src/v3/access-cli.ts";

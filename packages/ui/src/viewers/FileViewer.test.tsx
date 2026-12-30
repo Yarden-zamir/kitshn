@@ -1,7 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { DropPaused, type SitePage } from "../rooms/drop/deploy.ts";
+import type { DropResult } from "../rooms/drop/types.ts";
+import type { RequestView } from "@kitshn/core/client";
+import { watchMapRequests } from "../lib/map-requests.ts";
 import { FileViewer } from "./FileViewer.tsx";
 
 const setup = (
@@ -72,6 +75,25 @@ it("links the request of a new version, and goes on only through its check", asy
   await screen.findByText("PUBLISHED");
   expect(onUpload).toHaveBeenCalledTimes(1);
   expect(check).toHaveBeenCalledTimes(1);
+});
+
+it.each(["ready", "denied"])("goes on by itself once its request is %s", async (state) => {
+  const watcher = watchMapRequests("lee", vi.fn(), vi.fn());
+  onTestFinished(() => watcher.close());
+  const check = vi.fn(async (): Promise<DropResult> => ({ cardIds: [] }));
+  const { user, file } = setup(
+    vi.fn().mockRejectedValue(new DropPaused("Waiting for approval.", [], check, "one")),
+  );
+  await user.upload(file, html("Falafel"));
+  await user.click(await publish());
+  await screen.findByRole("button", { name: "Check approval" });
+  const view = { id: "one", op: "release.deploy", caller: "lee", state, expiresAt: Date.now() + 60_000 };
+  await act(async () => watcher.update([{ ...view, state: "pending", rows: [] } as unknown as RequestView]));
+  expect(check).not.toHaveBeenCalled();
+  await act(async () => watcher.update([view as unknown as RequestView]));
+  if (state === "ready") await screen.findByText("PUBLISHED");
+  else await screen.findByText(/ended without all approvals/);
+  expect(check).toHaveBeenCalledTimes(state === "ready" ? 1 : 0);
 });
 
 it("keeps the last choice, and shows why a file cannot be a page", async () => {

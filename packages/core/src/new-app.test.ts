@@ -6,7 +6,6 @@ import { M } from "./testkit.ts";
 const names = {
   card: (id: string) => said`${id}`,
   room: (id: string) => said`${id}`,
-  spends: () => false,
   onMachine: () => false,
   // Nobody may see kim.
   member: (id: string) => said`${id === "kim" ? id : id.toUpperCase()}`,
