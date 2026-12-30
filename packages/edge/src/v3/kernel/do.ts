@@ -723,6 +723,12 @@ const needsHandOver = (card: store.Card, active = activeConfigOf(card) ?? {}) =>
   (machinePlace(card) === null && siteIndexes(active).length > 0);
 /** The deliveries of `op` handlers that one drain runs at most; the alarm runs the rest. */
 const OP_RUNS_PER_DRAIN = 25;
+interface GitHubTurn {
+  /** Something was due. */
+  readonly told: boolean;
+  /** It changed more than the time when GitHub hears the next thing, so the alarm needs a whole plan. */
+  readonly more: boolean;
+}
 /** Whether an op that succeeded may have made a delivery due now: a publish that wrote one, a replay, a Resume. */
 const startsDeliveries = (name: string, data: unknown) =>
   name === "events.publish"
@@ -1301,7 +1307,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
-  private gitHubTurn: Promise<boolean> = Promise.resolve(false);
+  private gitHubTurn: Promise<GitHubTurn> = Promise.resolve({ told: false, more: false });
   private readonly gitHubTokens: Tokens = new Map();
   /** What runs printed, until GitHub has it. */
   private readonly printed = new Map<string, Printed>();
@@ -2104,7 +2110,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Shows each Job of a run that changed, and pushes each delivery that ended to its subscriber (`deliveryPush`). */
   private notifyEnded(tell = true): void {
     if (tell && (this.checkDue() ?? Infinity) <= Date.now())
-      this.ctx.waitUntil(this.tellGitHub().then(() => this.scheduleAlarm(null)));
+      this.ctx.waitUntil(
+        this.tellGitHub().then(({ more }) =>
+          more ? this.scheduleAlarm(null) : this.planBy(this.checkDue()),
+        ),
+      );
     const jobs = [...new Set(this.eventsOnce?.takeJobs() ?? [])];
     if (jobs.length > 0)
       this.publish(jobs.flatMap((id) => store.getJob(this.ctx.storage.sql, id) ?? []).map(jobEvent));
@@ -2117,18 +2127,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.returned !== null || this.githubApp() === null ? null : nextCheck(this.ctx.storage.sql);
   }
 
-  /** Tells GitHub how the runs go, one turn at a time. It never throws. false: nothing was due. */
-  private tellGitHub(): Promise<boolean> {
+  /**
+   * Tells GitHub how the runs go, one turn at a time. It never throws.
+   */
+  private tellGitHub(): Promise<GitHubTurn> {
     this.gitHubTurn = this.gitHubTurn
       .then(async () => {
         const app = this.githubApp();
-        if (app === null || (this.checkDue() ?? Infinity) > Date.now()) return false;
+        if (app === null || (this.checkDue() ?? Infinity) > Date.now()) return { told: false, more: false };
         const { sql } = this.ctx.storage;
         const tokens = this.gitHubTokens;
         const engine = this.events();
         const holds = await this.requestHolds(engine.restsAtGitHub());
         /** The next run of its queue or of its tag can start. */
         let room = false;
+        /** A run ended here because nobody may run it any more. */
+        let ended = false;
         const attemptOf = (run: string) => ({
           deliveryId: run,
           attempt: engine.delivery(run)?.row.attempt ?? 0,
@@ -2161,7 +2175,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           printed: this.printed,
           wrote: (rows) => engine.count(Date.now(), rows),
           deliveries: {
-            keep: (run) => engine.keepWorkflow(unattendedGraph(sql), attemptOf(run), Date.now(), holds),
+            keep: (run) => {
+              const kept = engine.keepWorkflow(unattendedGraph(sql), attemptOf(run), Date.now(), holds);
+              ended ||= !kept;
+              return kept;
+            },
             end: (run, state, error, built) => {
               engine.endWorkflow(run, state, error, Date.now(), built);
               room = true;
@@ -2179,11 +2197,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
         this.notifyEnded(false);
         if (room) this.deliveriesDue();
-        return true;
+        // Its own rows can reach the daily limit, and then what waits needs an alarm at midnight.
+        return { told: true, more: room || ended || engine.budgetSpent(Date.now()) };
       })
       .catch((error: unknown) => {
         console.error("v3 GitHub not told of the runs", error);
-        return false;
+        return { told: false, more: true };
       });
     return this.gitHubTurn;
   }
@@ -8198,7 +8217,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         recipeCapabilityDropped ||
         (isEventOpName(name) &&
           !eventOps[name].read &&
-          !outcome.idle &&
+          outcome.due === undefined &&
           !keepsLease(name, input, outcome.result.data)))
     ) {
       if (startsDeliveries(name, outcome.result.data) || recipeCapabilityDropped) this.deliveriesDue();
@@ -8211,7 +8230,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (reconcile) this.reconcileAgain = true;
       // The reconciler runs only in the alarm, so two runs never interleave their Cloudflare calls.
       await this.scheduleAlarm(reconcile ? Date.now() : null);
-    }
+    } else await this.planBy(outcome.due ?? null);
     if (name === "machine.join" && outcome.result.ok) {
       // The Access service token propagates while the user copies and runs the join command. It comes last: nothing that
       // the change ends, such as a Session of a lost computer, waits for Cloudflare.
@@ -8720,6 +8739,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
+   * For work that made only one time due, or none (null). Each alarm plans everything again at its end, so one that comes
+   * by then covers it, and nothing has to be read. A time that passed covers nothing: that alarm runs now, and can have
+   * made its plan already. When it is not sure, it plans before it waits for anything, as `scheduleAlarm` does.
+   */
+  private async planBy(due: number | null): Promise<void> {
+    if (due === null) return;
+    if (this.alarmBy > Date.now() && this.alarmBy <= due) {
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm !== null && alarm <= due) return;
+    }
+    await this.scheduleAlarm(null);
+  }
+
+  /**
    * `late` stands for a deadline that the last run already served in vain: it waits a retry time, so it cannot spin. One
    * that passed after that run began had no try yet, so the alarm comes now. After a restart nobody knows the last run,
    * and one alarm at once finds out.
@@ -9084,7 +9117,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       if (
         (this.checkDue() ?? Infinity) <= now &&
-        (await this.tellGitHub()) &&
+        (await this.tellGitHub()).told &&
         (await this.wakeAgain(owed, now))
       )
         return;

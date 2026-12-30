@@ -790,6 +790,7 @@ export async function fixture(
   };
   return {
     as,
+    kernel: () => map,
     sql,
     onPage,
     connect,
