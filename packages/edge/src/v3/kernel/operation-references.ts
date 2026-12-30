@@ -125,7 +125,8 @@ export type Asker = Pick<
   Caller,
   "memberId" | "preview" | "oidcRepoId" | "oidcPr" | "oidcEvent" | "oidcHeadRef" | "oidcRunId"
 >;
-export function projectIdentity(caller: Asker): Identity {
+/** A yes to a new app is about the app, so a newer run of its workflow uses it too. Else a busy repository never gets one. */
+export function projectIdentity(caller: Asker, op?: string): Identity {
   const { memberId, preview, oidcRepoId, oidcPr, oidcEvent, oidcHeadRef, oidcRunId } = caller;
   return {
     memberId,
@@ -135,7 +136,7 @@ export function projectIdentity(caller: Asker): Identity {
     ...(oidcPr !== undefined ? { oidcPr } : {}),
     ...(oidcEvent !== undefined ? { oidcEvent } : {}),
     ...(oidcHeadRef !== undefined ? { oidcHeadRef } : {}),
-    ...(oidcRunId !== undefined ? { oidcRunId } : {}),
+    ...(oidcRunId !== undefined && op !== "deploy.ensure_card" ? { oidcRunId } : {}),
   };
 }
 

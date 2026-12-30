@@ -604,7 +604,7 @@ type Asking = Asker &
 /** Whether combined approvals keep an open request of exactly this call. They answer it, whatever changed since. */
 export function severalWaits(hooks: OperationRequest, caller: Asking, call: SeveralCall): boolean {
   const { sessions: s, login } = hooks;
-  const identity = projectIdentity(caller);
+  const identity = projectIdentity(caller, call.op);
   if (!hooks.enabled() || !currentIdentity(s.sql, identity)) return false;
   return requestAdapter(s, operationKernel(hooks), { identity, login }).waits({
     op: call.op,
@@ -729,7 +729,7 @@ function describeToCaller(
   const lines = [...(call.lines ?? []), ...reviewedFor(call.oneTimeReview?.(), reads)];
   const said = { ...call, lines, ...(facts && { found: facts }) };
   const spec = describeAsk(s.sql, graph, everybodyReads(caller), said, readers, op, now, finished);
-  const identity = projectIdentity(caller);
+  const identity = projectIdentity(caller, call.op);
   const known = hooks.enabled() && currentIdentity(s.sql, identity);
   const adapter = known && requestAdapter(s, operationKernel(hooks), { identity, login });
   tell(spec, adapter ? adapter.open({ op, argsHash: call.hash }) : null);
@@ -905,7 +905,7 @@ export function gateSeveral(
   const newApp = deploys?.newApp ?? call.asked;
   const lent = deploys?.lent ?? call.lent;
   const project = (finished?: Graph, titles?: Titles): Projection => ({
-    identity: projectIdentity(caller),
+    identity: projectIdentity(caller, op),
     ...(caller.asItself && { asItself: true as const }),
     review: {
       op,
@@ -1050,6 +1050,10 @@ export function gateSeveral(
     canonicalJson(spec.command ?? null) === canonicalJson(projection.review.spec.command ?? null) &&
     (COMPARES_MAP.has(op) || saysOnPage(spec) === saysOnPage(project(undefined, spec.titles).review.spec));
   if (!same) return again();
+  // A yes starts the newest run that asks for exactly this.
+  const { run: earlier } = operationReference(sql, id)!;
+  if (op === MAKES_APP && asks && earlier && newerRun(asks, earlier))
+    changeReference(sql, id, "json_set(projection,'$.run',json(?))", JSON.stringify(run));
   // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
   for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
   // So does one from before combined approvals.
@@ -1307,7 +1311,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
      */
     made(caller: Asking, call: Pick<SeveralCall, "op" | "hash" | "requirements">): object | null {
       const { sql } = sessions;
-      const identity = projectIdentity(caller);
+      const identity = projectIdentity(caller, call.op);
       if (!hooks.enabled() || !currentIdentity(sql, identity)) return null;
       const needs = call.requirements.filter((need) => !isEnrollment(need));
       if (needs.length > 0 && requests().readers(caller.memberId, needs, sessions.now()) === null)
