@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { copiedRows } from "./copy.ts";
 import { VISITOR_PAGE_HEADER } from "../src/v3/shared/visitor-page.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
