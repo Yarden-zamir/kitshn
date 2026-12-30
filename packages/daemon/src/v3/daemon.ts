@@ -1088,7 +1088,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // start; a change sends `status` again.
   let facts: Facts | null = null;
   const probeFactsNow = async () => {
-    const next = await probeFacts(runner);
+    const next = await probeFacts(runner).catch((error: unknown) => {
+      log(`the facts of this machine stay as they are: ${errorText(error)}`);
+      return facts;
+    });
+    if (next === null) return;
     const changed = facts === null || next.docker !== facts.docker || next.gpu !== facts.gpu;
     facts = next;
     if (changed) current?.refreshStatus();

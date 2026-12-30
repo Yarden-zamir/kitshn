@@ -1,4 +1,4 @@
-/* Reconciled tick3d tokens (.claude/skills/kitshn-ui/SKILL.md). The HTML pages load the two fonts. */
+/* The tokens of the UI (.claude/skills/kitshn-ui/SKILL.md). The HTML pages load the two fonts. */
 :root,
 [data-theme="light"] {
   color-scheme: light;
@@ -26,10 +26,10 @@
   --stone: #c8c8c3;
 
   /* Strict corner-radius grammar. 50% only for LEDs and resize knobs. */
-  --r-room: 12px;
-  --r-card: 8px;
-  --r-ctl: 5px;
-  --r-tag: 4px;
+  --r-room: 12px; /* Rooms, Folder windows, dialogs, drawers */
+  --r-card: 8px; /* cards, Folder tiles, menus */
+  --r-ctl: 5px; /* buttons, inputs, Room titles, chips, switches */
+  --r-tag: 4px; /* tags, counts */
 
   --bw: 1.5px;
   --shadow: 3px 3px 0 0 var(--shadow-ink);

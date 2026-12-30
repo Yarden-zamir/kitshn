@@ -959,6 +959,42 @@ export interface PluginRun {
   ) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
+  /** Only `refusalOf`: the change runs and is taken back. `approved`: somebody said yes to it, or would have to. */
+  readonly trial?: { readonly approved: boolean };
+}
+
+/** What of the installation can refuse a change of the map. A look and the change itself get the same. */
+export type MapLimits = Pick<
+  PluginRun,
+  "askKey" | "registry" | "zones" | "validateCardHostname" | "checkSiteFiles" | "capabilityRules"
+>;
+
+/**
+ * Why kitshn would refuse this change of the map now, or null. The change itself runs and is taken back. So nobody keeps
+ * a second list of the reasons, and a new reason to refuse counts here from its first day. The gate is not part of it:
+ * ask only for somebody who may make the change, because the answer can say something about its target.
+ */
+export async function refusalOf(
+  storage: Storage,
+  { memberId, passkey }: Pick<Caller, "memberId" | "passkey">,
+  call: LocalCall,
+  approved: boolean,
+  now: number,
+  limits: MapLimits,
+): Promise<OpError | null> {
+  const caller: Caller = { memberId, passkey, preview: false, plugin: null, ask: NO_ASK_HINT };
+  try {
+    await run(storage, caller, call.op, call.input, now, {
+      ...limits,
+      body: null,
+      publish: () => {},
+      trial: { approved },
+    });
+    return null;
+  } catch (error) {
+    const said = toOpError(error);
+    return { ...said, message: shownRefusal(loadGraph(storage.sql), memberId, said.message, now) };
+  }
 }
 
 /** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
@@ -2398,6 +2434,14 @@ async function run(
             return write(null, null, untaken(graph, caller, call, now), true);
           }))
       : undefined;
+  if (plugins.trial) {
+    const { approved } = plugins.trial;
+    tryOut(storage, () => {
+      check(approved);
+      return write(null, null, call, approved);
+    });
+    return { result: { ok: true, data: null }, events: [] } satisfies OpOutcome;
+  }
   /** The map as this leaves it, or null where it cannot work. The call itself says why, once its caller may know. */
   const tried = () => {
     try {
@@ -7237,8 +7281,8 @@ function undoRequirements(
   ];
 }
 
-/** Refuses to delete a card that something still needs. `state.readiness` asks the same before anything happens. */
-export function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
+/** Refuses to delete a card that something still needs. */
+function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
   if ([...graph.cards.values()].some((each) => each.placeId === cardId))
     throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
   if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
@@ -7462,21 +7506,10 @@ function topLevelRoom(graph: Graph, id: RoomId) {
 
 /** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
 function changesTopRoom(call: AnyCall): boolean {
-  switch (call.op) {
-    case "machine.join":
-    case "card.create":
-    case "room.rename":
-    case "room.delete":
-      return call.input.roomId === KITSHN_ROOM_ID;
-    case "card.move":
-      return call.input.toRoomId === KITSHN_ROOM_ID;
-    case "room.create":
-      return call.input.parentRoomId === KITSHN_ROOM_ID;
-    case "room.move":
-      return call.input.roomId === KITSHN_ROOM_ID || call.input.toParentRoomId === KITSHN_ROOM_ID;
-    default:
-      return false;
-  }
+  const input: Readonly<Record<string, unknown>> = call.input;
+  return ["roomId", "toRoomId", "parentRoomId", "toParentRoomId"].some(
+    (field) => input[field] === KITSHN_ROOM_ID,
+  );
 }
 
 /** Which Rooms take a new page of this caller, when the chosen one is all that stands in the way. Else null. */

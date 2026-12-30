@@ -186,6 +186,8 @@ export async function liveNames(
           group: "Jobs",
         }));
       }
+      default:
+      // The names below come with the state.
     }
     const state = await passiveState(client, support);
     const members = state.members.map(({ id, name }) => ({ id, label: name })).toSorted(byLabel);
