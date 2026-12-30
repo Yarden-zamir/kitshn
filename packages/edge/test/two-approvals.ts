@@ -101,11 +101,17 @@ async function unmarked(sql: SqlStorage, who: string, path: string, response: Re
 
 export type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-export async function fixture(state: DurableObjectState, mark = MARK) {
+/** `before`: an older kitshn was here first. */
+export async function fixture(
+  state: DurableObjectState,
+  mark = MARK,
+  before?: (storage: DurableObjectStorage) => Promise<void>,
+) {
   stubAccessCerts();
   vi.spyOn(console, "error").mockImplementation(() => {});
   // Only `advance` moves the clock, so a slow computer never uses up the time that a test leaves.
   vi.setSystemTime(Date.now());
+  await before?.(state.storage);
   migrateV3(state.storage, "activate-identity");
   const { sql } = state.storage;
   const background = new Background(state);
@@ -427,6 +433,34 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
         bindings,
       ),
     );
+  /**
+   * A page of kitshn with its live connection. `answers` says what the page does with each message that it gets, and its
+   * answer goes back as the page would send it.
+   */
+  const connect = async (
+    who: string,
+    path: string,
+    answers: (message: Record<string, unknown>) => object | null,
+  ) => {
+    const before = new Set(state.getWebSockets());
+    const { webSocket: client } = await worker.fetch(
+      new Request(origin + path, {
+        headers: {
+          upgrade: "websocket",
+          "cf-access-jwt-assertion": await accessToken("admin", { email: who + "@example.com" }),
+        },
+      }),
+      bindings,
+    );
+    if (!client) throw new Error("no live connection");
+    const server = state.getWebSockets().find((each) => !before.has(each))!;
+    client.accept();
+    client.addEventListener("message", ({ data }) => {
+      const answer = answers(JSON.parse(String(data)) as Record<string, unknown>);
+      if (answer) void map.webSocketMessage(server, JSON.stringify(answer));
+    });
+    return client;
+  };
   /** The page of a request to one person. */
   const page = async (who: string, id: string) => {
     const as = who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" };
@@ -758,6 +792,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     as,
     sql,
     onPage,
+    connect,
     browser,
     told,
     flags,
@@ -977,13 +1012,17 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   };
 }
 
-const inside = (mark?: string) => (name: string, test: (f: Fixture) => Promise<void>) =>
-  it(name, () =>
-    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
-      test(await fixture(state, mark)),
-    ),
-  );
+const inside =
+  (mark?: string, before?: (storage: DurableObjectStorage) => Promise<void>) =>
+  (name: string, test: (f: Fixture) => Promise<void>) =>
+    it(name, () =>
+      runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
+        test(await fixture(state, mark, before)),
+      ),
+    );
 export const scenario = inside();
+/** The same rows on the database of an older kitshn, which `before` makes. */
+export const scenarioOn = (before: (storage: DurableObjectStorage) => Promise<void>) => inside(MARK, before);
 /** Without an address in the names, for a test of the words that an owner reads. */
 export const plainScenario = inside("");
 

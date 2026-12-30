@@ -117,15 +117,31 @@ import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.
 import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
-import { isPhoneDevice, type Arranged, type DragMember } from "../map-views/frame.tsx";
+import { isPhoneDevice, isTouchDevice, type Arranged, type DragMember } from "../map-views/frame.tsx";
 import { useViewPage } from "../map-views/page.ts";
 import { CardViewSection } from "../map-views/CardViewSection.tsx";
 import { RoomsView } from "../map-views/RoomsView.tsx";
-import { LIST_VIEW, MAP_VIEW, useRoomViews } from "../map-views/views.ts";
+import { cardRoomViews, LIST_VIEW, MAP_VIEW, useRoomViews, type RoomView } from "../map-views/views.ts";
 import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
+import {
+  chooseScreen,
+  chooseView as chooseViewOf,
+  chosenScreen,
+  onScreen,
+  screenName,
+  setScreenAddress,
+  useScreenAddress,
+  viewsOf,
+} from "../lib/screens.ts";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { StartDialog, startHeading, type Start } from "../rooms/StartDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
+import { cx } from "../primitives/cx.ts";
+import { NewScreenDialog } from "../rooms/NewScreenDialog.tsx";
+import { ScreenSettings } from "../rooms/ScreenSettings.tsx";
+import { hostScreen } from "../lib/screen-calls.ts";
+import { ScreenCalls } from "./ScreenCalls.tsx";
+import { screenHost } from "./screen-host.ts";
 import { memberIcon } from "../rooms/MatrixDiff.tsx";
 import { SiteCardMark, CardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
@@ -400,6 +416,7 @@ interface DueReads {
   readonly live: boolean;
   readonly system: boolean;
 }
+const NO_SCREENS: NonNullable<RoomsSnapshot["screens"]> = [];
 const NOTHING_DUE: DueReads = { inbox: false, announce: null, live: false, system: false };
 
 export function App({
@@ -429,6 +446,7 @@ export function App({
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [picked, setSelection] = useState<ReadonlySet<CardId>>(() => new Set(left.cards));
   const [newRoom, setNewRoom] = useState(false);
+  const [newScreen, setNewScreen] = useState(false);
   /** The open dialog of `+` that makes a card: from a page, from an app, or from a preset. */
   const [starting, setStarting] = useState<Start | "card" | null>(null);
   /** The Room whose menu asked for a new card. null: the dialog proposes one. */
@@ -556,7 +574,25 @@ export function App({
   const onEventRef = useRef<(event: LiveEvent) => void>(() => {});
   const due = useRef<DueReads>(NOTHING_DUE);
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
-  const store = useRooms(source, dispatchEvent);
+  const everyScreen = useRooms(source, dispatchEvent);
+  const prefs = useUiPrefs();
+  const screenAddress = useScreenAddress();
+  const screens = everyScreen.snapshot?.screens ?? NO_SCREENS;
+  const shownScreen = chosenScreen(screens, screenAddress, prefs);
+  const store = {
+    ...everyScreen,
+    snapshot: everyScreen.snapshot && onScreen(everyScreen.snapshot, shownScreen.screen),
+  };
+  // The one that somebody chose here went, so this page forgets it, and says which one it shows now.
+  const { gone: goneFrom, screen: goneTo } = shownScreen;
+  useEffect(() => {
+    if (goneFrom === null || goneTo === null) return;
+    if (goneFrom === "device") writeUiPrefs({ screen: null });
+    else setScreenAddress({ screen: null });
+    everyScreen.setNotice(
+      `The Screen of this device is not here any more. It shows “${screenName(goneTo)}” now.`,
+    );
+  }, [goneFrom, goneTo, everyScreen.setNotice]);
   const loginPrompt = useLoginPrompt();
   // A silent cookie check lets the next gated action open Access on the original gesture.
   useEffect(() => {
@@ -629,22 +665,24 @@ export function App({
   useInsertionEffect(() => {
     seenNow.current = store.snapshot?.graph ?? null;
   });
-  const saveTiles = useMemo(
-    () =>
-      saveTo === null
-        ? null
-        : async (tiles: ViewTilesPatch, view: MemberId | undefined) => {
-            const seen = seenNow.current;
-            const here = new Set<string>([
-              ...(seen?.rooms ?? []).map(({ id }) => `room:${id}`),
-              ...(seen?.cards ?? []).map(({ id }) => `card:${id}`),
-            ]);
-            const known = patchOf(tiles, (target) => here.has(targetKey(target)));
-            if (known !== null) await source.saveTiles(known, saveTo, view);
-          },
-    [source, saveTo],
+  const saveTiles =
+    saveTo === null
+      ? null
+      : async (tiles: ViewTilesPatch, view: MemberId | undefined) => {
+          const seen = seenNow.current;
+          const here = new Set<string>([
+            ...(seen?.rooms ?? []).map(({ id }) => `room:${id}`),
+            ...(seen?.cards ?? []).map(({ id }) => `card:${id}`),
+          ]);
+          const known = patchOf(tiles, (target) => here.has(targetKey(target)));
+          if (known !== null) await source.saveTiles(known, saveTo, view);
+        };
+  const [layout, setLayout] = useSyncedLayout(
+    store.snapshot?.layout ?? null,
+    saveTiles,
+    store.setNotice,
+    screen?.id ?? null,
   );
-  const [layout, setLayout] = useSyncedLayout(store.snapshot?.layout ?? null, saveTiles, store.setNotice);
 
   /** The last Arrange, while its Undo is still possible: until somebody moves a Room. */
   const [lastArrange, setLastArrange] = useState<Arranged | null>(null);
@@ -834,20 +872,30 @@ export function App({
   const inputGraph = snapshot?.graph;
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   const homeTab = useRef<HTMLButtonElement>(null);
-  const { roomsView: chosenView, knowsViews } = useUiPrefs();
-  const chooseView = (id: string) => {
+  const { knowsViews } = prefs;
+  const chooseView = (id: string | null) => {
     toMap();
-    writeUiPrefs({ roomsView: id, knowsViews: true });
+    chooseViewOf(prefs, screen?.id, id);
   };
-  const roomViews = useRoomViews(graph instanceof GraphError ? null : graph, snapshot);
-  const usualView = isPhoneDevice() ? LIST_VIEW : MAP_VIEW;
-  const roomsView = roomViews.find(({ id }) => id === chosenView) ?? usualView;
+  const roomViews = useRoomViews(graph instanceof GraphError ? null : graph, snapshot, screen ?? null);
+  const {
+    views: screenViews,
+    open: roomsView,
+    automatic,
+  } = viewsOf(screen ?? null, roomViews, prefs, isPhoneDevice());
+  const usualView = isPhoneDevice() ? LIST_VIEW.id : MAP_VIEW.id;
+  const showScreen = (id: CardId) => {
+    toMap();
+    chooseScreen(id);
+  };
   const page = useViewPage(roomsView, graph instanceof GraphError ? null : graph, store.setNotice);
   // Whoever looks at a view that goes away reads why, because the Map or the List takes its place.
-  const [lastView, setLastView] = useState(roomsView);
-  if (lastView.id !== roomsView.id || lastView.name !== roomsView.name) {
-    setLastView(roomsView);
-    if (chosenView === lastView.id && roomsView.id !== lastView.id)
+  const showing = { id: roomsView.id, name: roomsView.name, on: screen?.id };
+  const [lastView, setLastView] = useState(showing);
+  if (lastView.id !== showing.id || lastView.name !== showing.name || lastView.on !== showing.on) {
+    setLastView(showing);
+    const chosen = prefs.roomsViews[screen?.id ?? ""];
+    if (lastView.on === showing.on && chosen === lastView.id && showing.id !== lastView.id)
       store.setNotice(
         `The view ${lastView.name} is gone. Its card is not there any more, or nobody shares it with you.`,
       );
@@ -1229,6 +1277,13 @@ export function App({
     },
     { id: "new-room", label: "New Room", icon: "folder", keywords: "add room", run: () => setNewRoom(true) },
     {
+      id: "new-screen",
+      label: "New Screen",
+      icon: "fit",
+      keywords: "add screen display kitchen wall tiles views",
+      run: () => setNewScreen(true),
+    },
+    {
       id: "new-card",
       label: "Something else",
       icon: "plus",
@@ -1336,7 +1391,17 @@ export function App({
       keywords: VIEWS[view].question,
       run: () => selectView(view),
     })),
-    ...roomViews.map((view): PaletteEntry => ({
+    ...screens
+      .filter(({ id }) => id !== screen?.id)
+      .map((each): PaletteEntry => ({
+        id: `screen:${each.id}`,
+        group: "View",
+        label: `Show the Screen ${screenName(each)}`,
+        icon: <Icon name="fit" />,
+        keywords: "switch screen display device",
+        run: () => showScreen(each.id),
+      })),
+    ...screenViews.map((view): PaletteEntry => ({
       id: `rooms:${view.id}`,
       group: "View",
       label: `Show the Rooms as ${view.name}`,
@@ -1423,6 +1488,52 @@ export function App({
     },
   };
 
+  // What somebody opens here from outside, such as an agent. The page of a request to an account is in the Inbox too.
+  const findRequest = (id: AskId) => {
+    const account =
+      identity !== undefined &&
+      identity !== null &&
+      [...identity.requests, ...identity.mine].some((each) => each.id === id);
+    return account || asks.some((each) => each.id === id) || myAsks.some((each) => each.id === id)
+      ? () => openAsk(id, account)
+      : null;
+  };
+  /** The search that a call put there. Another call may take its place, but never what somebody typed. */
+  const [calledSearch, setCalledSearch] = useState("");
+  const hostNow =
+    ready === null || screen === undefined
+      ? null
+      : screenHost(
+          ready,
+          {
+            screen: screen.id,
+            device: !screenAddress.bars
+              ? "display"
+              : isPhoneDevice()
+                ? "phone"
+                : isTouchDevice()
+                  ? "tablet"
+                  : "computer",
+            search: search === calledSearch ? "" : search,
+          },
+          {
+            openCard: openCardPanel,
+            openMember: inspectMember,
+            openRequest: findRequest,
+            openHistory: (init) => openHistory(init ?? {}),
+            select: (ids) => {
+              toMap();
+              selectCards(ids);
+            },
+            search: (text) => {
+              setCalledSearch(text);
+              toMap();
+              setSearch(text);
+            },
+          },
+        );
+  useEffect(() => (hostNow === null ? undefined : hostScreen(hostNow)));
+
   const issues = useMemo(() => [...health.now, ...health.later], [health.now, health.later]);
   /** What a problem needs to be repaired, for Health and for the note behind "!". */
   const pageOf = (graph: Graph, snapshot: RoomsSnapshot): IssuePage => ({
@@ -1446,7 +1557,7 @@ export function App({
   });
   const shell = (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
-      <div className="shell">
+      <div className={cx("shell", !screenAddress.bars && "no-bars")}>
         <header className="topbar">
           <Tooltip content={`Kitshn map · ${status.text}`}>
             <button
@@ -1466,7 +1577,11 @@ export function App({
           </Tooltip>
           <ViewNav
             rooms={{
-              views: roomViews,
+              views: screenViews,
+              screens,
+              screen,
+              onScreen: showScreen,
+              onNewScreen: () => setNewScreen(true),
               current: roomsView,
               choose: chooseView,
               onOffered: () => {
@@ -1564,7 +1679,7 @@ export function App({
         </header>
         {isPhoneDevice() && !knowsViews && ready !== null && route.view === "map" && (
           <ViewHint
-            views={roomViews}
+            views={screenViews}
             current={roomsView}
             onOpen={() => homeTab.current?.click()}
             onClose={() => writeUiPrefs({ knowsViews: true })}
@@ -1573,6 +1688,12 @@ export function App({
         <ReloadPrompt reload={reloadPage} />
         <OpenPrompt show={showInPlace} />
         <PageQuestions />
+        <ScreenCalls />
+        {!screenAddress.bars && (
+          <Button size="sm" className="bars-back" onClick={() => setScreenAddress({ bars: true })}>
+            Show the bars
+          </Button>
+        )}
         {snapshot?.pageStop && (
           <PageStop
             key={snapshot.pageStop.id}
@@ -1656,8 +1777,10 @@ export function App({
                   </div>
                 )}
               <RoomsView
+                // Nothing that somebody has open on one Screen shows over another one.
+                key={screen?.id}
                 view={roomsView}
-                onLeave={() => writeUiPrefs({ roomsView: usualView.id })}
+                onLeave={() => chooseView(automatic.id === roomsView.id ? usualView : null)}
                 linkedId={linkedId}
                 shown={shownRoom}
                 onFocusRoom={focusRoom}
@@ -1838,7 +1961,12 @@ export function App({
             {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
             {panel === "settings" && (
               <SettingsPanel
-                roomViews={roomViews}
+                rooms={{
+                  views: screenViews,
+                  chosen: screen && prefs.roomsViews[screen.id],
+                  automatic,
+                  choose: chooseView,
+                }}
                 key={snapshot.viewer}
                 demo={demo}
                 source={source.panels}
@@ -1889,6 +2017,8 @@ export function App({
             )}
             {card && (
               <CardPanel
+                roomViews={[MAP_VIEW, LIST_VIEW, ...cardRoomViews(ready, snapshot)]}
+                onOpenView={chooseView}
                 liveTick={liveTick}
                 onChangeIcon={() => setIconTarget(card.id)}
                 // One panel per card: its matrix, editors and log stream start fresh for another card.
@@ -1935,6 +2065,17 @@ export function App({
         )}
 
         {ready && snapshot && newRoom && <NewRoomDialog store={store} onClose={() => setNewRoom(false)} />}
+        {ready && snapshot && newScreen && (
+          <NewScreenDialog
+            store={store}
+            source={source}
+            graph={ready}
+            snapshot={snapshot}
+            layout={layout}
+            onMade={(id, show) => (show ? showScreen(id) : openCardPanel(id))}
+            onClose={() => setNewScreen(false)}
+          />
+        )}
         {ready && dropChoice && (
           <Suspense fallback={null}>
             <DropDialog
@@ -2118,7 +2259,7 @@ export function App({
                 ),
                 onSelect: () => setPaletteOpen(true),
               },
-              ...roomViews
+              ...screenViews
                 .filter(({ id }) => id !== roomsView.id)
                 .map((view) => ({
                   id: `rooms-${view.id}`,
@@ -2472,6 +2613,10 @@ function selectName(input: HTMLInputElement | null) {
 }
 
 interface CardPanelProps {
+  /** Every view of the Rooms, for the settings of a Screen. */
+  readonly roomViews: readonly RoomView[];
+  /** Shows this view on the Screen of the page. */
+  readonly onOpenView: (id: string) => void;
   readonly liveTick: number;
   readonly onChangeIcon: () => void;
   readonly onIntegrate: (target: "plugins" | "machine" | "machines") => void;
@@ -2504,6 +2649,8 @@ interface CardPanelProps {
  * machine, proxy and upload sections.
  */
 function CardPanel({
+  roomViews,
+  onOpenView,
   liveTick,
   onChangeIcon,
   card,
@@ -2712,6 +2859,14 @@ function CardPanel({
             History
           </Button>
         </div>
+        <ScreenSettings
+          card={card}
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          views={roomViews}
+          store={store}
+        />
         <CardWaits
           card={card}
           graph={graph}
@@ -2804,7 +2959,7 @@ function CardPanel({
           store={store}
           onMember={(memberId) => nav?.onInspectMember?.(memberId)}
           onOpen={() => {
-            writeUiPrefs({ roomsView: card.id });
+            onOpenView(card.id);
             onClose();
           }}
         />

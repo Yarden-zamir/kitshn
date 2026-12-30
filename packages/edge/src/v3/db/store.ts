@@ -1112,6 +1112,11 @@ export const getLayout = (sql: SqlStorage, scope: string): Json | null =>
       null,
   );
 
+/** Takes away the tiles of Screens that are gone. They stay until another one comes, so an Undo brings them back. */
+export const dropLayouts = (sql: SqlStorage, keep: readonly string[]): void => {
+  sql.exec("DELETE FROM ui_layout WHERE scope NOT IN (SELECT value FROM json_each(?))", JSON.stringify(keep));
+};
+
 export const putLayout = (sql: SqlStorage, scope: string, body: Json): void => {
   sql.exec(
     "INSERT INTO ui_layout (scope, body) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET body = excluded.body",

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardId } from "@kitshn/core/client";
 import { App } from "../app/App.tsx";
-import { demoRoomsSource } from "./demo.ts";
+import { DEMO_SCREEN, demoRoomsSource } from "./demo.ts";
 import { type Layout } from "./grid.ts";
 import { BY_MAP } from "../map-views/view-fixture.ts";
 
@@ -12,7 +12,7 @@ afterEach(() => vi.restoreAllMocks());
 
 function renderApp(rooms: Layout["rooms"] = {}) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
-  void source.saveTiles({ rooms }, "screen" as CardId);
+  void source.saveTiles({ rooms }, DEMO_SCREEN as CardId);
   const call = vi.spyOn(source, "call");
   render(<App demo source={source} />);
   return { call };

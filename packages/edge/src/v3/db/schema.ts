@@ -775,7 +775,7 @@ const FIRST_SCREEN: readonly Addition[] = [
     run: [
       "INSERT INTO cards (id, name) VALUES ('screen-'||lower(hex(randomblob(6))), 'Screen')",
       `INSERT INTO card_capabilities (card_id, capability, config)
-        SELECT id, 'screen', '${JSON.stringify({ tiles: FIRST_TILES })}' FROM cards WHERE rowid=last_insert_rowid()`,
+        SELECT id, 'screen', '${JSON.stringify({ tiles: FIRST_TILES, start: true })}' FROM cards WHERE rowid=last_insert_rowid()`,
     ],
   },
 ];

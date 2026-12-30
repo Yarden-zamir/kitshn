@@ -16,6 +16,9 @@ export interface OpenQuestion {
   readonly answer: (yes: boolean) => void;
 }
 
+/** Who asks: a view, or a caller from outside. undefined: a share of the person themselves. */
+export const askerOf = ({ caller, view }: PageQuestion) => caller ?? view ?? undefined;
+
 let open: readonly OpenQuestion[] = [];
 let paused: ReadonlySet<string> = new Set(readPaused());
 let count = 0;
@@ -66,8 +69,8 @@ export async function untilYes<T>(
 
 /** Asks whoever is at the page. false: they said no, or nobody can answer. */
 export function askPerson(question: PageQuestion, again = false): Promise<boolean> {
-  const view = question.view?.id;
-  const waiting = open.filter((each) => each.question.view?.id === view).length;
+  const view = askerOf(question)?.id;
+  const waiting = open.filter((each) => askerOf(each.question)?.id === view).length;
   if (hosts === 0 || waiting >= MOST || (view !== undefined && paused.has(view)))
     return Promise.resolve(false);
   return new Promise((resolve) => {
@@ -99,6 +102,7 @@ function readPaused(): readonly string[] {
     return [];
   }
 }
+/** `view`: a view, or a caller from outside. */
 export const isPausedView = (view: MemberId) => paused.has(view);
 /** In this tab the view asks for nothing until its person lets it go on. */
 export function pauseView(view: MemberId, on = true): void {
@@ -111,6 +115,6 @@ export function pauseView(view: MemberId, on = true): void {
   } catch {
     // Then it lasts until a reload.
   }
-  if (on) endQuestions((question) => question.view?.id === view);
+  if (on) endQuestions((question) => askerOf(question)?.id === view);
   emit();
 }

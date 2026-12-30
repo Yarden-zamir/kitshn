@@ -555,7 +555,7 @@ async function overviewBelow(page: Page, zoom: number) {
     (below) =>
       localStorage.setItem(
         "kitshn.ui.prefs",
-        JSON.stringify({ roomsView: "map", knowsViews: true, overviewBelow: below }),
+        JSON.stringify({ roomsViews: { "screen-demo": "map" }, knowsViews: true, overviewBelow: below }),
       ),
     zoom,
   );
@@ -1449,7 +1449,7 @@ try {
               if (localStorage.getItem("kitshn.ui.prefs") === null)
                 localStorage.setItem(
                   "kitshn.ui.prefs",
-                  JSON.stringify({ roomsView: rooms, knowsViews: true }),
+                  JSON.stringify({ roomsViews: { "screen-demo": rooms }, knowsViews: true }),
                 );
             },
             [theme, check.rooms ?? "map"] as const,

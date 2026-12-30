@@ -136,6 +136,8 @@ const PHONE = media(`(max-width: ${MOBILE_BREAKPOINT}px)`);
 const TOUCH = media("(pointer: coarse)");
 const STILL = media("(prefers-reduced-motion: reduce)");
 export const usePhone = () => useSyncExternalStore(PHONE.subscribe, PHONE.now);
+/** A finger moves it, so it is a phone or a tablet. */
+export const isTouchDevice = () => TOUCH.now();
 /** A phone by its kind, also when somebody turns it: a finger on a small screen. */
 export const isPhoneDevice = () =>
   TOUCH.now() && Math.min(window.screen.width, window.screen.height) <= MOBILE_BREAKPOINT;
@@ -378,7 +380,8 @@ function useSettings(): ViewSettings {
   const prefs = useUiPrefs();
   return useMemo(() => {
     const {
-      roomsView: _view,
+      screen: _screen,
+      roomsViews: _views,
       cardViews: _cards,
       wantedViews: _wanted,
       knowsViews: _knows,

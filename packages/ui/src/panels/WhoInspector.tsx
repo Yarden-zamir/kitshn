@@ -27,6 +27,7 @@ import {
   isView,
   isOwnView,
   isActive,
+  screenOf,
 } from "@kitshn/core/client";
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode, useSyncExternalStore } from "react";
 import { wants, type AskView } from "../ask/model.ts";
@@ -393,8 +394,8 @@ export function WhoInspector(props: WhoInspectorProps) {
 
       <Noes key={member.id} {...props} />
 
-      {isView(member) && (
-        <ViewQuestions
+      {leaf !== null && (
+        <Questions
           graph={graph}
           member={member}
           now={now}
@@ -648,11 +649,15 @@ function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
   );
 }
 
+const onScreenCard = (graph: Graph, wire: Wire) => {
+  const card = wire.targetKind === "card" ? graph.cards.get(wire.targetId) : undefined;
+  return card !== undefined && screenOf(card) !== null;
+};
 /**
  * Whether kitshn asks its person before a view changes something. "Do not ask again" on a question ends that, and it comes
  * back here. Each share of the view has its own answer.
  */
-function ViewQuestions(props: {
+function Questions(props: {
   readonly graph: Graph;
   readonly member: Member;
   readonly now: number;
@@ -660,7 +665,11 @@ function ViewQuestions(props: {
   readonly onSet: (call: Call) => void;
 }) {
   const { graph, member, now } = props;
-  const wires = [...graph.wires.values()].filter((wire) => wire.who === member.id && isActive(wire, now));
+  const view = isView(member);
+  // Whoever is no view meets a page only on a Screen.
+  const wires = [...graph.wires.values()].filter(
+    (wire) => wire.who === member.id && isActive(wire, now) && (view || onScreenCard(graph, wire)),
+  );
   const pausedNow = useSyncExternalStore(watchQuestions, () => isPausedView(member.id));
   if (wires.length === 0 && !pausedNow) return null;
   return (
@@ -668,10 +677,14 @@ function ViewQuestions(props: {
       <div className="who-sec-head">
         <span className="label">Questions</span>
       </div>
-      <p className="muted">kitshn can ask you before this view changes something, and shows what changes.</p>
+      <p className="muted">
+        {view
+          ? "kitshn can ask you before this view changes something, and shows what changes."
+          : "kitshn can ask whoever is at the page before this Member opens something there."}
+      </p>
       {pausedNow && (
         <div className="who-question">
-          <span>You paused this view in this tab.</span>
+          <span>You paused {view ? "this view" : "this Member"} in this tab.</span>
           <Button size="sm" onClick={() => pauseView(member.id, false)}>
             Let it go on
           </Button>

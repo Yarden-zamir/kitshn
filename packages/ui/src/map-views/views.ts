@@ -10,9 +10,11 @@ import {
 } from "@kitshn/core/client";
 import { useEffect, useMemo } from "react";
 import { foundView, useUiPrefs } from "../lib/prefs.ts";
-import type { RoomsSnapshot } from "../rooms/source.ts";
+import type { RoomsSnapshot, ScreenShown } from "../rooms/source.ts";
 import { cardViewOf } from "./card-view.ts";
 import { iconOf } from "./state.ts";
+
+const NONE: readonly string[] = [];
 
 /** One entry of the switch, with the Member whose shares say what the view may do. */
 export interface RoomView extends ViewEntry {
@@ -39,8 +41,21 @@ export function cardRoomView(card: Card, snapshot: Pick<RoomsSnapshot, "views">)
   return view && member && { id: card.id, name: view.name, icon: iconOf(card), member };
 }
 
-/** The Map, the List, and then the views of cards in the order in which this person added them. */
-export function useRoomViews(graph: Graph | null, snapshot: RoomsSnapshot | null): readonly RoomView[] {
+/** Every view that a card brings and this person sees, for the settings of a Screen. */
+export const cardRoomViews = (graph: Graph, snapshot: RoomsSnapshot): readonly RoomView[] =>
+  [...graph.cards.values()].flatMap((card) => cardRoomView(card, snapshot) ?? []);
+
+/**
+ * The Map, the List, and then the views of cards: those that this person added, in their order, and those that this Screen
+ * offers to everybody (`viewsOf`).
+ */
+export function useRoomViews(
+  graph: Graph | null,
+  snapshot: RoomsSnapshot | null,
+  screen: Pick<ScreenShown, "views" | "first"> | null,
+): readonly RoomView[] {
+  const offered = screen === null ? NONE : [...(screen.views ?? []), ...(screen.first ? [screen.first] : [])];
+  const offers = offered.join(" ");
   const { cardViews, wantedViews } = useUiPrefs();
   useEffect(() => {
     if (graph === null) return;
@@ -52,10 +67,10 @@ export function useRoomViews(graph: Graph | null, snapshot: RoomsSnapshot | null
     }
   }, [wantedViews, graph]);
   return useMemo(() => {
-    const added = cardViews.flatMap((id) => {
+    const added = [...new Set([...cardViews, ...offers.split(" ")])].flatMap((id) => {
       const card = graph?.cards.get(id as CardId);
       return (card && snapshot && cardRoomView(card, snapshot)) ?? [];
     });
     return [MAP_VIEW, LIST_VIEW, ...added];
-  }, [cardViews, graph, snapshot]);
+  }, [cardViews, offers, graph, snapshot]);
 }

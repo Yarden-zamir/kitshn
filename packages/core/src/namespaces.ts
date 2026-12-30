@@ -4,6 +4,7 @@ import { opNames, routeOpNames } from "./ops.ts";
 
 /** The namespaces of the kernel ops, the event ops and the routes, which no plugin takes as its name. */
 export const KERNEL_NAMESPACES: ReadonlySet<string> = new Set([
-  ...[...opNames, ...routeOpNames].map((name) => name.split(".")[0]!),
+  // kitshn serves `screen` itself (`EDGE_BUILT_IN_PLUGINS`), so nobody else takes that name either.
+  ...[...opNames, ...routeOpNames].map((name) => name.split(".")[0]!).filter((name) => name !== "screen"),
   ...EVENT_OP_NAMESPACES,
 ]);

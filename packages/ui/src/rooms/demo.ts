@@ -36,6 +36,8 @@ import {
   type MachineConnection,
   DEFAULT_DEPLOY_REFS,
   FIRST_TILES,
+  screenOf,
+  startScreen,
   firstViewWire,
   MADE_VIEWS,
   cardOfView,
@@ -108,7 +110,14 @@ import { configureInput } from "../viewers/endpoint.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import { demoHealth } from "../panels/demo-stats.ts";
 import { DEMO_KEY_ACTIONS, DEMO_KEY_VALUES, demoAlerts, demoKeyMeta } from "./demo-keys.ts";
-import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
+import {
+  withScreens,
+  type Call,
+  type LiveEvent,
+  type RoomsSnapshot,
+  type RoomsSource,
+  type ScreenShown,
+} from "./source.ts";
 import type { IssuedToken, ProxyToken, ProxyTokensSource } from "../viewers/endpoint.ts";
 import { registerIssueMutes, type IssueMutes, type IssueMutesSource } from "../views/health.ts";
 
@@ -473,7 +482,7 @@ export function demoGraph(now: number): GraphInput {
       card("zone-example_com", PRIVATE_ROOM_ID, { name: "example.com", capabilities: { zone: {} } }),
       card(DEMO_SCREEN, PRIVATE_ROOM_ID, {
         name: "Screen",
-        capabilities: { screen: { tiles: FIRST_TILES } },
+        capabilities: { screen: { tiles: FIRST_TILES, start: true } },
       }),
       ...DEMO_ENV_CARDS,
     ],
@@ -946,7 +955,6 @@ export function demoRoomsSource({
         text: 'Create Worker app "api" at api.example.com.',
       },
     ],
-    screen: { id: DEMO_SCREEN as CardId, tiles: FIRST_TILES, arranges: true },
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
     recipeCards: Object.values(DEMO_RECIPE.current.cards) as CardId[],
@@ -990,7 +998,30 @@ export function demoRoomsSource({
   };
   const paused = () => snapshot.pauseMode !== "off";
   const layoutKey = map === undefined ? LAYOUT_KEY : `${LAYOUT_KEY}-map`;
-  let layout = readDemoLayout(layoutKey) ?? map?.layout ?? EMPTY_LAYOUT;
+  /** The tiles of each Screen. The one of the demo keeps the key from before there were several. */
+  const keyOfTiles = (screen: string) => (screen === DEMO_SCREEN ? layoutKey : `${layoutKey}-${screen}`);
+  const tilesOf = (screen: string) =>
+    readDemoLayout(keyOfTiles(screen)) ??
+    unsaved.get(screen) ??
+    (screen === DEMO_SCREEN ? map?.layout : undefined) ??
+    EMPTY_LAYOUT;
+  const unsaved = new Map<string, Layout>();
+  const screensNow = (): readonly ScreenShown[] => {
+    const cards = snapshot.graph.cards.filter((each) => screenOf(each) !== null);
+    const start = startScreen(cards);
+    // A map of a test can have no Screen, and its tiles still need one.
+    if (!start) {
+      const alone = { tiles: FIRST_TILES, views: null, first: null, start: true, arranges: true };
+      return [{ id: DEMO_SCREEN as CardId, name: "Screen", ...alone, layout: tilesOf(DEMO_SCREEN) }];
+    }
+    return [...(start ? [start] : []), ...cards.filter((each) => each !== start)].map((each) => ({
+      id: each.id,
+      name: each.name,
+      ...screenOf(each)!,
+      arranges: true,
+      layout: tilesOf(each.id),
+    }));
+  };
   /** The changes that Undo may still revert. */
   const undoable = new Set<ChangeId>();
   /** What the History panel lists, newest last. */
@@ -1583,15 +1614,15 @@ export function demoRoomsSource({
   return {
     checkRoute: async () => ({ outcome: "unavailable" }),
     load: async () => ({
-      ...snapshot,
-      layout,
+      ...withScreens(snapshot, screensNow()),
       recipeNeeds: demoRecipeNeeds(snapshot.graph),
       views: demoViews(snapshot.graph, Date.now()),
     }),
-    async saveTiles(tiles) {
-      layout = patchTiles(layout, tiles);
+    async saveTiles(tiles, screen) {
+      const layout = patchTiles(tilesOf(screen), tiles);
+      unsaved.set(screen, layout);
       try {
-        localStorage.setItem(layoutKey, JSON.stringify(layout));
+        localStorage.setItem(keyOfTiles(screen), JSON.stringify(layout));
       } catch {
         // A full or blocked storage only loses the arrangement, which is visual.
       }

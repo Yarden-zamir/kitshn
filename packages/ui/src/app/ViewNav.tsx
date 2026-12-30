@@ -2,7 +2,9 @@
 // Rooms (Map, List, or one that a card brings), and a second press on it opens the choice. On a wide screen it sits in the topbar; on a phone it takes its own row at the
 // bottom of the topbar, so every view stays one thumb tap away. The Inbox opens over the map; its count rides on it.
 import { useState, type RefObject } from "react";
-import type { ViewEntry } from "@kitshn/core/client";
+import type { CardId, ViewEntry } from "@kitshn/core/client";
+import { screenName } from "../lib/screens.ts";
+import type { ScreenShown } from "../rooms/source.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
@@ -15,6 +17,11 @@ interface ViewNavProps {
     readonly views: readonly ViewEntry[];
     readonly current: ViewEntry;
     readonly choose: (id: string) => void;
+    /** The Screens that this device can show, and the one that it shows. */
+    readonly screens: readonly ScreenShown[];
+    readonly screen: ScreenShown | undefined;
+    readonly onScreen: (id: CardId) => void;
+    readonly onNewScreen: () => void;
     /** Somebody opened the choice, so they know that it is there. */
     readonly onOffered: () => void;
   };
@@ -120,6 +127,36 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
             ),
             onSelect: () => rooms.choose(view.id),
           }))}
+          groups={
+            rooms.screens.length < 2
+              ? []
+              : [
+                  {
+                    label: "Screen of this device",
+                    items: rooms.screens.map((each) => ({
+                      id: `screen:${each.id}`,
+                      label: (
+                        <span className="create-item">
+                          <Icon name="fit" />
+                          {screenName(each)}
+                          {each.id === rooms.screen?.id && <Icon name="check" />}
+                        </span>
+                      ),
+                      onSelect: () => rooms.onScreen(each.id),
+                    })),
+                  },
+                ]
+          }
+          footer={{
+            id: "new-screen",
+            label: (
+              <span className="create-item">
+                <Icon name="plus" />
+                New Screen…
+              </span>
+            ),
+            onSelect: rooms.onNewScreen,
+          }}
           onClose={() => setChoice(null)}
         />
       )}

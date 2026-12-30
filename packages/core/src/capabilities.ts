@@ -147,6 +147,24 @@ export const ValuesMetaConfig = Schema.Struct({
 });
 export type ValuesMetaConfig = typeof ValuesMetaConfig.Type;
 
+const ViewEntryId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/));
+/** `ScreenSettings` in views.ts says what each means. */
+export const ScreenConfig = Schema.Struct({
+  tiles: Schema.optionalKey(Schema.String),
+  views: Schema.optionalKey(Schema.Array(ViewEntryId).check(Schema.isMinLength(1), Schema.isMaxLength(50))),
+  first: Schema.optionalKey(ViewEntryId),
+  start: Schema.optionalKey(Schema.Boolean),
+}).check(
+  Schema.makeFilter(
+    ({ views, first }) =>
+      first === undefined || views === undefined || views.includes(first)
+        ? undefined
+        : "the first view is one of its views",
+    { expected: "the settings of a Screen" },
+  ),
+);
+export type ScreenConfig = typeof ScreenConfig.Type;
+
 /** The longest `offlineCacheTtl`. */
 export const MAX_OFFLINE_CACHE_TTL_MS = 30 * 24 * 60 * 60_000;
 const UNIT_MS = { m: 60_000, h: 60 * 60_000, d: 24 * 60 * 60_000 } as const;
@@ -179,7 +197,7 @@ const SCHEMAS: { readonly [K in BuiltInCapability]: Schema.Decoder<unknown> } = 
   data: ActiveConfigSchema,
   hooks: CapabilityConfig,
   expose: CapabilityConfig,
-  screen: CapabilityConfig,
+  screen: ScreenConfig,
   view: ViewConfigSchema,
 };
 

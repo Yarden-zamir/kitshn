@@ -20,7 +20,7 @@ import {
   needsProblem,
   needWire,
   newNeeds,
-  screenOf,
+  startScreenId,
   viewMemberName,
   viewOfCard,
   viewOfConfig,
@@ -310,7 +310,7 @@ export class Writer {
     const graph = loadGraph(this.#sql);
     const problem = needsProblem(needs, graph);
     if (problem !== null) throw new CapabilityError(problem);
-    const screen = screenOf(graph.cards.values());
+    const screen = startScreenId(graph.cards.values());
     for (const need of needs) {
       const wireId = crypto.randomUUID();
       this.wire(wireId, { ...needWire(need, screen)!, id: wireId, who });

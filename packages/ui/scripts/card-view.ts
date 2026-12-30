@@ -120,7 +120,11 @@ async function withView(
     ([view, theme]) => {
       localStorage.setItem(
         "kitshn.ui.prefs",
-        JSON.stringify({ cardViews: ["machine-table", "second-map"], roomsView: view, knowsViews: true }),
+        JSON.stringify({
+          cardViews: ["machine-table", "second-map"],
+          roomsViews: { "screen-demo": view },
+          knowsViews: true,
+        }),
       );
       localStorage.setItem("kitshn-theme", theme);
     },

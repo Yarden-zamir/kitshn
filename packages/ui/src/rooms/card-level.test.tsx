@@ -4,7 +4,7 @@ import { buildGraph, type CardId } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
-import { demoRoomsSource } from "./demo.ts";
+import { DEMO_SCREEN, demoRoomsSource } from "./demo.ts";
 import { cardLevels, type CardIssue } from "./card-level.ts";
 import { HIDDEN_PLACE } from "./placement.ts";
 import type { RoomsSnapshot } from "./source.ts";
@@ -79,7 +79,10 @@ describe("cardLevels", () => {
 describe("the page", () => {
   const WORD: Readonly<Record<string, string>> = { offline: "problem", unknown: "attention", stopped: "off" };
   const shown = async (view: "map" | "list") => {
-    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: view, knowsViews: true }));
+    localStorage.setItem(
+      UI_PREFS_KEY,
+      JSON.stringify({ roomsViews: { [DEMO_SCREEN]: view }, knowsViews: true }),
+    );
     render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
     await screen.findByRole("region", { name: "Room Games" });
     const card = (id: string) =>

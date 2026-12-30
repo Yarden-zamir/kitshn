@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardId } from "@kitshn/core/client";
-import { demoRoomsSource } from "../rooms/demo.ts";
+import { DEMO_SCREEN, demoRoomsSource } from "../rooms/demo.ts";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { App } from "./App.tsx";
 
@@ -87,7 +87,7 @@ describe("Arrange Rooms", () => {
       {
         rooms: { games: { x: 3000, y: 2000, cols: 3 }, "home-lab": { x: -500, y: 40, cols: 4 } },
       },
-      "screen" as CardId,
+      DEMO_SCREEN as CardId,
     );
     await start(from);
     const before = places();
@@ -175,7 +175,7 @@ describe("Overview mode", () => {
       {
         rooms: { games: { x: 0, y: 0, cols: 6 }, "home-lab": { x: 0, y: 2000, cols: 2 } },
       },
-      "screen" as CardId,
+      DEMO_SCREEN as CardId,
     );
     await start(from);
     const map = screen.getByRole("application", { name: "Rooms map" });

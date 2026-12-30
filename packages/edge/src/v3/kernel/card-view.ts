@@ -23,7 +23,7 @@ import {
   type Said,
   said,
   roomTarget,
-  screenOf,
+  startScreenId,
   showValue,
   type Target,
   VIEW_SENDS,
@@ -108,7 +108,7 @@ export function viewLines(
   now: number,
 ): AskLine[] {
   const { loads } = view;
-  const screen = screenOf(graph.cards.values());
+  const screen = startScreenId(graph.cards.values());
   const place = "cardId" in on ? cardTarget(on.cardId) : roomTarget(on.roomId);
   return [
     line.decides(

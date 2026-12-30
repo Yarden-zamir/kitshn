@@ -27,7 +27,11 @@ export function looseRegistry(storage: DurableObjectStorage): Registry {
   // Only a Site with data has a time to go back to. `v3-go-back-asks.test.ts` asks with a real one.
   const time = { already: () => null, oneTimeReview: () => [] };
   const ops = new Map(
-    plugins.map(([name, op]) => [name, { name, op: op.already ? { ...op, ...time } : op }]),
+    plugins.map(([name, op]) => {
+      // It looks for the Screen and the person of its caller, which `v3-screen-calls.test.ts` has.
+      const plain = name.startsWith("screen.") ? { ...op, beforeAsk: () => {} } : op;
+      return [name, { name, op: plain.already ? { ...plain, ...time } : plain }];
+    }),
   );
   return {
     ...registry,

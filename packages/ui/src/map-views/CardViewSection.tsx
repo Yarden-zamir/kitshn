@@ -4,7 +4,7 @@ import {
   isActive,
   needsProblem,
   needWire,
-  screenOf,
+  startScreenId,
   type Card,
   type Graph,
   type ViewNeed,
@@ -36,7 +36,7 @@ function lacking({ card, graph, snapshot, now }: Omit<About, "store">) {
   const of = cardViewOf(card);
   const member = memberOfCardView(snapshot, card.id);
   if (of === null || member === null || !graph.members.has(member)) return [];
-  const screen = screenOf(graph.cards.values());
+  const screen = startScreenId(graph.cards.values());
   const wires = [...graph.wires.values()].filter((wire) => wire.who === member && isActive(wire, now));
   return of.needs.flatMap((need) => {
     if (needsProblem([need], graph) !== null) return [];

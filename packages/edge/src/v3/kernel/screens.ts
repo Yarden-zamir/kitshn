@@ -8,7 +8,9 @@ import {
   grantsOn,
   line,
   patchSeen,
-  FIRST_TILES,
+  screenOf,
+  type ScreenSettings,
+  startScreen,
   screenTiles,
   type Card,
   type CardId,
@@ -33,23 +35,40 @@ export function arranges(graph: Graph, viewer: MemberId, screen: CardId, now: nu
   );
 }
 
-export interface ScreenView {
+export interface ScreenView extends ScreenSettings {
   readonly id: CardId;
-  /** The key of its tiles in `uiLayout`. */
-  readonly tiles: string;
+  /** null: this viewer does not see its card. */
+  readonly name: string | null;
   /** This viewer places them for everybody. Else what they move stays in their own tab. */
   readonly arranges: boolean;
 }
-/** Every Screen, the first one first. Its ID says nothing, so a viewer who does not see the card may read it. */
-export const screensOf = (graph: Graph, viewer: MemberId, now: number): readonly ScreenView[] =>
-  [...graph.cards.values()]
-    .flatMap((card) => {
-      const tiles = screenTiles(card);
-      return tiles === null ? [] : [{ id: card.id, tiles, arranges: arranges(graph, viewer, card.id, now) }];
-    })
-    .sort(
-      (a, b) => Number(b.tiles === FIRST_TILES) - Number(a.tiles === FIRST_TILES) || (a.id < b.id ? -1 : 1),
-    );
+/**
+ * The Screens that this viewer can show, the one that they start with first. Everybody has that one, because a page needs
+ * tiles, and its ID says nothing. Of the others nobody hears who does not see their cards.
+ */
+export function screensOf(
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+  sees: (cardId: CardId) => boolean,
+): readonly ScreenView[] {
+  const start = startScreen(graph.cards.values());
+  const others = [...graph.cards.values()].filter(
+    (card) => card !== start && screenTiles(card) !== null && sees(card.id),
+  );
+  return [...(start ? [start] : []), ...others].map((card) => {
+    const settings = screenOf(card)!;
+    const seen = sees(card.id);
+    return {
+      id: card.id,
+      name: seen ? cardTitle(card) : null,
+      ...settings,
+      // A view of a card that they do not see is not there for them.
+      views: settings.views?.filter((id) => !graph.cards.has(id as CardId) || sees(id as CardId)) ?? null,
+      arranges: arranges(graph, viewer, card.id, now),
+    };
+  });
+}
 
 /** The question before a view places tiles for everybody. Its person sees each of them (`patchSeen`). */
 export function movesTiles(graph: Graph, screen: Card, tiles: ViewTilesPatch, need: Requirement) {

@@ -5,7 +5,7 @@ import {
   needWire,
   PLACE_EDGE_ID,
   roomTarget,
-  screenOf,
+  startScreenId,
   viewMemberName,
   viewNeeds,
   viewOfCard,
@@ -51,7 +51,7 @@ const VIEWS: readonly {
 export function viewDemoGraph(now: number): GraphInput {
   const graph = demoGraph(now);
   const config = (value: object) => ({ version: 1, config: value as never, grantedBy: null });
-  const screen = screenOf(graph.cards);
+  const screen = startScreenId(graph.cards);
   const made = VIEWS.map(({ id, name, wants }) => {
     const needs = wants.flatMap((want) => {
       const needs = viewNeeds(want, (room) => roomTarget(room as RoomId));

@@ -9,6 +9,8 @@ import {
   type MachineConnection,
   isRecord,
   VIEW_HEADER,
+  SCREEN_PAGE_PARAM,
+  isToScreen,
   PAGE_HEADER,
   REQUEST_HEADER,
   YES_HEADER,
@@ -35,11 +37,12 @@ import type {
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { decodeAsk, getJson } from "../lib/kernel.ts";
-import { decodeState, graphOf, isCardIssueList, type KernelState } from "../lib/state.ts";
+import { decodeState, graphOf, isCardIssueList, type KernelState, type ScreenInfo } from "../lib/state.ts";
 import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
+import { hearScreen } from "../lib/screen-calls.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
 import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
@@ -94,8 +97,10 @@ export interface RoomsSnapshot {
   readonly viewer: MemberId;
   /** The viewer reads the whole map through the top Room: only then the map offers owner panels. */
   readonly admin: boolean;
+  /** The Screens that this viewer can show, the one that a device starts with first (`lib/screens.ts`). */
+  readonly screens?: readonly ScreenShown[];
   /** The Screen that this page shows. Missing: none is there, so the tiles stay in this tab. */
-  readonly screen?: NonNullable<KernelState["screens"]>[number] | undefined;
+  readonly screen?: ScreenShown | undefined;
   /** What each view may do (`access/view`), by its Member. */
   readonly views?: KernelState["views"] | undefined;
   /** The tiles of the Screen. */
@@ -122,6 +127,11 @@ export interface RoomsSnapshot {
   readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
   /** The runs that wait for a machine and the apps that are closed (waits.ts). An older Worker sends none. */
   readonly waits?: KernelState["waits"];
+}
+
+/** A Screen with its tiles. */
+export interface ScreenShown extends ScreenInfo {
+  readonly layout: Layout;
 }
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
@@ -254,10 +264,26 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
   // The issues patch the snapshot with no reload, so a malformed list must never land in it.
   (value.type !== "card.issue" || (typeof value.cardId === "string" && isCardIssueList(value.issues)));
 
-const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
+const snapshotOfState = (state: KernelState): RoomsSnapshot => {
+  const screens = (state.screens ?? []).map((each) => ({
+    ...each,
+    layout: decodeLayout(state.uiLayout[each.tiles]),
+  }));
+  return withScreens(partsOf(state), screens);
+};
+/** Until somebody chooses another one, a device shows the first of these. */
+export const withScreens = (
+  parts: Omit<RoomsSnapshot, "screen" | "screens" | "layout">,
+  screens: readonly ScreenShown[],
+): RoomsSnapshot => ({
+  ...parts,
+  screens,
+  ...(screens[0] ? { screen: screens[0] } : {}),
+  layout: screens[0]?.layout ?? decodeLayout(undefined),
+});
+
+const partsOf = (state: KernelState): Omit<RoomsSnapshot, "screen" | "screens" | "layout"> => ({
   graph: graphOf(state),
-  // A device shows the first one, until it can choose.
-  ...(state.screens?.[0] ? { screen: state.screens[0] } : {}),
   ...(state.views ? { views: state.views } : {}),
   ...(state.connections
     ? {
@@ -281,7 +307,6 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   canSwitchIdentity: state.canSwitchIdentity === true,
   ...(state.changedOver === undefined ? {} : { changedOver: state.changedOver }),
   ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
-  layout: decodeLayout(state.uiLayout[state.screens?.[0]?.tiles ?? ""]),
   recipeNeeds: state.recipeNeeds,
   ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
   ...(state.storesRevision === undefined ? {} : { storesRevision: state.storesRevision }),
@@ -411,9 +436,10 @@ export const httpRoomsSource: RoomsSource = {
   },
   subscribe(onEvent, onStatus) {
     const connection = connectLive({
-      url: liveUrl(window.location),
-      onMessage(message) {
+      url: `${liveUrl(window.location)}?${SCREEN_PAGE_PARAM}`,
+      onMessage(message, reply) {
         if (isLiveEvent(message)) onEvent(message);
+        else if (isToScreen(message)) hearScreen(message, reply);
       },
       onStatus,
     });

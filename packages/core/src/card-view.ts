@@ -16,7 +16,7 @@ import { higherLevel, LEVELS, type Level } from "./levels.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import { readOperations } from "./receipts.generated.ts";
 import { isOwnPage, type Requirement } from "./rule.ts";
-import { screenOf } from "./views.ts";
+import { startScreenId } from "./views.ts";
 import { SCREEN_LEVELS } from "./view-contract.ts";
 
 /** One share that a view needs, as its card keeps it. */
@@ -106,7 +106,7 @@ export const cardView = (card: Card | undefined): CardView | null =>
 
 /** What somebody writes for a need: in a recipe, or after `--needs`. `P` names a place. */
 export interface ViewWants<P> {
-  /** Missing for the names of the page (`screen.*`), which are about the Screen. */
+  /** Missing for the names of the page (`screen.*`), which are then about the start Screen. */
   readonly on?: P;
   /** A level, or the names of operations. */
   readonly may: string | readonly string[];
@@ -153,8 +153,10 @@ export function viewNeeds<P>(
   const unknown = names.find((name) => levelOf(name) === null);
   if (unknown !== undefined)
     return { problem: `kitshn knows no operation ${JSON.stringify(unknown)}. See \`kitshn ops\`.` };
+  // The names of the page are about the start Screen, or about the Screen that somebody names for them alone.
+  const named = on !== undefined && names.every(isScreenName);
   const groups = Map.groupBy(names, (name) =>
-    JSON.stringify([on === undefined || isScreenName(name), asks && !changesNothing(name)]),
+    JSON.stringify([!named && (on === undefined || isScreenName(name)), asks && !changesNothing(name)]),
   );
   const needs: ViewNeed[] = [];
   for (const [key, ops] of groups) {
@@ -223,14 +225,14 @@ export const viewRequirements = (
   before: Card | undefined,
   config: unknown,
 ): Requirement[] =>
-  needRequirements(newNeeds(cardView(before), viewOfConfig(config)), screenOf(cards.values()));
+  needRequirements(newNeeds(cardView(before), viewOfConfig(config)), startScreenId(cards.values()));
 
 /** Why these shares cannot be made on this map, or null. */
 export function needsProblem(
   needs: readonly ViewNeed[],
   { rooms, cards }: Pick<Graph, "rooms" | "cards">,
 ): string | null {
-  const screen = screenOf(cards.values());
+  const screen = startScreenId(cards.values());
   for (const need of needs) {
     const wire = needWire(need, screen);
     if (wire === null) return "This kitshn has no Screen, so a view cannot use one.";

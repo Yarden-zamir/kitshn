@@ -14,8 +14,10 @@ export type LivePreviewZoom = (typeof LIVE_PREVIEW_ZOOM_OPTIONS)[number];
 
 export type WantedView = Extract<ViewOffer, { readonly roomId: string }>;
 export interface UiPrefs extends ViewSettings {
-  /** The view of the Rooms: `map`, `list` or the ID of a card that brings one. null: the List on a phone, else the Map. */
-  readonly roomsView: string | null;
+  /** The Screen that somebody chose on this device. null: the one that every device starts with. */
+  readonly screen: string | null;
+  /** The view that somebody chose for a Screen: `map`, `list` or a card that brings one. None: the first one of the Screen. */
+  readonly roomsViews: Readonly<Record<string, string>>;
   /** The cards whose views this person added on this device, in the order in which they did. */
   readonly cardViews: readonly string[];
   /** Views that this person asked for with their yes, before the card is there (`useRoomViews` finds it). */
@@ -43,7 +45,8 @@ export interface UiPrefs extends ViewSettings {
 
 export const UI_PREFS_KEY = "kitshn.ui.prefs";
 export const DEFAULT_UI_PREFS: UiPrefs = {
-  roomsView: null,
+  screen: null,
+  roomsViews: {},
   cardViews: [],
   wantedViews: [],
   knowsViews: false,
@@ -81,7 +84,14 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   }
   if (!isRecord(value)) return DEFAULT_UI_PREFS;
   return {
-    roomsView: typeof value.roomsView === "string" ? value.roomsView : null,
+    screen: typeof value.screen === "string" ? value.screen : null,
+    roomsViews: isRecord(value.roomsViews)
+      ? Object.fromEntries(
+          Object.entries(value.roomsViews).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        )
+      : {},
     cardViews: Array.isArray(value.cardViews)
       ? [...new Set(value.cardViews.filter((id): id is string => typeof id === "string"))]
       : [],
@@ -109,10 +119,14 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   };
 }
 
-/** What "Reset defaults" sets. The views of cards that this person added are no setting of the display, so they stay. */
-export const DISPLAY_DEFAULTS = (({ cardViews: _cards, wantedViews: _wanted, ...display }) => display)(
-  DEFAULT_UI_PREFS,
-);
+/** What "Reset defaults" sets. Which Screen and which views somebody chose is no setting of the display, so that stays. */
+export const DISPLAY_DEFAULTS = (({
+  screen: _screen,
+  roomsViews: _views,
+  cardViews: _cards,
+  wantedViews: _wanted,
+  ...display
+}) => display)(DEFAULT_UI_PREFS);
 
 /** Puts the view of a card beside the Map and the List on this device, or takes it away. */
 export const showCardView = (cardId: string, on: boolean): void =>

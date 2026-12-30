@@ -221,8 +221,10 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
     const theirs = asks.atPage && page ? confirms(graph, request, page, requirement, now) : null;
     if (theirs) {
       pending.push(...theirs);
-      // On their own page they see it happen, and it changes nothing for anybody. So there is nothing to confirm.
-      if (page && !saidYes(page) && !isOwnPage(requirement)) atPage.push(requirement);
+      // Through a view, they see it happen on their own page, and it changes nothing for anybody. So there is nothing to
+      // confirm. A call from outside comes while they do something else, so there it asks.
+      const inView = isOwnPage(requirement) && isView(graph.members.get(request.caller));
+      if (page && !saidYes(page) && !inView) atPage.push(requirement);
       continue;
     }
     // An approver with nobody who can answer does not count.

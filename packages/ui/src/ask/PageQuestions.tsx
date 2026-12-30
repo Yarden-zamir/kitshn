@@ -5,7 +5,6 @@ import {
   localTimeZone,
   wantWords,
   type AskDecision,
-  type MemberId,
   type OpResult,
   type PageQuestion,
   type QuietWay,
@@ -13,6 +12,7 @@ import {
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { callOp, OpTransportError } from "../lib/op.ts";
 import {
+  askerOf,
   hostQuestions,
   openQuestions,
   pauseView,
@@ -91,7 +91,8 @@ function QuietWays(props: {
       </h3>
       <p className="muted">
         Each of these is a share that you can change later
-        {question.view ? ` under Who → Views → ${question.view.name}` : ""}.
+        {question.view && ` under Who → Views → ${question.view.name}`}
+        {question.caller && ` under Who → ${question.caller.name}`}.
       </p>
       {question.quiet.map((way) => (
         <div key={way.says.join()} className="page-quiet-way">
@@ -137,11 +138,12 @@ function shown(decision: AskDecision): AskDecision {
 
 function Question({ open, more }: { readonly open: OpenQuestion; readonly more: number }) {
   const { question, again, answer } = open;
-  const { view, op, target, command } = question;
+  const { view, caller, op, target, command } = question;
+  const asker = askerOf(question);
   const [quiet, setQuiet] = useState(false);
   const decision = shown(decisionOf(question));
   const { headline } = decision;
-  const name = view ? plain(view.name) : "Your own share";
+  const name = asker ? plain(asker.name) : "Your own share";
   const place = plain(target.name);
   const access = accessText(decision.access, op);
   const details = detailsOf(decision);
@@ -152,16 +154,21 @@ function Question({ open, more }: { readonly open: OpenQuestion; readonly more: 
     <Decision
       arriving
       who={{
-        id: view?.id ?? "you",
+        id: asker?.id ?? "you",
         name,
-        verifier: view ? "view" : "person",
-        from: view ? "wants to do this for you" : "asks you before this",
+        // The face of a program, whatever it signs in with.
+        verifier: view ? "view" : caller ? "oauth" : "person",
+        from: view
+          ? "wants to do this for you"
+          : caller
+            ? "wants to do this on your page"
+            : "asks you before this",
       }}
       title={headline ?? `${capital(wantWords(op, { kind: target.kind }))} ${place}`}
       lead={leadOf(decision)}
       pills={
         <>
-          <Pill icon={target.kind === "card" ? "card" : "box"}>{place}</Pill>
+          {!caller && <Pill icon={target.kind === "card" ? "card" : "box"}>{place}</Pill>}
           {access && (
             <Pill icon="clock" tone="info">
               {access}
@@ -209,16 +216,17 @@ function Question({ open, more }: { readonly open: OpenQuestion; readonly more: 
         { label: "Yes, do it", variant: "primary", needsReading: true, run: () => answer(true) },
       ]}
       below={
-        (question.quiet.length > 0 || view) && (
+        (question.quiet.length > 0 || asker) && (
           <div className="page-question-more">
             {question.quiet.length > 0 && (
               <Button size="sm" onClick={() => setQuiet(true)}>
                 Do not ask again…
               </Button>
             )}
-            {view && (
-              <Button size="sm" onClick={() => pauseView(view.id as MemberId)}>
-                {more > 0 ? `No to all ${more + 1}, and pause this view` : "No, and pause this view"}
+            {asker && (
+              <Button size="sm" onClick={() => pauseView(asker.id)}>
+                {more > 0 ? `No to all ${more + 1}, and pause ` : "No, and pause "}
+                {view ? "this view" : name}
               </Button>
             )}
           </div>
@@ -250,12 +258,13 @@ export function PageQuestions() {
   }, [shows]);
   if (!first) return null;
   const more = open.filter((each) => each !== first).length;
-  const sameView = open.filter(({ question }) => question.view?.id === first.question.view?.id).length - 1;
+  const sameView =
+    open.filter(({ question }) => askerOf(question)?.id === askerOf(first.question)?.id).length - 1;
   return (
     <dialog
       ref={dialog}
       className="dialog page-question"
-      aria-label={first.question.view ? `${first.question.view.name} asks you` : "Your share asks you"}
+      aria-label={`${askerOf(first.question)?.name ?? "Your share"} asks you`}
       onCancel={(event) => {
         event.preventDefault();
         first.answer(false);

@@ -406,8 +406,8 @@ describe("what only a later version writes", () => {
       });
     });
 
-  scenario("no operation makes a Screen, and a view needs a page and a name", async (f) => {
-    for (const key of ["screen", "view"] as const) {
+  scenario("a view needs a page and a name", async (f) => {
+    for (const key of ["view"] as const) {
       const card = { name: "New", roomId: "garden", placeId: null, capabilities: { [key]: {} } };
       expect(await f.op("owner", "card.create", card), key).toMatchObject({ ok: false });
       const change = { cardId: "site", capability: key };
