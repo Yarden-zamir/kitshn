@@ -357,13 +357,14 @@ export async function runEventOp(
         return done;
       });
     const command = plugins.command;
-    const { data, changeId } = command
+    const { data, changeId, idle } = command
       ? storage.transactionSync(() => {
           const result = apply();
           command.confirm(result.data);
           return result;
         })
       : apply();
+    if (idle) return { ...done(data), idle };
     if (
       name === "deliveries.claim" &&
       !rests &&
@@ -944,7 +945,10 @@ function run(
     /** Several people let this caller end, delete or cancel it. */
     readonly stops: boolean;
   },
-): { readonly data: EventOpOutput<EventOpName>; readonly changeId: ChangeId | null } {
+): Pick<OpOutcome, "idle"> & {
+  readonly data: EventOpOutput<EventOpName>;
+  readonly changeId: ChangeId | null;
+} {
   const plain = (data: EventOpOutput<EventOpName>) => ({ data, changeId: null });
   switch (name) {
     case "events.publish": {
@@ -1324,6 +1328,8 @@ function run(
       const input = rawInput as EventOpInput<"deliveries.claim">;
       if (typeof input.pinnedRecipes === "boolean") onRecipeCapability?.(placeId, input.pinnedRecipes);
       const mode = input.pinnedRecipes === true ? true : input.pinnedRecipes === false ? "missing" : false;
+      const waiting = engine.waiting(placeId, now);
+      if (waiting?.size === 0) return { ...plain({ delivery: null }), idle: true };
       const leased = engine.claim(
         graph,
         placeId,
@@ -1333,6 +1339,7 @@ function run(
         canRunRecipes ?? isOnline,
         takesRuns,
         holds,
+        waiting,
       );
       if (leased === null || leased.target.kind !== "machine") return plain({ delivery: null });
       // The check never shows what an earlier machine printed.
