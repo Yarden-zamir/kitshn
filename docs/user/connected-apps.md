@@ -12,7 +12,7 @@ For this, six addresses of kitshn answer everybody on the internet, without a lo
 
 ## Turn it off
 
-With full control of the top Room, open **Settings → Connected apps → Turn off…** and confirm. Every app stops at once, and the addresses close. From a terminal: `kitshn op oauth.set '{"enabled":false}'`. **Turn on** brings the addresses back, with your passkey. The apps then have to connect again.
+With full control of the top Room, open **Settings → Connected apps → Turn off…** and confirm. Every app stops at once, and the addresses close. From a terminal: `kitshn op oauth.set '{"enabled":false}'`. **Turn on** brings the addresses back. The apps then have to connect again. Both need full control of the top Room, and ask for an approval or a passkey only if your share does.
 
 ## Connect an app
 
