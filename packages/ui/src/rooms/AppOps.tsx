@@ -1,7 +1,16 @@
 // The operations section of a card panel: its Cloudflare Problems (`diagnostics.read`), its Actions, the Deployments of
 // an app card, its Deploys / Jobs (`jobs.list`), and for an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down).
-// The delete dialog of an app card warns that `card.delete` alone leaves the app running.
-import type { Card, CardId, ExecOpOutput, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
+// The delete dialog of an app card warns that `card.delete` alone leaves the app where it runs.
+import {
+  leftOnMachine,
+  type Card,
+  type CardId,
+  type ExecOpOutput,
+  type Graph,
+  type JobId,
+  type JobView,
+  type MemberId,
+} from "@kitshn/core/client";
 import { useState, useRef } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
 import { pluginData, resultNotice } from "../lib/plugin-op.ts";
@@ -39,18 +48,18 @@ function AskLink({ askId }: { readonly askId: string }) {
   );
 }
 
-const WHAT: Record<AppKind, { readonly action: string; readonly done: string; readonly stays: string }> = {
+const WHAT: Record<AppKind, { readonly action: string; readonly done: string }> = {
   compose: {
     action: "Remove app",
     done: "Removed the app. The card stays, so a new deploy brings it back.",
-    stays: "its containers keep running on its machine",
   },
   worker: {
     action: "Tear down Worker",
     done: "Tore down the Worker. The card stays, so a new deploy brings it back.",
-    stays: "its Worker script keeps running on Cloudflare",
   },
 };
+const KEPT_DATA =
+  "Removed the app. Its volumes and its data stay on the machine. The card stays, so a new deploy brings it back.";
 
 export interface CardOpsProps {
   readonly card: Card;
@@ -211,7 +220,7 @@ function AppLifecycle({ card, app, source, onDone }: AppLifecycleProps) {
       app === "compose" ? () => source.remove(card.id, volumes) : () => source.teardown(card.id);
     try {
       const result = await request();
-      setOutcome(outcomeOf(result, what.done));
+      setOutcome(outcomeOf(result, app === "compose" && !volumes ? KEPT_DATA : what.done));
       if (result.ok) onDone();
     } catch (error) {
       setOutcome({ text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });
@@ -251,8 +260,12 @@ function AppLifecycle({ card, app, source, onDone }: AppLifecycleProps) {
         {app === "compose" ? (
           <div className="card-ops-confirm">
             <p>
-              kitshn runs <code>docker compose down</code> for {title} on its machine. The card stays, so a
-              new deploy brings the app back.
+              kitshn removes the containers of {title}, the images that it built and its kept versions from
+              the machine. The card stays, so a new deploy brings the app back.
+            </p>
+            <p>
+              Its volumes and its data in <code>apps/{card.id}</code>, in the data folder of kitshn, stay,
+              unless you delete them here.
             </p>
             <Checkbox
               label="Also delete its volumes and data folder. This cannot be undone."
@@ -275,6 +288,8 @@ export interface AppDeleteDialogProps {
   readonly card: Card;
   /** Null: a later version of kitshn put something here that this one does not know. */
   readonly app: AppKind | null;
+  /** The name of the machine that the app is on. */
+  readonly machine: string;
   readonly onOpenCard: () => void;
   readonly onDelete: () => void;
   readonly onClose: () => void;
@@ -285,7 +300,8 @@ export interface AppDeleteDialogProps {
  * `compose.remove` and keeps the `cf-app` body after a teardown, so only a removal from this tab skips this dialog.
  * Revisit when the card body says whether its app runs.
  */
-export function AppDeleteDialog({ card, app, onOpenCard, onDelete, onClose }: AppDeleteDialogProps) {
+export function AppDeleteDialog({ card, app, machine, onOpenCard, onDelete, onClose }: AppDeleteDialogProps) {
+  const left = leftOnMachine(card);
   return (
     <Dialog
       open
@@ -294,7 +310,7 @@ export function AppDeleteDialog({ card, app, onOpenCard, onDelete, onClose }: Ap
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button onClick={onOpenCard}>Open card</Button>
+          {(left === null || left.driver === "compose") && <Button onClick={onOpenCard}>Open card</Button>}
           <Button variant="danger" onClick={onDelete}>
             Delete card anyway
           </Button>
@@ -302,16 +318,37 @@ export function AppDeleteDialog({ card, app, onOpenCard, onDelete, onClose }: Ap
       }
     >
       <div className="panel-note" role="alert">
-        <p>
-          {app === null ? (
-            "kitshn does not know what runs here, so it cannot stop it."
-          ) : (
-            <>
-              Deleting the card does not stop the app: {WHAT[app].stays}. Use {WHAT[app].action} in the card
-              first, unless you already did.
-            </>
-          )}
-        </p>
+        {left !== null ? (
+          <>
+            <p>
+              Deleting the card removes nothing on <b>{machine}</b>. {left.stays} Its folder there is{" "}
+              <code>{left.folder}</code>, in the data folder of kitshn.
+            </p>
+            <p>
+              {left.driver === "compose" ? (
+                <>
+                  To remove the app too, use <b>Remove app</b> in the card first. It asks whether the data
+                  goes as well.
+                </>
+              ) : (
+                <>
+                  To remove the app too, run this first:{" "}
+                  <code>{`kitshn op ${left.remove} '{"cardId":"${card.id}"}'`}</code>.{" "}
+                  {left.driver === "site"
+                    ? "It deletes the data as well, and nothing brings that back."
+                    : "Its data and its logs stay even then, until somebody deletes that folder."}
+                </>
+              )}
+            </p>
+            <p>After the deletion, Undo in History can bring the card back. Then you can still do that.</p>
+          </>
+        ) : (
+          <p>
+            {app === "worker"
+              ? "Deleting the card does not stop the app: its Worker script keeps running on Cloudflare. Use Tear down Worker in the card first, unless you already did."
+              : "kitshn does not know what runs here, so it cannot stop it."}
+          </p>
+        )}
       </div>
     </Dialog>
   );

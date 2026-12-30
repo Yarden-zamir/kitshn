@@ -28,6 +28,7 @@ import { forgetAppsState } from "../src/v3/oauth/http.ts";
 import { APP_OPS } from "../src/v3/oauth/tools.ts";
 import type { AppReview, ConnectedApp } from "@kitshn/core";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { testClock } from "./clock.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
 const settings = {
@@ -75,9 +76,7 @@ type Tokens = { access_token: string; refresh_token: string; expires_in: number;
  */
 async function fixture(state: DurableObjectState) {
   stubAccessCerts();
-  let offset = 0;
-  const clock = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  const clock = testClock();
   const { sql } = state.storage;
   let map = new ProductionKitshnV3(state, settings);
   for (const id of ["owner", "dana", "kim"])
@@ -221,7 +220,7 @@ async function fixture(state: DurableObjectState) {
     tool,
     connect,
     status,
-    advance: (ms: number) => void (offset += ms),
+    advance: clock.passes,
     restart: () => void (stub = map = new ProductionKitshnV3(state, settings)),
     map: () => map,
     replace: (next: object) => void (stub = next),

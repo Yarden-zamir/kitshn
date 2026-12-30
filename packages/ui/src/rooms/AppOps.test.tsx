@@ -498,7 +498,7 @@ describe("CardOps", () => {
     await userEvent.click(within(confirm).getByRole("checkbox", { name: /volumes and data folder/ }));
     await userEvent.click(within(confirm).getByRole("button", { name: "Remove app and data" }));
     expect(source.remove).toHaveBeenCalledWith("riffle", true);
-    expect(await screen.findByText(/Removed the app/)).toBeTruthy();
+    expect((await screen.findByText(/Removed the app/)).textContent).not.toMatch(/data stay/);
     expect(onRemoved).toHaveBeenCalledWith("riffle");
   });
 
@@ -813,7 +813,9 @@ describe("card.delete of an app card", () => {
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
     const warn = await screen.findByRole("dialog", { name: "Delete riffle?" });
-    expect(within(warn).getByRole("alert").textContent).toMatch(/containers keep running/);
+    expect(within(warn).getByRole("alert").textContent).toMatch(
+      /removes nothing on studio\. Its containers stay as they are, running or stopped.*apps\/riffle/,
+    );
     expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
 
     await userEvent.click(within(warn).getByRole("button", { name: "Open card" }));
@@ -831,6 +833,38 @@ describe("card.delete of an app card", () => {
     expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" });
   });
 
+  it("asks first for a Site on a machine, and gives the command that removes it", async () => {
+    const { call } = renderApp();
+    await screen.findByRole("region", { name: "Room Home lab" });
+    fireEvent.contextMenu(tile(/^handbook/), { clientX: 40, clientY: 40 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
+    const warn = await screen.findByRole("dialog", { name: "Delete handbook?" });
+    const text = within(warn).getByRole("alert").textContent;
+    expect(text).toMatch(/removes nothing on attic\..*its data stay.*sites\/handbook/);
+    expect(text).toContain(`kitshn op site.remove '{"cardId":"handbook"}'`);
+    expect(within(warn).queryByRole("button", { name: "Open card" })).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
+  });
+
+  it.each([
+    ["service", "box", /service\.remove.*logs stay even then/],
+    ["compose", "box", /use Remove app in the card first/],
+    ["cf-worker", "place-edge", /Worker script keeps running on Cloudflare/],
+  ])("says what stays of a %s", (driver, placeId, says) => {
+    const nothing = () => {};
+    render(
+      <AppDeleteDialog
+        card={{ ...card("app", { workload: { driver } }), placeId: placeId as CardId }}
+        app={driver === "compose" ? "compose" : driver === "cf-worker" ? "worker" : null}
+        machine="box"
+        onOpenCard={nothing}
+        onDelete={nothing}
+        onClose={nothing}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(says);
+  });
+
   it("says that it cannot stop what it does not know", () => {
     const card = { id: "odd", name: "Odd", capabilities: { workload: { config: { driver: "future" } } } };
     const nothing = () => {};
@@ -838,6 +872,7 @@ describe("card.delete of an app card", () => {
       <AppDeleteDialog
         card={card as never}
         app={null}
+        machine="box"
         onOpenCard={nothing}
         onDelete={nothing}
         onClose={nothing}
@@ -860,7 +895,7 @@ describe("card.delete of an app card", () => {
       }),
     );
     expect(remove).toHaveBeenCalledWith("riffle", false);
-    await within(panel).findByText(/Removed the app/);
+    await within(panel).findByText(/Removed the app\. Its volumes and its data stay on the machine/);
 
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));

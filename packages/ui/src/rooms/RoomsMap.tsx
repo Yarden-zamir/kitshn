@@ -17,6 +17,7 @@ import {
   type RoomId,
   type Target,
   isMachineCard,
+  leftOnMachine,
   workloadDriver,
 } from "@kitshn/core/client";
 import type { MovingRequest } from "../ask/use-identity.ts";
@@ -3195,8 +3196,9 @@ export function RoomsMap(props: RoomsMapProps) {
         danger: true,
         ...cardDeleteBlock(graph, card),
         onSelect: () => {
-          // `card.delete` alone leaves an app running, so an app card asks first.
-          const known = appKindOf(card) !== null && !removedApps.has(card.id);
+          // `card.delete` alone leaves an app where it runs, so an app card asks first.
+          const known =
+            (appKindOf(card) !== null || leftOnMachine(card) !== null) && !removedApps.has(card.id);
           if (known || workloadDriver(card) === "unknown") setDeleting(card.id);
           else void deleteCard(card);
         },
@@ -3338,6 +3340,8 @@ export function RoomsMap(props: RoomsMapProps) {
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
+  const deletingPlace = deletingCard && graph.cards.get(leftOnMachine(deletingCard)?.placeId as CardId);
+  const deletingMachine = deletingPlace ? cardFace(deletingPlace).title : "its machine";
   const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard);
 
   /** What a drop of several cards does, in words, for the pill under the drag ghost. */
@@ -4211,6 +4215,7 @@ export function RoomsMap(props: RoomsMapProps) {
           <AppDeleteDialog
             card={deletingCard}
             app={deletingApp}
+            machine={deletingMachine}
             onOpenCard={() => {
               setDeleting(null);
               onOpenCard(deletingCard.id);
