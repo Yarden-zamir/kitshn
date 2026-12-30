@@ -187,6 +187,21 @@ describe("a yes at the page and the approval of somebody else", () => {
     expect(roomOf(f)).toBe("shed");
   });
 
+  scenario("comes first and once too where another share of the view asks somebody", async (f) => {
+    f.shareAll([
+      { id: "kim", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [] },
+      { id: MAP, targetId: "garden", who: MAP, ...page },
+      { id: "map-shed", targetId: "shed", who: MAP, requirements: [approval("kim")] },
+    ]);
+    const request = crypto.randomUUID();
+    const { question } = (await send(f, ...MOVE, { request })).error!;
+    const asked = await send(f, ...MOVE, { request, yes: question!.change });
+    expect(asked, JSON.stringify(asked)).toMatchObject({ askId: expect.any(String) });
+    expect(await send(f, ...MOVE, { request })).toMatchObject({ askId: asked.askId });
+    await f.approve("kim", asked.askId);
+    expect(await send(f, ...MOVE, { request })).toMatchObject({ ok: true });
+  });
+
   scenario("ends with the share of the view, before the approval and after it", async (f) => {
     asks(f);
     kim(f);

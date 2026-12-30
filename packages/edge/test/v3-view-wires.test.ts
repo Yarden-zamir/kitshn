@@ -3,6 +3,7 @@
 import {
   AT_PAGE,
   OPERATION_LEVELS,
+  REQUEST_HEADER,
   cardTarget,
   KITSHN_ROOM_ID,
   type MemberId,
@@ -18,7 +19,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
-import { type Answer, approval, type Fixture, scenario } from "./two-approvals.ts";
+import { type Answer, approval, type Fixture, machineOf, scenario } from "./two-approvals.ts";
 
 const MAP = "view:map";
 const LIST = "view:list";
@@ -428,5 +429,71 @@ describe("what the page hears of a view", () => {
       ],
     });
     expect(JSON.stringify(heard)).not.toMatch(/shed|hidden|jo/);
+  });
+});
+
+describe("what somebody said yes to through one view", () => {
+  const NAME = { cardId: "site", name: "New" };
+  scenario("counts for no other view, whose share asks somebody else", async (f) => {
+    f.shareAll([
+      { id: "kim", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [] },
+      { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+      { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [approval("kim")] },
+      { id: LIST, targetId: KITSHN_ROOM_ID, who: LIST, requirements: [approval("jo")] },
+    ]);
+    const rename = { to: "card.set_data", input: NAME };
+    const { askId } = await send(f, "owner", MAP, rename);
+    await f.approve("kim", askId!);
+    const other = await send(f, "owner", LIST, rename);
+    expect(other.askId).toEqual(expect.any(String));
+    expect(other.askId).not.toBe(askId);
+    expect(getCard(f.sql, "site")?.name).not.toBe("New");
+    // Nor by the name of the request that it has.
+    const named = await f.own("owner", "card.set_data", NAME, { view: LIST, parent: askId! });
+    expect(named, JSON.stringify(named)).toMatchObject({ ok: false });
+    expect(getCard(f.sql, "site")?.name).not.toBe("New");
+    expect(await send(f, "owner", MAP, rename)).toMatchObject({ ok: true });
+  });
+
+  scenario("starts a command by itself, once", async (f) => {
+    machineOf(f);
+    f.shareAll([
+      { id: "kim", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [] },
+      { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [approval("jo")] },
+      { id: LIST, targetId: KITSHN_ROOM_ID, who: LIST, requirements: [approval("kim")] },
+    ]);
+    const input = { cardId: "tool", action: "x", detach: true };
+    const { askId } = await f.own("owner", "action.run", input, { view: MAP });
+    await f.approve("jo", askId!);
+    await f.settle();
+    const jobs = () => f.sql.exec("SELECT id FROM jobs WHERE card_id='tool'").toArray().length;
+    expect(jobs()).toBe(1);
+    const other = await f.own("owner", "action.run", input, { view: LIST });
+    expect(other.askId, JSON.stringify(other)).toEqual(expect.any(String));
+    await f.settle();
+    expect(jobs()).toBe(1);
+  });
+
+  scenario("a look inside that a person has opens no reads for a view that has to ask", async (f) => {
+    f.grant("garden", "kim", { asks: "jo" });
+    f.changed();
+    const read = { to: "jobs.list", input: { cardId: "app" } };
+    const { askId } = await send(f, "kim", null, read);
+    await f.approve("jo", askId!);
+    expect(await send(f, "kim", null, read)).toMatchObject({ ok: true });
+    f.grant("garden", "kim", { id: "outright" });
+    f.shareAll([{ id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [approval("owner")] }]);
+    expect(await send(f, "kim", null, read)).toMatchObject({ ok: true });
+    expect(await send(f, "kim", MAP, read)).toMatchObject({ ok: false });
+  });
+
+  scenario("gives its answer to no other view that sends the same request ID", async (f) => {
+    const more = { [REQUEST_HEADER]: crypto.randomUUID() };
+    const rename = (view: string | null) => f.onPage("owner", view, "/op/card.set_data", NAME, { more });
+    const first = await rename(MAP);
+    expect(first).toMatchObject({ ok: true });
+    for (const view of [LIST, null])
+      expect(await rename(view)).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(await rename(MAP)).toMatchObject({ ok: true, data: first.data });
   });
 });
