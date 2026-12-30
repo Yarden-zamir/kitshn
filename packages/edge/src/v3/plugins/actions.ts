@@ -198,7 +198,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
                 memberId,
               );
             } catch {
-              // The call itself says why it cannot work, to whoever may know.
+              // The call itself says why it cannot work.
               return [];
             }
           },
