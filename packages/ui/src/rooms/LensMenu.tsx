@@ -67,6 +67,7 @@ export interface LensMenuProps {
   /** The app cards whose env stops the next deploy, or null while no check ran. */
   readonly envCount: number | null;
   /** The map holds app cards, so the Env toggle has something to show. */
+  /** A Folder holds an app, so "Env alerts" can mark something. */
   readonly hasApps: boolean;
 }
 
@@ -425,6 +426,11 @@ function LensPopover(props: PopoverProps) {
               checked={overlays.envAlerts}
               onChange={(event) => onOverlays({ envAlerts: event.target.checked })}
             />
+          )}
+          {hasApps && (
+            <p className="lens-hint">
+              A closed Folder shows how many env keys of its apps stop a deploy. A card says it with its “!”.
+            </p>
           )}
         </section>
       )}
