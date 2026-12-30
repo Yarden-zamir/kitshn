@@ -260,7 +260,9 @@ async function personalAccess(
       selected.length !== 1 ||
       selected[0]?.["targetId"] !== before.targetId)
   )
-    return fail("Choose an exact visible card Wire ID.");
+    return fail(
+      "You see no share with this ID on a card. kitshn access <card> lists the ones that you see. Whoever controls the card can change the others.",
+    );
   if (!before && source.wires.some((w) => w.id === requestId))
     return fail("Wire ID already exists. Check the sharing receipt before acting again.");
   const change = () => {
@@ -334,11 +336,13 @@ async function personalAccess(
   try {
     const current = await snapshot();
     const saved = current.wires.find((w) => w.id === wire.id);
+    // They saw it before, so that it is gone is the proof.
+    if ("delete" in wire) verified = !saved;
     observed = await lookup(cardId);
     const visible = observed.wires.find((w) => w.id === wire.id);
     verified =
       "delete" in wire
-        ? !saved && !visible && completeWires(observed)
+        ? !saved && !visible
         : !!saved && !!visible && same(normalizedWire(saved), wire) && same(normalizedWire(visible), wire);
   } catch {
     /* Losing visibility cannot undo a committed change. */
@@ -349,7 +353,12 @@ async function personalAccess(
     io.err(
       `Committed. Could not verify the current Wire. Check kitshn access ${safeText(cardId)} before retrying.`,
     );
-  else line("Verified the Wire. Other Wires can still grant access.");
+  else
+    line(
+      "delete" in wire
+        ? "The share is gone. Another share can still give access."
+        : "Verified the Wire. Other Wires can still grant access.",
+    );
   const verification = verified ? "verified" : "unconfirmed";
   if (flags.json) io.out(JSON.stringify({ ...context, kind: "committed", verification, observed }));
   return verified ? EXIT.ok : EXIT.failed;

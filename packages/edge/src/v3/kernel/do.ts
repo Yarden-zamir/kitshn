@@ -951,6 +951,15 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
 const unsized = (request: Request) => request.body === null || request.headers.get("content-length") === null;
 const UNSIZED = "An upload needs a body with a Content-Length.";
 
+/** A call that ended without an answer. A refusal says why, and nobody knows how far anything else came. */
+function failedCall(cause: unknown): OpOutcome {
+  const error = toOpError(cause);
+  const message =
+    error.code === "internal"
+      ? "kitshn failed at this call and does not know how far it came. Check the map before you send it again."
+      : error.message;
+  return { result: { ok: false, error: { ...error, message } }, events: [] };
+}
 /** No cache keeps an answer: one can hold a secret or the recovery key. */
 const answer = (outcome: OpOutcome) =>
   Response.json(outcome.result, {
@@ -958,6 +967,7 @@ const answer = (outcome: OpOutcome) =>
     headers: { "cache-control": "no-store" },
   });
 
+const noSuchCall = () => error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.");
 /**
  * The answer of an op that a visitor with no login called on `/public/op` as `everyone`. A refusal names no Room,
  * Wire or Member, so a probe learns nothing about the map, and says where a signed-in caller goes instead.
@@ -968,7 +978,7 @@ const anonymousAnswer = (outcome: OpOutcome) =>
   (outcome.result.error.code === "refused" ||
     outcome.result.error.code === "passkey" ||
     outcome.result.error.code === "not-found")
-    ? error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.")
+    ? noSuchCall()
     : answer(outcome);
 
 /** The answer of `actionWebhook`: a started Job, or why none started. */
@@ -1243,7 +1253,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           actor.member !== caller.memberId ||
           (parentId !== undefined && (isSharing(name) || IN_ITS_STATE.has(name)))
         )
-          throw new Error("Invalid identity dispatch");
+          throw refused({ reason: "malformed" });
 
         if (name === READ_MAP || name === "state.access") {
           // Before the map is read, because it can wait for the login settings.
@@ -1255,7 +1265,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             !isJsonObject(input) ||
             (name === READ_MAP && Object.keys(input).some((k) => k !== "_passive" || input[k] !== true))
           )
-            throw new Error("Invalid map read");
+            throw refused({ reason: "malformed" });
           const data =
             name === READ_MAP
               ? readStateSummary(
@@ -1276,7 +1286,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return { result: { ok: true, data }, events: [] };
         }
         // Never translate a reviewed Wire edit into an unreviewed legacy write.
-        if (isSharing(name)) throw new Error("Unsupported identity operation");
+        if (isSharing(name)) throw refused({ reason: "needs-its-review" });
         // It reads what is there and asks nobody.
         if (requestsPassive(input, name)) return this.op(caller, name, input, body, requestId);
         return this.runOperation(caller, name, input, body, requestId, identity);
@@ -7075,13 +7085,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           request.headers.get(REQUEST_HEADER) ?? undefined,
           parentId,
         );
-        runtime.sessions.current(actor.id);
+        try {
+          runtime.sessions.current(actor.id);
+        } catch {
+          throw refused({ reason: "signed-out-meanwhile" });
+        }
         const response = answer(outcome);
         response.headers.set("cache-control", "no-store");
         return response;
       } catch (cause) {
-        if (dailyLimit(cause)) throw cause;
-        return error(403, "refused", "Could not confirm this operation.");
+        return answer(failedCall(cause));
       } finally {
         this.announceRequests(runtime);
         await this.scheduleAlarm(null);
@@ -7324,8 +7337,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           response.headers.set("cache-control", "no-store");
           return response;
         } catch (cause) {
-          if (dailyLimit(cause)) throw cause;
-          return error(403, "refused", "Could not confirm this operation.");
+          // The log says why. Somebody without a login hears the same for each failure.
+          const failed = answer(failedCall(cause));
+          return publicOp ? noSuchCall() : failed;
         } finally {
           this.announceRequests(automated);
           await this.scheduleAlarm(null);

@@ -643,7 +643,12 @@ export function policyAccess(
   input: unknown,
   map: PolicyMap,
 ) {
-  const decoded = Schema.decodeUnknownSync(AccessInput, { onExcessProperty: "error" })(input);
+  let decoded;
+  try {
+    decoded = Schema.decodeUnknownSync(AccessInput, { onExcessProperty: "error" })(input);
+  } catch (error) {
+    throw new PluginError("invalid", error instanceof Error ? error.message : String(error));
+  }
   return readAccess(sql, { caller, now, body: null }, decoded, map);
 }
 

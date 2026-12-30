@@ -243,6 +243,10 @@ const REASONS = {
   "check-failed": says("The signed check isn't valid for this request.", "Send a new check for it."),
   "suggestion-gone": says("This suggestion no longer applies.", "Reload the list."),
   "signed-out": says("Your login ended.", "Sign in again."),
+  "signed-out-meanwhile": says(
+    "Your login ended while this ran, so it may have happened.",
+    "Sign in again and look at the map before you send it again.",
+  ),
   "another-account": says(
     "This change belongs to another account.",
     "Sign in with the account that started it.",
@@ -257,6 +261,10 @@ const REASONS = {
   "settings-changed": says(
     "Somebody changed these settings in the meantime.",
     "Look at them again, then try once more.",
+  ),
+  "needs-its-review": says(
+    "This change of access takes effect only after somebody read what it does.",
+    "Change it on the map. For the share of a card, kitshn access does it too.",
   ),
   "owners-only": says("Only an owner of this kitshn can change this.", null),
   // A share that the ordinary rules leave out (`limited-share.ts`).
