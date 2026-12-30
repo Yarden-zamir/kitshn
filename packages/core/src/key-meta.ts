@@ -90,6 +90,31 @@ export function rotateUrlProblem(text: string): string | null {
   return null;
 }
 
+type Settings = Readonly<Record<string, unknown>>;
+const isSettings = (value: unknown): value is Settings =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+/** `before` with the fields of `change`: `null` takes one out, and a field that `change` leaves out stays. */
+const changed = (before: Settings, change: Settings): Settings =>
+  Object.fromEntries(Object.entries({ ...before, ...change }).filter(([, value]) => value !== null));
+
+/**
+ * The `values_meta` that a write leaves. Whoever writes can see only some of the keys, or hold an older list. So a key
+ * and a field that the write leaves out stay as they are, and only `null` takes one out. Anything of a wrong form goes
+ * through, for the schema to refuse.
+ */
+export function writeValuesMeta(before: Settings, change: Settings): Settings {
+  const { keys, ...fields } = change;
+  const next = changed(before, fields);
+  if (keys === undefined) return next;
+  if (!isSettings(keys)) return { ...next, keys };
+  const old = isSettings(before["keys"]) ? before["keys"] : {};
+  const written = Object.entries(keys).map(([key, meta]) => {
+    const was = Object.hasOwn(old, key) ? old[key] : undefined;
+    return [key, isSettings(meta) ? changed(isSettings(was) ? was : {}, meta) : meta] as const;
+  });
+  return { ...next, keys: changed(old, Object.fromEntries(written)) };
+}
+
 /** The keys of a `values_meta` config, by name; an entry that is no object counts as no metadata. */
 export function keyMetas(config: unknown): Readonly<Record<string, KeyMeta>> {
   if (typeof config !== "object" || config === null || Array.isArray(config)) return {};

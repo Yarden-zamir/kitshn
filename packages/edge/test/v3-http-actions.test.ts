@@ -482,7 +482,7 @@ describe("scheduled http Actions", () => {
       lastOutcome: "skipped:unauthorized",
       lastStatus: "failing",
       consecutiveFailures: 1,
-      lastError: "The Member who defined this Action lost access.",
+      lastError: expect.stringContaining("whoever set it up lost a right for it"),
     });
     expect(calls).toHaveLength(0);
     // Entering failing on lost access publishes action.failed once; a second unauthorized tick does not repeat it.

@@ -1,4 +1,4 @@
-import { dailyLimit } from "../plan-limit.ts";
+import { safely } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
@@ -269,16 +269,6 @@ export function runtimeRequests(
           JSON.stringify(opened),
         )
         .toArray();
-      const read = (id: string) => {
-        try {
-          return api.read(id, needs);
-        } catch (error) {
-          if (dailyLimit(error)) throw error;
-          // One that does not read must not hide the others.
-          console.error(`The Inbox skips the request ${id}`, error);
-          return null;
-        }
-      };
       const gone = opened.filter((id) => !parents.some((parent) => parent.id === id));
       const pastOf = gone.length > 0 ? pastView(s, actor.member as MemberId, actor.id) : () => null;
       return [
@@ -295,7 +285,7 @@ export function runtimeRequests(
           ];
         }),
         ...parents.flatMap(({ id }) => {
-          const view = read(id);
+          const view = safely(() => api.read(id, needs), null, `the request ${id}`);
           return view && (opened.includes(id) || view.state === "pending" || view.state === "ready")
             ? [
                 shown({

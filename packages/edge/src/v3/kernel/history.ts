@@ -21,7 +21,6 @@ import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { CHANGES_MEMBERS, NEWEST_FIRST, UNAPPROVED_ASKS, sqlList } from "../db/schema.ts";
 import {
-  CHANGE_WORDS,
   DEPLOY_CHANGE_OP,
   DEPLOY_JOB_KINDS,
   FAILED_JOB_STATES,
@@ -69,12 +68,14 @@ import {
 import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
 import { jobsFor } from "./job-builds.ts";
 import { SHOWN_JOB, shownJobArgs, type JobReader } from "./job-view.ts";
+import { changeText } from "@kitshn/core/change-text";
+import { TIMES } from "./member-page.ts";
 import { shownGraph, shownMembers, shownText } from "./shown-members.ts";
 import { error } from "./router.ts";
 import { seesTarget } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { dailyLimit } from "../plan-limit.ts";
+import { safely } from "../plan-limit.ts";
 import { audiencesFor, isFor, requestsFor } from "../requests/history-index.ts";
 
 /** What the History reads of the map and the viewer. */
@@ -416,20 +417,6 @@ export function goneNames(
   };
 }
 
-/**
- * One stored row that does not decode (an old shape), or a request that does not read, logs and reads as `fallback`, so
- * it never breaks the whole feed. The change detail still throws on it, where one row is all that the reader asked for.
- */
-export function safely<T>(read: () => T, fallback: T, what: string): T {
-  try {
-    return read();
-  } catch (failure) {
-    if (dailyLimit(failure)) throw failure;
-    console.error(`History skips a bad row of ${what}`, failure);
-    return fallback;
-  }
-}
-
 function linkedAskOf({ sql, graph, viewer, now, shown }: HistoryContext, summary: string): LinkedAsk | null {
   const [, askId, duration] = summary.split(" ");
   if (askId === undefined || duration === undefined) return null;
@@ -518,7 +505,6 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
       const linkedAsk = op === "ask.answer" ? linkedAskOf(context, row.summary) : null;
       const touches = touchesOf(graph, cards, rooms, [
         ...words,
-        CHANGE_WORDS[op] ?? "",
         row.undone_by === null ? "" : "undone",
         linkedAsk?.text ?? "",
         linkedAsk?.callerName ?? "",
@@ -529,7 +515,15 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
         context.viewer,
         context.now,
       );
-      if (!inScope(scope, row.member, touches, `${summary} ${actorName}`)) return null;
+      if (
+        !inScope(
+          scope,
+          row.member,
+          touches,
+          `${summary} ${changeText(summary, context.shown, TIMES)} ${actorName}`,
+        )
+      )
+        return null;
       const { touched, next } = later({ id: row.id, patch });
       const share = shareOf(context, op, patch, next);
       return {

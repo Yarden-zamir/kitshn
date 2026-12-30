@@ -81,8 +81,6 @@ function Page({
         selection={selection}
         onSelect={setSelection}
         onOpenCard={() => {}}
-        removedApps={NONE}
-        onAppRemoved={() => {}}
         apps={{} as never}
         onDrop={() => {}}
         layout={layout}

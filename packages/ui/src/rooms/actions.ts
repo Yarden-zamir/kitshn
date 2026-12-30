@@ -316,6 +316,8 @@ export function approvalText(
   nameOf: (id: MemberId) => string | null,
   words = { runs: "Runs by itself", over: "It does not run by itself." },
 ): string {
+  // Nobody else was asked: whoever set it up gave their passkey for it.
+  if (ended === null && people === 0) return `${words.runs}, with the passkey given on ${dayOf(at)}`;
   if (ended === null) {
     const names = by.map(nameOf);
     const seen = names.every((name) => name !== null) && names.length === people && people > 0;
@@ -324,6 +326,9 @@ export function approvalText(
       : `${people} ${people === 1 ? "person" : "people"}`;
     return `${words.runs}, approved by ${who} on ${dayOf(at)}`;
   }
+  // It rested on no request, so nobody noted when.
+  if (ended.at === 0 && ended.why === "share")
+    return `${words.over} Whoever set it up lost a right for it, or has it only with a passkey.`;
   if (ended.why === "copy") return `Its approvals are not in this copy. ${words.over}`;
   const who = ended.by == null ? null : nameOf(ended.by);
   const why =

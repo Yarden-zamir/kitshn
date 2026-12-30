@@ -44,6 +44,7 @@ function LimitNotice({ reset, resume }: { reset: number; resume: (value: null) =
   useEffect(() => {
     // A native editor can still own the top layer when React hides its DOM.
     const element = dialog.current!;
+    // oxlint-disable-next-line no-restricted-properties -- it has nothing to send
     element.showModal();
     const title = document.title;
     document.title = "Daily limit reached · kitshn";

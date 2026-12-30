@@ -47,6 +47,8 @@ export const firstDeployText = (op: string, cardId: CardId) => `${op} ${cardId}:
 
 export interface FirstDeploy {
   readonly cardId: CardId;
+  /** The app of a repository (`appOf`). Its card has another ID after it was deleted, and an old answer still counts. */
+  readonly app?: string | undefined;
   /** Where the card goes when no approver chooses. null: nowhere yet. */
   readonly placeId: CardId | null;
   /** What each machine needs that an approver can choose. Missing: the app runs on the edge. */
@@ -63,22 +65,24 @@ export interface ChangedAnswer {
 const ANSWERED_YES =
   "(state = 'approved' OR (json_extract(spec,'$.endedByPause') AND json_type(spec,'$.answer') = 'object'))";
 
-/** The approvals of the first deploys whose text starts so, the newest answer first. */
+/** The approvals of the first deploys whose text starts so, or of this app, the newest answer first. */
 const answersTo = (
   sql: SqlStorage,
   { caller, op }: { readonly caller: string; readonly op: string },
   text: string,
+  app: string | null = null,
 ) =>
   sql
     .exec<{ id: string }>(
       // A Pause ends an approval, and not what its approver wanted.
       `SELECT id FROM asks WHERE ${ANSWERED_YES} AND caller = ? AND shape = ?
-         AND substr(json_extract(spec, '$.text'), 1, ?) = ?
+         AND (substr(json_extract(spec, '$.text'), 1, ?) = ? OR json_extract(spec, '$.app') = ?)
        ORDER BY coalesce(json_extract(spec, '$.answer.at'), created_at) DESC, rowid DESC`,
       caller,
       op,
       text.length,
       text,
+      app,
     )
     .toArray()
     .map(({ id }) => {
@@ -147,7 +151,7 @@ export function changedAnswer(
   first: FirstDeploy,
 ): ChangedAnswer | null {
   const decided = new Set<string>();
-  for (const { ask, spec } of answersTo(sql, { caller, op }, firstDeployText(op, first.cardId))) {
+  for (const { ask, spec } of answersTo(sql, { caller, op }, firstDeployText(op, first.cardId), first.app)) {
     const suggestion = suggestionOf(spec);
     if (decided.has(suggestion)) continue;
     const changes = changesOf(spec, first.placeId);

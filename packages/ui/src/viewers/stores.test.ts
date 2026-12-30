@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeStoreList } from "./stores.ts";
+import { decodeStoreList, keyMetaChange } from "./stores.ts";
 
 const key = (name: string, secret: boolean) => ({
   key: name,
@@ -40,5 +40,18 @@ describe("decodeStoreList", () => {
     expect(() => decodeStoreList({ keys: [{ key: "A" }] })).toThrow(/list of keys/);
     expect(() => decodeStoreList({ keys: [{ ...key("A", false), value: 1 }] })).toThrow(/list of keys/);
     expect(() => decodeStoreList({ kind: "other" })).toThrow(/list of keys/);
+  });
+});
+
+describe("keyMetaChange", () => {
+  it("sends only what differs, with null for a field that goes", () => {
+    const before = { description: "Old", expiresAt: 5, allowInPreviews: false };
+    expect(keyMetaChange("A", before, { description: "New", allowInPreviews: false })).toEqual({
+      keys: { A: { description: "New", expiresAt: null } },
+    });
+    // The page does not know the settings of this key, so it takes none of them out.
+    expect(keyMetaChange("A", undefined, { rotateUrl: "https://example.com" })).toEqual({
+      keys: { A: { rotateUrl: "https://example.com" } },
+    });
   });
 });
