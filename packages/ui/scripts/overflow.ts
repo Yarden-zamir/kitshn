@@ -741,9 +741,11 @@ const CHECKS: readonly Check[] = [
     await page.locator(".inbox-list .decision", { hasText: "dana@example.com" }).first().waitFor();
     const all = page.locator(".inbox-list .decision");
     for (let at = 0; at < (await all.count()); at += 1) {
-      const buttons = all.nth(at).locator(".decision-actions .btn").first();
-      await buttons.scrollIntoViewIfNeeded();
-      if (!(await buttons.isVisible())) throw new Error(`Request ${at + 1} shows no button`);
+      // The bar stays when somebody else answers a request of the demo. Then it says what became of it.
+      const bar = all.nth(at).locator(".decision-bar");
+      await bar.scrollIntoViewIfNeeded();
+      if ((await bar.locator(".decision-actions .btn, .decision-outcome").count()) === 0)
+        throw new Error(`Request ${at + 1} shows no button and no result`);
     }
   }),
   map("pending-move", async (page) => {

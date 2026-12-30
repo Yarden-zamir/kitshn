@@ -351,3 +351,38 @@ describe("what is about all of kitshn", () => {
     expect(aboutAll("room.rename", KITSHN_ROOM_ID)).toBe(false);
   });
 });
+
+it("shows only what is unusual about where a command runs, and names root", () => {
+  const facts = [
+    { label: "Machine", value: "Studio" },
+    { label: "As the user", value: "ana" },
+    { label: "Folder", value: "the home folder" },
+    { label: "What it runs", value: "programs and scripts as they are at that moment" },
+    { label: "Input", value: "none" },
+  ];
+  const lines = (more: typeof facts, op = "exec.run") => {
+    const byLabel = new Map([...facts, ...more].map(({ label, value }) => [label, { label, value }]));
+    const command = { argv: ["ls"], facts: [...byLabel.values()], variables: [], input: "none" } as const;
+    const musts = commandMusts(command, "Kim", 0, { target: "Studio", op });
+    return musts
+      .find(({ title }) => title === "Where and with what")!
+      .lines.join()
+      .replace(/[\u2068\u2069]/g, "");
+  };
+  expect(lines([])).toBe("");
+  expect(lines([{ label: "Machine", value: "Attic" }])).toBe("Machine · Attic");
+  const all = ["root", "SYSTEM", "system", "NT AUTHORITY\\SYSTEM", "BOX\\Administrator", "BOX$"];
+  for (const value of [...all, "the one that kitshn runs as there"])
+    expect(lines([{ label: "As the user", value }])).toBe(`As the user · ${value}`);
+  for (const value of ["rooted", "administrator-of-photos", "system.user"])
+    expect(lines([{ label: "As the user", value }])).toBe("");
+  expect(lines([{ label: "Folder", value: "/srv/shop" }])).toBe("Folder · /srv/shop");
+  // A service of an app has an account of its own, and whoever gets the output can read the keys in it.
+  const service = "the one that the service sets";
+  expect(lines([{ label: "As the user", value: service }], "action.run")).toBe(`As the user · ${service}`);
+  const output = { label: "Output", value: "goes to the one who asked" };
+  expect(lines([output])).toBe("");
+  expect(lines([{ label: "Every key of Vault", value: "TOKEN" }, output])).toContain("Output · ");
+  // Over SSH the caller chooses the account.
+  expect(lines([], "exec.ssh")).toBe("As the user · ana");
+});

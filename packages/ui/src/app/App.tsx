@@ -159,7 +159,7 @@ import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { keptAsRequest } from "../ask/source.ts";
-import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
+import { AskToast, InboxPanel, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
@@ -2423,10 +2423,9 @@ export function App({
           />
         )}
 
-        {identity?.announce && !askToast && !inboxOpen && (
-          <AskToast onOpen={openInbox} onDismiss={identity.dismiss} />
-        )}
-        {askToast && !inboxOpen && (
+        {identity && !inboxOpen && <RequestArrived identity={identity} />}
+        {/* The other one can be in the middle of a passkey, so this one waits. */}
+        {askToast && !inboxOpen && !identity?.fresh.length && (
           <AskToast
             ask={askToast}
             onOpen={() => openAsk(askToast.id, false)}
