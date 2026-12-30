@@ -18,6 +18,7 @@ import { DAEMON_STAMP, SUMS_STAMP, sumsOf } from "../packages/edge/src/v3/daemon
 import { packRelease, stampRelease, stampSums } from "../packages/edge/scripts/release.ts";
 import { leftOut } from "../packages/edge/scripts/left-out.mjs";
 import { failedTests, parts, runAll } from "./checks.ts";
+import { LINUX } from "./needed.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -459,9 +460,17 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
   expect(gate.if).toBe("always()");
   expect(gate.needs).toEqual(["source", "checks", "linux", "packaging", "updates", "plan"]);
   const results = Object.fromEntries(
-    (gate.needs as string[]).map((id) => [id, { result: "success", outputs: {} as { proved?: string } }]),
+    (gate.needs as string[]).map((id) => [
+      id,
+      { result: "success", outputs: {} as { proved?: string; left?: string } },
+    ]),
   );
-  const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
+  const summary = join(mkdtempSync(join(tmpdir(), "kitshn-gate-")), "summary");
+  const run = () =>
+    shell(root, ["-c", "set -eo pipefail\n" + gate.steps[0]!.run!], {
+      RESULTS: JSON.stringify(results),
+      GITHUB_STEP_SUMMARY: summary,
+    }).status;
   expect(run()).toBe(0);
   for (const job of Object.values(results)) {
     for (const result of ["failure", "skipped", "cancelled", ""]) {
@@ -482,17 +491,34 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
     job.result = "success";
   }
   for (const id of ["checks", "linux", "packaging", "updates"])
-    expect(edge.jobs[id]!.if, id).toBe("${{ !needs.source.outputs.proved }}");
+    expect(edge.jobs[id]!.if, id).toStartWith("${{ !needs.source.outputs.proved");
+  // Without such a run, only a job that is left out as a whole may be skipped.
+  results.source!.outputs = {
+    proved: "",
+    left: JSON.stringify(["workers-1", "daemon", "installer", "updates"]),
+  };
+  const skip = (id: string) => {
+    results[id]!.result = "skipped";
+    const ok = run() === 0;
+    results[id]!.result = "success";
+    return ok;
+  };
+  expect(Object.keys(results).filter(skip)).toEqual(["updates"]);
+  results.source!.outputs.left = JSON.stringify([...LINUX, "packaging", "static"]);
+  expect(Object.keys(results).filter(skip)).toEqual(["linux", "packaging"]);
+  expect(readFileSync(summary, "utf8")).toContain(
+    "Left out, because this change touches nothing that they run",
+  );
   // Nothing of a pull request, and no build that somebody started by hand, takes over the tests of another run.
-  const looks = edge.jobs.source!.steps.filter((step) => step.id !== "source" && !step.run?.startsWith("[["));
-  expect(looks.map((step) => step.if)).toEqual(Array(looks.length).fill("github.event_name == 'push'"));
+  const step = (id: string) => edge.jobs.source!.steps.find((each) => each.id === id)!;
+  expect(step("proved").if).toBe("github.event_name == 'push'");
+  expect(step("needed").env).toEqual({ COMPARE: "${{ github.event_name == 'pull_request' }}" });
   expect(edge.jobs.source!.outputs!.proved).toBe("${{ steps.proved.outputs.proved }}");
 });
 
 test("a commit gets the same checks from a Mac and from GitHub, and a Mac never gets the daemon", () => {
-  expect((checks.jobs.part!.strategy!.matrix as unknown as { part: string[] }).part).toEqual(
-    Object.keys(parts),
-  );
+  const { part } = checks.jobs.part!.strategy!.matrix as unknown as { part: string };
+  expect(part).toBe(`\${{ fromJSON(inputs.parts || '${JSON.stringify(Object.keys(parts))}') }}`);
   expect(checks.jobs.part!.steps.at(-1)!.run).toBe("node scripts/checks.ts ${{ matrix.part }}");
   expect(Object.keys((checks.on.workflow_dispatch as { inputs: object }).inputs)).toEqual(["sha", "pr"]);
   // GitHub runs them for every pull request, while the check of the Mac is not required.
