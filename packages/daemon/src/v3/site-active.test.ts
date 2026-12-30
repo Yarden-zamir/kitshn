@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core/client";
@@ -23,6 +24,24 @@ describe("Bun Active Site", () => {
     await checkDiskQuotas(async () => new MachineSiteBackend(directory, C("board")));
   });
 
+  it("makes the tables of a new Site in one commit, and writes nothing when it opens again", () => {
+    const folder = tempFolder();
+    /** Each commit marks its last page in the log with the size of the database. */
+    const commits = () => {
+      const log = readFileSync(join(folder, "site.db-wal"));
+      const page = 24 + (log.length < 32 ? 0 : log.readUInt32BE(8));
+      let found = 0;
+      for (let at = 32; at + page <= log.length; at += page) if (log.readUInt32BE(at + 4) > 0) found++;
+      return found;
+    };
+    const first = new MachineSiteBackend(folder, C("board"));
+    onTestFinished(() => first.close());
+    expect(commits()).toBe(1);
+    const again = new MachineSiteBackend(folder, C("board"));
+    onTestFinished(() => again.close());
+    expect(commits()).toBe(1);
+  });
+
   it("returns the same pages with and without a compound index across value types", () => {
     checkCompoundIndexes(new MachineSiteBackend(tempFolder(), C("board")).data);
   });
@@ -35,7 +54,10 @@ describe("Bun Active Site", () => {
     // As a version from before the limit stored them.
     const db = new Database(join(folder, "site.db"));
     const add = db.prepare("INSERT INTO rows VALUES('notes',?,?,1,NULL,?,1,'r0')");
-    for (let n = 0; n < 600; n++) add.run("deep" + n, `{"m":${lists(1500)},"n":${n}}`, n);
+    // In one go, because each commit waits for the disk.
+    db.transaction(() => {
+      for (let n = 0; n < 600; n++) add.run("deep" + n, `{"m":${lists(1500)},"n":${n}}`, n);
+    })();
     add.run("kept", `{"old":${lists(400)},"n":-1}`, 1000);
     db.prepare("INSERT INTO kv VALUES('shared','state',?,1,1,NULL,'r0')").run(`{"old":${lists(400)},"n":1}`);
     db.close();

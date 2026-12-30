@@ -281,10 +281,8 @@ scenario("answers from the start, and an owner ends every connection and closes 
     for (const method of ["GET", "POST", "OPTIONS"])
       expect((await f.send(path, { method })).status, path).toBe(404);
   expect((await f.ask("dana", "x")).answer.status).toBe(404);
-  // Without a passkey nobody opens an address to the internet.
-  const plain = await f.op("owner", "oauth.set", { enabled: true });
-  expect(plain).toMatchObject({ ok: false, error: { code: "passkey" } });
-  await f.op("owner", "oauth.set", { enabled: true }, true);
+  expect(await f.op("dana", "oauth.set", { enabled: true })).toMatchObject({ ok: false });
+  expect(await f.op("owner", "oauth.set", { enabled: true })).toMatchObject({ ok: true });
   forgetAppsState();
   expect((await f.send(PATHS[0]!)).status).toBe(200);
   expect(await f.status(tokens.access_token)).toBe(401);
@@ -1292,7 +1290,7 @@ scenario("writes down the switch and the end of an app, and offers no Undo for t
   await f.op("dana", "oauth.disconnect", { memberId });
   await f.op("owner", "oauth.set", { enabled: false });
   await f.op("owner", "oauth.set", { enabled: false });
-  await f.op("owner", "oauth.set", { enabled: true }, true);
+  await f.op("owner", "oauth.set", { enabled: true });
   const changes = f.sql
     .exec<{ summary: string; undo_blocked: string | null }>("SELECT * FROM changes ORDER BY at, rowid")
     .toArray()

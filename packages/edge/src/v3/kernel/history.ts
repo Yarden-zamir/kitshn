@@ -389,8 +389,8 @@ export function goneNames(
   includeChanges: boolean,
 ): (id: string) => string {
   const names = new Map<string, string>();
-  /** Newest first, and only as far as somebody looked for a name. */
-  let rows: Iterator<{ patch: string }> | undefined;
+  /** Newest first, and only as far as somebody looked for a name. One at a time, so that no statement stays open. */
+  let below = Number.MAX_SAFE_INTEGER;
   return (id) => {
     const own = NO_MEMBERS.get(id);
     if (own !== undefined) return own;
@@ -398,12 +398,15 @@ export function goneNames(
     const app = goneApp(sql, graph, id);
     if (app !== null) return app;
     while (!names.has(id)) {
-      rows ??= sql
-        .exec<{ patch: string }>(`SELECT patch FROM changes WHERE ${CHANGES_MEMBERS} ORDER BY id DESC`)
-        [Symbol.iterator]();
-      const row = rows.next();
-      if (row.done) break;
-      for (const entry of safely(() => decodePatch(row.value.patch), [], "a change of Members"))
+      const [row] = sql
+        .exec<{ id: number; patch: string }>(
+          `SELECT id, patch FROM changes WHERE ${CHANGES_MEMBERS} AND id < ? ORDER BY id DESC LIMIT 1`,
+          below,
+        )
+        .toArray();
+      if (row === undefined) break;
+      below = row.id;
+      for (const entry of safely(() => decodePatch(row.patch), [], "a change of Members"))
         if (entry.table === "members" && entry.before !== null && !names.has(entry.id)) {
           const member = toMember(entry.before.member as store.Member, entry.before.memberIds);
           names.set(entry.id, shownMembers(graph, [member], viewer, now)[0]!.name);

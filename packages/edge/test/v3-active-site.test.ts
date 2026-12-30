@@ -1,6 +1,6 @@
 import { EVENT_ROWS_PER_DAY } from "../src/v3/kernel/pubsub.ts";
 import { drainSubmissions, nextSubmission, type SiteSubmission } from "../src/v3/site/submissions.ts";
-import type { RowWrite } from "@kitshn/core/active-site";
+import { MAX_VALUE_BYTES, type RowPage, type RowWrite } from "@kitshn/core/active-site";
 import { testConfig, scenarios, checkSite } from "./site-conformance.ts";
 import { listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { DEFAULT_VISITOR_LIMITS, KERNEL_SETS, PRIVATE_ROOM_ID } from "@kitshn/core/client";
@@ -23,7 +23,7 @@ import {
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker from "../src/v3/worker.ts";
 import { SiteDO } from "../src/v3/site/do.ts";
-import type { SiteData } from "../src/v3/shared/site-data.ts";
+import { MAX_PAGE_BYTES, type SiteData } from "../src/v3/shared/site-data.ts";
 import { SDK_SOURCE } from "../src/v3/shared/site-sdk.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { runAlarm } from "./alarm.ts";
@@ -2270,6 +2270,84 @@ describe("an Active Site query", () => {
       problem: expect.any(String),
     });
     expect(rows((await json(await visit(host, "/_kitshn/data/notes", null))).body).length).toBe(3);
+  });
+
+  it("reads each statement to its end, so that an index can still go", async () => {
+    const { cardId } = await board("query-ends", { collections: { notes: {} } });
+    const site = v3Env.SITE_DO!.getByName(cardId) as unknown as DurableObjectStub<SiteDO>;
+    await runInDurableObject(site, (object, { storage: { sql } }) => {
+      const { data } = object as unknown as { readonly data: SiteData };
+      /** One statement that stopped half way locks all tables: "database table is locked". */
+      const nothingIsOpen = () => {
+        sql.exec("CREATE INDEX probe ON rows (id)");
+        sql.exec("DROP INDEX probe");
+      };
+      const count = 1 + Math.ceil(MAX_PAGE_BYTES / MAX_VALUE_BYTES);
+      const caller = { level: "control", principalId: "owner" } as const;
+      for (let i = 0; i < count; i++)
+        expect(
+          data.writeRow({
+            collection: "notes",
+            indexes: [],
+            guard: { caller, read: "view", allow: "use" },
+            ifMatch: null,
+            change: { kind: "create", id: `n${i}`, data: { text: "x".repeat(MAX_VALUE_BYTES - 100) } },
+          }),
+        ).toMatchObject({ ok: true });
+      const page = data.listRows({
+        collection: "notes",
+        principalId: "owner",
+        scope: "all",
+        where: [],
+        sort: { by: { field: "text" }, dir: "asc" },
+        limit: count,
+        cursor: null,
+        indexes: [],
+      }) as RowPage;
+      expect(page.cursor).not.toBeNull();
+      expect(page.rows.length).toBeLessThan(count);
+      nothingIsOpen();
+
+      expect(data.checkShapes({ notes: { fields: { text: { type: "number" } } } } as never)).toContain(
+        "does not match",
+      );
+      nothingIsOpen();
+    });
+  });
+
+  it("gives each column the name that SQLite gives it in the query as it stands", async () => {
+    const { cardId } = await board("query-names", { collections: { notes: {} } });
+    const site = v3Env.SITE_DO!.getByName(cardId) as unknown as DurableObjectStub<SiteDO>;
+    await runInDurableObject(site, (_, { storage: { sql } }) => {
+      for (const id of ["n1", "n2"])
+        sql.exec(
+          "INSERT INTO rows (collection, id, data_json, created_at, updated_at) VALUES ('notes', ?, '{}', 1, 1)",
+          id,
+        );
+    });
+    // Apps read these keys, so nothing may stand around their query.
+    const two = "FROM rows x JOIN rows y ON y.id='n2' WHERE x.id='n1'";
+    const answers: Record<string, object[]> = {
+      "SELECT ID FROM rows ORDER BY id": [{ id: "n1" }, { id: "n2" }],
+      "SELECT Id AS Key, r.ID FROM rows r WHERE id='n1'": [{ Key: "n1", id: "n1" }],
+      "WITH c(x) AS (SELECT 1) SELECT X FROM c": [{ x: 1 }],
+      "SELECT 1 AS a, 2 AS A": [{ a: 1, A: 2 }],
+      // Of two with the same name, the last one counts.
+      "SELECT 1 AS a, 2 AS a, 3 AS b, 4 AS a": [{ a: 4, b: 3 }],
+      [`SELECT x.id, y.id ${two}`]: [{ id: "n2" }],
+      // Out of an inner query, SQLite tells them apart.
+      "SELECT * FROM (SELECT 1 AS a, 2 AS a)": [{ a: 1, "a:1": 2 }],
+      [`SELECT * FROM (SELECT x.id, y.id ${two})`]: [{ id: "n1", "id:1": "n2" }],
+      "SELECT 1 AS a, 2 AS 'a:1', count(*), max(version)+1 FROM rows": [
+        { a: 1, "a:1": 2, "count(*)": 2, "max(version)+1": 2 },
+      ],
+      "SELECT 1 AS n UNION ALL VALUES (2)": [{ n: 1 }, { n: 2 }],
+      "SELECT id FROM rows ORDER BY id DESC LIMIT 1 OFFSET 1": [{ id: "n1" }],
+      "SELECT id FROM rows ORDER BY id DESC LIMIT 1, 1": [{ id: "n1" }],
+      "SELECT id FROM rows ORDER BY id LIMIT -1": [{ id: "n1" }, { id: "n2" }],
+    };
+    for (const [text, rows] of Object.entries(answers))
+      expect(await site.runQuery(text, {}), text).toEqual({ rows, truncated: false });
   });
 
   it("gives control site.sql with a row cap, and refuses it to others", async () => {

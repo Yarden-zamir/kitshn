@@ -77,7 +77,7 @@ kitshn keeps copies of itself in the bucket for 30 days: one a day if something 
 Keep one outside of Cloudflare too. As an owner, open **Settings → Copies**:
 
 - **Download** saves the last copy. **Older copies** has the others, and **Make a copy now** makes a new one.
-- **Show** gives the recovery key. The secrets in a copy open only with it. Keep it in your password manager, never next to the copy.
+- **Show** gives the recovery key. The secrets in a copy open only with it. It opens all of them, also outside of kitshn, and nobody can take that back. So only an owner in person sees it, and no share can give it. Keep it in your password manager, never next to the copy.
 
 Each download and each look at the key asks for your passkey, and every owner gets a message about it.
 

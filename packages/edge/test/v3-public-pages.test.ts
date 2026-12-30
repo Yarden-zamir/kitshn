@@ -14,7 +14,14 @@ import { dropKey } from "../src/v3/plugins/drops.ts";
 import { siteFilePrefix } from "../src/v3/kernel/site-file.ts";
 import { revisionPrefix, pruneAt } from "../src/v3/kernel/release-store.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
-import { DELETED_SITES_KIND, SITE_RETENTION_MS, canRestoreSite } from "../src/v3/kernel/site-retention.ts";
+import {
+  DELETED_SITES_KIND,
+  SITE_RETENTION_MS,
+  canRestoreSite,
+  keepSite,
+  nextSitePurge,
+  sitesToPurge,
+} from "../src/v3/kernel/site-retention.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { runAlarm } from "./alarm.ts";
 import { PageWriter, pagesPending, pageStatus, nextPage } from "../src/v3/kernel/public-pages.ts";
@@ -634,4 +641,59 @@ it("looks every minute at a deleted Site that is due while a page names it, and 
   });
   await runAlarm(object);
   expect(await look()).toMatchObject({ waits: false });
+});
+
+it("finds the deleted Sites that go next, and reads only those before them", async () => {
+  await runInDurableObject(stub(), (_, { storage: { sql } }) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const now = Date.now();
+    const mark = (cardId: string, marker: unknown) =>
+      store.putPluginKv(
+        sql,
+        DELETED_SITES_KIND,
+        cardId,
+        new TextEncoder().encode(typeof marker === "string" ? marker : JSON.stringify(marker)).buffer,
+      );
+    const gone = (ago: number, more: object = {}) => ({ deletedAt: now - ago, hadLive: false, ...more });
+    for (let i = 0; i < 40; i++) mark(`young${i}`, gone(i));
+    const next = now - 39 + SITE_RETENTION_MS;
+    const cost = (run: (sql: SqlStorage) => unknown) => {
+      const meter = trackSql(sql);
+      return [run(meter.sql), meter.cost().rowsRead];
+    };
+    const [at, read] = cost(nextSitePurge);
+    expect(at).toBe(next);
+    expect(read).toBeLessThanOrEqual(3);
+    const [none, looked] = cost((sql) => sitesToPurge(sql, now));
+    expect(none).toEqual([]);
+    expect(looked).toBeLessThanOrEqual(3);
+    // Neither look leaves a statement open. With one, SQLite drops nothing and its log only grows.
+    sql.exec("CREATE INDEX probe ON plugin_kv(scope_key)");
+    sql.exec("DROP INDEX probe");
+
+    // Nobody can read these, so they hold up nothing and stay.
+    mark("no json", "{");
+    mark("no time", { hadLive: true });
+    mark("no number", { deletedAt: "yesterday" });
+    mark("another form", { goesAt: now });
+    mark("a word for the next try", gone(9 * DAY, { retryAt: "soon" }));
+    mark("one try", gone(9 * DAY, { retryAt: true }));
+    // An older copy of kitshn needs it, whenever it was due.
+    mark("kept", gone(9 * DAY));
+    keepSite(sql, "kept", null, "copy");
+    expect(nextSitePurge(sql)).toBe(next);
+    expect(sitesToPurge(sql, now)).toEqual([]);
+
+    mark("due", gone(SITE_RETENTION_MS));
+    // A purge that began goes on at its own time, also for one that a copy needs.
+    mark("began", gone(8 * DAY, { retryAt: now - 5 }));
+    keepSite(sql, "began", null, "copy");
+    mark("began later", gone(8 * DAY, { retryAt: now + 60_000 }));
+    const ids = (at: number) => sitesToPurge(sql, at).map(({ cardId }) => cardId);
+    expect(ids(now)).toEqual(["began", "due"]);
+    expect(nextSitePurge(sql)).toBe(now - 5);
+    expect(ids(now + 60_000)).toEqual(["began", "due", "began later"]);
+    expect(ids(next - 1)).toHaveLength(3);
+    expect(ids(next)).toEqual(["began", "due", "began later", "young39"]);
+  });
 });

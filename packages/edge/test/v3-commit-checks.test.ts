@@ -6,6 +6,10 @@ import { decodeJwt, exportPKCS8, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMeta, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { NEWER_CHECK } from "../src/v3/kernel/commit-checks.ts";
+import { BUSY_MACHINES } from "../src/v3/kernel/run-waits.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
+import type { UsageMeter } from "../src/v3/kernel/usage.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { FALLBACK_AFTER_MS } from "../src/v3/kernel/pubsub.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
@@ -468,6 +472,69 @@ describe("the check of a commit", () => {
     const { output } = github.checks.find((check) => check.head_sha === "b".repeat(40))!;
     expect(output.title).toBe("Waits for a machine: none is there");
     expect(JSON.stringify(output)).not.toMatch(/\bmac\b/);
+  });
+
+  it("reads none of the runs that ended for the builds that wait", async () => {
+    const object = await seed({ on: "github.pushed", concurrency: { mode: "queue" }, recipe: undefined });
+    const shas = ["1", "2", "3", "4", "5"].map((each) => each.repeat(40));
+    const pushes = (sha: string) =>
+      sends(object, "push", { ref: "refs/heads/main", after: sha, pusher: { name: "ann" } });
+    await inDb(object, (sql) => {
+      sql.exec(
+        `WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+         INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, target, place_id, attempt,
+           created_at, updated_at)
+         SELECT 'old' || i, s.id, 'x', 'e' || i, '{}', 'succeeded', 'machine', 'mac', 1, ?1 + i, ?1 + i
+           FROM n, event_subscriptions s`,
+        Date.now() - 24 * 60 * MINUTE,
+      );
+      const record = JSON.stringify({ sha: shas[0] });
+      sql.exec(
+        "INSERT OR REPLACE INTO commit_checks (run, record) SELECT id, ? FROM deliveries WHERE id GLOB 'old*'",
+        record,
+      );
+    });
+    const rows = (run: () => Promise<unknown>) =>
+      runInDurableObject(stub(object), async (instance) => {
+        const { usage } = instance as unknown as { readonly usage: UsageMeter };
+        const before = usage.peek().total[1]!;
+        await run();
+        return usage.peek().total[1]! - before;
+      });
+    await pushes(shas[0]!);
+    await claim(object);
+    expect(await rows(() => pushes(shas[1]!))).toBeLessThan(250);
+    for (const sha of shas.slice(2)) await pushes(sha);
+    expect(github.said.at(-1)).toBe("queued: Waits for a machine: all of them build something else");
+    // Four runs wait. Each of them asks which machines are busy.
+    expect(await rows(() => passes(object, 61_000))).toBeLessThan(500);
+
+    await inDb(object, (sql) => {
+      const [oldest] = sql.exec<{ id: string }>("SELECT id FROM deliveries WHERE state = 'leased'").toArray();
+      const busy = { text: BUSY_MACHINES, values: [], answer: [{ place_id: "mac" }] };
+      const newer = { text: NEWER_CHECK, values: [oldest!.id, shas[1]!], answer: [{ 1: 1 }] };
+      const questions = [
+        { ...busy, plan: "deliveries USING INDEX deliveries_lease" },
+        { ...newer, plan: "d USING COVERING INDEX deliveries_newest (subscription_id=? AND created_at>?)" },
+      ];
+      for (const known of ["no statistics", "statistics"]) {
+        if (known === "statistics") {
+          sql.exec("ANALYZE");
+          expect(sql.exec("SELECT 1 FROM sqlite_stat1 WHERE tbl = 'deliveries'").toArray()).not.toEqual([]);
+        }
+        for (const { text, values, answer, plan } of questions) {
+          const details = sql
+            .exec<{ detail: string }>("EXPLAIN QUERY PLAN " + text, ...values)
+            .toArray()
+            .map(({ detail }) => detail);
+          expect(details.join(" | "), known).toContain(plan);
+          const meter = trackSql(sql);
+          expect(meter.sql.exec(text, ...values).toArray(), known).toEqual(answer);
+          // The plan reads the same with the wrong one of two bounds, so the rows count too.
+          expect(meter.cost().rowsRead, known).toBeLessThanOrEqual(10);
+        }
+      }
+    });
   });
 
   it("says why no machine built it, and names none", async () => {
