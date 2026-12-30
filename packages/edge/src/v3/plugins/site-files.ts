@@ -2,7 +2,6 @@
 // Both reach any upload under any name, so they need `control`, as `site.import` and `site.export` do.
 import { COPY_OP } from "../kernel/operation-references.ts";
 import {
-  READS,
   TARGET,
   decides,
   details,
