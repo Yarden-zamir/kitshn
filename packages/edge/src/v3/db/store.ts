@@ -552,6 +552,9 @@ export const linksTo = (
     .toArray()
     .map((row) => ({ fromCardId: row.from_card_id, relation: oneOf(LINK_RELATIONS, row.relation) }));
 
+export const hasScreen = (sql: SqlStorage): boolean =>
+  sql.exec("SELECT 1 FROM card_capabilities WHERE capability = 'screen' LIMIT 1").toArray().length > 0;
+
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM cards WHERE id = ?", id);
   forgetWaiting(sql);

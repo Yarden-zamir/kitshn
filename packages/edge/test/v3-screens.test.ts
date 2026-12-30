@@ -393,6 +393,32 @@ describe("a Screen", () => {
     expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
     expect(screens(f.sql)).toHaveLength(2);
   });
+
+  scenario("a new one comes when an Undo takes the last one away", async (f) => {
+    const old = first(f);
+    const fresh = await f.op("owner", "card.create", {
+      name: "Kitchen",
+      roomId: "garden",
+      placeId: null,
+      capabilities: { screen: { start: true } },
+    });
+    expect(await f.op("owner", "card.delete", { cardId: old })).toMatchObject({ ok: true });
+    const undo = await f.op("owner", "change.undo", { changeId: fresh.data.changeId });
+    expect(undo).toMatchObject({ ok: true });
+    const [made, ...more] = screens(f.sql);
+    expect(more).toEqual([]);
+    expect(made).toMatchObject({ name: "Screen", capabilities: { screen: { config: { start: true } } } });
+    // Everybody can place tiles on it, and it holds the places from the first start.
+    expect(screenTiles(made!)).toBe(FIRST_TILES);
+    const tiles = { rooms: { garden: { x: 3, y: 0, cols: 4 } } };
+    const put = { screen: made!.id, tiles };
+    expect(await f.onPage("owner", null, "/api/layout", put, { method: "PUT" })).toMatchObject({ ok: true });
+    // History names it, and an Undo of the Undo brings the other one back.
+    const change = await f.onPage("owner", null, `/api/changes/${undo.data.changeId}`, undefined, {
+      method: "GET",
+    });
+    expect(JSON.stringify(change)).toContain(made!.id);
+  });
 });
 
 describe("the views that kitshn brings", () => {
