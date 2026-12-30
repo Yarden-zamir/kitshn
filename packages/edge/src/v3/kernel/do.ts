@@ -7950,11 +7950,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const card = graph.cards.get(screen);
     const scope = card && screenTiles(card);
     // The same answer for a card that is no Screen, so it tells nobody what is there.
-    if (!scope || !arranges(graph, memberId, screen, now))
+    if (!scope || !arranges(sql, memberId, screen, now))
       return error(
         403,
         "refused",
-        `Only a Member with control on the Screen places its tiles for everybody.`,
+        "Only somebody with control of this Screen can place its tiles. Ask an owner for control of the Screen.",
       );
     const place = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
     const seenBy = (id: MemberId) => {
