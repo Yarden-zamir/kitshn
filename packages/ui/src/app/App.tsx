@@ -170,6 +170,7 @@ import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { SiteTime } from "../rooms/SiteTime.tsx";
 import { activeOf, isActive } from "../viewers/active-site.ts";
 import { ActivityView } from "../views/ActivityView.tsx";
+import { issueMutesFor } from "../views/health.ts";
 import { HealthView } from "../views/HealthView.tsx";
 import { useEnvChecks } from "../rooms/use-env-checks.ts";
 import { useHealth } from "../views/useHealth.ts";
@@ -2818,6 +2819,7 @@ function CardPanel({
           jobs={source.jobs}
           runAction={source.runAction}
           actionSchedules={source.actionSchedules}
+          mutes={issueMutesFor(source.panels)}
           graph={graph}
           viewer={snapshot.viewer}
           now={now}

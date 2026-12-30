@@ -604,7 +604,10 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
   const { level, words: wrong } = useCardLevel(card.id);
   const dot = LEVEL_DOT[level];
-  const said = props.alerts ? alertBadge(props.alerts).text : null;
+  const alerts = props.alerts ? alertBadge(props.alerts).text.replace(/\.$/, "") : null;
+  // The badge can say what is wrong and more, and then its words are enough.
+  const covered =
+    wrong !== null && alerts !== null && wrong.split(", ").every((part) => alerts.includes(part));
   return (
     <>
       <div
@@ -613,10 +616,9 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
         aria-label={[
           face.title,
           cardLook(card),
-          ...[wrong ?? detail?.label ?? dot].filter((text) => text !== null),
+          ...(covered ? [] : [wrong ?? detail?.label ?? dot].filter((text) => text !== null)),
           ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
-          // Health can say the same words as the badge.
-          ...(said !== null && said !== `${wrong}.` ? [said] : []),
+          ...(alerts === null ? [] : [alerts]),
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
           ...(lanOnly ? ["LAN only"] : []),
