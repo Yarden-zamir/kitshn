@@ -154,6 +154,8 @@ interface World {
   readonly answered: string[];
   readonly proved: Set<string>;
   passkeys: number;
+  /** So many answers get an error of the server. */
+  errors: number;
   readonly events: (() => void)[];
   readonly arrive: (request: RequestView) => void;
 }
@@ -178,6 +180,7 @@ async function open(
     answered: [],
     proved: new Set(),
     passkeys: 0,
+    errors: 0,
     events: [],
     arrive(request) {
       world.requests = [...world.requests, request];
@@ -239,7 +242,10 @@ async function open(
       case "respond": {
         const { requestId, nonce, action } = body().response;
         if (passkey) world.proved.add(nonce);
-        else {
+        else if (world.errors > 0) {
+          world.errors -= 1;
+          return json({}, 500);
+        } else {
           world.answered.push(requestId);
           const state = action === "deny" ? ("denied" as const) : ("consumed" as const);
           world.requests = world.requests.map((item) =>
@@ -361,6 +367,32 @@ for (const [screen, options] of args.shots
     },
     options,
   );
+  if (!args.measure)
+    await open(
+      "/",
+      [requestOf("deploy", "one")],
+      async (page, world) => {
+        await ready(page);
+        await inbox(page).click();
+        for (const [name, count] of [
+          ["Deny", 0],
+          ["Approve once", 1],
+        ] as const) {
+          world.errors = 1 - count;
+          const button = page.getByRole("button", { name });
+          await button.click();
+          if (count === 0) await page.getByText(/^Response unconfirmed/).waitFor();
+          await page.waitForTimeout(900);
+          assert.equal(
+            await button.count(),
+            1 - count,
+            "The buttons come back after an answer that did not go out",
+          );
+        }
+        assert.deepEqual(world.answered, ["one"]);
+      },
+      options,
+    );
   await open(
     "/",
     several(3),

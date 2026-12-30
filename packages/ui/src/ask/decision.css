@@ -77,6 +77,9 @@
 /* The whole command, on as many lines as it needs. */
 .command-whole {
   font-size: 0.85em;
+  /* Two spaces are not one, and words from right to left change nothing around them. */
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
   overflow-wrap: anywhere;
 }
 /* The caller's words, two lines at most. Details hold all of them. */

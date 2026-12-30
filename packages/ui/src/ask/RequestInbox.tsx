@@ -1,6 +1,6 @@
 import { reasonFor } from "./identity.ts";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useHold } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -22,6 +22,13 @@ interface Account {
   readonly origin: string;
   readonly installation: string;
   readonly member: string;
+}
+
+/** The answer never left this page, such as when somebody closes the window of the passkey. */
+export class NotSent extends Error {
+  constructor(cause?: unknown) {
+    super("Nothing was sent. Press again to answer.", { cause });
+  }
 }
 
 /** Supplied by an authenticated host, never by the notification or URL. All reads bypass caches. */
@@ -131,10 +138,11 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const connection = useRef(0);
   const now = useRequestClock();
   const frame = useRef<HTMLElement>(null);
-  /** An answered one keeps the height that it had at the press, so the ones below it do not move. */
-  const [height, setHeight] = useState<number | null>(null);
+  /** An answered one keeps the height that it had with its buttons, so the ones below it do not move. */
+  const height = useRef<number | null>(null);
   const looked = useLooked(frame, standing === undefined);
 
+  /** undefined: a newer read took its place. null: there is no list. */
   async function read(token: number, reconnect = false) {
     try {
       if (reconnect) await source.reconnect();
@@ -150,7 +158,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
       ) {
         setList([]);
         setStatus("mismatch");
-        return;
+        return null;
       }
       setList(data.requests);
       setStatus("read");
@@ -158,6 +166,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
       return data.requests;
     } catch {
       if (token === generation.current) setStatus("offline");
+      return null;
     }
   }
 
@@ -222,19 +231,28 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
     return unseen.cancel;
   }, [needsRefresh]);
 
+  /** The request stands there all the time, so it has to hear when its answer did not go out and its buttons are needed again. */
   async function answer(request: RequestView, response: RequestResponse) {
+    if (!(await send(request, response))) throw new Error("The answer did not go out.");
+  }
+  async function send(request: RequestView, response: RequestResponse): Promise<boolean> {
     const session = connection.current;
-    const token = ++generation.current;
     setSending(true);
-    if (standing) setHeight(frame.current!.offsetHeight);
     let attempted = false;
     setNotice("");
     try {
-      const latest = await read(token);
-      if (!latest || generation.current !== token) return;
+      // A message of kitshn at that moment starts another read, and then the press reads once more.
+      let latest = await read(++generation.current);
+      for (let again = 0; latest === undefined && again < 3 && session === connection.current; again++)
+        latest = await read(++generation.current);
+      if (!latest) {
+        setNotice(new NotSent().message);
+        return false;
+      }
       const current = latest.find((item) => item.id === request.id);
       // The screen shows what is new and takes no answer until they look again.
-      if (!current || readOf(current) !== readOf(request) || !(Date.now() < validThrough(request))) return;
+      if (!current || readOf(current) !== readOf(request) || !(Date.now() < validThrough(request)))
+        return false;
       attempted = true;
       await (response.action === "verify" ? source.verify(response) : source.respond(response));
       setDid(
@@ -245,8 +263,15 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
       // Our own answer changed it, and the notice says so.
       see(null);
       setMoved(true);
+      return true;
     } catch (error) {
-      setNotice(reasonFor(error, "Response unconfirmed. Review the latest status before trying again."));
+      const reason = error instanceof NotSent ? error.cause : error;
+      const otherwise =
+        error instanceof NotSent
+          ? error.message
+          : "Response unconfirmed. Review the latest status before trying again.";
+      setNotice(reasonFor(reason, otherwise));
+      return false;
     } finally {
       if (attempted && session === connection.current) refresh();
       setSending(false);
@@ -276,12 +301,15 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
     </span>
   );
   const answered = sending || status === "loading" || !review?.rows.some(({ actions }) => actions.length > 0);
+  useLayoutEffect(() => {
+    if (standing && !answered) height.current = frame.current!.offsetHeight;
+  });
   return (
     <section
       ref={frame}
       className="request-inbox"
       aria-label="Requests"
-      style={height !== null && answered ? { height } : undefined}
+      style={height.current !== null && answered ? { height: height.current } : undefined}
     >
       {only === "request" ? null : children ? (
         <details
