@@ -33,6 +33,7 @@ import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
 import {
   identityMigration,
   IMMUTABLE_REQUIREMENTS,
+  IDENTITY_SWITCH_KEY,
   IDENTITY_TABLES,
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
@@ -939,7 +940,7 @@ const META_TRIGGERS: readonly string[] = [
     const either = (condition: (row: string) => string) => `(${rows.map(condition).join(" OR ")})`;
     const policy = either(
       (each) =>
-        `${each}.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR ${each}.key GLOB 'site-hook-client:*'`,
+        `${each}.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','${IDENTITY_SWITCH_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR ${each}.key GLOB 'site-hook-client:*'`,
     );
     const schema = `${row}.key IN ('${V3_VERSION_KEY}','v3_additions')`;
     const signedOut =
