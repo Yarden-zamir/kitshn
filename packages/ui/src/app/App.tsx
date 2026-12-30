@@ -1002,7 +1002,7 @@ export function App({
   } | null>(null);
   useEffect(() => {
     if (!linked || !route.add || !ready || !snapshot) return;
-    const options = { complete: snapshot.admin, requireVisibleWire: true, pauseMode };
+    const options = { complete: snapshot.admin, pauseMode };
     if (cardOpGate(ready, snapshot.viewer, linked, "control", "secrets.set", now, options).kind !== "deny") {
       setOpenCard(linked.id);
       setToAdd({ cardId: linked.id, keys: route.add });
@@ -1262,6 +1262,16 @@ export function App({
   });
 
   /** What `+` of the topbar and the palette create. */
+  const newRoomGate =
+    ready &&
+    snapshot &&
+    kernelGate(
+      ready,
+      snapshot.viewer,
+      { op: "room.create", input: { name: "New Room", parentRoomId: null } },
+      now,
+      gateOptionsOf(snapshot),
+    );
   const creates = [
     {
       id: "new-page",
@@ -1291,7 +1301,14 @@ export function App({
       keywords: "new add member person",
       run: () => setWizard({}),
     },
-    { id: "new-room", label: "New Room", icon: "folder", keywords: "add room", run: () => setNewRoom(true) },
+    {
+      id: "new-room",
+      label: "New Room",
+      icon: "folder",
+      keywords: "add room",
+      run: () => setNewRoom(true),
+      stop: newRoomGate?.kind === "deny" ? newRoomGate.reason : null,
+    },
     {
       id: "new-screen",
       label: "New Screen",
@@ -1312,9 +1329,13 @@ export function App({
     icon: IconName;
     keywords: string;
     run: () => void;
+    /** Why this person may not do it. */
+    stop?: string | null;
   }[];
-  const createItems: MenuItem[] = creates.map(({ id, label, icon, run }) => ({
+  const mayMake = creates.filter((each) => !("stop" in each) || each.stop === null);
+  const createItems: MenuItem[] = creates.map(({ id, label, icon, run, ...rest }) => ({
     id,
+    ...("stop" in rest && rest.stop !== null ? { disabled: true, hint: rest.stop } : {}),
     label: (
       <span className="create-item">
         <Icon name={icon} />
@@ -1325,7 +1346,7 @@ export function App({
   }));
 
   const paletteEntries = (graph: Graph, snapshot: RoomsSnapshot): PaletteEntry[] => [
-    ...creates.map(({ id, label, icon, keywords, run }): PaletteEntry => ({
+    ...mayMake.map(({ id, label, icon, keywords, run }): PaletteEntry => ({
       id,
       group: "Action",
       label,
@@ -2768,10 +2789,7 @@ function CardPanel({
     driver === "site" &&
     card.placeId === PLACE_EDGE_ID &&
     snapshot.pauseMode === "off" &&
-    cardOpGate(graph, snapshot.viewer, card, "control", "release.deploy", now, {
-      ...gateOpts,
-      requireVisibleWire: true,
-    }).kind !== "deny";
+    cardOpGate(graph, snapshot.viewer, card, "control", "release.deploy", now, gateOpts).kind !== "deny";
   const empty = snapshot.emptySites?.includes(card.id) === true;
   const release = snapshot.siteReleases[card.id];
   const recipeSite = release
