@@ -163,7 +163,7 @@ import {
   previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
-import { type HostClaim, type HostClaimant, seenZones, zoneCardOf } from "./zones.ts";
+import { type HostClaim, type HostClaimant, seenZones } from "./zones.ts";
 import {
   cannotAdd,
   domainNeed,
@@ -250,6 +250,7 @@ import { giveTogether, lender, lends, type DeployRequests, type May } from "./op
 import {
   AskPendingSignal,
   HiddenDomain,
+  NEW_DOMAIN,
   OpFailure,
   PAUSED_MESSAGE,
   canClosedPrTearDown,
@@ -1543,11 +1544,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
           const edge = onEdge && input.driver === "site";
-          const { zones: newDomains, problem: noDomain } = (!lan &&
-            (await config.domains?.missing(input.hostnames, caller))) || { zones: [], problem: null };
-          // The address of a domain that kitshn cannot add yet stands on the page, and the run says why.
-          const adds = [...newDomains.map(({ name }) => name), ...(noDomain ? [noDomain.host] : [])];
-          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge, adds);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
           const suggestion = resolveSuggest(
@@ -1560,6 +1556,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const usualRoom = (current: Graph) => (claim ? PRIVATE_ROOM_ID : defaultRoom(current));
           const roomId = suggestion.roomId ?? usualRoom(graph);
           const roomNeed = control(roomTarget(roomId));
+          // Whoever cannot even ask for the Room reads that first, and costs no call to Cloudflare.
+          const mayAsk = repoRun !== undefined || !refused(roomNeed) || severalFor([roomNeed]) !== null;
+          const { zones: newDomains, problem: noDomain } = (!lan &&
+            (await config.domains?.missing(input.hostnames, caller, mayAsk))) || { zones: [], problem: null };
+          // The address of a domain that kitshn cannot add yet stands on the page, and the run says why.
+          const adds = [...newDomains.map(({ name }) => name), ...(noDomain ? [noDomain.host] : [])];
+          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge, adds);
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
           const hostAccess = input.driver === "compose" ? (input.hostAccess ?? []) : [];
           const proxies = input.driver === "compose" ? (input.proxies ?? []) : [];
@@ -1614,7 +1617,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = [
             ...(config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? []),
-            ...(adds.length > 0 ? [domainNeed] : []),
+            // Whoever may only ask for a domain lacks this one, as a domain that kitshn has and they may not use.
+            ...(adds.length > 0
+              ? [runs(graph, caller, domainNeed, now).verdict === "run" ? domainNeed : NEW_DOMAIN]
+              : []),
           ];
           const domainLines = [
             ...newDomains.flatMap(({ name }) =>
@@ -1757,26 +1763,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             (onEdge || direct !== null)
           )
             throw config.unknownDomain!(hostnames.find((host) => adds.some((name) => within(host, name)))!);
-          // Whoever approves the app may not give the domain, so somebody else decides about that first. It says the same for a
-          // domain that kitshn has.
-          const lacksZone = zoneNeeds.some((need) => runs(graph, caller, need, now).verdict !== "run");
-          const forRoom = lacksZone ? runs(graph, caller, roomNeed, now) : null;
-          const deciders =
-            forRoom?.verdict === "ask" ? forRoom.pending.flatMap(({ approvers }) => approvers) : [];
-          const givesZone = (id: MemberId) =>
-            zoneNeeds.every(
-              (need) => runs(graph, { memberId: id, passkey: true }, need, now).verdict === "run",
-            );
-          if (
-            deciders.length > 0 &&
-            !deciders.some((approver) => loginsOf(graph, approver).some(givesZone))
-          ) {
-            const needed = new Set<string>(zoneNeeds.map(({ targetId }) => targetId));
-            const host = hostnames.find(
-              (each) => adds.some((name) => within(each, name)) || needed.has(zoneCardOf(graph, each) ?? ""),
-            );
-            if (host !== undefined) throw config.unknownDomain!(host);
-          }
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
           const ruleWith = (passkey: boolean) =>
             askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);
@@ -2025,21 +2011,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const byOwner = async (requests: DeployRequests, given?: Card) => {
             if (!app) return null;
             const { memberId } = caller;
-            // Whoever controls all of kitshn may add its domain too, so a share that asks for one names nobody else.
-            const wants = (all: readonly Requirement[]) => all.filter((need) => need !== domainNeed);
             // An approval from before gives a service no right on its machine, so its first deploy could ask nobody.
             if (input.driver !== "service" && waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
             const picks = onEdge || direct !== null || askedPlace !== null;
-            const verdict = newAppVerdict(
-              graph,
-              memberId,
-              wants(requirements),
-              picks ? undefined : machines,
-              now,
-            );
+            const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
             if ("refused" in verdict || !verdict.owner) return null;
             // Several people decide about a part of it, and an owner is not in their place.
-            if (wants(requirements).some((need) => requests.readers(memberId, [need]) !== null)) return null;
+            if (requirements.some((need) => requests.readers(memberId, [need]) !== null)) return null;
             const held = ownerSaidNo(sql, app);
             if (held !== null) throw new PluginError("refused", held);
             const kept = requests.askedPlace(memberId, cardId);
@@ -2054,7 +2032,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 placeId,
                 needs: [
                   roomNeed,
-                  ...wants(zoneNeeds),
+                  ...zoneNeeds,
                   ...(onEdge ? [] : [placeNeed(placeId)]),
                   ...runsThere(placeId),
                   ...(given ? [wholeCard(given.id)] : []),
@@ -2094,6 +2072,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               : oneIsEnough()
                 ? null
                 : severalFor([...requirements, ...(direct === null ? machines : [])]);
+          // Nobody asks an owner in the place of one approver here. So if that one may not give the domain, it is asked for first.
+          const rule = runs(graph, caller, roomNeed, now);
+          const lacksZone = zoneNeeds.filter((need) => runs(graph, caller, need, now).verdict !== "run");
+          if (!combined && rule.verdict === "ask" && lacksZone.length > 0) {
+            const logins = rule.pending
+              .flatMap(({ approvers }) => approvers)
+              .flatMap((id) => loginsOf(graph, id));
+            const gives = (memberId: MemberId) =>
+              lacksZone.every(
+                (need) => runs(graph, { memberId, passkey: true }, need, now).verdict === "run",
+              );
+            if (!logins.some(gives)) throw explain(new HiddenDomain(lacksZone[0]!.targetId as CardId));
+          }
           const noMachine = () =>
             new PluginError(
               "invalid",

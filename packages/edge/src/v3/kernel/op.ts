@@ -4420,6 +4420,10 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
 }
 
+/** What an app needs whose domain kitshn does not have, for a caller who may only ask for one (`deploy.ensure_card`). */
+export const NEW_DOMAIN: Requirement = { ...cardTarget(PLACE_EDGE_ID), level: "control", op: null };
+const isNewDomain = (need: Requirement) => canonicalJson(need) === canonicalJson(NEW_DOMAIN);
+
 /** The caller may not use a domain that they do not see. `runOp` says it as for a domain that kitshn does not have. */
 export class HiddenDomain extends OpFailure {
   constructor(
@@ -4432,8 +4436,12 @@ export class HiddenDomain extends OpFailure {
 }
 /** The first address of a call in this domain. */
 function hostIn(graph: Graph, input: unknown, zone: CardId): string | undefined {
-  const named = JSON.stringify(input ?? null).toLowerCase();
-  return (named.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) ?? []).find((host) => zoneCardOf(graph, host) === zone);
+  // A first deploy names its addresses in a field of their own, and other fields can look like one.
+  const from = isRecord(input) && Array.isArray(input["hostnames"]) ? input["hostnames"] : input;
+  const named = JSON.stringify(from ?? null).toLowerCase();
+  return (named.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) ?? []).find(
+    (host) => (zoneCardOf(graph, host) ?? PLACE_EDGE_ID) === zone,
+  );
 }
 
 export function refusal(
@@ -4456,6 +4464,7 @@ export function refusal(
       verdict.missing.map(({ requirement }) => requirement),
     );
   const hides = (need: Requirement) => {
+    if (name === "deploy.ensure_card" && isNewDomain(need)) return true;
     const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : undefined;
     return card !== undefined && isZoneCard(card) && !seesTarget(graph, viewer, need, now);
   };

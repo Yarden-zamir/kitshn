@@ -344,15 +344,18 @@ export class InfrastructureManager {
   /**
    * The domains that a new app needs and kitshn does not have. Whoever may add them reads at once why one cannot be added.
    * For anybody else that stands on the page, because a refusal would tell a name that somebody guessed from another one.
+   * `looks`: whether it may ask Cloudflare.
    */
-  async missing(hostnames: readonly string[], caller: Asker): Promise<NewDomains> {
+  async missing(hostnames: readonly string[], caller: Asker, looks: boolean): Promise<NewDomains> {
     const installation = this.source.installation();
-    if (!installation?.enabled || !this.looksFor(caller, ADD_OP)) return { zones: [], problem: null };
+    if (!installation) return { zones: [], problem: null };
     const names = this.names(installation.installed);
     const found = new Map<string, Zone>();
     for (const host of hostnames.map((each) => each.toLowerCase()))
       if (!isIncluded(host) && ![...names, ...found.keys()].some((name) => within(host, name))) {
-        const zone = await this.look({ hostname: host }).catch((why: PluginError) => why);
+        const zone = looks
+          ? await this.look({ hostname: host }).catch((why: PluginError) => why)
+          : new PluginError("refused", "kitshn did not look for it at Cloudflare.");
         if (!(zone instanceof PluginError)) found.set(zone.name, zone);
         else if (this.mayDo(caller, ADD_OP)) throw zone;
         else return { zones: [...found.values()], problem: { host, why: zone } };

@@ -220,28 +220,51 @@ describe.each([
       expect((await deploy()).data).toMatchObject({ created: true });
     }));
 
-  it("reads the same for a domain that kitshn has and one that it does not, where somebody else approves the app", () =>
-    inside(combined, async (f) => {
-      const hidden = { ...GARDEN, name: "hidden.example", id: "d".repeat(32) };
-      f.cloudflare.zones = [GARDEN, hidden];
-      expect((await f.op("owner", "domains.add", { name: hidden.name })).ok).toBe(true);
-      room(f, { asks: "jo" });
-      const deploy = (host: string) =>
-        f.op("bot", "deploy.ensure_card", {
-          ...app,
-          hostnames: [host],
-          cardId: "shop",
-          suggest: { room: "Garden" },
+  it("reads the same for a domain that kitshn has and one that it does not, whoever approves the app", async () => {
+    const names = ["hidden.example", GARDEN.name, "nothing.example"];
+    for (const share of ["jo", "owner", "no share of the Room", "no share for a domain either"]) {
+      const told = new Set<string>();
+      for (const name of names)
+        await inside(combined, async (f) => {
+          const hidden = { ...GARDEN, name: names[0]!, id: "d".repeat(32) };
+          f.cloudflare.zones = [GARDEN, hidden];
+          expect((await f.op("owner", "domains.add", { name: hidden.name })).ok).toBe(true);
+          if (share === "jo" || share === "owner") room(f, { asks: share });
+          if (share === "no share for a domain either")
+            for (const { id, who } of loadGraph(f.sql).wires.values())
+              if (who === "all:members") deleteWire(f.sql, id);
+          f.changed();
+          const input = { ...app, hostnames: ["shop." + name], claim: { repo: "acme.co/shop" } };
+          const answer = await f.op("bot", "deploy.ensure_card", { ...input, suggest: { room: "Garden" } });
+          const own = answer.askId && (await f.op("bot", "ask.read", { askId: answer.askId })).data;
+          const said = JSON.stringify([answer, own])
+            .replaceAll(name, "NAME")
+            .replaceAll(/\d{13}/g, "TIME");
+          told.add(answer.askId ? said.replaceAll(answer.askId, "ID") : said);
         });
-      const told = [];
-      for (const name of [hidden.name, GARDEN.name, "nothing.example"])
-        told.push(JSON.stringify(await deploy("shop." + name)).replaceAll(name, "NAME"));
-      expect(new Set(told).size).toBe(1);
-      const { op, input } = needs(await deploy(HOST))!.call!;
+      expect([...told], share).toHaveLength(1);
+    }
+  });
+
+  it("goes on where whoever approves the app may not give its new domain", () =>
+    inside(combined, async (f) => {
+      room(f, { asks: "jo" });
+      const deploy = () =>
+        f.op("bot", "deploy.ensure_card", { ...app, cardId: "shop", suggest: { room: "Garden" } });
+      const first = await deploy();
+      if (combined) {
+        // An owner can give both, so one yes is enough.
+        expect(await lines(f, combined, first.askId!)).toContain(GARDEN.name);
+        await yes(f, combined, first.askId!);
+        expect((await deploy()).data).toMatchObject({ created: true, domains: [GARDEN.name] });
+        return;
+      }
+      const { op, input } = needs(first)!.call!;
       const { askId } = await f.op("bot", op, input);
       await yes(f, combined, askId!);
       expect((await f.op("bot", op, input)).ok).toBe(true);
-      expect(await deploy(HOST)).toMatchObject({ ok: false, askId: expect.any(String) });
+      const second = await deploy();
+      expect(await lines(f, combined, second.askId!, "jo")).toContain(HOST);
     }));
 
   it("an owner deploys to a new domain without any question, and the answer names the domain", () =>
