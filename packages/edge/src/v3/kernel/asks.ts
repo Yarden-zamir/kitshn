@@ -309,6 +309,8 @@ const AskSpec = Schema.Struct({
     }),
   ),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Who gets something by a call whose input does not name them: an Undo, and a new Room with shares. */
+  receivers: Schema.optionalKey(Schema.Array(Schema.String)),
   /** `room.create`: the Wire on the new Room that the approver reads about (`creatorWire`). The Room gets exactly it. */
   creatorWire: Schema.optionalKey(
     Schema.Struct({
@@ -1493,7 +1495,7 @@ export function reviewKey(
     ]),
   ];
   // A renamed set still denotes the same recipients. Bind its id, kind and actual leaves.
-  const members = subjects.map((id) => [
+  const members = [...subjects, ...(spec.receivers ?? [])].map((id) => [
     id,
     graph.members.get(id as MemberId)?.kind,
     [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => {

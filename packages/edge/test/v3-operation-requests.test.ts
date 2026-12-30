@@ -1005,6 +1005,8 @@ for (const count of [1, 2]) {
         call: ["change.undo", { changeId }] as const,
         meanwhile: () => store.addMemberEdge(f.sql, "crew", "jo"),
         says: "Current recipients (2)",
+        // The request names who gets the share back, so it ends as soon as that is somebody else.
+        ends: true,
       };
     },
   };
@@ -1018,7 +1020,8 @@ for (const count of [1, 2]) {
       const id = pending(await send(op, args, "mine"));
       expect(page(id).join("\n")).not.toContain(made.says);
       await Promise.resolve(made.meanwhile());
-      await approveAll(id);
+      if ("ends" in made) await expect(approveAll(id)).rejects.toThrow("null");
+      else await approveAll(id);
       const before = f.count("changes");
       // The same request ID starts anew, because nothing of the first run stayed.
       const next = pending(await send(op, args, "mine"));

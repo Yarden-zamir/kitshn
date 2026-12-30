@@ -2,7 +2,7 @@
 // when the machine goes, and when somebody connects another computer as it, so the Member alone does not say it.
 import { newMachineKey } from "@kitshn/core/machine";
 import { describe, expect } from "vitest";
-import { addMemberEdge, putMember } from "../src/v3/db/store.ts";
+import { addMemberEdge, putMember, putWire } from "../src/v3/db/store.ts";
 import { type Answer, approval, type Fixture, HOUR, machineOf, scenario } from "./two-approvals.ts";
 
 const access = {
@@ -60,6 +60,65 @@ const yes = (f: Fixture, askId: string | undefined): Promise<Answer> =>
     targetScope: "card",
     opScope: "op",
   });
+
+/** The input of these does not say whom they give something to. */
+const BACK: Readonly<Record<string, (f: Fixture) => Promise<readonly [op: string, input: object]>>> = {
+  "Undo of a deleted share": (f) => undoOf(f, "studio"),
+  "Undo of a deleted share with a group": (f) => undoOf(f, "crew"),
+  "Undo of leaving a group": async (f) => {
+    f.shareAll([{ id: "bots", who: "bot", targetId: "kitshn", requirements: [approval("owner")] }]);
+    putWire(f.sql, { ...access, endsAt: null, id: "gone", who: "crew" } as never);
+    f.changed();
+    const crew = { memberId: "crew", kind: "set", name: "Crew", memberIds: [] };
+    const { data } = await f.op("owner", "member.set", crew);
+    return ["change.undo", { changeId: data.changeId }];
+  },
+  "a new Room with a share": async (f) => {
+    f.shareAll([{ id: "bots", who: "bot", targetId: "kitshn", requirements: [approval("owner")] }]);
+    const { targetKind: _kind, targetId: _id, ...terms } = access;
+    const wires = [{ ...terms, asks: "owner", endsAt: null, who: "studio" }];
+    const cards = [{ cardId: "site", fromRoomId: "garden" }];
+    const plan = { requestId: "pair", name: "Pair", parentRoomId: null, cards, wires, promoteWireIds: [] };
+    return ["organize.createRoomAndMove", plan];
+  },
+};
+async function undoOf(f: Fixture, who: string) {
+  putWire(f.sql, { ...access, endsAt: null, id: "gone", who } as never);
+  f.changed();
+  const { data } = await f.op("owner", "wire.delete", { wireId: "gone" });
+  return ["change.undo", { changeId: data.changeId }] as const;
+}
+for (const combined of [true, false])
+  for (const [name, prepare] of Object.entries(BACK))
+    for (const another of [false, true])
+      scenario(
+        `${name}, combined approvals ${combined ? "on" : "off"}: ${another ? "another computer gets nothing" : "the same one gets it"}`,
+        async (f) => {
+          f.flags.enabled = combined;
+          machineOf(f);
+          putMember(f.sql, { id: "crew", kind: "set", body: { name: "Crew" } });
+          addMemberEdge(f.sql, "crew", "studio");
+          f.share([approval("owner")]);
+          f.changed();
+          const [op, input] = await prepare(f);
+          f.changed();
+          const inCrew =
+            "'crew' AND EXISTS (SELECT 1 FROM member_edges WHERE set_id='crew' AND member_id='studio')";
+          const all = () =>
+            f.sql.exec(`SELECT id FROM wires WHERE id<>'other' AND (who='studio' OR who=${inCrew})`).toArray()
+              .length;
+          const { askId } = await f.op("bot", op, input);
+          expect([typeof askId, all()]).toEqual(["string", 0]);
+          if (another) await connectAgain(f);
+          // Something else that the machine gets meanwhile is no reason to ask again.
+          else
+            putWire(f.sql, { ...access, endsAt: null, id: "other", targetId: "api", who: "studio" } as never);
+          f.changed();
+          expect(await yes(f, askId)).toMatchObject({ ok: !another });
+          const again = await f.op("bot", op, input);
+          expect([again.ok, all()], JSON.stringify(again)).toEqual(another ? [false, 0] : [true, 1]);
+        },
+      );
 
 for (const combined of [true, false])
   describe(`with combined approvals ${combined ? "on" : "off"}`, () => {
