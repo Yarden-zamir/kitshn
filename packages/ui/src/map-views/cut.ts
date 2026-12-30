@@ -75,9 +75,11 @@ const namesIn = ({ members, rooms, cards }: Graph) => [
   ...[...members.values(), ...rooms.values()].map(({ name }) => name),
   ...[...cards.values()].map((card) => cardFace(card).title),
 ];
+/** Every kitshn has these, so they tell nobody anything. And each sentence about kitshn has the name of its top Room. */
+const OF_KITSHN = ["kitshn", "Private", "Everyone", "Screen"];
 /** Whether a text of kitshn names somebody or something that the view may not read. */
 export function namesHidden(whole: Graph, read: Graph): (text: string) => boolean {
-  const known = new Set(namesIn(read));
+  const known = new Set([...OF_KITSHN, ...namesIn(read)]);
   const hidden = namesIn(whole).filter((name) => name.trim() !== "" && !known.has(name));
   if (hidden.length === 0) return () => false;
   const any = hidden.map((name) => name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("|");

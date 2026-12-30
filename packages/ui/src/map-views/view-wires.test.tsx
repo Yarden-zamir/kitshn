@@ -30,7 +30,7 @@ import type { ViewReads } from "../lib/state.ts";
 import { healthIssues } from "../views/health.ts";
 import type { LiveEvent, RoomsSnapshot } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
-import { cutGraph } from "./cut.ts";
+import { cutGraph, namesHidden } from "./cut.ts";
 import { ViewFrame } from "./frame.tsx";
 import { needsOf, viewMayPart, viewRefusalOf } from "./rights.ts";
 import { withView } from "./view-fixture.ts";
@@ -503,6 +503,15 @@ describe("the words that a view gets", () => {
       `Moves to ${marked(HOME)}, ${marked(claude)} asks you`,
     );
     expect(seen.state!.facts.moves.map(({ ask }) => ask.caller.name)).toEqual([marked(claude)]);
+  });
+
+  it("may name what every kitshn has, and no other name, also inside of a word", () => {
+    const whole = buildGraph(base.graph);
+    const hides = namesHidden(whole, cutGraph(whole, { ...some, members: [] }, base.viewer as MemberId));
+    expect(hides("Do it in a panel of kitshn, or move it to Private.")).toBe(false);
+    expect(hides("Only dana may do this.")).toBe(true);
+    expect(hides("It is on pi.")).toBe(true);
+    expect(hides("A pipe broke.")).toBe(false);
   });
 
   it("are whole for a view that reads everything", async () => {
