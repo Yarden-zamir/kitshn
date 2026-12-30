@@ -16,6 +16,8 @@ import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
+import { decodeState, graphOf } from "../../ui/src/lib/state.ts";
+import { writeLater } from "./later.ts";
 import { type Fixture, scenario, TWO } from "./two-approvals.ts";
 
 const PAGE: WireRequirement = { kind: "page" };
@@ -346,6 +348,109 @@ describe("what a view may read", () => {
         error: { code: "paused" },
       });
       expect(stateOf(f, "jo").views!["map"]!.cards).toContain("site");
+    },
+  );
+});
+
+describe("what only a later version writes", () => {
+  const CONFIG = { name: "Machines", path: "/view", loads: [], somethingNew: { of: ["later"] } };
+
+  for (const key of ["screen", "view"] as const)
+    scenario(`a card with the capability ${key} is a card like any other`, async (f) => {
+      const rights = () => {
+        const { views: _, ...rest } = stateOf(f, "kim");
+        const { projection } = policyMap(identitySnapshot(f.sql), "owner" as MemberId, Date.now());
+        const access = projection.access("site" as never, Date.now(), "off");
+        // A machine reads which capabilities a card has, and that gives nobody anything.
+        const { capabilities: __, ...daemon } = projection.daemon("site" as never, Date.now(), "off");
+        return JSON.stringify([rest.cards, rest.wires, access, daemon]);
+      };
+      const before = rights();
+      const sites = JSON.stringify(stateOf(f, "owner").siteReleases);
+      writeLater(f.sql, "site", key, CONFIG);
+      expect(loadGraph(f.sql).cards.get("site" as never)?.capabilities).toMatchObject({
+        workload: {},
+        [key]: { config: CONFIG },
+      });
+      // It gives nobody anything, and the page of the card is the one from before.
+      expect(rights()).toBe(before);
+      expect(JSON.stringify(stateOf(f, "owner").siteReleases)).toBe(sites);
+      // The page of the map reads it too, and so do the command line and agents.
+      const state: unknown = JSON.parse(JSON.stringify(stateOf(f, "owner")));
+      expect(graphOf(decodeState(state)).cards.some(({ capabilities }) => key in capabilities)).toBe(true);
+      for (const [name, input] of [
+        ["state.read", {}],
+        ["state.access", { cardId: "site" }],
+      ] as const)
+        expect((await f.own("owner", name, { _passive: true, ...input })).error?.message).toBeUndefined();
+
+      expect(await f.op("owner", "card.set_data", { cardId: "site", name: "New" })).toMatchObject({
+        ok: true,
+      });
+      const moved = await f.op("owner", "card.move", { cardId: "site", toRoomId: "shed" });
+      expect(await f.op("owner", "change.undo", { changeId: moved.data.changeId })).toMatchObject({
+        ok: true,
+      });
+      expect(loadGraph(f.sql).cards.get("site" as never)?.capabilities).toMatchObject({
+        [key]: { config: CONFIG },
+      });
+    });
+
+  scenario("no operation and no Undo writes one", async (f) => {
+    for (const key of ["screen", "view"] as const) {
+      const card = { name: "New", roomId: "garden", placeId: null, capabilities: { [key]: {} } };
+      expect(await f.op("owner", "card.create", card), key).toMatchObject({ ok: false });
+      const change = { cardId: "site", capability: key };
+      expect(await f.op("owner", "card.set_capability", { ...change, config: {} })).toMatchObject({
+        ok: false,
+      });
+    }
+    putCard(f.sql, card("display", { roomId: "garden" }));
+    writeLater(f.sql, "display", "screen", CONFIG);
+    expect(
+      await f.op("owner", "card.remove_capability", { cardId: "display", capability: "screen" }),
+    ).toMatchObject({ ok: false });
+    const gone = await f.op("owner", "card.delete", { cardId: "display" });
+    expect(gone).toMatchObject({ ok: true });
+    expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("which this version of kitshn only reads") },
+    });
+    expect(
+      f.sql.exec("SELECT 1 FROM card_capabilities WHERE capability IN ('screen','view')").toArray(),
+    ).toEqual([]);
+  });
+
+  scenario(
+    "the tiles of another Screen, a right on a Screen and a new field of a request are read",
+    async (f) => {
+      const tiles = { version: 1, rooms: { garden: { x: 40, y: 80, cols: 4 } }, slots: {}, windows: {} };
+      f.sql.exec("INSERT INTO ui_layout VALUES ('map',?),('screen:display',?)", JSON.stringify(tiles), "{}");
+      f.shareAll([
+        {
+          id: "s",
+          targetId: "garden",
+          who: "kim",
+          ops: ["layout.set", "screen.arrange", "screen.*"],
+          requirements: [],
+        },
+      ]);
+      const state = decodeState(JSON.parse(JSON.stringify(stateOf(f, "owner"))));
+      expect(state.uiLayout["map"]).toEqual(tiles);
+      expect(loadGraph(f.sql).wires.get("s" as never)?.ops).toContain("screen.arrange");
+      expect(
+        (await f.own("owner", "state.access", { _passive: true, roomId: "garden" })).error,
+      ).toBeUndefined();
+
+      const { askId } = await f.op("bot", "card.move", { cardId: "site", toRoomId: "garden" });
+      const other = await f.op("bot", "card.set_data", { cardId: "site", name: "Asked" });
+      const id = other.askId ?? askId;
+      f.sql.exec(
+        "UPDATE request_parents SET frozen=json_set(frozen,'$.view',json(?)) WHERE id=?",
+        '{"id":"map"}',
+        id!,
+      );
+      expect(await f.view("jo", id!)).toMatchObject({ state: "pending" });
     },
   );
 });

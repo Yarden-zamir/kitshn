@@ -12,6 +12,7 @@ import {
   getLeaf,
   isJsonObject,
   isGoneOp,
+  isLaterCapability,
   isStandardVerifier,
   normalizeWireRequirements,
   principalOf,
@@ -673,6 +674,8 @@ function capabilityUndoProblem(
   const current = store.getCapability(sql, entry.cardId, key);
   const same = JSON.stringify(current?.config ?? null) === JSON.stringify(entry.before?.config ?? null);
   if (same && (current?.grantedBy ?? null) === (entry.before?.grantedBy ?? null)) return null;
+  if (isLaterCapability(key) && entry.before !== null)
+    return `it restores the ${key} capability, which this version of kitshn only reads`;
   const rules = rulesFor(key);
   if (rules.undoable) return null;
   const ops = rules.ops.join(", ") || "kitshn itself";
