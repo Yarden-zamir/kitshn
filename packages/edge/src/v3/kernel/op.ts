@@ -482,14 +482,8 @@ import {
   withMachine,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
-import {
-  hidesDomain,
-  zoneCardOf,
-  zoneClaimRefusal,
-  zoneOfCard,
-  zoneRequirements,
-  type HostClaim,
-} from "./zones.ts";
+import { isNewDomain, ofDomain } from "./domain-needs.ts";
+import { zoneCardOf, zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -4467,7 +4461,8 @@ export function refusal(
       `This op needs a passkey: retry on /op/passkey/${name}.`,
       verdict.missing.map(({ requirement }) => requirement),
     );
-  const hides = (need: Requirement) => hidesDomain(graph, viewer, name, need, now);
+  const hides = (need: Requirement) =>
+    isNewDomain(name, need) || (ofDomain(graph, name, need) && !seesTarget(graph, viewer, need, now));
   const all = verdict.missing.map(({ requirement }) => requirement);
   // As for a domain that kitshn does not have: what else is missing comes first, and says nothing about the domain.
   const missing = all.filter((need) => !hides(need));

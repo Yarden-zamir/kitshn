@@ -1,16 +1,17 @@
-import type { CardId } from "@kitshn/core";
+// Whoever may not use a domain reads the same for each address that cannot work without it, whether kitshn has the domain,
+// could add it or never heard of it: the answer, `ask.read` and the page of their own request. `card.set_capability` and
+// `card.create` take an outside address for anything but a Site at Cloudflare, so there the answer differs (guide).
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { it, vi } from "vitest";
-import { deleteWire, putCard, putWire } from "../src/v3/db/store.ts";
+import { describe, expect, it, vi } from "vitest";
+import { putCard, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { makeDefaultShares } from "../src/v3/kernel/default-shares.ts";
-import { loadGraph } from "../src/v3/kernel/graph.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { ACCOUNT, GARDEN, fakeAccount } from "./cloudflare-account.ts";
 import { manifestOf } from "./site.ts";
-import { type Fixture, FILES, fixture, settings } from "./two-approvals.ts";
+import { type Answer, type Fixture, FILES, fixture, settings } from "./two-approvals.ts";
 
 Object.assign(settings, {
   CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
@@ -19,21 +20,13 @@ Object.assign(settings, {
   CLOUDFLARE_ZONE_ID: "c".repeat(32),
 });
 const HIDDEN = { ...GARDEN, name: "hidden.example", id: "d".repeat(32) };
-const files = (f: Fixture) => ({
-  files: { count: 1, digest: "a".repeat(64) },
-  envNames: [],
-  key: f.thumbprint,
-});
-const service = (f: Fixture) => {
+const NAMES = [HIDDEN.name, GARDEN.name, "nothing.example"];
+
+const service = (f: Fixture, name: string, more: object) => {
+  f.awake.add("box");
   vi.spyOn(ConnectBridge.prototype, "osUser").mockReturnValue("dana");
-  putCard(
-    f.sql,
-    card("app", {
-      roomId: "garden",
-      placeId: "box",
-      capabilities: { workload: { driver: "service", hostnames: ["app.example.com"] } },
-    }),
-  );
+  const workload = { driver: "service", hostnames: ["app.example.com"] };
+  putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: { workload } }));
   f.sites.plugins = [
     {
       plugin: "service",
@@ -48,166 +41,140 @@ const service = (f: Fixture) => {
   ];
   f.restart();
   f.changed();
+  return f.op("bot", name, { cardId: "app", command: ["./run"], ...more });
 };
-const CALLS: Record<string, (f: Fixture, host: string) => Promise<any>> = {
-  "set site": (f, h) =>
+const ensure = { key: "k", claim: { repo: "acme/new" }, suggest: { room: "Garden" } };
+const CALLS: Readonly<Record<string, (f: Fixture, host: string) => Promise<Answer>>> = {
+  "card.set_capability of a Site": (f, hostname) =>
     f.op("bot", "card.set_capability", {
       cardId: "site",
       capability: "workload",
-      config: { driver: "site", hostname: h },
+      config: { driver: "site", hostname },
     }),
-  "set compose": (f, h) =>
-    f.op("bot", "card.set_capability", {
-      cardId: "app",
-      capability: "workload",
-      config: { driver: "compose", hostnames: [h] },
-    }),
-  "set address": (f, h) =>
-    f.op("bot", "card.set_capability", {
-      cardId: "app",
-      capability: "external:thing",
-      config: { address: h },
-    }),
-  "create site": (f, h) =>
+  "card.create of a Site": (f, hostname) =>
     f.op("bot", "card.create", {
       name: "x",
       roomId: "garden",
       placeId: null,
-      capabilities: { workload: { driver: "site", hostname: h } },
+      capabilities: { workload: { driver: "site", hostname } },
     }),
-  "create compose": (f, h) =>
-    f.op("bot", "card.create", {
-      name: "x",
-      roomId: "garden",
-      placeId: "box",
-      capabilities: { workload: { driver: "compose", hostname: h } },
+  "release.deploy": async (f, host) =>
+    f.op("bot", "release.deploy", {
+      cardId: "site",
+      manifest: await manifestOf(FILES, { hostnames: [host] }),
     }),
-  release: async (f, h) =>
-    f.op("bot", "release.deploy", { cardId: "site", manifest: await manifestOf(FILES, { hostnames: [h] }) }),
-  worker: (f, h) => {
-    putCard(
-      f.sql,
-      card("api2", {
-        roomId: "garden",
-        placeId: "place-edge",
-        capabilities: { workload: { driver: "cf-worker", script: "api2", hostnames: ["w.example.com"] } },
-      }),
-    );
+  "cf-app.deploy": (f, host) => {
+    const workload = { driver: "cf-worker", script: "worker", hostnames: ["w.example.com"] };
+    putCard(f.sql, card("worker", { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));
     f.changed();
-    return f.op("bot", "cf-app.deploy", { cardId: "api2", module: "export default 1", hostnames: [h] });
+    const input = { cardId: "worker", module: "export default 1", hostnames: [host] };
+    return f.op("bot", "cf-app.deploy", input);
   },
-  "deploy.start": (f, h) => {
+  "deploy.start": (f, host) => {
     f.awake.add("box");
     f.changed();
-    return f.deployApp("a", {}, { hostnames: [h] });
+    return f.deployApp("a", {}, { hostnames: [host] });
   },
-  "service.apply": (f, h) => {
-    f.awake.add("box");
-    service(f);
-    return f.op("bot", "service.apply", { cardId: "app", command: ["./run"], hostnames: [h] });
-  },
-  "service.publish": (f, h) => {
-    f.awake.add("box");
-    service(f);
-    return f.op("bot", "service.publish", { cardId: "app", command: ["./run"], ...files(f), hostnames: [h] });
-  },
-  preview: (f, h) => f.op("bot", "deploy.preview_ensure", { cardId: "app", pr: 5, hostname: h }),
-  ensure: (f, h) =>
-    f.op("bot", "deploy.ensure_card", {
-      key: "k",
-      driver: "cf-worker",
-      claim: { repo: "a/b" },
-      suggest: { room: "Garden" },
-      hostnames: [h],
+  "service.apply": (f, host) => service(f, "service.apply", { hostnames: [host] }),
+  "service.publish": (f, host) =>
+    service(f, "service.publish", {
+      files: { count: 1, digest: "a".repeat(64) },
+      envNames: [],
+      key: f.thumbprint,
+      hostnames: [host],
     }),
-  "ensure lan": (f, h) =>
-    f.op("bot", "deploy.ensure_card", {
-      key: "k",
-      driver: "compose",
-      ingress: "lan",
-      claim: { repo: "a/b" },
-      suggest: { room: "Garden" },
-      hostnames: [h],
-    }),
+  "deploy.preview_ensure": (f, hostname) =>
+    f.op("bot", "deploy.preview_ensure", { cardId: "app", pr: 5, hostname }),
+  "deploy.ensure_card": (f, host) =>
+    f.op("bot", "deploy.ensure_card", { ...ensure, driver: "cf-worker", hostnames: [host] }),
 };
-const wire = (f: Fixture, id: string, more: object) =>
+const share = (f: Fixture, targetId: string, asks: string | null) =>
   putWire(f.sql, {
-    id,
+    id: "bot-" + targetId,
     who: "bot",
     targetKind: "room",
-    targetId: "garden",
+    targetId,
     level: "control",
     ops: null,
     needsPasskey: false,
-    asks: null,
+    asks,
     endsAt: null,
-    ...more,
   });
-it("measures", async () => {
-  const out: string[] = [];
-  for (const [what, call] of Object.entries(CALLS).filter(([w]) =>
-    ["create site", "ensure", "ensure lan"].includes(w),
-  ))
-    for (const combined of [true, false])
-      for (const share of ["runs", "jo", "owner", "two", "none"]) {
-        const told = new Map<string, string[]>();
-        for (const name of [HIDDEN.name, GARDEN.name, "nothing.example"])
-          await runInDurableObject(
-            (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()),
-            async (_, state) => {
-              const f = await fixture(state);
-              fakeAccount(settings.KITSHN_HOST, settings.KITSHN_VERSION).status.zones = [GARDEN, HIDDEN];
-              f.flags.enabled = combined;
-              makeDefaultShares(f.sql, Date.now());
-              f.changed();
-              await f.op("owner", "domains.add", { name: HIDDEN.name });
-              if (share !== "two") f.unshare();
-              if (share !== "two")
-                if (share !== "none")
-                  for (const id of ["garden", "shed"])
-                    wire(f, "bot-" + id, { targetId: id, ...(share === "runs" ? {} : { asks: share }) });
-              f.changed();
-              let said: string;
-              try {
-                const a = await call(f, "shop." + name);
-                const read = a.askId ? (await f.op("bot", "ask.read", { askId: a.askId })).data : null;
-                const own = a.askId ? await (await f.page("bot", a.askId)).text() : null;
-                const x = JSON.stringify([a, read, own])
-                  .replaceAll(a.askId ?? "-----", "ID")
-                  .replaceAll(name, "NAME")
-                  .replaceAll(name.replace(".", "_"), "NAME_")
-                  .replaceAll(/\d{13}/g, "1")
-                  .replaceAll(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "U")
-                  .replaceAll(/[0-9a-f]{64}/g, "H");
-                said = x;
-              } catch (e) {
-                said = "THROW " + String(e).slice(0, 100);
-              }
-              told.set(said, [...(told.get(said) ?? []), name]);
-            },
-          );
-        const flat = (o: any, at = ""): [string, string][] => {
-          if (typeof o === "string" && /^[[{]/.test(o)) {
-            try {
-              o = JSON.parse(o);
-            } catch {}
-          }
-          return o && typeof o === "object"
-            ? Object.entries(o).flatMap(([k, v]) => flat(v, at + "." + k))
-            : [[at, String(o)]];
-        };
-        const all = [...told].map(([t, n]) => [n.map((x) => x[0]).join(""), new Map(flat(t))] as const);
-        const keys = new Set(all.flatMap(([, m]) => [...m.keys()]));
-        const diff =
-          all.length < 2
-            ? ""
-            : [...keys]
-                .filter((k) => new Set(all.map(([, m]) => m.get(k))).size > 1)
-                .map((k) => k + "= " + all.map(([n, m]) => n + ":" + m.get(k)?.slice(0, 110)).join(" / "))
-                .join("\n      ");
-        out.push(
-          `ROW ${told.size === 1 ? "same" : "DIFF"} | ${what} | ${combined ? "combined" : "ordinary"} | ${share} ${all.length < 2 ? [...told.keys()][0]!.slice(0, 130) : "\n      " + diff}`,
+/** What the agent reads about each name, without the name. */
+async function told(
+  combined: boolean,
+  shares: string,
+  call: (f: Fixture, host: string) => Promise<Answer>,
+): Promise<ReadonlySet<string>> {
+  const all = new Set<string>();
+  for (const name of NAMES)
+    await runInDurableObject(
+      (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID()),
+      async (_, state) => {
+        const f = await fixture(state);
+        fakeAccount(settings.KITSHN_HOST, settings.KITSHN_VERSION).status.zones = [GARDEN, HIDDEN];
+        f.flags.enabled = combined;
+        makeDefaultShares(f.sql, Date.now());
+        f.changed();
+        expect((await f.op("owner", "domains.add", { name: HIDDEN.name })).ok).toBe(true);
+        // The fixture has one that asks two people for the Room.
+        if (shares !== "asks two people") f.unshare();
+        if (shares === "asks nobody" || shares === "asks jo" || shares === "asks owner")
+          for (const id of ["garden", "shed"])
+            share(f, id, shares === "asks nobody" ? null : shares.slice("asks ".length));
+        f.changed();
+        const answer = await call(f, "shop." + name);
+        const { askId } = answer;
+        const read = askId ? (await f.op("bot", "ask.read", { askId })).data : null;
+        const page = askId ? await (await f.page("bot", askId)).text() : null;
+        const said = [answer, read, page].map((each) =>
+          typeof each === "string" ? each : JSON.stringify(each),
         );
-      }
-  console.log(out.join("\n"));
-}, 200_000);
+        all.add(
+          said
+            .join("\n")
+            .replaceAll(askId ?? "none", "ID")
+            .replaceAll(name, "NAME")
+            .replaceAll(name.replaceAll(".", "_"), "CARD")
+            .replaceAll(/\d{13}/g, "TIME"),
+        );
+      },
+    );
+  return all;
+}
+
+describe.each([
+  ["with combined approvals", true],
+  ["without combined approvals", false],
+])("%s", (_name, combined) => {
+  describe.each(["asks nobody", "asks jo", "asks owner", "asks two people", "none"])(
+    "a caller whose share: %s",
+    (shares) => {
+      it.each(Object.keys(CALLS))("%s says the same for every domain", async (name) => {
+        const all = await told(combined, shares, CALLS[name]!);
+        expect([...all].slice(1), [...all][0]).toEqual([]);
+        // Nothing that they read names the card of a domain.
+        expect([...all][0]).not.toContain("CARD");
+      });
+    },
+  );
+
+  // On the local network a new name works, and their own request does not tell it from a domain here either.
+  it.skipIf(combined)("their request for an app on the local network", async () => {
+    const all = await told(combined, "asks owner", (f, host) =>
+      f.op("bot", "deploy.ensure_card", { ...ensure, driver: "compose", ingress: "lan", hostnames: [host] }),
+    );
+    expect([...all].slice(1), [...all][0]).toEqual([]);
+  });
+
+  it("also where they asked for longer than once", async () => {
+    const all = await told(combined, "asks owner", async (f, host) => {
+      const input = { ...ensure, driver: "cf-worker", hostnames: [host] };
+      const response = await f.post("bot", "/op/deploy.ensure_card", JSON.stringify(input), {
+        "x-kitshn-ask-duration": "hour",
+      });
+      return response.json<Answer>();
+    });
+    expect([...all].slice(1), [...all][0]).toEqual([]);
+  });
+});

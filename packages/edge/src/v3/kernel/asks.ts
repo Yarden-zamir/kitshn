@@ -115,7 +115,7 @@ import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestedFor, suggestsSignedIn } from "./suggest.ts";
 import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
-import { hidesDomain } from "./zones.ts";
+import { ofDomain } from "./domain-needs.ts";
 import { type Hides, publicName, readsAddresses, shownGraph, withoutAddresses } from "./shown-members.ts";
 import {
   STARTS_WITH_CALL,
@@ -878,7 +878,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
   }
   const decision = decisionDetails(graph, ask, spec, viewer, now);
   const hides = domainStaysHidden(graph, ask, spec, viewer, now);
-  const told = (need: Requirement) => !hides || !hidesDomain(graph, viewer!, spec.op, need, now);
+  const told = (need: Requirement) => !hides || !ofDomain(graph, spec.op, need);
   /** For names only. What the request is bound to comes from `graph`. */
   const shown = viewer === undefined ? graph : shownGraph(graph, viewer, now);
   const view = {
