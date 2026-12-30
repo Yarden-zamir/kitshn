@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { type CardId, type ReleaseProgress, RECEIPT_TTL, VERSION_REQUEST } from "@kitshn/core/client";
+// oxlint-disable-next-line no-restricted-imports -- `command.status` answers its own caller.
 import { callOp, isPasskeyRefusal } from "../lib/op.ts";
 import { messageOf, useLoad, AskLine } from "../panels/load.tsx";
 import { Tag } from "../primitives/Tag.tsx";

@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import { isNo, noesFor } from "./noes.ts";
 import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText, operationSet } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
@@ -281,7 +282,16 @@ import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import {
+  ANOTHER_SHARE,
+  actionsOf,
+  definitionOf,
+  deployOf,
+  endJob,
+  isExecOp,
+  jobEvent,
+  type ExecRuntime,
+} from "./exec.ts";
 import { isStatsOp, seesCard, withoutAdvice } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { standingName, EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
@@ -530,6 +540,7 @@ import {
 } from "./graph.ts";
 import { linkedRepos, settingsOf, type RepoDefaults, type WorkerEntry } from "./repo-settings.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
+import { readsAsOwner } from "./owners.ts";
 import { policyMap } from "../sharing/map.ts";
 import { askingApp } from "../oauth/asking.ts";
 import { AppAddresses } from "../oauth/addresses.ts";
@@ -594,6 +605,8 @@ import {
   retainedSiteHosts,
   requestsPassive,
   runOp,
+  refusalOf,
+  type MapLimits,
   askAtPage,
   refused,
   toOpError,
@@ -641,6 +654,7 @@ import {
   nextOfflineDue,
   noteMachineOffline,
   parityRoute,
+  notePush,
   removePushDevice,
   signOutAll,
   takeOfflineDue,
@@ -1312,7 +1326,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     left: (names) =>
       this.ctx.storage.transactionSync(() => releaseSites(this.ctx.storage.sql, names, Date.now())),
     background: (work) => this.ctx.waitUntil(work),
-    record: (memberId, did) => void this.recordChange(memberId, did),
+    record: (memberId, did) => void this.recordChange(memberId, { says: did }),
     tellOwners: (memberId, did) => this.tellOwners(memberId, did),
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
@@ -1941,16 +1955,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const batch = actionFailingPush(sql, pushGraph(sql), card, actionName, action, Date.now());
       if (batch === null) return;
       const who = [...new Set(batch.targets.map(({ viewer }) => viewer))];
+      const told = sql
+        .exec<{ id: string }>(
+          "SELECT who.value AS id FROM action_schedules, json_each(told, '$.who') who WHERE card_id = ? AND action_name = ? AND told->>'$.of' = ?",
+          card.id,
+          actionName,
+          definitionOf(action),
+        )
+        .toArray();
       // Whoever chose "Each time" hears of each failing run, so nobody has to remember that they heard.
-      const each = who.filter((viewer) => quietHours(sql, viewer) === 0);
-      const once = who.filter((viewer) => !each.includes(viewer));
-      const fresh = new Set([...each, ...tellOnce(sql, card.id, actionName, action, once)]);
-      const targets = batch.targets.filter(({ viewer }) => fresh.has(viewer));
-      if (targets.length > 0)
-        await this.sendRinging((quiet, now) =>
-          ringing({ ...batch, targets }, now, (viewer) =>
-            quiet.happened({ viewer, about: batch.message.tag }),
-          ),
+      const once = who.filter((viewer) => quietHours(sql, viewer) !== 0);
+      const known = new Set(once.filter((viewer) => told.some(({ id }) => id === viewer)));
+      const targets = batch.targets.filter(({ viewer }) => !known.has(viewer));
+      const heard = await this.sendRinging((quiet, now) =>
+        ringing({ ...batch, targets }, now, (viewer) => quiet.happened({ viewer, about: batch.message.tag })),
+      );
+      // Only now, because a push can fail. If the Action worked meanwhile, its next failure is a new one.
+      const fails =
+        "SELECT 1 FROM action_schedules WHERE card_id = ? AND action_name = ? AND consecutive_failures > 0";
+      if (sql.exec(fails, card.id, actionName).toArray().length > 0)
+        tellOnce(
+          sql,
+          card.id,
+          actionName,
+          action,
+          once.filter((viewer) => heard.includes(viewer)),
         );
     });
   }
@@ -3491,22 +3520,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * Sends one message to each device (K-1907). A device that the push service no longer takes goes; any other failure
    * of a device is logged, and the event still shows in the bell. No VAPID key or no admin host: no push. `event`
-   * names the event and becomes the topic, so a newer push of the same event replaces one that still waits.
+   * names the event and becomes the topic, so a newer push of the same event replaces one that still waits. It answers
+   * whose device it was, for each one whose push service took the message.
    */
   private async deliverPush(
     targets: readonly PushDeviceTarget[],
     message: object,
     { urgency, event }: { readonly urgency: PushOptions["urgency"]; readonly event: string },
-  ): Promise<number> {
-    if (targets.length === 0) return 0;
+  ): Promise<readonly MemberId[]> {
+    if (targets.length === 0) return [];
     const sql = this.ctx.storage.sql;
     const jwk = store.getMeta(sql, VAPID_META_KEY);
     const host = this.deployment()?.host;
-    if (jwk === null || host === undefined) return 0;
+    if (jwk === null || host === undefined) return [];
     const key = await vapidKey(jwk);
-    if (key === null) return 0;
+    if (key === null) return [];
     const options: PushOptions = { urgency, topic: await pushTopic(event) };
-    const delivered = await Promise.all(
+    const taken = await Promise.all(
       targets.map(async ({ viewer, device }) => {
         const target = { endpoint: device.endpoint, p256dh: device.keys.p256dh, auth: device.keys.auth };
         try {
@@ -3514,14 +3544,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           if (result === "gone") removePushDevice(sql, viewer, device.id);
           else if (result === "refused")
             console.warn(`The push service refused the VAPID key for device ${device.id} (401 or 403).`);
-          return result === "delivered";
+          notePush(sql, viewer, device.id, result === "delivered");
+          return result === "delivered" ? [viewer] : [];
         } catch (pushError) {
           console.warn(`v3 push to device ${device.id} failed`, pushError);
-          return false;
+          notePush(sql, viewer, device.id, false);
+          return [];
         }
       }),
     );
-    return delivered.filter(Boolean).length;
+    return taken.flat();
   }
 
   /** Runs a push in `waitUntil`, after the caller answered. A push that fails is logged and breaks nothing else. */
@@ -3559,16 +3591,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     make: (quiet: Quiet, now: number) => readonly PushBatch[],
     urgency: (batch: PushBatch) => PushOptions["urgency"] = () => "normal",
     now = Date.now(),
-  ): Promise<void> {
+  ): Promise<readonly MemberId[]> {
     const quiet = new Quiet(this.ctx.storage.sql, now);
     const batches = make(quiet, now);
     // Its end needs an alarm, for the reminder.
     if (quiet.save()) this.planInBackground(null);
-    await Promise.all(
+    const heard = await Promise.all(
       batches.map((batch) =>
         this.deliverPush(batch.targets, batch.message, { urgency: urgency(batch), event: batch.message.tag }),
       ),
     );
+    return heard.flat();
   }
 
   /** Reminds each person of what is still bad at the end of its quiet time. The alarm calls it; tests choose the time. */
@@ -4207,6 +4240,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (graph, viewer, placeId, now) =>
         this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
+      refusal: async (caller, call, approved) =>
+        refusalOf(
+          this.ctx.storage,
+          caller,
+          call,
+          approved,
+          Date.now(),
+          await this.mapLimits(this.registry()),
+        ),
       map: (viewer, now) =>
         identitySwitchedOn(this.ctx.storage.sql)
           ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
@@ -5097,7 +5139,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
     const host = address.url.hostname;
     const tag = `site:${siteId}`;
-    return this.deliverPush(
+    const taken = await this.deliverPush(
       devicesOf(sql, leaves),
       {
         id: `${tag}:${crypto.randomUUID()}`,
@@ -5110,6 +5152,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       { urgency: "normal", event: tag },
     );
+    return taken.length;
   }
 
   /**
@@ -5415,7 +5458,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** History says who asked when it starts, and what came of it only now. */
   private siteTimeEnded(cardId: CardId, record: GoBackRecord): void {
     const { state, to } = record;
-    const summary =
+    const summary: ChangeSummary =
       state === "open"
         ? `site.went_back ${cardId} ${new Date(to).toISOString()}`
         : `site.${state === "undone" ? "undid_go_back" : "go_back_failed"} ${cardId}`;
@@ -5573,7 +5616,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           changeId = this.ctx.storage.transactionSync(() => {
             if (blocked) block(sql, cardId, visitorId, now);
             else unblock(sql, cardId, visitorId);
-            const summary = `${op} ${cardId} ${visitorId}`;
+            const summary: ChangeSummary = `${op} ${cardId} ${visitorId}`;
             return commit(sql, new Writer(sql), memberId, summary, now, null, BLOCK_ON_PAGE);
           });
           this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
@@ -5668,7 +5711,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * A History change with an empty patch, for an op that writes no row but must leave a record, such as
    * `github.delete_run_logs` (K-1836). Nothing to undo.
    */
-  protected recordChange(memberId: MemberId, summary: string): string {
+  protected recordChange(memberId: MemberId, summary: ChangeSummary): string {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() =>
       commit(sql, new Writer(sql), memberId, summary, Date.now(), null),
@@ -6505,8 +6548,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     if (this.returned !== null) return "waits";
     if (!this.returnOpen) return undefined;
-    const owners = checkK105(loadGraph(sql), now);
-    if (!owners.ok || !owners.owners.includes(memberId)) return undefined;
+    if (!readsAsOwner(sql, memberId, now)) return undefined;
     const state = returnState(this.reviewSource());
     this.returnOpen = state !== undefined || returnedCopy(sql)?.settled === false;
     return state;
@@ -8109,6 +8151,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return outcome;
   }
 
+  /** For a change of the map, and for the look at what would refuse it (`refusalOf`). */
+  private async mapLimits(registry: Registry): Promise<MapLimits> {
+    return {
+      askKey: await this.askKey(),
+      registry,
+      zones: this.effectiveZones(),
+      validateCardHostname: (host, managed, retainedSite, edge) =>
+        this.validateCardHostname(host, managed, retainedSite, edge),
+      checkSiteFiles: this.checkSiteFiles,
+      capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
+    };
+  }
+
   private async runOperation(
     caller: Caller,
     name: string,
@@ -8136,20 +8191,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         body,
       });
     await this.lookUpNames(caller, name, input);
-    const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
     const registry = this.registryFor(name, input, caller);
+    const limits = await this.mapLimits(registry);
     let recipeCapabilityDropped = false;
     const ran = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
-      askKey,
+      ...limits,
       requestId,
       ...(identityRequest ? { identityRequest } : {}),
       requestStatus: async (viewer, id) => {
         const combined = this.combined();
         return combined && requestStatus(combined.hooks, viewer, id, this.deployment()?.host ?? null);
       },
-      registry,
       off: this.offOnce,
       turns: this.turns,
       combined: () => this.deployRequests(identityRequest?.login),
@@ -8162,7 +8216,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.planInBackground(null);
         this.restartRuns();
       },
-      checkSiteFiles: this.checkSiteFiles,
       restartPages: (id, authorize) => this.restartPages(id, authorize),
       onJobDone: (job) => this.jobDone(job),
       host: this.deployment()?.host ?? null,
@@ -8190,11 +8243,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         runCovered: (memberId, op, opInput) => this.coveredOp(memberId, op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
-      zones: this.effectiveZones(),
       unknownDomain: (host, mayAdd) => this.unknownDomain(host, mayAdd),
-      validateCardHostname: (host, managed, retainedSite, edge) =>
-        this.validateCardHostname(host, managed, retainedSite, edge),
-      capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     const outcome = this.saysWhyMissing(caller, name, input, ran);
     if (name === "machine.join" && outcome.result.ok) {
@@ -8355,7 +8404,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       let messageFor = (_viewer: MemberId | undefined) => message;
       if (connection !== undefined && "placeId" in event) {
         // Each viewer gets the part of it that they may know.
-        const known = audience.unattended();
+        const known = audience.mapped();
         const connectionFor = this.connectionsFor(event.placeId as CardId, connection, now);
         messageFor = (viewer) => {
           if (viewer === undefined) return message;

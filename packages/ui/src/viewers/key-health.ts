@@ -2,6 +2,7 @@
 // its `testAction`, as stickers, and the one-click tests that make a hidden `http` Action for a key.
 import {
   ACTION_NAME,
+  canonicalJson,
   hidesKey,
   keyExpiry,
   rotateUrlProblem,
@@ -158,6 +159,13 @@ export function presetOf(action: unknown, key: string, secret: boolean): PresetD
   const headers = isRecord(action["headers"]) ? Object.entries(action["headers"]) : [];
   const first = headers.find((entry): entry is [string, string] => typeof entry[1] === "string");
   return { preset: "custom", url, header: first?.[0] ?? "Authorization", value: first?.[1] ?? value };
+}
+
+/** Whether the card holds this Action already as it is, so a save that waited for a passkey goes on with its next step. */
+export function holdsAction(card: Card, name: string, action: JsonObject): boolean {
+  const current = capabilityConfig(card, "actions") ?? {};
+  const held = Object.hasOwn(current, name) ? current[name] : undefined;
+  return isRecord(held) && canonicalJson(withoutStamps(held) as JsonObject) === canonicalJson(action);
 }
 
 /** The field of a preset that a problem of `presetProblem` is about. */

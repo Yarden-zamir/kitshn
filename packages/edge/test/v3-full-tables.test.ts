@@ -1,11 +1,13 @@
 import type { HistoryResponse } from "@kitshn/core/history";
-import { runInDurableObject } from "cloudflare:test";
+import { reset, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it } from "vitest";
-import { putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
+import { storageKey } from "../src/v3/db/cost.ts";
+import { putCard, putMember, putPluginKv, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import type { UsageMeter } from "../src/v3/kernel/usage.ts";
 import type { ProductionKitshnV3 } from "../src/v3/worker.ts";
 import { stubAccessCerts } from "./access.ts";
+import { runAlarm } from "./alarm.ts";
 import { machine } from "./machine.ts";
 import { dev, kernel, op } from "./worker.ts";
 
@@ -14,7 +16,10 @@ import { dev, kernel, op } from "./worker.ts";
  * or runs, so a read of a whole table costs nothing there. Each number is a budget, not a measurement.
  */
 
-beforeEach(() => stubAccessCerts());
+beforeEach(async () => {
+  await reset();
+  stubAccessCerts();
+});
 
 const [JOBS, CHANGES, ASKS, RUNS] = [10_000, 5_000, 4_000, 2_500];
 const APPS = 120;
@@ -52,8 +57,8 @@ function copies(sql: SqlStorage, table: string, id: string, count: number, chang
   );
 }
 
-/** A map with a card per app, and tables as full as after some months. */
-async function fill(): Promise<{ readonly delivery: string }> {
+/** A map with a card per app, tables as full as after some months, and what `before` read while they were empty. */
+async function fill<T>(before?: (box: Awaited<ReturnType<typeof machine>>) => Promise<T>) {
   const box = await machine("box");
   await inKernel((_, sql) => {
     putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
@@ -101,7 +106,8 @@ async function fill(): Promise<{ readonly delivery: string }> {
       sha: "a".repeat(40),
     }),
   );
-  return inKernel((_, sql) => {
+  const empty = await before?.(box);
+  const delivery = await inKernel((_, sql) => {
     const old = Date.now() - 60 * 24 * 60 * MINUTE;
     sql.exec(
       `WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM seq WHERE i < ${JOBS})
@@ -140,8 +146,62 @@ async function fill(): Promise<{ readonly delivery: string }> {
       next_at: "NULL",
       created_at: `created_at - i * ${MINUTE}`,
     });
-    return { delivery };
+    // Subscriptions, versions of a Site and deleted Sites, which no action below is about.
+    copies(
+      sql,
+      "event_subscriptions",
+      sql.exec<{ id: string }>("SELECT id FROM event_subscriptions").one().id,
+      APPS,
+      {
+        id: "id || '-' || i",
+      },
+    );
+    sql.exec(
+      `WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM seq WHERE i < ${APPS})
+       INSERT INTO site_releases (revision, card_id, caller, request_id, manifest, state, current, plan)
+       SELECT 'r' || i, 'app' || (i % ${APPS}), 'owner', 'call' || i, '{}', 'confirmed', 0, '{}' FROM seq`,
+    );
+    const due = Date.now() + 7 * 24 * 60 * MINUTE;
+    for (let i = 0; i < APPS; i++) {
+      const gone = JSON.stringify({ deletedAt: Date.now(), hadLive: true });
+      putPluginKv(sql, "deleted-sites", `gone${i}`, new TextEncoder().encode(gone).buffer);
+      sql.exec(
+        "INSERT INTO public_pages (host, card, stamp, id, until_ms, state, due, prior) VALUES (?, ?, 's', ?, ?, 'live', ?, ?)",
+        `app${i}.example.com`,
+        `app${i}`,
+        `page${i}`,
+        due,
+        due,
+        JSON.stringify([`app${i}`]),
+      );
+    }
+    return delivery;
   });
+  return { delivery, box, empty };
+}
+
+/** The rows that each statement reads while `work` runs. */
+async function statements(work: () => Promise<unknown>): Promise<Map<string, number>> {
+  const ran: { readonly text: string; readonly cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }[] =
+    [];
+  const raw = await inKernel((_, sql) => storageKey(sql));
+  const exec = raw.exec.bind(raw);
+  raw.exec = (text, ...values) => {
+    const cursor = exec(text, ...values);
+    ran.push({ text, cursor });
+    return cursor as never;
+  };
+  try {
+    await work();
+  } finally {
+    Reflect.deleteProperty(raw, "exec");
+  }
+  const rows = new Map<string, number>();
+  for (const { text, cursor } of ran) {
+    const key = text.replaceAll(/\s+/g, " ").trim();
+    rows.set(key, (rows.get(key) ?? 0) + cursor.rowsRead);
+  }
+  return rows;
 }
 
 it("reads little of full tables, and says when older entries can follow", { timeout: 60_000 }, async () => {
@@ -223,4 +283,52 @@ it("reads little of full tables, and says when older entries can follow", { time
   const asks = await reads(() => op("room.rename", { roomId: "garden", name: "Another" }, SAM));
   expect(asks.answer).toHaveProperty("askId");
   expect(asks.rows).toBeLessThan(300);
+});
+
+/** What reads more as the tables fill, by the start of the statement, with the reason. This list only gets shorter. */
+const GROWS: Readonly<Record<string, string>> = {
+  "SELECT host,state,card FROM public_pages": "the map shows the address of each page, as it shows each card",
+};
+
+it("reads no more rows for what happens all day once the tables are full", { timeout: 60_000 }, async () => {
+  type Box = Awaited<ReturnType<typeof machine>>;
+  let pushes = 0;
+  const work = (box: Box) => ({
+    map: () => get("/api/state"),
+    alarm: () => runAlarm(kernel()),
+    claim: () => box.op("deliveries.claim", { pinnedRecipes: true }),
+    push: () =>
+      inKernel((instance) =>
+        (instance as unknown as ProductionKitshnV3).githubWebhook(`push${++pushes}`, {
+          kind: "tagged",
+          repoId: "501",
+          repo: "ann/shop",
+          owner: "ann",
+          tag: `v2.${pushes}`,
+          sha: "b".repeat(40),
+        }),
+      ),
+  });
+  const measure = async (box: Box) => {
+    const found: [string, Map<string, number>][] = [];
+    for (const [name, run] of Object.entries(work(box))) {
+      // The first one fills what kitshn keeps in memory.
+      await run();
+      found.push([name, await statements(run)]);
+    }
+    return new Map(found);
+  };
+  await dev("/api/state");
+  const { box, empty } = await fill(measure);
+  const grown = new Set<string>();
+  for (const [name, full] of await measure(box))
+    for (const [text, rows] of full) {
+      const before = empty!.get(name)!.get(text) ?? 0;
+      if (rows - before > 20)
+        grown.add(
+          Object.keys(GROWS).find((start) => text.startsWith(start)) ??
+            `${name}: ${before} to ${rows} rows: ${text}`,
+        );
+    }
+  expect(grown).toEqual(new Set(Object.keys(GROWS)));
 });

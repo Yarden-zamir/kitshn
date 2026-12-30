@@ -114,6 +114,7 @@ export function Dialog(props: DialogProps) {
     if (!dialog) return;
     if (open && !dialog.open) {
       opener.current ??= document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      // oxlint-disable-next-line no-restricted-properties -- this is the shared one
       dialog.showModal();
     }
     if (!open && dialog.open) dialog.close();
@@ -132,6 +133,7 @@ export function Dialog(props: DialogProps) {
   );
 
   return (
+    // oxlint-disable-next-line react/forbid-elements -- The one component of all dialogs.
     <dialog
       ref={ref}
       className={cx("dialog", className)}

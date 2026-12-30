@@ -17,6 +17,7 @@ import type { StoreConsumers } from "@kitshn/edge/reads";
 import {
   MAX_ENV_CHECK_CARDS,
   type AppEnvCheck,
+  type BindingsRemoved,
   type EnvBindings,
   type EnvSchema,
 } from "@kitshn/edge/store-env";
@@ -79,6 +80,7 @@ export interface EnvCheckInput {
   readonly cardId: CardId;
   readonly env?: EnvSchema;
   readonly bindings?: EnvBindings;
+  readonly remove?: BindingsRemoved;
   readonly candidate?: EnvCandidate;
 }
 
@@ -99,7 +101,7 @@ export interface StoresSource {
   readonly check: (input: EnvCheckInput, signal?: AbortSignal, call?: ReadCall) => Promise<AppEnvCheck>;
   readonly checkMany: (cardIds: readonly CardId[], signal?: AbortSignal) => Promise<readonly AppEnvCheck[]>;
   /** `stores.set_bindings`: the stores wired to an app card, its pins, aliases and convention opt-out. */
-  readonly setBindings: (cardId: CardId, bindings: EnvBindings) => Promise<void>;
+  readonly setBindings: (cardId: CardId, bindings: EnvBindings, remove?: BindingsRemoved) => Promise<void>;
   /** `actions.configure`: the Actions of a card, such as the hidden test Action of a key; null removes them all. */
   readonly configureActions: (cardId: CardId, actions: JsonObject | null, mode?: "append") => Promise<void>;
   /** `stores.consumers`: the apps that read keys of a store, checked as if `candidate` were saved. */
@@ -208,8 +210,8 @@ export const httpStores: StoresSource = {
     if (results.length && results.every((result) => result.status === "rejected")) throw results[0]!.reason;
     return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
   },
-  async setBindings(cardId, bindings) {
-    pluginData(await callPluginOp("stores.set_bindings", { cardId, bindings }));
+  async setBindings(cardId, bindings, remove = {}) {
+    pluginData(await callPluginOp("stores.set_bindings", { cardId, bindings, remove }));
   },
   async configureActions(cardId, actions, mode) {
     pluginData(
@@ -238,8 +240,6 @@ export { bindingsOf } from "../rooms/env-inputs.ts";
 export interface StoreData {
   readonly allowInPreviews: boolean;
   readonly keys: Readonly<Record<string, KeyMeta>>;
-  /** The whole config, so a write keeps the fields that the panel does not edit (`offlineCacheTtl`). */
-  readonly config: JsonObject;
 }
 
 /** Reads the `values_meta` of a card. A missing `allowInPreviews` means true, as the plugin reads it. */
@@ -248,13 +248,20 @@ export function storeData(card: Card): StoreData {
   return {
     allowInPreviews: typeof body.allowInPreviews === "boolean" ? body.allowInPreviews : true,
     keys: keyMetas(body),
-    config: body,
   };
 }
 
-/** The `values_meta` config with the metadata of one key replaced; `{}` keeps the key with no metadata. */
-export const withKeyMeta = (data: StoreData, key: string, meta: KeyMeta): JsonObject =>
-  ({ ...data.config, keys: { ...data.keys, [key]: meta } }) as unknown as JsonObject;
+/**
+ * What a write of the settings of one key sends: only the fields that differ from `before`, with `null` for one that goes.
+ * The page can miss settings of this key and of others, and kitshn keeps all that the write leaves out.
+ */
+export function keyMetaChange(key: string, before: KeyMeta | undefined, next: KeyMeta): JsonObject {
+  const fields = [...new Set([...Object.keys(before ?? {}), ...Object.keys(next)])] as (keyof KeyMeta)[];
+  const change = fields.flatMap((field) =>
+    next[field] === before?.[field] ? [] : [[field, next[field] ?? null] as const],
+  );
+  return { keys: { [key]: Object.fromEntries(change) } };
+}
 
 /** Whether previews get `key`: its own setting, else the store's. */
 export const allowsPreview = (data: StoreData, key: string) =>

@@ -9,88 +9,7 @@ This is the simplified, reconciled visual and component standard for kitshn v3 (
 
 ## 1. Design Tokens
 
-```css
-@import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&display=swap");
-
-:root, [data-theme="light"] {
-  color-scheme: light;
-  --canvas: #fbfbf9;
-  --dots: #19191b18;
-  --surface: #ffffff;
-  --raised: #f4f4f2;
-  --tint: #fff7d1;
-  --ink: #19191b;
-  --muted: #606066;
-  --border: #19191b;
-  --hairline: #19191b22;
-  --shadow-ink: #19191b;
-
-  --accent: #ffd23f;
-  --accent-fg: #19191b;
-  --focus: #ffd23f99;
-
-  --green: #6ee7a0;
-  --info: #5cc8ff;
-  --warning: #ffad4d;
-  --pink: #ff9fb2;
-  --coral: #ff7a6b;
-  --violet: #c4b5fd;
-  --stone: #c8c8c3;
-
-  /* Strict corner-radius grammar */
-  --r-room: 12px;   /* containers: canvas, rooms, folder windows, dialogs, drawers */
-  --r-card: 8px;    /* content cards, mini-cards, folder tiles, popover menus */
-  --r-ctl: 5px;     /* tactile controls: topbar, buttons, inputs, room titles, chips, switches */
-  --r-tag: 4px;     /* tiny metadata tags, tier labels, counts */
-
-  --bw: 1.5px;
-  --shadow: 3px 3px 0 0 var(--shadow-ink);
-  --shadow-sm: 2px 2px 0 0 var(--shadow-ink);
-  --shadow-up: 5px 5px 0 0 var(--shadow-ink);
-  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-
-  --sans: "Bricolage Grotesque", system-ui, -apple-system, sans-serif;
-  --mono: "JetBrains Mono", ui-monospace, monospace;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --canvas: #141417;
-    --dots: #ffffff14;
-    --surface: #1e1e23;
-    --raised: #27272e;
-    --tint: #2f2a19;
-    --ink: #f4f4ef;
-    --muted: #a1a1aa;
-    --border: #3c3c46;
-    --hairline: #ffffff1c;
-    --shadow-ink: #070709;
-    --green: #4ade80;
-    --pink: #ff8aa3;
-    --violet: #b79eff;
-    --stone: #52525b;
-  }
-}
-
-[data-theme="dark"] {
-  color-scheme: dark;
-  --canvas: #141417;
-  --dots: #ffffff14;
-  --surface: #1e1e23;
-  --raised: #27272e;
-  --tint: #2f2a19;
-  --ink: #f4f4ef;
-  --muted: #a1a1aa;
-  --border: #3c3c46;
-  --hairline: #ffffff1c;
-  --shadow-ink: #070709;
-  --green: #4ade80;
-  --pink: #ff8aa3;
-  --violet: #b79eff;
-  --stone: #52525b;
-}
-```
+[`tokens.css`](../../../packages/ui/src/styles/tokens.css) holds every color, radius, shadow and font, for light and dark. Use its variables and never a value of your own.
 
 ## 2. Core Visual Rules
 
@@ -102,7 +21,7 @@ This is the simplified, reconciled visual and component standard for kitshn v3 (
 - **Typography:** The root uses 112.5% of the browser default (normally 18px). `--sans` (`Bricolage Grotesque`), weight `800` for headings (`letter-spacing: -0.02em`), weight `700` for buttons, uppercase `0.68rem` weight `800` `--muted` for section labels, `--mono` for IDs, URLs, commands, and logs.
 - **Passkey at once:** a click that needs a passkey asks for it right away, with no page or button in between. Open another website only from a click, so the browser does not block it.
 - **Tactile press & motion:** Buttons lift `translate(-1px, -1px)` on hover and press `translate(2px, 2px)` with `box-shadow: none` on active (`150ms var(--spring)`). `src/lib/press.ts` also plays each press of a `button` or `a.btn` to its end, down and up with a small tilt, so a quick tap shows too. **No continuous animations** (no spinners, pulses, or shimmer — show live status with text or LED/tag color). Respect `prefers-reduced-motion`.
-- **No native browser UI:** Never use `title` tooltips, native `<select>`, or unstyled checkboxes/switches/date pickers. Use shared React primitives with custom tooltips (300ms hover / instant keyboard focus, portal-positioned so overflow never clips).
+- **No native browser UI:** the linter refuses `title`, `<select>`, `<dialog>` and a `fetch` outside of `lib`. Give checkboxes, switches and date pickers the style of the primitives too.
 
 ## 3. Standard React 19 Primitives
 
@@ -116,7 +35,7 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 - **`Dialog` & `OverlayPanel`:** `--r-room`, `--shadow`, flat `#0006` scrim (no backdrop blur). A `Dialog` stays open while its change is on its way: `postOp` tells it (`dialogSends`), so it needs no `disabled` on Cancel. Pass `busy` only for other work, such as reading a file. Overlay panels float over the map with title, Enlarge, and Close.
 - **`NextStepNote`** (`panels/NextStep.tsx`)**:** what a refusal says about the way out (`needs`), with one button that makes its `call`, or a link without one. Show it wherever a refusal can carry `needs` (`needsOf`), and never the name of an operation in a text for a person.
 - **`ProblemMark`** (`views/Problems.tsx`)**:** the small "!" beside anything that is wrong, with the note of what to do. Give it a `cardId` or an `issue`. A view draws the same sign (`primitives/ProblemSign.tsx`) where `advice` of a card is there, and asks for `what-to-do`. `viewAdvice` makes that plain data and names no person in it. The advice stands on the `Issue` in `views/health.ts`, and each kind needs one to three steps. A command must be one that kitshn has today, with the card in it, and never one that deletes something.
-- **`Tooltip`:** Portal-rendered card (`--r-ctl`, `--shadow-sm`), `aria-describedby`, one short sentence. Never put required info only in a tooltip. Note: `Tooltip` renders a hidden `<span role="tooltip">` right after `.tip-anchor`, which breaks CSS `+` adjacent-sibling selectors — use `~` or a wrapper class instead.
+- **`Tooltip`:** Portal-rendered card (`--r-ctl`, `--shadow-sm`), `aria-describedby`, one short sentence, after 300 ms of hover and at once on keyboard focus. Never put required info only in a tooltip. Note: `Tooltip` renders a hidden `<span role="tooltip">` right after `.tip-anchor`, which breaks CSS `+` adjacent-sibling selectors — use `~` or a wrapper class instead.
 - **`Tag` / `Dot`:** `--r-tag` uppercase metadata chip; `6px` `50%` status LED (`--green` online, `--coral` offline/stopped, `--warning` unknown).
 
 ## 4. Mobile & `/ask/<askId>` Rules
@@ -160,7 +79,6 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 ## 7. Done Checklist
 
 - [ ] Strict radius grammar respected (`12px` / `8px` / `5px` / `4px`; `50%` only for LEDs & resize knobs).
-- [ ] Zero native `title` tooltips, `<select>`, or unstyled form controls.
 - [ ] Light and dark modes both pass WCAG AA (4.5:1) contrast on every text/fill pair.
 - [ ] Keyboard navigation and `:focus-visible` ring work on every interactive element.
 - [ ] Zero continuous animations; progress renders as text or status color.

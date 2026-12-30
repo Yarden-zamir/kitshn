@@ -172,3 +172,19 @@ it("loses no press when kitshn sends a message at that moment", async () => {
   // One for the page, one for the message and one after the answer. None goes before the press.
   await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
 });
+
+it("says how a command in a list ended, also when it still ran at the answer", async () => {
+  const { load, press, message, request, account } = listed(async () => {});
+  await press("Deny");
+  const row = { ...request.rows[0]!, answered: true, actions: [], nonce: null };
+  const at = (ran: string) => ({
+    ...account,
+    requests: [{ ...request, state: "consumed", ran, rows: [row] } as RequestView],
+  });
+  load.mockResolvedValue(at("runs"));
+  message();
+  expect(await screen.findByText(/It runs now/)).toBeTruthy();
+  load.mockResolvedValue(at("badly"));
+  message();
+  expect(await screen.findByText(/ended with an error/)).toBeTruthy();
+});

@@ -48,8 +48,7 @@ type NoRequest =
   | `deliveries.${"claim" | "heartbeat" | "credentials" | "report" | "stopped" | "complete"}`
   | "deliveries.replay"
   | "events.publish"
-  // Their request is the one of `release.deploy`, which they only continue.
-  | `release.${"activate" | "bundle" | "cancel" | "inspect" | "missing" | "revise" | "upload"}`;
+  | `release.${"inspect" | "missing"}`;
 /** Rights that a share can name, and an operation from before that History still holds. */
 type NoOperation = `screen.${"read" | "arrange"}` | "events.run" | "compose.deploy";
 
@@ -66,6 +65,12 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "cf-app.deploy": DEPLOY,
   "cf-app.assets_upload": DEPLOY,
   "release.deploy": DEPLOY,
+  // These go on with the request of `release.deploy`.
+  "release.activate": DEPLOY,
+  "release.bundle": DEPLOY,
+  "release.revise": DEPLOY,
+  "release.upload": DEPLOY,
+  "release.cancel": ["cancel a deploy of", "cancelled a deploy of"],
   "deploy.start": DEPLOY,
   "deploy.ensure_card": DEPLOY,
   "deploy.redeploy": ["redeploy", "redeployed"],

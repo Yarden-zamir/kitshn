@@ -130,6 +130,11 @@ function FixButton(props: FixProps & { readonly fix: Fix; readonly onStatus: (st
       return open("See why", () => props.onOpenActivity(fix.cardId));
     case "card":
       return open(fix.label ?? "Open card", () => nav.onOpenCard?.(fix.cardId));
+    // These need the card itself, below.
+    case "restart":
+    case "redeploy":
+    case "allow-run":
+    case "update":
   }
   if (card === undefined) return null;
   const name = cardFace(card).title;
@@ -152,6 +157,9 @@ function FixButton(props: FixProps & { readonly fix: Fix; readonly onStatus: (st
         await panels.allowRun(card.id, fix.runId);
         health.ranAgain(fix.runId);
         props.onNotice("Allowed. GitHub runs it again now.");
+        return null;
+      case "update":
+      case "activity":
         return null;
     }
   };

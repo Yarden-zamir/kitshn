@@ -290,8 +290,9 @@ async function open(
         }
         return json({ accepted: true });
       }
+      default:
+        return json({}, 404);
     }
-    return json({}, 404);
   });
   try {
     await page.goto(origin + path);

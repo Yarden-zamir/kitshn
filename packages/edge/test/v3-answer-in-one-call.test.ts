@@ -35,8 +35,8 @@ async function asked(f: F, requirements: readonly object[] = [approval]) {
     (await (await sam.op("room.rename", { ...input, name }, undefined, name)).json<{ askId: string }>())
       .askId;
   const page = await f.login("owner", true);
-  const needsOf = async (askId: string, opened: unknown = askId) =>
-    (await (await page.post("inbox", { opened })).json<{ needs: Need[] }>()).needs.filter(
+  const needsOf = async (askId: string, opened: unknown = askId, who = page) =>
+    (await (await who.post("inbox", { opened })).json<{ needs: Need[] }>()).needs.filter(
       ({ requestId }) => requestId === askId,
     );
   const step = async (askId: string, action: "approve" | "deny" = "approve") => {
@@ -197,6 +197,23 @@ describe("the look at the passkey login", () => {
     f.flags.look = async () => {};
     expect(await said(await jo.post("respond", { response }))).toBe("accepted");
     expect(answers(f)).toHaveLength(2);
+  });
+  scenario("is waited for by the questions before the last yes, as the command line asks them", async (f) => {
+    putWire(f.sql, { ...owner, id: "jo", who: "jo", targetId: "garden", needsPasskey: true });
+    const { page, askId, step, needsOf } = await asked(f, [second, approval]);
+    expect(await said(await page.post(ONE_CALL, await step(askId)))).toBe("accepted");
+    const jo = await f.login("jo", true);
+    const response = await jo.action(askId, "approve");
+    const [need] = (await needsOf(askId, askId, jo)).filter(({ action }) => action === "approve");
+    const requirement = need!.requirements[0]!.id;
+    for (const [path, body] of [
+      ["requirements", { response }],
+      ["challenge", { response, requirement, purpose: "access" }],
+    ] as const) {
+      f.flags.old = true;
+      f.flags.look = () => new Promise((done) => setTimeout(done, 50));
+      expect((await jo.post(path, body)).status, path).toBe(200);
+    }
   });
   scenario("does not ask for a second passkey while a good one waits for it", async (f) => {
     const { page, ask, askId, step, needsOf } = await asked(f);

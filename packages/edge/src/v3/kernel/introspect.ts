@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import { noesFor } from "./noes.ts";
 import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
@@ -46,6 +47,7 @@ import {
   details,
   said,
   AT_PAGE,
+  type OpError,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
 import { ROW_RULES } from "@kitshn/core/active-site";
@@ -92,7 +94,8 @@ import { cardTitle, combinedRequirements, loadGraph, nameOf, wholeGraph } from "
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { pauseModeOf } from "./op.ts";
+import { type Caller, pauseModeOf } from "./op.ts";
+import type { LocalCall } from "./operation-references.ts";
 import { approvedWorker } from "./takeover.ts";
 import { SHOWN_JOB, jobReader, shownJobArgs } from "./job-view.ts";
 import type { CloudflarePlan } from "@kitshn/core/usage";
@@ -121,7 +124,7 @@ export interface IntrospectSource {
   readonly repos?: () => RepoDefaults;
   /** A push to every owner. */
   readonly tellOwners?: (memberId: MemberId, did: string) => void;
-  readonly settingChanged?: (memberId: MemberId, summary: string) => void;
+  readonly settingChanged?: (memberId: MemberId, summary: ChangeSummary) => void;
   readonly planChanged?: (memberId: MemberId, plan: CloudflarePlan) => void;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
@@ -131,6 +134,12 @@ export interface IntrospectSource {
   /** Why the update of a machine waits, as a viewer may know it. */
   readonly update?: (graph: Graph, viewer: MemberId, placeId: CardId, now: number) => UpdateWait | undefined;
   readonly deployment: () => Deployment | null;
+  /** Why kitshn would refuse a change of the map now, or null (`refusalOf`). */
+  readonly refusal: (
+    caller: Pick<Caller, "memberId" | "passkey">,
+    call: LocalCall,
+    approved: boolean,
+  ) => Promise<OpError | null>;
   /** The map with the shares that need several approvals, while combined approvals are on. */
   readonly map?: (viewer: MemberId, now: number) => PolicyMap | undefined;
   /** The open requests that combined approvals keep (`openRequests`). */

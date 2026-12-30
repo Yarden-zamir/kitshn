@@ -56,7 +56,8 @@ export function lost(before: ViewSays | undefined, next: ViewSays | undefined, g
   if (reads === "all" || now === "all") return reads === "all" && now !== "all";
   return (["rooms", "cards"] as const).some((kind) => {
     const has = new Set<string>(now?.[kind]);
-    return reads[kind].some((id) => !has.has(id) && graph[kind].has(id as never));
+    const there: ReadonlyMap<string, unknown> = graph[kind];
+    return reads[kind].some((id) => !has.has(id) && there.has(id));
   });
 }
 

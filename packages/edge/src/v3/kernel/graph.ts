@@ -4,6 +4,7 @@ import {
   AT_PAGE,
   AT_PAGE_NAME,
   KITSHN_ROOM_ID,
+  normalizeWireRequirements,
   EVERYONE_MEMBER_ID,
   principalOf,
   VERIFIERS,
@@ -298,7 +299,7 @@ export function namedGraph(
 ): Graph {
   const review = reviewGraph(graph);
   const name = <K extends string, T extends { readonly name: string }>(
-    all: ReadonlyMap<K, T>,
+    all: Iterable<readonly [K, T]>,
     is: keyof typeof seen,
     old: ReadonlyMap<string, unknown>,
   ) =>
@@ -333,30 +334,38 @@ export const opensReads = (
   wire.level === "control" &&
   wire.ops === null &&
   conditions.every((row) => row.kind === "verification");
-const readings = new WeakMap<Graph, Graph>();
+interface Reading {
+  readonly more: readonly Wire[];
+  /** With the Wires that combined approvals enforce, and without them. */
+  on?: Graph;
+  off?: Graph;
+}
+const readings = new WeakMap<Graph, Reading>();
 /**
  * The graph for a read of a person that changes nothing (`access/reads-without-proof`): also with the Wires of `opensReads`
- * that only combined approvals can enforce. While those are off, such a Wire gives nothing, and this is the same graph. A call
- * that does something asks for the passkey, and never comes here.
+ * that it lacks. While combined approvals are off, a Wire that only they can enforce gives nothing. A call that does something
+ * asks for the passkey, and never comes here. `stored`: the map that `graph` was made from, where it lost some Wires.
  */
-export function readingGraph(sql: SqlStorage, graph: Graph): Graph {
+export function readingGraph(sql: SqlStorage, graph: Graph, stored: Graph = graph): Graph {
   let reading = readings.get(graph);
   if (!reading) {
-    const more = [...reviewGraph(graph).wires.values()].filter(
-      (wire) => !graph.wires.has(wire.id) && opensReads(wire, combinedRequirements(graph, wire.id) ?? []),
+    const conditions = (wire: Wire) =>
+      combinedRequirements(stored, wire.id) ?? normalizeWireRequirements(wire);
+    const more = [...reviewGraph(stored).wires.values()].filter(
+      (wire) => !graph.wires.has(wire.id) && opensReads(wire, conditions(wire)),
     );
-    reading =
-      more.length === 0
-        ? graph
-        : buildGraph({
-            rooms: [...graph.rooms.values()],
-            cards: [...graph.cards.values()],
-            members: [...graph.members.values()],
-            wires: [...graph.wires.values(), ...more],
-          });
-    readings.set(graph, reading);
+    readings.set(graph, (reading = { more }));
   }
-  return reading === graph || identitySwitchedOn(sql) ? reading : graph;
+  if (reading.more.length === 0) return graph;
+  const state = identitySwitchedOn(sql) ? "on" : "off";
+  const more = state === "on" ? reading.more : reading.more.filter(({ id }) => stored.wires.has(id));
+  if (more.length === 0) return graph;
+  return (reading[state] ??= buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    members: [...graph.members.values()],
+    wires: [...graph.wires.values(), ...more],
+  }));
 }
 
 /**

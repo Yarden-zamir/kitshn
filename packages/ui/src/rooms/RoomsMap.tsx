@@ -2579,6 +2579,7 @@ function MapView(props: ViewProps) {
         return zoomBy(1 / 1.2);
       case "who":
         return tell({ ask: "open-member", memberId: who });
+      case null:
     }
   };
   /** Right-click on the map: the menu of the Folder, Room or empty canvas under the pointer. Cards open their own. */
