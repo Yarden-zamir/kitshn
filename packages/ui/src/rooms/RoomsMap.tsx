@@ -2957,7 +2957,11 @@ function MapView(props: ViewProps) {
                           else nameClick.open(() => toggleMatrix(box.room.id));
                         }}
                       >
-                        <span className="clip" data-rename-room={box.isPrivate ? undefined : box.room.id}>
+                        <span
+                          className="clip"
+                          data-rename-room={box.isPrivate ? undefined : box.room.id}
+                          dir="auto"
+                        >
                           {box.room.name}
                         </span>
                         <span className="count">{box.cardCount}</span>
@@ -3209,7 +3213,11 @@ function MapView(props: ViewProps) {
               ‹
             </Button>
             <span className="pager-title">
-              <strong className="clip" data-rename-room={jumpBox.isPrivate ? undefined : jumpBox.room.id}>
+              <strong
+                className="clip"
+                data-rename-room={jumpBox.isPrivate ? undefined : jumpBox.room.id}
+                dir="auto"
+              >
                 {jumpBox.room.name}
               </strong>
               <span className="count">

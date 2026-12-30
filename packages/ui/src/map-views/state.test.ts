@@ -42,10 +42,10 @@ describe("roomsAndCards", () => {
     expect(structuredClone(state)).toEqual(state);
   });
 
-  it("puts Private first, then the Rooms by name with their Folders after them", async () => {
+  it("puts the Rooms by name with their Folders after them, and Private last", async () => {
     const { rooms } = await drawn();
     const top = rooms.filter((room) => room.parentId === null).map((room) => room.name);
-    expect(top).toEqual(["Private", ...top.slice(1).toSorted((a, b) => a.localeCompare(b))]);
+    expect(top).toEqual([...top.slice(0, -1).toSorted((a, b) => a.localeCompare(b)), "Private"]);
     for (const [index, room] of rooms.entries())
       if (room.parentId !== null) {
         const before = rooms[index - 1]!;

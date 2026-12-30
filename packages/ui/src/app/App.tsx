@@ -2328,7 +2328,7 @@ function TopSearch({
         if (value === "" && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
     >
-      <Tooltip content={shown ? "Clear the search and close it." : "Filter cards on the map."}>
+      <Tooltip content={shown ? "Clear the search and close it." : "Find a card or a Room."}>
         <Button
           ref={toggle}
           size="sm"

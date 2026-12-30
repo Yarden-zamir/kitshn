@@ -1057,6 +1057,16 @@ export function ViewFrame({
             setMoving(null);
           }}
           heading={`Move ${movingCards.length === 1 ? cardFace(firstMoving).title : `${movingCards.length} cards`} to…`}
+          footer={
+            <Button
+              onClick={() => {
+                moving.chosen("refused");
+                setMoving(null);
+              }}
+            >
+              Cancel
+            </Button>
+          }
         >
           <MoveTo
             graph={graph}

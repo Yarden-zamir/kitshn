@@ -774,6 +774,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A name in another script keeps its own direction, and stands where every other one does. */
+:is(.tile-text, .tile-titlebar, .room-head) [dir="auto"] {
+  text-align: left;
+}
 .tile-text .tile-name {
   max-width: 100%;
   font-size: max(16px, var(--tile-text));

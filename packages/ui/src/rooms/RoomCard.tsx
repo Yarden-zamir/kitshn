@@ -386,7 +386,7 @@ export function TileFace(props: TileFaceProps) {
   const face = givenFace ?? cardFace(card);
   const kind = lookName(lookOf(card));
   const name = (
-    <span className={cx("tile-name", w > 1 && "clip")} data-rename-card={card.id}>
+    <span className={cx("tile-name", w > 1 && "clip")} data-rename-card={card.id} dir="auto">
       {words(face.title)}
     </span>
   );
@@ -838,7 +838,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
         <span className="tile-badges start">{marks}</span>
         <span className="tile-badges">{count}</span>
         {folderMini(cards, siteMeta)}
-        <span className="tile-name" data-rename-room={room.id}>
+        <span className="tile-name" data-rename-room={room.id} dir="auto">
           {words(room.name)}
         </span>
       </>
@@ -876,7 +876,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
               ) : (
                 <Dot state={placementWarning(card, placements) ? "unknown" : tileStatus(card, face)} />
               )}
-              <span className="folder-slot-name clip" data-rename-card={card.id}>
+              <span className="folder-slot-name clip" data-rename-card={card.id} dir="auto">
                 {words(face.title)}
               </span>
             </span>
@@ -892,7 +892,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
       </span>
       <span className="tile-titlebar">
         <Icon name="folder" />
-        <span className="tile-name clip" data-rename-room={room.id}>
+        <span className="tile-name clip" data-rename-room={room.id} dir="auto">
           {words(room.name)}
         </span>
         {marks}
