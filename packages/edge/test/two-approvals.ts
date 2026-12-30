@@ -469,7 +469,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     who: string,
     name: string,
     input: unknown,
-    more: { body?: string; parent?: string; noAsk?: boolean } = {},
+    more: { body?: string; parent?: string; noAsk?: boolean; view?: string } = {},
   ) => {
     await identity(who, "inbox", {});
     const response = await post(who, "/op/" + name, more.body ?? JSON.stringify(input), {
@@ -477,6 +477,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       "Kitshn-Identity": "1",
       ...(more.noAsk ? { "X-Kitshn-No-Ask": "1" } : {}),
       ...(more.parent ? { "x-kitshn-request-parent": more.parent } : {}),
+      ...(more.view ? { [VIEW_HEADER]: more.view } : {}),
       ...(more.body === undefined
         ? {}
         : { "x-kitshn-input": JSON.stringify(input), "content-length": String(more.body.length) }),

@@ -768,6 +768,12 @@ function askHint(request: Request): AskHint | string {
   return { intent, requestedDuration, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
 }
 
+/** The view through which somebody calls, as the page of kitshn names it (`access/through-view`). */
+const callView = (request: Request): Pick<Caller, "view"> => {
+  const view = request.headers.get(VIEW_HEADER);
+  return view === null ? {} : { view: view as MemberId };
+};
+
 /** For a token address that the Worker still held for open. The app tries again, and nothing ends. */
 const APPS_CLOSED: TokenAnswer = {
   status: 503,
@@ -6716,9 +6722,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
-    // Only these ways look at the view that a call names. Any other one would answer as if no view had asked.
+    // Only these ways look at the view that a call names. Any other one would answer as if no view had asked. On the way of
+    // combined approvals, what `runOperation` runs looks at it, and the reads that it answers itself do not.
+    const answersItself = [READ_MAP, "state.access"].includes(opName) || isSharing(opName);
     const ofView =
-      (postOp && !identityDispatch && !automated && !machineEvent && !infrastructureWrite) ||
+      (postOp &&
+        !(identityDispatch && answersItself) &&
+        !automated &&
+        !machineEvent &&
+        !infrastructureWrite) ||
       path === LAYOUT_PATH ||
       siteRoute(path) !== null;
     if (request.headers.has(VIEW_HEADER) && !ofView)
@@ -6805,6 +6817,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           passkey: false,
           plugin: null,
           ask: hint,
+          ...callView(request),
         };
         const outcome = await runtime.bindings.dispatch(
           runtime.sessions,
@@ -6977,7 +6990,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (typeof hint === "string") return error(400, "invalid", hint);
     const { verifier, externalId } = forwardedCaller;
     const leaf = findLeaf(graph, verifier, externalId);
-    const view = request.headers.get(VIEW_HEADER) as MemberId | null;
     let caller: Caller = {
       memberId,
       current: () =>
@@ -6987,7 +6999,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
       passkey: forwardedCaller.passkey,
       ...(request.headers.has("origin") ? { from: "browser" as const } : {}),
-      ...(view === null ? {} : { view }),
+      ...callView(request),
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,
