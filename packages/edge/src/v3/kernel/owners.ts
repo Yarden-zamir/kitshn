@@ -1,9 +1,9 @@
 // The first-owner bootstrap of a fresh v3 Durable Object: one person leaf per `OWNER_EMAILS` entry, the `owners` set
 // and its permanent `control` Wire on the top Room (which the schema makes), so K-105 holds from the first request.
-import { KITSHN_ROOM_ID, PLACE_EDGE_ID, checkK105 } from "@kitshn/core";
+import { KITSHN_ROOM_ID, PLACE_EDGE_ID, checkK105, type MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { makeDefaultShares } from "./default-shares.ts";
-import { loadGraph } from "./graph.ts";
+import { loadGraph, readingGraph } from "./graph.ts";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 
@@ -65,4 +65,10 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
     if (!k105.ok) throw new Error(`The owner bootstrap fails K-105: ${k105.reason}`);
     makeDefaultShares(sql, now);
   });
+}
+
+/** Whether the pages speak to them as an owner, also where their share asks for their own passkey first. */
+export function readsAsOwner(sql: SqlStorage, memberId: MemberId, now: number): boolean {
+  const owners = checkK105(readingGraph(sql, loadGraph(sql)), now);
+  return owners.ok && owners.owners.includes(memberId);
 }
