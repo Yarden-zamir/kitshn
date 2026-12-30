@@ -194,7 +194,15 @@ import { sha256Hex } from "./asks.ts";
 import { hostAccessOf } from "./deploy.ts";
 import { passesOn } from "../plugins/machine-contracts.ts";
 import { retiredOp } from "../plugins/registry.ts";
-import { NEVER_CAME, endJob, endUnheard, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
+import {
+  NEVER_CAME,
+  OTHER_COMPUTER,
+  endJob,
+  endUnheard,
+  jobEvent,
+  startedJob,
+  UnconfirmedJobRequest,
+} from "./exec.ts";
 import {
   STATS_TIMEOUT_MS,
   applyCardHealth,
@@ -968,7 +976,12 @@ export class ConnectBridge {
       caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
     ) => Promise<StoreEnv> = async () => ({ values: {}, secretKeys: [] }),
     /** The machine is online again: on a new connection, or it speaks again on the one that it had. */
-    private readonly cameOnline: (placeId: CardId, connected: boolean) => void = () => {},
+    private readonly cameOnline: (
+      placeId: CardId,
+      connected: boolean,
+      /** The starts that never came to it, or to the computer before it. */
+      missed?: readonly JobId[],
+    ) => void = () => {},
     /** A daemon of the place reported a boot id that kitshn has not heard: its daemon started (a boot or a login). */
     private readonly startedDaemon: (placeId: CardId) => void = () => {},
     /** The event engine, for the `events` push; null pushes none. */
@@ -1944,9 +1957,17 @@ export class ConnectBridge {
    * know what the one before did.
    */
   private async usable(socket: WebSocket, { placeId, protocol, acceptedAt }: Attachment, moved: boolean) {
-    const open = moved || !speaksKnownJobs(protocol ?? "") ? [] : this.openStarts(placeId, acceptedAt ?? 0);
-    if (open.length > 0) await this.settleStarts(placeId, open);
-    if (socket.readyState === WebSocket.OPEN) this.cameOnline(placeId, true);
+    const { sql } = this.ctx.storage;
+    const open = this.openStarts(placeId, acceptedAt ?? 0);
+    // Later connections of this computer do not say that it is another one, so these end now.
+    let missed: readonly JobId[] = [];
+    if (moved) {
+      const ended = open.flatMap((id) => endUnheard(sql, id, OTHER_COMPUTER, Date.now()) ?? []);
+      this.publish(ended.map(jobEvent));
+      missed = ended.map(({ id }) => id as JobId);
+    } else if (open.length > 0 && speaksKnownJobs(protocol ?? ""))
+      missed = await this.settleStarts(placeId, open);
+    if (socket.readyState === WebSocket.OPEN || missed.length > 0) this.cameOnline(placeId, true, missed);
   }
 
   /** The Jobs of a machine whose start has no answer, and gets none by itself. A Pass brings its own answer. */
@@ -1970,23 +1991,24 @@ export class ConnectBridge {
   }
 
   /** A machine that knows a Job started it, and reports its end by itself. One that it does not know never ran. */
-  private async settleStarts(placeId: CardId, jobIds: readonly JobId[]) {
+  private async settleStarts(placeId: CardId, jobIds: readonly JobId[]): Promise<readonly JobId[]> {
     const { sql } = this.ctx.storage;
     try {
       const said = await this.request(placeId, (id) => ({ type: "jobs-known", id, jobIds }), {
         timeoutMs: SETTLE_MS,
       });
-      if (!Array.isArray(said)) return;
+      if (!Array.isArray(said)) return [];
       const known = new Set(said);
       const now = Date.now();
-      this.publish(
-        jobIds
-          .flatMap((id) => (known.has(id) ? startedJob(sql, id) : endUnheard(sql, id, NEVER_CAME, now)) ?? [])
-          .map(jobEvent),
+      const settled = jobIds.flatMap(
+        (id) => (known.has(id) ? startedJob(sql, id) : endUnheard(sql, id, NEVER_CAME, now)) ?? [],
       );
+      this.publish(settled.map(jobEvent));
+      return settled.flatMap(({ id, state }) => (state === "lost" ? [id as JobId] : []));
     } catch (error) {
       // They stay open, and the next connection asks again.
       console.warn(`v3 open starts of ${placeId} not settled`, error);
+      return [];
     }
   }
 

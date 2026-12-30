@@ -109,6 +109,7 @@ import {
   type ChangeId,
   type Card,
   type CardId,
+  type JobId,
   type Graph,
   cardHostnames,
   isIncluded,
@@ -1767,15 +1768,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (progress["health"] === true) return told;
       const passed = job.state === "succeeded";
       const authError = progress["authError"] === true;
-      const httpError = progress["error"];
+      /** What an `http` call answered, or why a run never started (`endUnheard`). */
+      const said = progress["error"];
       const error = passed
         ? null
         : kind === "http"
-          ? typeof httpError === "string"
-            ? httpError
+          ? typeof said === "string"
+            ? said
             : null
           : job.state === "lost"
-            ? "The machine lost the Job."
+            ? typeof said === "string"
+              ? said
+              : "The machine lost the Job."
             : typeof job.exitCode === "number"
               ? `The command ended with exit code ${job.exitCode}.`
               : "The Job did not start.";
@@ -1797,6 +1801,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (healthError) {
       console.error(`v3 health of the Action of job ${jobId} not written`, healthError);
       return null;
+    }
+  }
+
+  /**
+   * A run by itself that never came to its machine is a missed run, so it counts as a failure of its Action. Not when the
+   * Action started anew at the same connect: then that run decides.
+   */
+  private missedStarts(jobIds: readonly JobId[]): void {
+    const { sql } = this.ctx.storage;
+    for (const id of jobIds) {
+      const job = store.getJob(sql, id);
+      if (job === null || !isRecord(job.progress) || jobExecution(job).origin === "request") continue;
+      const [last] = sql.exec("SELECT 1 FROM action_schedules WHERE last_job_id = ?", id).toArray();
+      if (last === undefined) continue;
+      const { health: _, ...progress } = job.progress;
+      store.putJob(sql, { ...job, progress });
+      this.actionJobEnded(id, true);
     }
   }
 
@@ -4419,7 +4440,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               },
               (job) => void this.jobDone(job),
               (cardId, caller) => this.appEnvFor(cardId, caller),
-              (placeId, connected) => this.machineCameOnline(placeId, connected),
+              (placeId, connected, missed) => this.machineCameOnline(placeId, connected, missed),
               (placeId) => this.machineBooted(placeId),
               this.events(),
               (entries) => {
@@ -6004,14 +6025,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * A machine is back: each site with a `queue` hook to one of its cards sends its waiting calls now instead of at their
    * next retry. No other site wakes. `connected`: on a new connection.
    */
-  private machineCameOnline(placeId: CardId, connected: boolean): void {
+  private machineCameOnline(placeId: CardId, connected: boolean, missed: readonly JobId[] = []): void {
     if (hastenCommands(this.ctx.storage.sql, Date.now())) this.restartRuns();
     // The `wake` Actions of the machine's cards run each time it connects again.
     if (connected)
       this.ctx.waitUntil(
-        runTriggers(this.scheduleDeps(), placeId, "wake", Date.now()).catch((error: unknown) => {
-          console.error(`v3 wake Actions of ${placeId} failed`, error);
-        }),
+        runTriggers(this.scheduleDeps(), placeId, "wake", Date.now())
+          .catch((error: unknown) => {
+            console.error(`v3 wake Actions of ${placeId} failed`, error);
+          })
+          .then(() => this.missedStarts(missed)),
       );
     // It asks for runs by itself when it connects.
     else this.wakeForRuns(Date.now());

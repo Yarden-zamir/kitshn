@@ -380,13 +380,13 @@ export const isUnanswered = (job: store.Job, now: number) =>
   job.state === "queued" && now - job.createdAt > START_SETTLED_MS;
 
 /**
- * Ends a Job that never told whether it started. `why` says what kitshn knows. It counts as no failure of its Action,
- * whose next run says more.
+ * Ends a Job that never told whether it started. `why` says what kitshn knows. It says nothing yet about the health of
+ * its Action: a run that starts at the same moment decides (`missedStarts` of the kernel).
  */
 export function endUnheard(sql: SqlStorage, jobId: string, why: string, now: number): store.Job | null {
   const job = store.getJob(sql, jobId);
   if (job?.state !== "queued") return null;
-  const progress = { ...(isRecord(job.progress) ? job.progress : {}), health: true };
+  const progress = { ...(isRecord(job.progress) ? job.progress : {}), health: true, error: why };
   const summary = `${job.summary === null ? "" : `${job.summary}: `}${why}`.slice(0, 2000);
   const ended: store.Job = {
     ...job,
@@ -400,6 +400,8 @@ export function endUnheard(sql: SqlStorage, jobId: string, why: string, now: num
   return ended;
 }
 export const NEVER_CAME = "The machine never got it, so it did not run.";
+export const OTHER_COMPUTER =
+  "It went to the computer that this card had before, and nobody knows whether it ran there.";
 
 /** Ends a Job that its machine does not run, as the machine answered to its stop. Null: it said something else. */
 export function endUnknown(sql: SqlStorage, jobId: string, error: unknown, now: number): store.Job | null {

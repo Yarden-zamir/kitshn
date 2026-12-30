@@ -345,14 +345,14 @@ describe("a machine that falls silent with its connection open", () => {
     await expect.poll(async () => (await agent(box.id)).agent).toBe("connected");
     expect(told).toEqual([null, expect.objectContaining({ version: "dev" })]);
     // Its commands and hooks go on. A `wake` Action runs only on a new connection, and only a close can push "offline".
-    expect(calls.came.mock.calls).toEqual([[box.id, false]]);
+    expect(calls.came.mock.calls).toEqual([[box.id, false, undefined]]);
     expect(calls.runs).not.toHaveBeenCalled();
     expect(calls.left).not.toHaveBeenCalled();
     const again = await box.daemon(V3_PROTOCOL);
     // It counts once it reported itself.
     expect(calls.came).toHaveBeenCalledTimes(1);
     status(again);
-    await expect.poll(() => calls.came.mock.calls.at(-1)).toEqual([box.id, true]);
+    await expect.poll(() => calls.came.mock.calls.at(-1)).toEqual([box.id, true, []]);
     expect(calls.runs).toHaveBeenCalled();
     for (const { socket } of [daemon, again]) socket.close(1000);
   });

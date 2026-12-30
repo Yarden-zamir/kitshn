@@ -237,9 +237,9 @@ Whoever only sees the card gets no push. A failed Job still shows in their bell.
 
 The connection to a machine can end while a run starts. When the machine is back, it says whether it got that run:
 
-- **It did not:** the run ends as `lost`, because it never ran. That is no failure of the Action, and the next run starts.
+- **It did not:** the run ends as `lost`, because it never ran. That counts as a failure of the Action, unless a trigger such as `wake` starts it anew at once: then that run decides. kitshn starts no other run to catch up.
 - **It did:** the run goes on, and the machine reports its end.
-- **It cannot say,** because its kitshn is older: no other run starts beside one that may still run. After a minute the next runs say `skipped:unanswered`. They count as failures, so the card and Health show them and people hear of it. You can stop that Job, and the next run starts. It also starts after a change of the Action, or when the `timeoutMs` of the Action is over. Without any of these, the run counts as lost after one or two days.
+- **It cannot say,** because its kitshn is older: no other run starts beside one that may still run. After a minute the next runs say `skipped:unanswered`. They count as failures, so the card and Health show them and people hear of it. You can stop that Job, and the next run starts. It also starts after a change of the Action, or when the `timeoutMs` of the Action is over. kitshn stops the old run first, in case it still goes on. Without any of these, the run counts as lost after one or two days.
 
 ### When the one who set it up is gone
 

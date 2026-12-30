@@ -159,6 +159,7 @@ async function dial(
   bootId?: string,
   ack: Ack = atOnce,
   protocol: string = V3_PROTOCOL,
+  installation?: string,
 ) {
   const messages: Message[] = [];
   const headers = new Headers({ upgrade: "websocket" });
@@ -218,6 +219,7 @@ async function dial(
       plugins: [],
       user: "kitshn",
       ...(bootId === undefined ? {} : { bootId }),
+      ...(installation === undefined ? {} : { installation }),
     }),
   );
   if (protocol === V3_PROTOCOL) expect(await next("grants")).toBeDefined();
@@ -720,6 +722,49 @@ describe("scheduled Actions", () => {
       },
     );
 
+    it("counts a missed run as a failure when nothing starts it anew, and the next run decides", async () => {
+      const { trigger: _, ...nightly } = sync;
+      const box = await lose("lost-nightly", { trigger: undefined });
+      await set(box.app, nightly);
+      const next = await dial(box.id, box.key);
+      await settled();
+      expect(jobStarts(next.messages)).toEqual([]);
+      expect(await scheduleRow(box.app)).toMatchObject({
+        lastJobId: box.gone,
+        consecutiveFailures: 1,
+        lastError: "The machine never got it, so it did not run.",
+      });
+      // Another connect counts it once.
+      next.socket.close(1000);
+      const last = await dial(box.id, box.key);
+      await settled();
+      expect(await scheduleRow(box.app)).toMatchObject({ consecutiveFailures: 1 });
+      await tick(box.app);
+      const jobId = await firstStart(last.messages);
+      last.socket.send(
+        JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code: 0, signal: null } }),
+      );
+      await settled();
+      expect(await scheduleRow(box.app)).toMatchObject({ lastStatus: "ok", consecutiveFailures: 0 });
+      last.socket.close(1000);
+    });
+
+    it("says that runs are skipped when the old one of a changed Action cannot be stopped", async () => {
+      const box = await lose("lost-unstoppable");
+      const refuses: Ack = async (message) => (message.type === "job-stop" ? "no answer from it" : undefined);
+      const next = await dial(box.id, box.key, undefined, refuses, "4.25.0");
+      await settled();
+      await ages(box.gone, 5);
+      await set(box.app, { ...sync, run: ["other.sh"] });
+      await tick(box.app);
+      expect(jobStarts(next.messages)).toEqual([]);
+      expect(await scheduleRow(box.app)).toMatchObject({
+        lastOutcome: "skipped:unanswered",
+        consecutiveFailures: 1,
+      });
+      next.socket.close(1000);
+    });
+
     it("starts nothing beside one that the machine got, and hears how that ends", async () => {
       // It came, and only the answer got lost.
       const box = await lose("lost-answer", {}, async (message) => {
@@ -768,8 +813,27 @@ describe("scheduled Actions", () => {
       await set(box.app, { ...sync, ...after });
       await tick(box.app);
       expect((await lastJob(box.app)) === box.gone).toBe(!starts);
-      expect((await jobOf(box.gone))?.state).toBe(starts ? "lost" : "queued");
+      expect((await jobOf(box.gone))?.state).toBe(starts ? "canceled" : "queued");
+      // It may still run there, so its stop goes out before the new start.
+      const sent = next.messages.flatMap(({ type }) => (type.startsWith("job-st") ? [type] : []));
+      expect(sent).toEqual(starts ? ["job-stop", "job-start"] : []);
       next.socket.close(1000);
+    });
+
+    it("never says that it did not run where the card moved to another computer", async () => {
+      const box = await lose("lost-moved");
+      const at = (installation: string) =>
+        dial(box.id, box.key, "boot-new", atOnce, V3_PROTOCOL, installation);
+      for (const _ of [1, 2]) {
+        const next = await at("another-computer");
+        await settled();
+        expect(next.messages.some(({ type }) => type === "jobs-known")).toBe(false);
+        expect(await jobOf(box.gone)).toMatchObject({
+          state: "lost",
+          summary: expect.stringContaining("the computer that this card had before"),
+        });
+        next.socket.close(1000);
+      }
     });
 
     it("ends with its stop when the machine does not know it", async () => {

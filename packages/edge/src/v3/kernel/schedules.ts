@@ -55,7 +55,6 @@ import {
   UnconfirmedJobRequest,
   START_SETTLED_MS,
   definitionOf,
-  endUnheard,
   endUnknown,
   isUnanswered,
   jobEvent,
@@ -1198,31 +1197,27 @@ async function runOne(
     const again = () => runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);
     const waited = Date.now() - previous.createdAt;
     const unanswered = isUnanswered(previous, Date.now());
-    if (unanswered && (action.concurrency ?? "forbid") === "forbid") {
-      const ran = isRecord(previous.progress) ? previous.progress["definition"] : undefined;
-      const why =
-        typeof ran === "string" && ran !== definitionOf(action)
-          ? "Its machine never said that it started, and the Action changed since."
-          : action.timeoutMs !== undefined && waited > action.timeoutMs + START_SETTLED_MS
-            ? "Its machine never said that it started, and its time is over."
-            : null;
-      const ended = why === null ? null : endUnheard(deps.sql, prevId, why, Date.now());
-      if (ended !== null) {
-        deps.publish([jobEvent(ended)]);
-        return again();
-      }
+    const ran = isRecord(previous.progress) ? previous.progress["definition"] : undefined;
+    // Nobody waits for it any more. It may still run, so it is stopped first, as with `replace`.
+    const givenUp =
+      unanswered &&
+      ((typeof ran === "string" && ran !== definitionOf(action)) ||
+        (action.timeoutMs !== undefined && waited > action.timeoutMs + START_SETTLED_MS));
+    /** A run without an answer must not hold back the others in silence, whatever keeps it from its stop. */
+    const waits = (): { readonly outcome: ScheduleOutcome } => {
+      if (!unanswered) return { outcome: "skipped:running" };
       fails(
         "The machine did not say whether the last run started. Stop that Job, and the next run starts.",
         false,
       );
       return { outcome: "skipped:unanswered" };
-    }
+    };
     if (
-      (action.concurrency ?? "forbid") === "forbid" ||
+      (!givenUp && (action.concurrency ?? "forbid") === "forbid") ||
       previous.placeId !== placeId ||
       !(requestJobStop(deps.sql, prevId) || stopGotLost(deps.sql, prevId))
     )
-      return { outcome: "skipped:running" };
+      return waits();
     try {
       await sendJobStop(deps.sql, deps.runtime, placeId, prevId);
     } catch (error) {
@@ -1233,7 +1228,7 @@ async function runOne(
       }
       if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(deps.sql, prevId);
       console.warn(`v3 ${origin} run of ${actionName} of ${cardId} could not stop its last run`, error);
-      return { outcome: "skipped:running" };
+      return waits();
     }
     // A signal acknowledgement says nothing about process exit. Recheck the owner and rule after both waits.
     if (
