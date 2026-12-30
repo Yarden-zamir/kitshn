@@ -4,6 +4,7 @@ import { policyMap } from "../sharing/map.ts";
 import { loadGraph } from "./graph.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
+  AT_PAGE,
   KERNEL_SETS,
   type CardHealth,
   type CardIssue,
@@ -257,6 +258,22 @@ export interface ViewSays {
   readonly may: readonly ViewRight[];
 }
 /**
+ * The same map for what a view reads: a share that asks the person at the page asks before a change, and never before a
+ * read (`access/person-at-page`). `asking`: those shares, from the map that knows them.
+ */
+function forReading(graph: Graph, asking: readonly Wire[]): Graph {
+  if (asking.length === 0) return graph;
+  const [wires, wiresOn] = [new Map(graph.wires), new Map(graph.wiresOn)];
+  for (const wire of asking) {
+    const quiet = { ...wire, asks: null };
+    const key = targetKey(wire);
+    wires.set(wire.id, quiet);
+    wiresOn.set(key, [...(wiresOn.get(key) ?? []).filter(({ id }) => id !== wire.id), quiet]);
+  }
+  return { ...graph, wires, wiresOn };
+}
+
+/**
  * `access/view`: what each view may read and do for this person. What it reads is the smaller of what the two see. The view is
  * looked at on the whole map, because a person who sees one Room does not see the Wire above it that lets the view read that Room. A view
  * of a card that they do not see is left out, so nobody learns of it.
@@ -293,9 +310,13 @@ export function viewsFor(
     const ids = new Set<string>(its.map(({ id }) => id));
     return theirs.flatMap(({ id }) => (ids.has(id) ? [id] : []));
   };
+  const asking = [...ordinary.wires.values()].filter(
+    ({ asks, who }) => asks === AT_PAGE && isView(graph.members.get(who)),
+  );
+  const [reader, readerHolds] = [graph, authority].map((each) => forReading(each, asking)) as [Graph, Graph];
   const reads = (id: MemberId): ViewReads | "all" => {
-    if (holdsTopRoom(authority, id, READ_MAP, now)) return "all";
-    const seen = visibleGraph(graph, id, now, authority);
+    if (holdsTopRoom(readerHolds, id, READ_MAP, now)) return "all";
+    const seen = visibleGraph(reader, id, now, readerHolds);
     return {
       rooms: both(visible.rooms, seen.rooms),
       cards: both(visible.cards, seen.cards),

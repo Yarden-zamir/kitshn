@@ -957,7 +957,6 @@ function policyEpoch(): string[] {
     capability_sync: "",
     plugin_kv: "row.plugin_kind='daemon-exposures'",
     jobs: "row.state IN ('queued','running') AND row.place_id IS NOT NULL AND json_type(row.progress,'$.sessions')='array'",
-    meta: `row.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR row.key GLOB 'site-hook-client:*'`,
   };
   for (const [table, filter] of Object.entries(filters)) {
     for (const action of ["INSERT", "UPDATE", "DELETE"]) {
@@ -965,13 +964,53 @@ function policyEpoch(): string[] {
       const when = filter
         ? "WHEN " + sides.map((side) => "(" + filter.replaceAll("row.", side + ".") + ")").join(" OR ")
         : "";
-      if (table === "meta") statements.push(`DROP TRIGGER IF EXISTS policy_meta_${action}`);
       statements.push(`CREATE TRIGGER IF NOT EXISTS policy_${table}_${action} AFTER ${action} ON ${table}
         ${when} BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='policy_epoch'; END`);
     }
   }
   return statements;
 }
+
+/**
+ * What a write to `meta` brings with it: another `policy_epoch`, the mark that the public pages are out of date, and
+ * after a change of the schema another `graph_revision`, because ALTER TABLE fires no trigger of a table of the map.
+ *
+ * SQLite allows ten levels of triggers here (`v3-trigger-levels.test.ts`). It counts each one that a statement could
+ * fire, whatever its WHEN says, and in the order in which they were made. Every table of the map writes to `meta`, so
+ * these are at the end of each chain. As one trigger for each kind of write they take two levels, or three after a DELETE.
+ * They have the name of the ones that an older kitshn makes again, so it finds its own when it comes back.
+ */
+const META_TRIGGERS: readonly string[] = [
+  ...["public_pages_meta", "graph_schema"].flatMap((name) =>
+    ["INSERT", "UPDATE", "DELETE"].map((action) => `DROP TRIGGER IF EXISTS ${name}_${action}`),
+  ),
+  ...["INSERT", "UPDATE"].map((action) => `DROP TRIGGER IF EXISTS public_signout_${action}`),
+  ...["INSERT", "UPDATE", "DELETE"].flatMap((action) => {
+    const rows = action === "UPDATE" ? ["OLD", "NEW"] : [action === "INSERT" ? "NEW" : "OLD"];
+    const row = rows.at(-1)!;
+    const either = (condition: (row: string) => string) => `(${rows.map(condition).join(" OR ")})`;
+    const policy = either(
+      (each) =>
+        `${each}.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR ${each}.key GLOB 'site-hook-client:*'`,
+    );
+    const schema = `${row}.key IN ('${V3_VERSION_KEY}','v3_additions')`;
+    const signedOut =
+      action === "DELETE" ? "" : ` OR (NEW.key='signed_out_at' AND CAST(NEW.value AS INTEGER)>0)`;
+    // A trigger does not fire itself, so a change of the schema says here what the new revision would say.
+    const pages = `(${row}.key='graph_revision' OR ${schema}
+      OR (${row}.key='pause_mode' AND ${either((each) => `${each}.value='lockdown'`)})${signedOut})`;
+    return [
+      `DROP TRIGGER IF EXISTS policy_meta_${action}`,
+      `CREATE TRIGGER policy_meta_${action} AFTER ${action} ON meta WHEN ${policy} OR ${pages}
+        BEGIN
+          UPDATE meta SET value=hex(randomblob(16)) WHERE key='policy_epoch' AND ${policy};
+          UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision' AND ${schema};
+          INSERT INTO meta(key,value) SELECT 'pages_dirty','1'
+            WHERE ${pages} AND NOT EXISTS(SELECT 1 FROM meta WHERE key='pages_dirty');
+        END`,
+    ];
+  }),
+];
 
 const ownLan = (card: string) =>
   `EXISTS (SELECT 1 FROM card_capabilities w WHERE w.card_id=${card} AND w.capability='workload'
@@ -989,6 +1028,8 @@ export type Addition =
  * name or drop it first.
  */
 export const ADDITIONS: readonly Addition[] = [
+  // First, because the statements below are compiled with the triggers that are there.
+  ...META_TRIGGERS,
   OLD_OAUTH_TABLES,
   ...FIRST_NOES,
   ...Object.values(TABLES),
@@ -1191,25 +1232,14 @@ export const ADDITIONS: readonly Addition[] = [
   { sql: "INSERT OR IGNORE INTO meta(key,value) VALUES ('history_retention_due',?)", inMs: 86_400_000 },
   "CREATE INDEX IF NOT EXISTS page_alarm ON public_pages(due) WHERE due IS NOT NULL",
   // The event after a commit can be lost. Include cascading graph edits and file activation.
-  ...["meta", "site_heads", "site_file_publications"].flatMap((table) =>
-    ["INSERT", "UPDATE", "DELETE"].map((action) => {
-      const row = action === "DELETE" ? "OLD" : "NEW";
-      const lockdown =
-        action === "UPDATE" ? "OLD.value='lockdown' OR NEW.value='lockdown'" : row + ".value='lockdown'";
+  ...["site_heads", "site_file_publications"].flatMap((table) =>
+    ["INSERT", "UPDATE", "DELETE"].map(
       // If everyone has neither a Wire nor a parent set, no file switch can change public access.
-      const relevant =
-        table === "meta"
-          ? `${row}.key='graph_revision' OR (${row}.key='pause_mode' AND (${lockdown}))`
-          : `EXISTS(SELECT 1 FROM wires WHERE who='${EVERYONE_MEMBER_ID}') OR EXISTS(SELECT 1 FROM member_edges WHERE member_id='${EVERYONE_MEMBER_ID}')`;
-      return `CREATE TRIGGER IF NOT EXISTS public_pages_${table}_${action} AFTER ${action} ON ${table}
-    WHEN (${relevant}) AND NOT EXISTS(SELECT 1 FROM meta WHERE key='pages_dirty')
-    BEGIN INSERT INTO meta(key,value) VALUES('pages_dirty','1'); END`;
-    }),
-  ),
-  ...["INSERT", "UPDATE"].map(
-    (action) => `CREATE TRIGGER IF NOT EXISTS public_signout_${action} AFTER ${action} ON meta
-  WHEN NEW.key='signed_out_at' AND CAST(NEW.value AS INTEGER)>0 AND NOT EXISTS(SELECT 1 FROM meta WHERE key='pages_dirty')
-  BEGIN INSERT INTO meta(key,value) VALUES('pages_dirty','1'); END`,
+      (action) => `CREATE TRIGGER IF NOT EXISTS public_pages_${table}_${action} AFTER ${action} ON ${table}
+    WHEN (EXISTS(SELECT 1 FROM wires WHERE who='${EVERYONE_MEMBER_ID}') OR EXISTS(SELECT 1 FROM member_edges WHERE member_id='${EVERYONE_MEMBER_ID}'))
+      AND NOT EXISTS(SELECT 1 FROM meta WHERE key='pages_dirty')
+    BEGIN INSERT INTO meta(key,value) VALUES('pages_dirty','1'); END`,
+    ),
   ),
   "INSERT OR IGNORE INTO meta(key,value) VALUES ('pages_dirty','1')",
   ...BUDGET_INDEXES,
@@ -1220,12 +1250,6 @@ export const ADDITIONS: readonly Addition[] = [
   // After everything above that builds a table again. The stamp of this update then makes the whole revision new.
   ...GRAPH_TABLES.flatMap((table): Addition[] =>
     isIdentityTable(table) ? [{ when: COMBINED, run: graphTriggers(table) }] : graphTriggers(table),
-  ),
-  // ALTER TABLE does not fire graph row triggers. Invalidate both caches on a schema change.
-  ...["INSERT", "UPDATE", "DELETE"].map(
-    (action) => `CREATE TRIGGER IF NOT EXISTS graph_schema_${action} AFTER ${action} ON meta
-      WHEN ${action === "DELETE" ? "OLD" : "NEW"}.key IN ('${V3_VERSION_KEY}','v3_additions')
-      BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
   ),
   ...FIRST_SCREEN,
   LOGIN_NAME,
