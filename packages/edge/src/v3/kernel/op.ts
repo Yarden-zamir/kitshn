@@ -2450,7 +2450,8 @@ async function run(
   const asked = {
     ...request,
     ...(oneOnly ? { oneOnly } : {}),
-    ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
+    // As it came, with what its caller reviewed. Without that it is another call, which would ask again.
+    ...(isShareCall(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
     ...(attempt && givesAccess(call.op)
       ? { makes: { map: tried, back: undoes !== null, written: true as const } }
       : {}),

@@ -2,6 +2,7 @@
 // exactly as its approvers read it.
 import { approvalDecision, type MemberId } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { deleteMeta, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { type Answer, type Fixture, HOUR, TWO, approval, scenario } from "./two-approvals.ts";
@@ -313,4 +314,68 @@ scenario("a connected app asks both people of its share, and reads the receipt",
     changeId: expect.any(String),
   });
   expect(await send()).toMatchObject({ ok: true, data: { changeId: receipt.changeId } });
+});
+
+/** `kitshn access` sends its change with what its caller saw, so it never writes over the change of somebody else. */
+describe("a share that its caller reviewed", () => {
+  const reviewed = (input: object, expectedWire: object | null) => ({
+    reviewedWire: { viewerId: "bot", expectedWire },
+    input,
+  });
+  const requests = (f: Fixture) => f.sql.exec("SELECT 1 FROM request_parents").toArray().length;
+  scenario("asks once, and the last approval makes it", async (f) => {
+    setUp(f);
+    const call = reviewed(SET(), null);
+    const id = asked(await f.op("bot", "wire.set", call));
+    await bothSay(f, id);
+    expect(wiresOf(f)).toMatchObject([{ target_id: "app", level: "view" }]);
+    expect([requests(f), f.requests()]).toEqual([1, ["consumed"]]);
+  });
+  const change = async (f: Fixture) =>
+    expect(await f.op("owner", "wire.set", { ...SET({ level: "control" }), wireId: "old" })).toMatchObject({
+      ok: true,
+    });
+  // Whoever asks passes on a share only with the condition of their own.
+  const NEXT = {
+    "wire.set": () => ({ ...SET({ level: "use", endsAt: null, asks: "owner" }), wireId: "old" }),
+    "wire.delete": () => ({ wireId: "old" }),
+  };
+  for (const op of ["wire.set", "wire.delete"] as const)
+    for (const when of ["never", "before the yes", "between the yes and the write"])
+      scenario(`${op} changes a share only as its caller saw it, with another change ${when}`, async (f) => {
+        f.unshare();
+        f.grant("garden", "bot", { id: "bots", asks: "owner" });
+        // Whoever only asks sees no shares. This one may also read the whole map.
+        f.grant("kitshn", "bot", { id: "looks", ops: ["state.read"] });
+        putWire(f.sql, { ...access({ endsAt: null }), id: "old", who: "kim" } as never);
+        f.changed();
+        const seen = loadGraph(f.sql).wires.get("old" as never)!;
+        const id = asked(await f.op("bot", op, reviewed(NEXT[op](), seen)));
+        const stop = when === "between the yes and the write";
+        if (stop)
+          for (const event of ["UPDATE", "DELETE"])
+            f.sql.exec(
+              `CREATE TRIGGER stop${event} BEFORE ${event} ON wires BEGIN SELECT RAISE(ABORT,'stop'); END`,
+            );
+        if (when === "before the yes") await change(f);
+        const yes = await f.approve("owner", id).catch(() => null);
+        await f.settle();
+        if (stop) {
+          for (const event of ["UPDATE", "DELETE"]) f.sql.exec("DROP TRIGGER stop" + event);
+          await change(f);
+          f.advance(HOUR / 30);
+          await f.settle();
+        }
+        const now = f.sql.exec<{ level: string }>("SELECT level FROM wires WHERE id='old'").toArray();
+        const { next } = await status(f, id);
+        if (when === "never") {
+          expect([yes, f.requests()]).toEqual([{ accepted: true }, ["consumed"]]);
+          expect(now).toEqual(op === "wire.set" ? [{ level: "use" }] : []);
+          expect(next).toContain("do not send the call again");
+        } else {
+          expect(now).toEqual([{ level: "control" }]);
+          expect(next).toContain("Something that this request decides on changed");
+        }
+        expect(requests(f)).toBe(1);
+      });
 });
