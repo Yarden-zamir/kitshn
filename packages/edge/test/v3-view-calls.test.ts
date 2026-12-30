@@ -263,6 +263,29 @@ describe("what a handler checks inside", () => {
     expect(buttons()).toMatchObject({ second: { grantedBy: "jo" } });
   });
 
+  scenario(
+    "asks no question for an Action that never runs, because the person needs a yes each time",
+    async (f) => {
+      const nightly = { title: "Nightly", level: "use", run: ["true"], schedule: "0 3 * * *" };
+      const set = (view: string | null) =>
+        f.onPage(
+          "jo",
+          view,
+          "/op/actions.configure",
+          { cardId: "app", actions: { nightly } },
+          { more: { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() } },
+        );
+      const asking = [{ kind: "page" }] as const;
+      f.shareAll([{ id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: asking }]);
+      expect((await set(null)).error?.message).toContain("need exec.run on the machine");
+      f.shareAll([
+        { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: asking },
+        { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+      ]);
+      expect((await set(MAP)).error).toHaveProperty("question");
+    },
+  );
+
   scenario("asks nobody for a button that the view does not get by it", async (f) => {
     f.shareAll([
       { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [approval("jo")] },
