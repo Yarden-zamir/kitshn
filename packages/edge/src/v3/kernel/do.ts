@@ -7931,6 +7931,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         canRunRecipes: (placeId) =>
           this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
         takesRuns: (placeId) => bridge?.takesRuns(placeId) ?? true,
+        updatesFirst: (placeId) => bridge?.updatesFirst(placeId) ?? false,
         // An end that comes twice finds its check told already, and nothing would take the log out of memory.
         onPrinted: (run, printed) => {
           if (printed === null) this.printed.delete(run);
