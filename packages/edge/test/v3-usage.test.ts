@@ -2,10 +2,10 @@ import { noteRefusal } from "../src/v3/plan-limit.ts";
 import { publishSeed } from "./kernel.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { utcDay, type UsageSummary } from "@kitshn/core/usage";
-import { sqlScope, trackSql, type SqlScope } from "../src/v3/db/cost.ts";
+import { sqlScope, storageKey, trackSql, type SqlScope } from "../src/v3/db/cost.ts";
 import {
   OPERATION_USAGE_KEY,
   getMeta,
@@ -32,9 +32,15 @@ import {
   UsageMeter,
   decodeUsage,
   emptyUsage,
+  type RowsLine,
   type UsageState,
 } from "../src/v3/kernel/usage.ts";
-import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import worker, {
+  TEST_IDENTITY_HEADER,
+  TEST_OBJECT_HEADER,
+  TestKitshnV3,
+  type TestEnv,
+} from "./v3-kernel-worker.ts";
 
 /** The free-plan usage of the kitshn Durable Object: in-memory counters, one row per tick, owner pushes. */
 
@@ -654,6 +660,66 @@ describe("free-plan usage", () => {
       return Object.fromEntries(meter.peek().causes);
     });
     expect(causes).toEqual({ "visitor:content": [1, 3, 0, 0], "alarm:alarm.other": [0, 3, 0, 0] });
+  });
+
+  it("names a cause for each row that SQLite reads in a wake, an alarm and a call", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (_, state) => {
+      const { storage } = state;
+      const own = Object.getOwnPropertyDescriptor(storage, "sql")!;
+      const db = storageKey(storage.sql);
+      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      // What the object really asks, below everything that counts.
+      const sql = new Proxy(db, {
+        get(target, key) {
+          const value: unknown = Reflect.get(target, key, target);
+          if (key !== "exec") return typeof value === "function" ? value.bind(target) : value;
+          return (statement: string, ...values: SqlStorageValue[]) => {
+            const cursor = target.exec(statement, ...values);
+            cursors.push(cursor);
+            return cursor;
+          };
+        },
+      });
+      Object.defineProperty(storage, "sql", { value: sql, configurable: true, enumerable: true });
+      const lines: RowsLine[] = [];
+      const log = vi.spyOn(console, "log").mockImplementation((line: RowsLine) => {
+        if (line.event === "kitshn-rows") lines.push(line);
+      });
+      const random = vi.spyOn(Math, "random").mockReturnValue(0);
+      try {
+        const app = new TestKitshnV3(state, testEnv as never);
+        await scheduler.wait(20);
+        await app.alarm();
+        await app.fetch(
+          new Request("https://kitshn.test/op/state.read", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              [CALLER_HEADER]: JSON.stringify({
+                verifier: "person",
+                externalId: "ana@example.com",
+                passkey: false,
+                preview: false,
+              }),
+            },
+            body: "{}",
+          }),
+        );
+        await scheduler.wait(20);
+      } finally {
+        log.mockRestore();
+        random.mockRestore();
+        Object.defineProperty(storage, "sql", own);
+      }
+      const rows = cursors.reduce((sum, { rowsRead }) => sum + rowsRead, 0);
+      expect(rows).toBeGreaterThan(20);
+      expect(lines.reduce((sum, { rowsRead }) => sum + rowsRead, 0)).toBe(rows);
+      expect(new Set(lines.map(({ cause }) => cause))).toEqual(
+        new Set(["alarm:alarm.start", "alarm:alarm", "cli:state.read"]),
+      );
+      for (const { most } of lines) expect(most[0]!.sql).toMatch(/^[A-Z]/);
+    });
   });
 
   it("reports a token without analytics read and polls it again only after hours", async () => {

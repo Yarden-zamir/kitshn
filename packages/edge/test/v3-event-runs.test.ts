@@ -132,6 +132,44 @@ it("plans the alarm for a heartbeat only when something can be due earlier", asy
   daemon.socket.close(1000);
 });
 
+it("plans no alarm for a claim that finds nothing due, and one for each that changed something", async () => {
+  const box = await machine("idle-box");
+  const other = await machine("idle-other");
+  const daemon = await box.daemon(V3_PROTOCOL);
+  const next = await other.daemon(V3_PROTOCOL);
+  const { tag } = await app("idle-app", "508", [box.id]);
+  const claims = async (by: Machine, pinnedRecipes = true) => {
+    const spy = await runInDurableObject(kernel(), (instance) =>
+      vi.spyOn(instance as unknown as { scheduleAlarm(due: number | null): Promise<void> }, "scheduleAlarm"),
+    );
+    const { data } = await by.op("deliveries.claim", { pinnedRecipes });
+    const calls = spy.mock.calls.length;
+    spy.mockRestore();
+    return [data?.["delivery"] !== null, calls > 0];
+  };
+  expect(await claims(box)).toEqual([false, false]);
+  await tag("idle-1");
+  // The run waits for no machine yet, so this one looks at it.
+  expect(await claims(other)).toEqual([false, true]);
+  expect(await claims(box)).toEqual([true, true]);
+  expect(await claims(box)).toEqual([false, false]);
+  // Without its recipes, a run can be due for another machine.
+  expect(await claims(box, false)).toEqual([false, true]);
+  expect(await claims(box, false)).toEqual([false, false]);
+  // This claim starts nothing, but it ends the run, because its card builds nothing any more.
+  await tag("idle-2");
+  await runInDurableObject(kernel(), (_, { storage }) =>
+    storage.sql
+      .exec("DELETE FROM card_capabilities WHERE card_id='idle-app' AND capability='repo'")
+      .toArray(),
+  );
+  expect(await claims(box)).toEqual([false, true]);
+  const { data } = await op("deliveries.list", { cardId: "idle-app", state: "dead" });
+  expect(data?.["deliveries"]).toHaveLength(1);
+  daemon.socket.close(1000);
+  next.socket.close(1000);
+});
+
 it("says in the log of a run that never started why it did not, also while its machine is away", async () => {
   const box = await machine("code-box");
   const daemon = await box.daemon(V3_PROTOCOL);
