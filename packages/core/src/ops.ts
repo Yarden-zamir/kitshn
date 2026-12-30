@@ -669,6 +669,10 @@ export const kernelOps = {
       name: Schema.optionalKey(CardName),
       icon: Schema.optionalKey(CardIcon),
       notes: Schema.optionalKey(Notes),
+      /** The name or notes that this call replaces, as its caller read them. */
+      was: Schema.optionalKey(
+        Schema.Struct({ name: Schema.optionalKey(Schema.String), notes: Schema.optionalKey(Schema.String) }),
+      ),
     }).check(
       Schema.makeFilter(
         (input: object) => ["name", "icon", "notes"].some((key) => Object.hasOwn(input, key)),
@@ -678,13 +682,14 @@ export const kernelOps = {
       ),
     ),
     output: Changed,
-    description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, cap:<capability> to follow a supplied icon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (one of ${CARD_ICON_SYMBOLS.join(", ")} and one of ${CARD_ICON_COLORS.join(", ")}).`,
+    description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, cap:<capability> to follow a supplied icon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (one of ${CARD_ICON_SYMBOLS.join(", ")} and one of ${CARD_ICON_COLORS.join(", ")}). With was, it changes nothing if somebody changed that name or those notes since.`,
     ask: { text: "change the card {cardId}:[ name {name}][ icon {icon}][ notes {notes}]" },
     shows: {
       cardId: TARGET,
       name: decides("Name"),
       icon: decides("Icon"),
       notes: decides("Notes"),
+      was: VERSION,
     },
     after: BY_HISTORY,
   }),

@@ -1,6 +1,7 @@
 // The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys and collection rows,
 // read-only SQL, export and import, and the log of its queued hook calls. A write of an agent goes through the same
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
+import { actingView } from "../kernel/acting.ts";
 import { publicName } from "../kernel/shown-members.ts";
 import {
   cardTarget,
@@ -755,7 +756,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
         async wants(input, { memberId, passkey }) {
           const { cardId, collection, action } = input;
           const allow = rowRule(input);
-          if (config.levelOf(cardId, memberId, passkey === true) === "control") return null;
+          // Through a view the gate looks at both, so it can ask for what only the view lacks.
+          if (actingView() === null && config.levelOf(cardId, memberId, passkey === true) === "control")
+            return null;
           const row =
             action === "create" || !allow.startsWith("author")
               ? undefined
