@@ -256,10 +256,20 @@ export function mayAsk(rights: Rights): readonly ViewAsk["ask"][] {
 export const leavesToPerson = (op: string, on: Target, rights: Rights): boolean =>
   ["run", "page"].includes(saysOf(rights, [{ ...on, level: "control", op }])?.may ?? "run");
 
-/** Whether the view asks the person at the page for this move and for its place too. Then one yes counts for both. */
+/**
+ * Whether the view asks the person at the page for this move and for its place too. Then one yes counts for both. Each tile
+ * that it places has to be one that they said yes to: the view can name others, and not each move of a group asks.
+ */
 export function asksForBoth(request: ViewAsk, rights: Rights): boolean {
   const asks = (needs: readonly Requirement[]) => saysOf(rights, needs)?.may === "page";
-  return asks(needsOf(request, rights)) && asks(onScreen(rights, ["screen.arrange"]));
+  const asked =
+    request.ask === "move-cards"
+      ? (request.slots ?? []).every(
+          ({ cardId }) =>
+            request.cardIds.includes(cardId) && asks(needsOf({ ...request, cardIds: [cardId] }, rights)),
+        )
+      : asks(needsOf(request, rights));
+  return asked && asks(onScreen(rights, ["screen.arrange"]));
 }
 
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */

@@ -28,8 +28,8 @@ import { ViewFrame } from "./frame.tsx";
 export interface RealKernel {
   /** The browser of the owner: each call has its cookie and its login. */
   readonly owner: (path: string, init: RequestInit) => Promise<Response>;
-  /** The share of this view asks the person at the page. */
-  readonly asksFirst: (view: MemberId) => void;
+  /** The share of this view asks the person at the page. `free`: cards and Rooms where another one does not. */
+  readonly asksFirst: (view: MemberId, free?: readonly string[]) => void;
 }
 const REAL_KERNEL = "./real-kernel.ts";
 const { realKernel } = (await import(REAL_KERNEL)) as { readonly realKernel: () => Promise<RealKernel> };
@@ -264,6 +264,26 @@ it("asks once for a move and the place of its tile", async () => {
   await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
   expect(placed().map(({ status, view }) => [status, view])).toEqual([[200, null]]);
   expect(screen.queryByRole("button", { name: "Yes, do it" })).toBeNull();
+});
+
+describe("a move of the view asks again for a place that nobody said yes to", () => {
+  const at = (cardId: CardId, col: number) => ({ cardId, col, row: 1, w: 1, h: 1 });
+  for (const [what, cardIds, slots, free, questions] of [
+    ["a card that it does not move", [SITE], [at(SITE, 1), at(NOTE, 3)], [], 2],
+    ["a card whose own move asks nobody", [SITE, NOTE], [at(SITE, 1), at(NOTE, 3)], [NOTE, SHED], 2],
+    ["none, where each move of a group asked", [SITE, NOTE], [at(SITE, 1), at(NOTE, 3)], [], 2],
+  ] as const)
+    it(what, async () => {
+      const kernel = await realKernel();
+      const map = viewMemberId("map");
+      kernel.asksFirst(map, free);
+      const { sent, seen } = await pageOf(kernel, "map");
+      const { screen: on } = seen.state!;
+      act(() => void seen.ask!({ ask: "move-cards", cardIds, roomId: SHED, slots, screen: on }));
+      const placed = () => sent.filter(({ to, status }) => to === "PUT /api/layout" && status === 200);
+      expect(await sayYes(() => placed().length > 0), JSON.stringify(sent)).toBe(questions);
+      expect(placed().map(({ view }) => view)).toEqual([what.startsWith("none") ? null : map]);
+    });
 });
 
 describe.each(["map", "list"])("the view %s, with combined approvals on", (id) => {

@@ -126,7 +126,16 @@ export async function realKernel(): Promise<RealKernel> {
   putCard(sql, card("bell", { roomId: "garden", placeId: "box", capabilities: { actions: { ring } } }));
   return {
     owner: await browser("owner"),
-    asksFirst: (view) =>
-      void shareAll([{ id: view, targetId: KITSHN_ROOM_ID, who: view, requirements: [{ kind: "page" }] }]),
+    asksFirst: (view, free) =>
+      void shareAll([
+        { id: view, targetId: KITSHN_ROOM_ID, who: view, requirements: [{ kind: "page" }] },
+        ...(free ?? []).map((targetId) => ({
+          id: `${view}-${targetId}`,
+          targetId,
+          who: view,
+          requirements: [],
+          ...(targetId === "shed" ? {} : { targetKind: "card" }),
+        })),
+      ]),
   };
 }
