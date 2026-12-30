@@ -2,7 +2,14 @@ import { forgetPublished } from "../src/v3/kernel/site-file.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, CALLER_VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
+import { createLocalJWKSet } from "jose";
+import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import { getMeta, putMeta } from "../src/v3/db/store.ts";
+import type { IdentityBindings } from "../src/v3/identity/transport.ts";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
+import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
+import { publishedKeys } from "./access.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
 import { RELAY_TOKEN_NAME, type AccountApi, type CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
 import { CloudflareError } from "../src/v3/plugins/cloudflare.ts";
@@ -224,6 +231,8 @@ export class FakeSites {
   };
 }
 
+/** Whether a new kitshn has combined approvals, as it does for people. `old-approvals.ts` turns them off for a file. */
+export const testApprovals = { combined: true };
 /** The release that the test Worker runs. A test changes it before it wakes an object, as a deploy does. */
 export const testRelease = { version: "3.0.0-test" };
 /** A test can put a broken bucket in place of the release bucket, also for the start of an object. */
@@ -251,6 +260,33 @@ export class TestKitshnV3 extends KitshnV3 {
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     this.background = new Background(ctx);
+    if (!testApprovals.combined) return;
+    void ctx.blockConcurrencyWhile(async () => {
+      if (getMeta(ctx.storage.sql, IDENTITY_SWITCH_KEY) !== null) return;
+      migrateV3(ctx.storage, "activate-identity");
+      beginProjectionDrain(ctx.storage.sql, 0, true);
+      putMeta(ctx.storage.sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
+    });
+  }
+
+  protected override identityBindings(): IdentityBindings | null {
+    if (!testApprovals.combined) return null;
+    return {
+      installation: "home",
+      origin: "https://kit.example.com",
+      issuer: "https://team.example.com",
+      adminAudience: "admin-aud",
+      passkeyAudience: "step-aud",
+      keys: createLocalJWKSet(publishedKeys()),
+      passkeyPolicyConfirmed: () => true,
+      runtime: {
+        enabled: () => true,
+        allowed: () => true,
+        stage: () => undefined,
+        providerLeaf: () => null,
+        sharing: { extendedWrites: () => true, changed: () => undefined },
+      },
+    };
   }
 
   /** Only `ring` runs the alarm. Else the one that kitshn plans for itself can come between any two steps of a test. */

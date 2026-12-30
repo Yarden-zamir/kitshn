@@ -438,7 +438,9 @@ test("the combined revision gets the same offline checks and only publication ca
     const reads = ["plan", "build-release"].includes(name);
     expect(extra).toEqual({
       ...(["windows-kitshn", "publish", "site"].includes(name) && { "id-token": "write" }),
-      ...(name === "plan" && { actions: "read", deployments: "read" }),
+      ...(["source", "plan"].includes(name) && { actions: "read" }),
+      ...(name === "plan" && { deployments: "read" }),
+      ...(name === "source" && { "pull-requests": "read" }),
       ...((reads || name === "publish") && { attestations: reads ? "read" : "write" }),
     });
     // `checks` calls a workflow, so it has no steps.
@@ -456,7 +458,9 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
   const gate = edge.jobs.check!;
   expect(gate.if).toBe("always()");
   expect(gate.needs).toEqual(["source", "checks", "linux", "packaging", "updates", "plan"]);
-  const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
+  const results = Object.fromEntries(
+    (gate.needs as string[]).map((id) => [id, { result: "success", outputs: {} as { proved?: string } }]),
+  );
   const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
   expect(run()).toBe(0);
   for (const job of Object.values(results)) {
@@ -466,6 +470,23 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
     }
     job.result = "success";
   }
+  // Tests may be skipped, and nothing else, once `source` names the run that did them.
+  results.source!.outputs.proved = "https://github.com/acme/shop/actions/runs/1";
+  for (const [id, job] of Object.entries(results)) {
+    for (const result of ["failure", "skipped", "cancelled", ""]) {
+      job.result = result;
+      expect(run() === 0, `${id} ${result}`).toBe(
+        result === "skipped" && ["checks", "linux", "packaging", "updates"].includes(id),
+      );
+    }
+    job.result = "success";
+  }
+  for (const id of ["checks", "linux", "packaging", "updates"])
+    expect(edge.jobs[id]!.if, id).toBe("${{ !needs.source.outputs.proved }}");
+  // Nothing of a pull request, and no build that somebody started by hand, takes over the tests of another run.
+  const looks = edge.jobs.source!.steps.filter((step) => step.id !== "source" && !step.run?.startsWith("[["));
+  expect(looks.map((step) => step.if)).toEqual(Array(looks.length).fill("github.event_name == 'push'"));
+  expect(edge.jobs.source!.outputs!.proved).toBe("${{ steps.proved.outputs.proved }}");
 });
 
 test("a commit gets the same checks from a Mac and from GitHub, and a Mac never gets the daemon", () => {
@@ -475,7 +496,7 @@ test("a commit gets the same checks from a Mac and from GitHub, and a Mac never 
   expect(checks.jobs.part!.steps.at(-1)!.run).toBe("node scripts/checks.ts ${{ matrix.part }}");
   expect(Object.keys((checks.on.workflow_dispatch as { inputs: object }).inputs)).toEqual(["sha", "pr"]);
   // GitHub runs them for every pull request, while the check of the Mac is not required.
-  expect(edge.jobs.checks!.if).toBeUndefined();
+  expect(edge.jobs.checks!.if).toBe("${{ !needs.source.outputs.proved }}");
   expect(parts.packages!.run).toContain("--filter '!@kitshn/daemon'");
   // What a part leaves out runs in the job `linux`, whose commands name the start of each path.
   const [setting, value] = parts.edge!.run.split(" ")[0]!.split("=");

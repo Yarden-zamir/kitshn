@@ -1,4 +1,5 @@
 // Issue #782, part 2: whoever approves a release reads what changes compared with the app now, through the Worker.
+import "./old-approvals.ts";
 import { describe, expect, it } from "vitest";
 import { getCard, putCard, putWire } from "../src/v3/db/store.ts";
 import { withCapability } from "../src/v3/db/testkit.ts";

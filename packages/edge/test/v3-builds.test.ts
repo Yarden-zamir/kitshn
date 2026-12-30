@@ -1,5 +1,6 @@
 // The builds of a repository ask once (`events/builds-ask-once`): who gets the question, what a yes makes, when it comes
 // again, and what a repository may do with itself (`events/own-repo`).
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { deleteWire, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";

@@ -41,6 +41,7 @@ import {
 } from "./worker.ts";
 import { card as storeCard } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
+import { until } from "./wait.ts";
 
 /** Active Sites slice 2: `/_kitshn/*` on a site host through the production Worker, with real Access tokens. */
 
@@ -196,14 +197,6 @@ const json = async (response: Response) => ({
   status: response.status,
   body: (await response.json()) as Record<string, unknown>,
 });
-
-async function until(check: () => boolean, what: string) {
-  for (let i = 0; i < 200; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(`timed out waiting for ${what}`);
-}
 
 async function openLive(host: string, who: Who, query = "") {
   const response = await visit(host, "/_kitshn/live" + query, who, {
@@ -3081,8 +3074,7 @@ describe("an Active Site op button", () => {
     let handle = await prepare();
     await nextOp(true);
     const first = submit(handle);
-    for (let i = 0; i < 200 && !(await inKernel((held) => held.entered)); i++)
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => inKernel((held) => held.entered));
     expect(await check(handle)).toEqual({ status: "checking" });
     expect(await (await submit(handle)).json()).toEqual({ status: "checking" });
     await inKernel((held) => held.resume!());

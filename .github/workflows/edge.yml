@@ -30,8 +30,15 @@ concurrency:
 jobs:
   source:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       sha: ${{ steps.source.outputs.commit }}
+      # The run of the pull request that checked these files already, or nothing (scripts/proved.ts). Then the tests of
+      # this run are skipped. What makes and checks the release runs all the same.
+      proved: ${{ steps.proved.outputs.proved }}
     steps:
       - if: github.event_name == 'workflow_dispatch'
         env:
@@ -43,10 +50,21 @@ jobs:
         with:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
           persist-credentials: false
+      - if: github.event_name == 'push'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: proved
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/proved.ts "$GITHUB_SHA"
 
   # A Mac of the owner runs these too, as `kitshn / checks` (kitshn.recipe.ts). While that check is not required, a pull
   # request could merge without it, so it needs them here.
   checks:
+    if: ${{ !needs.source.outputs.proved }}
     needs: [source]
     uses: ./.github/workflows/checks.yml
     with:
@@ -59,6 +77,7 @@ jobs:
       fail-fast: false
       matrix:
         of: [daemon, installer, whole-way]
+    if: ${{ !needs.source.outputs.proved }}
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -106,7 +125,7 @@ jobs:
         run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2 src/v3/install src/v3/update.test.ts
         env: *oldest-jq
       - if: matrix.of == 'installer'
-        run: bun test ./scripts/delivery.test.ts
+        run: bun test ./scripts/delivery.test.ts ./scripts/proved.test.ts
       # As in checks.yml, for the page of a Site.
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
@@ -174,6 +193,7 @@ jobs:
           if-no-files-found: error
 
   packaging:
+    if: ${{ !needs.source.outputs.proved }}
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -222,6 +242,7 @@ jobs:
   # #926: the release binary updates itself while somebody calls it. Never on a computer with kitshn. The same on a
   # Mac is mac-updates.yml, because no release waits for a Mac.
   updates:
+    if: ${{ !needs.source.outputs.proved }}
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -270,8 +291,13 @@ jobs:
       - name: Require every check
         env:
           RESULTS: ${{ toJSON(needs) }}
+        # A test may be skipped only where `source` names the run that did it.
         run: |
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
+          jq -e '
+            .source.outputs.proved as $proved
+            | length > 0 and all(to_entries[]; .value.result == "success" or
+                (.value.result == "skipped" and ($proved // "") != "" and .key != "source" and .key != "plan"))
+          ' <<< "$RESULTS"
 
   # H5: the build of a release runs the code of the commit (`pnpm install`, build scripts), so it holds no write token.
   # Only publish can write. It handles release files and tags without a checkout.

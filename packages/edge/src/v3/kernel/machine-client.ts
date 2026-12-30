@@ -1,4 +1,4 @@
-import { capabilityConfig, isRecord, type CardId, type Graph } from "@kitshn/core";
+import { capabilityConfig, isRecord, type CardId, type Graph, type LeafMember } from "@kitshn/core";
 
 /**
  * The computer that is this machine now, by the token that it got when it joined. undefined: none is, as after Cut off.
@@ -9,4 +9,10 @@ export function clientOf(graph: Graph, placeId: CardId): string | undefined {
   const machine = card && capabilityConfig(card, "place")?.["machine"];
   const client = isRecord(machine) ? machine["clientId"] : undefined;
   return typeof client === "string" ? client : undefined;
+}
+
+/** The computer behind a machine, or behind an agent on it. null: the machine is cut off. false: it is gone. */
+export function computerBehind(graph: Graph, { externalId }: LeafMember): string | null | false {
+  const machine = externalId.split("/")[0] as CardId;
+  return graph.cards.has(machine) && (clientOf(graph, machine) ?? null);
 }
