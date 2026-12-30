@@ -8,6 +8,8 @@ export const storageKey = (sql: SqlStorage) => sources.get(sql) ?? sql;
 /** The cursors of one metered request (`UsageMeter.run` of usage.ts). Their rows count when the request ends. */
 export interface SqlScope {
   readonly cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[];
+  /** The statement of each cursor, with a `?` for each value. */
+  readonly statements?: string[];
   /** Set once the request has its answer: a statement that comes later still counts for it (`waitUntil`). */
   late?: () => void;
 }
@@ -32,6 +34,7 @@ export function meterStorageSql(storage: DurableObjectStorage, outside?: SqlScop
         const cursor = target.exec(statement, ...args);
         const scope = sqlScope.getStore() ?? outside;
         scope?.cursors.push(cursor);
+        scope?.statements?.push(statement);
         scope?.late?.();
         return cursor;
       };

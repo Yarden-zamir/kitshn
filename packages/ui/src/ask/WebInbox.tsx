@@ -16,10 +16,10 @@ import { Identity, check, passkeyLogin, type Device, reasonFor } from "./identit
 import { enroll, prove, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
 
-export default function MobileInbox({ opened }: { opened: string }) {
+export default function MobileInbox({ opened, onEmpty }: { opened: string; onEmpty?: () => void }) {
   const connection = useIdentity(true);
   return connection ? (
-    <WebInbox connection={connection} opened={opened} />
+    <WebInbox connection={connection} opened={opened} {...(onEmpty && { onEmpty })} />
   ) : (
     <p className="ask-note">Request review is unavailable on this installation.</p>
   );
@@ -29,6 +29,7 @@ interface View {
   readonly opened?: string;
   readonly only?: "request" | "account";
   readonly onClose?: () => void;
+  readonly onEmpty?: () => void;
 }
 
 export function WebInbox({ connection, ...view }: View & { connection: IdentityState }) {

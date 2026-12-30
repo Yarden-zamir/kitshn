@@ -51,6 +51,11 @@ const MEMORY_KEYS = 500;
  */
 export const SAMPLE_READ = 50_000;
 export const SAMPLE_WRITTEN = 1_000;
+/**
+ * One line in the logs of the Worker for about this many read rows, by the same chance. So the rows of the lines, each
+ * times its `stands`, add up to all that the object reads, and each line names a cause. A day at the limit has 10,000.
+ */
+export const LOG_READ = 500;
 /** Fewer samples than this say too little to be shown. */
 export const SAMPLES_SHOWN = 4;
 const OTHER = "other";
@@ -68,6 +73,20 @@ export interface UsageTag {
   caller: UsageCaller;
   card: string | null;
   host: string | null;
+}
+
+/** What a line of the logs says of one request (`LOG_READ`). */
+export interface RowsLine {
+  readonly event: "kitshn-rows";
+  /** `<caller>:<op>`, as in Health. `alarm:alarm.other`: work that no request, alarm or wake started. */
+  readonly cause: string;
+  readonly rowsRead: number;
+  readonly rowsWritten: number;
+  readonly statements: number;
+  /** For how many such requests it stands. */
+  readonly stands: number;
+  /** The statements that read the most, without their values. */
+  readonly most: readonly { readonly rowsRead: number; readonly times: number; readonly sql: string }[];
 }
 
 /** The counters of the memory since the last tick. */
@@ -146,6 +165,8 @@ export class UsageMeter {
   static random = Math.random;
   /** Writes down one request that stands for `counts` (`SAMPLE_READ`). */
   sample: ((cause: string, counts: Tally) => void) | null = null;
+  /** Tells the logs of the Worker what read many rows. */
+  log: ((line: RowsLine) => void) | null = null;
   /** The statements that run in no request, such as those of a timer. */
   readonly outside = this.lateScope({ op: "alarm.other", caller: "alarm", card: null, host: null });
 
@@ -176,7 +197,7 @@ export class UsageMeter {
       this.dirty = true;
       this.interval = USAGE_TICK_MS;
     }
-    const scope: SqlScope = { cursors: [] };
+    const scope: SqlScope = { cursors: [], statements: [] };
     let result: T;
     try {
       result = sqlScope.run(scope, () => fn(tag));
@@ -191,7 +212,7 @@ export class UsageMeter {
   }
 
   /** A scope without an end: its rows count for `tag` right after the step that read them. */
-  private lateScope(tag: UsageTag, scope: SqlScope = { cursors: [] }): SqlScope {
+  private lateScope(tag: UsageTag, scope: SqlScope = { cursors: [], statements: [] }): SqlScope {
     let planned = false;
     scope.late = () => {
       if (planned) return;
@@ -224,15 +245,31 @@ export class UsageMeter {
   private settle(tag: UsageTag, scope: SqlScope, weight: number): void {
     let read = 0;
     let written = 0;
+    const reads: number[] = [];
     for (const cursor of scope.cursors) {
+      let rows = 0;
       try {
-        read += cursor.rowsRead;
+        rows = cursor.rowsRead;
         written += cursor.rowsWritten;
       } catch {
         // A cursor of a failed statement may not report its rows.
       }
+      read += rows;
+      reads.push(rows);
     }
+    const chanceOfLine = Math.min(1, read / LOG_READ);
+    if (this.log !== null && Math.random() < chanceOfLine)
+      this.log({
+        event: "kitshn-rows",
+        cause: tag.caller + ":" + tag.op,
+        rowsRead: read,
+        rowsWritten: written,
+        statements: reads.length,
+        stands: Math.round(10 / chanceOfLine) / 10,
+        most: mostRead(reads, scope.statements ?? []),
+      });
     scope.cursors.length = 0;
+    if (scope.statements) scope.statements.length = 0;
     this.count(tag, read, written, weight);
     // Work can go on after the answer, and its rows count for this request too.
     if (scope.late === undefined) this.lateScope(tag, scope);
@@ -275,6 +312,21 @@ export class UsageMeter {
     this.dirty = false;
     this.interval = IDLE_USAGE_MS;
   }
+}
+
+const MOST = 3;
+/** The statements that read the most, each once with all of its rows. */
+function mostRead(reads: readonly number[], statements: readonly string[]): RowsLine["most"] {
+  const by = new Map<string, { rowsRead: number; times: number }>();
+  for (const [i, rows] of reads.entries()) {
+    const sql = statements[i] ?? "";
+    const sum = by.get(sql) ?? { rowsRead: 0, times: 0 };
+    by.set(sql, { rowsRead: sum.rowsRead + rows, times: sum.times + 1 });
+  }
+  return [...by]
+    .toSorted(([, a], [, b]) => b.rowsRead - a.rowsRead)
+    .slice(0, MOST)
+    .map(([sql, sum]) => ({ ...sum, sql: sql.replace(/\s+/g, " ").trim().slice(0, 200) }));
 }
 
 function bump(map: Map<string, Tally>, key: string, tally: Readonly<Tally>) {
