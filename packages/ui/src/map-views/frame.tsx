@@ -846,7 +846,7 @@ export function ViewFrame({
       history: onOpenHistory !== undefined,
       icons: onChangeIcon !== undefined,
       ask: (each) => void ask({ ...each, screen }),
-      stops: (each) => viewRefusalOf(each, rights, refusalMessage),
+      stops: (each) => refusalOf(each, rights, refusalMessage),
       copy,
     };
     const anchor = inside(request.at);
