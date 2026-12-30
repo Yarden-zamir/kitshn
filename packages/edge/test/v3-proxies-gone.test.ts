@@ -64,8 +64,15 @@ function old(storage: DurableObjectStorage, identity: boolean): void {
   store.putCard(sql, card("app", { roomId: "work", capabilities: { workload: { driver: "site" } }, links }));
   const put = (id: string, who: string, ops: readonly string[] | null) =>
     store.putWire(sql, {
-      ...{ id, targetKind: "card", targetId: "api", who, level: "use", ops },
-      ...{ needsPasskey: false, asks: null, endsAt: null },
+      id,
+      targetKind: "card",
+      targetId: "api",
+      who,
+      level: "use",
+      ops,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
     } as never);
   put("of-token", "token", ["proxy.call"]);
   put("calls", "kim", ["proxy.call"]);
