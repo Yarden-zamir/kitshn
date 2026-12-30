@@ -2023,7 +2023,10 @@ async function run(
       : call.op === "member.set" || call.op === "member.delete"
         ? // The page says them in lines of its own (`memberLines`). A new name of somebody in it changes nothing.
           undefined
-        : changeInputs(call, { shows: shows ?? {}, ask });
+        : call.op === "room.create"
+          ? // Its title says the name, and where it goes.
+            () => []
+          : changeInputs(call, { shows: shows ?? {}, ask });
   const ports = portNeeds(requirements);
   const request = {
     op: call.op,
