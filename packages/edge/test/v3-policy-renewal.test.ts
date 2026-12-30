@@ -193,7 +193,7 @@ const asleep = <T>(work: (f: Fixture) => Promise<T>) =>
       const { app, rows } = await start(f);
       let policy: Policy | null = null;
       const sent = vi.spyOn(socket, "send").mockImplementation((data) => {
-        const message = JSON.parse(String(data)) as { type: string; policy?: Policy };
+        const message = JSON.parse(data as string) as { type: string; policy?: Policy };
         if (message.type === "grants") policy = message.policy!;
       });
       const say = async (message: object) => {
