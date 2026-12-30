@@ -92,7 +92,6 @@ const READS = "It changes nothing.";
 const HERE = "It changes only this computer.";
 const MACHINE = "It needs a machine that is online.";
 const CLOUDFLARE = "It needs an account at Cloudflare.";
-const GITHUB = "It needs an app at GitHub.";
 
 const because = (why: string, names: string) =>
   Object.fromEntries(names.split(",").map((name) => [name.trim(), why]));
@@ -156,14 +155,6 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
   ],
   "vault set": [{ run: (me) => `vault set box-${me} KEY`, there: holdsKey, leaves: 1 }],
   "vault delete": [{ run: (me) => `vault delete box-${me} KEY`, there: holdsKey, leaves: 0 }],
-  clip: [
-    { run: () => "clip", says: /clipped 10 bytes to your clipboard/, answers: AT_ONCE },
-    { run: () => "clip --clear", says: /cleared your clipboard/, answers: AT_ONCE },
-    { run: () => "clip --to laptop", says: /clipped 10 bytes to the clipboard of laptop/ },
-  ],
-  paste: [
-    { run: () => "paste --clear", before: [{ run: () => "clip" }], says: /^from stdin$/, answers: AT_ONCE },
-  ],
   limits: [
     { run: (me) => `limits page-${me} --per-minute 3`, there: page(() => '"perMinute":3'), leaves: true },
   ],
@@ -192,13 +183,6 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
     },
   ],
   do: [{ run: (me) => `do act-${me} greet`, there: (_, me) => greeted.includes(me), leaves: true }],
-  send: [
-    {
-      run: (me) => `send hello.html laptop --offline --name ${me}.html`,
-      there: (sql, me) => value(sql, "SELECT count(*) FROM offline_drops WHERE filename=?", me + ".html"),
-      leaves: 1,
-    },
-  ],
   "asks cancel": [
     {
       who: ["owner", "jo"],
@@ -255,19 +239,18 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
   forward: MACHINE,
   connect: MACHINE,
   cp: MACHINE,
+  send: MACHINE,
   "jobs attach": MACHINE,
   "jobs stop": MACHINE,
   "ssh-agent": MACHINE,
   domains: CLOUDFLARE,
-  "git-cred get": GITHUB,
   mcp: "It passes on the calls of an agent, as tool call does.",
   "vault run": "It starts a program here with the keys, and changes none.",
 
   ...because(
     READS,
     `ls, show, ready, ready wire.set, ready wire.delete, whoami, check, logs, connection, stats,
-    access, draft, jobs, jobs logs, vault list, vault get, ssh-agent list, export, git-cred store,
-    git-cred erase, tool list, requests, requests inbox, requests sharing-status, requests read, asks,
+    access, draft, jobs, jobs logs, vault list, vault get, ssh-agent list, export, tool list, requests, requests inbox, requests sharing-status, requests read, asks,
     asks show, asks wait, skill show, completion, help, __complete, daemon state, daemon inspect,
     daemon plugins, daemon ops, daemon status, daemon mesh, daemon service logs, daemon skill check,
     daemon servers, daemon version`,
@@ -331,7 +314,6 @@ async function terminal(me: string) {
       },
       openUrl: () => {},
       accessLogin: async () => kitshn,
-      localClipboard: { read: async () => "", write: async () => {} },
     };
     const words = args.match(/\{.*\}|\S+/g)!;
     const code = await runCli(words, io as never).catch(
