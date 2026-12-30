@@ -1,5 +1,5 @@
 import { isNo, noesFor } from "./noes.ts";
-import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/client";
+import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText, operationSet } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
 import { planOf, planView } from "./cloudflare-plan.ts";
@@ -716,7 +716,7 @@ import {
   seesTarget,
 } from "./state.ts";
 import { ARRANGE, arranges, movesTiles } from "./screens.ts";
-import { checkView, viewReadRefusal } from "./through-view.ts";
+import { checkView, IN_ITS_STATE, viewReadRefusal } from "./through-view.ts";
 import { quietWays } from "./quiet-ways.ts";
 import { SCREEN_TAG, ScreenPages } from "./screen-pages.ts";
 import { screenPlugin } from "../plugins/screen.ts";
@@ -974,13 +974,13 @@ const UNDO_ON_PAGE = "Use Undo on the page of the app.";
 const BLOCK_ON_PAGE = "Block or unblock the visitor on the page of the app.";
 
 /** The operations that can give a page a new address. */
-const NAMES_ADDRESS: ReadonlySet<string> = new Set([
+const NAMES_ADDRESS = operationSet(
   "card.create",
   "card.set_capability",
   "deploy.ensure_card",
   "deploy.preview_ensure",
   "release.deploy",
-]);
+);
 
 function checkIssuer(graph: Graph, { cardId, issuer, endsAt, now }: IssuerOf): void {
   const call = { level: "use", ops: [PROXY_CALL_OP], needsPasskey: false, asks: null, endsAt } as const;
@@ -1227,7 +1227,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (
           !identity.enabled() ||
           actor.member !== caller.memberId ||
-          (parentId !== undefined && (isSharing(name) || [READ_MAP, "state.access"].includes(name)))
+          (parentId !== undefined && (isSharing(name) || IN_ITS_STATE.has(name)))
         )
           throw new Error("Invalid identity dispatch");
 
@@ -6936,7 +6936,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
     // Only these ways look at the view that a call names. Any other one would answer as if no view had asked. On the way of
     // combined approvals, what `runOperation` runs looks at it, and the reads that it answers itself do not.
-    const answersItself = [READ_MAP, "state.access"].includes(opName) || isSharing(opName);
+    const answersItself = IN_ITS_STATE.has(opName) || isSharing(opName);
     const placesTiles = path === LAYOUT_PATH || path === PASSKEY_LAYOUT_PATH;
     const ofView =
       (postOp && !(identityDispatch && answersItself) && !automated && !machineEvent) ||
@@ -7101,7 +7101,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!automated && !machineEvent && forwardedCaller.verifier === "person") {
       const name = tool?.name ?? opName;
       // A person's map must not hide who else holds access.
-      const map = path === STATE_PATH || checkIds !== undefined || [READ_MAP, "state.access"].includes(name);
+      const map = path === STATE_PATH || checkIds !== undefined || IN_ITS_STATE.has(name);
       if (map && this.identityBindings()?.runtime && omittedWires(graph) > 0) {
         const old = error(
           403,
@@ -7952,11 +7952,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const card = graph.cards.get(screen);
     const scope = card && screenTiles(card);
     // The same answer for a card that is no Screen, so it tells nobody what is there.
-    if (!scope || !arranges(graph, memberId, screen, now))
+    if (!scope || !arranges(sql, memberId, screen, now))
       return error(
         403,
         "refused",
-        `Only a Member with control on the Screen places its tiles for everybody.`,
+        "Only somebody with control of this Screen can place its tiles. Ask an owner for control of the Screen.",
       );
     const place = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
     const seenBy = (id: MemberId) => {

@@ -15,6 +15,8 @@ export type BuiltinOperations = AdapterOperations & {
   };
 };
 export type BuiltinName = keyof BuiltinOperations;
+/** A list of operations. Only names of real ones compile, so a renamed or removed one cannot stay in it. */
+export const operationSet = (...names: readonly BuiltinName[]): ReadonlySet<string> => new Set(names);
 export type BuiltinInput<K extends BuiltinName> = BuiltinOperations[K]["input"];
 export type BuiltinOutput<K extends BuiltinName> = BuiltinOperations[K]["output"];
 export type BuiltinResult<K extends BuiltinName> =

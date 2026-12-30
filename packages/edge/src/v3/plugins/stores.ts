@@ -34,6 +34,7 @@ import {
   type Said,
   TARGET,
   always,
+  operationSet,
   decides,
   details,
   said,
@@ -246,6 +247,8 @@ const candidateText = ((
   candidate === undefined
     ? null
     : said`${candidate.key}${candidate.storeId === undefined ? said`` : said` of ${names.card(candidate.storeId)}`}${candidate.value === null ? said`, deleted` : said`, with another value (hidden)`}`) satisfies Named;
+/** What the state of the keys says: names, never a value. */
+const NAMES_ONLY = operationSet("stores.check", "secrets.list");
 const swapText = ((swap: Readonly<Record<string, string | null>> | undefined, _input, names) =>
   Object.keys(swap ?? {})
     .sort()
@@ -1311,8 +1314,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           const names = access.view(
             // Never the right to read one, or the state of a key would tell about its value.
             (target, level, op) =>
-              (target.targetId === input.cardId && ["stores.check", "secrets.list"].includes(op)) ||
-              runs(target, level, op),
+              (target.targetId === input.cardId && NAMES_ONLY.has(op)) || runs(target, level, op),
             (id) => graph.cards.has(id as CardId),
           );
           const hidden = await storeConsumers(
