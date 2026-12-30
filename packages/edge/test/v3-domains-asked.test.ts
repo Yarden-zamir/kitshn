@@ -339,7 +339,9 @@ it.each([true, false])("the page of the bucket says only what is true of it, the
     const { decision } = (await f.view("owner", askId!))!;
     const text = JSON.stringify(decision!.lines);
     expect(text.includes("nothing changes")).toBe(there);
-    expect(text.includes("can cost money")).toBe(!there);
+    // The bucket can go away before the run, so what it costs stands on both.
+    expect(text).toContain("can cost money");
+    expect(text.includes("Free each month")).toBe(!there);
     expect(text.includes("The bucket is empty")).toBe(!there);
     expect(decision!.undo).toEqual(there ? "nothing" : { lost: expect.stringContaining("at Cloudflare") });
     // Somebody makes the bucket by hand before the yes: it still counts.
@@ -349,6 +351,16 @@ it.each([true, false])("the page of the bucket says only what is true of it, the
     expect((await f.op("bot", "storage.create_bucket", {})).data).toMatchObject({ state: "already" });
   }),
 );
+
+it("the page of the bucket names its cost also before kitshn looked at Cloudflare", () =>
+  inside(true, async (f) => {
+    f.cloudflare.error = 503;
+    const { askId } = await f.op("bot", "storage.create_bucket", {});
+    const { decision } = (await f.view("owner", askId!))!;
+    const text = JSON.stringify(decision!.lines);
+    for (const part of ["kitshn cannot create the bucket yet", "Free each month"])
+      expect(text).toContain(part);
+  }));
 
 it("what is wrong with a domain comes first, in words of kitshn without quotation marks", () =>
   inside(true, async (f) => {
