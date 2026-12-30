@@ -512,8 +512,8 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     { repo: "example/shop", previewTrust: "strict", trustedActors: ["dana"] },
     [
       "Workflows of this repository can deploy the app: example/shop",
-      "Previews deploy without a question for: the owner of the repository",
-      "Previews also deploy without a question for: dana",
+      "May start previews of pull requests, and their builds on your machines: the owner of the repository",
+      "May also start previews and builds: dana",
     ],
   ],
   ["secrets.read", { key: "API_TOKEN" }, ["Reads the secret: API_TOKEN"]],

@@ -11,6 +11,7 @@ import {
   READS,
   checkK105,
   COMBINED_LIMIT,
+  type Graph,
   isActive,
   isMachineCard,
   KITSHN_ROOM_ID,
@@ -32,6 +33,8 @@ import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../db/identity-migrat
 import { migrateV3 } from "../db/schema.ts";
 import { addChange, deleteMeta, getMeta, identityEnabled, putMeta } from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
+import { sharesWithoutPerson } from "./approver-people.ts";
+import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
@@ -94,6 +97,7 @@ const BLOCKER_CODES = [
   "passkey-policy-unknown",
   "paused",
   "owner",
+  "approvers",
   "old-machines",
   "offline-machines",
 ] as const;
@@ -148,7 +152,16 @@ function localBlockers(source: IdentitySwitchSource, now: number): Blocker[] {
             message: "No person holds permanent control of kitshn without another approval.",
           } as const,
         ]),
+    ...approverBlockers(sql, now),
   ];
+}
+
+/** The shares whose requests nobody could answer once this is on. */
+export function approverBlockers(sql: SqlStorage, now: number): Blocker[] {
+  const shares = sharesWithoutPerson(loadGraph(sql), now);
+  if (shares.length === 0) return [];
+  const message = `No person can approve what these shares ask for: ${nameShares(sql, shares)}. With combined approvals an agent cannot approve. Name a person as the approver, or change the share.`;
+  return [{ code: "approvers", message }];
 }
 
 /** An older daemon loses its rules when the drain starts. An offline one may keep them until it reconnects. */
@@ -269,6 +282,15 @@ export const moveBlockers = (
   ...(policy === null ? [] : [policy]),
   ...machineBlockers(source, acceptOffline),
 ];
+/** Whoever may only ask for the start may not see the shares that stop it. */
+function notStarted(graph: Graph, reader: MemberId, blockers: readonly Blocker[]): PluginError {
+  const reads = holdsTopRoom(graph, reader, READ_MAP, Date.now());
+  const why = ({ code, message }: Blocker) =>
+    code === "approvers" && !reads
+      ? "No person can approve what some shares ask for. An owner reads which ones in Settings."
+      : message;
+  return new PluginError("refused", blockers.map(why).join(" "));
+}
 /** Starts it, in the transaction of the caller. */
 export function startNow(
   source: IdentitySwitchSource,
@@ -282,7 +304,7 @@ export function startNow(
   // The leases end after the commit, so the time of the request would end the wait too early.
   const now = Date.now();
   const blockers = moveBlockers(source, now, policy, acceptOffline);
-  if (blockers.length > 0) throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
+  if (blockers.length > 0) throw notStarted(loadGraph(sql), member, blockers);
   // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
   const alone = fresh && ![...loadGraph(sql).cards.values()].some(isMachineCard);
   const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
@@ -371,8 +393,8 @@ export const OFF_ENDS = [
 ];
 /** How many names stand in one line. */
 const NAMED = 10;
-/** The shares that give access only while it is on, by name. null: there are none. */
-export function namesOfShares(sql: SqlStorage): string | null {
+/** Shares by name, for whoever may read the status. */
+function nameShares(sql: SqlStorage, wires: readonly Wire[]): string {
   const graph = loadGraph(sql);
   const name = (wire: Wire) => {
     // Whoever reads the status may not read the address that a Member has as their name.
@@ -383,9 +405,14 @@ export function namesOfShares(sql: SqlStorage): string | null {
         : graph.cards.has(wire.targetId as CardId) && cardTitle(graph.cards.get(wire.targetId as CardId)!);
     return `${who} in ${at || wire.targetId}`;
   };
-  const shares = sharesToResume(sql).map(name).sort();
+  const shares = wires.map(name).sort();
   const more = shares.length > NAMED ? ` and ${shares.length - NAMED} more` : "";
-  return shares.length === 0 ? null : said`${shares.slice(0, NAMED)}`.text + more;
+  return said`${shares.slice(0, NAMED)}`.text + more;
+}
+/** The shares that give access only while it is on, by name. null: there are none. */
+export function namesOfShares(sql: SqlStorage): string | null {
+  const shares = sharesToResume(sql);
+  return shares.length === 0 ? null : nameShares(sql, shares);
 }
 /** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
 function whatEnds(sql: SqlStorage): string[] {
@@ -542,8 +569,9 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         // The start proves that the passkey login works for a person, before anything depends on it.
         personPasskey: ({ enabled }) => enabled,
         ready: async ({ enabled }, caller) => offOnPage(source.storage.sql, enabled, caller),
-        beforeAsk({ enabled, acceptOffline = [] }) {
-          const { cards } = loadGraph(source.storage.sql);
+        beforeAsk({ enabled, acceptOffline = [] }, memberId) {
+          const graph = loadGraph(source.storage.sql);
+          const { cards } = graph;
           const unknown = acceptOffline.filter((id) => {
             const card = cards.get(id as CardId);
             return card === undefined || !isMachineCard(card);
@@ -551,8 +579,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
           if (unknown.length > 0)
             throw new PluginError("invalid", said`There is no machine with this ID: ${unknown}`.text);
           const blockers = enabled ? localBlockers(source, Date.now()) : [];
-          if (blockers.length > 0)
-            throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
+          if (blockers.length > 0) throw notStarted(graph, memberId, blockers);
         },
         async run(context, { enabled, acceptOffline = [] }) {
           const { caller, now } = context;

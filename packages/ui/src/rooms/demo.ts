@@ -1617,7 +1617,7 @@ export function demoRoomsSource({
       record: (cardId, summary) =>
         void record({ ...snapshot }, { summary, memberName: "you", cards: [cardId] }, null),
     }),
-    async linkRepo(cardId, repo, trustedRefs = DEFAULT_DEPLOY_REFS) {
+    async linkRepo(cardId, repo, settings) {
       await wait();
       if (paused()) throw new Error("Kitshn is paused.");
       const cards = snapshot.graph.cards.map((each) =>
@@ -1629,7 +1629,14 @@ export function demoRoomsSource({
                 ...each.capabilities,
                 repo: {
                   version: 1,
-                  config: { repo, repoId: "101", trustedRefs: [...trustedRefs], previewTrust: "same-repo" },
+                  config: {
+                    trustedRefs: DEFAULT_DEPLOY_REFS,
+                    previewTrust: "same-repo",
+                    ...each.capabilities.repo?.config,
+                    ...settings,
+                    repo,
+                    repoId: "101",
+                  } as JsonObject,
                   grantedBy: null,
                 },
               },

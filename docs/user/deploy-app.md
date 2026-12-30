@@ -202,7 +202,7 @@ The setting needs a card that is linked to the repository, and the link needs th
 1. On the map, open a card, such as the one of the app, and choose **Add capability → GitHub repository**. kitshn then takes the default branch that the repository has at GitHub, also if it is `master` or has another name.
 2. In the row **Repository** you see **Branches and tags that deploy**. Choose **Change** and write one name on each line, such as `main`, `release/*` or `tag v*`.
 
-You need `control` of the card and of the top Room for both. The setting belongs to the repository: a change on one card also changes each other card that is linked to it, and the page of a request names them. The same holds for whose previews ask nobody. Cards that were linked before can say different things. Then they say so, and only what all of them allow counts until somebody saves the setting once. Undo cannot take a change back, so set the old value again. Whoever may not change the setting also cannot delete the last card that holds it. After a rename at GitHub everything stays, and the next change takes the new name.
+You need `control` of the card and of the top Room for both. The setting belongs to the repository: a change on one card also changes each other card that is linked to it, and the page of a request names them. The same holds for [who may start previews and builds](#choose-who-may-start-previews-and-builds). Cards that were linked before can say different things. Then they say so, and only what all of them allow counts until somebody saves the setting once. Undo cannot take a change back, so set the old value again. Whoever may not change the setting also cannot delete the last card that holds it. After a rename at GitHub everything stays, and the next change takes the new name.
 
 `kitshn show <card>` shows the value. The command line can change it too, with full Git names. It replaces the whole list:
 
@@ -215,6 +215,16 @@ The recipe can narrow this further: a push deploys an app only from its `branch`
 **A tag runs without the GitHub environment `prod`.** Only a run on the default branch gets it. So the reviewers that you set for `prod` are not asked before a tag deploys.
 
 **With `DEPLOY_REPOSITORIES`** the Worker names one branch for a repository, and the card shows it. Nothing deploys while the two name different branches. Change the card on the map, or the Worker secret in Cloudflare.
+
+### Choose who may start previews and builds
+
+Everybody who can push to the repository may start one, until you say something else. In the row **Repository** of the card, choose **Change** beside **Who may start previews and builds**. You need the same rights as for the branches, and each setting leaves the other one as it is.
+
+- **Only the owner** also takes the people that you name with their GitHub names, and whoever kitshn knows as an owner from its setup. Nobody else starts one, such as Dependabot, another bot or somebody else who can push. If an organization owns the repository, add your own name too. A bot cannot be named.
+- **Never these people** counts before everything else.
+- It counts for a [preview](#deploy-with-github-actions) of a pull request, and for [the builds of its commits](commit-builds.md) on your machines. For a build, whoever opened the pull request and whoever pushed to it both have to pass. A push to a branch without a pull request still builds.
+- The preview of anybody else waits until somebody allows its run in **Health**. Their build starts nothing, also no `fallback`, and puts no check of kitshn on the commit. If a branch requires that check, such a pull request cannot merge. The checks that GitHub runs itself do not change.
+- Somebody who passes can still have to say yes once for [the preview of a pull request](approval-details.md).
 
 ### Deploy one folder at a time
 
