@@ -81,7 +81,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "cf-app.teardown": REMOVE,
   "service.remove": REMOVE,
   "site.remove": REMOVE,
-  "localhost.stop": REMOVE,
+  "localhost.stop": ["take down", "took down"],
   restart: RESTART,
   "compose.restart": RESTART,
   rollback: ROLL_BACK,
@@ -297,6 +297,10 @@ export const opWords = (op: string): OpWords => {
   if (op.startsWith("action.")) return ACTION;
   return Object.entries(APP_RIGHTS).find(([right]) => op.startsWith(right))?.[1] ?? OTHER;
 };
+
+const SHIPS: ReadonlySet<OpWords> = new Set([DEPLOY, PREVIEW, REMOVE, RESTART, ROLL_BACK]);
+/** Whether it ships or removes an app. Its words say so, and each operation has some. */
+export const shipsApp = (op: string): boolean => op.startsWith("deploy.") || SHIPS.has(opWords(op));
 
 /** What came of a call, for whoever said yes to it: "Restarted Shop.". `job`: it goes on after the answer. */
 export function doneWords(op: string, name: string, job: boolean): string {

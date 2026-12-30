@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import {
   CARD_TAGS,
   INITIAL_VERIFICATION_AGE_MS,
@@ -1155,14 +1156,17 @@ const change = (row: ChangeRow): Change => ({ ...row, patch: parse(row.patch) })
 /** Returns the id of the new change. */
 export const addChange = (
   sql: SqlStorage,
-  value: Omit<Change, "id"> & { undoBlocked?: string | null },
+  value: Omit<Change, "id" | "summary"> & {
+    readonly summary: ChangeSummary;
+    readonly undoBlocked?: string | null;
+  },
 ): number => {
   const row = sql
     .exec<{ id: number }>(
       "INSERT INTO changes (at, member, summary, patch, undoes,undo_blocked) VALUES (?, ?, ?, ?, ?,?) RETURNING id",
       value.at,
       value.member,
-      value.summary,
+      typeof value.summary === "string" ? value.summary : value.summary.says,
       JSON.stringify(value.patch),
       value.undoes,
       value.undoBlocked ?? null,

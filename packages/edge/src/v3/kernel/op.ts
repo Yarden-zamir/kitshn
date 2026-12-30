@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
 import { operationSet } from "@kitshn/core/client";
@@ -1367,7 +1368,7 @@ async function lookFirst(
 const recordLook = (
   sql: SqlStorage,
   by: MemberId,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   stays = "Nothing takes back what somebody read.",
 ) => recordChange(sql, new Writer(sql), by, summary, now, null, stays);
@@ -1386,7 +1387,7 @@ function recordPause(
     // Several people have no ordinary request.
     const one = used && decodeSpec(used.spec).answer?.by;
     const approvers = one ? [one] : request ? whoApproved(sql, request) : [];
-    const summary = ["pause.set", mode, ...approvers].join(" ");
+    const summary: ChangeSummary = `pause.set ${[mode, ...approvers].join(" ")}`;
     recordChange(sql, new Writer(sql), by, summary, now, null, "Pause and Resume are no change of the map.");
   } catch (error) {
     console.error("v3 Pause not written to History", error);
@@ -2335,7 +2336,7 @@ async function run(
       // Only the try-out before somebody is asked has no request. `checkLook` lets nobody else come here.
       if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
       const endsAt = plugins.combined!()!.openLook(request);
-      const summary = `card.look ${call.input.cardId} ${endsAt}`;
+      const summary: ChangeSummary = `card.look ${call.input.cardId} ${endsAt}`;
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
     const mode = pauseModeOf(sql);
@@ -7373,7 +7374,7 @@ export function commit(
   writer: Writer,
   /** A Member alone stands behind it with what they hold and no passkey. Only what `OWN_RULES` names has another rule. */
   by: MemberId | ChangedBy,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   undoes: number | null,
   undoBlocked: string | null = null,
@@ -7413,7 +7414,7 @@ function endAppsOfMovedLogins(sql: SqlStorage, writer: Writer, caller: MemberId,
     endRequestsOf(sql, entry.id);
     for (const app of appsOf(sql, entry.id as MemberId)) {
       const rows = new Writer(sql);
-      const done = (summary: string) => commit(sql, rows, caller, summary, now, null);
+      const done = (summary: ChangeSummary) => commit(sql, rows, caller, summary, now, null);
       deleteMemberRows(sql, rows, loadGraph(sql), app as MemberId, now, done);
     }
   }
@@ -7423,7 +7424,7 @@ function recordChange(
   sql: SqlStorage,
   writer: Writer,
   caller: MemberId,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   undoes: number | null,
   undoBlocked: string | null,
@@ -7744,7 +7745,7 @@ function writeMetadata(
   sql: SqlStorage,
   writer: Writer,
   call: Extract<LocalCall, { op: "card.set_data" | "card.set_tags" | "room.rename" }>,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
 ) {
   checkMetadata(sql, call);
   switch (call.op) {
@@ -7793,7 +7794,7 @@ function execute(
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
-  const done = (summary: string) => {
+  const done = (summary: ChangeSummary) => {
     if (!writer.patch.length) return NO_CHANGE;
     if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
     const gives = call.op === "wire.set" || call.op === "wire.share" ? call.op : givers;
@@ -8178,7 +8179,7 @@ function memberSet(
   graph: Graph,
   input: OpInput<"member.set">,
   now: number,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
   /** The caller may read that somebody has this address. */
   tellsTaken: boolean,
 ): OpOutput<"member.set"> {
@@ -8339,7 +8340,7 @@ export function deleteMemberRows(
   graph: Graph,
   memberId: MemberId,
   now: number,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
 ): OpOutput<"member.delete"> {
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);
