@@ -1341,9 +1341,9 @@ export const rightWords = (graph: Graph, need: Requirement) =>
     ? `control ${label(graph, need)}`
     : `${wantWords(need.op, { kind: need.targetKind })} ${label(graph, need)}`;
 const needWords = (graph: Graph, need: Requirement) =>
-  need.op === null
+  (need.op === null
     ? `Needs ${need.level} on ${label(graph, need)}.`
-    : `Needs the right to ${rightWords(graph, need)}.`;
+    : `Needs the right to ${rightWords(graph, need)}.`) + (need.why === undefined ? "" : ` ${need.why}`);
 type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "self" | "endsAt"> & {
   readonly id?: WireId;
   readonly source?: Grant["source"];

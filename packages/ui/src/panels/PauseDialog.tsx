@@ -1,5 +1,6 @@
 // The Big Red Button (K-1504): Pause stops changes and new requests, Lockdown also closes public cards behind Access, and
 // Resume opens again. The banner says which mode holds for as long as it holds.
+import { ASKED } from "../lib/op.ts";
 import type { OpInput, OpResult, PauseMode } from "@kitshn/core/client";
 import { useState, useEffect } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -171,7 +172,7 @@ export function PauseDialog({
     if ("askId" in result) {
       setSent({
         status: "failed",
-        message: "This waits for approvals. After them, select it here again.",
+        message: `${ASKED} After it, select it here again.`,
       });
       return;
     }

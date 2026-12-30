@@ -512,7 +512,16 @@ export function byName(client: OpClient, card?: string, stores: readonly string[
  * token, so a run dials the relay with the OIDC token of the same `--server` origin that its ops use (K-811, K-1209).
  */
 export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
-  return (await availableSessionRoute(remote)) ?? fail(sessionLoginMessage(remote.client.server));
+  return (await availableSessionRoute(remote)) ?? noSession(remote);
+}
+
+/** Another login helps only somebody who sees a machine. */
+async function noSession(remote: Remote): Promise<never> {
+  return fail(
+    sessionHosts(await readState(remote.client)).length > 0
+      ? sessionLoginMessage(remote.client.server)
+      : "This needs a machine, and you reach none that can take it. kitshn ls shows what you reach. Once there is one, run kitshn login again.",
+  );
 }
 
 export async function availableSessionRoute(remote: Remote): Promise<SessionRoute | null> {
@@ -1078,8 +1087,7 @@ export async function doAction(
   const route = session ? await availableSessionRoute(remote) : null;
   // kitshn itself calls the address of an `http` Action, so that one needs no login for a machine.
   const here = session && route === null;
-  if (here && !(await runsWithoutMachine(remote.client, cardId, action)))
-    return fail(sessionLoginMessage(remote.client.server));
+  if (here && !(await runsWithoutMachine(remote.client, cardId, action))) return noSession(remote);
   const { input, key, file } = await runInput(here ? { ...flags, json: true, timeoutMs: null } : flags);
   const data = await callData(remote.client, name, { cardId, params, ...input });
   return finishRun(remote, name, cardId, data, key, route, flags, file);
