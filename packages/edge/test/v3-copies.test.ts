@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID, REQUEST_HEADER } from "@kitshn/core";
 import type { WireRequirement } from "@kitshn/core/client";
