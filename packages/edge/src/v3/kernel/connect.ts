@@ -34,7 +34,7 @@ import {
   stoppedActions,
   type Actions,
 } from "./schedules.ts";
-import { SERVICE_WORKS, type StartRow } from "./starts.ts";
+import { SERVICE_WORKS, startOnce, type StartRow } from "./starts.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import {
@@ -2987,6 +2987,15 @@ export class ConnectBridge {
       this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, sets, events);
       return { actions: sets !== null, functions: events.length > 0 };
     };
+    /** Whether this start rests on a yes for one deploy. Then it throws while another one works. */
+    const startsOnce = (memberId: MemberId): boolean => {
+      const { sql } = this.ctx.storage;
+      const now = Date.now();
+      if (plugin.external || !withoutButtons(loadGraph(sql), memberId, cardId, now)) return false;
+      if (this.applying.has(cardId)) throw new PluginError("refused", SERVICE_WORKS);
+      startOnce(sql, cardId, memberId, now);
+      return true;
+    };
     /** Tells the caller that `actions.configure` has nothing left to do. */
     const says = (answer: unknown, brings: ReturnType<typeof bring>) => {
       if (!isRecord(answer)) return answer;
@@ -3201,8 +3210,9 @@ export class ConnectBridge {
                 return { ...(opened as object), endsAt: approved.until };
               }
               const start = crypto.randomUUID();
+              const once = name === SERVICE_APPLY_OP && startsOnce(memberId);
               const brings = bring(context.caller, start);
-              if (brings) this.applying.add(cardId);
+              if (brings || once) this.applying.add(cardId);
               const done = await this.call(placeId, {
                 ...message(memberId),
                 // An ordinary share opens a local port with no end.
@@ -3224,7 +3234,7 @@ export class ConnectBridge {
                     error.message += ` Its ${[...(brings.actions ? ["Actions"] : []), ...(brings.functions ? ["functions"] : [])].join(" and ")} are not set up. Deploy it again for that.`;
                   throw error;
                 })
-                .finally(() => void (brings && this.applying.delete(cardId)));
+                .finally(() => void ((brings || once) && this.applying.delete(cardId)));
               if (brings) {
                 this.config.brings!.land(start);
                 return says(done, brings);
@@ -3278,6 +3288,7 @@ export class ConnectBridge {
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
                     // As `deploy.start` does: the bundle carries no addresses, so the card takes them with the Pass.
                     withPass: (job) => {
+                      if (name === SERVICE_PUBLISH_OP) startsOnce(context.caller.memberId);
                       takeAddresses(context.caller.memberId);
                       brings = bring(context.caller, job);
                     },

@@ -17,6 +17,7 @@ import {
   machineLeaf,
   resolveRunOnRef,
 } from "@kitshn/core";
+import { createHash } from "node:crypto";
 import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
 import { joinedMachine } from "./gateway-routes.ts";
@@ -212,6 +213,24 @@ export function deriveAppCardId(repoId: string, repo: string, key = "app"): Card
   const hashed = key === "app" ? "prod" : `${key}/prod`;
   const resourceId = full.length <= 56 ? full : `app-${slug}-${repoId}-${fnv1a(hashed)}`;
   return resourceId as CardId;
+}
+
+/**
+ * The ID of the card that a computer makes. The same call gets the same one, so it finds its own request again after a
+ * lost answer. `taken`: a card with this ID is there, and nothing says that it is this app, so it is never that card.
+ */
+export function claimedCardId(
+  of: { readonly caller: MemberId; readonly claim: string; readonly name: string; readonly key: string },
+  taken: (id: CardId) => boolean,
+): CardId {
+  const slug = cleanSlug(of.name.split("/")[1] ?? of.name).slice(0, 20) || "app";
+  for (let n = 0; ; n++) {
+    const digest = createHash("sha256")
+      .update(JSON.stringify([of.caller, of.claim, of.key, n]))
+      .digest("hex");
+    const id = `app-${slug}-${digest.slice(0, 16)}` as CardId;
+    if (!taken(id)) return id;
+  }
 }
 
 /** The names of the apps that this repository has here, by its GitHub number. */

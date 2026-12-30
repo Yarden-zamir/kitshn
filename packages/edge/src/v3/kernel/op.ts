@@ -5753,11 +5753,11 @@ function planOrganization(sql: SqlStorage, input: OpInput<"organize.createRoomAn
   return organizeBinding(graph, organizeEffects(graph, input, now));
 }
 
-/** Events, the next deploy and the page of a request all trust these two to say whose app a card is. */
+/** Events, the next deploy and the page of a request all trust these to say whose app a card is. */
 function keepsDeployer(capability: string, before: JsonObject | null, after: JsonObject) {
   if (capability !== "workload" && externalPluginOf(capability) === null) return;
-  if (["repoId", "appKey"].some((field) => (before?.[field] ?? null) !== (after[field] ?? null)))
-    throw new OpFailure("refused", "Only a deploy sets or changes repoId and appKey.");
+  if (["repoId", "appKey", "claim"].some((field) => (before?.[field] ?? null) !== (after[field] ?? null)))
+    throw new OpFailure("refused", "Only a deploy sets or changes repoId, appKey and claim.");
 }
 
 /** The input of these ops cannot name combined requirements, so an edit here would drop them unseen. */

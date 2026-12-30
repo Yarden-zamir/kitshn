@@ -1,7 +1,7 @@
 // Every word that Tab writes works on Enter. This walks each place of the registry that takes the name of a card, a
 // machine, a store, a Room or a Member: it takes the word that Tab offers there, runs the line, and wants the id to
 // reach kitshn. A new place fails until a line stands for it here.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -103,6 +103,8 @@ const LINES: Readonly<Record<string, string>> = {
   "ready wire.set 1": `ready wire.set x7fk2p @ ${GRANT}`,
   "ready wire.set --approver": `ready wire.set x7fk2p m-0 ${GRANT} --approver @`,
   "apply --machine": "apply --machine @",
+  "deploy --room": "deploy --room @",
+  "deploy --to": "deploy --to @",
   "redeploy 0": "redeploy @",
   "rollback 0": "rollback @",
   "restart 0": "restart @",
@@ -244,6 +246,7 @@ const cli = async (words: readonly string[]) => {
       KITSHN_TOKEN: "id:secret",
       XDG_CACHE_HOME: join(dir, "cache"),
       XDG_CONFIG_HOME: dir,
+      XDG_STATE_HOME: join(dir, "state"),
       PATH: process.env["PATH"],
     },
     cwd: dir,
@@ -283,6 +286,14 @@ it.each([
       join(dir, "kitshn.recipe.ts"),
       'import { defineApps, service } from "kitshn";\nexport default defineApps({ sync: service({ command: ["x"] }) });\n',
     );
+  if (line.startsWith("deploy")) {
+    writeFileSync(
+      join(dir, "kitshn.recipe.ts"),
+      'import { defineApps, site } from "kitshn";\nexport default defineApps({ page: site({ output: "dist" }) });\n',
+    );
+    mkdirSync(join(dir, "dist"));
+    writeFileSync(join(dir, "dist", "index.html"), "<p>hello</p>");
+  }
   const tab = await cli([
     "__complete",
     "--shell",
