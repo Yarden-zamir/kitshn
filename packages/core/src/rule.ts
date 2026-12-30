@@ -254,11 +254,14 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
       },
       now,
     );
-    // A share that waits for the passkey of the caller gives nothing yet.
+    // A share that waits for the passkey of the caller gives nothing yet. One that needs two people gives nothing here
+    // either: whoever reads `approvers` asks one of them, and only combined approvals ask both.
     const paths =
       found.verdict === "refuse"
         ? []
-        : found.alternatives[0]!.filter((path) => path.pending.every((row) => row.kind === "approval"));
+        : found.alternatives[0]!.filter(
+            ({ pending }) => pending.length < 2 && pending.every((row) => row.kind === "approval"),
+          );
     if (paths.some((path) => path.pending.length === 0)) continue;
     // The person at the page comes first: they are there, and nobody has to wait.
     const asksPage = policy.pageAsks(caller, requirement, now, verified);
@@ -272,7 +275,11 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
       continue;
     }
     const approvers = [
-      ...new Set(paths.flatMap((path) => path.pending.flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])))),
+      ...new Set(
+        paths.flatMap((path) =>
+          path.pending.flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])),
+        ),
+      ),
     ];
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else

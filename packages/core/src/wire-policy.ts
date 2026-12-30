@@ -9,6 +9,7 @@ import {
   type Graph,
   canUsePasskey,
   getLeaf,
+  leavesOf,
   principalOf,
   type GraphInput,
   type MemberId,
@@ -117,7 +118,10 @@ export function buildWirePolicy(
 /** The one rule on a graph that is there already. `conditions` has each Wire of the graph. */
 export function policyOn(
   graph: Graph,
-  conditions: { get(id: WireId): readonly WireRequirement[] | undefined; values(): Iterable<readonly WireRequirement[]> },
+  conditions: {
+    get(id: WireId): readonly WireRequirement[] | undefined;
+    values(): Iterable<readonly WireRequirement[]>;
+  },
   settings: VerificationSettings,
 ) {
   for (const rows of conditions.values())
@@ -135,6 +139,17 @@ export function policyOn(
       : [];
   const verifiedBy = (leaf: MemberId, row: VerificationRow, proof: PolicyCall["verified"]) =>
     capable(leaf, row).some((method) => proof(leaf, row, method));
+  /** What a request of each Wire waits for, in one order. A map answers thousands of calls, so each Wire is read once. */
+  const waitsFor = new Map<WireId, readonly RequestRow[]>();
+  const rowsOf = (id: WireId) => {
+    const known =
+      waitsFor.get(id) ?? unionRequirements(conditions.get(id)!.filter((row) => row.kind !== "page"));
+    waitsFor.set(id, known);
+    return known;
+  };
+  /** The rows of one share are in order already. */
+  const union = (lists: readonly (readonly RequestRow[])[]) =>
+    lists.length === 1 ? lists[0]! : unionRequirements(lists.flat());
   const asksPage = (id: WireId) => conditions.get(id)!.some((row) => row.kind === "page");
   const viable = (leaf: MemberId, id: WireId, proof: PolicyCall["verified"] = () => true) =>
     conditions.get(id)!.every((row) => row.kind === "verification" && verifiedBy(leaf, row, proof));
@@ -168,7 +183,7 @@ export function policyOn(
       for (const wireId of ids) {
         // The person at the page says yes there, and no page waits with a request (`PageOfCall`).
         if (asksPage(wireId)) continue;
-        const rows = unionRequirements(conditions.get(wireId)!.filter((row) => row.kind !== "page"));
+        const rows = rowsOf(wireId);
         if (call.alone && ordinaryConditions({ requirements: rows }, settings.defaultAgeMs)?.asks !== null)
           continue;
         const pending: RequestRow[] = [];
@@ -186,6 +201,7 @@ export function policyOn(
         }
         if (available) choices.push({ wireId, rows, pending });
       }
+      if (call.named) return choices;
       const targets = [...ids].map((id) => targetKey(graph.wires.get(id)!));
       const near = ({ wireId }: WirePath) => targets.indexOf(targetKey(graph.wires.get(wireId)!));
       return choices.sort(
@@ -237,7 +253,7 @@ export function policyOn(
     const independent = (leaf: MemberId) => principal(leaf) !== callerPrincipal;
     /** `first`: the position of the need of the first path. */
     function decide(selected: WirePath[], partial = false, first = 0) {
-      const rows = unionRequirements(selected.flatMap((path) => path.rows));
+      const rows = union(selected.map((path) => path.rows));
       const approvals = rows.filter((row) => row.kind === "approval");
       const singleApproval = rows.length === 1 && approvals.length === 1;
       if (!partial && call.answerGrants?.length && (!singleApproval || answers.size !== 1)) return null;
@@ -248,10 +264,14 @@ export function policyOn(
         const needs = selected.flatMap(({ rows }, i) =>
           rows.some((row) => row.kind === "approval" && row.memberId === memberId) ? [first + i] : [],
         );
-        const members = answers.has(memberId) ? [answers.get(memberId)!] : approvers;
+        const members = call.named
+          ? [...leavesOf(graph, memberId)]
+          : answers.has(memberId)
+            ? [answers.get(memberId)!]
+            : approvers;
         return members.filter(
           (leaf) =>
-            leaf !== EVERYONE_MEMBER_ID &&
+            (call.named || leaf !== EVERYONE_MEMBER_ID) &&
             isApprover(graph, leaf, memberId, asker, self, call.gains) &&
             canAnswer(leaf, needs),
         );
@@ -259,7 +279,7 @@ export function policyOn(
       const choices = options.map((list) => [...new Set(list.map(principal))]);
       if (!distinctAssignment(choices)) return null;
       if (partial) return true;
-      const pending = unionRequirements(selected.flatMap((path) => path.pending));
+      const pending = union(selected.map((path) => path.pending));
       const eligible = new Map<MemberId, MemberId[]>();
       const deniers = new Map<MemberId, MemberId[]>();
       approvals.forEach(({ memberId }, i) => {
@@ -378,7 +398,10 @@ export function policyOn(
           asksPage(source.wireId) &&
           conditions
             .get(source.wireId)!
-            .every((row) => row.kind === "page" || (row.kind === "verification" && verifiedBy(caller, row, verified))),
+            .every(
+              (row) =>
+                row.kind === "page" || (row.kind === "verification" && verifiedBy(caller, row, verified)),
+            ),
       );
   return { evaluate, holds, pageAsks, checkK105: (now: number) => checkK105(graph, now, viable) };
 }
