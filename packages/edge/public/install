@@ -1215,8 +1215,7 @@ else
 fi
 
 if [ "$provider_added" = true ]; then IDPS=$(providers); fi
-LOGIN_IDS=$(printf '%s' "$IDPS" | jq -ce 'select(any(.[]; .type == "onetimepin")) |
-  map(select(.type != "google" and .type != "google-apps") | .id)') || die "Cannot confirm PIN login. Check Access and rerun setup."
+LOGIN_IDS=$(printf '%s' "$IDPS" | jq -ce 'select(any(.[]; .type == "onetimepin")) | map(.id)') || die "Cannot confirm PIN login. Check Access and rerun setup."
 
 say "4. Passkeys (K-103) and seat expiration (K-111)"
 # The API refuses its own empty service_token_inactivity block in a PUT, so the script drops it.

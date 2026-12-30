@@ -76,12 +76,15 @@ import {
   type ImportStatus,
   type ReviewSource,
 } from "./return.ts";
-import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
+import { ADD_OP, InfrastructureManager, runtimeZones, within as inDomain } from "./infrastructure.ts";
+import { dueDefaultShares } from "./default-shares.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import { forgetPublished } from "./site-file.ts";
 import type { CheckSiteFiles } from "./workload-placement.ts";
 import {
+  HOSTNAME,
+  jobExecution,
   type RecipeEvents,
   EVERYONE_MEMBER_ID,
   type KeyRef,
@@ -268,7 +271,7 @@ import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
-import { isStatsOp, seesCard } from "./stats.ts";
+import { isStatsOp, seesCard, withoutAdvice } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { standingName, EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
@@ -463,10 +466,11 @@ import {
   runWebhook,
   approvedActions,
   scheduleViews,
+  tellOnce,
   syncBackupSchedule,
   syncSchedules,
   type Actions,
-  type HealthChange,
+  type HealthStep,
   type ScheduleDeps,
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
@@ -598,6 +602,7 @@ import {
   VAPID_META_KEY,
   MAX_ISSUE_PUSH_TARGETS,
   actionFailingPush,
+  failureTells,
   askPushes,
   deliveryPush,
   devicesOf,
@@ -618,7 +623,7 @@ import {
   reminders,
   type PushBatch,
 } from "./parity.ts";
-import { Quiet, nextQuietEnd, ringing } from "./quiet.ts";
+import { Quiet, nextQuietEnd, quietHours, ringing } from "./quiet.ts";
 import {
   pushTopic,
   sendPush,
@@ -1210,6 +1215,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
+  /** The publishing domains and the Site storage (infrastructure.ts). */
+  private readonly infrastructure = new InfrastructureManager({
+    storage: this.ctx.storage,
+    installation: () => {
+      const installation = this.installation();
+      if (!installation) return null;
+      const included = this.addedZones().flatMap(({ name }) => (isIncluded(name) ? [name] : []));
+      return {
+        ...installation,
+        installed: [...installation.installed, ...included],
+        enabled: this.cloudflare() !== null,
+      };
+    },
+    changed: () => {
+      this.cachedZones = undefined;
+      this.cloudflareOnce = undefined;
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.pushGrants();
+      this.ctx.waitUntil(this.scheduleAlarm(Date.now()));
+    },
+  });
   /** A message to every owner about what somebody did. No mute stops it (`ownersPush`). */
   private tellOwners(memberId: MemberId, did: string): void {
     this.pushLater("a message to the owners", async () => {
@@ -1218,7 +1244,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await this.deliverPush(targets, message, { urgency: "high", event: message.id });
     });
   }
-  private readonly infrastructure = new InfrastructureManager();
   /** The copies of the installation itself (copies.ts). */
   protected readonly copies = new Copies({
     sql: () => this.ctx.storage.sql,
@@ -1409,6 +1434,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.returned = returned?.resumedAt === null ? returned : null;
           this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
+          dueDefaultShares(ctx.storage, Date.now());
           this.turnedOff = this.offAsked();
         }),
       0,
@@ -1724,28 +1750,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The end of an `action` Job writes the health of its Action (`recordHealth`) when the Action has a schedule row, and
-   * announces a change: `action.failed` with a push to the Member who defined the Actions, or `action.recovered`. A
-   * canceled Job tells nothing about health. Answers whether the failure push of the Job stays quiet: an `http` Action
-   * with a row pushes only when it starts failing, so one network blip pushes nothing. It never throws.
+   * announces what it changed. A canceled Job tells nothing about health. Answers how it was started when the
+   * Job itself pushes no failure, because people hear of the Action instead (`pushFailingAction`). That also holds for
+   * an `http` one that somebody started, so one network blip pushes nothing. It never throws.
    */
-  private actionJobEnded(jobId: string): boolean {
+  private actionJobEnded(jobId: string, givenUp = false): "by-hand" | "by-itself" | null {
     try {
       const sql = this.ctx.storage.sql;
       const job = store.getJob(sql, jobId);
       if (job === null || job.kind !== "action" || job.cardId === null || job.state === "canceled")
-        return false;
+        return null;
       if (typeof job.progress !== "object" || job.progress === null || Array.isArray(job.progress))
-        return false;
+        return null;
       const progress = job.progress as Readonly<Record<string, store.Json>>;
       const actionName = progress["action"];
-      // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
-      if (typeof actionName !== "string" || progress["health"] === true) return false;
+      if (typeof actionName !== "string") return null;
       const graph = unattendedGraph(sql);
       const card = graph.cards.get(job.cardId as CardId);
       const action = card === undefined ? undefined : actionsOf(card)[actionName];
       if (card === undefined || action === undefined || !hasScheduleRow(sql, card.id, actionName))
-        return false;
+        return null;
       const kind = actionKindOf(action);
+      const byHand = jobExecution(job).origin === "request";
+      const told = !byHand ? "by-itself" : kind === "http" ? "by-hand" : null;
+      // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
+      if (progress["health"] === true) return told;
       const passed = job.state === "succeeded";
       const authError = progress["authError"] === true;
       const httpError = progress["error"];
@@ -1760,35 +1789,39 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             : typeof job.exitCode === "number"
               ? `The command ended with exit code ${job.exitCode}.`
               : "The Job did not start.";
-      const change = recordHealth(sql, {
+      const step = recordHealth(sql, {
         cardId: card.id,
         actionName,
+        kind,
+        byHand,
         passed,
         authError,
         error,
-        at: job.endedAt ?? Date.now(),
+        // Nobody knows when it ended, so a run that came after it says more.
+        at: givenUp ? job.createdAt : (job.endedAt ?? Date.now()),
       });
       store.putJob(sql, { ...job, progress: { ...progress, health: true } });
       const cause = store.getJobCause(sql, job.id);
-      if (change !== null)
-        this.announceActionHealth(card, actionName, action, change, authError, job.id, cause);
-      return kind === "http";
+      this.announceActionHealth(card, actionName, action, step, authError, job.id, cause);
+      return told;
     } catch (healthError) {
       console.error(`v3 health of the Action of job ${jobId} not written`, healthError);
-      return false;
+      return null;
     }
   }
 
-  /** Publishes `action.failed` (with an owner push) or `action.recovered` for one health change. */
+  /** Publishes `action.failed` or `action.recovered` for a change of the health, and tells people when it `rings`. */
   private announceActionHealth(
     card: Card,
     actionName: string,
     action: Actions[string],
-    change: NonNullable<HealthChange>,
+    { change, rings }: HealthStep,
     authError: boolean,
     jobId: string | null,
     cause: store.JobCause | null,
   ): void {
+    if (rings) this.pushFailingAction(card, actionName, action);
+    if (change === null) return;
     const sql = this.ctx.storage.sql;
     const kind = actionKindOf(action);
     const job = jobId === null ? null : store.getJob(sql, jobId);
@@ -1808,24 +1841,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         cause,
         origin,
       );
-      const owner = action.grantedBy as MemberId | undefined;
-      if (owner !== undefined)
-        this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
-          const batch = actionFailingPush(
-            sql,
-            pushGraph(sql),
-            card,
-            action.title,
-            owner,
-            actionName,
-            Date.now(),
-          );
-          if (batch !== null)
-            await this.sendRinging((quiet, now) =>
-              ringing(batch, now, (viewer) => quiet.happened({ viewer, about: batch.message.tag })),
-            );
-        });
-    } else if (change.kind === "recovered")
+    } else
       this.publishKernelEvent(
         "action.recovered",
         card.id,
@@ -1835,6 +1851,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         origin,
       );
     this.publish([{ event: { type: "card.alerts", cardId: card.id }, to: { card: card.id } }]);
+  }
+
+  /** Tells whoever controls the card that one of its Actions fails: once, or each time if they chose that in Settings. */
+  private pushFailingAction(card: Card, actionName: string, action: Actions[string]): void {
+    const sql = this.ctx.storage.sql;
+    this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
+      const batch = actionFailingPush(sql, pushGraph(sql), card, actionName, action, Date.now());
+      if (batch === null) return;
+      const who = [...new Set(batch.targets.map(({ viewer }) => viewer))];
+      // Whoever chose "Each time" hears of each failing run, so nobody has to remember that they heard.
+      const each = who.filter((viewer) => quietHours(sql, viewer) === 0);
+      const once = who.filter((viewer) => !each.includes(viewer));
+      const fresh = new Set([...each, ...tellOnce(sql, card.id, actionName, action, once)]);
+      const targets = batch.targets.filter(({ viewer }) => fresh.has(viewer));
+      if (targets.length > 0)
+        await this.sendRinging((quiet, now) =>
+          ringing({ ...batch, targets }, now, (viewer) =>
+            quiet.happened({ viewer, about: batch.message.tag }),
+          ),
+        );
+    });
   }
 
   /** Marks any `place-edge` action Job stuck in `running` after a Durable Object restart (older than 60 s) as `lost`. */
@@ -2149,7 +2186,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     readonly cause: store.JobCause | null;
   }): void {
     const sql = this.ctx.storage.sql;
-    store.putMeta(sql, store.STORES_REVISION_KEY, crypto.randomUUID());
+    store.valueWritten(sql, change.storeId);
     this.publish([
       {
         event: { type: "card.alerts", cardId: change.storeId },
@@ -3013,7 +3050,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** `edge`: kitshn serves it itself, not a machine or a Worker of its own. */
-  private validateCardHostname(host: string, managed: boolean, retainedSite = false, edge = true): void {
+  private validateCardHostname(
+    host: string,
+    managed: boolean,
+    retainedSite = false,
+    edge = true,
+    /** Domains that this call adds itself. */
+    adds: readonly string[] = [],
+  ): void {
     const cf = this.cloudflare();
     // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
     if (isSessionHost(host))
@@ -3032,8 +3076,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(connect?.extraZones ?? []),
       ...this.addedZones().map((z) => z.name),
     ];
-    if (managed && !extraZoneNames.length && (cf?.zoneId === "" || zone === ""))
-      throw new PluginError("refused", "Add a DNS zone before publishing a hostname.");
+    if (managed && adds.some((name) => inDomain(host, name))) return;
+    const known = [...extraZoneNames, ...(zone ? [zone.toLowerCase()] : [])];
+    const manages = known.length > 0 || cf?.zoneId === "" || zone === "";
+    if (managed && manages && HOSTNAME.test(host) && !known.some((name) => inDomain(host, name)))
+      throw this.unknownDomain(host);
     if (managed && (zone || extraZoneNames.length) && !(retainedSite && host === zone?.toLowerCase())) {
       const problem = tunnelHostProblem(host, zone || null, reserved, extraZoneNames);
       if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
@@ -3041,6 +3088,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!managed || !isIncluded(host)) return;
     const refusal = includedRefusal(host, edge) ?? (this.takenNames.has(host) ? ADDRESS_IN_USE : null);
     if (refusal !== null) throw new PluginError("refused", refusal);
+  }
+
+  /**
+   * An address in a domain that its caller may not use. It says the same whether kitshn has the domain or not, because only
+   * whoever may list them learns that. Whoever may add domains just makes the call that it names.
+   */
+  private unknownDomain(host: string, mayAdd = false): PluginError {
+    const what = mayAdd
+      ? `kitshn does not have the domain of ${host} yet.`
+      : `You may not use the domain of ${host} here yet.`;
+    const next = mayAdd ? "Add it with domains.add." : "Ask for it with domains.add.";
+    return new PluginError("refused", `${what} ${next}`, undefined, {
+      what,
+      where: `https://${this.deployment()?.host ?? "kitshn.com"}/`,
+      next: mayAdd
+        ? "After that, make the same call again."
+        : "Once you may use the domain, make the same call again.",
+      call: { op: ADD_OP, input: { hostname: host } },
+    });
   }
 
   /** The included domain, when pages of this kitshn can live there. */
@@ -3087,6 +3153,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     viewer: MemberId | undefined = claimant?.memberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
     edge?: boolean,
+    adds?: readonly string[],
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
@@ -3100,7 +3167,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, !external, retained.includes(host), page);
+      this.validateCardHostname(host, !external, retained.includes(host), page, adds);
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
@@ -3109,7 +3176,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };
     const { memberId, passkey, op, now } = claimant;
     const refused = zoneClaimRefusal(graph, claimed, [{ memberId, passkey }], claim, op, now);
-    if (refused !== null) throw new PluginError("refused", `Refused: ${refused}.`);
+    if (refused === null) return;
+    const held = new Set([...claimed].filter(([, holder]) => holder === cardId).map(([host]) => host));
+    throw this.unknownDomain(hostnames.map((raw) => raw.toLowerCase()).find((host) => !held.has(host)) ?? "");
   }
 
   /** The GitHub App of this kitshn, or null. */
@@ -4048,8 +4117,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge, adds) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge, adds),
+      domains: this.infrastructure,
+      unknownDomain: (host) => this.unknownDomain(host),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -4132,7 +4203,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       graph: () => loadGraph(sql),
       reservedTargets: () => this.reservedTargets(),
       configure: (cardId, configured, memberId) => this.configureActions(cardId, configured, memberId),
-      schedules: (cardId) => scheduleViews(sql, cardId),
+      schedules: (cardId, viewer) =>
+        scheduleViews(sql, cardId, () => failureTells(sql, pushGraph(sql), cardId, viewer, Date.now())),
       seen: (memberId) => seenMembers(sql, memberId, Date.now()),
       webhookToken: (cardId, actionName, grantedBy, nonce) =>
         this.webhookToken(cardId, actionName, grantedBy, nonce),
@@ -4165,6 +4237,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       clipboard,
       actions,
       this.copies.plugin(() => reviewReturn(this.reviewSource())),
+      this.infrastructure.domains(),
+      this.infrastructure.siteStorage(),
     ];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
@@ -5552,8 +5626,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish: (events) => this.publish(events),
       holds: () => this.requestHolds(),
       dailyBackups: this.backups() === null ? null : (now) => this.dailyBackups(now),
-      onHealthChange: (card, actionName, action, change, authError) =>
-        this.announceActionHealth(card, actionName, action, change, authError, null, null),
+      onHealth: (card, actionName, action, step, authError) =>
+        this.announceActionHealth(card, actionName, action, step, authError, null, null),
     };
   }
 
@@ -6599,10 +6673,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         : publicOp
           ? "/op/" + url.pathname.slice(PUBLIC_OP_PREFIX.length)
           : url.pathname;
-    const protectedInfrastructure = url.pathname === "/op/passkey/infrastructure";
-    const infrastructureRead =
-      url.pathname === "/op/infrastructure" || (protectedInfrastructure && request.method === "GET");
-    const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const joinToken = isJoinTokenPath(path);
     const takeover = takeoverHost(path);
@@ -6723,8 +6793,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       !!mapRuntime ||
       checkIds !== undefined ||
       identityDispatch ||
-      infrastructureRead ||
-      infrastructureWrite ||
       passive ||
       incomplete ||
       (path === "/mcp" && tool === null);
@@ -6736,10 +6804,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.freshOwner();
       }
     }
-    // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
-    // only hands over the token, which is checked at each use.
+    // The CLI page only hands over the token, which is checked at each use.
     let unchecked = false;
-    if (forwarded.value.passkey && !protectedInfrastructure && !isPasskeyCliPath(path)) {
+    if (forwarded.value.passkey && !isPasskeyCliPath(path)) {
       const refusal = await this.passkeyRefusal(
         forwarded.value,
         tool?.name ?? opName,
@@ -6760,8 +6827,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         !postOp ||
         url.pathname !== "/op/" + opName ||
         joinToken ||
-        infrastructureRead ||
-        infrastructureWrite ||
         forwardedCaller.verifier !== "person" ||
         forwardedCaller.preview ||
         forwardedCaller.passkey ||
@@ -6886,44 +6951,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         old.headers.set("Kitshn-Identity", "on");
         return old;
       }
-    }
-    if (infrastructureRead || infrastructureWrite) {
-      if (
-        forwardedCaller.verifier !== "person" ||
-        request.method !== (infrastructureRead ? "GET" : "POST") ||
-        passive ||
-        incomplete ||
-        (protectedInfrastructure && !forwardedCaller.passkey)
-      )
-        return error(403, "refused", "Open Infrastructure as the owner.");
-      const member = findLeaf(graph, "person", forwardedCaller.externalId);
-      const installation = this.installation();
-      if (!member || !installation) return error(403, "refused", "Open Infrastructure as the owner.");
-      return this.infrastructure.serve(
-        this.ctx.storage,
-        {
-          ...installation,
-          installed: [
-            ...installation.installed,
-            ...this.addedZones().flatMap(({ name }) => (isIncluded(name) ? [name] : [])),
-          ],
-          enabled: this.cloudflare() !== null,
-        },
-        member,
-        forwardedCaller.passkey,
-        Option.getOrUndefined(input),
-        () =>
-          this.admit(sql, forwardedCaller, true).ok &&
-          (!protectedInfrastructure ||
-            Math.abs(Date.now() - (forwardedCaller.issuedAt ?? 0) * 1000) < 600000),
-        () => {
-          this.cachedZones = undefined;
-          this.cloudflareOnce = undefined;
-          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-          this.pushGrants();
-        },
-        url.searchParams.get("zone"),
-      );
     }
     // `everyone` calls only on `/public/op`, and nobody else does: the Worker sets the caller of each path so.
     if (publicOp !== (forwardedCaller.verifier === "everyone"))
@@ -7980,6 +8007,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
+      unknownDomain: (host, mayAdd) => this.unknownDomain(host, mayAdd),
       validateCardHostname: (host, managed, retainedSite, edge) =>
         this.validateCardHostname(host, managed, retainedSite, edge),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
@@ -8101,11 +8129,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         invalidate(this.ctx, this.identityRuntime(), { requests: [progress["request"]], members: [] });
       if ((ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) continue;
       // A run of an event pushes once, at the end of its delivery.
-      const quiet = this.actionJobEnded(event.jobId) || runOfJob(event.jobId) !== null;
+      const told = this.actionJobEnded(event.jobId);
+      const quiet = told !== null || runOfJob(event.jobId) !== null;
       const lost = event.state === "lost" && (event.kind === "backup" || event.kind === "restore");
       if ((event.state === "failed" || lost) && !quiet)
         this.pushLater(`the failed job ${event.jobId}`, () => this.pushFailedJob(event.jobId));
-      this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
+      // An Action that runs by itself tells of a lost run as of any other failure.
+      if (!(told === "by-itself" && event.state === "lost"))
+        this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
       // The Job id is the event id, so a second broadcast of the same end reaches no subscriber twice.
       this.jobEnded(event.jobId);
     }
@@ -8148,6 +8179,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : { ...event, connection: visible },
           );
         };
+      }
+      if (event.type === "card.issue" && event.issues.some((issue) => issue.advice)) {
+        const bare = JSON.stringify({
+          ...event,
+          issues: event.issues.map(withoutAdvice),
+        } satisfies LiveEvent);
+        messageFor = (viewer) =>
+          viewer !== undefined && audience.controls(viewer, event.cardId as CardId, now) ? message : bare;
       }
       for (const socket of sockets) {
         try {
@@ -8956,14 +8995,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 identity expiry unavailable");
       }
       try {
+        const lost: string[] = [];
         this.ctx.storage.transactionSync(() => {
           endOldStarts(this.ctx.storage.sql, now);
-          store.pruneHistory(this.ctx.storage.sql, now, () => {
+          const also = () => {
             prunePresses(this.ctx.storage.sql, now);
             pruneForgotten(this.ctx.storage.sql, now);
             return pruneAsks(this.ctx.storage.sql, now);
-          });
+          };
+          store.pruneHistory(this.ctx.storage.sql, now, also, (id) => lost.push(id));
         });
+        for (const id of lost) this.actionJobEnded(id, true);
       } catch (error) {
         console.error("v3 History retention failed", error);
         try {

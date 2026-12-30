@@ -7,7 +7,7 @@ import { endNo, keepNo, noHolds } from "./noes.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { lastsAnHour, noRequest } from "@kitshn/core";
+import { type NextStep, lastsAnHour, noRequest } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
@@ -285,6 +285,7 @@ import {
   approvalProblem,
   displayReview,
   decisionDetails,
+  durationFor,
   requestedGrant,
   reviewKey,
   grantOrigin,
@@ -386,7 +387,7 @@ import {
 import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
-import { limitedShare, passkeyShare } from "./limited-share.ts";
+import { holdsLimited, limitedShare, passkeyShare } from "./limited-share.ts";
 import { deployCovers, recipeLine, STORES_RECIPE } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
@@ -484,7 +485,8 @@ import {
   withMachine,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
-import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
+import { domainNeed, isNewDomain, ofDomain } from "./domain-needs.ts";
+import { zoneCardOf, zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -861,6 +863,8 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  /** What a caller reads about an address whose domain they may not use, the same whether kitshn has it or not. */
+  readonly unknownDomain?: (hostname: string, mayAdd?: boolean) => PluginError;
   readonly restartPages?: (id: string, authorize: () => void) => Promise<void>;
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
@@ -933,6 +937,8 @@ export class OpFailure extends Error {
     code: OpError["code"],
     message: string,
     readonly verify?: Verifying,
+    /** `OpError.needs` */
+    readonly needs?: NextStep,
   ) {
     super(message);
     this.code = code;
@@ -987,7 +993,11 @@ export function toOpError(error: unknown): OpError {
   if (error instanceof UnconfirmedCall)
     return { code: error.code, message: error.message, unconfirmed: true };
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
-    return { code: error.code, message: error.message };
+    return {
+      code: error.code,
+      message: error.message,
+      ...("needs" in error && error.needs ? { needs: error.needs } : {}),
+    };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
     return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
@@ -1463,6 +1473,24 @@ async function dispatch(
       caller.memberId !== EVERYONE_MEMBER_ID
     )
       return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
+    const domain = plugins.unknownDomain && withoutDomain(error);
+    if (domain) {
+      const graph = loadGraph(storage.sql);
+      const host = firstWithoutDomain(storage.sql, graph, caller, name, rawInput, now) ?? domain.host;
+      if (host !== undefined) {
+        // Whoever may add domains may read that kitshn does not have this one.
+        const adds =
+          zoneCardOf(graph, host) === null &&
+          evaluateRule(
+            graph,
+            { caller: caller.memberId, passkey: caller.passkey, requirements: [domainNeed] },
+            now,
+          ).verdict === "run";
+        const said = toOpError(plugins.unknownDomain!(host, adds));
+        const message = said.message + domain.hint;
+        return { result: { ok: false, error: { ...said, message } }, events: [] };
+      }
+    }
     const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
     return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
   }
@@ -1837,12 +1865,26 @@ async function run(
     ? [{ ...roomTarget(draft.roomId), level: "control", op: "release.deploy" }, ...askable]
     : [];
   /** What the people of a share say yes to, and what one of them lends besides: the address of the new page. */
+  // Everybody reads the domain of the map in its address.
+  const ofMap = plugins.host ? zoneCardOf(graph, plugins.host) : null;
+  const hidden = askable.find(
+    (need) => need.targetId !== ofMap && !seesTarget(graph, caller.memberId, need, now),
+  );
   const pageShare =
     draft && call.op === "card.create"
-      ? lentToPage(graph, caller, [...kernelRequirements(graph, call), ...publishing], askable, now, plugins)
+      ? lentToPage(
+          graph,
+          caller,
+          [...kernelRequirements(graph, call), ...publishing].filter((need) => need !== hidden),
+          askable.filter((need) => need !== hidden),
+          now,
+          plugins,
+        )
       : null;
   if (draft?.siteDrop && call.op === "card.create") {
-    const requirements = [...kernelRequirements(graph, call), ...publishing];
+    const requirements = [...kernelRequirements(graph, call), ...publishing].filter(
+      (need) => need !== hidden,
+    );
     const verdict = askableVerdict(
       graph,
       { caller: caller.memberId, passkey: caller.passkey },
@@ -1870,6 +1912,8 @@ async function run(
       );
     }
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
+    // The same as for a domain that kitshn does not have, which the next check refuses.
+    if (hidden) throw new HiddenDomain(hidden.targetId as CardId);
     for (const host of address) {
       plugins.validateCardHostname?.(host, true, false);
       const held = claimed.has(host) ? { ask: null } : reservedAddress(sql, host, own, now);
@@ -2192,7 +2236,7 @@ async function run(
     try {
       return attempt?.() ?? null;
     } catch (error) {
-      if (error instanceof OpFailure) return null;
+      if (error instanceof OpFailure || error instanceof PluginError) return null;
       throw error;
     }
   };
@@ -3880,7 +3924,7 @@ async function runPrepared(
     const of = await copy.of();
     if (of !== null && copy.ticket === `${id}.${await ticketOf(id, of)}`) copied = id;
   } else if (combined)
-    await combined.find(call.input, parts).then(
+    await combined.find(call.input, parts, caller.memberId).then(
       (found) => (facts = found),
       (error: unknown) => (unready ??= { error }),
     );
@@ -4115,13 +4159,13 @@ async function runPrepared(
       plugins.command?.dispatch(gated.id ?? started?.approval ?? undefined);
     });
   const start = started && startHandle(sql, started, deploy?.live ?? null, says);
-  const authorized = () => {
+  const authorized = (later?: number) => {
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
-    const at = Date.now();
+    const at = later ?? Date.now();
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
-      return plugins.combined?.()?.holds(allOf(gated.id), undefined, call.op.lowersAccess === true) === true;
+      return plugins.combined?.()?.holds(allOf(gated.id), later, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
@@ -4135,7 +4179,7 @@ async function runPrepared(
     return (
       stored?.state === "approved" &&
       !decodeSpec(stored.spec).revoked &&
-      reusable(current, used, call.requirements, at, { accepted: true })
+      reusable(current, used, call.requirements, at, { accepted: true, started: later !== undefined })
     );
   };
   const request = combined && parts && !gated.approval ? gated.id : null;
@@ -4435,6 +4479,76 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
 }
 
+/** The caller may not use a domain that they do not see. `runOp` says it as for a domain that kitshn does not have. */
+export class HiddenDomain extends OpFailure {
+  constructor(
+    readonly zone: CardId,
+    /** What the refusal adds at its end. */
+    readonly hint = "",
+  ) {
+    super("refused", `Refused: needs use on a domain that you do not see.${hint}`);
+  }
+}
+/** Whether a call failed only for the domain of an address. `hint`: what the refusal adds at its end. */
+function withoutDomain(error: unknown): { readonly host?: string; readonly hint: string } | null {
+  if (error instanceof HiddenDomain) return { hint: error.hint };
+  const call = error instanceof PluginError ? error.needs?.call : undefined;
+  if (call?.op !== domainNeed.op || !isRecord(call.input)) return null;
+  const { message } = error as PluginError;
+  const end = `${domainNeed.op}.`;
+  return { host: String(call.input["hostname"]), hint: message.slice(message.indexOf(end) + end.length) };
+}
+/** The addresses that a call names, in its order. */
+function namedHosts(input: Readonly<Record<string, unknown>>): string[] {
+  const { manifest, siteDrop, config, capabilities } = input;
+  const from = [
+    input,
+    manifest,
+    siteDrop,
+    config,
+    ...(isRecord(capabilities) ? Object.values(capabilities) : []),
+  ];
+  return [...new Set(from.flatMap((each) => configHostnames(each)))].map((host) => host.toLowerCase());
+}
+/**
+ * The first address of a call whose domain its caller may not use, whether kitshn has that domain or not. With several
+ * addresses, the one that the refusal names would tell the two apart.
+ */
+function firstWithoutDomain(
+  sql: SqlStorage,
+  graph: Graph,
+  { memberId, passkey }: Caller,
+  op: string,
+  input: unknown,
+  now: number,
+): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const claimed = claimedHostnames(sql, graph);
+  const card = graph.cards.get(input["cardId"] as CardId);
+  // Only a field that this operation has counts. Any other one is ignored, and would tell the two apart.
+  const { capabilities } = input;
+  const workload =
+    op === "card.create"
+      ? isRecord(capabilities) && capabilities["workload"]
+      : op === "card.set_capability" && input["config"];
+  // Where an outside address works, it is not what is missing.
+  const outsideWorks =
+    (op === "deploy.ensure_card" && input["ingress"] === "lan") ||
+    (card !== undefined && workloadIngress(graph, card) === "lan") ||
+    (isRecord(workload) && workload["driver"] !== "site");
+  return namedHosts(input).find((host) => {
+    if (card && claimed.get(host) === card.id) return false;
+    const zone = zoneCardOf(graph, host);
+    if (zone === null) return !outsideWorks;
+    const need = { ...cardTarget(zone), level: "use", op } as const;
+    // They see a domain that a share lets them ask for.
+    return (
+      evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, now).verdict === "refuse" &&
+      !holdsLimited(graph, memberId, [need], now)
+    );
+  });
+}
+
 export function refusal(
   sql: SqlStorage,
   graph: Graph,
@@ -4454,10 +4568,19 @@ export function refusal(
       `This op needs a passkey: retry on /op/passkey/${name}.`,
       verdict.missing.map(({ requirement }) => requirement),
     );
-  const needs = verdict.missing.map(
-    ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
-  );
-  const missing = verdict.missing.map(({ requirement }) => requirement);
+  const hides = (need: Requirement) =>
+    isNewDomain(name, need) || (ofDomain(graph, name, need) && !seesTarget(graph, viewer, need, now));
+  const all = verdict.missing.map(({ requirement }) => requirement);
+  // As for a domain that kitshn does not have: what else is missing comes first, and says nothing about the domain.
+  const missing = all.filter((need) => !hides(need));
+  const hidden = all.find(hides);
+  // Where the people of a share give the rest, only the domain is missing.
+  if (
+    hidden &&
+    (missing.length === 0 || (identitySwitchedOn(sql) && holdsLimited(graph, viewer, missing, now)))
+  )
+    throw new HiddenDomain(hidden.targetId as CardId);
+  const needs = missing.map((need) => `${need.level} on ${targetLabel(graph, viewer, need, now)}`);
   const asksPage = verdict.missing.every(({ atPage }) => atPage !== undefined)
     ? refusalSentence({
         reason: verdict.missing.some(({ atPage }) => atPage === "none") ? "no-page" : "page-cannot",
@@ -5333,6 +5456,8 @@ export async function gateDeployEnsure(
     readonly headline?: string;
     /** `AskSpec.lasting` */
     readonly lasting?: true;
+    /** Its yes counts for this call alone. */
+    readonly once?: true;
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
     readonly bind?: Readonly<Record<string, unknown>>;
     /**
@@ -5457,6 +5582,7 @@ export async function gateDeployEnsure(
       lead: [...(app && newApp?.owner ? [line.change(app.creates)] : []), ...(changed ? [changed.line] : [])],
       ...(app ? { app: app.key } : {}),
       ...(newApp ? { newApp, oneUse: !options.lasting } : {}),
+      ...(options.once ? { oneUse: true } : {}),
       ...(options.lasting ? { lasting: true } : {}),
       ...(options.headline ? { headline: options.headline } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),
@@ -6578,7 +6704,7 @@ function readAsk(
     intent: spec.intent,
     callerName: nameOf(shown, ask.caller),
     approverName: own?.approver ?? nameOf(shown, ask.approver),
-    requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
+    requestedDuration: durationFor(graph, ask, spec, caller.memberId, now),
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
     answer:

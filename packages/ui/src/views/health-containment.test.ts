@@ -148,7 +148,7 @@ describe("containment checks", () => {
     const issues = healthIssues(input({ liveMachines: demoLiveMachines() }));
     const mixed = issues.find((issue) => issue.id === "mixed_host_loopback:attic");
     expect(mixed).toMatchObject({ kind: "mixed_host_loopback", when: "later" });
-    expect(mixed?.text).toContain("Model sync");
+    expect(mixed?.detail).toContain("Model sync");
     // The stronger issue replaces the plain unchecked mesh on the same machine.
     expect(kinds(issues, "attic")).not.toContain("server_mesh_unchecked");
   });
@@ -291,7 +291,7 @@ describe("proxy checks", () => {
       })),
     );
     const bypass = issues.find((issue) => issue.id === "proxy_backend_bypass:anthropic-7f3a1b");
-    expect(bypass?.text).toContain("Callers reach riffle without it");
+    expect(bypass?.text).toContain("People also reach riffle directly");
   });
 });
 
@@ -302,7 +302,7 @@ describe("reported card issues", () => {
     );
     expect(found).toMatchObject({
       name: "Model sync",
-      text: "No space.",
+      text: "Its plugin model-sync reports: no space. Open the card and look there.",
       when: "later",
       fix: { kind: "card", cardId: "model-sync" },
     });
@@ -396,14 +396,14 @@ describe("ignoring", () => {
 
 describe("plugin kinds", () => {
   it("read as words with their plugin", () => {
-    expect(kindLabel("camera.storage_low")).toBe("storage low (camera)");
+    expect(kindLabel("camera.storage_low")).toBe("Camera: storage low");
     const issues = healthIssues(
       input({
         cardIssues: { "trek-site": [{ kind: "camera.storage_low", severity: "critical", since: NOW }] },
       }),
     );
     expect(issues.find((issue) => issue.kind === "camera.storage_low")).toMatchObject({
-      text: "Storage low.",
+      text: "Its plugin camera reports: storage low. Open the card and look there.",
       when: "now",
     });
   });

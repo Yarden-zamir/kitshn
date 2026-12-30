@@ -86,10 +86,10 @@ describe("workers.dev map", () => {
       expect(cards).toEqual([PLACE_EDGE_ID, "zone-sample-team_workers_dev"]);
       expect(map.createCloudflare()?.reservedHosts).toEqual(new Set([settings.KITSHN_HOST]));
       // The included domain takes pages, and no address of another domain.
-      expect(() => map.publishHost()).toThrow(/not inside/);
+      expect(() => map.publishHost()).toThrow(/^You may not use the domain of/);
       for (const overrides of [{ KITSHN_V3_RECONCILE: "0" }, { CLOUDFLARE_API_TOKEN: "" }]) {
         const disabled = new MapObject(state, { ...settings, ...overrides });
-        expect(() => disabled.publishHost()).toThrow(/DNS zone/);
+        expect(() => disabled.publishHost()).toThrow(/^You may not use the domain of/);
       }
       const cf = map.cf;
       cf.accessApps = [

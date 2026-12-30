@@ -556,11 +556,14 @@ describe("scheduled Actions", () => {
 
     const backgroundDone = await watchBackground(kernel());
     let at = Date.now();
+    // Each time, so that no run here holds back the push of a later one.
+    const quiet = { method: "POST", headers: { "content-type": "application/json" }, body: '{"hours":0}' };
+    expect((await send("/api/notifications/quiet", quiet)).status).toBe(200);
     /** One scheduled run of an Action with `notify` that exits with `code`; the pushes it sent. */
-    const runWith = async (notify: string, code: number) => {
-      expect(
-        (await op("actions.configure", { cardId: box.app, actions: { backup: { ...backup, notify } } })).ok,
-      ).toBe(true);
+    const runWith = async (notify: string | null, code: number) => {
+      const { notify: _, ...plain } = backup as typeof backup & { notify?: string };
+      const action = notify === null ? plain : { ...plain, notify };
+      expect((await op("actions.configure", { cardId: box.app, actions: { backup: action } })).ok).toBe(true);
       pushed = [];
       await runSchedules((at += 2 * HOUR));
       const jobId = String((await scheduleRow(box.app))?.["lastJobId"]);
@@ -580,6 +583,42 @@ describe("scheduled Actions", () => {
     expect(await runWith("on-fail", 1)).toEqual(["https://push.example.com/sched-push"]);
     expect(await runWith("always", 0)).toEqual(["https://push.example.com/sched-push"]);
     expect(await runWith("never", 0)).toEqual([]);
+    expect(await runWith("never", 1)).toEqual([]);
+    expect(await scheduleRow(box.app)).toMatchObject({ consecutiveFailures: 1, tells: null });
+    expect(await runWith(null, 0)).toEqual([]);
+    // Without a word it tells of a failure.
+    expect(await runWith(null, 1)).toEqual(["https://push.example.com/sched-push"]);
+    expect(await runWith(null, 1)).toEqual(["https://push.example.com/sched-push"]);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastStatus: "failing" });
+    box.socket?.close(1000);
+  });
+
+  it("counts a run that could not become a Job as a failure", async () => {
+    const box = await machine("sched-no-job");
+    const actions = { restart: { ...backup, title: "Restart", service: "web" } };
+    // The app was a Compose app when the Action was set up.
+    await inDb((sql) => {
+      const owner = findLeaf(loadGraph(sql), "person", "owner@example.com")!;
+      const app = getCard(sql, box.app)!;
+      const stamped = {
+        config: { restart: { ...actions.restart, grantedBy: owner } },
+        grantedBy: null,
+        version: 1,
+      };
+      putCard(sql, { ...app, capabilities: { ...app.capabilities, actions: stamped as never } });
+      putMeta(sql, "graph_revision", crypto.randomUUID());
+    });
+    // The first look plans the Action.
+    await runSchedules(Date.now());
+    await runSchedules(Date.now() + 2 * HOUR);
+    expect(await scheduleRow(box.app)).toMatchObject({
+      lastOutcome: "failed",
+      lastJobId: null,
+      consecutiveFailures: 1,
+      lastError: expect.stringContaining("Only an Action of a compose app runs in a service"),
+    });
+    await runSchedules(Date.now() + 4 * HOUR);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastStatus: "failing" });
     box.socket?.close(1000);
   });
 

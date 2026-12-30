@@ -61,6 +61,7 @@ const REQUESTS: { readonly [Request in ViewAsk["ask"]]: Extract<ViewAsk, { ask: 
   "open-member": { ask: "open-member", memberId: null },
   "open-history": { ask: "open-history", of },
   "open-icons": { ask: "open-icons", cardId: DOCS },
+  "what-to-do": { ask: "what-to-do", cardId: DOCS },
   visit: { ask: "visit", cardId: DOCS },
   "open-request": { ask: "open-request", askId: "gone" as never },
   menu: { ask: "menu", of, at: { x: 1, y: 1 } },
@@ -71,7 +72,6 @@ const REQUESTS: { readonly [Request in ViewAsk["ask"]]: Extract<ViewAsk, { ask: 
   search: { ask: "search", text: "x" },
   "place-tiles": { ask: "place-tiles", tiles: { rooms: { games: { x: 1, y: 2, cols: 3 } } } },
   "read-pages": { ask: "read-pages", cardIds: [DOCS] },
-  "check-env": { ask: "check-env", wanted: true },
   "run-action": { ask: "run-action", cardId: RIFFLE },
   "move-cards": { ask: "move-cards", cardIds: [NOTES], roomId: SITES },
   "move-room": { ask: "move-room", roomId: PREVIEWS, toRoomId: GAMES },
@@ -101,7 +101,6 @@ const rightsOf = (may: readonly ViewRight[], view: string | null = "map") => ({
 describe("what a view may ask for", () => {
   it.each(ALL)("says for $ask each name that its share needs", (request) => {
     const needs = needsOf(request, rightsOf([FULL])).map(({ op }) => op);
-    if (request.ask === "check-env") return expect(needs).toEqual([]);
     for (const name of VIEW_REQUESTS[request.ask])
       expect(
         needs.some((op) => (name === "action.*" ? op!.startsWith("action.") : op === name)),
@@ -111,7 +110,7 @@ describe("what a view may ask for", () => {
   });
 
   for (const request of ALL)
-    for (const name of request.ask === "check-env" ? [] : VIEW_REQUESTS[request.ask])
+    for (const name of VIEW_REQUESTS[request.ask])
       it(`stops ${request.ask} without ${name}, names the view, and leaves the List and the person alone`, () => {
         const rights = rightsOf([without(name)]);
         expect(viewRefusalOf(request, rights)).toMatch(/"View: Map" may not/);
@@ -230,17 +229,14 @@ async function page(first: readonly ViewRight[] = [FULL]) {
 }
 
 describe("the frame", () => {
-  it.each(ALL.filter(({ ask }) => ask !== "check-env"))(
-    "refuses $ask without its share, sends nothing, and says why",
-    async (request) => {
-      const { tell, seen, names } = await page([without(...VIEW_REQUESTS[request.ask])]);
-      expect(await tell(request)).toBe("refused");
-      expect(names()).toEqual([]);
-      expect(seen.opened).toEqual([]);
-      if (request.ask === "knows" || request.ask === "read-pages") expect(seen.notice).toBeNull();
-      else expect(seen.notice).toMatch(/"View: Map" may not/);
-    },
-  );
+  it.each(ALL)("refuses $ask without its share, sends nothing, and says why", async (request) => {
+    const { tell, seen, names } = await page([without(...VIEW_REQUESTS[request.ask])]);
+    expect(await tell(request)).toBe("refused");
+    expect(names()).toEqual([]);
+    expect(seen.opened).toEqual([]);
+    if (request.ask === "knows" || request.ask === "read-pages") expect(seen.notice).toBeNull();
+    else expect(seen.notice).toMatch(/"View: Map" may not/);
+  });
 
   it("sends each change under the name of the view", async () => {
     const { tell, call } = await page();

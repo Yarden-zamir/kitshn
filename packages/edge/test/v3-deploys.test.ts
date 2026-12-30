@@ -618,7 +618,8 @@ describe("the refusal of a first deploy", () => {
     expect([status, body.error?.code]).toEqual([403, "refused"]);
     const message = body.error!.message;
     expect(message).toContain("room:private");
-    expect(message).toContain("use on a domain that you do not see");
+    // The Room comes first, and nothing says whether kitshn has the domain.
+    expect(message).not.toMatch(/domain|example\.com/);
     expect(message).toContain("suggest.room names no Room that exists here");
     expect(message).toContain("default Room Private");
     expect(message).toContain("Everyone is a Member. Choose a Room for placement.");
@@ -653,7 +654,9 @@ describe("the refusal of a first deploy", () => {
     const { body } = await ensure(object, { suggest: { room: "team" } });
     const message = body.error!.message;
     expect(body.error?.code).toBe("refused");
-    expect(message).toContain("use on a domain that you do not see");
+    expect(message).toContain(
+      "You may not use the domain of shop.example.com here yet. Ask for it with domains.add.",
+    );
     expect(message).not.toContain("room:team");
     expect(message).not.toContain("suggest.room");
   });

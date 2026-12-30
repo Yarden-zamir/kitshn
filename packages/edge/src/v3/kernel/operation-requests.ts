@@ -92,7 +92,7 @@ import { dailyLimit } from "../plan-limit.ts";
 import { hasStart } from "./starts.ts";
 import { resolveRunOn } from "./placement.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
-import { lookOpens, openLooks } from "./looks.ts";
+import { lookOpens, openLooks, endOf } from "./looks.ts";
 import { noteNo } from "./noes.ts";
 import { keptRequests } from "./standing.ts";
 import { viewStillMay } from "./through-view.ts";
@@ -1146,21 +1146,13 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     );
   };
   return {
-    /**
-     * Gives a look its hour, or less: it never lasts longer than a share that it rests on. Each of these ends by its
-     * time, so the first end at which the request no longer holds is the end of the look.
-     */
+    /** Gives a look its hour, or less (`endOf`). */
     openLook(id: string, from?: string) {
       const now = sessions.now();
       // A terminal opens again on the same approvals. Its end stays.
       const { until: had, review } = operationReference(sessions.sql, id)!;
       if (had !== undefined) return had;
-      const ms = lookMs(review.op);
-      const ends = [...reviewGraph(loadGraph(sessions.sql)).wires.values()].flatMap(({ endsAt }) =>
-        endsAt !== null && endsAt > now && endsAt < now + ms ? [endsAt] : [],
-      );
-      const until =
-        [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(allOf(id), end)) ?? now + ms;
+      const until = endOf(loadGraph(sessions.sql), now, lookMs(review.op), (at) => holds(allOf(id), at));
       lookOpens(sessions.sql, id, until, from);
       return until;
     },
