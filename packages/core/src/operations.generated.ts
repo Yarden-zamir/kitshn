@@ -90,6 +90,10 @@ export type AdapterOperations = {
         readonly lastCheckedAt: number | null;
         readonly consecutiveFailures: number;
         readonly lastError: string | null;
+        readonly tells: {
+          readonly anybody: boolean;
+          readonly you: "hears" | "muted" | "muted-everywhere" | "no";
+        } | null;
         readonly approval: {
           readonly request: string;
           readonly at: number;

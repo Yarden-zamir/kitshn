@@ -287,7 +287,7 @@ export const TABLES = {
   ) STRICT`,
   // One row per Action that starts on its own (kernel/schedules.ts): a cron `schedule` (with `next_run_at`), a
   // `trigger`, or both, and the built-in daily backup (`BACKUP_SCHEDULE`). `last_*` is what the last such run did, for
-  // `concurrency` and the map, and `consecutive_failures` its health. The kernel rebuilds the rows from the cards after
+  // `concurrency` and the map, and `consecutive_failures` its health. `told`: who heard of it since it last passed. The kernel rebuilds the rows from the cards after
   // every graph change, so no foreign key, and a run never bumps a capability version or lands in History.
   action_schedules: `CREATE TABLE IF NOT EXISTS action_schedules (
     card_id TEXT NOT NULL,
@@ -302,6 +302,7 @@ export const TABLES = {
     last_checked_at INTEGER,
     consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
     last_error TEXT,
+    told TEXT CHECK (told IS NULL OR json_valid(told)),
     PRIMARY KEY (card_id, action_name),
     CHECK ((schedule IS NULL) = (next_run_at IS NULL)),
     CHECK (schedule IS NOT NULL OR trigger IS NOT NULL)
@@ -971,6 +972,11 @@ export const ADDITIONS: readonly Addition[] = [
   {
     when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('values') WHERE name = 'set_at')",
     run: ['ALTER TABLE "values" ADD COLUMN set_at INTEGER'],
+  },
+  // Each person hears once that an Action fails, also one who could not hear its first failure.
+  {
+    when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('action_schedules') WHERE name = 'told')",
+    run: ["ALTER TABLE action_schedules ADD COLUMN told TEXT CHECK (told IS NULL OR json_valid(told))"],
   },
   "CREATE INDEX IF NOT EXISTS deliveries_concurrency ON deliveries (subscription_id, concurrency_key) WHERE state IN ('pending', 'leased') AND concurrency_key != ''",
   "CREATE INDEX IF NOT EXISTS deliveries_debounce ON deliveries (subscription_id, debounce_key) WHERE state = 'pending' AND attempt = 0 AND debounce_key IS NOT NULL",

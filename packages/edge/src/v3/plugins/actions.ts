@@ -52,7 +52,7 @@ export interface ActionsPluginConfig {
   readonly reservedTargets: () => ReservedTargets;
   /** Writes the Actions into the card body as a recorded change, or removes them for null, and syncs the schedules. */
   readonly configure: (cardId: CardId, actions: Actions | null, memberId: MemberId) => Promise<string>;
-  readonly schedules: (cardId: CardId) => readonly ScheduleView[];
+  readonly schedules: (cardId: CardId, viewer: MemberId) => readonly ScheduleView[];
   /** Whom this Member sees on the map. */
   readonly seen: (memberId: MemberId) => ReadonlySet<string>;
   /**
@@ -94,6 +94,12 @@ const ScheduleViewSchema = Schema.Struct({
   lastCheckedAt: Schema.NullOr(Schema.Number),
   consecutiveFailures: Schema.Int,
   lastError: Schema.NullOr(Schema.String),
+  tells: Schema.NullOr(
+    Schema.Struct({
+      anybody: Schema.Boolean,
+      you: Schema.Literals(["hears", "muted", "muted-everywhere", "no"]),
+    }),
+  ),
   approval: Schema.NullOr(ApprovalViewSchema),
 });
 
@@ -324,7 +330,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
       }),
       schedules: callOp({
         description:
-          "The Actions of a card that start on their own: each schedule or trigger, its next run, its last run, Job and outcome, and its health (lastStatus ok or failing, consecutiveFailures, lastError).",
+          "The Actions of a card that start on their own: each schedule or trigger, its next run, its last run, Job and outcome, its health (lastStatus ok or failing, consecutiveFailures, lastError), and who hears when it fails (tells: whoever controls the card; anybody: one of them has a device; null: notify is never).",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({ schedules: Schema.Array(ScheduleViewSchema) }),
         ...onCard("view"),
@@ -340,7 +346,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
           const seen = config.seen(context.caller.memberId);
           return {
             schedules: config
-              .schedules(input.cardId)
+              .schedules(input.cardId, context.caller.memberId)
               .map((view) =>
                 view.approval === null ? view : { ...view, approval: approvalSeen(view.approval, seen) },
               ),
