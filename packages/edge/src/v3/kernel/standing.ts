@@ -7,6 +7,7 @@ import type { Part } from "../requests/authority.ts";
 import { canonicalJson, scheduleWords, type Graph, type MemberId, type Requirement } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { APPROVED_PAGES, RELEASE_REQUEST } from "../db/schema.ts";
 import { identityEnabled } from "../db/store.ts";
 import { changeReference, operationReference, readOnce, type Projection } from "./operation-references.ts";
 
@@ -146,9 +147,7 @@ export const keptRequests = (sql: SqlStorage): readonly string[] =>
     ? [
         ...standingRequests(sql),
         ...sql
-          .exec<{ id: string }>(
-            "SELECT json_extract(plan,'$.combinedId') AS id FROM site_releases WHERE current=1 AND json_extract(plan,'$.page') AND json_extract(plan,'$.combinedId') IS NOT NULL",
-          )
+          .exec<{ id: string }>(`SELECT ${RELEASE_REQUEST} AS id FROM site_releases WHERE ${APPROVED_PAGES}`)
           .toArray()
           .map(({ id }) => id),
       ]

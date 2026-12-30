@@ -130,14 +130,16 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
   }, 120_000);
 
   it("removes build cache until the size fits that the card says, and nothing that an image uses", async () => {
-    // 629 MB each.
+    // 63 MB each. Much more would keep the disk busy, and the tests that run beside this one wait for it.
     const names = ["one", "two", "three"].map((name) => `kitshn-test-cache:${name}`);
     for (const name of names)
       await sh(
-        `printf 'FROM ${IMAGE}\\nRUN ["/busybox", "dd", "if=/dev/zero", "of=/${name}", "bs=1M", "count=600"]\\n' | ` +
+        `printf 'FROM ${IMAGE}\\nRUN ["/busybox", "dd", "if=/dev/zero", "of=/${name}", "bs=1M", "count=60"]\\n' | ` +
           `docker build -q -t ${name} -`,
       );
-    const clean = async (set: 1 | null) => {
+    // Less than a card can say, on the same way to Docker.
+    const GB = 0.1;
+    const clean = async (set: number | null) => {
       const keeper = new BuildCacheKeeper({
         data: tempFolder(),
         // The clean-up belongs to Docker itself, whatever builder somebody chose.
@@ -155,14 +157,14 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     };
     // The Docker of the runner is one of the whole computer.
     expect(await clean(null)).toEqual({ docker: "shared" });
-    expect((await clean(1))!.last!.freed).toBeLessThan(600_000_000);
+    expect((await clean(GB))!.last!.freed).toBeLessThan(60_000_000);
     await sh(`docker image rm ${names.join(" ")}`);
-    const report = await clean(1);
+    const report = await clean(GB);
     expect(report).toEqual({ docker: "shared", last: { at: expect.any(Number), freed: expect.any(Number) } });
     // Two went, and the third fits.
-    expect(report!.last!.freed).toBeGreaterThan(1_200_000_000);
-    expect(report!.last!.freed).toBeLessThan(1_800_000_000);
-    expect((await clean(1))!.last!.freed).toBe(0);
+    expect(report!.last!.freed).toBeGreaterThan(120_000_000);
+    expect(report!.last!.freed).toBeLessThan(180_000_000);
+    expect((await clean(GB))!.last!.freed).toBe(0);
   }, 120_000);
 
   it("a paused app that a lost marker of a backup leaves is found and woken as Health says", async () => {

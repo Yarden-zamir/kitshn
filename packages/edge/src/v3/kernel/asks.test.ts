@@ -230,13 +230,17 @@ describe("what each operation leaves behind", () => {
     ["site.import", {}],
     ["site.rows_mutate", { action: "delete" }],
     ["clipboard.read", { clear: true }],
+    // Whoever got these keeps them.
+    ["clipboard.read", { clear: false }],
+    ["site.export", {}],
+    ["site.upload_read", {}],
     ["secrets.set", {}],
     ["cf-app.teardown", {}],
   ])("%s cannot be undone", (name, input) => {
     expect(after(name, input).undo).toMatchObject({ lost: expect.stringMatching(/\.$/) });
   });
-  it("leaves a harmless variant of the same operation harmless", () => {
-    expect(after("clipboard.read", { clear: false })).toEqual({ undo: "nothing", access: "none" });
+  it("leaves a harmless operation harmless, and a variant that something can take back", () => {
+    expect(after("values.read", {})).toEqual({ undo: "nothing", access: "none" });
     expect(after("site.rows_mutate", { action: "insert" }).undo).toBe("call");
   });
 
