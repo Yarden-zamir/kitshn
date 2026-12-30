@@ -1,7 +1,8 @@
 // The unified History of the map (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`). Both read
 // the `changes`, `jobs` and `asks` tables as they are: no migration and no write.
 import { goneApp } from "../oauth/connections.ts";
-import type { CapabilityKey, CapabilityRules } from "@kitshn/core";
+import type { ChangeId, OpError, CapabilityKey } from "@kitshn/core";
+import type { LocalCall } from "./operation-references.ts";
 import {
   EVERYONE_MEMBER_ID,
   ACTIVE_JOB_STATES,
@@ -16,12 +17,10 @@ import {
   type WireId,
   type RequestView,
 } from "@kitshn/core";
-import { checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { CHANGES_MEMBERS, NEWEST_FIRST, UNAPPROVED_ASKS, sqlList } from "../db/schema.ts";
 import {
-  CHANGE_WORDS,
   DEPLOY_CHANGE_OP,
   DEPLOY_JOB_KINDS,
   FAILED_JOB_STATES,
@@ -56,25 +55,23 @@ import {
 import { askState, endOf } from "./ask-state.ts";
 import {
   decodePatch,
-  hasDependents,
   rowKey,
   touchedLater,
-  undoProblem,
   undoesNothing,
-  UNDOES_NOTHING,
-  undoMoves,
   type RowPatch,
   type StoredChange,
 } from "./changes.ts";
 import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
 import { jobsFor } from "./job-builds.ts";
 import { SHOWN_JOB, shownJobArgs, type JobReader } from "./job-view.ts";
+import { changeText } from "@kitshn/core/change-text";
+import { TIMES } from "./member-page.ts";
 import { shownGraph, shownMembers, shownText } from "./shown-members.ts";
 import { error } from "./router.ts";
 import { seesTarget } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { dailyLimit } from "../plan-limit.ts";
+import { safely } from "../plan-limit.ts";
 import { audiencesFor, isFor, requestsFor } from "../requests/history-index.ts";
 
 /** What the History reads of the map and the viewer. */
@@ -416,20 +413,6 @@ export function goneNames(
   };
 }
 
-/**
- * One stored row that does not decode (an old shape), or a request that does not read, logs and reads as `fallback`, so
- * it never breaks the whole feed. The change detail still throws on it, where one row is all that the reader asked for.
- */
-export function safely<T>(read: () => T, fallback: T, what: string): T {
-  try {
-    return read();
-  } catch (failure) {
-    if (dailyLimit(failure)) throw failure;
-    console.error(`History skips a bad row of ${what}`, failure);
-    return fallback;
-  }
-}
-
 function linkedAskOf({ sql, graph, viewer, now, shown }: HistoryContext, summary: string): LinkedAsk | null {
   const [, askId, duration] = summary.split(" ");
   if (askId === undefined || duration === undefined) return null;
@@ -518,7 +501,6 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
       const linkedAsk = op === "ask.answer" ? linkedAskOf(context, row.summary) : null;
       const touches = touchesOf(graph, cards, rooms, [
         ...words,
-        CHANGE_WORDS[op] ?? "",
         row.undone_by === null ? "" : "undone",
         linkedAsk?.text ?? "",
         linkedAsk?.callerName ?? "",
@@ -529,7 +511,15 @@ function changeItems(context: Reading, scope: Scope, filter: Filter, need: numbe
         context.viewer,
         context.now,
       );
-      if (!inScope(scope, row.member, touches, `${summary} ${actorName}`)) return null;
+      if (
+        !inScope(
+          scope,
+          row.member,
+          touches,
+          `${summary} ${changeText(summary, context.shown, TIMES)} ${actorName}`,
+        )
+      )
+        return null;
       const { touched, next } = later({ id: row.id, patch });
       const share = shareOf(context, op, patch, next);
       return {
@@ -1065,10 +1055,6 @@ function graphRow(entry: RowPatch, shown: ShownMember): ChangePatchDiff["before"
   }
 }
 
-/** The sentence of a problem of `undoProblem`, as `change.undo` words it. */
-const undoBlocked = (problem: string | null) =>
-  problem === null ? null : `It cannot be undone: ${problem}.`;
-
 /**
  * One change with the state of each row before and after it. `after` is the `before` of the next change that touched
  * the row, else the live row. Only rows of `rooms`, `cards`, `card_capabilities`, `wires` and `members` are ever in a
@@ -1076,8 +1062,8 @@ const undoBlocked = (problem: string | null) =>
  */
 export async function changeDetail(
   context: Pick<HistoryContext, "sql" | "graph" | "viewer" | "now"> & {
-    readonly checkSiteFiles?: CheckSiteFiles;
-    readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
+    /** Why kitshn would refuse a call now, or null (`refusalOf`). */
+    readonly refusal: (call: LocalCall) => Promise<OpError | null>;
   },
   rawId: string,
 ): Promise<Response> {
@@ -1108,20 +1094,17 @@ export async function changeDetail(
     } as ChangePatchDiff;
   });
   const undoneBy = row.undone_by === null ? null : String(row.undone_by);
-  const reason =
-    row.undo_blocked ??
-    (undoneBy !== null
+  // The Undo itself says it. A passkey is no reason: the page asks for it.
+  const refused =
+    undoneBy === null
+      ? await context.refusal({ op: "change.undo", input: { changeId: String(id) as ChangeId } })
+      : null;
+  const blocked =
+    undoneBy !== null
       ? `Already undone by change #${undoneBy}.`
-      : row.patch === "[]"
-        ? "This change wrote no rows."
-        : next.size > 0
-          ? "A later change modified the same rows."
-          : undoesNothing(sql, patch)
-            ? UNDOES_NOTHING
-            : patch.some((entry) => entry.before === null && hasDependents(sql, graph, entry))
-              ? "Later changes depend on rows this change created."
-              : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
-  const blocked = reason ?? (await checkSiteMoves(sql, context.checkSiteFiles, undoMoves(patch)))();
+      : refused === null || refused.code === "passkey"
+        ? null
+        : refused.message;
   const detail: ChangeDetail = {
     id: String(row.id),
     at: row.at,

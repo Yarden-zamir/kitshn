@@ -205,8 +205,6 @@ async function page(
         onSearch={() => seen.opened.push("search")}
         onChangeIcon={() => {}}
         onOpenHistory={() => {}}
-        removedApps={new Set()}
-        onAppRemoved={() => {}}
         apps={{} as never}
         onDrop={() => {}}
         layout={snapshot.layout}

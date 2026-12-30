@@ -204,9 +204,8 @@ describe("accounts", () => {
         name: "member.set",
         input: {
           memberId: "dana-account",
-          name: "Dana",
           kind: "identity",
-          leafIds: ["dana", "dana-phone", "you"],
+          add: ["you"],
         },
       },
     ]);

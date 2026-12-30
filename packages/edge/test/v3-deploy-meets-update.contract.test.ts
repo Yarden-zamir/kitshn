@@ -1,5 +1,6 @@
 // The command line against the real kernel while kitshn updates itself: the answer of a step gets lost, before or after
 // the kernel did it, and the step still happens once.
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { opClient } from "../../kitshn/src/v3/client.ts";

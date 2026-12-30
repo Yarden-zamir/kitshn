@@ -252,11 +252,15 @@ export interface OpContext {
   /** The release that the page of an approved rollback named, as the input field that the machine takes. */
   readonly chosenRelease?: Readonly<Record<string, string>>;
   readonly caller: PluginCaller;
+  /** The level on the card that the gate checked, where a rule of the thing wanted more (`OpBase.wants`). */
+  readonly level?: Level;
   readonly now: number;
   /** A share of the caller asks the person at the page. The page that the call reaches asks them (`OpBase.reachesPage`). */
   readonly asksAtPage?: boolean;
   /** The raw body of an op with `body: "bytes"`, streamed and never buffered; null for every other op. */
   readonly body: ReadableStream<Uint8Array> | null;
+  /** Only through a view: whether the view holds this level on the targets of the call too. */
+  readonly viewHolds?: (level: Level) => boolean;
   /** The deploy that this call starts or goes on with. Every op with `starts` or `continues` has one. */
   readonly start?: Start;
 }
@@ -429,6 +433,15 @@ interface OpBase<I extends Schema.Top> {
    * the refused call starts no Job. `asks`: the call needs an approval, a new one or one that it already has.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId, asks: boolean): void;
+  /**
+   * What a rule of the thing itself wants beyond `requires`, such as the rule of a row, for a caller who may make the
+   * call or ask for it. The gate then checks that instead, and a caller whom no share brings there stays at `requires`.
+   * It throws what no approval can grant. `unready`: why nobody is asked for it yet.
+   */
+  wants?(
+    input: I["Type"],
+    caller: PluginCaller,
+  ): Promise<{ readonly needs: readonly Need[]; readonly unready?: PluginError | undefined } | null>;
   /** The same for what takes time to find out. It throws, and only a caller who would ask reads why. */
   ready?(input: I["Type"], caller: PluginCaller): Promise<unknown>;
   /**
@@ -442,6 +455,11 @@ interface OpBase<I extends Schema.Top> {
     readonly page?: import("../kernel/service-page.ts").Page;
     /** The same for a page that depends on the caller. Its `check` throws `Unchanged` for a call that does nothing. */
     pageFor?(input: I["Type"], caller: PluginCaller): import("../kernel/service-page.ts").Page | null;
+    /**
+     * What the call sets up that runs by itself later as this caller, and all that each run needs. Nobody gives a passkey
+     * then, so a request keeps the one that its person gives for this call (`restsOnPasskey`).
+     */
+    runsLater?(input: I["Type"], memberId: MemberId): readonly Requirement[];
     /** Input fields that name a part of one thing, such as an offset. The approvals cover all of it. */
     readonly together?: readonly string[];
     /** The operation that reads a part of what this one gives, with a ticket (`OpContext.ticket`). */

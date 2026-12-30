@@ -41,17 +41,17 @@ export type StreamSource = (handlers: StreamHandlers) => () => void;
 
 export const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Splits text chunks into whole lines; the last part waits for the rest of its line. Blank lines drop. */
+/** Splits text chunks into whole lines; the last part waits for the rest of its line. The text stays as it came. */
 export function lineSplitter(onLine: (text: string) => void) {
   let rest = "";
   return {
     push(chunk: string) {
       const parts = (rest + chunk).split("\n");
       rest = parts.pop() ?? "";
-      for (const part of parts) if (part.trim() !== "") onLine(part.trimEnd());
+      for (const part of parts) onLine(part);
     },
     flush() {
-      if (rest.trim() !== "") onLine(rest.trimEnd());
+      if (rest !== "") onLine(rest);
       rest = "";
     },
   };

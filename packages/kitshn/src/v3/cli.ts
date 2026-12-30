@@ -1071,7 +1071,7 @@ async function fromHere(
   if (own) {
     if (room !== undefined && chooseRoom(state, { room, public: false }) !== own.roomId)
       return fail(`${own.title} (${own.id}) is in another Room. Move it on the map.`);
-    return { claim, roomId: undefined };
+    return { claim, roomId: room === undefined ? undefined : own.roomId };
   }
   if (room === undefined && app.suggest?.room !== undefined) return { claim, roomId: undefined };
   const roomId = chooseRoom(state, { room, public: false });

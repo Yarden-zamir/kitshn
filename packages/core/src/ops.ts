@@ -226,6 +226,9 @@ export const ApprovedRoomSchema = Schema.Union([
 export type ApprovedRoom = typeof ApprovedRoomSchema.Type;
 
 const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
+const memberList = Schema.optionalKey(
+  Schema.Array(MemberId).check(Schema.isMaxLength(500), Schema.isUnique()),
+);
 
 /** A Member of `RunOnTarget` (model.ts): its id, or its name (any case). No control character. */
 const RunOnRef = Schema.String.check(Schema.isPattern(/^[^\p{Cc}]{1,120}$/u));
@@ -357,6 +360,42 @@ function capabilityLines(key: string, config: Settings, gone: readonly string[] 
     ...words(script).map((name) => deciding(said`Worker: ${name}`)),
     ...(typeof config["driver"] === "string" ? [detail(said`Runs as: ${config["driver"]}`)] : []),
     ...namesOf("Settings", rest).map((names) => detail(said`${names} (capability ${key})`)),
+    ...(key === "values_meta" ? keySettingLines(rest) : []),
+  ];
+}
+/**
+ * What a write of `values_meta` takes out, and which keys the code of a pull request can get after it. Only how many keys and
+ * not which ones: not everybody who reads the request may know their names.
+ */
+function keySettingLines(config: Settings): readonly AskLine[] {
+  const { keys, allowInPreviews } = config;
+  const entries: readonly unknown[] = typeof keys === "object" && keys !== null ? Object.values(keys) : [];
+  const count = (is: (meta: Settings) => boolean, whole: boolean) =>
+    entries.filter((meta) => (meta === null ? whole : typeof meta === "object" && is(meta as Settings)))
+      .length;
+  const many = (n: number) => said`${n} ${n === 1 ? "key" : "keys"}`;
+  const gone = Object.keys(config).filter((name) => config[name] === null);
+  const less = count((meta) => Object.values(meta).includes(null), true);
+  const follows = count((meta) => meta["allowInPreviews"] === null, true);
+  const opened = count((meta) => meta["allowInPreviews"] === true, false);
+  return [
+    ...(gone.length > 0 ? [deciding(said`Removes from the card: ${gone.sort()}`)] : []),
+    ...(allowInPreviews === null || allowInPreviews === true
+      ? [
+          deciding(
+            said`Pull request previews can get each key of the card that has no setting of its own for them.`,
+          ),
+        ]
+      : []),
+    ...(less > 0 ? [deciding(said`Removes settings of ${many(less)}.`)] : []),
+    ...(follows > 0
+      ? [
+          deciding(
+            said`For ${many(follows)}, the setting of the card says whether pull request previews get them.`,
+          ),
+        ]
+      : []),
+    ...(opened > 0 ? [deciding(said`Pull request previews can get ${many(opened)}.`)] : []),
   ];
 }
 /** One gateway route in words. */
@@ -378,6 +417,8 @@ const ApprovalGrants = Schema.Struct({
   revoked: Schema.Boolean,
 });
 
+/** The longest `waitMs` of `ask.read`. */
+export const ASK_WAIT_MOST_MS = 60_000;
 const AskStatus = Schema.Struct({
   askId: AskId,
   state: Schema.Literals(ASK_STATES),
@@ -403,6 +444,8 @@ const AskStatus = Schema.Struct({
   job: Schema.NullOr(Schema.String),
   /** The approval was consumed. This does not confirm execution. */
   used: Schema.Boolean,
+  /** It is pending, and a read with `waitMs` hears of the next change at once. */
+  holds: Schema.optionalKey(Schema.Literal(true)),
   /** The change that the approval made. Missing where the caller sends its call itself, or nothing was left to change. */
   changeId: Schema.optionalKey(ChangeId),
   /** What the caller does next, in plain words. */
@@ -713,7 +756,7 @@ export const kernelOps = {
     }),
     output: Changed,
     description:
-      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op. With version, it changes nothing if somebody replaced the config since.",
+      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). A write of values_meta keeps every key and field that it leaves out, and null removes one. Any other config is replaced as a whole. Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op. With version, it changes nothing if somebody replaced the config since.",
     ask: { secret: ["config"], text: "set the {capability} capability of the card {cardId} to {config}" },
     shows: {
       cardId: TARGET,
@@ -929,28 +972,27 @@ export const kernelOps = {
         guest: Schema.optionalKey(Schema.Literal(false)),
       }),
       Schema.Struct({
-        ...memberFields,
-        kind: Schema.Literal("identity"),
-        leafIds: Schema.Array(MemberId).check(Schema.isMaxLength(100), Schema.isUnique()),
-      }),
-      Schema.Struct({
-        ...memberFields,
-        kind: Schema.Literal("set"),
-        memberIds: Schema.Array(MemberId).check(Schema.isMaxLength(500), Schema.isUnique()),
+        memberId: Schema.NullOr(MemberId),
+        kind: Schema.Literals(["identity", "set"]),
+        /** A new one needs a name. Left out on an edit, the name stays. */
+        name: Schema.optionalKey(Name),
+        /** Who comes in and who goes out. Whoever the call leaves out stays, because its caller may not see them. */
+        add: memberList,
+        remove: memberList,
       }),
     ]),
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
     description:
-      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
-    ask: { text: "{change}[ {memberId}] named {name}" },
+      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. For an identity or a set, name is its name, add who comes in and remove who goes out. What you leave out stays. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
+    ask: { text: "{change}[ {memberId}][ named {name}]" },
     shows: {
       memberId: leftOut(IN_EFFECTS),
       name: decides("Name"),
       kind: leftOut(IN_EFFECTS),
       verifier: leftOut(IN_EFFECTS),
       externalId: leftOut(IN_EFFECTS),
-      leafIds: leftOut(IN_EFFECTS),
-      memberIds: leftOut(IN_EFFECTS),
+      add: leftOut(IN_EFFECTS),
+      remove: leftOut(IN_EFFECTS),
       guest: leftOut(IN_EFFECTS),
       serviceTokenId: details("Access service token"),
     },
@@ -1107,7 +1149,15 @@ export const kernelOps = {
     read: "caller",
   }),
   "ask.read": defineOp({
-    input: Schema.Struct({ askId: AskId }),
+    input: Schema.Struct({
+      askId: AskId,
+      waitMs: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: ASK_WAIT_MOST_MS })),
+      ).annotate({
+        description:
+          "While the Ask is pending, kitshn holds the answer until something about it changes, at most this long. Only for a call to /op, and only for an Ask whose last answer said holds.",
+      }),
+    }),
     output: AskStatus,
     description:
       "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",

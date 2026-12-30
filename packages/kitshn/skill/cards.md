@@ -102,6 +102,17 @@ To keep a person after their shares end, an owner makes them a full Member. They
 kitshn op member.set '{"memberId":"dana-id","kind":"leaf","name":"Dana","verifier":"person","externalId":"dana@example.com","guest":false}'
 ```
 
+## Change who is in a group
+
+In **Who**, select a group or an account to rename it, or to add and remove people. In a terminal, say only what changes:
+
+```sh
+kitshn op member.set '{"memberId":"family-id","kind":"set","add":["dana-id"],"remove":["sam-id"]}'
+kitshn op member.set '{"memberId":"family-id","kind":"set","name":"Family and friends"}'
+```
+
+What you leave out stays. A new name changes nobody, and `add` removes nobody. For an account, `kind` is `identity`.
+
 ## Share with a machine
 
 A machine can use a Card itself, for example a Card that its scripts call. Name it with `machine:` and its name or Card ID (`kitshn ls --kind machine`), as many as you want:
@@ -116,7 +127,7 @@ kitshn access grant models machine:attic machine:cellar --level use --permanent
 
 Open the Site or file Card and use **New version**. Choose a file or a folder, or drop it there. Then select **Publish new version**. A new version holds exactly the files that you choose. Files that you leave out go offline. The address and the access stay.
 
-If you may only ask, one request covers exactly these files. Select **Check approval** after somebody approves it. To go back to an earlier version, publish its files again.
+If you may only ask, one request covers exactly these files. After the approval it goes online by itself while the card stays open. Later, choose the same files again. To go back to an earlier version, publish its files again.
 
 ## Continue an interrupted Site drop
 
@@ -183,7 +194,7 @@ kitshn op screen.open '{"cardId":"<screen card>","open":{"cardId":"<card>"}}'
 
 The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, set the share of the Map to **Use**. Then nobody can move or delete a card from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only.
 
-The List shows the website of a card below its row, where the Map shows it on a large tile. It shows the picture of the website where there is one, and else the website itself. **Previews** at the top hides them all on this device. A website that adds its own steps to the history takes one press of Back for each.
+The List shows the website of a large tile below its row. **Previews** at the top hides them on this device.
 
 A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. It also asks before the view gets a secret, the clipboard of a machine, an uploaded file or a copy of all data of a Site. What kitshn itself shows of a card comes without a question, such as its state, its logs, the output of its Jobs, and the rows and keys of a Site. Nothing happens without **Yes, do it**. Escape, a reload or another view means no. A view that only looks never asks, so a share that lets it do no more offers no **Ask me first**.
 
@@ -263,7 +274,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
+Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. A write of `values_meta` keeps what it leaves out, and `null` [takes something out](cards.md#key-details-expiry-and-tests). Other configuration writes replace the whole config, so send the other fields along.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'
@@ -293,7 +304,7 @@ Only people who may list the keys, or read that key, see its details. If you rea
 kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
 ```
 
-Keep the other fields as in [Edit capabilities from the CLI](cards.md#edit-capabilities-from-the-cli).
+A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` and `offlineCacheTtl` of the card. If settings went by mistake, open the change in History: it shows what was there before, and **Undo** brings it back while no later change touched them.
 
 ### Keys of an app card in its deploy
 

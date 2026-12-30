@@ -191,6 +191,7 @@ if (one.preview) {
 - **While your page shows a dialog or menu of its own,** take `data-preview` away, or the website lies over it.
 - **A website that takes the keyboard** by itself stops, and its place says so.
 - **Six websites run at once** at most, and only those that somebody sees.
+- **A website that adds steps to the history** takes a press of Back for each, as on the Map.
 
 ### Files and people that somebody drags over it
 

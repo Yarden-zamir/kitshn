@@ -64,7 +64,7 @@ async function site(name: string, active: object) {
   const leafIds = [await person(laptop), await person(phone)];
   const ana = await made(
     "member.set",
-    { memberId: null, name: "Ana", kind: "identity", leafIds },
+    { memberId: null, name: "Ana", kind: "identity", add: leafIds },
     "memberId",
   );
   await wire(name, "everyone", "view");

@@ -290,6 +290,15 @@ export type Member = LeafMember | IdentityMember | SetMember;
 export const childrenOf = (member: Member): readonly MemberId[] =>
   member.kind === "leaf" ? [] : member.kind === "identity" ? member.leafIds : member.memberIds;
 
+/** Who is in a group or an account after a `member.set`. What the change leaves out stays as it was `before`. */
+export function childrenAfter(
+  before: Member | undefined,
+  { add = [], remove = [] }: { readonly add?: readonly MemberId[]; readonly remove?: readonly MemberId[] },
+): readonly MemberId[] {
+  const inside = before === undefined ? [] : childrenOf(before);
+  return [...new Set([...inside, ...add])].filter((id) => !remove.includes(id));
+}
+
 export interface GraphInput {
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];
@@ -297,12 +306,19 @@ export interface GraphInput {
   readonly members: readonly Member[];
 }
 
+/** Whoever looks something up asks whether a text is an ID, so it needs no cast. An ID of another kind is refused. */
+type Asked<Id> = Id | (string & { readonly "~effect/Brand"?: never });
+export type ById<Id extends string, T> = ReadonlyMap<Id, T> & {
+  get(id: Asked<Id>): T | undefined;
+  has(id: Asked<Id>): boolean;
+};
+
 /** A validated graph with its indexes. Make one with `buildGraph` (build.ts). */
 export interface Graph {
-  readonly rooms: ReadonlyMap<RoomId, Room>;
-  readonly cards: ReadonlyMap<CardId, Card>;
-  readonly wires: ReadonlyMap<WireId, Wire>;
-  readonly members: ReadonlyMap<MemberId, Member>;
+  readonly rooms: ById<RoomId, Room>;
+  readonly cards: ById<CardId, Card>;
+  readonly wires: ById<WireId, Wire>;
+  readonly members: ById<MemberId, Member>;
   readonly wiresOn: ReadonlyMap<string, readonly Wire[]>;
   /** The leaves of each Member, identities and sets expanded transitively. A leaf holds only itself. */
   readonly leavesOf: ReadonlyMap<MemberId, ReadonlySet<MemberId>>;

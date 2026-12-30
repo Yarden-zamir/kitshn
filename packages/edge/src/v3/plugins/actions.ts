@@ -32,6 +32,7 @@ import {
   stoppedActions,
   changedActions,
   definerHolds,
+  laterNeeds,
   type Actions,
   type ScheduleView,
 } from "../kernel/schedules.ts";
@@ -186,6 +187,21 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         beforeAsk: (input, memberId) => void checked(input, { memberId, passkey: true }, Date.now()),
         several: {
           find: () => Promise.resolve({}),
+          runsLater(input, memberId) {
+            try {
+              const card = config.graph().cards.get(input.cardId);
+              if (card === undefined) return [];
+              return laterNeeds(
+                config.graph(),
+                card,
+                changedActions(config.graph(), card, input, memberId),
+                memberId,
+              );
+            } catch {
+              // The call itself says why it cannot work.
+              return [];
+            }
+          },
           pageFor(input, { memberId }) {
             const card = config.graph().cards.get(input.cardId);
             if (card === undefined) return null;

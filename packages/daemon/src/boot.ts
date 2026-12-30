@@ -56,21 +56,29 @@ export function exitLog(os: Platform, data: string, version: string, log: (text:
       append(text);
     };
   }
+  /** The update that brought this version, while it can still go back. */
+  const trial = () => {
+    const marker = readMarker(data, log);
+    return marker?.state === "pending" && marker.to === version ? marker : null;
+  };
   let crash: string | null = null;
   const crashed = (error: unknown) => {
     crash = error instanceof Error ? (error.stack ?? error.message) : String(error);
     process.exit(1);
   };
   process.on("uncaughtException", crashed);
-  process.on("unhandledRejection", crashed);
+  // One failed request ends only itself: an end here would take every app of the machine along. A version on trial ends.
+  process.on("unhandledRejection", (error) =>
+    trial() ? crashed(error) : console.error("kitshn: a step failed, and the daemon goes on:", error),
+  );
   process.on("exit", (code) => {
     const reason = crash ?? (code === 0 ? "" : lastError);
     append(
       `${new Date().toISOString()} kitshn ${version} exits with code ${code}${reason ? `: ${reason}` : ""}`,
     );
     if (code === 0) return;
-    const marker = readMarker(data, log);
-    if (marker?.state !== "pending" || marker.to !== version) return;
+    const marker = trial();
+    if (!marker) return;
     try {
       writeMarker(data, { ...marker, lastExit: exitText(code, reason) });
     } catch {
@@ -84,6 +92,21 @@ export function exitLog(os: Platform, data: string, version: string, log: (text:
       append(`${String(error)}; the service manager starts it`);
     }
   });
+}
+
+/**
+ * For work that lasts as long as the daemon. Its end ends the process too, whatever the reason, so the service manager
+ * starts it again. Work that a timer starts does not need it, because its next turn starts anew.
+ */
+export function endsDaemon(name: string, work: Promise<void>, stopping: AbortSignal) {
+  const ended = (error: unknown) => {
+    if (stopping.aborted) return;
+    // Thrown outside of the promise, it is an `uncaughtException`.
+    queueMicrotask(() => {
+      throw error ?? new Error(`${name} ended.`);
+    });
+  };
+  work.then(ended, ended);
 }
 
 /** K-629: returns false when the previous daemon comes back, so this start ends here. */

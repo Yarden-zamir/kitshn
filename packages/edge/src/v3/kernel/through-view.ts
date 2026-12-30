@@ -141,6 +141,28 @@ export function viewReadRefusal(
   }
 }
 
+/**
+ * Whether the view holds this too, for what a call does at a level above the one that it needs, such as the rule of a
+ * row. Nobody is asked for it here: only a yes counts that the call has, of the person at the page or of `asked`.
+ */
+export function viewHolds(
+  graph: Graph,
+  through: Through,
+  requirements: readonly Requirement[],
+  now: number,
+  { asked, looks }: { readonly asked?: MemberId | undefined; readonly looks: boolean },
+): boolean {
+  try {
+    const asks = checkView(graph, through, { requirements }, now);
+    if (asks === null) return true;
+    if (asks.atPage && !looks) return false;
+    return asks.pending.every(({ approvers }) => asked !== undefined && approvers.includes(asked));
+  } catch (cause) {
+    if (cause instanceof OpFailure) return false;
+    throw cause;
+  }
+}
+
 const no = (
   graph: Graph,
   { view, memberId: reader }: { readonly view: MemberId; readonly memberId: MemberId },

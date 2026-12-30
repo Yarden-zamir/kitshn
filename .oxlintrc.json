@@ -62,6 +62,18 @@
       }
     },
     {
+      "files": ["packages/ui/src/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "showModal",
+            "message": "Use Dialog of primitives/Dialog.tsx, which waits for its changes."
+          }
+        ]
+      }
+    },
+    {
       "files": ["packages/ui/src/{app,map-views,panels,primitives,rooms,viewers,views}/**/*.{ts,tsx}"],
       "rules": {
         "no-restricted-globals": [
@@ -95,7 +107,10 @@
     {
       "files": ["packages/ui/src/ask/PageQuestions.tsx"],
       "plugins": ["unicorn", "typescript", "oxc", "react"],
-      "rules": { "react/forbid-elements": ["error", { "forbid": ["select"] }] }
+      "rules": {
+        "react/forbid-elements": ["error", { "forbid": ["select"] }],
+        "no-restricted-properties": "off"
+      }
     }
   ]
 }

@@ -208,6 +208,9 @@ export function SessionViewer({
   );
   /** What the program wrote, without the notes of kitshn. */
   const written = shown.flatMap((line) => (line.channel === "note" ? [] : [line.text]));
+  /** Older lines can be gone once the memory is full. */
+  const copies =
+    shown.length !== lines.length ? "these" : lines.length < MAX_LINES ? "all" : `last ${MAX_LINES}`;
   const errors = lines.filter((line) => line.channel === "stderr").length;
   const tag = stateTag(state);
   const again =
@@ -244,8 +247,8 @@ export function SessionViewer({
         {written.length > 0 && (
           <CopyButton
             text={written.join("\n")}
-            label={`Copy ${shown.length === lines.length ? "all" : "these"} lines of ${label}`}
-            idle={shown.length === lines.length ? "Copy all" : "Copy these"}
+            label={`Copy ${copies} lines of ${label}`}
+            idle={`Copy ${copies}`}
           />
         )}
         {again !== null && (
