@@ -59,9 +59,9 @@ die() {
 with_build() {
   release=https://github.com/Yarden-zamir/kitshn/releases/download/$1
   step="curl -fsSL $release/kitshn-install.sh | KITSHN_BUNDLE=$release/kitshn-edge.tar.gz sh${2:+ -s -- $2}"
-  # Only the entry for Windows brings jq as a function. The entry of an old release reads the release `edge`, so this
-  # names the exact one.
-  [ "$(command -v jq)" != jq ] || step="\$env:KITSHN_BUNDLE='$release/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('$release/kitshn-install.ps1').Replace('/edge/', '/$1/'))); \$env:KITSHN_BUNDLE=\$null"
+  # Only the entry for Windows brings jq as a function. It reads the script of the supported version, and that of an old
+  # release the release `edge`, so this names the exact one.
+  [ "$(command -v jq)" != jq ] || step="\$env:KITSHN_BUNDLE='$release/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('$release/kitshn-install.ps1').Replace('/edge/', '/$1/').Replace('https://kitshn.com/install.sh', '$release/kitshn-install.sh'))); \$env:KITSHN_BUNDLE=\$null"
   printf '%s' "$step"
 }
 

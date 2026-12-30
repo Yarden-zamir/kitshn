@@ -698,7 +698,7 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     [false, "curl -fsSL LAST/kitshn-install.sh | KITSHN_BUNDLE=LAST/kitshn-edge.tar.gz sh\n"],
     [
       true,
-      "$env:KITSHN_BUNDLE='LAST/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('LAST/kitshn-install.ps1').Replace('/edge/', '/edge-7cd5d3534c44/'))); $env:KITSHN_BUNDLE=$null\n",
+      "$env:KITSHN_BUNDLE='LAST/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('LAST/kitshn-install.ps1').Replace('/edge/', '/edge-7cd5d3534c44/').Replace('https://kitshn.com/install.sh', 'LAST/kitshn-install.sh'))); $env:KITSHN_BUNDLE=$null\n",
     ],
   ])(
     "of a kitshn without that key names the two steps and changes nothing (Windows: %s)",
@@ -757,6 +757,8 @@ describe.concurrent("the supported version over a build that runs", { timeout: 6
           ? `$env:KITSHN_BUNDLE='${release}/kitshn-edge.tar.gz'; & (`
           : `  curl -fsSL ${release}/kitshn-install.sh | KITSHN_BUNDLE=${release}/kitshn-edge.tar.gz sh\n`,
       );
+      if (windows)
+        expect(err).toContain(`.Replace('https://kitshn.com/install.sh', '${release}/kitshn-install.sh')`);
       expect(cloud.calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/query"))).toEqual(
         [],
       );

@@ -1470,22 +1470,22 @@ const immutableTransport = `echo "$*" >> "$WORK/calls"
       [[ "$4" == --dir ]]
       mkdir "$5"
       cp "$WORK/original"/kitshn* "$WORK/original/release.json" "$WORK/original/SHA256SUMS" "$5/" ;;
-    "release edit edge-"*" --title kitshn 3.0 --notes-file ../notes --prerelease=false --latest")
+    "release edit edge-"*" --title kitshn 3."*" --notes-file ../notes --prerelease=false --latest")
       echo "$3" > "$WORK/latest"; cp ../notes "$WORK/text" ;;
-    "api repos/fixtures/example/releases/latest --jq .tag_name")
+    "api repos/fixtures/example/releases/latest --jq "*)
       if [[ -e "$WORK/latest" ]]; then cat "$WORK/latest"
       elif [[ "$ORDER" == down ]]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1
       elif [[ -z "$ORDER" ]]; then echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1
-      else echo v0.10.0; fi ;;
+      else echo "v0.10.0 \${LAST:-kitshn v3 0123456789ab}"; fi ;;
     "api repos/fixtures/example/compare/v0.10.0...${sha} --jq .status") echo "$ORDER" ;;
     "api repos/fixtures/example/git/ref/tags/edge-"*)
       if [[ -e "$WORK/published" && -n "\${AFTER_DOWNLOAD:-}" ]]; then echo "$AFTER_DOWNLOAD"; else echo "$TAG_SHA"; fi ;;
     "api --paginate repos/fixtures/example/compare/"*) ;;
     "api repos/fixtures/example/contents/CHANGELOG.md?ref=${sha} -H "*) printf '%s' "$CHANGELOG" ;;
     "api --paginate repos/fixtures/example/releases --jq "*) echo "\${NAMED:-edge-000000000000 kitshn 2.9}" ;;
-    "api repos/fixtures/example/deployments?environment=kitshn-edge&sha=${sha} --jq .[].id") printf '%s\\n' 2 1 ;;
-    "api repos/fixtures/example/deployments/2/statuses --jq "*) echo false ;;
-    "api repos/fixtures/example/deployments/1/statuses --jq "*) echo "\${WORKED:-true}" ;;
+    "api repos/fixtures/example/actions/workflows/edge.yml/runs?branch=trunk&head_sha=${sha} --jq "*) printf '%s\\n' 2 1 ;;
+    "api --paginate repos/fixtures/example/actions/runs/2/jobs?filter=all&per_page=100 --jq "*) ;;
+    "api --paginate repos/fixtures/example/actions/runs/1/jobs?filter=all&per_page=100 --jq "*) echo "\${WORKED-7}" ;;
     *) exit 1 ;;
   esac`;
 /** Starts the workflow that names a supported version. */
@@ -1584,7 +1584,7 @@ test("a merge names no version, and a supported one is a build that ran, with it
   expect(supported.jobs.promote!.permissions).toEqual({
     contents: "write",
     attestations: "read",
-    deployments: "read",
+    actions: "read",
   });
   // It holds a token that writes, so it runs no code of the repository.
   expect(supported.jobs.promote!.steps).toHaveLength(1);
@@ -1607,7 +1607,9 @@ test("a merge names no version, and a supported one is a build that ran, with it
     [{ ORDER: "diverged" }, "is not older than"],
     // Nobody knows which one is the latest.
     [{ ORDER: "down" }, ""],
-    [{ WORKED: "false" }, "never ran in our own kitshn"],
+    [{ LAST: "kitshn 3.1" }, "The last supported version is 3.1, so 3.0 cannot follow it."],
+    [{ LAST: "kitshn 3.0.1" }, "The last supported version is 3.0.1"],
+    [{ WORKED: "" }, "never ran in our own kitshn"],
     [{ CHANGELOG: "## 3.1\n\nNext.\n" }, "has no section for 3.0"],
     [{ CHANGELOG: "## 3.0\n\n## 2.9\n\nOld.\n" }, "has no section for 3.0"],
     [{ CHANGELOG: "## 3.0\n\nIt.\n\n### New\n\n<!-- What is new. -->\n" }, "still has a part to write"],
@@ -1620,6 +1622,13 @@ test("a merge names no version, and a supported one is a build that ran, with it
     expect([status === 0, text], JSON.stringify(env)).toEqual([false, null]);
     expect(output).toContain(says);
   }
+  for (const [last, next] of [
+    ["2.9", "3.0"],
+    ["3.9", "3.10"],
+  ])
+    expect(run({ LAST: "kitshn " + last, NAME: next!, CHANGELOG: `## ${next}\n\nIt.\n` }).status, next).toBe(
+      0,
+    );
   // Again for the same build, as after a corrected text.
   expect(run({ NAMED: `edge-${sha.slice(0, 12)} kitshn 3.0`, ORDER: "identical" }).status).toBe(0);
   // The file as it is: each part that nobody wrote stops it.
@@ -1733,7 +1742,7 @@ test("the site has the installers of the supported version, and the preview of a
   expect(readFileSync(join(root, "packages/edge/public/install"), "utf8")).toContain(latest + worker);
   const { site } = edge.jobs;
   expect(site).toMatchObject({
-    needs: ["check", "plan"],
+    needs: ["check", "plan", "deploy"],
     uses: "./.github/workflows/kitshn-deploy.yml",
   });
   expect(supported.jobs.site).toMatchObject({
@@ -1760,6 +1769,8 @@ test("the site has the installers of the supported version, and the preview of a
   expect(site!.if).toContain("needs.check.result == 'success'");
   expect(site!.if).toContain("!inputs.pr");
   expect(site!.if).toContain("needs.plan.outputs.site == 'true'");
+  // A deployment that failed keeps the site as it is.
+  expect(site!.if).toContain("(needs.deploy.result == 'success' || needs.plan.outputs.release == 'false')");
   const look = edge.jobs.plan!.steps.find((step) => step.id === "site")!;
   const many = Array.from({ length: 300 }, (_, at) => "docs/" + at).join("\n");
   for (const [last, files, changed] of [
@@ -1806,6 +1817,7 @@ test("a stopped release retries network steps and never a test", () => {
     "Build the daemon of this platform (K-601)",
     "Build the daemons for Macs",
     "Deploy v3 Worker via bootstrap",
+    "Get the daemon of the latest release",
     "Publish edge-<version> or pr-<n>-<version>",
     "Reuse the original daemon downloads",
     "Run pnpm --filter @kitshn/ui exec playwright install --only-shell chromium",

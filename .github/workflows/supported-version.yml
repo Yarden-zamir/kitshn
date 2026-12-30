@@ -26,7 +26,7 @@ jobs:
     permissions:
       contents: write
       attestations: read
-      deployments: read
+      actions: read
     steps:
       - name: Make this build the supported version
         # With pipefail, so that no question to GitHub fails unseen.
@@ -51,12 +51,17 @@ jobs:
             awk -v tag="$TAG" -v name="kitshn $NAME" '$1 != tag && substr($0, length($1) + 2) == name {print $1}')
           [ -z "$other" ] || stop "$other already has the name $NAME."
 
-          # Only a build that passed its check in our own kitshn. A later deployment makes it inactive, so any success counts.
+          # Only a build that passed its check in our own kitshn. The job `deploy` of its run on the default branch says so.
+          # A deployment that GitHub recorded does not: any workflow of a branch can write one with a good end.
           sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
           [ "edge-${sha:0:12}" = "$TAG" ] || stop "The tag $TAG names another commit."
           worked=""
-          for id in $(gh api "repos/$GH_REPO/deployments?environment=kitshn-edge&sha=$sha" --jq '.[].id'); do
-            if [ "$(gh api "repos/$GH_REPO/deployments/$id/statuses" --jq 'any(.[]; .state == "success")')" = true ]; then worked=1; fi
+          runs=$(gh api "repos/$GH_REPO/actions/workflows/edge.yml/runs?branch=$DEFAULT_BRANCH&head_sha=$sha" \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch").id')
+          for id in $runs; do
+            good=$(gh api --paginate "repos/$GH_REPO/actions/runs/$id/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | select(.name == "deploy" and .conclusion == "success").id')
+            if [ -n "$good" ]; then worked=1; fi
           done
           [ -n "$worked" ] || stop "$TAG never ran in our own kitshn."
 
@@ -74,7 +79,11 @@ jobs:
           test "edge-$(tar -xOf kitshn-edge.tar.gz ./version)" = "$TAG"
 
           # Never back to an older build. A repository without any latest release has nothing to compare with.
-          if latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>refused); then
+          if latest=$(gh api "repos/$GH_REPO/releases/latest" --jq '"\(.tag_name) \(.name)"' 2>refused); then
+            last=${latest#* kitshn } latest=${latest%% *}
+            if [[ "$last" =~ ^[0-9.]+$ && "$(printf '%s\n' "$last" "$NAME" | sort -V | tail -n 1)" != "$NAME" ]]; then
+              stop "The last supported version is $last, so $NAME cannot follow it."
+            fi
             order=$(gh api "repos/$GH_REPO/compare/$latest...$sha" --jq .status)
             [[ "$order" == ahead || "$order" == identical ]] || stop "The latest release $latest is not older than $TAG, so it stays."
           else

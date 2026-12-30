@@ -454,7 +454,7 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
         advice: {
           steps: [
             "Look on its card whether its update waits for something open there.",
-            "Run this on it to compare its version with the newest release.",
+            "Run this on it to compare its version with the one that your kitshn has for it.",
           ],
           command: command(["status"], null, { on: cardId }),
         },
@@ -1261,7 +1261,7 @@ function containmentIssues(input: HealthInput): Issue[] {
                 steps: [
                   "Until then, deploy only apps there that you trust.",
                   "Look on its card whether its update waits for something open there.",
-                  "Run this on it to compare its version with the newest release.",
+                  "Run this on it to compare its version with the one that your kitshn has for it.",
                 ],
                 command: command(["status"], null, { on: place.id }),
               },
