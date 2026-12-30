@@ -131,7 +131,7 @@ const CHANGES = {
   "client.grant": "access",
   "client.revoke": "access",
   "domains.add": "access",
-  "domains.remove": "map",
+  "domains.remove": "access",
   "address.take_over": "map",
   "member.repo": "access",
   "member.repo_id": "access",
