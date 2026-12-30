@@ -26,6 +26,7 @@ import {
   type Graph,
   type KernelCall,
   type MemberId,
+  type PageAsk,
   type Requirement,
   type RoomId,
   type ScreenName,
@@ -95,6 +96,10 @@ export const roomPlan = (graph: Graph, card: Card, other: RoomId, now: number) =
     promoteWireIds: [],
   };
 };
+
+/** The requests that are exactly one operation, so the rule for that operation is enough. */
+type OneCall =
+  "turn-into-room" | "rename-card" | "rename-room" | "new-folder" | "delete-card" | "delete-room";
 
 const ALL_ASKS = Object.keys(VIEW_REQUESTS) as (keyof typeof VIEW_REQUESTS)[];
 const cardsOf = (graph: Graph, ids: readonly CardId[]) => ids.flatMap((id) => graph.cards.get(id) ?? []);
@@ -167,6 +172,8 @@ export function needsOf(request: ViewAsk, rights: Rights): readonly Requirement[
     case "call":
       return [];
     default:
+      // A new request of several operations does not compile here before it says what it needs.
+      request satisfies { readonly ask: PageAsk | OneCall };
       return own ? kernelRequirements(graph, own) : onScreen(rights, viewNames(request));
   }
 }
@@ -302,15 +309,8 @@ function unreadBy(request: ViewAsk, { snapshot, view }: Rights): string | null {
     : GONE;
 }
 
-/** These leave out what is not there, or name nothing that somebody could lose. The kernel looks at what a `call` names. */
-const GOES_ON: ReadonlySet<ViewAsk["ask"]> = new Set([
-  "select",
-  "lens",
-  "place-tiles",
-  "read-pages",
-  "show-previews",
-  "call",
-]);
+/** These leave out what is not there. */
+const GOES_ON: ReadonlySet<ViewAsk["ask"]> = new Set(["select", "read-pages", "show-previews"]);
 
 function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
   if (GOES_ON.has(request.ask)) return null;
@@ -377,6 +377,18 @@ function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
     case "give-access":
       return accessRefusal(rights, request.of, request.memberId, request.level);
     default:
+      // What it names is there, and that is enough for these. A new request that changes something says here what it needs.
+      request satisfies {
+        readonly ask:
+          | PageAsk
+          | OneCall
+          | "run-action"
+          | "make-folder"
+          | "make-room"
+          | "read-pages"
+          | "show-previews"
+          | "call";
+      };
   }
   return rule(viewCall(request));
 }

@@ -138,8 +138,8 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 
 A view that works today works with the next versions of kitshn. No field, value or request on this page goes away or gets another meaning without a new version of the contract, and `contract` in the state says which one it is. Two parts stand outside of that promise, because they show how kitshn works inside:
 
-- **`settings`**, which belong to the Map.
-- **In `facts`**, the `capabilities` of a card and whatever this page does not name. Use `kind`, `health`, `wrong`, `running`, `main` and `pending` of the card in their place.
+- **`settings`**, which belong to the Map, and `show` of the request `lens`, which changes two of them.
+- **In `facts`**, the `capabilities` of a card, the conditions of a share, and whatever this page does not name. Of a share in `graph.wires` you can count on `who`, `targetKind` and `targetId`, `level`, `ops` and `endsAt`. Do not show `asks` or `needsPasskey`: `asks` names only the first of several people. Use `kind`, `health`, `wrong`, `running`, `main` and `pending` of the card in their place.
 
 **A kitshn that is older than your page** answers `unknown` to a request that it does not have, while a missing share answers `refused`. A field that it does not have is `undefined`.
 

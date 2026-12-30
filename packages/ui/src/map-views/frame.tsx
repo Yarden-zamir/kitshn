@@ -182,7 +182,7 @@ export interface FrameFacts {
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly search: string;
-  /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
+  /** One card that a panel points at, such as "Show on map" in the History. Each view gets it in `show`. */
   readonly spotlight?: CardId | null;
   /** The card of a link that opened the page. */
   readonly linkedId?: CardId | null;
@@ -497,7 +497,7 @@ export function ViewFrame({
   const [previewsOver, setPreviewsOver] = useState<Element | null>(null);
   const isCard = (cardId: CardId | null | undefined) =>
     cardId != null && graph.cards.has(cardId) ? cardId : null;
-  const pointed = isCard(facts.linkedId);
+  const pointed = isCard(facts.spotlight) ?? isCard(facts.linkedId);
   const searchText = facts.search.trim() === "" ? null : facts.search.trim();
   const found = useMemo(
     () => (searchText === null ? null : searchOf(graph, searchText)),

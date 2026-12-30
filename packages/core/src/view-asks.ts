@@ -114,7 +114,7 @@ export const VIEW_ASKS = {
   knows: row(["screen.read"], { things: list(one(...VIEW_COMMANDS, "lens")) }, { byItself: true }),
   /** Selects exactly these cards. None clears the selection. */
   select: row(["screen.select"], { cardIds: list(cardId) }),
-  /** Changes the lens, or what shows over every lens. */
+  /** Changes the lens, or what shows over every lens. `show` is no part of the promise, like `settings`. */
   lens: row(["screen.select"], {
     lens: maybe(lens),
     show: maybe(fields({ pendingOnMap: maybe(flag), envAlerts: maybe(flag) })),
@@ -253,6 +253,11 @@ export type ViewAsk =
   { [Ask in keyof Rows]: { readonly ask: Ask } & Shape<Rows[Ask]["checks"]> }[keyof Rows] | ViewCall;
 /** One request. It names its Screen, also while there is only one. */
 export type ViewRequest = ViewAsk & { readonly screen: CardId };
+
+/** The requests that need nothing but names of the page. */
+export type PageAsk = {
+  [Ask in keyof Rows]: Rows[Ask]["names"][number] extends ScreenName ? Ask : never;
+}[keyof Rows];
 
 type Row = More<never> & { readonly names: readonly string[]; readonly checks: Fields };
 const rowOf = (ask: string) => (VIEW_ASKS as Readonly<Record<string, Row>>)[ask];

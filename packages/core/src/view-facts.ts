@@ -9,9 +9,11 @@ import type { PauseMode } from "./compile.ts";
 import type { AskId, Card, CardId, Graph, MemberId, Room, RoomId, Target } from "./model.ts";
 
 /**
- * `graph`, `moreWires`, `viewer`, `complete`, `now`, `machines`, `activity` and `pages` are part of the promise of the contract.
- * The capabilities of a card in `graph` and everything else here follow how kitshn works inside, so the next version can change
- * them. What a view needs of those stands in `ViewCard` in words: `health`, `wrong`, `advice`, `running` and `pending`.
+ * `graph`, `moreWires`, `viewer`, `complete`, `now`, `machines`, `activity` and `pages` are part of the promise of the contract,
+ * and of a Wire its `id`, `who`, `targetKind`, `targetId`, `level`, `ops` and `endsAt`. These are not, because they follow how
+ * kitshn works inside, and the next version can change them: the capabilities of a card, the conditions of a Wire (`asks` names
+ * only the first of several approvers, and `needsPasskey`), the indexes of the graph such as `wiresOn`, and everything else here.
+ * What a view needs of a card stands in `ViewCard` in words: `health`, `wrong`, `advice`, `running` and `pending`.
  *
  * Every ID in a record here is user data (`constructor` is one), so read a record with `Object.hasOwn`.
  */

@@ -174,7 +174,7 @@ export interface ViewState {
    */
   readonly found: { readonly cards: readonly CardId[]; readonly rooms: readonly RoomId[] } | null;
   readonly lens: ViewLens;
-  /** A place that the frame wants to show, such as the card of a link. `turn` rises each time, also for the same one. */
+  /** A place that the frame wants to show, such as the card of a link or one that a panel points at. `turn` rises each time, also for the same one. */
   readonly show: {
     readonly cardId: CardId | null;
     readonly roomId: RoomId | null;

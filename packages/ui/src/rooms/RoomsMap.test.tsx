@@ -1356,6 +1356,18 @@ describe("canvas lenses", () => {
     expect(check).toHaveBeenCalledTimes(calls);
   });
 
+  it("marks the one card that the History shows on the map, until its panel closes", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.contextMenu(tile(/^minecraft/));
+    await userEvent.click(screen.getByRole("menuitem", { name: "View history" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    expect(mapTile(/^secrets/).classList.contains("dim")).toBe(true);
+    expect(mapTile(/^minecraft/).classList.contains("dim")).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    expect(tile(/^secrets/).classList.contains("dim")).toBe(false);
+  });
+
   it("counts the pill's rooms from the Member's reach while a search takes over the highlight", async () => {
     renderApp();
     await room("Games");
