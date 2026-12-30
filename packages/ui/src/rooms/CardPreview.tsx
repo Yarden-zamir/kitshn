@@ -116,7 +116,7 @@ export function CardPreview({ shows, page: { address, about }, title, className 
         ))}
       {on && src !== null && (
         <div className={cx("site-frame tile", !loaded && "waits")}>
-          <SitePage src={src} title={title} onLoad={() => setLoaded(true)} />
+          <SitePage src={src} title={title} onLoad={() => setLoaded(true)} onStop={() => setLoaded(true)} />
         </div>
       )}
     </div>
