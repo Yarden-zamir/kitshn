@@ -55,6 +55,18 @@ describe("the hint of the switch", () => {
   });
 });
 
+describe("the sign beside a problem", () => {
+  it("opens the note of kitshn, and stands beside nothing that is well", async () => {
+    await renderApp();
+    const signs = screen.getAllByRole("button", { name: /^What to do: riffle, / });
+    expect(signs).toHaveLength(1);
+    await userEvent.click(signs[0]!);
+    const note = screen.getByRole("dialog", { name: "riffle" });
+    expect(within(note).getByRole("button", { name: /^Copy all/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^What to do: handbook/ })).toBeNull();
+  });
+});
+
 describe("the switch", () => {
   it("shows the Rooms as Map or List, and keeps the choice on this device", async () => {
     await renderApp();
@@ -369,7 +381,9 @@ describe("the keyboard", () => {
     expect(lines.size).toBe(1);
     row("riffle").focus();
     const visit = screen.getByRole("button", { name: "Visit riffle" });
-    expect(inTabOrder()).toEqual([row("riffle"), visit]);
+    const sign = screen.getByRole("button", { name: /^What to do: riffle, / });
+    expect(inTabOrder()).toEqual([row("riffle"), sign, visit]);
+    await userEvent.tab();
     await userEvent.tab();
     expect(document.activeElement).toBe(visit);
     await userEvent.keyboard("{ArrowDown}");
@@ -378,6 +392,7 @@ describe("the keyboard", () => {
     expect(next).not.toBe(row("riffle"));
     await userEvent.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(row("riffle"));
+    await userEvent.tab();
     await userEvent.tab();
     await userEvent.tab();
     expect(list().contains(document.activeElement)).toBe(false);
@@ -390,6 +405,8 @@ describe("the keyboard", () => {
     const sticker = list().querySelector<HTMLElement>(".list-card:not(.coming) .list-waits")!;
     const card = sticker.closest("li")!.querySelector<HTMLElement>("[data-card]")!;
     card.focus();
+    // The "!" of a card with a problem comes before it.
+    await userEvent.tab();
     await userEvent.tab();
     expect(document.activeElement).toBe(sticker);
   });

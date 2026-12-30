@@ -62,7 +62,7 @@ import { AppDeleteDialog } from "../rooms/AppOps.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import { cardFace } from "../rooms/face.ts";
 import { MOBILE_BREAKPOINT, toSpan } from "../rooms/grid.ts";
-import { targetName } from "../rooms/impact.ts";
+import { gateOptionsOf, targetName } from "../rooms/impact.ts";
 import { LensMenu } from "../rooms/LensMenu.tsx";
 import { MoveTo } from "../rooms/MoveTo.tsx";
 import { organize, organizeGate } from "../rooms/organize.ts";
@@ -81,7 +81,9 @@ import type { NewShare } from "../rooms/WireEditor.tsx";
 import { cardLevels } from "../rooms/card-level.ts";
 import type { EnvChecks } from "../rooms/use-env-checks.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
+import { viewAdvice } from "../views/advice.ts";
 import type { Issue } from "../views/health.ts";
+import { useOpenProblem } from "../views/Problems.tsx";
 import { useCovered } from "./covered.ts";
 import { cutFor } from "./cut.ts";
 import { useMemberDrag, type MemberDrop } from "./member-drag.tsx";
@@ -401,9 +403,18 @@ export function ViewFrame({
   const issues = facts.issues ?? NO_ISSUES;
   const { machines, env } = viewFacts;
   const levels = useMemo(
-    () => cardLevels({ graph, snapshot, machines, issues }),
-    [graph, snapshot, machines, issues],
+    () =>
+      cardLevels({
+        graph,
+        snapshot,
+        machines,
+        issues,
+        advise: (issue: Issue) =>
+          viewAdvice(issue, { graph, snapshot, now, gateOptions: gateOptionsOf(snapshot), version: null }),
+      }),
+    [graph, snapshot, machines, issues, now],
   );
+  const openProblem = useOpenProblem();
   const drawn = useMemo(
     () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, levels }),
     [graph, snapshot, now, activity, actions, pending, levels],
@@ -803,6 +814,12 @@ export function ViewFrame({
       case "open-icons":
         if (!onChangeIcon) return "unknown";
         onChangeIcon(request.cardId);
+        return "done";
+      case "what-to-do":
+        if (openProblem === null) return "unknown";
+        if (drawn.cards.find((each) => each.id === request.cardId)?.advice == null)
+          return { refused: "Nothing is wrong with this card any more." };
+        openProblem({ cardId: request.cardId });
         return "done";
       case "visit": {
         const main = drawn.cards.find((each) => each.id === request.cardId)?.main;

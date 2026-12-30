@@ -5,8 +5,8 @@ import type { CardId } from "@kitshn/core/client";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
-import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
+import { ProblemSign, type ProblemTone } from "../primitives/ProblemSign.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { adviceFor, pluginOf, problemText, type AdviceReader } from "./advice.ts";
 import { kindLabel, type Issue } from "./health.ts";
@@ -15,7 +15,7 @@ import "./problems.css";
 
 /** What a mark shows: the worst problem of a card. */
 interface Mark {
-  readonly tone: "coral" | "warning";
+  readonly tone: ProblemTone;
   readonly text: string;
 }
 /** `issue`: the problem to show first. Without one, the worst of the card. */
@@ -24,13 +24,11 @@ interface Asked {
   readonly issue?: Issue;
 }
 const Marks = createContext<ReadonlyMap<CardId, Mark>>(new Map());
-const Opener = createContext<(asked: Asked) => void>(() => {});
+const Opener = createContext<((asked: Asked) => void) | null>(null);
 
 const markOf = ({ when, text }: Issue): Mark => ({ tone: when === "now" ? "coral" : "warning", text });
 
-/** The mark of a card, or undefined when nothing is wrong with it. */
-export const useProblem = (cardId: CardId) => useContext(Marks).get(cardId);
-/** Opens the note, for a place that cannot hold a button, such as a tile, which is one itself. */
+/** Opens the note, for the frame of the views. null: this page has none. */
 export const useOpenProblem = () => useContext(Opener);
 
 export function ProblemMark(
@@ -42,17 +40,7 @@ export function ProblemMark(
   const cardId = "cardId" in props ? props.cardId : (issue?.cardId ?? null);
   const mark = "cardId" in props ? marks.get(props.cardId) : issue ? markOf(issue) : undefined;
   if (!mark) return null;
-  return (
-    <button
-      type="button"
-      className={cx("problem-mark", mark.tone)}
-      aria-haspopup="dialog"
-      aria-label={`What to do: ${mark.text}`}
-      onClick={() => open({ cardId, ...(issue ? { issue } : {}) })}
-    >
-      !
-    </button>
-  );
+  return <ProblemSign {...mark} onPress={() => open?.({ cardId, ...(issue ? { issue } : {}) })} />;
 }
 
 /** Holds the marks and the note. `page`: null until the map loads. */

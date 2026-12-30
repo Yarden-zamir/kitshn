@@ -33,6 +33,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { MoveSticker } from "../primitives/MoveSticker.tsx";
+import { ProblemSign } from "../primitives/ProblemSign.tsx";
 import { useListDrag, type Lift } from "./list-drag.ts";
 import { useAsk } from "./view.ts";
 import "./list.css";
@@ -344,6 +345,13 @@ const Row = memo(function Row(props: RowProps) {
         </span>
         {card.running && <span className={cx("list-run", card.running.state)}>{card.running.label}</span>}
       </button>
+      {!picking && card.advice !== null && (
+        <ProblemSign
+          tone={card.health === "problem" ? "coral" : "warning"}
+          text={`${card.name}, ${card.wrong ?? ""}`}
+          onPress={() => acts.ask({ ask: "what-to-do", cardId: card.id })}
+        />
+      )}
       {pending !== null && <Waits pending={pending} to={to} onOpen={acts.ask} />}
       {!picking && main !== null && (
         <Button

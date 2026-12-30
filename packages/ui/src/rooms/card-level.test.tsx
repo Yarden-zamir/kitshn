@@ -18,9 +18,16 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
+const advise = ({ kind }: CardIssue) => ({ steps: [kind], command: null, plugin: null });
 const levels = async (issues: readonly CardIssue[], change: Partial<RoomsSnapshot> = {}) => {
   const snapshot = { ...(await demoRoomsSource({ latencyMs: 0, live: false }).load()), ...change };
-  return cardLevels({ graph: buildGraph(snapshot.graph), snapshot, machines: none, issues });
+  return cardLevels({
+    graph: buildGraph(snapshot.graph),
+    snapshot,
+    machines: none,
+    issues,
+    advise,
+  });
 };
 
 describe("cardLevels", () => {
@@ -34,8 +41,17 @@ describe("cardLevels", () => {
       },
       { kind: "key_expiring", when: "later", text: "1 key expires soon.", cardId: C("photos") },
     ]);
-    expect(found.get(C("pi"))).toEqual({ level: "problem", words: "Offline" });
-    expect(found.get(C("photos"))).toEqual({ level: "attention", words: "Its machine is offline" });
+    expect(found.get(C("pi"))).toEqual({
+      level: "problem",
+      words: "Offline",
+      advice: advise({ kind: "machine_offline" } as CardIssue),
+    });
+    expect(found.get(C("photos"))).toEqual({
+      level: "attention",
+      words: "Its machine is offline",
+      // Somebody repairs it there, so only the machine has the "!".
+      advice: null,
+    });
   });
 
   it("takes the worst issue of a card, and says nothing about a card that nothing watches", async () => {
@@ -44,15 +60,19 @@ describe("cardLevels", () => {
       { kind: "app_drift", when: "later", text: "Still runs with old “Flags”.", cardId: C("riffle") },
       { kind: "app_drift", when: "later", text: "Still runs with old “Flags”.", cardId: C("jellyfin") },
     ]);
-    expect(found.get(C("riffle"))).toEqual({ level: "problem", words: "Keeps crashing" });
-    expect(found.get(C("jellyfin"))).toEqual({ level: "attention", words: "Runs with old settings" });
-    expect(found.get(C("trek-site"))).toEqual({ level: "unknown", words: null });
+    expect(found.get(C("riffle"))).toEqual({
+      level: "problem",
+      words: "Keeps crashing",
+      advice: advise({ kind: "app_health" } as CardIssue),
+    });
+    expect(found.get(C("jellyfin"))).toMatchObject({ level: "attention", words: "Runs with old settings" });
+    expect(found.get(C("trek-site"))).toEqual({ level: "unknown", words: null, advice: null });
   });
 
   it("raises no alarm for a machine that the viewer does not see", async () => {
     const record = { deployed: true, busy: false, hidden: true, lastDeploy: null };
     const found = await levels([], { placements: { jellyfin: record } } as Partial<RoomsSnapshot>);
-    expect(found.get(C("jellyfin"))).toEqual({ level: "unknown", words: HIDDEN_PLACE });
+    expect(found.get(C("jellyfin"))).toEqual({ level: "unknown", words: HIDDEN_PLACE, advice: null });
   });
 });
 

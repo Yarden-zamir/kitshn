@@ -42,7 +42,6 @@ import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import { markText, markWords, type PendingMark } from "./pending-actions.ts";
 import type { FlightMove } from "./pending-moves.ts";
-import { useOpenProblem, useProblem } from "../views/Problems.tsx";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
@@ -75,6 +74,8 @@ interface TileProps {
   readonly pendingMove?: ViewMove | FlightMove | undefined;
   /** A click on the pending sticker: opens the dialog of the move. */
   readonly onOpenMove?: OpenMove | undefined;
+  /** Opens what to do about a problem of the card. */
+  readonly onProblem?: ((cardId: CardId) => void) | undefined;
   /** A change of this tab to this card or Folder waits for the Worker (a delete, a rename, an access change). */
   readonly pendingMark?: PendingMark | undefined;
 }
@@ -234,25 +235,27 @@ const lensMarks = (lens: TileLens | undefined, tips: boolean, compact: boolean) 
  * The "!" of a card with a problem, in place of the badges that only name it. As the pending sticker, it is no focus
  * stop: Enter opens the card, whose panel has the same "!" as a button.
  */
-function TileProblem({ cardId }: { readonly cardId: CardId }) {
-  const problem = useProblem(cardId);
-  const open = useOpenProblem();
-  return (
-    problem && (
-      <span
-        className={cx("health-badge tile-problem", problem.tone)}
-        aria-hidden="true"
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation();
-          open({ cardId });
-        }}
-      >
-        !
-      </span>
-    )
-  );
-}
+const TileProblem = ({
+  cardId,
+  urgent,
+  onOpen,
+}: {
+  readonly cardId: CardId;
+  readonly urgent: boolean;
+  readonly onOpen: ((cardId: CardId) => void) | undefined;
+}) => (
+  <span
+    className={cx("health-badge tile-problem", urgent ? "coral" : "warning")}
+    aria-hidden="true"
+    onPointerDown={(event) => event.stopPropagation()}
+    onClick={(event) => {
+      event.stopPropagation();
+      onOpen?.(cardId);
+    }}
+  >
+    !
+  </span>
+);
 
 /** The mini browser chrome of a wide card: three dots and its address, like a launcher widget. */
 const chromeBar = (host: string) => (
@@ -339,6 +342,8 @@ export interface TileFaceProps {
   readonly alerts?: CardAlerts | undefined;
   /** The drag ghost: it shows no "!". */
   readonly plain?: boolean;
+  /** Opens what to do about a problem of the card. */
+  readonly onProblem?: ((cardId: CardId) => void) | undefined;
   /** A lens mark is in `marks`: a 1×1 tile then leaves the health to its status LED, so its badge row stays short. */
   readonly lensMarked?: boolean;
 }
@@ -396,8 +401,11 @@ export function TileFace(props: TileFaceProps) {
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
   const expired = (props.alerts?.expired ?? 0) > 0 || (props.alerts?.failing ?? 0) > 0;
   // The "!" says it all, so it takes the place of each badge that names one problem. The drag ghost has no "!".
-  const problem = useProblem(card.id) !== undefined && props.plain !== true;
-  const mark = problem && <TileProblem cardId={card.id} />;
+  const { level, advice } = useCardLevel(card.id);
+  const problem = advice !== null && props.plain !== true;
+  const mark = problem && (
+    <TileProblem cardId={card.id} urgent={level === "problem"} onOpen={props.onProblem} />
+  );
   // A 2×1 tile also shows a job tag in its row, so the badges stay short there.
   const alertsTag = !problem && alertsBadge(props.alerts, tips, w <= 2);
   const drifts = !problem && configDriftOf(card) !== null;
@@ -706,6 +714,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           site={site}
           health={props.health}
           alerts={props.alerts}
+          onProblem={props.onProblem}
           lensMarked={hasLensMarks(props.lens)}
           marks={
             <>

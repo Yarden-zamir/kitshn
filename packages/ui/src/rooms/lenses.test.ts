@@ -152,7 +152,13 @@ function input(lens: BaseLens, patch: Partial<LensInput> = {}, graph = demo()): 
     overlays: { pendingMoves: true, envAlerts: true },
     override: null,
     recipeNeeds: demoRecipeNeeds(demoGraph(NOW)),
-    levels: cardLevels({ graph, snapshot: { cardHealth: {} }, machines: new Map(), issues: [] }),
+    levels: cardLevels({
+      graph,
+      snapshot: { cardHealth: {} },
+      machines: new Map(),
+      issues: [],
+      advise: () => null,
+    }),
     checks: new Map(),
     activity: new Map(),
     ...patch,
@@ -462,6 +468,7 @@ describe("canvas lenses", () => {
             snapshot: { cardHealth: {}, placements },
             machines: new Map(),
             issues: [],
+            advise: () => null,
           }),
         },
       );
@@ -477,8 +484,8 @@ describe("canvas lenses", () => {
     const sick = resolveLens(
       input(problemsOnly, {
         levels: new Map([
-          [C("pr-88"), { level: "problem", words: "Ran out of memory and stopped" }],
-          [C("jellyfin"), { level: "attention", words: "Runs with old settings" }],
+          [C("pr-88"), { level: "problem", words: "Ran out of memory and stopped", advice: null }],
+          [C("jellyfin"), { level: "attention", words: "Runs with old settings", advice: null }],
         ]),
       }),
       null,

@@ -571,6 +571,7 @@ function MapView(props: ViewProps) {
     (askId: ViewMove["ask"]["id"]) => tell({ ask: "open-request", askId }),
     [tell],
   );
+  const showProblem = useCallback((cardId: CardId) => tell({ ask: "what-to-do", cardId }), [tell]);
   const viewport = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLSpanElement>(null);
@@ -2429,6 +2430,7 @@ function MapView(props: ViewProps) {
         pendingMove={pendingFrom.get(item.rect.id)}
         pendingMark={marks.get(item.rect.id)}
         onOpenMove={showMove}
+        onProblem={showProblem}
         selected={chosen.has(card.id)}
         lifted={
           drag?.kind === "card" &&

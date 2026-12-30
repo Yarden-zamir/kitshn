@@ -22,7 +22,7 @@ export function Given({ state, children }: { readonly state: ViewState; readonly
   const { facts, settings, cards } = state;
   // The tiles are memoized. The same levels keep the same map, so only a change of one draws them again.
   const levelKey = JSON.stringify(
-    cards.map(({ id, health, wrong }) => [id, { level: health, words: wrong }]),
+    cards.map(({ id, health, wrong, advice }) => [id, { level: health, words: wrong, advice }]),
   );
   const levels = useMemo(() => new Map(JSON.parse(levelKey) as [CardId, CardLevel][]), [levelKey]);
   const colors = useMemo(() => roomColors(facts.graph), [facts.graph]);
