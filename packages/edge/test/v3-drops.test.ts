@@ -10,6 +10,7 @@ import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { until } from "./wait.ts";
 
 /** `files.drop_offline` and the `/connect/drops` routes of a machine, through the production Worker. */
 
@@ -337,16 +338,13 @@ describe("/connect/drops", () => {
       socket.addEventListener("message", (event) => {
         if (typeof event.data === "string") messages.push(JSON.parse(event.data) as { type: string });
       });
-      const until = async (type: string) => {
-        for (let i = 0; i < 200 && !messages.some((message) => message.type === type); i++)
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        return messages.find((message) => message.type === type);
-      };
-      const challenge = await until("challenge");
+      const received = (type: string) =>
+        until(() => messages.find((message) => message.type === type), `the message ${type}`);
+      const challenge = await received("challenge");
       const signature = await signText(box.key, connectText(HOST, box.id, String(challenge?.challenge)));
       socket.send(JSON.stringify({ type: "answer", signature, protocol: V3_PROTOCOL }));
-      expect(await until("accepted")).toBeDefined();
-      return { socket, messages, until };
+      expect(await received("accepted")).toBeDefined();
+      return { socket, messages, until: received };
     };
     const current = await daemon();
     await drop({ cardId: box.id, filename: "b.txt" }, bytesOf("b"));

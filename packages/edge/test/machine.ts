@@ -6,6 +6,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import worker from "../src/v3/worker.ts";
 import { accessToken } from "./access.ts";
 import { dev, kernel, type OpBody, v3Env } from "./worker.ts";
+import { until } from "./wait.ts";
 
 /** Machines that call the production Worker with their own service token, and their daemons on `/connect`. */
 
@@ -62,17 +63,13 @@ export async function machine(id: string) {
       if (typeof event.data === "string") messages.push(JSON.parse(event.data) as Message);
     });
     /** The `count`th message of `type`, once it came. */
-    const until = async (type: string, count = 1) => {
-      const of = () => messages.filter((message) => message.type === type);
-      for (let i = 0; i < 300 && of().length < count; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      return of()[count - 1];
-    };
-    const challenge = await until("challenge");
+    const received = (type: string, count = 1) =>
+      until(() => messages.filter((message) => message.type === type)[count - 1], `the message ${type}`);
+    const challenge = await received("challenge");
     const signature = await signText(key, connectText(HOST, id, String(challenge?.["challenge"])));
     socket.send(JSON.stringify({ type: "answer", signature, protocol }));
-    expect(await until("accepted")).toBeDefined();
-    return { socket, messages, until };
+    expect(await received("accepted")).toBeDefined();
+    return { socket, messages, until: received };
   };
   return {
     id,

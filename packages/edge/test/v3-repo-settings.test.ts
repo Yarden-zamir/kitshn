@@ -1,5 +1,6 @@
 // The settings of a GitHub repository belong to the repository: a change on one card reaches each card that is linked to
 // it, and cards from before that rule count together until somebody sets them once.
+import "./old-approvals.ts";
 import { capabilityConfig, type CardId, type JsonObject } from "@kitshn/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { putCard, putWire } from "../src/v3/db/store.ts";
