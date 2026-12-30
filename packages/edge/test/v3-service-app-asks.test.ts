@@ -80,7 +80,8 @@ describe("whom a service asks", () => {
     start(f, "attic");
     f.grant("garden", "bot", { id: "alone", asks: "ann" });
     f.shareAll([{ id: "both", targetKind: "room", targetId: "garden", requirements: both }]);
-    expect(await ask(f)).toContain("needs control on card:attic");
+    expect(await ask(f)).toContain("needs control on a machine that you do not see");
+    expect(await ask(f)).not.toContain("attic");
   });
   scenario("a caller who needs nobody makes it at once", async (f) => {
     start(f, "attic");

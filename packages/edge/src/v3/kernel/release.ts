@@ -1270,7 +1270,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         .map((requirement) => ({ requirement, conferredBy: [] }));
       if (missing.length === 0) changed();
       const refused = { verdict: "refuse", reason: "missing", missing, passkeyHelps: false } as const;
-      throw refusal(sql, graph, caller.memberId, refused, OP, Date.now());
+      throw refusal(sql, graph, caller.memberId, refused, OP, Date.now(), undefined, [cardId, manifest]);
     }
     if (library && manifest.files.length > 1)
       throw new PluginError(

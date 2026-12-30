@@ -1828,7 +1828,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               missing: parts,
               passkeyHelps: false,
             } as const;
-            return explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now));
+            return explain(refusal(sql, graph, caller.memberId, rule, ENSURE_OP, now, undefined, input));
           };
           /** The shares ask several people, who can give all of it only together. */
           let together = false;

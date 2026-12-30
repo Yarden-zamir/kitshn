@@ -9,7 +9,14 @@ import { operationSet } from "@kitshn/core/client";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { type Asks, lastsAnHour, type NextStep, noRequest, writtenConditions } from "@kitshn/core";
+import {
+  type Asks,
+  isMachineCard,
+  lastsAnHour,
+  type NextStep,
+  noRequest,
+  writtenConditions,
+} from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
@@ -3653,7 +3660,7 @@ function decideCall(
   if (ruled.verdict === "refuse") {
     // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
     if (ruled.reason === "missing" && ruled.passkeyHelps) call.beforeAsk?.(false);
-    const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share);
+    const refused = refusal(storage.sql, graph, caller.memberId, ruled, call.op, now, call.share, call.typed);
     const verify = call.personPasskey ? "in person" : { ...call, personPasskey: false };
     throw refused.verify ? new OpFailure(refused.code, refused.message, verify) : refused;
   }
@@ -5060,6 +5067,10 @@ function firstWithoutDomain(
   });
 }
 
+const holdsText = (value: unknown, text: string): boolean =>
+  value === text ||
+  (typeof value === "object" && value !== null && Object.values(value).some((each) => holdsText(each, text)));
+
 export function refusal(
   sql: SqlStorage,
   graph: Graph,
@@ -5068,6 +5079,8 @@ export function refusal(
   name: string,
   now: number,
   share?: Share,
+  /** What the caller typed. A machine that they do not see and did not name stays unnamed. */
+  typed?: unknown,
 ): OpFailure {
   if (verdict.reason !== "missing")
     return refused({
@@ -5091,7 +5104,19 @@ export function refusal(
     (missing.length === 0 || (identitySwitchedOn(sql) && holdsLimited(graph, viewer, missing, now)))
   )
     throw new HiddenDomain(hidden.targetId as CardId);
-  const needs = missing.map((need) => `${need.level} on ${targetLabel(graph, viewer, need, now)}`);
+  const unnamed = (need: Requirement) => {
+    const card = typed === undefined ? undefined : graph.cards.get(need.targetId as CardId);
+    return (
+      card &&
+      isMachineCard(card) &&
+      !seesTarget(reviewGraph(graph), viewer, need, now) &&
+      !holdsText(typed, card.id)
+    );
+  };
+  const needs = missing.map(
+    (need) =>
+      `${need.level} on ${unnamed(need) ? "a machine that you do not see" : targetLabel(graph, viewer, need, now)}`,
+  );
   const asksPage = verdict.missing.every(({ atPage }) => atPage !== undefined)
     ? refusalSentence({
         reason: verdict.missing.some(({ atPage }) => atPage === "none") ? "no-page" : "page-cannot",
@@ -6048,7 +6073,8 @@ export async function gateDeployEnsure(
     verdict = { verdict: "ask", pending: asked.pending };
     newApp = { owner: asked.owner, asked: app.asked, text: app.text };
   }
-  if (verdict.verdict === "refuse") throw refusal(sql, graph, memberId, verdict, options.op, options.now);
+  if (verdict.verdict === "refuse")
+    throw refusal(sql, graph, memberId, verdict, options.op, options.now, undefined, {});
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("approval", NO_ASK_MESSAGE);
   const changed = options.first
     ? changedAnswer(sql, { caller: memberId, op: options.op }, options.first)
