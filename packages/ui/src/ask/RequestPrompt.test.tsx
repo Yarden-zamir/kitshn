@@ -1,6 +1,6 @@
 import { endText, line, type RequestView } from "@kitshn/core/client";
 import { cleanup, act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Refusal } from "./identity.ts";
 import type { Proposal } from "./identity-sharing.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
@@ -1410,4 +1410,47 @@ it("says that a connected app asks, and after a no it offers to disconnect it", 
   expect(screen.getByText("Disconnect it")).toBeTruthy();
   rerender(shown({ state: "denied", app: { ...app, ends: false } }));
   expect(screen.queryByText("Disconnect it")).toBeNull();
+});
+
+describe("a page of its own, once nothing waits", () => {
+  const one = { ...request, rows: [approval] } as RequestView;
+  const answered = {
+    ...one,
+    state: "consumed" as const,
+    rows: [{ ...approval, actions: [], answered: true }],
+  };
+  const page = async (after: readonly unknown[]) => {
+    const { source } = fixture();
+    source.load.mockResolvedValueOnce({ ...account, requests: [one] });
+    const onEmpty = vi.fn();
+    render(<RequestInbox source={source} opened="one" onEmpty={onEmpty} />);
+    await enabled("Approve once");
+    source.load.mockResolvedValue({ ...account, requests: after as RequestView[] });
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    return onEmpty;
+  };
+  it("goes on by itself, but not before the person read what became of their request", async () => {
+    const onEmpty = await page([answered]);
+    await screen.findByRole("button", { name: "Close" });
+    expect(onEmpty).not.toHaveBeenCalled();
+    click("Close");
+    await waitFor(() => expect(onEmpty).toHaveBeenCalledOnce());
+  });
+  it("leads on from a request that is over", async () => {
+    const onEmpty = await page([]);
+    await screen.findByText(/This request is over/);
+    click("Open the map");
+    await waitFor(() => expect(onEmpty).toHaveBeenCalledOnce());
+  });
+  it("stays while another request waits", async () => {
+    const onEmpty = await page([answered, { ...one, id: "two" }]);
+    await screen.findByRole("button", { name: /Next/ });
+    expect(onEmpty).not.toHaveBeenCalled();
+  });
+});
+
+it("names the account by its address, not by the ID of the Member", async () => {
+  const { source } = fixture();
+  render(<RequestInbox source={{ ...source, email: "robin@example.org" }} opened="one" />);
+  expect((await screen.findByText("robin@example.org")).closest(".request-who")).toBeTruthy();
 });
