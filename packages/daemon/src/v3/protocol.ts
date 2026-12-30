@@ -958,7 +958,6 @@ export const WorkerMessage = Schema.Union([
   /** The answer to `CONNECT_PING`. */
   Schema.Struct({ type: Schema.Literal("pong") }),
   /** Offline drops wait in `/connect/drops` for this machine, so the daemon pulls them now. */
-  Schema.Struct({ type: Schema.Literal("drops.ready") }),
   /** Protocol 4.11: `/connect/copies` has copies of kitshn for this machine, so the daemon looks what it lacks. */
   Schema.Struct({ type: Schema.Literal("copies.ready") }),
   /** Capability 5: the opaque desired state of one plugin on this machine, or of the plugin on every machine. */

@@ -262,7 +262,7 @@ Only people who may list the keys, or read that key, see its details. If you rea
 kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
 ```
 
-A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` and `offlineCacheTtl` of the card. If settings went by mistake, open the change in History: it shows what was there before, and **Undo** brings it back while no later change touched them.
+A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` of the card. If settings went by mistake, open the change in History: it shows what was there before, and **Undo** brings it back while no later change touched them.
 
 ### Keys of an app card in its deploy
 

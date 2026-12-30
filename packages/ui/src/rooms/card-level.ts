@@ -24,6 +24,8 @@ export interface CardLevel {
   readonly words: string | null;
   /** What to do about it. null: nothing is wrong, or Health says it on another card. */
   readonly advice: ViewAdvice | null;
+  /** It does not run, or its machine is off, so its address answers nothing. */
+  readonly down?: true;
 }
 export const NO_LEVEL: CardLevel = { level: "unknown", words: null, advice: null };
 /** The levels for the tiles of the Map. */
@@ -71,21 +73,25 @@ export function cardLevels<Known extends CardIssue>({
   const ill = new Map<CardId, Known>();
   for (const issue of issues)
     if (issue.cardId !== null && !ill.has(issue.cardId)) ill.set(issue.cardId, issue);
-  const signOf = (card: Card): Omit<CardLevel, "advice"> & { readonly issue?: Known } => {
+  const statusOf = (card: Card) =>
+    isMachineCard(card)
+      ? (machines.get(card.id)?.dot ?? "unknown")
+      : effectiveStatus(cardFace(card).status, healthOf(snapshot.cardHealth, card.id));
+  const hostIsOff = (card: Card) =>
+    card.placeId !== null &&
+    ill.get(card.placeId)?.kind === "machine_offline" &&
+    workloadDriver(card) !== null;
+  const signOf = (card: Card): Omit<CardLevel, "advice" | "down"> & { readonly issue?: Known } => {
     const issue = ill.get(card.id);
     if (issue?.when === "now") return { level: "problem", words: issueLine(issue), issue };
-    const host = card.placeId === null ? undefined : ill.get(card.placeId);
-    if (host?.kind === "machine_offline" && workloadDriver(card) !== null)
-      return { level: "attention", words: "Its machine is offline" };
+    if (hostIsOff(card)) return { level: "attention", words: "Its machine is offline" };
     if (issue) return { level: "attention", words: issueLine(issue), issue };
     if (snapshot.emptySites?.includes(card.id)) return { level: "attention", words: "No file yet" };
     const misplaced = placementWarning(card, snapshot.placements);
     // Another person looks after that machine, and nobody here can say how the app is.
     if (misplaced !== null)
       return { level: misplaced === HIDDEN_PLACE ? "unknown" : "attention", words: misplaced };
-    const status = isMachineCard(card)
-      ? (machines.get(card.id)?.dot ?? "unknown")
-      : effectiveStatus(cardFace(card).status, healthOf(snapshot.cardHealth, card.id));
+    const status = statusOf(card);
     if (status === "offline") return { level: "attention", words: "Offline" };
     if (status === "stopped") return { level: "off", words: "Stopped" };
     return { level: cannotBeIll(card) ? "unknown" : LEVEL[status], words: null };
@@ -93,7 +99,14 @@ export function cardLevels<Known extends CardIssue>({
   return new Map(
     [...graph.cards.values()].map((card) => {
       const { issue, ...sign } = signOf(card);
-      return [card.id, { ...sign, advice: issue ? advise(issue) : null }];
+      return [
+        card.id,
+        {
+          ...sign,
+          advice: issue ? advise(issue) : null,
+          ...(hostIsOff(card) || ["offline", "stopped"].includes(statusOf(card)) ? { down: true } : {}),
+        },
+      ];
     }),
   );
 }

@@ -4,7 +4,7 @@ The `kitshn` CLI does more than deploy. It runs an app of your recipe locally, k
 
 ## Before you start
 
-Use `kitshn.mjs` or `kitshn.tgz` from the [latest release](https://github.com/Yarden-zamir/kitshn/releases/latest), or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
+Use `kitshn.mjs` or `kitshn.tgz` from the [supported version](https://github.com/Yarden-zamir/kitshn/releases/latest), or the binary on a joined machine. If your kitshn runs a newer build, take them from the release `edge-<version>` that Settings names under **This installation**. Run `kitshn help <command>` for flags and examples without a login.
 
 **Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags, duplicate input keys and flags the chosen command ignores. Use an HTTP or HTTPS URL without embedded credentials for `--server`. Repeat `--env` and `--arg` with distinct keys. Use `--` before child commands with flags. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
 
@@ -306,21 +306,6 @@ Run only the line for your system.
 
 Run `kitshn access personal` to see direct and inherited access. Anyone with effective `control` covering `secrets.read.API_TOKEN` can read it, subject to the Wire’s conditions. A partial view can hide readers.
 
-### Read a vault while kitshn is unreachable
-
-A vault can opt in to an offline cache: set `offlineCacheTtl` (such as `24h`, at most `30d`) in its `values_meta`. While kitshn answers, `vault get` and `vault run` always read it live, so a revoked Wire or a rotated value applies at once, and keep a copy for that long. Only when kitshn cannot be reached (no network, DNS, connection or a timeout) do they use the copy, and they say so on stderr. Each key keeps its own time, so reading one key never keeps another longer: offline, `vault get` gives only keys that you read online before, and `vault run` needs an earlier `vault run` of the same vault. A key that you read with a passkey or an approved Ask is never cached. A refusal, an Ask or any other answer of kitshn deletes the copy, as do `vault set`, `vault delete` and turning the TTL off. The copy is encrypted under a key in your OS keychain (macOS Keychain, Secret Service on Linux, DPAPI on Windows); with no keychain tool there is no cache. A service token or a `kitshn login` gets a cache of its own; a GitHub Actions run gets none. On a machine, the daemon reads the copies of its own token again each time it connects.
-
-## Git over HTTPS with no saved token: `kitshn git-cred`
-
-For a GitHub repo that has a `repo` card, git asks kitshn for a short-lived token each time it needs one. No personal access token is kept on the machine.
-
-```sh
-git config --global credential.https://github.com.helper '!kitshn git-cred'
-git config --global credential.https://github.com.useHttpPath true
-```
-
-`useHttpPath` makes git send the repo path, so kitshn can find the card. The helper above gives read access. To push, use `'!kitshn git-cred --write'`, which needs `control` on the `repo` card. A remote with no `repo` card gets no answer, so git falls through to its next helper. If an earlier helper (such as `osxkeychain`) already holds a GitHub token, clear it first or reset the list with an empty `credential.https://github.com.helper` entry before adding `!kitshn git-cred`.
-
 ## Run an app on this computer: `kitshn try`
 
 ```sh
@@ -455,11 +440,8 @@ Whoever sees a card sees its Jobs, and you always see the ones that you started.
 | Open an SSH session with a short-lived certificate | `kitshn ssh box` |
 | Forward a loopback port or connect to a TCP card, both at the local port that the command prints | `kitshn forward box 8080` or `kitshn connect game` |
 | Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
-| Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
 | Publish a file or folder | `kitshn publish report.pdf` |
 | Give a page another address | `kitshn address report trip.example.com` |
-| Authenticate GitHub over HTTPS | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
-| Pass text once between devices | `kitshn clip --once` then `kitshn paste` |
 | Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
 
 ## Publish a file or folder: `kitshn publish`
@@ -621,41 +603,9 @@ kitshn send ./photo.jpg laptop
 kitshn send ./report.pdf laptop --name q3-report.pdf
 ```
 
-The file goes into `~/Downloads/kitshn-inbox` on the machine, and the machine shows a desktop notification. Without `--offline`, the machine must be online: the bytes go straight to it over a Session and are never stored on the way. A file with a taken name gets `-1`, `-2`, and so on, so no file is overwritten. The machine checks the size and the SHA-256 of the file and drops a file that does not match.
+The file goes into `~/Downloads/kitshn-inbox` on the machine, and the machine shows a desktop notification. The machine must be online: the bytes go straight to it over a Session and are never stored on the way. A file with a taken name gets `-1`, `-2`, and so on, so no file is overwritten. The machine checks the size and the SHA-256 of the file and drops a file that does not match.
 
 `kitshn send` calls the op `beam.send` on the machine's place card. It runs no shell and writes only into the inbox. To let a friend send you files and do nothing else, give them a Wire to your machine with `ops: ["beam.send"]`. To use another inbox folder, set `KITSHN_INBOX_DIR` for the daemon of the machine.
-
-### Send to a machine that is offline: `--offline`
-
-```sh
-kitshn send ./slides.pdf laptop --offline            # waits in kitshn for 7 days
-kitshn send ./build.zip laptop --offline --ttl 1d    # 1h to 14d
-```
-
-kitshn keeps the file in its R2 bucket until the daemon of the machine connects. If the machine is online, it takes the file at once. The daemon checks the size and the SHA-256, puts the file into the same inbox with the same notification, and only then tells kitshn to delete its copy. A file that the machine does not take before `--ttl` ends is deleted.
-
-A file is at most 100 MB. A machine holds at most 32 waiting files and 500 MB in total.
-
-`--offline` calls another op, `files.drop_offline`, also at `use` on the place card. So a Wire with `ops: ["beam.send"]` sends only to a machine that is online, and never stores a file in R2. To let a friend also send while you are offline, use `ops: ["beam.send", "files.drop_offline"]`.
-
-## Copy text between your devices: `kitshn clip` and `kitshn paste`
-
-```sh
-printf %s "$TOKEN" | kitshn clip --once   # on the laptop: stdin, gone after the first paste
-kitshn paste | gh auth login --with-token # on the VPS
-
-kitshn clip                               # no stdin: the clipboard of this computer
-kitshn paste --copy                       # print the text and put it on this computer's clipboard too
-```
-
-The text stays only in the memory of kitshn, never on a disk, in History, in a log or on an `/ask` page. It is gone after `--ttl` (default `2m`, from `5s` to `15m`), when kitshn restarts, or after the first paste with `--once`. `clip` never prints the text. `paste` prints its exact bytes with no newline, and exits `1` when the clipboard is empty or expired. The text is at most 256 KiB.
-
-- Without a machine, the clipboard is your own: every device that you log in on reads it, and nobody else does. It needs no Wire.
-- `kitshn clip --to <machine>` and `kitshn paste --from <machine>` use the clipboard of that machine (`--card <id>` names its place card). It needs `use` on the place card, so a Wire with `ops`, an Ask or a passkey gates it like any op.
-- `kitshn clip --clear` deletes the text now. `kitshn paste --clear` deletes it after the read.
-- `--json` prints the op answer instead.
-
-During a Pause, `clip` and `paste` are refused, but `clip --clear` still runs. A local clipboard needs `pbcopy`/`pbpaste` on macOS, PowerShell on Windows, and `wl-copy`/`wl-paste`, `xclip` or `xsel` on Linux. A pipe needs none of them.
 
 ## Sign with SSH keys of another machine: `kitshn ssh-agent`
 

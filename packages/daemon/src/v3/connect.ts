@@ -678,9 +678,6 @@ export class Connection {
       case "state":
         deps.states.set(message.plugin, message.scope ?? "machine", message.blob, message.rev);
         return;
-      case "drops.ready":
-        deps.drops?.ready();
-        return;
       case "copies.ready":
         deps.copies?.ready();
         return;

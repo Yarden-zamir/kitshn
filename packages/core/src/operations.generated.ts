@@ -286,40 +286,6 @@ export type AdapterOperations = {
     readonly output: { readonly tailId: string; readonly url: string };
   };
   readonly "cf-app.teardown": { readonly input: { readonly cardId: string }; readonly output: {} };
-  readonly "clipboard.clear": {
-    readonly input: { readonly cardId?: string };
-    readonly output: { readonly ok: true; readonly cleared: boolean };
-  };
-  readonly "clipboard.read": {
-    readonly input: { readonly cardId?: string; readonly clear?: boolean };
-    readonly output:
-      | { readonly ok: true; readonly empty: true }
-      | {
-          readonly ok: true;
-          readonly empty: false;
-          readonly text: string;
-          readonly bytes: number;
-          readonly createdAt: number;
-          readonly expiresAt: number;
-          readonly once: boolean;
-          readonly from: string;
-        };
-  };
-  readonly "clipboard.write": {
-    readonly input: {
-      readonly cardId?: string;
-      readonly text: string;
-      readonly ttlSeconds?: number;
-      readonly once?: boolean;
-    };
-    readonly output: {
-      readonly ok: true;
-      readonly bytes: number;
-      readonly expiresAt: number;
-      readonly once: boolean;
-      readonly slot: "principal" | "card";
-    };
-  };
   readonly "compose.logs": {
     readonly input: { readonly cardId: string; readonly tail: number };
     readonly output: { readonly text: string };
@@ -1361,24 +1327,6 @@ export type AdapterOperations = {
     readonly input: { readonly cardId: string; readonly path: string | null };
     readonly output: {};
   };
-  readonly "files.drop_offline": {
-    readonly input: {
-      readonly cardId: string;
-      readonly filename: string;
-      readonly size: number;
-      readonly sha256: string;
-      readonly ttlSeconds?: number;
-    };
-    readonly output: {
-      readonly ok: true;
-      readonly dropId: string;
-      readonly filename: string;
-      readonly size: number;
-      readonly sha256: string;
-      readonly expiresAt: number;
-    };
-    readonly body: "bytes";
-  };
   readonly "github.delete_run_logs": {
     readonly input: { readonly cardId: string; readonly runId: number };
     readonly output: { readonly repo: string; readonly runId: number; readonly changeId: string };
@@ -2349,8 +2297,6 @@ export type AdapterOperations = {
     readonly output: {
       readonly values: { readonly [x: string]: string };
       readonly secretKeys: globalThis.ReadonlyArray<string>;
-      readonly offlineCacheTtlMs: number | null;
-      readonly offlineCacheUntil?: { readonly [x: string]: number };
     };
   };
   readonly "secrets.list": {
