@@ -119,7 +119,7 @@ kitshn ready [<operation> <card-id> [<value>]] [--json]
 kitshn ready wire.delete <wire-id> [--json]
 ~~~
 
-**Flags**  `--json`, `--level <level>` (wire.set only), `--until <time>` (wire.set only), `--permanent` (wire.set only), `--op <pattern>...` (wire.set only), `--unrestricted` (wire.set only), `--approver <member>` (wire.set only), `--no-approver` (wire.set only), `--require-passkey` (wire.set only), `--no-require-passkey` (wire.set only), `--server <url>`, `-h, --help`
+**Flags**  `--json`, `--level <level>` (wire.set only), `--until <time>` (wire.set only), `--permanent` (wire.set only), `--op <pattern>...` (wire.set only), `--unrestricted` (wire.set only), `--approver <member>` (wire.set only), `--no-approver` (wire.set only), `--ask-at-page` (wire.set only), `--require-passkey` (wire.set only), `--no-require-passkey` (wire.set only), `--server <url>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -360,7 +360,7 @@ kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
 ~~~
 
-**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--wait-for-approval [s]` (grant, edit, revoke only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
+**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--ask-at-page` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--wait-for-approval [s]` (grant, edit, revoke only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -383,9 +383,10 @@ kitshn access revoke wire-1 --preview
 ~~~text
 kitshn publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--json]
 kitshn publish <file|folder> --to <page|address>
+kitshn publish <file|folder> --view <name> --may <what> [--may-without-asking <what>] [--loads <website>]
 ~~~
 
-**Flags**  `--to <page>`, `--new`, `--name <name>`, `--room <room>`, `--public`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--to <page>`, `--new`, `--name <name>`, `--room <room>`, `--public`, `--view <name>`, `--may <what>...`, `--may-without-asking <what>...`, `--loads <website>...`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 

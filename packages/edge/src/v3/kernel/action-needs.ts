@@ -3,7 +3,6 @@
 import {
   actionOp,
   cardTarget,
-  evaluateRule,
   keyRefsOf,
   line,
   machinePlace,
@@ -16,6 +15,7 @@ import {
   type MemberId,
   type Requirement,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { isHttpAction, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { getsKeys } from "./things.ts";

@@ -221,7 +221,8 @@ describe.each([
       update(sql, storage);
       const was = [getMeta(sql, "graph_revision"), getMeta(sql, "policy_epoch")];
       deleteMember(sql, "m0");
-      expect(sql.exec("SELECT id FROM wires").toArray()).toEqual([]);
+      // The views of kitshn keep their Wires.
+      expect(sql.exec("SELECT id FROM wires WHERE who NOT GLOB 'view:*'").toArray()).toEqual([]);
       expect(sql.exec("SELECT 1 FROM member_edges WHERE member_id='m0'").toArray()).toEqual([]);
       if (on) expect(sql.exec("SELECT 1 FROM wire_requirements").toArray()).toEqual([]);
       expect(getMeta(sql, "graph_revision")).not.toBe(was[0]);

@@ -1,8 +1,9 @@
 // The operational panels in `?demo=1`, opened from the topbar Panels menu of the whole app.
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
+import { showCardView } from "../lib/prefs.ts";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { RoomsSource } from "../rooms/source.ts";
@@ -128,7 +129,7 @@ describe("History", () => {
       within(panel).getByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
     );
     expect(await within(panel).findByText("Who gains and loses access if you undo it")).toBeTruthy();
-    expect(call).not.toHaveBeenCalledWith("change.undo", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("change.undo");
     await userEvent.click(within(panel).getByRole("button", { name: "Confirm Undo" }));
     expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
     // Undo removes a Wire. The replaced panel must drop reads made under the previous grants.
@@ -451,6 +452,11 @@ describe("Settings", () => {
       }),
     );
     const stored = {
+      screen: null,
+      roomsViews: {},
+      cardViews: [],
+      wantedViews: [],
+      knowsViews: false,
       favicons: false,
       livePreviews: true,
       tooltips: true,
@@ -465,8 +471,11 @@ describe("Settings", () => {
     expect(events).toBe(5);
     window.removeEventListener("kitshn-ui-prefs", listen);
 
+    act(() => showCardView("machines", true));
     await userEvent.click(within(display).getByRole("button", { name: "Reset defaults" }));
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toMatchObject({
+      // A view that they added is no setting of the display.
+      cardViews: ["machines"],
       favicons: true,
       snapRoomsToGrid: false,
       defaultPanMode: "select",
@@ -553,6 +562,7 @@ describe("panel menu", () => {
     const items = within(screen.getByRole("menu", { name: "Panels" })).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "Command palette⌘K",
+      "Show as List",
       "Who",
       // History stays: a viewer reads the jobs and Asks that they reach.
       "History",

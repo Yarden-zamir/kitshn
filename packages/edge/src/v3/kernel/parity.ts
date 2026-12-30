@@ -10,7 +10,6 @@ import {
   cardTarget,
   checkK105,
   effectiveAudience,
-  evaluateRule,
   everyoneViews,
   isIssueMuted,
   isRecord,
@@ -37,6 +36,7 @@ import {
   jobExecution,
   isPlaceCard,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";

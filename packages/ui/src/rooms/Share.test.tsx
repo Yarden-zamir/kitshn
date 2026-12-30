@@ -1128,9 +1128,10 @@ it("shares with a new address under exactly the limits that the review names", a
   await userEvent.click(screen.getByText("Operations, approval and passkey"));
   await click("+ exec.run");
   await userEvent.click(screen.getByLabelText("Needs a passkey"));
+  // After "Runs at once" and "The person at the page".
   const [approver] = within(screen.getByRole("group", { name: "Asks" }))
     .getAllByRole("button")
-    .slice(1);
+    .slice(2);
   await userEvent.click(approver!);
   await click("Review access");
   expect(document.querySelector(".share-guest")?.textContent).toMatch(

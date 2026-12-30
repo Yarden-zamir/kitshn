@@ -545,8 +545,8 @@
   display: inline-flex;
 }
 /* While a Member drags out of a Split view panel, the panel fades and lets the drop reach the map under it. Lens
-   mode sits beside the map and stays. `.map` is the RoomsMap root, a sibling before the panel in `.stage`. */
-.map.who-drag ~ .who-overlay:not(.lens) {
+   mode sits beside the map and stays. `.map-host` holds the open view, a sibling before the panel in `.stage`. */
+.map-host:has(.who-drag) ~ .who-overlay:not(.lens) {
   opacity: 0.25;
   pointer-events: none;
 }
@@ -582,7 +582,7 @@
   border: 0;
   border-radius: var(--r-ctl);
   background: none;
-  font: inherit;
+  font-family: inherit;
   text-align: left;
   cursor: pointer;
 }
@@ -613,4 +613,14 @@
 }
 .who-section > [role="status"] {
   margin: 0;
+}
+
+/* Whether kitshn asks before a view changes something (ViewQuestions). */
+.who-question {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 8px;
 }

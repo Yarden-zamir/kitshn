@@ -82,7 +82,8 @@ describe("workers.dev map", () => {
       };
       expect(await call("owner@example.com")).toBe(200);
       expect(await call("second@example.com")).toBe(200);
-      expect([...loadGraph(sql).cards.keys()]).toEqual([PLACE_EDGE_ID, "zone-sample-team_workers_dev"]);
+      const cards = [...loadGraph(sql).cards.keys()].filter((id) => !id.startsWith("screen-"));
+      expect(cards).toEqual([PLACE_EDGE_ID, "zone-sample-team_workers_dev"]);
       expect(map.createCloudflare()?.reservedHosts).toEqual(new Set([settings.KITSHN_HOST]));
       // The included domain takes pages, and no address of another domain.
       expect(() => map.publishHost()).toThrow(/^You may not use the domain of/);

@@ -68,6 +68,7 @@ import {
 } from "../src/v3/db/store.ts";
 import {
   AUTO_SETS,
+  MADE_VIEWS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   DEPLOY_SET_ID,
@@ -274,8 +275,16 @@ async function op(
   return { status: response.status, body: (await response.json()) as OpAnswer };
 }
 
+const TILES = { rooms: { team: { x: 1, y: 2, cols: 4 } } };
 const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
+const screenOf = (object: string) =>
+  inDb(
+    object,
+    (sql) =>
+      sql.exec<{ id: string }>("SELECT card_id AS id FROM card_capabilities WHERE capability='screen'").one()
+        .id,
+  );
 
 /** `card.set_capability` of the workload of a card, with these keys set in its current config. */
 async function setConfig(object: string, who: Who, cardId: string, patch: Record<string, unknown>) {
@@ -725,6 +734,29 @@ describe("/op: Run, Ask, Refuse", () => {
     expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ endsAt: null });
   });
 
+  it("cannot hold a share that asks at the page before combined approvals are there, and says so", async () => {
+    const object = await seed();
+    const wire = { ...timedWire(Date.now() + HOUR), asks: ":page" };
+    const { status, body } = await op(object, "ana", "wire.set", wire);
+    expect([status, body.error?.code]).toEqual([403, "refused"]);
+    expect(await inDb(object, (sql) => sql.exec("SELECT 1 FROM wires WHERE asks=':page'").toArray())).toEqual(
+      [],
+    );
+  });
+
+  it("nor a view of a card that asks there, before it asks anybody or changes anything", async () => {
+    const object = await seed();
+    const needs = [{ on: null, level: "use", ops: ["screen.open"], asks: true }];
+    const input = { cardId: "app", capability: "view", config: { name: "Machines", needs } };
+    const { status, body } = await op(object, "ana", "card.set_capability", input);
+    expect([status, body.error?.code]).toEqual([403, "refused"]);
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT 1 FROM members WHERE verifier='view' AND external_id LIKE 'card:%'").toArray(),
+      ),
+    ).toEqual([]);
+  });
+
   it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
@@ -969,7 +1001,7 @@ describe("Asks", () => {
     const input = { changeId: moved.body.data?.changeId };
     const asked = await page(object, "change.undo", input);
     expect(asked.says("change")).toContain("Move site.txt → lab");
-    expect(asked.says("public")).toEqual(["Everyone gains view via Everyone on lab"]);
+    expect(asked.says("public")).toEqual(["Everyone can now see site.txt"]);
     expect(asked.access).toBe("forever");
     const again = await page(object, "change.undo", input);
     expect([again.askId, again.access, again.says("public")]).toEqual([
@@ -999,7 +1031,7 @@ describe("Asks", () => {
     expect(back.says("change")).toEqual(
       expect.arrayContaining(["Bring back site.txt.", "ci can use site.txt, with no end."]),
     );
-    expect(back.says("public")).toEqual(["Everyone inherits view via Everyone on lab"]);
+    expect(back.says("public")).toEqual(["Everyone can see site.txt"]);
     expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
   });
   it("says in the words of the change itself what Undo sets back", async () => {
@@ -1056,7 +1088,7 @@ describe("Asks", () => {
       expect.arrayContaining([
         "Move app.txt → Herbs",
         "ci can view Herbs, with approval from ana, with no end.",
-        "ci loses control via ci on team on app.txt",
+        "ci can no longer control app.txt",
       ]),
     );
   });
@@ -1300,7 +1332,7 @@ describe("Asks", () => {
   it("reviews move access on the server and renews consent after audience changes", async () => {
     const { object, input, askId } = await prepareMove();
     const effects = async (who: Who) => (await op(object, who, "ask.read", { askId })).body.data?.effects;
-    expect(await effects("ana")).toContain("bob gains control with passkey via bob on lab");
+    expect(await effects("ana")).toContain("bob can now control app.txt (with passkey)");
     expect(await effects("agent")).toEqual([]);
     await inDb(object, (sql) =>
       putWire(sql, wire("public", { targetId: "lab", who: "everyone", level: "view" })),
@@ -4650,15 +4682,15 @@ describe("Cloudflare reconciler", () => {
 
     const layout = await request(object, "ana", "/api/layout", {
       method: "PUT",
-      body: JSON.stringify({ scope: "map", body: { team: { x: 1, y: 2 } } }),
+      body: JSON.stringify({ screen: await screenOf(object), tiles: TILES }),
     });
     expect(layout.status).toBe(200);
     expect(await alarmAt(object)).toBe(await maintenanceAlarm(object));
     expect(await cfTake(object)).toEqual([]);
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
-    expect(state.uiLayout).toEqual({ map: { team: { x: 1, y: 2 } } });
+    expect(state.uiLayout).toEqual({ map: { version: 1, slots: {}, windows: {}, display: {}, ...TILES } });
     expect(
-      (await request(object, "ana", "/api/layout", { method: "PUT", body: JSON.stringify({ scope: "" }) }))
+      (await request(object, "ana", "/api/layout", { method: "PUT", body: JSON.stringify({ screen: "" }) }))
         .status,
     ).toBe(400);
   });
@@ -4745,6 +4777,7 @@ describe("demo seed and /api/state", () => {
         "storesRevision",
         "recipeNeeds",
         "rooms",
+        "screens",
         "siteMeta",
         "siteReleases",
         "emptySites",
@@ -4754,6 +4787,7 @@ describe("demo seed and /api/state", () => {
         "waits",
         "wires",
         "viewer",
+        "views",
       ].sort(),
     );
     expect(state).toMatchObject({
@@ -5329,15 +5363,26 @@ describe("admin and the Private room", () => {
     expect((await inDb(object, (sql) => getCard(sql, "proxy")))?.roomId).toBe(roomId);
   });
 
-  it("lets only an owner of admin write the shared layout", async () => {
+  it("lets only a Member with control on a Screen place its tiles", async () => {
     const object = await seed();
-    const put = (who: Who) =>
-      request(object, who, "/api/layout", {
-        method: "PUT",
-        body: JSON.stringify({ scope: "map", body: {} }),
-      });
-    expect((await put("bob")).status).toBe(403);
-    expect((await put("ana")).status).toBe(200);
+    const screen = await screenOf(object);
+    const put = async (who: Who, on: string) => {
+      const body = JSON.stringify({ screen: on, tiles: {} });
+      const response = await request(object, who, "/api/layout", { method: "PUT", body });
+      return { status: response.status, text: await response.text() };
+    };
+    expect((await put("bob", screen)).status).toBe(403);
+    expect((await put("ana", screen)).status).toBe(200);
+    // One answer for another card, for one that is not there and for a Screen that somebody else places.
+    expect(await put("ana", "app")).toEqual(await put("bob", screen));
+    expect(await put("bob", "nothing")).toEqual(await put("bob", screen));
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-tiles", { targetKind: "card", targetId: screen, who: "bob", ops: ["screen.arrange"] }),
+      ),
+    );
+    expect((await put("bob", screen)).status).toBe(200);
   });
 });
 
@@ -7076,11 +7121,18 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "device",
       "proxy",
       "clipboard",
+      "screen",
       "actions",
       "copies",
       "domains",
       "storage",
       "backup",
+    ]);
+    expect(byName.get("screen")?.ops).toEqual([
+      { name: "screen.open", level: "use", mode: "call" },
+      { name: "screen.open_any", level: "control", mode: "call" },
+      { name: "screen.select", level: "use", mode: "call" },
+      { name: "screen.search", level: "use", mode: "call" },
     ]);
     expect(byName.get("identity")?.ops).toEqual([
       { name: "identity.status", level: "view", mode: "call" },
@@ -7211,7 +7263,14 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const object = await seed();
     const ana = (await op(object, "ana", "state.read", {})).body.data as unknown as StateSummary;
     expect(ana.admin).toBe(true);
-    expect(ana.cards.map((card) => card.id).sort()).toEqual(["app", "place-edge", "site", "vault", "worker"]);
+    expect(ana.cards.map((card) => card.id).sort()).toEqual([
+      "app",
+      "place-edge",
+      await screenOf(object),
+      "site",
+      "vault",
+      "worker",
+    ]);
     const app = ana.cards.find((card) => card.id === "app")!;
     expect(app).toMatchObject({ look: "file", name: "app.txt", roomId: "team", publicView: false });
     expect(app.status).toEqual({
@@ -7314,6 +7373,8 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       machine: null,
     });
     expect(data.inheritedWires.map((wire) => wire.id).sort()).toEqual([
+      "view:list",
+      "view:map",
       "w-agent",
       "w-ci",
       "w-owner",
@@ -7350,8 +7411,14 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       scope: "system",
       pauseMode: "pause",
       // The members: the five people of `seed` and the built-in `everyone`.
-      // The automated sets and Deploy machines count as Members.
-      counts: { rooms: 5, cards: 5, members: 6 + AUTO_SETS.length + 1, wires: 5, pendingAsks: 0 },
+      // The automated sets, Deploy machines and the views of kitshn count as Members. The Screen is a card.
+      counts: {
+        rooms: 5,
+        cards: 6,
+        members: 6 + AUTO_SETS.length + 1 + MADE_VIEWS.length,
+        wires: 5 + MADE_VIEWS.length,
+        pendingAsks: 0,
+      },
     });
     expect(data.plugins.runtime.version).toBe("3.0.0-test");
     expect(data.changes.map((change) => change.summary)).toEqual([
@@ -10146,6 +10213,8 @@ describe("room.create gives its creator the new top-level Room", () => {
       { who: "agent", level: "control", ops: null, needsPasskey: false, asks: "ana", endsAt: null },
     ]);
     expect((await wiresOn(object, KITSHN_ROOM_ID)).map((each) => each.id).sort()).toEqual([
+      "view:list",
+      "view:map",
       "w-agent-rooms",
       "w-owner",
     ]);

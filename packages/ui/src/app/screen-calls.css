@@ -1,0 +1,22 @@
+/* What an agent opened on this page, or wants to open (ScreenCalls.tsx). */
+.screen-call {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.screen-call > span {
+  flex: 1 1 9rem;
+  overflow-wrap: anywhere;
+}
+/* The bars of kitshn stay away on a display (`?bars=off`). Only the way back is there. */
+.shell.no-bars > .topbar {
+  display: none;
+}
+.bars-back {
+  position: fixed;
+  /* Over a panel, because it is the only way out. */
+  z-index: 94;
+  left: 12px;
+  bottom: 12px;
+}

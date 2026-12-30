@@ -1,6 +1,6 @@
 // The metadata of each card's web address (`GET /api/cards/<cardId>/meta`): title, description, social image, favicon
 // and whether the site loads in a frame. One in-memory cache per source, read lazily by the tiles and the card panel.
-import { isRecord } from "@kitshn/core/client";
+import { isRecord, VIEW_HEADER, type MemberId } from "@kitshn/core/client";
 import type { SiteMeta } from "@kitshn/edge/reads";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { getJson } from "../lib/kernel.ts";
@@ -12,8 +12,11 @@ export type MetaState =
   | { readonly status: "ready"; readonly meta: SiteMeta; readonly refreshing: boolean }
   | { readonly status: "failed"; readonly message: string; readonly refreshing: boolean };
 
-/** Reads the metadata of one card. `refresh` asks the Worker to fetch the site again instead of its cache. */
-export type FetchMeta = (cardId: string, refresh: boolean) => Promise<SiteMeta>;
+/**
+ * Reads the metadata of one card. `refresh` asks the Worker to fetch the site again instead of its cache. `view`: the view
+ * that wants to show it (`access/view`).
+ */
+export type FetchMeta = (cardId: string, refresh: boolean, view?: MemberId) => Promise<SiteMeta>;
 
 export interface SiteMetaSeed {
   readonly cardId: string;
@@ -25,7 +28,7 @@ export interface SiteMetaStore {
   /** The state of `(cardId, address)`, or undefined before the first `load`. */
   readonly get: (cardId: string, address: string) => MetaState | undefined;
   /** Starts the first read of `(cardId, address)`. A second call while one runs or after it ends does nothing. */
-  readonly load: (cardId: string, address: string) => void;
+  readonly load: (cardId: string, address: string, view?: MemberId) => void;
   /**
    * Populates warm cached entries (for example from `GET /api/state`) without clobbering an active fetch or a
    * fresher ready entry.
@@ -74,8 +77,13 @@ export function decodeSiteMeta(body: unknown): SiteMeta {
 export const metaPath = (cardId: string, refresh: boolean) =>
   `/api/cards/${encodeURIComponent(cardId)}/meta${refresh ? "?refresh=1" : ""}`;
 
-export const httpFetchMeta: FetchMeta = async (cardId, refresh) =>
-  decodeSiteMeta(await getJson(metaPath(cardId, refresh)));
+export const httpFetchMeta: FetchMeta = async (cardId, refresh, view) =>
+  decodeSiteMeta(
+    await getJson(
+      metaPath(cardId, refresh),
+      view === undefined ? undefined : { headers: { [VIEW_HEADER]: view } },
+    ),
+  );
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -93,7 +101,10 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
   const running = new Map<string, Promise<void>>();
   const allListeners = new Set<() => void>();
   const keyListeners = new Map<string, Set<() => void>>();
-  const queued = new Map<string, { readonly cardId: string; readonly address: string }>();
+  const queued = new Map<
+    string,
+    { readonly cardId: string; readonly address: string; readonly view: MemberId | undefined }
+  >();
   let activeLoads = 0;
 
   const keyOf = (cardId: string, address: string) => `${cardId}\n${address}`;
@@ -110,10 +121,10 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
       const [key, item] = next;
       queued.delete(key);
       if (running.has(key)) continue;
-      read(item.cardId, item.address, false).catch(() => {});
+      read(item.cardId, item.address, false, item.view).catch(() => {});
     }
   };
-  const read = (cardId: string, address: string, refresh: boolean) => {
+  const read = (cardId: string, address: string, refresh: boolean, view?: MemberId) => {
     const key = keyOf(cardId, address);
     queued.delete(key);
     const pending = running.get(key);
@@ -122,7 +133,7 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
     if (before === undefined) put(key, { status: "loading" });
     else if (before.status !== "loading") put(key, { ...before, refreshing: true });
     if (!refresh) activeLoads += 1;
-    const done = fetchMeta(cardId, refresh)
+    const done = fetchMeta(cardId, refresh, view)
       .then(
         (meta) => put(key, { status: "ready", meta, refreshing: false }),
         (error: unknown) => {
@@ -144,14 +155,14 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
   };
   return {
     get: (cardId, address) => states.get(keyOf(cardId, address)),
-    load(cardId, address) {
+    load(cardId, address, view) {
       const key = keyOf(cardId, address);
       if (states.has(key) || running.has(key) || queued.has(key)) return;
       if (activeLoads < MAX_CONCURRENT_LOADS) {
         // The state holds a failure, so the first read swallows it.
-        read(cardId, address, false).catch(() => {});
+        read(cardId, address, false, view).catch(() => {});
       } else {
-        queued.set(key, { cardId, address });
+        queued.set(key, { cardId, address, view });
         put(key, { status: "loading" });
       }
     },

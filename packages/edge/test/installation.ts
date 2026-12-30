@@ -140,7 +140,7 @@ async function decisions(sql: SqlStorage) {
   leaf("agent", "place", "box/t3:thread-1", { name: "agent", parentPlaceId: "box" });
   leaf("app-connection", "oauth", LEAK);
   leaf("ci-token", "proxy_token", `vault:${LEAK}`);
-  leaf("map-view", "view", "kitshn:map");
+  leaf("card-view", "view", "card:shop");
   store.putMember(sql, { id: "friends", kind: "set", body: { name: "Friends" } });
   store.putMember(sql, { id: "agents", kind: "set", body: { name: "Agents" } });
   store.putMember(sql, { id: "bobs", kind: "identity", body: { name: "Bob" } });
@@ -325,7 +325,7 @@ function identity(storage: DurableObjectStorage) {
           { kind: "verification", methods: ["access-passkey"], maxAgeMs: 60_000 },
         ]),
         combined("w-asks-connection", "eve", [approval("app-connection")]),
-        combined("w-asks-page", "map-view", [{ kind: "page" }]),
+        combined("w-asks-page", "card-view", [{ kind: "page" }]),
       ],
       trust: { defaultAgeMs: 120_000, providers: [] },
     },

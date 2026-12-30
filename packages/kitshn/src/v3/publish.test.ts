@@ -54,6 +54,9 @@ let cards: {
 }[];
 let viewers: { everyone: boolean; people: number };
 let refuseNext: Record<string, string>;
+/** The view of each card, and whether somebody has to approve a change of one. */
+let views: Record<string, unknown>;
+let viewAsks: boolean;
 /** Runs before kitshn answers a call. */
 let before: (name: string) => void;
 
@@ -135,7 +138,10 @@ function answer(call: Recorded): Reply {
         rooms,
         cards: (hidden ? [] : cards).map(({ host, ...card }) => ({
           ...card,
-          capabilities: { workload: { config: { driver: "site", hostname: host } } },
+          capabilities: {
+            workload: { config: { driver: "site", hostname: host } },
+            ...(views[card.id] ? { view: { config: views[card.id] } } : {}),
+          },
         })),
       });
     case "release.inspect": {
@@ -183,6 +189,8 @@ function answer(call: Recorded): Reply {
       // The receipt of the first call answers.
       if (request.cardId) return run({ cardId: request.cardId, changeId: "c" });
       request.cardId = "card-" + (cards.length + 1);
+      // It comes with the page, in the same request.
+      if (input.capabilities.view) views[request.cardId] = input.capabilities.view;
       cards.push({
         id: request.cardId,
         name: request.name,
@@ -252,6 +260,10 @@ function answer(call: Recorded): Reply {
       request.state = "cancelled";
       return run({});
     }
+    case "card.set_capability":
+      if (viewAsks) return ask("ask-view");
+      views[input.cardId] = input.config;
+      return run({ changeId: "c" });
     default:
       return refuse("Unknown op " + name, "not-found");
   }
@@ -265,7 +277,8 @@ const decide = (state: Request["state"]) => {
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kitshn-publish-"));
   [out, err, lose, requests, cards] = [[], [], [], [], []];
-  asks = hidden = combined = false;
+  asks = hidden = combined = viewAsks = false;
+  views = {};
   rooms = ROOMS;
   mainZone = "example.com";
   viewers = { everyone: false, people: 2 };
@@ -322,6 +335,87 @@ describe("kitshn publish", () => {
       "Left out: .env, docs/.git/, hosts, node_modules/. A page takes no hidden files, links or dependencies.",
     ]);
     expect(Object.fromEntries(requests[0]!.sent)).toEqual({ "index.html": "one", "style.css": "blue" });
+  });
+
+  const VIEW = ["./report", "--view", "Machines", "--may", "view Team", "--may", "card.move Team"];
+  const onTeam = { on: { targetKind: "room", targetId: "team" } };
+  const TEAM = [
+    { ...onTeam, level: "view", ops: null, asks: false },
+    { ...onTeam, level: "control", ops: ["card.move"], asks: true },
+  ];
+
+  it("sends a new page and its view in one request, and nothing more when it runs again", async () => {
+    files(REPORT);
+    asks = true;
+    expect(await publish(VIEW)).toBe(EXIT.asked);
+    decide("staging");
+    expect(await publish(VIEW), err.join("\n")).toBe(EXIT.ok);
+    expect(requests).toHaveLength(1);
+    const { capabilities } = calls("card.create").at(-1)!.input as { capabilities: { view: unknown } };
+    expect(capabilities.view).toEqual({ name: "Machines", needs: TEAM });
+    expect(err.join("\n")).toContain('turn on "In my views" on its card');
+    expect(await publish(VIEW)).toBe(EXIT.ok);
+    expect(calls("card.set_capability")).toEqual([]);
+    // The files are the same, so no new version goes out.
+    expect(requests).toHaveLength(1);
+  });
+
+  it("asks anew for a page whose view needs something else before it is live", async () => {
+    files(REPORT);
+    asks = true;
+    expect(await publish(VIEW)).toBe(EXIT.asked);
+    expect(await publish([...VIEW, "--may", "screen.open"])).toBe(EXIT.asked);
+    expect(requests.map(({ state }) => state)).toEqual(["cancelled", "asked"]);
+  });
+
+  it("puts a new version live, and asks only for what its view needs besides", async () => {
+    files(REPORT);
+    expect(await publish(VIEW)).toBe(EXIT.ok);
+    files({ ...REPORT, "report/index.html": "two" });
+    viewAsks = true;
+    const more = [...VIEW, "--may-without-asking", "screen.open", "--loads", "cdn.example.com"];
+    expect(await publish(more)).toBe(EXIT.asked);
+    expect(live("card-1")).toHaveLength(2);
+    expect(err.join("\n")).toContain("ask-view");
+    viewAsks = false;
+    expect(await publish(more), err.join("\n")).toBe(EXIT.ok);
+    expect(views["card-1"]).toEqual({
+      name: "Machines",
+      loads: ["cdn.example.com"],
+      needs: [...TEAM, { on: null, level: "use", ops: ["screen.open"], asks: false }],
+    });
+  });
+
+  it("means everything by kitshn, also for a caller who sees only a part of it", async () => {
+    files(REPORT);
+    const all = ["--may", "view kitshn", "--may", "state.read,card.move kitshn"];
+    expect(await publish(["./report", "--view", "Machines", ...all]), err.join("\n")).toBe(EXIT.ok);
+    const { capabilities } = calls("card.create").at(-1)!.input as { capabilities: { view: unknown } };
+    const on = { targetKind: "room", targetId: "kitshn" };
+    expect(capabilities.view).toEqual({
+      name: "Machines",
+      needs: [
+        { on, level: "view", ops: null, asks: false },
+        { on, level: "control", ops: ["state.read"], asks: false },
+        { on, level: "control", ops: ["card.move"], asks: true },
+      ],
+    });
+  });
+
+  it("sends nothing for a view that cannot be", async () => {
+    files(REPORT);
+    const view = ["./report", "--view", "Machines"];
+    for (const more of [
+      [],
+      ["--may", "view"],
+      ["--may", "fly Team"],
+      ["--may", "card.move"],
+      ["--may", "view Team", "--loads", "https://x.com/a"],
+    ])
+      expect(await publish([...view, ...more]), more.join(" ")).toBe(EXIT.usage);
+    expect(server.calls).toEqual([]);
+    expect(await publish([...view, "--may", "view Nowhere"])).toBe(EXIT.usage);
+    expect(server.calls.map((call) => call.path)).toEqual(["/op/state.read"]);
   });
 
   it("uses the domain of the Cloudflare account when kitshn has no other", async () => {

@@ -21,7 +21,10 @@ import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   ACCOUNTS_GONE,
   AUTO_SETS,
-  WRITTEN_CAPABILITIES,
+  BUILT_IN_CAPABILITIES,
+  FIRST_TILES,
+  firstViewWire,
+  MADE_VIEWS,
   CARD_TAGS,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
@@ -80,7 +83,7 @@ const json = (column: string) => `${column} TEXT NOT NULL CHECK (json_valid(${co
 const cardCapabilitiesTable = (name: string) =>
   `CREATE TABLE IF NOT EXISTS ${name} (
     card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
-    capability TEXT NOT NULL CHECK (capability IN (${sqlList(WRITTEN_CAPABILITIES)})
+    capability TEXT NOT NULL CHECK (capability IN (${sqlList(BUILT_IN_CAPABILITIES)})
       OR (capability LIKE '${EXTERNAL_PREFIX}_%')),
     version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     ${json("config")} CHECK (json_type(config) = 'object'),
@@ -730,6 +733,57 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
   },
 ];
 
+const NO_SCREEN = "NOT EXISTS (SELECT 1 FROM card_capabilities WHERE capability='screen')";
+/** `layout.set` was the right to place the tiles. Its name stays beside the new one, so that an update can go back. */
+const withArrange = (update: string, ops: string, where: string) =>
+  `${update} SET ${ops}=json_insert(${ops},'$[#]','screen.arrange') WHERE ${where}
+    AND EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE e.value IN ('layout.set','layout.*'))
+    AND NOT EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE e.value='screen.arrange')`;
+const ON_TOP_ROOM = `target_kind='room' AND target_id='${KITSHN_ROOM_ID}'`;
+/**
+ * `access/view`: the first Screen, which takes over the tiles, and the views of kitshn with their Wires. What is there
+ * says that this happened, so an older kitshn meets no setting that it does not know. A view gets its Wire with its
+ * Member and never again, so one that an owner took away stays away. An older kitshn can delete the Screen or such a
+ * Member, and then the next start makes it again. The ID of the Screen is random, so nothing can count on it.
+ */
+const FIRST_SCREEN: readonly Addition[] = [
+  { when: `SELECT 1 WHERE ${NO_SCREEN}`, run: [withArrange("UPDATE wires", "ops", ON_TOP_ROOM)] },
+  {
+    when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='wire_requirements' AND ${NO_SCREEN}`,
+    run: [
+      "DROP TRIGGER immutable_requirements",
+      withArrange(
+        "UPDATE wire_requirements",
+        "scoped_ops",
+        `wire_id IN (SELECT requirements_id FROM wires WHERE ${ON_TOP_ROOM})`,
+      ),
+      IMMUTABLE_REQUIREMENTS,
+    ],
+  },
+  ...MADE_VIEWS.map(({ id, externalId, name }): Addition => {
+    const { targetKind, targetId, level } = firstViewWire(id);
+    return {
+      // Two Members cannot stand for one view, and an update that fails here would stop kitshn.
+      when: `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM members
+        WHERE id='${id}' OR (verifier='view' AND external_id='${externalId}'))`,
+      run: [
+        `INSERT INTO members (id, kind, verifier, external_id, body)
+          VALUES ('${id}', 'leaf', 'view', '${externalId}', '${JSON.stringify({ name })}')`,
+        `INSERT INTO wires (id, target_kind, target_id, who, level)
+          VALUES ('${id}', '${targetKind}', '${targetId}', '${id}', '${level}')`,
+      ],
+    };
+  }),
+  {
+    when: `SELECT 1 WHERE ${NO_SCREEN}`,
+    run: [
+      "INSERT INTO cards (id, name) VALUES ('screen-'||lower(hex(randomblob(6))), 'Screen')",
+      `INSERT INTO card_capabilities (card_id, capability, config)
+        SELECT id, 'screen', '${JSON.stringify({ tiles: FIRST_TILES, start: true })}' FROM cards WHERE rowid=last_insert_rowid()`,
+    ],
+  },
+];
+
 const automatedSet = ({ id, name, managedBy }: (typeof AUTO_SETS)[number]) =>
   `INSERT INTO members (id, kind, body, managed_by)
    VALUES ('${id}', 'set', '${JSON.stringify({ name })}', '${JSON.stringify(managedBy)}')`;
@@ -787,7 +841,8 @@ const VIEWS_DATA: number = 22;
 export const READS_DATA = Math.max(VIEWS_DATA, IDENTITY_SCHEMA_VERSION);
 if (IDENTITY_SCHEMA_VERSION === VIEWS_DATA)
   throw new Error("22 names the data with views, so the next schema version is 23");
-export const NEEDS_READER = V3_BASE_SCHEMA_VERSION;
+// Every kitshn has views since its first start with this code (`FIRST_SCREEN`).
+export const NEEDS_READER = VIEWS_DATA;
 export const V3_VERSION_KEY = "v3_schema_version";
 
 // Reuse the schema checks from this wake only for the revision observed with them.
@@ -1009,7 +1064,8 @@ export const ADDITIONS: readonly Addition[] = [
   `INSERT OR IGNORE INTO member_edges (set_id, member_id)
     SELECT '${KERNEL_SETS.members.id}', m.id FROM members m WHERE m.kind = 'leaf' AND ${isAMember("m")}`,
   // A kitshn from before gets the default shares once (kernel/default-shares.ts). A new one gets them with its owners.
-  `INSERT OR IGNORE INTO meta (key, value) SELECT '${DEFAULT_SHARES_KEY}', 'due' WHERE EXISTS (SELECT 1 FROM wires)`,
+  `INSERT OR IGNORE INTO meta (key, value) SELECT '${DEFAULT_SHARES_KEY}', 'due'
+    WHERE EXISTS (SELECT 1 FROM wires JOIN members ON members.id=wires.who WHERE members.verifier IS NOT 'view')`,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS run_restarts_due ON run_restarts(due) WHERE due IS NOT NULL",
   "DROP INDEX IF EXISTS asks_restart_due",
@@ -1102,9 +1158,10 @@ export const ADDITIONS: readonly Addition[] = [
     BEGIN ${fail("a view cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
   // Accounts left kitshn (#909). The table no longer takes the capability, as in a new kitshn, and its rows go. An older
-  // kitshn that comes back widens the table again by itself.
+  // kitshn that comes back widens the table again by itself. The table takes `screen` and `view` too, which came later.
   {
-    when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_capabilities' AND instr(sql,'''${ACCOUNTS_GONE}''')>0`,
+    when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_capabilities'
+      AND (instr(sql,'''${ACCOUNTS_GONE}''')>0 OR instr(sql,'''screen''')=0 OR instr(sql,'''view''')=0)`,
     run: [
       cardCapabilitiesTable("card_capabilities_next"),
       `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
@@ -1217,6 +1274,7 @@ export const ADDITIONS: readonly Addition[] = [
   ...GRAPH_TABLES.flatMap((table): Addition[] =>
     isIdentityTable(table) ? [{ when: COMBINED, run: graphTriggers(table) }] : graphTriggers(table),
   ),
+  ...FIRST_SCREEN,
   LOGIN_NAME,
   REQUEST_HISTORY_ADDITION,
   PAST_REQUESTS_ADDITION,

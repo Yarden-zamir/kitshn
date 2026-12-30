@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { OP_WORDS, opWords, wantWords } from "./op-words.ts";
+import { viewNeeds } from "./card-view.ts";
+import type { Target } from "./model.ts";
+import { mayDo, OP_WORDS, opWords, wantWords } from "./op-words.ts";
 
 const card = { kind: "card" } as const;
 const room = { kind: "room" } as const;
@@ -48,4 +50,26 @@ describe("wantWords", () => {
     for (const [op, words] of Object.entries(OP_WORDS))
       for (const text of words) expect(`${op}: ${text}`).not.toMatch(/: .*[._:]/);
   });
+});
+
+describe("mayDo", () => {
+  const all = { kind: "room", name: "all of kitshn", whole: true } as const;
+  const room = { kind: "room", name: "Garden" } as const;
+  it("says how far a share on a Room and on all of kitshn goes", () => {
+    expect(mayDo("card.move", room)).toBe("move each card in Garden, and move a card to it");
+    expect(mayDo("room.move", room)).toBe("move Garden, and each Folder in it");
+    expect(mayDo("wire.set", room)).toBe("share Garden, and each card and Folder in it");
+    expect(mayDo("card.move", all)).toBe("move every card");
+    expect(mayDo("room.move", all)).toBe("move every Room and Folder");
+    expect(mayDo("wire.set", all)).toBe("share every Room and card");
+    expect(mayDo("room.create", all)).toBe("create a Room in all of kitshn");
+    expect(mayDo("state.read", all)).toBe("see every Room, card, person and share");
+  });
+});
+
+it("reads the whole map only with the level that its holder needs", () => {
+  const on = { targetKind: "room", targetId: "kitshn" } as Target;
+  expect(viewNeeds({ on, may: "state.read" }, (at) => at)).toEqual([
+    { on, level: "control", ops: ["state.read"], asks: false },
+  ]);
 });

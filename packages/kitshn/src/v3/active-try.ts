@@ -1,4 +1,6 @@
 // Local adapters for the same Active Site router, SQLite data and live events as the Worker and daemon.
+import type { App } from "./recipe.ts";
+import { serveTryView } from "./view-try.ts";
 import { siteNavigation } from "@kitshn/core/paths";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, rmSync, existsSync } from "node:fs";
@@ -392,8 +394,15 @@ function proxyUpgrade(req: IncomingMessage, socket: Socket, head: Buffer, upstre
 }
 
 /** Static Sites need only the HTTP front end, without an identity or a local database. */
-export async function startStaticTry(port: number, upstream: URL, fallback: Uint8Array) {
-  const server = createServer((req, res) => proxy(req, res, upstream, fallback));
+export async function startStaticTry(
+  port: number,
+  upstream: URL,
+  fallback: Uint8Array | undefined,
+  view?: App["view"],
+) {
+  const server = createServer((req, res) => {
+    if (!serveTryView(view, req, res)) proxy(req, res, upstream, fallback);
+  });
   await new Promise<void>((done, failed) => {
     server.once("error", failed);
     server.listen(port, "127.0.0.1", done);
@@ -415,7 +424,11 @@ export interface ActiveTryServer {
  * (`wrangler dev`). Needs `node:sqlite` (Node 22.13 or later).
  */
 export async function startActiveTry(
-  options: ActiveTryOptions & { readonly port: number; readonly upstream: string },
+  options: ActiveTryOptions & {
+    readonly port: number;
+    readonly upstream: string;
+    readonly view?: App["view"];
+  },
 ): Promise<ActiveTryServer> {
   if (!hasActiveFeatures(options.config)) throw new CliError("The site turns on no Active Site feature.");
   const visit = testVisit(options);
@@ -435,6 +448,7 @@ export async function startActiveTry(
   const upstream = new URL(options.upstream);
   const server: Server = createServer((req, res) => {
     const origin = `http://${req.headers.host ?? "127.0.0.1"}`;
+    if (serveTryView(options.view, req, res)) return;
     if (!(req.url ?? "/").startsWith(ACTIVE_PREFIX))
       return proxy(req, res, upstream, options.fallback, release);
     site

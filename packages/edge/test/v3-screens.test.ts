@@ -1,0 +1,448 @@
+// `access/view`: the Screen and the views that kitshn makes itself, on a new database and on one from before them.
+// What a map with more of them does: `v3-views.test.ts`.
+import {
+  callerLeaves,
+  cardTarget,
+  FIRST_TILES,
+  grantsOn,
+  effectiveAudience,
+  HIDDEN_VIEW,
+  KITSHN_ROOM_ID,
+  MADE_VIEWS,
+  type MemberId,
+  PRIVATE_ROOM_ID,
+  roomTarget,
+  screenTiles,
+} from "@kitshn/core";
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { arranges } from "../src/v3/kernel/screens.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { policyMap } from "../src/v3/sharing/map.ts";
+import { type Fixture, scenario, settings, TWO } from "./two-approvals.ts";
+
+const withEmpty = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) =>
+  runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), (_, { storage }) =>
+    body(storage.sql, storage),
+  );
+const [older] = Object.values(
+  import.meta.glob<string>("./databases/*.sql", { query: "?raw", import: "default", eager: true }),
+);
+const top = { targetKind: "room", targetId: KITSHN_ROOM_ID, needsPasskey: false, asks: null, endsAt: null };
+const wiresOfViews = (sql: SqlStorage) =>
+  sql
+    .exec("SELECT id, who, level, ops FROM wires WHERE who IN (SELECT id FROM members WHERE verifier='view')")
+    .toArray();
+const screens = (sql: SqlStorage) =>
+  [...loadGraph(sql).cards.values()].filter((each) => screenTiles(each) !== null);
+const first = (f: Fixture) => screens(f.sql)[0]!.id;
+/** The next start with other code: every addition runs again. */
+const nextVersion = (sql: SqlStorage, storage: DurableObjectStorage) => {
+  sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+  migrateV3(storage);
+};
+const FIRST_WIRES = MADE_VIEWS.map(({ id }) => ({ id, who: id, level: "control", ops: null })).toSorted(
+  (a, b) => (a.id < b.id ? -1 : 1),
+);
+const byId = (rows: Record<string, unknown>[]) => rows.toSorted((a, b) => (a["id"]! < b["id"]! ? -1 : 1));
+
+describe("the first start", () => {
+  it.each(["new", "from before"])("makes one Screen and the views on a kitshn that is %s", (kind) =>
+    withEmpty((sql, storage) => {
+      const tiles = { version: 1, rooms: { team: { x: 40, y: 80, cols: 4 } }, slots: {}, windows: {} };
+      if (kind === "from before") {
+        // Off, so that the tables go in any order.
+        sql.exec("PRAGMA foreign_keys = OFF");
+        for (const { name } of sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB '_*' AND name NOT GLOB 'sqlite_*'",
+          )
+          .toArray())
+          sql.exec(`DROP TABLE "${name}"`);
+        sql.exec(older!);
+        // The Rooms that every kitshn has since its first start.
+        sql.exec(
+          "INSERT INTO rooms (id, name) VALUES (?, 'Private'), (?, 'kitshn')",
+          PRIVATE_ROOM_ID,
+          KITSHN_ROOM_ID,
+        );
+        putMeta(sql, "v3_schema_version", "19");
+        sql.exec("INSERT INTO ui_layout (scope, body) VALUES ('map', ?)", JSON.stringify(tiles));
+      }
+      migrateV3(storage);
+      const [screen, ...others] = screens(sql);
+      expect(others).toEqual([]);
+      expect(screen).toMatchObject({ name: "Screen", roomId: PRIVATE_ROOM_ID });
+      // Its tiles are the ones from before, which nobody moves and an older kitshn still reads.
+      expect(screenTiles(screen!)).toBe(FIRST_TILES);
+      if (kind === "from before")
+        expect(JSON.parse(sql.exec<{ body: string }>("SELECT body FROM ui_layout").one().body)).toEqual(
+          tiles,
+        );
+      expect(byId(wiresOfViews(sql))).toEqual(FIRST_WIRES);
+      const views = [...loadGraph(sql).members.values()].filter(
+        (each) => "verifier" in each && each.verifier === "view",
+      );
+      expect(views.map(({ name }) => name).toSorted()).toEqual(["View: List", "View: Map"]);
+
+      const all = () => [byId(wiresOfViews(sql)), screens(sql), views.length];
+      const before = all();
+      nextVersion(sql, storage);
+      migrateV3(storage);
+      expect(all()).toEqual(before);
+    }),
+  );
+
+  it("gives each kitshn another ID for its Screen", async () => {
+    const id = () =>
+      withEmpty((sql, storage) => {
+        migrateV3(storage);
+        return screens(sql)[0]!.id;
+      });
+    expect(await id()).not.toBe(await id());
+  });
+
+  it("does not bring a Wire back that somebody took away or changed", () =>
+    withEmpty((sql, storage) => {
+      migrateV3(storage);
+      sql.exec("DELETE FROM wires WHERE who='view:map'");
+      sql.exec("UPDATE wires SET level='view' WHERE who='view:list'");
+      nextVersion(sql, storage);
+      expect(wiresOfViews(sql)).toEqual([{ id: "view:list", who: "view:list", level: "view", ops: null }]);
+    }));
+
+  it("starts where another Member stands for one of its views", () =>
+    withEmpty((sql, storage) => {
+      migrateV3(storage);
+      sql.exec("DELETE FROM wires WHERE who='view:map'");
+      sql.exec("DELETE FROM members WHERE id='view:map'");
+      const other = { id: "other", kind: "leaf", verifier: "view", externalId: "kitshn:map" } as const;
+      putMember(sql, { ...other, body: { name: "Mine" } });
+      nextVersion(sql, storage);
+      const views = sql.exec("SELECT id FROM members WHERE verifier='view' ORDER BY id").toArray();
+      expect(views).toEqual([{ id: "other" }, { id: "view:list" }]);
+    }));
+
+  it("makes again what an older kitshn deleted", () =>
+    withEmpty((sql, storage) => {
+      migrateV3(storage);
+      sql.exec("DELETE FROM wires WHERE who='view:map'");
+      sql.exec("DELETE FROM members WHERE id='view:map'");
+      sql.exec("DELETE FROM cards WHERE id=?", screens(sql)[0]!.id);
+      nextVersion(sql, storage);
+      expect(byId(wiresOfViews(sql))).toEqual(FIRST_WIRES);
+      expect(screens(sql)).toHaveLength(1);
+    }));
+
+  it("leaves a kitshn with another Screen as it is", () =>
+    withEmpty((sql, storage) => {
+      migrateV3(storage);
+      sql.exec("UPDATE card_capabilities SET config=? WHERE capability='screen'", '{"tiles":"hall"}');
+      const before = screens(sql);
+      nextVersion(sql, storage);
+      expect(screens(sql)).toEqual(before);
+    }));
+});
+
+describe("whoever placed the tiles before", () => {
+  const people = ["whole", "named", "group", "card", "none", "low", "elsewhere"];
+  /** A kitshn from before the Screen, in which these Wires were made. */
+  const before = (sql: SqlStorage, storage: DurableObjectStorage) => {
+    migrateV3(storage);
+    sql.exec("DELETE FROM cards WHERE id=?", screens(sql)[0]!.id);
+    for (const id of people)
+      putMember(sql, {
+        kind: "leaf",
+        id,
+        verifier: "person",
+        externalId: `${id}@example.com`,
+        body: { name: id },
+      });
+    const share = (who: string, more: object) =>
+      putWire(sql, { ...top, id: who, who, level: "control", ops: null, ...more } as never);
+    share("whole", {});
+    share("named", { ops: ["layout.set", "card.move"] });
+    share("group", { ops: ["layout.*"] });
+    share("card", { ops: ["card.*"] });
+    share("low", { level: "use", ops: ["layout.set"] });
+    sql.exec("INSERT INTO rooms (id, name) VALUES ('team', 'Team')");
+    share("elsewhere", { targetId: "team", ops: ["layout.set"] });
+  };
+  const placing = (sql: SqlStorage) => {
+    const graph = loadGraph(sql);
+    const [screen] = screens(sql);
+    return people.filter((id) => arranges(graph, id as MemberId, screen!.id, Date.now()));
+  };
+
+  it("still places them, and nobody else does", () =>
+    withEmpty((sql, storage) => {
+      before(sql, storage);
+      nextVersion(sql, storage);
+      expect(placing(sql)).toEqual(["whole", "named", "group"]);
+      const ops = (id: string) =>
+        JSON.parse(sql.exec<{ ops: string }>("SELECT ops FROM wires WHERE id=?", id).one().ops) as string[];
+      // The old name stays, for a kitshn that goes back.
+      expect(ops("named")).toEqual(["layout.set", "card.move", "screen.arrange"]);
+      expect(ops("group")).toEqual(["layout.*", "screen.arrange"]);
+      expect(ops("card")).toEqual(["card.*"]);
+      expect(ops("elsewhere")).toEqual(["layout.set"]);
+      // An owner who takes the new name away means it.
+      sql.exec("UPDATE wires SET ops=? WHERE id='named'", '["layout.set"]');
+      nextVersion(sql, storage);
+      expect(ops("named")).toEqual(["layout.set"]);
+    }));
+
+  scenario("still places them with combined approvals, whose rules stay as they are otherwise", async (f) => {
+    f.shareAll([
+      { id: "k", targetId: KITSHN_ROOM_ID, who: "kim", ops: ["layout.set"], requirements: [] },
+      { id: "b", targetId: KITSHN_ROOM_ID, who: "bot", ops: ["layout.set"], requirements: TWO },
+      { id: "j", targetId: "garden", who: "jo", ops: ["layout.set"], requirements: TWO },
+    ]);
+    f.sql.exec("DELETE FROM cards WHERE id=?", first(f));
+    const rules = () =>
+      f.sql
+        .exec<{ id: string; ops: string; conditions: string }>(
+          "SELECT w.id, r.scoped_ops AS ops, r.conditions FROM wires w JOIN wire_requirements r ON r.wire_id=w.requirements_id ORDER BY w.id",
+        )
+        .toArray();
+    const old = rules();
+    expect(old.map(({ id }) => id)).toEqual(["b", "j", "share"]);
+    nextVersion(f.sql, f.storage);
+    expect(rules()).toEqual(
+      old.map((rule) => (rule.id === "b" ? { ...rule, ops: '["layout.set","screen.arrange"]' } : rule)),
+    );
+    const screen = first(f);
+    const can = (who: string) => arranges(loadGraph(f.sql), who as MemberId, screen, Date.now());
+    // Whoever needs a yes for it could not place them before either.
+    expect(["owner", "kim", "jo", "bot"].filter(can)).toEqual(["owner", "kim"]);
+    // An owner still edits a share that holds the old name.
+    const wire = {
+      ...top,
+      wireId: "k",
+      who: "kim",
+      level: "control",
+      ops: ["layout.set", "screen.arrange", "card.move"],
+    };
+    expect(await f.op("owner", "wire.set", wire)).toMatchObject({ ok: true });
+    // A rule still changes only with a new row.
+    expect(() => f.sql.exec("UPDATE wire_requirements SET scoped_ops='[]'")).toThrow();
+  });
+});
+
+const stateOf = ({ sql }: Fixture, who: string) =>
+  readState(
+    sql,
+    loadGraph(sql),
+    who as MemberId,
+    Date.now(),
+    undefined,
+    policyMap(identitySnapshot(sql), who as MemberId, Date.now()),
+  );
+
+const ALONE = { tiles: FIRST_TILES, views: null, first: null, start: true };
+describe("a Screen", () => {
+  scenario("is in the map of everybody, who learn nothing but whether they place its tiles", async (f) => {
+    const id = first(f);
+    expect(stateOf(f, "owner").screens).toEqual([{ id, name: "Screen", ...ALONE, arranges: true }]);
+    f.shareAll([{ id: "k", targetId: "garden", who: "kim", level: "view", requirements: [] }]);
+    const kim = stateOf(f, "kim");
+    expect(kim.screens).toEqual([{ id, name: null, ...ALONE, arranges: false }]);
+    expect(kim.cards.map((each) => each.id)).not.toContain(id);
+    // Whoever gets the right on the Screen places its tiles, without a right on anything else.
+    f.shareAll([
+      {
+        id: "tiles",
+        targetKind: "card",
+        targetId: id,
+        who: "kim",
+        level: "control",
+        ops: ["screen.arrange"],
+        requirements: [],
+      },
+    ]);
+    expect(stateOf(f, "kim").screens).toEqual([{ id, name: "Screen", ...ALONE, arranges: true }]);
+    expect(await f.op("kim", "card.delete", { cardId: id })).toMatchObject({ ok: false });
+  });
+
+  scenario(
+    "is a card that anybody makes who may make cards, with tiles and settings of its own",
+    async (f) => {
+      const id = first(f);
+      const make = (who: string, screen: object) =>
+        f.op(who, "card.create", {
+          name: "Kitchen",
+          roomId: "garden",
+          placeId: null,
+          capabilities: { screen },
+        });
+      f.shareAll([{ id: "jo", targetId: "garden", who: "jo", level: "control", requirements: [] }]);
+      const settings = { views: ["list"], first: "list" };
+      const made = await make("jo", settings);
+      expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
+      const kitchen = made.data.cardId as string;
+      expect(stateOf(f, "jo").screens).toEqual([
+        { id, name: null, tiles: FIRST_TILES, views: null, first: null, start: true, arranges: false },
+        { id: kitchen, name: "Kitchen", tiles: kitchen, ...settings, start: false, arranges: true },
+      ]);
+      // Nobody hears of it who does not see its card, and nobody takes the tiles of another one.
+      expect(stateOf(f, "kim").screens!.map((each) => each.id)).toEqual([id]);
+      expect(await make("jo", { tiles: FIRST_TILES })).toMatchObject({
+        error: { code: "invalid", message: expect.stringContaining("where a Screen keeps its tiles") },
+      });
+      expect(await make("jo", { views: ["map"], first: "list" })).toMatchObject({
+        error: { code: "invalid" },
+      });
+      expect(await make("jo", { views: [] })).toMatchObject({ error: { code: "invalid" } });
+
+      const rooms = (x: number) => ({ rooms: { garden: { x, y: 0, cols: 4 } } });
+      const place = (screen: string, x: number) =>
+        f.onPage("owner", null, "/api/layout", { screen, tiles: rooms(x) }, { method: "PUT" });
+      await place(id, 1);
+      await place(kitchen, 2);
+      const { uiLayout } = stateOf(f, "owner");
+      expect([uiLayout[FIRST_TILES], uiLayout[kitchen]]).toMatchObject([rooms(1), rooms(2)]);
+
+      // Another one becomes the start, and its settings never lose where its tiles are.
+      const set = (cardId: string, config: object) =>
+        f.op("owner", "card.set_capability", { cardId, capability: "screen", config });
+      const refused = {
+        error: { code: "invalid", message: expect.stringContaining("Let them show another one first") },
+      };
+      expect(await set(id, { views: ["map"] })).toMatchObject(refused);
+      expect(await f.op("owner", "card.delete", { cardId: id })).toMatchObject(refused);
+      expect(await set(kitchen, { ...settings, start: true })).toMatchObject({ ok: true });
+      expect(await set(id, { views: ["map"] })).toMatchObject({ ok: true });
+      expect(stateOf(f, "owner").screens).toMatchObject([
+        { id: kitchen, start: true },
+        { id, tiles: FIRST_TILES, views: ["map"], start: false },
+      ]);
+      expect(stateOf(f, "kim").screens).toMatchObject([{ id: kitchen, name: null }]);
+    },
+  );
+
+  scenario("names no view of a card to somebody who does not see that card", async (f) => {
+    const screen = { tiles: "hall", views: ["map", "box"], first: "box" };
+    putCard(f.sql, card("hall", { roomId: "garden", capabilities: { screen } } as never));
+    f.changed();
+    const hall = (who: string) => stateOf(f, who).screens!.find(({ id }) => id === "hall");
+    expect(hall("owner")).toMatchObject({ views: ["map", "box"], first: "box" });
+    expect(hall("jo")).toMatchObject({ views: ["map"], first: null });
+  });
+
+  scenario("forgets the tiles of one that is gone only when another one comes", async (f) => {
+    const make = async () => {
+      const made = await f.op("owner", "card.create", {
+        name: "S",
+        roomId: "garden",
+        placeId: null,
+        capabilities: { screen: {} },
+      });
+      const screen = made.data.cardId as string;
+      const tiles = { rooms: { garden: { x: 1, y: 0, cols: 4 } } };
+      await f.onPage("owner", null, "/api/layout", { screen, tiles }, { method: "PUT" });
+      return screen;
+    };
+    const kept = () =>
+      f.sql
+        .exec<{ scope: string }>("SELECT scope FROM ui_layout")
+        .toArray()
+        .map((row) => row.scope);
+    const one = await make();
+    const gone = await f.op("owner", "card.delete", { cardId: one });
+    expect(kept()).toContain(one);
+    expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
+    const two = await make();
+    expect(kept()).toEqual(expect.arrayContaining([one, two]));
+    await f.op("owner", "card.delete", { cardId: one });
+    await make();
+    expect(kept()).not.toContain(one);
+  });
+
+  scenario("stays while it is the only one, and another one goes and comes back", async (f) => {
+    const id = first(f);
+    expect(await f.op("owner", "card.delete", { cardId: id })).toMatchObject({
+      error: { message: expect.stringContaining("This is the only Screen") },
+    });
+    // Nor does it stop being one, and nobody writes where its tiles are.
+    for (const [op, input] of [
+      ["card.remove_capability", {}],
+      ["card.set_capability", { config: { tiles: "other" } }],
+    ] as const)
+      expect(await f.op("owner", op, { cardId: id, capability: "screen", ...input }), op).toMatchObject({
+        ok: false,
+      });
+    expect(screenTiles(screens(f.sql)[0]!)).toBe(FIRST_TILES);
+    putCard(
+      f.sql,
+      card("display", {
+        roomId: "garden",
+        placeId: null,
+        capabilities: { screen: { tiles: "display" } },
+      } as never),
+    );
+    const start = { cardId: "display", capability: "screen", config: { start: true } };
+    expect(await f.op("owner", "card.set_capability", start)).toMatchObject({ ok: true });
+    const gone = await f.op("owner", "card.delete", { cardId: id });
+    expect(gone).toMatchObject({ ok: true });
+    expect(screens(f.sql).map((each) => each.id)).toEqual(["display"]);
+    expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
+    expect(screens(f.sql)).toHaveLength(2);
+  });
+});
+
+describe("the views that kitshn brings", () => {
+  scenario("stay, and their Wires change and go like any other", async (f) => {
+    expect(await f.op("owner", "member.delete", { memberId: "view:map" })).toMatchObject({
+      error: { message: expect.stringContaining("is a view that kitshn brings, so it stays") },
+    });
+    const wire = { ...top, wireId: "view:map", who: "view:map", level: "view", ops: null };
+    expect(await f.op("owner", "wire.set", wire)).toMatchObject({ ok: true });
+    expect(stateOf(f, "owner").wires.find(({ id }) => id === "view:map")).toMatchObject({ level: "view" });
+    expect(await f.op("owner", "wire.delete", { wireId: "view:map" })).toMatchObject({ ok: true });
+    expect(stateOf(f, "owner").views).toMatchObject({
+      "view:map": { reads: { rooms: [], cards: [] }, may: [] },
+      "view:list": { reads: "all" },
+    });
+  });
+
+  scenario("are nobody whom a page or a request names, and they reach nothing by themselves", async (f) => {
+    const graph = loadGraph(f.sql);
+    const at = [graph, roomTarget("garden" as never), Date.now()] as const;
+    const named = (grants: readonly { leafId: MemberId }[]) => grants.map(({ leafId }) => leafId as string);
+    expect(named(grantsOn(...at))).toEqual(expect.arrayContaining(["owner", "view:map", "view:list"]));
+    expect(named(effectiveAudience(...at).grants).filter((id) => id.startsWith("view:"))).toEqual([]);
+    // The person's own rule finds no grant of a view.
+    const own = callerLeaves(graph, "kim" as MemberId);
+    expect(grantsOn(graph, cardTarget("site" as never), Date.now()).filter((g) => own.has(g.leafId))).toEqual(
+      [],
+    );
+    expect(await f.op("kim", "card.move", { cardId: "site", toRoomId: "shed" })).toMatchObject({ ok: false });
+    const { askId } = await f.op("bot", "card.set_data", { cardId: "site", name: "New" });
+    expect(JSON.stringify(await f.view("jo", askId!))).not.toContain("View: ");
+  });
+
+  scenario("name no card to somebody who sees their Wire and not that card", async (f) => {
+    const name = "View: Accounts";
+    putMember(f.sql, { kind: "leaf", id: "v1", verifier: "view", externalId: "card:secret", body: { name } });
+    putCard(f.sql, card("secret", { roomId: "shed" }));
+    f.shareAll([
+      { id: "v", targetId: "garden", level: "view", who: "v1", requirements: [] },
+      { id: "k", targetId: "garden", level: "control", who: "kim", requirements: [] },
+    ]);
+    const read = async (who: string) =>
+      JSON.stringify([stateOf(f, who), (await f.own(who, "state.read", { _passive: true })).data]);
+    expect(await read("kim")).toContain(HIDDEN_VIEW);
+    expect(await read("kim")).not.toMatch(/card:secret|View: Accounts/);
+    expect(await read("owner")).toContain("card:secret");
+    // Once they see the card, they read its view too.
+    f.shareAll([
+      { id: "s", targetKind: "card", targetId: "secret", level: "view", who: "kim", requirements: [] },
+    ]);
+    expect(await read("kim")).toContain(name);
+  });
+});

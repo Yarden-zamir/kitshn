@@ -18,9 +18,13 @@ import {
   type CardIssue,
   type Member,
   type MemberId,
+  type ViewRight,
+  type WireId,
   type PauseMode,
   type PlaceLive,
   type Room,
+  type RoomId,
+  type ScreenSettings,
   type SiteReleaseState,
   type Wire,
 } from "@kitshn/core/client";
@@ -33,6 +37,14 @@ export interface SiteReleaseStatus {
   readonly page?: boolean;
   /** The live version kept the confirmed address of the one before. */
   readonly known?: boolean;
+}
+
+export interface ScreenInfo extends ScreenSettings {
+  readonly id: CardId;
+  /** null: the viewer does not see its card. */
+  readonly name: string | null;
+  /** The viewer places its tiles for everybody. Else what they move stays in their own tab. */
+  readonly arranges: boolean;
 }
 
 export interface KernelState {
@@ -50,6 +62,10 @@ export interface KernelState {
   readonly memberEdges: readonly { readonly setId: MemberId; readonly memberId: MemberId }[];
   readonly wires: readonly Wire[];
   readonly uiLayout: Readonly<Record<string, unknown>>;
+  /** The Screens that this viewer can show, the one that a device starts with first. */
+  readonly screens?: readonly ScreenInfo[];
+  /** What each view may do here, by its Member. */
+  readonly views?: Readonly<Record<string, ViewSays>>;
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
@@ -144,6 +160,31 @@ const isLiveMachines = (value: unknown) => isRecord(value) && Object.values(valu
  * Checks the frame of `GET /api/state`. Limit: the fields of each Room, card, Member and Wire are not checked one by
  * one; `buildGraph` checks their references. Revisit when the kernel shares a client-safe schema of `V3State`.
  */
+/** What a view may read of this state. */
+export interface ViewReads {
+  readonly rooms: readonly RoomId[];
+  readonly cards: readonly CardId[];
+  readonly members: readonly MemberId[];
+  readonly wires: readonly WireId[];
+}
+export interface ViewSays {
+  /** Its name in Who. */
+  readonly name: string;
+  /** The card that brings it. Missing for a view of kitshn. */
+  readonly cardId?: CardId;
+  /** `all`: whatever is here. */
+  readonly reads: ViewReads | "all";
+  readonly may: readonly ViewRight[];
+}
+const isViewSays = (value: unknown): boolean =>
+  isRecord(value) &&
+  typeof value.name === "string" &&
+  (value.cardId === undefined || typeof value.cardId === "string") &&
+  Array.isArray(value.may) &&
+  (value.reads === "all" ||
+    (isRecord(value.reads) &&
+      [value.reads.rooms, value.reads.cards, value.reads.members, value.reads.wires].every(Array.isArray)));
+
 export function decodeState(body: unknown): KernelState {
   const where = "/api/state";
   if (!isRecord(body)) throw new Error(`${where}: the answer is not an object`);
@@ -152,6 +193,18 @@ export function decodeState(body: unknown): KernelState {
   if (!edges.every((edge) => typeof edge.setId === "string" && typeof edge.memberId === "string"))
     throw new Error(`${where}: a member edge has no setId or memberId`);
   if (!isRecord(body.uiLayout)) throw new Error(`${where}: uiLayout is not an object`);
+  if (
+    body.screens !== undefined &&
+    !(
+      Array.isArray(body.screens) &&
+      body.screens.every(
+        (each) => isRecord(each) && typeof each.id === "string" && typeof each.tiles === "string",
+      )
+    )
+  )
+    throw new Error(`${where}: invalid Screens`);
+  if (body.views !== undefined && !(isRecord(body.views) && Object.values(body.views).every(isViewSays)))
+    throw new Error(`${where}: invalid views`);
   if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
     throw new Error(`${where}: pauseMode is not a pause mode`);
   if (body.returned !== undefined && !RETURNED_STATES.some((state) => state === body.returned))

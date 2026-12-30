@@ -299,9 +299,9 @@ export function demoKindAsks(now: number): AskView[] {
         lines: [
           line.change("Remove sam@example.com from Family"),
           line.final("Delete Sam and its direct Wires and requests. Undo cannot restore requests."),
-          line.change("person sam@example.com loses use on Journal via Sam"),
-          line.change('person sam@example.com loses view on "Home lab" via Family'),
-          line.change('person sam@example.com loses control with passkey on "Trek planning" via Sam'),
+          line.change("sam@example.com can no longer use Journal"),
+          line.change('sam@example.com can no longer see "Home lab" through Family'),
+          line.change('sam@example.com can no longer control "Trek planning" (with passkey)'),
           line.change(
             "person sam@example.com loses approval duty for claude-laptop · use on riffle via Family",
           ),

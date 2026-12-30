@@ -1,4 +1,4 @@
-import { effectiveAudience, type Audience, type Grant } from "./audience.ts";
+import { grantsOn, type Grant } from "./audience.ts";
 import { mayHoldDuty } from "./guest.ts";
 import {
   AT_PAGE,
@@ -40,12 +40,12 @@ export function ruleScope(
   passkey: boolean | "defer",
 ) {
   if (!requirements.length) throw new Error("A call needs at least one requirement");
-  const cache = new Map<string, Audience>();
+  const cache = new Map<string, readonly Grant[]>();
   const grants = requirements.map((need) => {
     const key = targetKey(need);
-    const audience = cache.get(key) ?? effectiveAudience(graph, asTarget(need), now);
-    cache.set(key, audience);
-    return audience.grants.filter((grant) => covers(grant, need, passkey === "defer" || passkey));
+    const all = cache.get(key) ?? grantsOn(graph, asTarget(need), now);
+    cache.set(key, all);
+    return all.filter((grant) => covers(grant, need, passkey === "defer" || passkey));
   });
   function candidates(leaf: MemberId) {
     const leaves = callerLeaves(graph, leaf);

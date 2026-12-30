@@ -226,7 +226,7 @@ export type RunAction = (
   cardId: CardId,
   action: CardAction,
   params: Readonly<Record<string, string | number>>,
-  opts: Pick<CallOpOptions, "passkey" | "intent">,
+  opts: Pick<CallOpOptions, "passkey" | "intent" | "view">,
 ) => Promise<PluginOpResult>;
 
 export const httpRunAction: RunAction = (cardId, action, params, opts) =>

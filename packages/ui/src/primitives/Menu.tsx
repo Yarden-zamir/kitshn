@@ -22,6 +22,8 @@ export interface MenuItem {
   /** Why a disabled item is off, or what an item needs (a passkey, an approval). It shows under the label, so it never
    * hides in a tooltip. */
   readonly hint?: string;
+  /** One choice of several, and whether it is the one that counts now. */
+  readonly checked?: boolean;
   /** A separate toggle keeps a selectable parent distinct from its children. */
   readonly branch?: { label: string; items: readonly MenuItem[]; expanded: boolean };
 }
@@ -90,7 +92,7 @@ export function MenuPopover({
     place();
     window.addEventListener("resize", place);
     if (!element.contains(document.activeElement))
-      element.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
+      element.querySelector<HTMLButtonElement>("[role^=menuitem]:not(:disabled)")?.focus();
     return () => window.removeEventListener("resize", place);
   }, [anchor, align, expanded]);
 
@@ -105,7 +107,7 @@ export function MenuPopover({
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const enabled = [
-      ...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)"),
+      ...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role^=menuitem]:not(:disabled)"),
     ];
     const at = enabled.indexOf(document.activeElement as HTMLButtonElement);
     const focus = (index: number) => enabled[(index + enabled.length) % enabled.length]?.focus();
@@ -125,7 +127,8 @@ export function MenuPopover({
     <button
       key={item.id}
       type="button"
-      role="menuitem"
+      role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+      aria-checked={item.checked}
       tabIndex={-1}
       className={cx(item.danger && "danger", item.hint !== undefined && "has-hint")}
       disabled={item.disabled}

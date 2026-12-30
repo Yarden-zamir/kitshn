@@ -111,9 +111,10 @@ export interface ReturnSource {
 
 /**
  * Whether a copy would replace something that somebody made, so that it needs their word. A start and the first visit
- * alone make the two Rooms, the cards of the domains and the owners that the installer names, so that kitshn still counts
- * as empty: on a bad day many people find the copy only after they looked at the empty map. It can overlook a setting,
- * for example Pause, and it does not count what kitshn itself and the installer did. That loses nothing, because `bring` keeps a copy of every map that it replaces.
+ * alone make the two Rooms, the cards of the domains, the Screen, the views and the owners that the installer names, so
+ * that kitshn still counts as empty: on a bad day many people find the copy only after they looked at the empty map. It
+ * can overlook a setting, for example Pause, and it does not count what kitshn itself and the installer did. That
+ * loses nothing, because `bring` keeps a copy of every map that it replaces.
  */
 export function holdsData(sql: SqlStorage): boolean {
   if (!hasMap(sql)) return false;
@@ -124,8 +125,8 @@ export function holdsData(sql: SqlStorage): boolean {
          OR EXISTS (SELECT 1 FROM meta WHERE key = '${TRIED_KEY}')
          OR EXISTS (SELECT 1 FROM rooms WHERE id NOT IN (?1, ?2))
          OR EXISTS (SELECT 1 FROM cards c WHERE c.id != ?3 AND NOT EXISTS (
-           SELECT 1 FROM card_capabilities z WHERE z.card_id = c.id AND z.capability = 'zone'))
-         OR EXISTS (SELECT 1 FROM members m WHERE m.kind = 'leaf' AND m.id != ?4 AND NOT EXISTS (
+           SELECT 1 FROM card_capabilities z WHERE z.card_id = c.id AND z.capability IN ('zone', 'screen')))
+         OR EXISTS (SELECT 1 FROM members m WHERE m.kind = 'leaf' AND m.verifier != 'view' AND m.id != ?4 AND NOT EXISTS (
            SELECT 1 FROM member_edges e WHERE e.member_id = m.id AND e.set_id = ?5)) AS found`,
       KITSHN_ROOM_ID,
       PRIVATE_ROOM_ID,

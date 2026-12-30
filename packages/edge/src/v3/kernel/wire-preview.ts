@@ -15,7 +15,6 @@ import {
   daemonGrants,
   effectiveAudience,
   evaluateAnswer,
-  evaluateRule,
   holdsGrant,
   isActive,
   isSelfReportedSet,
@@ -30,7 +29,9 @@ import {
   type Target,
   type Wire,
   type WireId,
+  askedMember,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { activeConfigOf, queryLevel, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
 import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
@@ -189,7 +190,8 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   const old = oldId === null ? undefined : graph.wires.get(oldId);
   const next = call.op === "wire.set" ? call.input : undefined;
   // One answer for a hidden Member and for one that does not exist. Only the operation itself tells them apart.
-  const unseen = next ? [next.who, next.asks].filter((id) => id !== null && !members.has(id)) : [];
+  const approves = next ? askedMember(next.asks) : null;
+  const unseen = next ? [next.who, approves].filter((id) => id !== null && !members.has(id)) : [];
   if (next) {
     const targets =
       next.targetKind === "room"
@@ -199,7 +201,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     const known = { ...graph, members: new Map([...graph.members].filter(([id]) => !unseen.includes(id))) };
     if (
       (next.targetKind === "room" && next.targetId === PRIVATE_ROOM_ID) ||
-      [next.who, next.asks].some((id) => id !== null && isSelfReportedSet(known.members.get(id))) ||
+      [next.who, approves].some((id) => id !== null && isSelfReportedSet(known.members.get(id))) ||
       signedInWireProblem(graph, next) !== null
     )
       return blocked("invalid-wire");
@@ -265,7 +267,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
       : [];
   if (old) effects.unshift(previousWireEffect(shown, old, next ? "Replace" : "Remove"));
   if (next && unseen.includes(next.who)) effects.push(UNSEEN_RECIPIENT);
-  if (next && unseen.includes(next.asks)) effects.push(UNSEEN_APPROVER);
+  if (next && unseen.includes(approves)) effects.push(UNSEEN_APPROVER);
   const pendingProposals = next
     ? context.pending?.flatMap((row) => {
         if (row.caller !== memberId || row.state !== "pending" || row.expiresAt <= now) return [];

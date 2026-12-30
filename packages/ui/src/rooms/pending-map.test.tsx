@@ -20,6 +20,7 @@ import { demoPanelsSource } from "../panels/demo.ts";
 import { AccessMatrix } from "./AccessMatrix.tsx";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
+import { BY_MAP } from "../map-views/view-fixture.ts";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -268,11 +269,11 @@ describe("right-click menus", () => {
     const name = within(rename).getByRole("textbox", { name: "Name" });
     await userEvent.clear(name);
     await userEvent.type(name, "Movies{Enter}");
-    expect(call).toHaveBeenCalledWith("room.rename", { roomId: "media", name: "Movies" });
+    expect(call).toHaveBeenCalledWith("room.rename", { roomId: "media", name: "Movies" }, BY_MAP);
 
     await pick(media, "Move to…");
     await userEvent.click(await screen.findByRole("menuitem", { name: "Sites" }));
-    expect(call).toHaveBeenCalledWith("room.move", { roomId: "media", toParentRoomId: "sites" });
+    expect(call).toHaveBeenCalledWith("room.move", { roomId: "media", toParentRoomId: "sites" }, BY_MAP);
   });
 });
 

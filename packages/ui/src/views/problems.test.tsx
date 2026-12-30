@@ -5,7 +5,7 @@ import { buildGraph, type CardId, type JobId, type JobView, type MemberId } from
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
-import { adviceFor, command, problemText, type AdviceReader } from "./advice.ts";
+import { adviceFor, command, problemText, viewAdvice, type AdviceReader } from "./advice.ts";
 import { healthIssues, jobIssue, type Issue } from "./health.ts";
 
 const NOW = Date.UTC(2026, 11, 30, 11);
@@ -43,6 +43,46 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   window.history.replaceState(null, "", "/");
+});
+
+describe("the same advice for a view", () => {
+  it("is plain data with the command, for whoever may run it", () => {
+    const at = reader();
+    const advice = viewAdvice(unhealthy(at), at);
+    expect(structuredClone(advice)).toEqual({
+      steps: ["Read the last lines of its log for an error.", "Restart it if the log names nothing."],
+      command: { text: "kitshn logs riffle --tail 100", on: "any" },
+      plugin: null,
+    });
+  });
+
+  it("names nobody to whoever may not, where the note of kitshn names a person", () => {
+    const at = reader("nobody-here");
+    const issue = unhealthy(at);
+    expect(adviceFor(issue, at).steps[0]).toMatch(/^Ask .+ to look at it\.$/);
+    expect(viewAdvice(issue, at)).toEqual({
+      steps: ["Ask somebody who controls it to look at it."],
+      command: null,
+      plugin: null,
+    });
+  });
+
+  it("says that a command runs on the machine itself, and leaves out one for another machine", () => {
+    const at = reader();
+    const on = (cardId: string, machine: string) =>
+      viewAdvice(
+        {
+          ...unhealthy(at),
+          cardId: C(cardId),
+          advice: { steps: ["Look."], command: command(["status"], null, { on: C(machine) }) },
+        },
+        at,
+      ).command;
+    const machine = at.graph.cards.get(C("riffle"))!.placeId!;
+    expect(on(machine, machine)).toEqual({ text: "kitshn status", on: "machine" });
+    expect(on("riffle", machine)).toEqual({ text: "kitshn status", on: "machine" });
+    expect(on("riffle", "elsewhere")).toBeNull();
+  });
 });
 
 describe("the copied text", () => {

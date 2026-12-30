@@ -1,7 +1,17 @@
 // The pure logical grid of the Rooms map, adapted from the kitshn 2 launcher grid. Every hit test runs on
 // logical cells, not on DOM boxes, so CSS transitions never make a drop target jitter. The `ui_layout` body
 // is visual only: security never reads it (docs/v3/pillars.md section 6).
-import { isRecord } from "@kitshn/core/client";
+import { cardShape, toSpan, type ViewShow, type ViewTiles } from "@kitshn/core/client";
+
+export {
+  cardShape,
+  decodeTiles as decodeLayout,
+  EMPTY_TILES as EMPTY_LAYOUT,
+  MAX_COLS,
+  MIN_COLS,
+  SHOW_MODES,
+  toSpan,
+} from "@kitshn/core/client";
 
 export const CELL_W = 112;
 export const CELL_H = 88;
@@ -12,8 +22,6 @@ export const HEAD = 20;
 export const ROOM_GAP = 44;
 /** Canvas grid step for Room and Folder window drags when snap-to-grid is enabled, in world units. */
 export const ROOM_GRID = 20;
-export const MIN_COLS = 2;
-export const MAX_COLS = 8;
 export const DEFAULT_COLS = 4;
 /** The phone breakpoint: at or below it the map opens on one room, and a bottom pager jumps between rooms. */
 export const MOBILE_BREAKPOINT = 720;
@@ -118,11 +126,6 @@ export function snapRoomPosition(
   }
   return best ?? { x: sx, y: sy };
 }
-
-const toCells = (n: number): Span["w"] => (n >= 3 ? 3 : n >= 2 ? 2 : 1);
-export const toSpan = (w: number, h: number): Span => ({ w: toCells(w), h: toCells(h) });
-/** A card face at 1 wide is an icon over its name, so a 1-wide card is always 1 high. */
-export const cardShape = (span: Span): Span => (span.w === 1 ? { w: 1, h: 1 } : span);
 
 /** Clamps a tile's footprint to `cols`, keeping 1-wide cards 1 high (`cardShape`) while Folders stay free. */
 export const fitSpan = (id: string, w: number, h: number, cols: number): Span => {
@@ -413,96 +416,16 @@ export function mobileSnapView(box: Box, viewportWidth: number, top = 12): View 
 
 // --- ui_layout -------------------------------------------------------------------------------------------
 
-export interface RoomPlace {
-  readonly x: number;
-  readonly y: number;
-  readonly cols: number;
-}
-export interface WindowPlace {
-  readonly x: number;
-  readonly y: number;
-  readonly cols: number;
-  readonly rows: number;
-}
+export type RoomPlace = ViewTiles["rooms"][string];
+export type WindowPlace = ViewTiles["windows"][string];
 
-/** `auto` follows the global preference and the size of the tile; `on` and `off` override both. */
-export const SHOW_MODES = ["auto", "on", "off"] as const;
-export type ShowMode = (typeof SHOW_MODES)[number];
+export type ShowMode = ViewShow;
 
 /** How one card tile shows its site. Visual only, like the rest of `ui_layout`. A missing field means `auto`. */
-export interface CardDisplay {
-  readonly livePreview?: ShowMode;
-  readonly showAddress?: boolean;
-  readonly showDescription?: ShowMode;
-}
+export type CardDisplay = ViewTiles["display"][string];
 
 /**
  * The `ui_layout` body: canvas positions and card display settings. Slot and display keys are core `targetKey`s
  * (`card:<id>`, `room:<id>`).
  */
-export interface Layout {
-  readonly version: 1;
-  readonly rooms: Readonly<Record<string, RoomPlace>>;
-  readonly slots: Readonly<Record<string, Slot>>;
-  readonly windows: Readonly<Record<string, WindowPlace>>;
-  readonly display: Readonly<Record<string, CardDisplay>>;
-}
-
-export const EMPTY_LAYOUT: Layout = { version: 1, rooms: {}, slots: {}, windows: {}, display: {} };
-
-const isCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
-const isCoord = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-
-function entries<T>(value: unknown, decode: (entry: Record<string, unknown>, key: string) => T | null) {
-  const out: Record<string, T> = {};
-  if (!isRecord(value)) return out;
-  for (const [key, entry] of Object.entries(value)) {
-    const decoded = isRecord(entry) ? decode(entry, key) : null;
-    if (decoded !== null) out[key] = decoded;
-  }
-  return out;
-}
-
-const oneOf = <T extends string>(options: readonly T[], value: unknown): T | undefined =>
-  options.find((option) => option === value);
-
-/** The known fields of a stored display entry; an entry with none drops out. */
-function decodeDisplay(entry: Record<string, unknown>): CardDisplay | null {
-  const livePreview = oneOf(SHOW_MODES, entry.livePreview);
-  const showDescription = oneOf(SHOW_MODES, entry.showDescription);
-  const display: CardDisplay = {
-    ...(livePreview && { livePreview }),
-    ...(typeof entry.showAddress === "boolean" && { showAddress: entry.showAddress }),
-    ...(showDescription && { showDescription }),
-  };
-  return Object.keys(display).length === 0 ? null : display;
-}
-
-/**
- * Reads a stored `ui_layout` body. The body is visual only and may come from an older build, so a bad entry
- * drops out and a bad body reads as empty: the map then packs that part again.
- */
-export function decodeLayout(value: unknown): Layout {
-  if (!isRecord(value) || value.version !== 1) return EMPTY_LAYOUT;
-  return {
-    version: 1,
-    rooms: entries(value.rooms, ({ x, y, cols }) =>
-      isCoord(x) && isCoord(y) && isCount(cols)
-        ? { x, y, cols: Math.max(MIN_COLS, Math.min(MAX_COLS, cols)) }
-        : null,
-    ),
-    // Slot keys are core `targetKey`s, so a `card:` key holds a card, which keeps the card shape.
-    slots: entries(value.slots, ({ col, row, w, h }, key) => {
-      if (!(isCount(col) && isCount(row) && isCount(w) && isCount(h))) return null;
-      const span = toSpan(w, h);
-      return { col, row, ...(key.startsWith("card:") ? cardShape(span) : span) };
-    }),
-    windows: entries(value.windows, ({ x, y, cols, rows }) =>
-      isCoord(x) && isCoord(y) && isCount(cols) && isCount(rows) && cols > 0 && rows > 0
-        ? { x, y, cols, rows }
-        : null,
-    ),
-    // Bodies from before the display settings have no `display`: every card then shows `auto`.
-    display: entries(value.display, decodeDisplay),
-  };
-}
+export type Layout = ViewTiles;

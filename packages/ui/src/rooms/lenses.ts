@@ -15,7 +15,6 @@ import {
   roomTarget,
   targetKey,
   type Card,
-  type CardHealth,
   type CardId,
   type Graph,
   type Grant,
@@ -23,20 +22,21 @@ import {
   type MemberId,
   type RoomId,
   type Target,
+  type ViewEnv,
+  type ViewLens,
   cardLook,
   machinePlace,
   isMachineCard,
   isRecord,
 } from "@kitshn/core/client";
-import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
+import { conventionStore } from "@kitshn/edge/store-env";
 import { bindingsOf, isVault } from "../viewers/stores.ts";
 import type { Activity } from "./activity.ts";
 import { appKindOf } from "./app-ops.ts";
-import { configDriftOf } from "./deployments.ts";
 import { cardFace, placeLabel } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
+import { NO_LEVEL, cannotBeIll, type CardLevel } from "./card-level.ts";
 import { HIDDEN_PLACE, placementWarning, type PlacementRecords } from "./placement.ts";
-import { effectiveStatus, healthOf } from "./health.ts";
 import { winHeadHeight } from "./FolderWindow.tsx";
 import {
   PRIVATE_ROOM_ID,
@@ -56,13 +56,8 @@ export type LinkKind = (typeof LINK_KINDS)[number];
 /** `edge`: the cards that run on no machine (the Worker, Cloudflare, stores). A card id: one machine. */
 const isMachineOf = (card: Card | undefined) => card !== undefined && isMachineCard(card);
 
-export type PlaceFilter = "all" | "edge" | CardId;
-
-export type BaseLens =
-  | { readonly id: "clean" }
-  | { readonly id: "links"; readonly kinds: Readonly<Record<LinkKind, boolean>> }
-  | { readonly id: "access"; readonly memberId: MemberId | null }
-  | { readonly id: "placement"; readonly placeFilter: PlaceFilter; readonly problemsOnly: boolean };
+export type BaseLens = ViewLens;
+export type PlaceFilter = Extract<ViewLens, { id: "placement" }>["placeFilter"];
 
 export interface LensOverlays {
   /** Ghost cards, connectors and stickers of the moves that wait for an Ask (`UiPrefs.pendingOnMap`). */
@@ -215,7 +210,7 @@ export function storeLinks(graph: Graph): StoreLink[] {
 }
 
 /** What a check says of one link: the keys that the app takes from the store, and whether one fails or clashes. */
-export function linkState(check: AppEnvCheck | undefined, storeId: string) {
+export function linkState(check: ViewEnv | undefined, storeId: string) {
   if (check === undefined) return { keys: null, bad: false, amb: false };
   const mine = check.keys.filter((key) => key.source?.storeId === storeId);
   return {
@@ -380,9 +375,9 @@ export interface LensInput {
   readonly override: Highlight | null;
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   readonly placements?: PlacementRecords;
-  /** The Compose cards with a health problem (health.ts); a missing card is healthy. */
-  readonly cardHealth: Readonly<Record<string, CardHealth>>;
-  readonly checks: ReadonlyMap<CardId, AppEnvCheck>;
+  /** How each card is (card-level.ts). */
+  readonly levels: ReadonlyMap<CardId, CardLevel>;
+  readonly checks: ReadonlyMap<CardId, ViewEnv>;
   readonly activity: ReadonlyMap<CardId, Activity>;
 }
 
@@ -400,8 +395,6 @@ const NO_COLOR = 6;
 /** The deterministic palette slot of a machine (0–5); `edge` takes none. */
 export const placeSlot = (placeId: CardId): number =>
   [...placeId].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7) % 6;
-
-const PROBLEM_STATES = new Set(["offline", "stopped"]);
 
 const NO_PIPS: readonly Pip[] = [];
 const blankTile = (tone: TileTone): TileLens => ({
@@ -424,7 +417,7 @@ function pipsOf(grants: readonly Grant[], withOps: boolean): Pip[] {
 
 /** Everything a lens shows except what depends on the focused card. */
 export function prepareLens(input: LensInput): PreparedLens {
-  const { graph, now, overlays, override, checks, activity, cardHealth } = input;
+  const { graph, now, overlays, override, checks, activity, levels } = input;
   const lens = liveLens(input.lens, graph);
   const stores = storeLinks(graph);
   const bloomedStores = new Set(
@@ -568,18 +561,20 @@ export function prepareLens(input: LensInput): PreparedLens {
         // The edge is no machine: its cards show as `edge`, with no tether.
         const host = machinePlace(card);
         const place = host === null ? undefined : graph.cards.get(host);
-        const health = healthOf(cardHealth, card.id);
         const found = placementWarning(card, input.placements);
         const warning = found === HIDDEN_PLACE ? null : found;
-        const status = effectiveStatus(cardFace(card).status, health);
-        // Stores, repos and zones report no status, so their `unknown` is no warning.
-        const reportsStatus = health !== undefined || appKindOf(card) !== null || cardLook(card) === "place";
+        const { level, words } = levels.get(card.id) ?? NO_LEVEL;
+        // Stores, repos and zones report no status, so nothing known about one is no warning.
+        const silent =
+          level === "unknown" &&
+          words === null &&
+          !cannotBeIll(card) &&
+          (appKindOf(card) !== null || cardLook(card) === "place");
         const failed = activity.get(card.id)?.state === "failed";
-        const env = checks.get(card.id)?.blocksDeploy.length ?? 0;
         const outline =
-          PROBLEM_STATES.has(status) || failed
+          level === "problem"
             ? "problem"
-            : warning || (status === "unknown" && reportsStatus) || env > 0 || configDriftOf(card) !== null
+            : level === "attention" || level === "off" || silent || failed
               ? "warn"
               : null;
         const onFilter =
@@ -1096,10 +1091,3 @@ export function layoutEdges(
     };
   });
 }
-
-/** The env of each app that the map may check with no Ask or passkey: only fetched while a lens needs it. */
-export const needsEnvChecks = (lens: BaseLens, overlays: LensOverlays, focus: Card | undefined) =>
-  overlays.envAlerts ||
-  lens.id === "links" ||
-  lens.id === "placement" ||
-  (focus !== undefined && (appKindOf(focus) !== null || isVault(focus)));

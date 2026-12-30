@@ -35,6 +35,8 @@ import { combinedRequirements, reviewGraph } from "./graph.ts";
 export interface Giver {
   readonly memberId: MemberId;
   readonly passkey: boolean;
+  /** The person at the page confirms this change, for a share that asks them first. */
+  readonly said?: boolean;
 }
 /** Access that nobody behind the change holds. */
 export interface Gift {
@@ -83,7 +85,7 @@ const exists = (graph: Graph, on: Target) =>
 /** What a change of the map gives, and who holds that before it. Also of shares that only combined approvals check. */
 function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now: number) {
   const [before, after] = [reviewGraph(ordinaryBefore), reviewGraph(ordinaryAfter)];
-  const holds = (who: MemberId, wire: Wire, on: Target, proved: boolean) =>
+  const holds = (who: MemberId, wire: Wire, on: Target, proved: boolean, said = false) =>
     before.members.has(who) &&
     coversGrant(
       before,
@@ -92,7 +94,11 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
       now,
       ({ source }) =>
         preservesRequirements(
-          rowsOf(before, before.wires.get(source.wireId)!),
+          {
+            requirements: rowsOf(before, before.wires.get(source.wireId)!).requirements.filter(
+              ({ kind }) => !said || kind !== "page",
+            ),
+          },
           rowsOf(after, wire),
           () => proved,
         ),
@@ -191,7 +197,7 @@ export function moreThanHeld(
 ): readonly Gift[] {
   const { gifts, holds } = compare(before, after, back, now);
   return gifts.filter(
-    ({ wire, at }) => !givers.some(({ memberId, passkey }) => holds(memberId, wire, at, passkey)),
+    ({ wire, at }) => !givers.some(({ memberId, passkey, said }) => holds(memberId, wire, at, passkey, said)),
   );
 }
 

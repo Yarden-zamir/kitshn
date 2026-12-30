@@ -8,8 +8,8 @@ import {
   type Graph,
   type Room,
   type RoomId,
+  type ViewSettings,
 } from "@kitshn/core/client";
-import type { UiPrefs } from "../lib/prefs.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { commitSlots } from "./drop.ts";
 import {
@@ -86,7 +86,7 @@ export function tileLook(
   address: string | null,
   span: Span,
   display: CardDisplay | undefined,
-  prefs: UiPrefs,
+  prefs: Pick<ViewSettings, "livePreviews">,
   meta: SiteMeta | null,
   liveZoom = true,
 ): TileLook {

@@ -4,6 +4,7 @@ import { policyMap } from "../sharing/map.ts";
 import { loadGraph } from "./graph.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
+  AT_PAGE,
   KERNEL_SETS,
   type CardHealth,
   type CardIssue,
@@ -12,13 +13,14 @@ import {
   callerLeaves,
   childrenOf,
   cardTarget,
-  evaluateRule,
   covers,
   effectiveAudience,
   fillKeyRefs,
+  grantsOn,
   HIDDEN_KEY,
   hasFullControl,
   isJsonObject,
+  withoutHiddenStores,
   isMachineCard,
   isOwnView,
   isView,
@@ -27,6 +29,7 @@ import {
   secretReadOp,
   valueReadOp,
   viewOfCard,
+  cardOfView,
   roomTarget,
   targetKey,
   type Card,
@@ -43,8 +46,14 @@ import {
   type RoomId,
   type Target,
   type Wire,
+  type WireId,
   type WireRequirement,
+  decodeTiles,
+  tilesSeen,
+  viewRights,
+  type ViewRight,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Schema } from "effect";
 import type { PolicyMap } from "../sharing/map.ts";
 import type { SiteMeta } from "../shared/reads.ts";
@@ -63,6 +72,7 @@ import { cachedMetas } from "./site-meta.ts";
 import { siteHeads } from "./release-store.ts";
 import { openLooks } from "./looks.ts";
 import { cardAlertsOf } from "./expiry.ts";
+import { screensOf, type ScreenView } from "./screens.ts";
 import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
 /**
@@ -100,8 +110,10 @@ export interface V3State {
   /** The open looks inside (`card.look`) of the viewer, and those into the cards that they control. */
   readonly looks?: readonly OpenLook[];
   readonly pageClosures?: ReturnType<typeof pageStatus>;
-  /** What each view may read of `rooms` and `cards` (`access/view`), by its Member. Without a view it is not there. */
-  readonly views?: Readonly<Record<string, ViewReads>>;
+  /** The Screens, the first one first. */
+  readonly screens: readonly ScreenView[];
+  /** What each view may do here (`access/view`), by its Member. */
+  readonly views?: Readonly<Record<string, ViewSays>>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map (`READ_MAP` on the top Room): the UI offers owner-only actions only then. */
@@ -157,14 +169,20 @@ export const linkedFor = (graph: Graph, viewer: MemberId, now: number) =>
     seen: seesTarget(graph, viewer, cardTarget(each.cardId), now),
   }));
 
+const seenPart = (sql: SqlStorage, viewer: MemberId, now: number) =>
+  store.identityEnabled(sql)
+    ? policyMap(identitySnapshot(sql), viewer, now).visible
+    : visibleGraph(loadGraph(sql), viewer, now);
 /** Whom this Member sees on the map. */
 export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>
-  new Set(
-    (store.identityEnabled(sql)
-      ? policyMap(identitySnapshot(sql), viewer, now).visible
-      : visibleGraph(loadGraph(sql), viewer, now)
-    ).members.map(({ id }) => id),
-  );
+  new Set(seenPart(sql, viewer, now).members.map(({ id }) => id));
+/** The Rooms and cards on the map of this Member, or of a view. */
+export const seenTargets = (sql: SqlStorage, viewer: MemberId, now: number) => {
+  const graph = loadGraph(sql);
+  return holdsTopRoom(graph, viewer, READ_MAP, now)
+    ? { rooms: [...graph.rooms.values()], cards: [...graph.cards.values()] }
+    : seenPart(sql, viewer, now);
+};
 /**
  * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):
  * - cards and Rooms that a Wire gives the viewer or `everyone`, with the Room (and parent Room) of each such card;
@@ -180,8 +198,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
   const leaves = callerLeaves(graph, viewer);
   let grantsAccess = false;
   const reach = (target: Target) => {
-    const audience = effectiveAudience(graph, target, now);
-    const mine = audience.grants.filter((grant) => leaves.has(grant.leafId));
+    const mine = grantsOn(graph, target, now).filter((grant) => leaves.has(grant.leafId));
     if (mine.some(isOutright(authority))) controlled.add(targetKey(target));
     grantsAccess ||= mine.some((grant) =>
       covers(grant, { ...target, level: "control", op: "wire.set" }, true),
@@ -227,40 +244,99 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
   };
 }
 
+/** What of the map a view may read. */
 export interface ViewReads {
   readonly rooms: readonly RoomId[];
   readonly cards: readonly CardId[];
+  readonly members: readonly MemberId[];
+  readonly wires: readonly WireId[];
+}
+export interface ViewSays {
+  /** As Who shows it, for whoever does not see its Member. */
+  readonly name: string;
+  /** The card that brings it. Missing for a view of kitshn. */
+  readonly cardId?: CardId;
+  /** `all`: whatever the viewer gets. */
+  readonly reads: ViewReads | "all";
+  readonly may: readonly ViewRight[];
 }
 /**
- * `access/view`: what each view may read for this person, the smaller of what the two see. The view is looked at on the
- * whole map, because a person who sees one Room does not see the Wire above it that lets the view read that Room. A view
+ * The same map for what a view reads: a share that asks the person at the page asks before a change, and never before a
+ * read (`access/person-at-page`). `asking`: those shares, from the map that knows them.
+ */
+function forReading(graph: Graph, asking: readonly Wire[]): Graph {
+  if (asking.length === 0) return graph;
+  const [wires, wiresOn] = [new Map(graph.wires), new Map(graph.wiresOn)];
+  for (const wire of asking) {
+    const quiet = { ...wire, asks: null };
+    const key = targetKey(wire);
+    wires.set(wire.id, quiet);
+    wiresOn.set(key, [...(wiresOn.get(key) ?? []).filter(({ id }) => id !== wire.id), quiet]);
+  }
+  return { ...graph, wires, wiresOn };
+}
+
+/**
+ * `access/view`: what each view may read and do for this person. What it reads is the smaller of what the two see. The view is
+ * looked at on the whole map, because a person who sees one Room does not see the Wire above it that lets the view read that Room. A view
  * of a card that they do not see is left out, so nobody learns of it.
  */
-export function viewReads(
-  { graph, authority = graph }: { readonly graph: Graph; readonly authority?: Graph | undefined },
-  visible: { readonly rooms: readonly Room[]; readonly cards: readonly Card[] },
+export function viewsFor(
+  {
+    graph,
+    authority = graph,
+    ordinary,
+  }: {
+    readonly graph: Graph;
+    readonly authority?: Graph | undefined;
+    /** The map on which the kernel checks each call. It leaves out a share that it could not check. */
+    readonly ordinary: Graph;
+  },
+  visible: {
+    readonly rooms: readonly Room[];
+    readonly cards: readonly Card[];
+    readonly members: readonly Member[];
+    readonly wires: readonly Wire[];
+  },
+  screens: readonly CardId[],
   now: number,
-): Readonly<Record<string, ViewReads>> | null {
+): Readonly<Record<string, ViewSays>> | null {
   const cards = new Set(visible.cards.map((card) => viewOfCard(card.id)));
   const views = [...graph.members.values()]
     .filter(isView)
     .filter((view) => isOwnView(view) || cards.has(view.externalId));
   if (views.length === 0) return null;
+  const both = <Id extends string>(
+    theirs: readonly { readonly id: Id }[],
+    its: readonly { readonly id: Id }[],
+  ) => {
+    const ids = new Set<string>(its.map(({ id }) => id));
+    return theirs.flatMap(({ id }) => (ids.has(id) ? [id] : []));
+  };
+  const asking = [...ordinary.wires.values()].filter(
+    ({ asks, who }) => asks === AT_PAGE && isView(graph.members.get(who)),
+  );
+  const [reader, readerHolds] = [graph, authority].map((each) => forReading(each, asking)) as [Graph, Graph];
+  const reads = (id: MemberId): ViewReads | "all" => {
+    if (holdsTopRoom(readerHolds, id, READ_MAP, now)) return "all";
+    const seen = visibleGraph(reader, id, now, readerHolds);
+    return {
+      rooms: both(visible.rooms, seen.rooms),
+      cards: both(visible.cards, seen.cards),
+      members: both(visible.members, seen.members),
+      wires: both(visible.wires, seen.wires),
+    };
+  };
   return Object.fromEntries(
-    views.map(({ id }) => {
-      const all = holdsTopRoom(authority, id, READ_MAP, now);
-      const seen = all ? visible : visibleGraph(graph, id, now, authority);
-      const [roomIds, cardIds] = [seen.rooms, seen.cards].map(
-        (list) => new Set<string>(list.map((each) => each.id)),
-      );
-      return [
-        id,
-        {
-          rooms: visible.rooms.flatMap(({ id: room }) => (roomIds!.has(room) ? [room] : [])),
-          cards: visible.cards.flatMap(({ id: card }) => (cardIds!.has(card) ? [card] : [])),
-        },
-      ];
-    }),
+    views.map(({ id }) => [
+      id,
+      {
+        name: graph.members.get(id)!.name,
+        ...((cardId) => (cardId === null ? {} : { cardId }))(cardOfView(graph.members.get(id))),
+        reads: reads(id),
+        may: viewRights(ordinary, id, visible, screens, now),
+      },
+    ]),
   );
 }
 
@@ -313,16 +389,6 @@ export function seesKey(
 ): boolean {
   const runs = controlRunner(graph, viewer, cardId, now, passkey);
   return runs("secrets.list") || runs(secretReadOp(key)) || runs(valueReadOp(key));
-}
-
-function withoutHiddenStores(card: Card, cards: ReadonlySet<string>): Card {
-  const workload = card.capabilities.workload;
-  const drift = workload?.config["configDrift"];
-  if (!workload || !isJsonObject(drift) || !Array.isArray(drift["stores"])) return card;
-  const stores = drift["stores"].filter((id) => typeof id === "string" && cards.has(id));
-  if (stores.length === drift["stores"].length) return card;
-  const config = { ...workload.config, configDrift: { ...drift, stores } };
-  return { ...card, capabilities: { ...card.capabilities, workload: { ...workload, config } } };
 }
 
 /**
@@ -467,14 +533,20 @@ export function readState(
   const { rooms, cards, wires, members } = map?.visible ?? seenMap(graph, viewer, READ_MAP, now);
   const shown = new Set(members.map((member) => member.id));
   const pauseMode = pauseModeOf(sql);
-  // Known limit: a layout body is opaque grid data that names cards and Rooms, so only a reader of the whole map gets it. Revisit
-  // when the layout has a schema that a per-viewer filter can read.
+  const seenCards = new Set<string>(cards.map(({ id }) => id));
+  const screens = screensOf(graph, viewer, now, (id) => seenCards.has(id));
   const uiLayout: Record<string, store.Json> = {};
-  if (admin)
-    for (const { scope } of sql.exec<{ scope: string }>("SELECT scope FROM ui_layout ORDER BY scope")) {
-      const body = store.getLayout(sql, scope);
-      if (body !== null) uiLayout[scope] = body;
-    }
+  // The tiles name Rooms and cards, so each viewer gets the places of what they see.
+  const here = new Set([...rooms.map(({ id }) => `room:${id}`), ...cards.map(({ id }) => `card:${id}`)]);
+  for (const { scope } of admin
+    ? sql.exec<{ scope: string }>("SELECT scope FROM ui_layout ORDER BY scope")
+    : screens.map(({ tiles }) => ({ scope: tiles }))) {
+    const body = store.getLayout(sql, scope);
+    if (body !== null)
+      uiLayout[scope] = admin
+        ? body
+        : (tilesSeen(decodeTiles(body), (target) => here.has(targetKey(target))) as unknown as store.Json);
+  }
   const cardIds = new Set<string>(cards.map((card) => card.id));
   const shownCards = (admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now, cardIds))).map(
     showsRepos(() => graph.cards.values(), repos),
@@ -497,25 +569,26 @@ export function readState(
     recipes.inputs,
   );
   // Recipes and store rows are outside the graph. Include only the checkable apps and the viewer's
-  // passive grants on their sources. Never fingerprint a value, even a plain one.
+  // passive grants on their sources, with the last write of each source. Never fingerprint a value, even a plain one.
   const sourceIds = new Set(apps.flatMap((app) => [...envStoreIds(app)]));
   const leaves = callerLeaves(graph, viewer);
+  const written = store.storeRevisions(sql);
   const sources = shownCards
     .filter((card) => sourceIds.has(card.id))
     .map((card) => [
       card.id,
       card.capabilities.values_meta?.config,
+      Object.hasOwn(written, card.id) ? written[card.id] : null,
       effectiveAudience(graph, cardTarget(card.id), now)
         .grants.filter((g) => leaves.has(g.leafId) && !g.needsPasskey && g.asks === null)
         .map((g) => [g.level, g.ops]),
     ]);
-  const storesRevision = digest(
-    JSON.stringify([viewer, apps, sources, store.getMeta(sql, store.STORES_REVISION_KEY)]),
-  );
+  const storesRevision = digest(JSON.stringify([viewer, apps, sources]));
   const heads = siteHeads(sql);
-  const views = viewReads(
-    map ? { graph: map.display, authority: map.authority } : { graph },
-    { rooms, cards },
+  const views = viewsFor(
+    { ordinary: loadGraph(sql), ...(map ? { graph: map.display, authority: map.authority } : { graph }) },
+    { rooms, cards, members, wires },
+    screens.map(({ id }) => id),
     now,
   );
   return {
@@ -532,6 +605,7 @@ export function readState(
     ...(map ? { approvers: severalApprovers(map, wires) } : {}),
     ...looksFor(sql, graph, viewer, now),
     uiLayout,
+    screens,
     pauseMode,
     // Who reads the whole map also follows an address whose Card is gone.
     pageClosures: pageStatus(sql, admin ? undefined : new Set(shownCards.map((card) => card.id)), now),
@@ -567,7 +641,10 @@ export function readState(
 /** A layout body is grid data only. The cap keeps one tab from filling the Durable Object. */
 export const LAYOUT_MAX_CHARS = 256 * 1024;
 
+const Places = Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown));
 export const LayoutWrite = Schema.Struct({
-  scope: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
-  body: Schema.Unknown,
+  /** The card of the Screen. */
+  screen: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  /** What changes, key by key. null takes a place away. A key that is not here stays as it is (`ViewTilesPatch`). */
+  tiles: Schema.Struct({ rooms: Places, slots: Places, windows: Places, display: Places }),
 });

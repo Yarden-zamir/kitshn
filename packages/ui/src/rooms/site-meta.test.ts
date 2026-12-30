@@ -45,7 +45,7 @@ describe("site meta store", () => {
     expect(fetchMeta).toHaveBeenCalledTimes(1);
     store.load("trek", "trek.example.org");
     expect(fetchMeta).toHaveBeenCalledTimes(2);
-    expect(fetchMeta).toHaveBeenLastCalledWith("trek", false);
+    expect(fetchMeta).toHaveBeenLastCalledWith("trek", false, undefined);
   });
 
   it("keeps a failed first read as failed, without a retry", async () => {

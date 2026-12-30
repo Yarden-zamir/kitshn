@@ -25,6 +25,7 @@ import { AppDeleteDialog, CardOps, type CardOpsProps } from "./AppOps.tsx";
 import { demoJob, RIFFLE_ACTIONS } from "./demo-exec.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { JobsSource } from "./jobs.ts";
+import { BY_MAP } from "../map-views/view-fixture.ts";
 
 beforeEach(() => localStorage.clear());
 
@@ -859,7 +860,7 @@ describe("card.delete of an app card", () => {
     );
     expect(deletes(call)).toEqual([]);
     await userEvent.click(warn.getByRole("button", { name: "Delete only the card" }));
-    expect(deletes(call)).toEqual([["card.delete", { cardId: "riffle" }]]);
+    expect(deletes(call)).toEqual([["card.delete", { cardId: "riffle" }, BY_MAP]]);
     expect(remove).not.toHaveBeenCalled();
   });
 
@@ -1088,7 +1089,7 @@ describe("card.delete of an app card", () => {
 
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
-    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" });
+    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" }, BY_MAP);
     expect(screen.queryByRole("dialog", { name: "Delete riffle?" })).toBeNull();
   });
 });

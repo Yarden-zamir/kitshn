@@ -20,12 +20,8 @@ import {
 import { machineDataProblem } from "@kitshn/core/active-site";
 import * as store from "../db/store.ts";
 import { sqlWorkerScriptOwners } from "../plugins/sql.ts";
+import { CapabilityError } from "./capability-error.ts";
 import type { Writer } from "./changes.ts";
-
-/** An expected refusal of a capability write; op.ts turns it into an `invalid` answer. */
-export class CapabilityError extends Error {
-  override readonly name = "CapabilityError";
-}
 
 /** The rules of each key: built-in, or what the plugin of an external capability declared (`PluginReport`). */
 export type RulesFor = (key: CapabilityKey) => CapabilityRules;

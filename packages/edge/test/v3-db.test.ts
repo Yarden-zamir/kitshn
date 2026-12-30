@@ -77,6 +77,9 @@ const withDb = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) 
     return body(state.storage.sql, state.storage);
   });
 
+/** Takes the Wires of kitshn's own views away, for a test that counts Wires. */
+const onlyOwnWires = (sql: SqlStorage) => sql.exec("DELETE FROM wires WHERE who GLOB 'view:*'");
+
 /** Runs `body` on a database without any table. */
 const withEmpty = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) =>
@@ -316,6 +319,7 @@ it("rebuilds snapshots with a different format, schema, or additions stamp", () 
 describe("the ordinary rules and combined approvals read one map", () => {
   const seed = (sql: SqlStorage, storage: DurableObjectStorage) => {
     migrateV3(storage, "activate-identity");
+    onlyOwnWires(sql);
     putRoom(sql, room("team"));
     for (const id of ["ana", "bob"])
       putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id, body: {} });
@@ -498,6 +502,7 @@ it("runs the Worker's Wire and capability checks on snapshot hits", () =>
 it("reads combined requirements from a snapshot hit as it does from the rows", () =>
   withDb((sql, storage) => {
     migrateV3(storage, "activate-identity");
+    onlyOwnWires(sql);
     putRoom(sql, room("team"));
     for (const id of ["ana", "bob"])
       putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id, body: {} });
@@ -550,6 +555,7 @@ it("serves fresh rows when SQLite refuses a snapshot write and retries on the ne
 describe("private OAuth storage", () => {
   const hash = "a".repeat(64);
   const seed = (sql: SqlStorage) => {
+    onlyOwnWires(sql);
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
     putMember(sql, { id: "delegated", kind: "leaf", verifier: "oauth", externalId: "delegated", body: {} });
     putRoom(sql, room("team"));
@@ -767,6 +773,12 @@ describe("migrateV3", () => {
     const fresh = await withDb(objectsOf);
     await withEmpty((sql, storage) => {
       sql.exec(olderDatabases[file]!);
+      // The Rooms that every kitshn has since its first start.
+      sql.exec(
+        "INSERT INTO rooms (id, name) VALUES (?, 'Private'), (?, 'kitshn')",
+        PRIVATE_ROOM_ID,
+        KITSHN_ROOM_ID,
+      );
       store.putMeta(sql, "v3_schema_version", String(V3_BASE_SCHEMA_VERSION));
       migrateV3(storage);
       expect(objectsOf(sql)).toEqual(fresh);
@@ -2033,6 +2045,7 @@ describe("Identity reader and activation", () => {
     ],
   } as const;
   function seed(sql: SqlStorage) {
+    onlyOwnWires(sql);
     for (const id of ["ana", "bob"])
       putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id, body: {} });
     putWire(sql, wire("ordinary", { targetId: KITSHN_ROOM_ID, asks: "bob", needsPasskey: true }));

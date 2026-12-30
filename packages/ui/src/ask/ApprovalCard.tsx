@@ -20,6 +20,7 @@ import {
 } from "./consequences.ts";
 import { AppOrigin, EndApp } from "./AskingApp.tsx";
 import { Decision, Pill } from "./Decision.tsx";
+import { ViewOffer } from "./ViewOffer.tsx";
 import { shareParts } from "./share-parts.tsx";
 import {
   DURATION_ORDER,
@@ -318,6 +319,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                               : stamp("expired", "EXPIRED", [
                                   "The call waited too long. The caller can ask again.",
                                 ])}
+                {state.status === "approved" && state.byYou && <ViewOffer view={ask.decision.view} />}
                 {state.status === "approved" && state.ran && <p className="decision-note">{state.ran}</p>}
                 {state.status === "outdated" && state.why && <p className="decision-note">{state.why}</p>}
                 {run && (

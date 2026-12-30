@@ -9,7 +9,6 @@ import {
   KERNEL_SETS,
   cardTarget,
   effectiveAudience,
-  evaluateRule,
   isActive,
   isJsonObject,
   type JsonObject,
@@ -28,6 +27,7 @@ import {
   type RoomId,
   type Target,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Option, Schema } from "effect";
 import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "@kitshn/core/machine";
 import * as store from "../db/store.ts";

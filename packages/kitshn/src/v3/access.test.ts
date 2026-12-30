@@ -73,6 +73,8 @@ describe("access syntax", () => {
       { ...flags, op: ["card.move", "card.move"] },
       { ...flags, op: ["card.*"], unrestricted: true },
       { ...flags, approver: "Alex", "no-approver": true },
+      { ...flags, approver: "Alex", "ask-at-page": true },
+      { ...flags, "no-approver": true, "ask-at-page": true },
       { ...flags, "require-passkey": true, "no-require-passkey": true },
     ])
       expect(() => parseAccess(grant, bad)).toThrow();

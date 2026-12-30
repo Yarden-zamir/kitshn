@@ -1,9 +1,17 @@
-import { buildGraph, type GraphInput, type MemberId, type OpName, type OpResult } from "@kitshn/core/client";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  AT_PAGE,
+  buildGraph,
+  type GraphInput,
+  type MemberId,
+  type OpName,
+  type OpResult,
+} from "@kitshn/core/client";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { makeAsk } from "../ask/fixture.ts";
+import { isPausedView, pauseView } from "../lib/page-questions.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
@@ -107,6 +115,43 @@ function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph
   };
 }
 
+it("turns the questions of a view on and off, for each of its shares", async () => {
+  const demo = demoGraph(NOW);
+  const view = demo.members.find((each) => each.kind === "leaf" && each.verifier === "view")!;
+  const { inspector, store } = setup({ initialMemberId: view.id }, demo);
+  const questions = () => within(within(inspector).getByRole("region", { name: "Questions" }));
+  const [wire] = demo.wires.filter(({ who }) => who === view.id);
+  const first = () => within(questions().getAllByRole("group", { name: /^Questions for/ })[0]!);
+  expect(first().getByRole("button", { name: "Do not ask" }).getAttribute("aria-pressed")).toBe("true");
+  await userEvent.click(first().getByRole("button", { name: "Ask me first" }));
+  const { level, ops, targetId } = wire!;
+  expect(store.runBatch.mock.calls[0]![0]).toMatchObject([
+    { name: "wire.set", input: { wireId: wire!.id, who: view.id, level, ops, targetId, asks: AT_PAGE } },
+  ]);
+  expect(questions().getByText("Everything in kitshn")).toBeTruthy();
+  // kitshn refuses each of these for a view that it brings, so none is there.
+  for (const never of [/Add to group/, /Delete member/, /^Rename$/])
+    expect(within(inspector).queryByRole("button", { name: never })).toBeNull();
+  expect(inspector.textContent).toContain("kitshn brings this view, so it stays.");
+  // A view that somebody paused goes on from here too.
+  act(() => pauseView(view.id));
+  fireEvent.click(questions().getByRole("button", { name: "Let it go on" }));
+  expect(isPausedView(view.id)).toBe(false);
+  cleanup();
+  expect(setup({ initialMemberId: M("sam") }).inspector.textContent).not.toContain("Ask me first");
+});
+
+it("offers no question for a share that only lets a view look", () => {
+  const demo = demoGraph(NOW);
+  const view = demo.members.find((each) => each.kind === "leaf" && each.verifier === "view")!;
+  const wires = demo.wires.map((each) => (each.who === view.id ? { ...each, level: "view" as const } : each));
+  const { inspector } = setup({ initialMemberId: view.id }, { ...demo, wires });
+  const questions = within(inspector).getByRole("region", { name: "Questions" });
+  expect(questions.textContent).toContain("See everything in kitshn");
+  expect(questions.textContent).toContain("Nothing to ask. It only looks.");
+  expect(within(questions).queryByRole("button", { name: "Ask me first" })).toBeNull();
+});
+
 const names = (list: HTMLElement) =>
   within(list)
     .getAllByRole("option")
@@ -194,6 +239,7 @@ describe("WhoPanel", () => {
       "Devices & Tokens",
       "Machines",
       "Repos",
+      "Views",
       "Auto sets",
     ]);
     expect(within(list).getByRole("option", { name: /^family/ }).textContent).toContain("dana, sam");
@@ -475,6 +521,20 @@ describe("WhoPanel", () => {
     ]);
     await userEvent.click(toggle);
     expect(within(list).queryByRole("option", { name: /^Docker/ })).toBeNull();
+  });
+
+  it("folds all views into one group, which says that they give nobody access", async () => {
+    const { list } = setup();
+    const toggle = within(list).getByRole("button", { name: /^▸?\s*Views/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("they give nobody access");
+    expect(within(list).queryByRole("option", { name: /View: Map/ })).toBeNull();
+    await userEvent.click(toggle);
+    const views = within(within(list).getByRole("group", { name: "Views" })).getAllByRole("option");
+    expect(views.map((option) => option.querySelector("strong")?.textContent)).toEqual([
+      "View: List",
+      "View: Map",
+    ]);
   });
 
   it("opens the Auto sets group when the panel opens on an automated set", () => {

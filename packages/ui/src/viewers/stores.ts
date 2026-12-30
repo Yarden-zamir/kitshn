@@ -5,7 +5,6 @@ import {
   capabilityConfig,
   hasCapability,
   keyMetas,
-  runtimeConfig,
   type Card,
   type CardId,
   type Graph,
@@ -233,11 +232,7 @@ export const httpStores: StoresSource = {
     ),
 };
 
-/** The `envBindings` of the runtime config of an app card, as `stores.set_bindings` writes it. */
-export function bindingsOf(card: Card): EnvBindings {
-  const body = runtimeConfig(card) ?? {};
-  return isRecord(body.envBindings) ? (body.envBindings as EnvBindings) : {};
-}
+export { bindingsOf } from "../rooms/env-inputs.ts";
 
 /** The `values_meta` of a card: its preview policy and the metadata of each key, as `card.set_capability` writes it. */
 export interface StoreData {

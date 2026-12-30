@@ -187,6 +187,7 @@ jobs:
       - run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
       - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
       - run: pnpm --filter @kitshn/ui exec node scripts/tabs.ts
+      - run: pnpm --filter @kitshn/ui exec node scripts/card-view.ts
       - name: Build and pack the CLI and check its standalone declarations (K-801)
         working-directory: packages/kitshn
         env:

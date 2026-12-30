@@ -33,8 +33,10 @@ body,
 }
 .brand {
   position: relative;
-  width: var(--target);
-  height: var(--target);
+  /* The logo grows with the text of the browser. */
+  flex: none;
+  width: max(var(--target), 2.2rem);
+  height: max(var(--target), 2.2rem);
   display: grid;
   place-items: center;
   border-radius: var(--r-ctl);
@@ -175,6 +177,12 @@ body,
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow);
+}
+.view-no-reads > .btn {
+  justify-self: center;
+  max-width: 100%;
+  margin-top: 6px;
+  white-space: normal;
 }
 .top-menu {
   gap: 6px;
@@ -359,15 +367,15 @@ body,
   max-height: calc(100dvh - 84px);
   gap: 2px;
 }
-.menu.app-menu [role="menuitem"],
-.menu.create-menu [role="menuitem"] {
+.menu.app-menu [role^="menuitem"],
+.menu.create-menu [role^="menuitem"] {
   min-height: 42px;
   font-size: 0.86rem;
   gap: 12px;
   padding-inline: 12px;
 }
-.menu.app-menu [role="menuitem"]:focus-visible,
-.menu.create-menu [role="menuitem"]:focus-visible {
+.menu.app-menu [role^="menuitem"]:focus-visible,
+.menu.create-menu [role^="menuitem"]:focus-visible {
   outline: 2px solid var(--accent-fg);
   outline-offset: -3px;
 }
@@ -429,22 +437,42 @@ body,
   background: var(--surface);
   border-top: var(--bw) solid var(--hairline);
 }
-.menu.app-menu .menu-footer [role="menuitem"] {
+.menu.app-menu .menu-footer [role^="menuitem"] {
   background: var(--accent);
   color: var(--accent-fg);
   border: var(--bw) solid var(--border);
   box-shadow: var(--shadow-sm);
   transition: transform 150ms var(--spring);
 }
-.menu.app-menu [role="menuitem"].danger {
+.menu.app-menu [role^="menuitem"].danger {
   background: var(--coral);
 }
-.menu.app-menu .menu-footer [role="menuitem"]:hover:not(:disabled) {
+.menu.app-menu .menu-footer [role^="menuitem"]:hover:not(:disabled) {
   transform: translate(-1px, -1px);
 }
-.menu.app-menu .menu-footer [role="menuitem"]:active:not(:disabled) {
+.menu.app-menu .menu-footer [role^="menuitem"]:active:not(:disabled) {
   transform: translate(2px, 2px);
   box-shadow: none;
+}
+
+/* The switch of the views: what makes something new is no more important there than the views. */
+.menu.app-menu.view-menu .menu-footer [role^="menuitem"] {
+  color: inherit;
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+.menu.app-menu.view-menu .menu-footer [role^="menuitem"]:is(:hover, :focus-visible) {
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+.view-menu .create-item.quiet {
+  padding-inline-start: 26px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.view-menu [role^="menuitem"]:is(:hover, :focus-visible) .create-item.quiet {
+  color: inherit;
 }
 
 @media (max-height: 700px) {
@@ -563,7 +591,8 @@ body,
   }
 }
 @media (min-width: 900px) and (max-width: 1069px) {
-  .view-tab .icon {
+  /* Not the arrow of the first tab, which says that there is a choice. */
+  .view-tab-mark .icon {
     display: none;
   }
 }
@@ -606,8 +635,8 @@ body,
     font-size: 0.68rem;
   }
 
-  .menu.app-menu [role="menuitem"],
-  .menu.create-menu [role="menuitem"] {
+  .menu.app-menu [role^="menuitem"],
+  .menu.create-menu [role^="menuitem"] {
     min-height: 44px;
   }
 }

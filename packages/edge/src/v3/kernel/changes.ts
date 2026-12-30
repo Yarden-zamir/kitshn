@@ -12,11 +12,19 @@ import {
   getLeaf,
   isJsonObject,
   isGoneOp,
-  isLaterCapability,
   isStandardVerifier,
   normalizeWireRequirements,
   principalOf,
   type JsonValue,
+  AT_PAGE,
+  needsProblem,
+  needWire,
+  newNeeds,
+  startScreenId,
+  viewMemberName,
+  viewOfCard,
+  viewOfConfig,
+  type CardId,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
@@ -33,7 +41,8 @@ import {
   type JsonObject,
 } from "@kitshn/core/client";
 import * as store from "../db/store.ts";
-import { wholeGraph } from "./graph.ts";
+import { CapabilityError } from "./capability-error.ts";
+import { loadGraph, wholeGraph } from "./graph.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement } from "./release-store.ts";
 import { canRestoreSite, trackSiteCard } from "./site-retention.ts";
@@ -224,6 +233,7 @@ export class Writer {
     ]);
     if (next === null) {
       if (!changed) return;
+      this.#view(id, before?.capabilities.view ?? null, null);
       for (const key of keys) this.#recordCapability(id, key as CapabilityKey, null);
       trackSiteCard(this.#sql, id, before, null, Date.now());
       store.deleteCard(this.#sql, id);
@@ -238,6 +248,7 @@ export class Writer {
         const value = given === null ? null : { ...given, version: (old?.version ?? 0) + 1 };
         this.#recordCapability(id, key as CapabilityKey, value);
         store.putCapability(this.#sql, id, key as CapabilityKey, value);
+        if (key === "view") this.#view(id, old, value);
       }
     }
     if (before === null) trackSiteCard(this.#sql, id, null, next, Date.now());
@@ -260,6 +271,8 @@ export class Writer {
     cardId: string,
     key: CapabilityKey,
     next: { readonly config: JsonObject; readonly grantedBy: string | null } | null,
+    /** What comes with it has patch rows of its own. */
+    restores = false,
   ) {
     const before = store.getCapability(this.#sql, cardId, key);
     const value: CardCapability | null =
@@ -270,6 +283,38 @@ export class Writer {
     if (value === null && before === null) return;
     this.#recordCapability(cardId, key, value);
     store.putCapability(this.#sql, cardId, key, value);
+    if (key === "view" && !restores) this.#view(cardId, before, value);
+  }
+
+  /**
+   * `access/card-view`: the Member of a view comes, gets its name and goes with the capability, on every way that writes one.
+   * The shares that its card did not name before come with it. What somebody took away since stays away.
+   */
+  #view(cardId: string, before: CardCapability | null, after: CardCapability | null) {
+    const externalId = viewOfCard(cardId as CardId);
+    const id = store.leafIdOf(this.#sql, "view", externalId);
+    const next = viewOfConfig(after?.config);
+    if (next === null) {
+      if (id !== null) this.member(id, null);
+      return;
+    }
+    const who = id ?? crypto.randomUUID();
+    const body = { name: viewMemberName(next.name) };
+    this.member(who, {
+      member: { id: who, kind: "leaf", verifier: "view", externalId, body },
+      memberIds: [],
+    });
+    // After its Member went, every share is new again.
+    const needs = newNeeds(id === null ? null : viewOfConfig(before?.config), next);
+    if (needs.length === 0) return;
+    const graph = loadGraph(this.#sql);
+    const problem = needsProblem(needs, graph);
+    if (problem !== null) throw new CapabilityError(problem);
+    const screen = startScreenId(graph.cards.values());
+    for (const need of needs) {
+      const wireId = crypto.randomUUID();
+      this.wire(wireId, { ...needWire(need, screen)!, id: wireId, who });
+    }
   }
 
   #recordCapability(cardId: string, key: CapabilityKey, after: CardCapability | null) {
@@ -300,17 +345,27 @@ export class Writer {
       store.markCapabilityDesired(this.#sql, cardId, key, after?.version ?? null);
   }
 
-  wire(id: string, next: WireState | null) {
+  wire(id: string, sent: WireState | null) {
+    // The columns of a Wire hold no yes at the page, so such a Wire has a row of requirements beside it.
+    const next =
+      sent?.asks === AT_PAGE && sent.requirements === undefined
+        ? {
+            ...sent,
+            requirements: normalizeWireRequirements({ asks: AT_PAGE, needsPasskey: sent.needsPasskey }),
+          }
+        : sent;
     const before = store.recordedWire(this.#sql, id) as WireState | null;
     if (same(before, next, (wire) => ({ ...wire, ops: wire.ops?.toSorted() ?? null }))) return;
     this.#record({ table: "wires", id, before });
     if (before !== null) this.#losers.add(before.who);
     if (before?.asks) this.#losers.add(before.asks);
-    if (next?.requirements !== undefined)
+    if (before?.requirements !== undefined) store.dropExtendedWire(this.#sql, id);
+    if (next === null) store.deleteWire(this.#sql, id);
+    else if (next.requirements === undefined) store.putWire(this.#sql, next);
+    else {
+      store.deleteWire(this.#sql, id);
       store.insertExtendedWire(this.#sql, next, parseWireRequirements(next.requirements));
-    else if (next !== null) store.putWire(this.#sql, next);
-    else if (before?.requirements !== undefined) store.dropExtendedWire(this.#sql, id);
-    else store.deleteWire(this.#sql, id);
+    }
   }
 
   member(id: string, next: MemberState | null) {
@@ -356,7 +411,7 @@ export class Writer {
       case "card_capabilities":
         // Back to the old config at a new version, so the reconcilers see a change.
         if (store.getCard(this.#sql, entry.cardId) === null) return;
-        return this.capability(entry.cardId, entry.capability as CapabilityKey, entry.before);
+        return this.capability(entry.cardId, entry.capability as CapabilityKey, entry.before, true);
       case "wires":
         return this.wire(entry.id, entry.before);
       case "members":
@@ -674,8 +729,6 @@ function capabilityUndoProblem(
   const current = store.getCapability(sql, entry.cardId, key);
   const same = JSON.stringify(current?.config ?? null) === JSON.stringify(entry.before?.config ?? null);
   if (same && (current?.grantedBy ?? null) === (entry.before?.grantedBy ?? null)) return null;
-  if (isLaterCapability(key) && entry.before !== null)
-    return `it restores the ${key} capability, which this version of kitshn only reads`;
   const rules = rulesFor(key);
   if (rules.undoable) return null;
   const ops = rules.ops.join(", ") || "kitshn itself";

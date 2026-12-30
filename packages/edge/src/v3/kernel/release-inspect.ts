@@ -2,13 +2,13 @@ import { allOf } from "./passes.ts";
 import {
   cardTarget,
   roomTarget,
-  evaluateRule,
   PLACE_EDGE_ID,
   type AskId,
   type CardId,
   type ReleaseProgress,
   type Requirement,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { PluginError, type PluginCaller } from "../plugins/contract.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import { askableVerdict, reusable } from "./op.ts";

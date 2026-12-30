@@ -6,7 +6,6 @@ import {
   effectiveAudience,
   effectiveWires,
   evaluateAnswer,
-  evaluateRule,
   EVERYONE_MEMBER_ID,
   getLeaf,
   isStandardVerifier,
@@ -22,6 +21,7 @@ import {
   type MemberId,
   type Requirement,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 
 export const isPerson = (graph: Graph, id: string) => {
   const member = graph.members.get(id as MemberId);

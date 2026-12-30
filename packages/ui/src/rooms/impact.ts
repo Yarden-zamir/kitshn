@@ -34,6 +34,7 @@ import {
   type Wire,
   roomTarget,
   approverList,
+  isView,
 } from "@kitshn/core/client";
 import type { RoomsSnapshot } from "./source.ts";
 import { kernelCall, publicCalls } from "./apply.ts";
@@ -437,6 +438,8 @@ function targetsDiff(
 ): TierDiff {
   const chips = new Map<string, DiffChip>();
   const add = (chip: Omit<DiffChip, "key" | "count" | "was"> & { readonly was?: Wire }, id: string) => {
+    // A view gives nobody access, so it is news only where its own reach changes.
+    if (chip.tone === "same" && isView(chip.member)) return;
     const key = `${chip.tone} ${chip.level} ${id}`;
     const seen = chips.get(key);
     chips.set(key, seen ? { ...seen, count: seen.count + 1 } : { was: null, ...chip, key, count: 1 });

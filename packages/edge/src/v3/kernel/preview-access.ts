@@ -4,7 +4,6 @@ import {
   callerLeaves,
   cardTarget,
   effectiveAudience,
-  evaluateRule,
   hasFullControl,
   isActive,
   cardHostnames,
@@ -19,6 +18,7 @@ import {
   type Requirement,
   type Said,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { appRight } from "./app-rights.ts";
 import { clientOf } from "./machine-client.ts";
 import { deleteWire, getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";

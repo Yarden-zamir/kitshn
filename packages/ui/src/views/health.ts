@@ -71,6 +71,7 @@ import { configDriftOf } from "../rooms/deployments.ts";
 import { NOT_HERE, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { cardFace } from "../rooms/face.ts";
 import { alertBadge, alertsOf, healthText } from "../rooms/health.ts";
+import type { EnvChecks } from "../rooms/use-env-checks.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import { hasOutput } from "../rooms/jobs.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
@@ -103,42 +104,43 @@ export type Fix =
 /** The words of each issue kind, for the Ignore menu. A plugin kind reads as itself. */
 const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_offline: "Machine offline",
-  machine_session: "Machine Session problem",
-  machine_ssh: "Machine SSH not ready",
-  machine_unguarded: "Unguarded Compose machine",
-  machine_disk: "Disk of a machine nearly full",
-  machine_marker: "Backup or restore stopped in the middle",
-  app_health: "App unhealthy",
-  app_drift: "App runs with old values",
+  machine_session: "Machine not connected well",
+  machine_ssh: "Terminal of a machine not ready",
+  machine_unguarded: "Machine does not check its apps",
+  machine_disk: "Disk nearly full",
+  machine_marker: "Backup or restore did not finish",
+  app_health: "App not well",
+  app_drift: "App runs with old settings",
   app_missing: "App not on its new computer",
+  env_blocked: "Next deploy blocked",
   key_expired: "Key expired",
-  key_expiring: "Key expiring",
-  wire_expiring: "Wire ending soon",
-  action_failing: "Action failing",
+  key_expiring: "Key expires soon",
+  wire_expiring: "Access ends soon",
+  action_failing: "Action fails",
   job_failed: "Command or backup failed",
-  pr_waiting: "Run waiting at the preview gate",
+  pr_waiting: "Run waits for your OK",
   pause_active: "kitshn paused",
-  plugin_unregistered: "Plugin not registered",
-  mixed_host_loopback: "Loopback mesh shared with host tools",
-  server_mesh_unchecked: "Loopback mesh without OS user check",
-  proxy_backend_bypass: "Proxy backend reachable directly",
-  public_proxy_spend: "Public proxy spend",
-  wire_public: "Public Wire above view",
-  visitors_ask: "Visitors sign in to ask",
+  plugin_unregistered: "Plugin not set up",
+  mixed_host_loopback: "Apps can reach other machines",
+  server_mesh_unchecked: "Programs can reach other machines",
+  proxy_backend_bypass: "Rules of a proxy can be skipped",
+  public_proxy_spend: "Anyone can spend a key",
+  wire_public: "Anyone can do more than look",
+  visitors_ask: "Visitors can ask for access",
   cloudflare_problem: "Cloudflare problem",
   runtime_unconfigured: "Integration not set up",
-  reconcile_off: "Reconciliation off",
+  reconcile_off: "Cloudflare gets no changes",
   github_webhook: "GitHub tells kitshn too little",
   files_missed: "New files start nothing",
   copies_failing: "No working copy of kitshn",
   copies_machine: "Copies on a machine out of date",
   return_left: "Left to do after a return",
   update_waits: "Update of a machine waits",
-  tunnel_single: "Tunnel with one connection",
-  tunnel_large: "Tunnel loses large answers",
+  tunnel_single: "Only one connection to Cloudflare",
+  tunnel_large: "Large answers get lost",
   site_closed: "App closed while it goes back in time",
-  edge_plugin_off: "Edge plugin off",
-  daemon_legacy: "Old daemon",
+  edge_plugin_off: "Built-in plugin off",
+  daemon_legacy: "Old version on a machine",
   client_old: "Old command line",
   approvals_wait: "New approvals",
   passkey_login: "Passkeys do not count",
@@ -146,13 +148,56 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   usage_anomaly: "Unusual usage",
 };
 
-/** A plugin kind in words: `camera.storage_low` reads `storage low (camera)`. */
+const spaced = (text: string) => text.replace(/[_-]+/g, " ");
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+/** A plugin kind in words: `camera.storage_low` reads `Camera: storage low`. */
 const pluginKindText = (kind: string) => {
   const dot = kind.indexOf(".");
-  return dot < 0 ? kind : `${kind.slice(dot + 1).replace(/[_-]+/g, " ")} (${kind.slice(0, dot)})`;
+  return dot < 0
+    ? capital(spaced(kind))
+    : `${capital(spaced(kind.slice(0, dot)))}: ${spaced(kind.slice(dot + 1))}`;
 };
 
 export const kindLabel = (kind: string): string => KIND_LABEL[kind] ?? pluginKindText(kind);
+
+/**
+ * What is wrong with one card, for the line under its name. The text of an issue can name other cards or people, and the
+ * view that shows this line may not know them, so only the kinds below use it.
+ */
+const CARD_LINE: Readonly<Record<string, string>> = {
+  machine_offline: "Offline",
+  machine_disk: "Disk nearly full",
+  machine_marker: "A backup or restore did not finish",
+  machine_unguarded: "Needs an update",
+  daemon_legacy: "Runs an old version",
+  update_waits: "An update waits",
+  app_drift: "Runs with old settings",
+  wire_expiring: "A share ends soon",
+  wire_public: "Anyone can do more than look",
+  visitors_ask: "Visitors can ask for access",
+  pr_waiting: "A run waits for your OK",
+  mixed_host_loopback: "Its apps can reach your other machines",
+  server_mesh_unchecked: "Its programs can reach your other machines",
+  proxy_backend_bypass: "Its rules can be skipped",
+  public_proxy_spend: "Anyone can spend its key",
+  cloudflare_problem: "Its last change did not reach Cloudflare",
+  files_missed: "New files start nothing",
+  usage_anomaly: "Uses more than on other days",
+};
+const OWN_TEXT: ReadonlySet<string> = new Set([
+  "app_health",
+  "app_missing",
+  "env_blocked",
+  "site_closed",
+  "key_expired",
+  "key_expiring",
+  "action_failing",
+  "job_failed",
+]);
+export const issueLine = ({ kind, text }: { readonly kind: string; readonly text: string }): string =>
+  OWN_TEXT.has(kind)
+    ? (text.split(". ")[0] ?? text).replace(/\.$/, "")
+    : (CARD_LINE[kind] ?? kindLabel(kind));
 
 /**
  * A kind that a Health issue carries: the core registry (`BUILT_IN_ISSUE_KINDS`) or `<plugin>.<kind>`.
@@ -229,6 +274,8 @@ export interface HealthInput extends Pick<
   /** Failed and lost Jobs from the History feed. */
   readonly failures: readonly HistoryItem[];
   readonly waitingRuns: readonly WaitingRun[];
+  /** The env of the apps, as `stores.check` found it: the keys that stop the next deploy. */
+  readonly envChecks?: EnvChecks;
 }
 
 const MINUTE = 60_000;
@@ -648,6 +695,34 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
   });
   return [...missing, ...sick, ...drifted];
 }
+
+/** The app runs on, but its next deploy stops until somebody gives the keys a value. */
+const envIssues = ({ graph, envChecks }: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] =>
+  [...(envChecks ?? [])].flatMap(([cardId, check]): Issue[] => {
+    const keys = check.blocksDeploy;
+    const card = graph.cards.get(cardId);
+    if (card === undefined || keys.length === 0) return [];
+    if (card.placeId !== null && offline.has(card.placeId)) return [];
+    return [
+      issue({
+        id: `env:${cardId}`,
+        kind: "env_blocked",
+        when: "later",
+        icon: "key",
+        name: cardFace(card).title,
+        text: `${plural(keys.length, "env key stops", "env keys stop")} the next deploy.`,
+        detail: "What runs now goes on.",
+        advice: look(
+          "Open Env & Stores on its card. Each key there says what it misses.",
+          "Give it a value there, or in the vault that it reads.",
+          "Then deploy as before.",
+        ),
+        facts: [[keys.length === 1 ? "Key" : "Keys", keys.join(", ")]],
+        cardId,
+        fix: { kind: "card", cardId },
+      }),
+    ];
+  });
 
 /** `can view it`: what a level lets somebody do. */
 const CAN: Readonly<Record<Level, string>> = { view: "view", use: "use", control: "control" };
@@ -1149,8 +1224,8 @@ function containmentIssues(input: HealthInput): Issue[] {
         ? [
             risk(
               "mixed_host_loopback",
-              `Its apps can reach your other machines through ${names(tools)}.`,
-              "Turn the loopback mesh off on the machine card, or run agents under their own OS user on Linux.",
+              "Its apps can reach your other machines.",
+              `Its apps and ${names(tools)} share one connection to your other machines, and kitshn cannot tell them apart.`,
               look(
                 "Decide whether something on it calls other cards through kitshn.",
                 "If not, set Loopback mesh to Off on its card, under Capabilities.",
@@ -1162,8 +1237,8 @@ function containmentIssues(input: HealthInput): Issue[] {
           ? [
               risk(
                 "server_mesh_unchecked",
-                "Any program on it can reach your other machines.",
-                "Turn the loopback mesh off on the machine card if nothing here needs it.",
+                "Its programs can reach your other machines.",
+                "kitshn connects your machines with each other, and cannot check on this one which program uses that.",
                 look(
                   "Decide whether something on it calls other cards through kitshn.",
                   "If not, set Loopback mesh to Off on its card, under Capabilities.",
@@ -1175,8 +1250,8 @@ function containmentIssues(input: HealthInput): Issue[] {
         ? [
             risk(
               "machine_unguarded",
-              "Needs an update: it runs apps without checking what they may touch.",
-              "A deploy here can mount host folders, use devices or run as root. Version 4.6 or later checks that.",
+              "Its old version does not check what an app may touch.",
+              "An app that somebody deploys here could read the files of the machine or run as its administrator. Version 4.6 or later refuses that.",
               {
                 steps: [
                   "Until then, deploy only apps there that you trust.",
@@ -1286,10 +1361,10 @@ function proxyIssues(input: HealthInput): Issue[] {
               when: "later",
               text:
                 readers.length > 0
-                  ? `${readers.map((leaf) => leaf.name).join(", ")} can read its key and skip its rules.`
-                  : `Callers reach ${names(backends)} without it, so they skip its rules.`,
+                  ? `${readers.map((leaf) => leaf.name).join(", ")} can read its key, so its rules do not stop them. Take that access away.`
+                  : `People also reach ${names(backends)} directly, so its rules do not stop them. Take that access away.`,
               detail:
-                "Keep the key on a vault that only the proxy reads. Reach the app only through the proxy.",
+                "Keep the key in a vault that only this proxy reads, and let people reach the app only through it.",
               advice:
                 readers.length > 0
                   ? look(
@@ -1348,7 +1423,8 @@ const reportedIssues = (input: HealthInput): Issue[] =>
     return reported
       .filter((each) => ISSUE_KIND_PATTERN.test(each.kind))
       .map((each) => {
-        const words = each.kind.slice(each.kind.indexOf(".") + 1).replace(/[_-]+/g, " ");
+        const [plugin] = each.kind.split(".");
+        const words = spaced(each.kind.slice(each.kind.indexOf(".") + 1));
         return issue({
           id: `card-issue:${card.id}:${each.kind}:${each.slotId ?? ""}`,
           kind: each.kind,
@@ -1356,7 +1432,11 @@ const reportedIssues = (input: HealthInput): Issue[] =>
           icon: each.kind.startsWith("machine_") ? "machine" : "plug",
           name: cardFace(card).title,
           // The text that its plugin sent, or else the words of the kind.
-          text: each.detail ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}.`,
+          text:
+            each.detail ??
+            (each.kind.includes(".")
+              ? `Its plugin ${plugin} reports: ${words}. Open the card and look there.`
+              : `${capital(words)}.`),
           since: each.since,
           facts: [["Reported as", each.kind]],
           advice: reportedAdvice(each, card.id),
@@ -1783,6 +1863,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...machineIssues(input, offline),
     ...waitIssues(input),
     ...apps.filter(current),
+    ...envIssues(input, offline),
     ...cloudflareIssues(input),
     ...reportedIssues(input).filter(current),
     ...actionIssues(input).filter(current),

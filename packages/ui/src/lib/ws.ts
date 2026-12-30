@@ -10,7 +10,8 @@ export type LiveStatus = "connecting" | "open" | "closed";
 
 export interface LiveOptions {
   readonly url: string;
-  readonly onMessage: (message: unknown) => void;
+  /** `reply` answers this message over the same connection. */
+  readonly onMessage: (message: unknown, reply: (answer: object) => void) => void;
   readonly onStatus?: (status: LiveStatus) => void;
   /** Tests pass a fake. */
   readonly socket?: (url: string) => WebSocket;
@@ -58,7 +59,10 @@ export function connectLive(options: LiveOptions): LiveConnection {
       const message: unknown = JSON.parse(String(event.data));
       // The usual sign of a deploy: the socket stays, and the Worker says once that another release runs.
       if (isRecord(message) && message.type === "release.changed") checkVersionSoon();
-      else onMessage(message);
+      else
+        onMessage(message, (answer) => {
+          if (current.readyState === WebSocket.OPEN) current.send(JSON.stringify(answer));
+        });
     };
     current.onclose = () => {
       if (socket !== current) return;
@@ -67,7 +71,7 @@ export function connectLive(options: LiveOptions): LiveConnection {
       onStatus?.("closed");
       if (stopped) return;
       // Browsers hide the response to a refused upgrade. Probe once per outage, without credentials in the URL.
-      if (!opened && !probed && url === liveUrl(window.location) && !tabHidden()) {
+      if (!opened && !probed && url.startsWith(liveUrl(window.location)) && !tabHidden()) {
         probed = true;
         void fetch("/ws", { credentials: "same-origin", redirect: "manual", cache: "no-store" })
           .then((response) => {

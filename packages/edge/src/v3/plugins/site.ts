@@ -880,7 +880,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         read: "rule",
         ask: { text: "export the data of {card}" },
         shows: { cardId: TARGET, ...BEFORE_MOVE_SHOWN },
-        after: READS,
+        after: lost("Whoever asks keeps the copy."),
         several: {
           partsBy: "site.upload_read",
           async find({ cardId, beforeMove }, files) {

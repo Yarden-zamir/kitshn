@@ -27,7 +27,6 @@ import {
   cardHostnames,
   cardTarget,
   evaluateAnswer,
-  evaluateRule,
   externalCapability,
   jobSpecHash,
   machinePlace,
@@ -60,6 +59,7 @@ import {
   RecipeEventsSchema,
   type RecipeEvents,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import {
   activeConfigOf,
   hasActiveFeatures,

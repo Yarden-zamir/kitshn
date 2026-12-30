@@ -4,7 +4,6 @@
 // whoever takes the app away from them, on its own card, takes all of it back.
 import {
   cardTarget,
-  evaluateRule,
   workloadDriver,
   type Card,
   type CardId,
@@ -13,6 +12,7 @@ import {
   type Requirement,
   type SubscriptionSpec,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { deleteWire, getWire, identityEnabled, putWire, type Wire } from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { ownRepoId } from "./placement.ts";

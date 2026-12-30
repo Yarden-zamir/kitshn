@@ -6,7 +6,7 @@
 // `at` comes after everything else, so two copies of the same state are equal up to there. The seal covers each byte
 // before it.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { ACCOUNTS_GONE, isLaterCapability, PLACE_EDGE_ID, rulesOf, type CapabilityKey } from "@kitshn/core";
+import { ACCOUNTS_GONE, PLACE_EDGE_ID, rulesOf, type CapabilityKey } from "@kitshn/core";
 import { base64, parseWireRequirements, unbase64 } from "@kitshn/core/client";
 import {
   fateOfKind,
@@ -35,8 +35,13 @@ import { open, seal, storeKey } from "../plugins/stores.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { PLAN_JSON } from "./release-store.ts";
 
-/** The form of the document. A change of it needs a new number here, and a stored copy of the old one in the tests. */
-export const COPY_FORM = 1;
+/**
+ * The form of the document. A change of it needs a new number here and in `public/install`, and a stored copy of
+ * the old one in the tests.
+ * 2: the map holds views and a Screen (`access/view`). Every document says so, because an older kitshn would take the
+ * rows and then read none of its map. A document of form 1 still comes back, and gets both as an update does.
+ */
+export const COPY_FORM = 2;
 /** kitshn holds a copy in memory while it writes one. This stays far below the 128 MB of a Worker. */
 export const COPY_MAX_BYTES = 40_000_000;
 
@@ -438,7 +443,7 @@ function fateOf(table: string, kind: Value): Fate | null {
 }
 
 /** The rows that a new database starts with, each table before the ones that it points at. The copy has its own. */
-const SEEDED = ["card_capabilities", "cards", "rooms", "member_edges", "members", "trust_settings"];
+const SEEDED = ["wires", "card_capabilities", "cards", "rooms", "member_edges", "members", "trust_settings"];
 
 /**
  * Brings a copy back into an empty database, in one transaction: the database starts in the form that it had when the
@@ -513,7 +518,6 @@ function insertRows(
     if (table === "card_capabilities") {
       const capability = values[columns.indexOf("capability")];
       if (capability === ACCOUNTS_GONE) continue;
-      if (typeof capability === "string" && isLaterCapability(capability)) throw newer();
     }
     sql.exec(insert, ...values.map(decodeValue));
   }

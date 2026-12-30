@@ -12,7 +12,7 @@ import {
   cardTarget,
   checkK105,
   childrenOf,
-  effectiveAudience,
+  grantsOn,
   isActive,
   higherLevel,
   isGuest,
@@ -65,7 +65,6 @@ export const WHO_KINDS: readonly {
   { kind: "place", label: "Machines", section: "Machines" },
   { kind: "oauth", label: "Apps", section: "Connected apps" },
   { kind: "proxy_token", label: "Proxy tokens", section: "Proxy tokens" },
-  { kind: "view", label: "Views", section: "Views" },
   { kind: "repo", label: "Repos", section: "Repos" },
 ];
 
@@ -134,8 +133,7 @@ function reachedRoomNames(graph: Graph, member: Member, now: number): string[] {
   const names = new Set<string>();
   const top = (room: Room | undefined) =>
     room === undefined ? undefined : room.parentRoomId === null ? room : graph.rooms.get(room.parentRoomId);
-  const reaches = (target: Target) =>
-    effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
+  const reaches = (target: Target) => grantsOn(graph, target, now).some((grant) => leaves.has(grant.leafId));
   // A Folder counts by its own name and by the name of its Room.
   const add = (room: Room | undefined) => {
     if (room === undefined) return;
@@ -175,9 +173,7 @@ export function memberSummaries(graph: Graph, asks: readonly AskView[], now: num
   const k105 = checkK105(graph, now);
   const owners = new Set(k105.ok ? k105.owners : []);
   const counts = memberRoomCounts(graph, now);
-  const topGrants = graph.rooms.has(KITSHN_ROOM_ID)
-    ? effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants
-    : [];
+  const topGrants = graph.rooms.has(KITSHN_ROOM_ID) ? grantsOn(graph, roomTarget(KITSHN_ROOM_ID), now) : [];
   const passkeyWires = [...graph.wires.values()].filter((wire) => wire.needsPasskey && isActive(wire, now));
   return [...graph.members.values()]
     .sort((a, b) => a.name.localeCompare(b.name))

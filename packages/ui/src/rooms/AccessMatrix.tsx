@@ -20,6 +20,7 @@ import {
   type Target,
   type Wire,
   type WireId,
+  isView,
 } from "@kitshn/core/client";
 import {
   Activity,
@@ -388,6 +389,8 @@ function MatrixBody({
   const inherited = share.lookup
     ? (share.lookup.inheritedWires as readonly Wire[])
     : effectiveWires(graph, target).filter((wire) => !direct.includes(wire));
+  const ofView = (wire: Wire) => isView(graph.members.get(wire.who));
+  const views = [...direct, ...inherited].filter(ofView);
   const selectedWire = direct.find((wire) => wire.id === selected) ?? null;
   const everyoneSees = share.publicAccess ?? everyoneViews(effectiveAudience(graph, target, now));
   /** The active Wires that open more than a view to anyone, or the top Room: each gets a danger line. */
@@ -916,6 +919,118 @@ function MatrixBody({
     ];
   };
 
+  /** A Wire on this target itself. */
+  const ownChip = (wire: Wire) => {
+    const lifted = wireDrag?.moved === true && wireDrag.wireId === wire.id;
+    const managed = !editable || !graph.members.has(wire.who);
+    const up = !managed && canHoist !== null && isActive(wire, now) && !lifted;
+    return (
+      <span key={wire.id} className={cx("chip-slot", up && "hoists-up")}>
+        <button
+          type="button"
+          className={cx(
+            "chip",
+            !managed && "wire-chip",
+            holdsEveryone(graph, wire.who) && "everyone",
+            !isActive(wire, now) && "ended",
+            lifted && "dragging",
+          )}
+          style={lifted ? { translate: `${wireDrag.dx}px ${wireDrag.dy}px` } : undefined}
+          disabled={!!pending || (!!store?.access && !share.lookup)}
+          aria-pressed={wire.id === selected}
+          aria-roledescription={managed || protectedWire(wire) ? undefined : "draggable Wire"}
+          onPointerDown={(event) => pressChip(wire, event)}
+          onPointerMove={moveChip}
+          onPointerUp={releaseChip}
+          onPointerCancel={() => setWireDrag(null)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            if (!editable && !removable) return;
+            setChipMenu({ wireId: wire.id, anchor: { x: event.clientX, y: event.clientY } });
+          }}
+          onClick={() => {
+            if (dragged.current) {
+              dragged.current = false;
+              return;
+            }
+            if (store?.access) {
+              setVia(null);
+              share.edit(wire);
+              return;
+            }
+            setAdding(null);
+            setSelected(wire.id === selected ? null : wire.id);
+          }}
+        >
+          {graph.members.has(wire.who) && <Icon name={memberIcon(getMember(graph, wire.who))} />}
+          <span className="clip">{memberName(wire.who)}</span>
+          <WireTags
+            graph={graph}
+            wire={wire}
+            via={null}
+            now={now}
+            requirements={identity?.wires.get(wire.id)?.requirements}
+          />
+        </button>
+        {up && (
+          <Tooltip content={`Hoist to ${canHoist.room.name}: the Room holds this Wire, not the card.`}>
+            <button
+              type="button"
+              className="chip-up"
+              aria-label={`Hoist ${memberName(wire.who)} ${LEVEL_MARK[wire.level]} to ${canHoist.room.name}`}
+              onClick={() => runHoist([grantKey(wire)], false)}
+            >
+              ↑
+            </button>
+          </Tooltip>
+        )}
+      </span>
+    );
+  };
+  /** A Wire that comes from a Room above. */
+  const passedChip = (wire: Wire) => {
+    const tags = (
+      <>
+        {graph.members.has(wire.who) && <Icon name={memberIcon(getMember(graph, wire.who))} />}
+        <span className="clip">{memberName(wire.who)}</span>
+        <WireTags
+          graph={graph}
+          wire={wire}
+          via={targetName(graph, wire)}
+          now={now}
+          requirements={identity?.wires.get(wire.id)?.requirements}
+        />
+      </>
+    );
+    const className = cx("chip", "inherited", holdsEveryone(graph, wire.who) && "everyone");
+    return share.lookup ? (
+      <div className="share-source" key={wire.id}>
+        <button
+          type="button"
+          className={className}
+          aria-expanded={via === wire.id}
+          onClick={() => setVia(via === wire.id ? null : wire.id)}
+        >
+          {tags}
+        </button>
+        {via === wire.id && (
+          <>
+            <WireInfo identity={identity} graph={graph} lookup={share.lookup} wire={wire} now={now} />
+            {wire.targetId !== KITSHN_ROOM_ID && (
+              <Button size="sm" onClick={() => navigate(wire)}>
+                Open {targetName(graph, wire)}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    ) : (
+      <span key={wire.id} className={className}>
+        {tags}
+      </span>
+    );
+  };
+
   const tiers = (
     <>
       {pending && (
@@ -982,8 +1097,8 @@ function MatrixBody({
         <p className="matrix-note">The Private room holds no Wires. Grant on a card, or move it to a Room.</p>
       ) : (
         TIERS.map((level) => {
-          const own = direct.filter((wire) => wire.level === level);
-          const passed = inherited.filter((wire) => wire.level === level);
+          const own = direct.filter((wire) => wire.level === level && !ofView(wire));
+          const passed = inherited.filter((wire) => wire.level === level && !ofView(wire));
           const hit = highlight !== null && [...own, ...passed].some((wire) => wire.who === highlight);
           const chipOver = dropPreview?.level === level;
           const over = dropTier === level || chipOver;
@@ -1017,125 +1132,8 @@ function MatrixBody({
                     {blocked}
                   </span>
                 )}
-                {own.map((wire) => {
-                  const lifted = wireDrag?.moved === true && wireDrag.wireId === wire.id;
-                  const managed = !editable || !graph.members.has(wire.who);
-                  const up = !managed && canHoist !== null && isActive(wire, now) && !lifted;
-                  return (
-                    <span key={wire.id} className={cx("chip-slot", up && "hoists-up")}>
-                      <button
-                        type="button"
-                        className={cx(
-                          "chip",
-                          !managed && "wire-chip",
-                          holdsEveryone(graph, wire.who) && "everyone",
-                          !isActive(wire, now) && "ended",
-                          lifted && "dragging",
-                        )}
-                        style={lifted ? { translate: `${wireDrag.dx}px ${wireDrag.dy}px` } : undefined}
-                        disabled={!!pending || (!!store?.access && !share.lookup)}
-                        aria-pressed={wire.id === selected}
-                        aria-roledescription={managed || protectedWire(wire) ? undefined : "draggable Wire"}
-                        onPointerDown={(event) => pressChip(wire, event)}
-                        onPointerMove={moveChip}
-                        onPointerUp={releaseChip}
-                        onPointerCancel={() => setWireDrag(null)}
-                        onContextMenu={(event) => {
-                          event.preventDefault();
-                          if (!editable && !removable) return;
-                          setChipMenu({ wireId: wire.id, anchor: { x: event.clientX, y: event.clientY } });
-                        }}
-                        onClick={() => {
-                          if (dragged.current) {
-                            dragged.current = false;
-                            return;
-                          }
-                          if (store?.access) {
-                            setVia(null);
-                            share.edit(wire);
-                            return;
-                          }
-                          setAdding(null);
-                          setSelected(wire.id === selected ? null : wire.id);
-                        }}
-                      >
-                        {graph.members.has(wire.who) && (
-                          <Icon name={memberIcon(getMember(graph, wire.who))} />
-                        )}
-                        <span className="clip">{memberName(wire.who)}</span>
-                        <WireTags
-                          graph={graph}
-                          wire={wire}
-                          via={null}
-                          now={now}
-                          requirements={identity?.wires.get(wire.id)?.requirements}
-                        />
-                      </button>
-                      {up && (
-                        <Tooltip
-                          content={`Hoist to ${canHoist.room.name}: the Room holds this Wire, not the card.`}
-                        >
-                          <button
-                            type="button"
-                            className="chip-up"
-                            aria-label={`Hoist ${memberName(wire.who)} ${LEVEL_MARK[wire.level]} to ${canHoist.room.name}`}
-                            onClick={() => runHoist([grantKey(wire)], false)}
-                          >
-                            ↑
-                          </button>
-                        </Tooltip>
-                      )}
-                    </span>
-                  );
-                })}
-                {passed.map((wire) => {
-                  const tags = (
-                    <>
-                      {graph.members.has(wire.who) && <Icon name={memberIcon(getMember(graph, wire.who))} />}
-                      <span className="clip">{memberName(wire.who)}</span>
-                      <WireTags
-                        graph={graph}
-                        wire={wire}
-                        via={targetName(graph, wire)}
-                        now={now}
-                        requirements={identity?.wires.get(wire.id)?.requirements}
-                      />
-                    </>
-                  );
-                  const className = cx("chip", "inherited", holdsEveryone(graph, wire.who) && "everyone");
-                  return share.lookup ? (
-                    <div className="share-source" key={wire.id}>
-                      <button
-                        type="button"
-                        className={className}
-                        aria-expanded={via === wire.id}
-                        onClick={() => setVia(via === wire.id ? null : wire.id)}
-                      >
-                        {tags}
-                      </button>
-                      {via === wire.id && (
-                        <>
-                          <WireInfo
-                            identity={identity}
-                            graph={graph}
-                            lookup={share.lookup}
-                            wire={wire}
-                            now={now}
-                          />
-                          {wire.targetId !== KITSHN_ROOM_ID && (
-                            <Button size="sm" onClick={() => navigate(wire)}>
-                              Open {targetName(graph, wire)}
-                            </Button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  ) : (
-                    <span key={wire.id} className={className}>
-                      {tags}
-                    </span>
-                  );
-                })}
+                {own.map(ownChip)}
+                {passed.map(passedChip)}
                 {chipOver && blocked === null && draggedWire && (
                   <span className="tier-drop-hint" role="status">
                     {`Drop: ${memberName(draggedWire.who)} → ${LEVEL_MARK[level]}`}
@@ -1167,6 +1165,17 @@ function MatrixBody({
         })
       )}
 
+      {!shown && views.length > 0 && (
+        <details className="matrix-views">
+          <summary>
+            Views <span className="tag plain">{views.length}</span>
+            <span className="muted">They give nobody access</span>
+          </summary>
+          <div className="tier-chips">
+            {views.map((wire) => (direct.includes(wire) ? ownChip(wire) : passedChip(wire)))}
+          </div>
+        </details>
+      )}
       {!shown && card && (
         <OpenLooks
           looks={(snapshot.looks ?? []).filter(({ cardId, until }) => cardId === card.id && until > now)}
@@ -1234,7 +1243,11 @@ function MatrixBody({
         ) : (
           <span className="matrix-count">
             {everyoneSees && "Public · "}
-            {wireCounts(graph, direct, inherited)}
+            {wireCounts(
+              graph,
+              direct.filter((wire) => !ofView(wire)),
+              inherited.filter((wire) => !ofView(wire)),
+            )}
           </span>
         )}
         {onClose && (

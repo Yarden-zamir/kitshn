@@ -129,7 +129,8 @@ it("says that an Undo which failed is not undone", async () => {
 
 it("is on the page of an app also for an owner whose Wires need a passkey", async () => {
   const graph = demoGraph(NOW);
-  const wires = graph.wires.map((wire) => ({ ...wire, needsPasskey: true }));
+  // The shares of the views stay as they are: a page cannot check a passkey for a card that somebody opens.
+  const wires = graph.wires.map((wire) => ({ ...wire, needsPasskey: !wire.who.startsWith("view:") }));
   const map = { graph: { ...graph, wires }, layout: EMPTY_LAYOUT };
   render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false, map })} />);
   const [tile] = await screen.findAllByRole("button", { name: /^trek-site/ });

@@ -202,12 +202,6 @@ export type Asks = MemberId | typeof AT_PAGE | null;
 /** The Member that a Wire asks, or null: it asks nobody, or the person at the page. */
 export const askedMember = (asks: Asks): MemberId | null => (asks === AT_PAGE ? null : asks);
 
-/**
- * What a client sends as `asks` when it writes a Wire like this one again. No operation writes `AT_PAGE` yet, so kitshn
- * refuses it. Without it the new Wire would ask nobody, and give more than this one.
- */
-export const sentAsks = (asks: Asks) => asks as MemberId | null;
-
 export type Wire = Target & {
   readonly id: WireId;
   readonly who: MemberId;

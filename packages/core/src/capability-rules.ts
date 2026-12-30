@@ -90,9 +90,14 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   hooks: rules({ ops: [], externalSync: false }),
   // Not undoable until its writer exists and checks the zone and hostnames of what Undo would bring back.
   expose: rules({ ops: [], externalSync: true }),
-  // Nothing here writes them (`LATER_CAPABILITIES`).
-  screen: rules({ ops: [], externalSync: false }),
-  view: rules({ ops: [], externalSync: false }),
+  screen: rules({ undoable: true, ops: ["card.create", "card.set_capability"], externalSync: false }),
+  // Its Member and the Wires that it needs come with it (`access/card-view`). Undo takes all of them back together.
+  view: rules({
+    requires: ["workload"],
+    undoable: true,
+    ops: ["card.create", "card.set_capability", "deploy.ensure_card"],
+    externalSync: false,
+  }),
 };
 
 /** The rules of an `external:<plugin>` capability: its plugin and the owners of the card write it. */

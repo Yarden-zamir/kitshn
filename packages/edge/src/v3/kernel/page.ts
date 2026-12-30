@@ -100,16 +100,21 @@ export interface PageRequest {
   readonly roomId: RoomId;
   readonly addresses: readonly string[];
   readonly files: readonly SiteArtifactFile[];
+  /** The name of the view of kitshn that a new page brings. */
+  readonly view?: string | undefined;
   /** The approval of the version that is live now. */
   readonly live?: AskSpec | undefined;
 }
 
 /** How many files, for the first screen, and their names and checksum, for Details. */
-export function pageFiles(files: readonly SiteArtifactFile[]): readonly AskLine[] {
+export function pageFiles(files: readonly SiteArtifactFile[], isView = false): readonly AskLine[] {
   const names = files.map(({ path }) => path);
   const digest = createHash("sha256").update(canonicalJson(files)).digest("hex");
   return [
-    deciding(names.length === 1 ? said`Publishes 1 file.` : said`Publishes ${names.length} files.`),
+    // A view says what it does, and how many files that takes decides nothing.
+    ...(isView
+      ? []
+      : [deciding(names.length === 1 ? said`Publishes 1 file.` : said`Publishes ${names.length} files.`)]),
     detail(said`Files: ${some(names, NAMES_SHOWN)}`),
     detail(said`Checksum of the files: ${digest.slice(0, 16)}`),
   ];
@@ -130,7 +135,10 @@ export function pageAsk(
   const viewers = viewersOf(graph, target, now);
   const added = page.live?.publish ? newViewers(page.live, viewers) : [];
   const room = showValue(graph.rooms.get(page.roomId)?.name ?? page.roomId);
-  const headline = `${page.cardId ? "New files for the page" : "New page"} ${showValue(page.name)} in ${room}.`;
+  const headline =
+    page.view === undefined
+      ? `${page.cardId ? "New files for the page" : "New page"} ${showValue(page.name)} in ${room}.`
+      : `New view: ${showValue(page.view)}`;
   return {
     publish: {
       cardId: page.cardId,
@@ -161,8 +169,15 @@ export function pageAsk(
   };
 }
 
-export const pageText = (name: string, addresses: readonly string[], update: boolean) =>
+export const pageText = (
+  name: string,
+  addresses: readonly string[],
+  update: boolean,
+  /** The view of kitshn that the page brings. */
+  view?: string,
+) =>
   `publish ${update ? "new files to " : ""}the page ${showValue(name)}` +
+  (view === undefined ? "" : ` as the view ${showValue(view)}`) +
   (addresses.length ? " at " + addresses.join(", ") : " with no address");
 
 /** The leaves that open the page now and could not at approval. A page that was public hides nobody. */

@@ -7,7 +7,7 @@ import { endNo, keepNo, noHolds } from "./noes.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { type NextStep, lastsAnHour, noRequest } from "@kitshn/core";
+import { type Asks, lastsAnHour, type NextStep, noRequest, writtenConditions } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
@@ -112,6 +112,12 @@ import {
   SELF_REPORTED_SET_MESSAGE,
   goneWireProblem,
   signedInGrantProblem,
+  cardView,
+  needsProblem,
+  newNeeds,
+  viewOfConfig,
+  viewBefore,
+  viewRequirements,
   signedInWireProblem,
   isSelfReportedSet,
   KERNEL_NAMESPACES,
@@ -161,7 +167,10 @@ import {
   evaluateWireSet,
   GUEST_MESSAGE,
   isGuest,
+  isOwnView,
   isView,
+  screenTiles,
+  screenOf,
   getCard,
   getRoom,
   isOpName,
@@ -171,6 +180,8 @@ import {
   kernelAskContext,
   getWire,
   cardPort,
+  isGraphGated,
+  type KernelCall,
   kernelRequirements,
   portOf,
   portRequires,
@@ -233,6 +244,7 @@ import {
   UNSTATED,
   workloadDriver,
   afterOf,
+  leavesNothing,
   buildGraph,
   line,
   isPlaceCard,
@@ -256,6 +268,10 @@ import {
   type AskNames,
   machinePlace,
   type Said,
+  type Ask,
+  AT_PAGE,
+  type CallRequest,
+  type PageQuestion,
   withPlaceSetting,
 } from "@kitshn/core";
 import { Schema } from "effect";
@@ -318,6 +334,7 @@ import {
   unusedApproval,
   type AskSpec,
   type PlaceCriteria,
+  decisionOf,
 } from "./asks.ts";
 import { pauseHeadline, pauseLines } from "./pause-page.ts";
 import { afterPause } from "./commit-checks.ts";
@@ -355,6 +372,7 @@ import {
   shownGraph,
   shownRefusal,
   shownText,
+  viewName,
 } from "./shown-members.ts";
 import { keyUse } from "./terminal-page.ts";
 import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
@@ -370,6 +388,20 @@ import {
   standingBy,
   type Approved,
 } from "./standing.ts";
+import { actingPage, asIfSaid, actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
+import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
+import { placeName, quietWays } from "./quiet-ways.ts";
+import { CapabilityError } from "./capability-error.ts";
+import { servesView, viewHeadline, viewLines, viewOffer, type ViewAsked } from "./card-view.ts";
+import {
+  checkUngated,
+  checkView,
+  type ViewNeeds,
+  noNeeds,
+  viewGivesNoMore,
+  viewStillMay,
+  waitsForPerson,
+} from "./through-view.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -422,7 +454,6 @@ import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
-  CapabilityError,
   checkNewCard,
   checkWorkerScriptClaim,
   checkWorkloadPlace,
@@ -525,6 +556,8 @@ export interface Caller {
   readonly passkeyAt?: number;
   /** The passkey is one of the last minutes (`provedLately`). It opens shares, and nothing that needs the person here. */
   readonly lately?: true;
+  /** The page of this login verifies its person in place, where the call needs a passkey. */
+  readonly verifies?: true;
   /** The passkey login was not checked, so that Pause and the turn off of identity work without that check. */
   readonly passkeyUnchecked?: true;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
@@ -576,6 +609,10 @@ export interface Caller {
   readonly ownRepoId?: string;
   /** What this call gives beyond what its caller holds, so an owner decides. `dispatch` found it at the first try. */
   readonly over?: readonly Gift[];
+  /** The view of kitshn through which the person at the page acts (`through-view.ts`). */
+  readonly view?: MemberId;
+  /** The page of kitshn that sent it, so that a share can ask whoever is in front of it (`page-yes.ts`). */
+  readonly page?: CallPage;
 }
 
 /** What says that the call may do less than its Member, or that something else sends it. A new field has to decide it. */
@@ -591,6 +628,7 @@ const NARROWER = {
   passkey: false,
   passkeyAt: false,
   lately: false,
+  verifies: false,
   passkeyUnchecked: false,
   preview: true,
   oidcPr: true,
@@ -613,6 +651,9 @@ const NARROWER = {
   ownRepoId: true,
   from: false,
   over: false,
+  // An approval gives the person a share. Each call through the view still looks at the shares of the view.
+  view: false,
+  page: false,
 } as const satisfies Record<keyof Caller, boolean>;
 /** Whether the Member itself calls, with all that its shares give. Only then can a share take the place of a request. */
 const asItself = (caller: Caller): { readonly asItself?: true } =>
@@ -940,6 +981,12 @@ export class OpFailure extends Error {
     this.code = code;
   }
 }
+/** Nothing ran. The page shows the question, and sends the call again after a yes. */
+class AsksAtPage extends OpFailure {
+  constructor(readonly question: PageQuestion) {
+    super("confirm", refusalSentence({ reason: "asks-at-page" }));
+  }
+}
 /** Somebody gives more than they hold. `dispatch` then asks an owner, where the call can ask. */
 export class MoreThanHeld extends OpFailure {
   constructor(readonly gifts: readonly Gift[]) {
@@ -988,6 +1035,8 @@ const allowedWhilePaused = (call: AnyCall) =>
 export function toOpError(error: unknown): OpError {
   if (error instanceof UnconfirmedCall)
     return { code: error.code, message: error.message, unconfirmed: true };
+  if (error instanceof AsksAtPage)
+    return { code: error.code, message: error.message, question: error.question };
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return {
       code: error.code,
@@ -1018,10 +1067,24 @@ export async function runOp(
   now: number,
   plugins: PluginRun | PassiveRun,
 ): Promise<OpOutcome> {
-  const outcome = await runUnshown(storage, caller, name, rawInput, now, plugins);
+  const outcome = await actAs(caller, async () => {
+    const said = await runUnshown(storage, caller, name, rawInput, now, plugins);
+    const through = actingView();
+    return through?.lacks
+      ? withView(said, viewName(loadGraph(storage.sql), through.view, through.memberId))
+      : said;
+  });
   const { result } = outcome;
   if (result.ok || !("error" in result) || !result.error.message.includes("@")) return outcome;
   const message = shownRefusal(loadGraph(storage.sql), caller.memberId, result.error.message, now);
+  return { ...outcome, result: { ...result, error: { ...result.error, message } } };
+}
+
+/** A handler that refuses speaks of the person, who may do it. So this adds that the view may not. */
+function withView(outcome: OpOutcome, view: string): OpOutcome {
+  const { result } = outcome;
+  if (result.ok || !("error" in result) || result.error.message.includes(`"${view}"`)) return outcome;
+  const message = `${result.error.message} ${refusalSentence({ reason: "view-lacks-part", view })}`;
   return { ...outcome, result: { ...result, error: { ...result.error, message } } };
 }
 
@@ -1043,6 +1106,7 @@ async function runUnshown(
       if (caller.plugin || caller.siteButton || !plugins.registry.ops.get(name)?.op.passive)
         throw new OpFailure("refused", "This call does not support passive discovery.");
       const call = plugins.registry.prepare(name, rawInput);
+      checkUngated(loadGraph(storage.sql), caller, name, call.requirements, now, "only looks");
       const { memberId, preview, passkey } = caller;
       const output = await plugins.registry.run(call, {
         caller: {
@@ -1112,6 +1176,7 @@ async function runUnshown(
     if (identity && !identity.page)
       caller = {
         ...caller,
+        ...(identity.login && { verifies: true as const }),
         ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
       };
     let outcome = await run(caller);
@@ -1232,8 +1297,11 @@ async function lookFirst(
   // One that is not there answers like one that the caller does not see, and the rule would name it.
   const before = loadGraph(storage.sql);
   if (!before.cards.has(cardId as CardId)) return null;
+  const needOf = (op: LookOp) => ({ ...cardTarget(cardId as CardId), level: lookLevel(op), op });
+  // Nobody is asked for what the view may not read.
+  checkCaller(before, caller, { requirements: [needOf(name)] }, now);
   const reads = (graph: Graph, passkey = true) => {
-    const requirements = [{ ...cardTarget(cardId as CardId), level: lookLevel(name), op: name }];
+    const requirements = [needOf(name)];
     return evaluateRule(graph, { caller: caller.memberId, passkey, requirements }, now).verdict;
   };
   // Most reads need nobody, and the rest of this costs rows.
@@ -1269,7 +1337,15 @@ async function lookFirst(
         ?.toSorted() ?? null,
     );
   const own = reads(graph) === "ask" ? asked(name) : null;
-  const ops = own === null ? all : all.filter((op) => op === name || asked(name, op) === own);
+  const through = caller.view;
+  const forView = (op: LookOp) =>
+    op === name ||
+    through === undefined ||
+    evaluateRule(graph, { caller: through, passkey: caller.passkey, requirements: [needOf(op)] }, now)
+      .verdict === "run";
+  const ops = (own === null ? all : all.filter((op) => op === name || asked(name, op) === own)).filter(
+    forView,
+  );
   // Nobody is asked for a read that its own input stops.
   if (isExecOpName(name)) decodeOr(() => decodeExecOpInput(name, rawInput));
   else if (isStatsOp(name)) decodeOr(() => decodeStatsOpInput(name, rawInput));
@@ -1539,6 +1615,8 @@ function mayKnow(
   return visibleGraph(graph, memberId, now).wires.some((wire) => wire.id === wireId);
 }
 
+const isKernelCall = (call: AnyCall): call is KernelCall & AnyCall => isGraphGated(call.op);
+
 /** What approvals made of exactly this share already. The same call again reads that, and makes no second one. */
 function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string, plugins: PluginRun) {
   if (call.op !== "wire.share" && call.op !== "wire.set" && call.op !== "wire.delete") return null;
@@ -1600,6 +1678,18 @@ async function run(
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KB that matches contentType.");
+  if (caller.view && call.op !== "change.undo") {
+    // Before anything of it answers. The gate looks again, with the share that it makes.
+    const map = loadGraph(storage.sql);
+    // These look at a record of their own, such as a request, and `client.grant` at the app that it connects.
+    if (!isKernelCall(call) || call.op === "client.grant") throw noNeeds(call.op);
+    if (call.op === "wire.set" || call.op === "wire.delete") {
+      const { wireId } = call.input;
+      if (wireId !== null && !mayKnow(storage.sql, map, caller, wireId, call.op, now))
+        throw new OpFailure("not-found", `No wire ${wireId}`);
+    }
+    checkCaller(map, caller, { requirements: kernelRequirements(map, call) }, now);
+  }
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
   if (call.op === "card.look_end") {
@@ -1614,6 +1704,15 @@ async function run(
   // Before the gate, so no one is asked to approve an op that can only fail.
   const gone = call.op === "wire.set" || call.op === "wire.share" ? goneWireProblem(call.input.ops) : null;
   if (gone !== null) throw invalid(gone);
+  const shares =
+    call.op === "wire.set" || call.op === "wire.share"
+      ? [call.input]
+      : call.op === "organize.createRoomAndMove"
+        ? call.input.wires
+        : [];
+  // Its row of requirements is a table of combined approvals, which an older kitshn gets when it moves over.
+  if (shares.some(({ asks }) => asks === AT_PAGE) && !store.identityEnabled(storage.sql))
+    throw refused({ reason: "switched-off" });
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // Structural ownership: each capability names the ops that write it (`CapabilityRules.ops`), so `card.create` and
@@ -1665,7 +1764,7 @@ async function run(
   const ownText = restart
     ? "Restart public pages"
     : draft
-      ? pageText(draft.name, pageAddresses(address), false)
+      ? pageText(draft.name, pageAddresses(address), false, viewOfConfig(draft.capabilities.view)?.name)
       : planned === null
         ? null
         : organizeText(planned);
@@ -1759,6 +1858,12 @@ async function run(
         throw invalid("Access changed. Review the affected Cards and Members again.");
     }
   }
+  // A view passes on no more than it holds either, also by a share that its person may give.
+  if (caller.view && (call.op === "wire.set" || call.op === "organize.createRoomAndMove")) {
+    const requirements = kernelRequirements(graph, call);
+    for (const grant of call.op === "wire.set" ? [call.input] : organizeGrants(call.input))
+      checkCaller(graph, caller, { requirements, grant }, now);
+  }
   if (call.op === "organize.createRoomAndMove") {
     if (canonicalJson(binding) !== canonicalJson(planOrganization(sql, call.input, now)))
       throw invalid("Access changed. Check the map again.");
@@ -1770,7 +1875,7 @@ async function run(
   // A replacement still needs the caller's authority over both the old and new access.
   let requestedWire: OpInput<"wire.set"> | undefined;
   if (call.op === "wire.set") {
-    selfReportedRefusal(graph, call.input.who, call.input.asks);
+    selfReportedRefusal(graph, call.input.who, askedMember(call.input.asks));
     // `access/signed-in`: says nothing of the target yet, because the caller may not see it (`checkSignedIn`).
     const signedIn = signedInGrantProblem(call.input);
     if (signedIn !== null) throw invalid(signedIn);
@@ -1846,17 +1951,34 @@ async function run(
     return readAsk(sql, graph, caller, askId, now, plugins.host ?? null);
   }
 
-  // One approval covers the page and its first files, so it needs what both ops need.
-  const askable = draft
+  // One approval covers the page, its first files and the shares of its view, so it needs what all of them need.
+  const viewAsked = viewOfCall(graph, call);
+  // As for `shares` above.
+  if (viewAsked?.needs.some(({ asks }) => asks) && !store.identityEnabled(sql))
+    throw refused({ reason: "switched-off" });
+  const zones = draft
     ? zoneRequirements(graph, claimed, { cardId: null, hostnames: address }, "release.deploy")
     : [];
+  const askable = draft
+    ? [...zones, ...viewRequirements(graph.cards, undefined, draft.capabilities.view)]
+    : [];
+  /** What the call itself needs. Whoever approves the page can lend the caller what the view needs, as they lend the domain. */
+  const needed = (of: Exclude<typeof call, { op: "change.undo" }>) =>
+    kernelRequirements(
+      graph,
+      draft && of.op === "card.create"
+        ? { op: of.op, input: { ...draft, capabilities: { workload: draft.capabilities.workload! } } }
+        : of,
+    );
+  const viewProblem = viewAsked && needsProblem(viewAsked.needs, graph);
+  if (draft && viewProblem) throw invalid(viewProblem);
   const publishing: Requirement[] = draft
     ? [{ ...roomTarget(draft.roomId), level: "control", op: "release.deploy" }, ...askable]
     : [];
   /** What the people of a share say yes to, and what one of them lends besides: the address of the new page. */
   // Everybody reads the domain of the map in its address.
   const ofMap = plugins.host ? zoneCardOf(graph, plugins.host) : null;
-  const hidden = askable.find(
+  const hidden = zones.find(
     (need) => need.targetId !== ofMap && !seesTarget(graph, caller.memberId, need, now),
   );
   const pageShare =
@@ -1864,16 +1986,14 @@ async function run(
       ? lentToPage(
           graph,
           caller,
-          [...kernelRequirements(graph, call), ...publishing].filter((need) => need !== hidden),
+          [...needed(call), ...publishing].filter((need) => need !== hidden),
           askable.filter((need) => need !== hidden),
           now,
           plugins,
         )
       : null;
   if (draft?.siteDrop && call.op === "card.create") {
-    const requirements = [...kernelRequirements(graph, call), ...publishing].filter(
-      (need) => need !== hidden,
-    );
+    const requirements = [...needed(call), ...publishing].filter((need) => need !== hidden);
     const verdict = askableVerdict(
       graph,
       { caller: caller.memberId, passkey: caller.passkey },
@@ -1897,8 +2017,25 @@ async function run(
           : null;
       throw new OpFailure(
         "refused",
-        limit === null ? "Check your Room and publishing domain access." : `Refused: ${limit}`,
+        limit !== null
+          ? `Refused: ${limit}`
+          : (pageRoomHint(graph, caller, draft.roomId, verdict, now) ??
+              "Check your Room and publishing domain access."),
       );
+    }
+    // The one whom they may ask has to hold what the view gets. Else nobody could ever say yes.
+    if (verdict.verdict === "ask" && viewAsked && !pageShare?.requirements) {
+      const asked = verdict.pending.flatMap(({ approvers }) =>
+        approvers.flatMap((id) => [...leavesOf(graph, id)]),
+      );
+      const may = (memberId: MemberId, need: Requirement) =>
+        evaluateRule(graph, { caller: memberId, passkey: true, requirements: [need] }, now).verdict === "run";
+      const shares = viewRequirements(graph.cards, undefined, draft.capabilities.view);
+      if (shares.some((need) => !may(caller.memberId, need) && !asked.some((id) => may(id, need))))
+        throw new OpFailure(
+          "refused",
+          "Nobody whom you may ask for this page can share with its view all that it needs. Ask an owner to share it later, or leave that need out.",
+        );
     }
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
     // The same as for a domain that kitshn does not have, which the next check refuses.
@@ -1918,7 +2055,7 @@ async function run(
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)
       : [
-          ...kernelRequirements(graph, call),
+          ...needed(call),
           ...publishing,
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
@@ -1981,16 +2118,35 @@ async function run(
     kernelOps[call.op];
   // `bindDrop` lets a page name nothing but its Room, address and files. Its request says the first two in its own lines.
   const pageDraft = draft?.siteDrop;
+  const viewSays: Inputs = (_names, _titled, sees) =>
+    viewAsked ? viewLines(reviewGraph(graph), viewAsked, sees, now) : [];
   const inputs: Inputs | undefined = pageDraft
-    ? () => pageFiles(pageDraft.files)
+    ? (...reads) => [...pageFiles(pageDraft.files, viewAsked !== null), ...viewSays(...reads)]
     : call.op === "machine.join"
       ? // Its title says the inputs.
         (names, _titled, sees) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, sees, now)
       : call.op === "member.set" || call.op === "member.delete"
         ? // The page says them in lines of its own (`memberLines`). A new name of somebody in it changes nothing.
           undefined
-        : changeInputs(call, { shows: shows ?? {}, ask });
-  const ports = portNeeds(requirements);
+        : call.op === "room.create"
+          ? // Its title says the name, and where it goes.
+            () => []
+          : (...reads) => [
+              ...changeInputs(call, { shows: shows ?? {}, ask })(...reads),
+              ...viewSays(...reads),
+            ];
+  // A new version of a view can need more than its author has. Whoever approves it lends that too, as for a new page.
+  const forView = new Set(
+    call.op === "card.set_capability" && viewAsked
+      ? viewRequirements(graph.cards, viewBefore(graph, call.input.cardId), call.input.config).map(
+          canonicalJson,
+        )
+      : [],
+  );
+  const ports = [
+    ...portNeeds(requirements),
+    ...requirements.filter((need) => forView.has(canonicalJson(need))),
+  ];
   const request = {
     op: call.op,
     text,
@@ -2000,7 +2156,13 @@ async function run(
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
     ...(inputs ? { inputs } : {}),
     ...(moved ? { headline: moved.headline } : {}),
+    ...(viewAsked ? { brings: viewOffer(viewAsked) } : {}),
+    ...(call.op === "card.set_capability" && viewAsked
+      ? { headline: ((names) => viewHeadline(viewAsked, names.card(call.input.cardId))) satisfies Headline }
+      : {}),
     ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
+    // The words of the operation say Room, also for a Folder.
+    ...(call.op === "room.create" ? { headline: ((names) => capital(named(names))) satisfies Headline } : {}),
     ...(call.op === "member.set" || call.op === "member.delete"
       ? {
           headline: ((_, shown) => memberHeadline(sql, shown(graph), call.input)) satisfies Headline,
@@ -2044,6 +2206,7 @@ async function run(
                 roomId: draft.roomId,
                 addresses: pageAddresses(address),
                 files: pageDraft!.files,
+                view: viewAsked?.view.name,
               },
               now,
             ),
@@ -2116,7 +2279,12 @@ async function run(
       if (!approved) capWire(graph, caller, shareGrant(share), now, "wire.share");
     }
     // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
-    if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
+    if (call.op === "card.delete") {
+      zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
+      lastScreenStays(graph, call.input.cardId);
+    }
+    if (call.op === "card.remove_capability" && call.input.capability === "screen")
+      lastScreenStays(graph, call.input.cardId);
     // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
     const claim = writtenClaim(call);
     // Other capabilities may point to an external address. Only managed Sites need their zone checked here.
@@ -2803,7 +2971,9 @@ export function severalOf(
   if (isLook(op) && caller.oidcRunId === undefined) {
     if (notInPerson(caller)) return null;
     return (call: SeveralCall, rule: Rule): Gated | null => {
-      const id = rule.verdict === "run" ? null : combined?.()?.look(caller, call.requirements);
+      // An open look says that the person may read. It says nothing about a view whose share asks somebody.
+      const id =
+        rule.verdict === "run" || call.forView ? null : combined?.()?.look(caller, call.requirements);
       return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
     };
   }
@@ -3024,6 +3194,43 @@ const passkeyRuns = (
     requestedGrant(call),
   ).verdict === "run";
 
+/**
+ * The call of a request that the share of a view asks for. Its person needs nobody, so the yes is for this view alone, and
+ * another view asks whom its own share names.
+ */
+const hashForView = (call: { readonly hash: string }, { view }: Pick<Caller, "view">): string =>
+  fingerprint(call.hash, ["view", view!]);
+
+/**
+ * Who calls, for a look at the view. Where their own shares want a passkey that their page can still ask for, their own rule
+ * asks for it, after the question of the view. So the view answers as if they had it, and the call runs only once they do.
+ */
+const throughView = (
+  graph: Graph,
+  caller: Caller,
+  {
+    requirements,
+    askable = [],
+    grant,
+  }: ViewNeeds & { readonly askable?: readonly Requirement[] | undefined },
+  now: number,
+): Caller => {
+  const { memberId, passkey, verifies } = caller;
+  if (!verifies || passkey || !waitsForPerson(graph, caller, { requirements, grant }, now)) return caller;
+  const page = { ...actingPage(), person: memberId, passkey };
+  const own = askableVerdict(graph, { caller: memberId, passkey, page }, requirements, askable, now, grant);
+  return own.verdict === "refuse" && own.reason === "missing" && own.passkeyHelps
+    ? { ...caller, passkey: true }
+    : caller;
+};
+/** `checkView` for a call that may still verify its person. */
+const checkCaller = (
+  graph: Graph,
+  caller: Caller,
+  needs: Parameters<typeof throughView>[2],
+  now: number,
+): ReturnType<typeof checkView> => checkView(graph, throughView(graph, caller, needs, now), needs, now);
+
 /** Whether this caller pauses or resumes without anybody else. Then nothing outside of kitshn may hold the call up. */
 const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller, now: number) => {
   if (call.op !== "pause.set") return false;
@@ -3097,6 +3304,8 @@ function decideCall(
     inputs?: Inputs;
     /** Where `text` says the card or the Room by its id (`askText`). */
     spots?: readonly AskSpot[];
+    /** The call reaches a page, which asks its person. The gate says here that a share wants that. */
+    asksThere?: () => void;
     named?: (names: AskNames) => string;
     oneTimeReview?: () => Reviewed;
     /** The map as this call would leave it, or why it cannot work. Only a new request runs it. */
@@ -3127,6 +3336,7 @@ function decideCall(
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
     headline?: string | Headline;
+    brings?: AskSpec["brings"];
     gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
@@ -3155,6 +3365,9 @@ function decideCall(
     throw refused({ reason: "request-closed", state: "stale" });
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
+  // Before anybody is asked, and again for each call that goes on after an approval.
+  const viewNeeds = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
+  let viewAsks = checkCaller(graph, caller, viewNeeds, now);
   const { pressed: by, siteButton } = caller;
   if (siteButton) {
     // Only its button may start it: the rules of the Site count again then (`pressRun`).
@@ -3235,12 +3448,24 @@ function decideCall(
   }
   const other = previewOnly(graph, caller, call);
   if (other) throw other;
-  const asker = { caller: caller.memberId, passkey: caller.passkey };
+  if (call.asksThere && asksReachedPage(graph, caller, call.requirements, now)) {
+    call.asksThere();
+    // The page asks its person before it does anything. Nothing here ran for them yet, and nothing is kept.
+    sayYes();
+  }
+  if (atPage(graph, caller, call.requirements, viewAsks, now)) {
+    // A question comes before a change. A call that only looks needs none, and its contract says so.
+    if (leavesNothing(call.after)) sayYes();
+    else confirmAtPage(storage, graph, caller, call, now, several);
+    viewAsks = checkCaller(graph, caller, viewNeeds, now);
+  }
+  const page = saidYesNow() ? { ...SAID_YES, person: caller.memberId, passkey: caller.passkey } : undefined;
+  const asker = { caller: caller.memberId, passkey: caller.passkey, ...(page && { page }) };
   const gives = requestedGrant(call);
   const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives);
   // Nobody is asked for what runs at once.
   const { makes } = call;
-  const giver = { memberId: caller.memberId, passkey: caller.passkey };
+  const giver = { memberId: caller.memberId, passkey: caller.passkey, said: saidYesNow() };
   const back = makes?.back === true;
   if (makes && !caller.over && bare.verdict === "run" && (!makes.written || command?.asked)) {
     const next = makes.map();
@@ -3252,6 +3477,7 @@ function decideCall(
       ? standingAsk(storage.sql, graph, caller, call, bare, now)
       : null;
   const next = makes && !caller.over && !open && bare.verdict !== "run" ? makes.map() : null;
+  if (next) viewGivesNoMore(graph, next, caller, now);
   const approvers = next && approversOfGifts(graph, next, giver, back, now);
   // One person gives all of it. Several people can hold it together, which `gateSeveral` looks at.
   const less = approvers && bare.verdict === "ask" ? approvers.tooLittle : [];
@@ -3277,7 +3503,11 @@ function decideCall(
     rule.verdict === "run" &&
     !isPerson(graph, caller.memberId);
   const person = personAsks ? askPerson(graph, call.requirements, now, call.asksPerson) : null;
-  const asked = owner ?? person ?? rule;
+  /** The share of the view names somebody who says yes first, where the person may do it alone. */
+  const forView = viewAsks && pickApprover(viewAsks.pending);
+  if (viewAsks && (forView === null || bare.verdict !== "run" || owner || person))
+    throw refused({ reason: "view-asks-too", view: viewName(graph, caller.view!, caller.memberId) });
+  const asked = viewAsks ?? owner ?? person ?? rule;
   const nearest = person && call.asksPerson ? pickApprover(person.pending) : null;
   const gated =
     asked.verdict === "run" || verifies
@@ -3291,12 +3521,16 @@ function decideCall(
             ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
             ...(personAsks || owner ? { asksOwner: true as const } : {}),
             ...(nearest ? { nearest } : {}),
+            ...(forView ? { asksOwner: true as const, forView, hash: hashForView(call, caller) } : {}),
             ...(owner ? { owner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
           asked,
         ) ?? null);
   if (gated) return gated;
+  // One person answers for a view only where combined approvals are on.
+  if (viewAsks)
+    throw refused({ reason: "view-asks-too", view: viewName(graph, caller.view!, caller.memberId) });
   if (!owner && rule.verdict === "refuse" && bare.verdict === "ask")
     throw new OpFailure("refused", ONLY_GAINERS);
   const noOne = verifies || rule.verdict === "run" ? null : asksNoOne(storage.sql, graph, caller, call, now);
@@ -3392,6 +3626,144 @@ function decideCall(
     now,
     command,
   );
+}
+
+/** Whether a share of a caller without a page asks the person at the page that this call reaches (`OpBase.reachesPage`). */
+function asksReachedPage(
+  graph: Graph,
+  { memberId, passkey, page }: Caller,
+  requirements: readonly Requirement[],
+  now: number,
+): boolean {
+  if (page || saidYesNow()) return false;
+  const at = { ...NO_YES, person: memberId, passkey };
+  const own = evaluateRule(graph, { caller: memberId, passkey, requirements, page: at }, now);
+  return own.verdict === "ask" && own.atPage !== undefined;
+}
+
+/** Whether a share of the view, or one of the person themselves, asks the person at the page for this. */
+function atPage(
+  graph: Graph,
+  caller: Caller,
+  requirements: readonly Requirement[],
+  viewAsks: Ask | null,
+  now: number,
+): boolean {
+  if (viewAsks?.atPage) return true;
+  const { memberId, passkey, page } = caller;
+  if (!page || saidYesNow()) return false;
+  const at = { ...NO_YES, person: memberId, passkey };
+  const own = evaluateRule(graph, { caller: memberId, passkey, requirements, page: at }, now);
+  return own.verdict === "ask" && own.atPage !== undefined;
+}
+
+/**
+ * Goes on with the yes of the person at the page, or throws the question. It comes before anybody else is asked, and after
+ * a try, so nobody confirms what cannot work. A request that they confirmed when it was made needs no second yes.
+ */
+function confirmAtPage(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  call: Parameters<typeof decideCall>[3],
+  now: number,
+  several: ReturnType<typeof severalOf> | undefined,
+): void {
+  const { sql } = storage;
+  const { memberId, view = null, page } = caller;
+  const kept = (id: string | null | undefined) =>
+    typeof id === "string" &&
+    store.identityEnabled(sql) &&
+    operationReference(sql, id)?.said === (view ?? memberId);
+  if (kept(caller.onlyOn)) return sayYes();
+  if (!page) throw refused({ reason: "asks-at-page" });
+  // It cannot work, or it would give more than the view holds, so nobody reads a question about it.
+  call.beforeAsk?.(false);
+  const finished = asIfSaid(() => call.tryOut?.() ?? call.makes?.map() ?? undefined);
+  const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
+  if (finished) viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
+  // After the yes, another share of the view can still ask somebody. Then their request is the one to look for.
+  const then = asIfSaid(() => checkCaller(graph, caller, needs, now));
+  const plain = {
+    ...call,
+    personPasskey: false,
+    ...(then && pickApprover(then.pending) !== null
+      ? { asksOwner: true as const, hash: hashForView(call, caller) }
+      : {}),
+  };
+  let spec: (AskSpec & Classified) | undefined;
+  let open: string | null = null;
+  const asks = { verdict: "ask", pending: [] } as const;
+  // The ways that add to the page of a request add to this one too.
+  several?.({ ...plain, describes: { finished, tell: (told, id) => ([spec, open] = [told, id]) } }, asks);
+  spec ??= describeAsk(
+    sql,
+    graph,
+    { ...caller, ask: NO_ASK_HINT },
+    plain,
+    [memberId],
+    call.op,
+    now,
+    finished,
+  );
+  if (kept(open)) return sayYes();
+  const { text, command, requirements } = spec;
+  const decision = decisionOf(spec);
+  askAtPage(
+    graph,
+    caller,
+    { op: call.op, hash: call.hash, text, decision, requirements, ...(command ? { command } : {}) },
+    now,
+  );
+  sayYes();
+}
+
+/** What a question says, and what it is about. */
+interface Asking extends Pick<PageQuestion, "op" | "text" | "decision"> {
+  readonly command?: unknown;
+  readonly hash: string;
+  readonly requirements: readonly Requirement[];
+}
+/** What a decision says, whatever the order: a change that makes several shares gives them new IDs on each try. */
+const inAnyOrder = ({ lines, things, ...rest }: PageQuestion["decision"]) => {
+  const sorted = (all: readonly unknown[]) => all.map((each) => canonicalJson(each as never)).sort();
+  return {
+    ...rest,
+    lines: sorted(
+      lines.map(({ of, ...line }) => ({ ...line, ...(of !== undefined && { of: things?.[of] }) })),
+    ),
+    things: sorted(things ?? []),
+  };
+};
+/** Returns with the yes of the person at the page to exactly this, or throws the question. */
+export function askAtPage(
+  graph: Graph,
+  caller: Pick<Caller, "memberId" | "view" | "page">,
+  { op, hash, text, decision, command, requirements }: Asking,
+  now: number,
+): void {
+  const { memberId, view = null, page } = caller;
+  if (!page) throw refused({ reason: "asks-at-page" });
+  const first = requirements[0]!;
+  const target = {
+    kind: first.targetKind,
+    name: seesTarget(graph, memberId, asTarget(first), now)
+      ? placeName(graph, asTarget(first))
+      : "something that you do not see",
+  };
+  const says = canonicalJson([target, inAnyOrder(decision), text, command ?? null] as never);
+  const bound: Bound = { op, hash, caller: memberId, view, page, says, requirements };
+  if (saidYesTo(graph, bound, now)) return;
+  throw new AsksAtPage({
+    change: questionOf(graph, bound, now),
+    view: view === null ? null : { id: view, name: viewName(graph, view, memberId) },
+    op,
+    text,
+    decision,
+    target,
+    ...(command ? { command: command as NonNullable<PageQuestion["command"]> } : {}),
+    quiet: quietWays(graph, caller, requirements, now),
+  });
 }
 
 /** What the open request of exactly this call says, where an answer of it still leads to the call. */
@@ -3622,6 +3994,12 @@ async function runPlugin(
   now: number,
   plugins: PluginRun,
 ): Promise<OpOutcome> {
+  if (caller.view) {
+    const { requirements } = plugins.registry.prepare(name, rawInput);
+    if (requirements.length === 0) throw noNeeds(name);
+    // Before anybody is asked for a part of it, such as its computer.
+    checkCaller(loadGraph(storage.sql), caller, { requirements }, now);
+  }
   await askForComputer(storage, caller, name, rawInput, now, plugins);
   let call = plugins.registry.prepare(name, rawInput);
   const { op } = call;
@@ -3630,6 +4008,8 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
+  // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
+  if (op.reachesPage && caller.view) throw refused({ reason: "view-asks-its-page", op: name });
   /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
   const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
@@ -3739,6 +4119,7 @@ const pluginCaller = (
   ...(caller.login === undefined ? {} : { login: caller.login }),
   ...(caller.signIn === undefined ? {} : { signIn: caller.signIn }),
   ...(caller.unnamed === undefined ? {} : { unnamed: caller.unnamed }),
+  ...(caller.pressed ? { pressed: caller.pressed } : {}),
   ...(caller.siteButton ? { from: "button" as const } : caller.from ? { from: caller.from } : {}),
   preview: caller.preview,
   passkey: caller.passkey,
@@ -4032,6 +4413,16 @@ async function runPrepared(
     call.op.asksPerson && !covered && evaluateRule(graph, alone, now).verdict === "run"
       ? call.op.asksPerson(call.input, pluginCaller(caller))
       : null;
+  // Without combined approvals there is no table of them.
+  const ofRequest = (id: string) => (store.identityEnabled(sql) ? operationReference(sql, id) : null);
+  if (caller.view && (unchecked || started || covered)) {
+    // The people who approved the start of this deploy through the same view said yes to all of it.
+    const by = started?.approval && ofRequest(started.approval)?.view;
+    const looks = call.op.read !== undefined && leavesNothing(after);
+    const nobody = by === caller.view ? "approved" : looks ? "only looks" : undefined;
+    checkUngated(graph, caller, name, call.requirements, now, nobody);
+  }
+  let asksAtPage = false;
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -4071,6 +4462,7 @@ async function runPrepared(
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(call.op.reachesPage ? { asksThere: () => void (asksAtPage = true) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
@@ -4134,6 +4526,11 @@ async function runPrepared(
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
     const at = later ?? Date.now();
+    if (caller.view && !started) {
+      const asked = gated.id ? ofRequest(gated.id)?.forView : undefined;
+      const how = { asked, said: saidYesNow() };
+      if (!viewStillMay(current, caller, { requirements: call.requirements }, at, how)) return false;
+    }
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
       return plugins.combined?.()?.holds(allOf(gated.id), later, call.op.lowersAccess === true) === true;
@@ -4204,6 +4601,7 @@ async function runPrepared(
         }
       : {}),
     chosenRelease: chosen,
+    ...(asksAtPage ? { asksAtPage } : {}),
     caller: pluginCaller(
       caller,
       used
@@ -4567,8 +4965,8 @@ export function refusal(
 // ── Asks ────────────────────────────────────────────────────────────────────
 
 /** After the gate: before it, the answer would tell anyone which Members are guests. */
-function checkApprover(graph: Graph, asks: MemberId | null) {
-  const problem = guestApproverProblem(graph, asks);
+function checkApprover(graph: Graph, asks: Asks) {
+  const problem = guestApproverProblem(graph, askedMember(asks));
   if (problem !== null) throw invalid(problem);
 }
 
@@ -4592,7 +4990,7 @@ export function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set"
 }
 
 const unknownMember = (graph: Graph, { who, asks }: OpInput<"wire.set">) =>
-  [who, asks].find((id) => id !== null && !graph.members.has(id));
+  [who, askedMember(asks)].find((id) => id !== null && !graph.members.has(id));
 
 /** `access/signed-in`: before an Ask, so that nobody approves a Wire that `wire.set` refuses. */
 function checkSignedIn(graph: Graph, wire: OpInput<"wire.set">) {
@@ -4702,6 +5100,7 @@ export interface Describing {
   /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
   lead?: readonly AskLine[];
   headline?: string | Headline;
+  brings?: AskSpec["brings"];
   /** The access that the caller of this function computed. null: it cannot tell. */
   gained?: Proposal["gained"] | null;
   wire?: string;
@@ -4728,7 +5127,7 @@ const askerOf = (ask: store.Ask, spec: AskSpec): Caller => ({
 /** Whom a share names. A request ends when one of them is another person, also where its page hides the address. */
 export const peopleOf = ({ who, asks }: Pick<Share, "who" | "asks">): MemberId[] => [
   ...who.flatMap((each) => ("memberId" in each ? [each.memberId] : [])),
-  ...(asks ? [asks] : []),
+  ...[askedMember(asks)].filter((id) => id !== null),
 ];
 
 /**
@@ -4963,6 +5362,7 @@ export function describeAsk(
   return {
     ...base,
     ...review,
+    ...(ask.brings ? { brings: ask.brings } : {}),
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
       : {}),
@@ -4975,6 +5375,7 @@ const saidBefore =
     red(grant) ||
     (grant.leafId !== EVERYONE_MEMBER_ID &&
       over.some(({ wire, to }) => wire.id === grant.source.wireId && to.includes(grant.leafId)));
+const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 /** What Undo sets back besides places and shares, in the words of the calls that would set it. */
 function settingsBack(before: Graph, after: Graph, names: AskNames): readonly AskLine[] {
   const same = (one: unknown, other: unknown) => canonicalJson(one ?? null) === canonicalJson(other ?? null);
@@ -4982,7 +5383,7 @@ function settingsBack(before: Graph, after: Graph, names: AskNames): readonly As
     const contract = kernelOps[op] as { readonly ask: AskTemplate; readonly shows: AnyShows };
     const { named } = askTextOf((each: OpInput<K>) => renderText(contract.ask, each, {}), input);
     const text = named(names);
-    return [line.change(text[0]!.toUpperCase() + text.slice(1)), ...inputsOf(contract, input)(names, false)];
+    return [line.change(capital(text)), ...inputsOf(contract, input)(names, false)];
   };
   return [
     ...[...after.rooms.values()].flatMap(({ id, name }) =>
@@ -5129,6 +5530,8 @@ export function createAsk(
   const logins = leavesOf(graph, approver);
   const spec: AskSpec = {
     ...base,
+    ...(caller.view ? { view: caller.view } : {}),
+    ...(saidYesNow() ? { said: true as const } : {}),
     ...(page === undefined ? {} : { page }),
     // A sign-in of anybody has no such list.
     ...(logins.has(EVERYONE_MEMBER_ID)
@@ -5424,6 +5827,7 @@ export async function gateDeployEnsure(
     /** The new app of a trusted repository, which may ask with no Wire at all (`deploys/new-app`). */
     readonly app?: RepoApp;
     readonly headline?: string;
+    readonly brings?: AskSpec["brings"];
     /** `AskSpec.lasting` */
     readonly lasting?: true;
     /** Its yes counts for this call alone. */
@@ -5555,6 +5959,7 @@ export async function gateDeployEnsure(
       ...(options.once ? { oneUse: true } : {}),
       ...(options.lasting ? { lasting: true } : {}),
       ...(options.headline ? { headline: options.headline } : {}),
+      ...(options.brings ? { brings: options.brings } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.release ? { release: options.release } : {}),
@@ -5621,7 +6026,7 @@ function applyShare(sql: SqlStorage, askId: AskId, now: number, plugins: PluginR
  */
 export function askableVerdict(
   graph: Graph,
-  { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
+  { caller, passkey, page }: Pick<CallRequest, "caller" | "passkey" | "page">,
   requirements: readonly Requirement[],
   askable: readonly Requirement[],
   now: number,
@@ -5629,8 +6034,8 @@ export function askableVerdict(
   gives?: WireGrant,
   gains?: readonly MemberId[],
 ): Run | AskVerdict | Refuse {
-  if (gives) return shareVerdict(graph, { caller, passkey }, requirements, gives, now);
-  const verdict = evaluateRule(graph, { caller, passkey, requirements, gains }, now);
+  if (gives) return shareVerdict(graph, { caller, passkey, page }, requirements, gives, now);
+  const verdict = evaluateRule(graph, { caller, passkey, page, requirements, gains }, now);
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
   if (
     !verdict.missing.every(({ requirement }) =>
@@ -5640,7 +6045,8 @@ export function askableVerdict(
     return verdict;
   const lacking = verdict.missing.map(({ requirement }) => requirement);
   const rest = requirements.filter((requirement) => !lacking.includes(requirement));
-  const others = rest.length === 0 ? null : evaluateRule(graph, { caller, passkey, requirements: rest }, now);
+  const others =
+    rest.length === 0 ? null : evaluateRule(graph, { caller, passkey, page, requirements: rest }, now);
   if (others?.verdict !== "ask") return verdict;
   const approvers = [...new Set(others.pending.flatMap((entry) => entry.approvers))];
   return {
@@ -5717,6 +6123,9 @@ function askNewApp(
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
 export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
   if (connectedAgain(full, spec) !== null) return false;
+  const through = { memberId: ask.caller as MemberId, view: spec.view as MemberId | undefined };
+  const viewNeeds = { requirements: spec.requirements, grant: requestedGrant(spec) };
+  if (!viewStillMay(full, through, viewNeeds, now, { said: spec.said })) return false;
   if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
   const graph = askerGraph(full, spec, now, provedAt);
   const rule = askableVerdict(
@@ -5905,7 +6314,9 @@ function keepsDeployer(capability: string, before: JsonObject | null, after: Jso
 
 /** The input of these ops cannot name combined requirements, so an edit here would drop them unseen. */
 function editableWire(sql: SqlStorage, wireId: WireId) {
-  if (store.isExtendedWire(sql, wireId))
+  const recorded = store.isExtendedWire(sql, wireId) ? store.recordedWire(sql, wireId) : null;
+  // The columns hold no yes at the page, so such a Wire has a row of requirements. `wire.set` can say all of it.
+  if (recorded?.requirements && writtenConditions({ requirements: recorded.requirements }) === null)
     throw invalid(`Wire ${wireId} has combined requirements. Change it under Share on the map.`);
 }
 
@@ -6973,8 +7384,11 @@ export function commit(
     const k105 = checkK105(each, now);
     if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
   }
-  if (writer.before && gives !== null && typeof gives !== "string")
-    giveNoMore(writer.before, graph, gives, undoes !== null, now);
+  if (writer.before && gives !== null) {
+    if (typeof gives !== "string") giveNoMore(writer.before, graph, gives, undoes !== null, now);
+    const through = actingView();
+    if (through !== null) viewGivesNoMore(writer.before, graph, through, now);
+  }
   endAppsOfMovedLogins(sql, writer, caller, now);
   const oauth = checkOAuthChanges(graph, writer.patch, connects);
   if (oauth === "invalid") throw invalid(oauthRefusal);
@@ -7050,6 +7464,37 @@ function changesTopRoom(call: AnyCall): boolean {
     default:
       return false;
   }
+}
+
+/** Which Rooms take a new page of this caller, when the chosen one is all that stands in the way. Else null. */
+function pageRoomHint(
+  graph: Graph,
+  { memberId, passkey }: Pick<Caller, "memberId" | "passkey">,
+  chosen: RoomId,
+  verdict: ReturnType<typeof askableVerdict>,
+  now: number,
+): string | null {
+  const key = targetKey(roomTarget(chosen));
+  if (
+    verdict.verdict !== "refuse" ||
+    verdict.reason !== "missing" ||
+    !verdict.missing.every(({ requirement }) => targetKey(requirement) === key)
+  )
+    return null;
+  const takes = (id: RoomId) => {
+    const requirements = [{ ...roomTarget(id), level: "control", op: "card.create" } as const];
+    return evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse";
+  };
+  const others = [...graph.rooms.values()]
+    .filter(({ id }) => id !== chosen && id !== KITSHN_ROOM_ID)
+    .filter(({ id }) => seesTarget(graph, memberId, roomTarget(id), now) && takes(id))
+    .map(({ name }) => showValue(name));
+  const room = seesTarget(graph, memberId, roomTarget(chosen), now)
+    ? `the Room ${showValue(graph.rooms.get(chosen)?.name ?? chosen)}`
+    : "that Room";
+  return others.length === 0
+    ? `You may not put a page into ${room}. Ask an owner for control of a Room.`
+    : `You may not put a page into ${room}. Choose one that takes it: ${others.slice(0, 5).join(", ")}.`;
 }
 
 function knownMachine(graph: Graph, placeId: CardId) {
@@ -7250,6 +7695,28 @@ function answersEveryOp(
   });
 }
 
+/** The view that this call gives a card, with the shares that it does not have yet. */
+function viewOfCall(graph: Graph, call: AnyCall): ViewAsked | null {
+  if (call.op === "card.create") {
+    const { capabilities, placeId, roomId } = call.input;
+    const view = viewOfConfig(capabilities["view"]);
+    const served = capabilities["workload"]?.["driver"] === "site" && placeId === null;
+    return view && { view, needs: newNeeds(null, view), on: { roomId }, served };
+  }
+  if (call.op !== "card.set_capability" || call.input.capability !== "view") return null;
+  const view = viewOfConfig(call.input.config);
+  const card = graph.cards.get(call.input.cardId);
+  if (view === null || card === undefined) return null;
+  const before = cardView(card);
+  return {
+    view,
+    needs: newNeeds(cardView(viewBefore(graph, card.id)), view),
+    on: { cardId: card.id },
+    served: servesView(card),
+    had: before !== null,
+  };
+}
+
 /** The lines of a change. They ask for its icon too, so a request ends when that icon is gone. */
 const changeInputs =
   (call: AnyCall, contract: Parameters<typeof inputsOf>[0]): Inputs =>
@@ -7416,6 +7883,7 @@ function execute(
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
+      if (capabilities["screen"] !== undefined) withTiles(graph, undefined, capabilities["screen"]);
       const cardId = crypto.randomUUID() as CardId;
       writer.card(cardId, {
         id: cardId,
@@ -7458,9 +7926,11 @@ function execute(
       if (version !== undefined && version !== (card?.capabilities[capability]?.version ?? 0))
         throw refused({ reason: "settings-changed" });
       const config =
-        capability === "values_meta" && card !== undefined
-          ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
-          : call.input.config;
+        capability === "screen"
+          ? withTiles(graph, card, call.input.config)
+          : capability === "values_meta" && card !== undefined
+            ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
+            : call.input.config;
       if (capability === "values_meta" && card !== undefined) validateValuesMetaActions(card, config);
       // K-818: hostAccess is approved only through deploy with full machine control, never through card.set_capability.
       if (capability === "workload") {
@@ -7798,6 +8268,32 @@ function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
   }
 }
 
+/** Each Screen has tiles of its own, so nobody says that it shows those of another one. */
+function withTiles(graph: Graph, card: Card | undefined, config: JsonObject): JsonObject {
+  if (card && config["start"] !== true) startStays(graph, card.id);
+  const now = card && capabilityConfig(card, "screen")?.["tiles"];
+  if (config["tiles"] !== undefined && config["tiles"] !== now)
+    throw invalid("kitshn says where a Screen keeps its tiles. Send its settings without them.");
+  return now === undefined ? config : { ...config, tiles: now };
+}
+
+/**
+ * The tiles of the Map and the List are on a Screen, so without any they would have no place to stay. And a device that chose
+ * none starts with one that somebody named, so no other one takes that over by itself.
+ */
+function lastScreenStays(graph: Graph, cardId: CardId): void {
+  const isScreen = (card: Card | undefined) => card !== undefined && screenTiles(card) !== null;
+  if (!isScreen(graph.cards.get(cardId))) return;
+  if (![...graph.cards.values()].some((card) => card.id !== cardId && isScreen(card)))
+    throw invalid("This is the only Screen. It holds the places of the Rooms and cards, so it stays.");
+  startStays(graph, cardId);
+}
+function startStays(graph: Graph, cardId: CardId): void {
+  const starts = [...graph.cards.values()].filter((card) => screenOf(card)?.start);
+  if (starts.length === 1 && starts[0]!.id === cardId)
+    throw invalid("Devices that chose no Screen show this one. Let them show another one first.");
+}
+
 /** Refuses a Wire for, or asked of, a `place` set: what a daemon reports of itself grants nothing (`isSelfReportedSet`). */
 function selfReportedRefusal(graph: Graph, ...memberIds: readonly (MemberId | null)[]): void {
   for (const memberId of memberIds)
@@ -7843,6 +8339,10 @@ export function deleteMemberRows(
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);
   if (member.kind === "set" && member.managedBy !== undefined) throw managedSetRefusal(member);
+  if (isView(member) && isOwnView(member))
+    throw invalid(
+      `${member.name} is a view that kitshn brings, so it stays. Change or remove its share instead: then it may do less.`,
+    );
   if (memberId === DEPLOY_SET_ID)
     throw invalid(
       `${publicName(graph, memberId)} is the set of the machines that deploys may use (K-610), so it stays. Take machines out of it instead.`,

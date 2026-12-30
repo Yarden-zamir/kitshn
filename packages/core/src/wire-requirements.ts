@@ -157,6 +157,16 @@ export function legacyConditions(wire: WireConditions) {
   return canonicalJson(normalizeWireRequirements(legacy)) === canonicalJson(rows) ? legacy : null;
 }
 
+/** The conditions that `wire.set` can write: at most one approver, who can be the person at the page, and a passkey. */
+export function writtenConditions(wire: WireConditions) {
+  const rows = normalizeWireRequirements(wire);
+  const plain = {
+    asks: firstAsked(rows),
+    needsPasskey: rows.some((row) => row.kind === "verification"),
+  };
+  return canonicalJson(normalizeWireRequirements(plain)) === canonicalJson(rows) ? plain : null;
+}
+
 /** Run against the current record inside the write transaction. A null revision denotes creation. */
 export function checkWireWrite(
   current: { conditions: WireConditions; revision: string } | null,

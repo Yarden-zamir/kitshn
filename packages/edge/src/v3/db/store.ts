@@ -79,8 +79,13 @@ const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
 
 // ── meta ──────────────────────────────────────────────────────────────────────
 
-/** Changes with each write of a value. */
+/** Changes with each write of a value, of any card. An approval that read values holds only while it stays. */
 export const STORES_REVISION_KEY = "stores_revision";
+/**
+ * The same for each card, as a record by card ID. An open page reads the env of the apps again when a card that they take
+ * keys from has another one, and not for each write anywhere (`storesRevision` in kernel/state.ts).
+ */
+export const STORE_REVISIONS_KEY = "store_revisions";
 /** Last UTC day each source called a built-in operation on this installation. */
 export const OPERATION_USAGE_KEY = "operation_usage";
 /**
@@ -550,13 +555,23 @@ export const linksTo = (
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM cards WHERE id = ?", id);
   forgetWaiting(sql);
-  // A machine takes its last report with it.
+  // A machine takes its last report with it, and a card with values their revision.
   sql.exec(
     `UPDATE meta SET value = (SELECT json_group_object(r.key, json(r.value)) FROM json_each(meta.value) r WHERE r.key <> ?1)
-      WHERE key = ?2 AND EXISTS (SELECT 1 FROM json_each(meta.value) r WHERE r.key = ?1)`,
+      WHERE key IN (?2, ?3) AND EXISTS (SELECT 1 FROM json_each(meta.value) r WHERE r.key = ?1)`,
     id,
     LAST_REPORTS_KEY,
+    STORE_REVISIONS_KEY,
   );
+};
+
+export const storeRevisions = (sql: SqlStorage): Readonly<Record<string, string>> =>
+  JSON.parse(getMeta(sql, STORE_REVISIONS_KEY) ?? "{}") as Record<string, string>;
+/** Somebody wrote or deleted a value of a card. */
+export const valueWritten = (sql: SqlStorage, cardId: string): void => {
+  const revision = crypto.randomUUID();
+  putMeta(sql, STORES_REVISION_KEY, revision);
+  putMeta(sql, STORE_REVISIONS_KEY, JSON.stringify({ ...storeRevisions(sql), [cardId]: revision }));
 };
 
 // ── capability_sync ───────────────────────────────────────────────────────────
@@ -756,13 +771,13 @@ export const getMember = (sql: SqlStorage, id: string): Member | null => {
 };
 
 /**
- * Whether the store holds a Member that someone made: besides the built-in `everyone`, the automated sets and the set
- * Deploy machines, which every store holds.
+ * Whether the store holds a Member that someone made: besides the built-in `everyone`, the automated sets, the set
+ * Deploy machines and the views, which every store holds.
  */
 export const holdsMembers = (sql: SqlStorage): boolean =>
   sql
     .exec(
-      "SELECT id FROM members WHERE id != ? AND id != ? AND managed_by IS NULL LIMIT 1",
+      "SELECT id FROM members WHERE id != ? AND id != ? AND managed_by IS NULL AND verifier IS NOT 'view' LIMIT 1",
       EVERYONE_MEMBER_ID,
       DEPLOY_SET_ID,
     )
@@ -1103,6 +1118,11 @@ export const getLayout = (sql: SqlStorage, scope: string): Json | null =>
     first(sql.exec<{ body: string }>("SELECT body FROM ui_layout WHERE scope = ?", scope).toArray())?.body ??
       null,
   );
+
+/** Takes away the tiles of Screens that are gone. They stay until another one comes, so an Undo brings them back. */
+export const dropLayouts = (sql: SqlStorage, keep: readonly string[]): void => {
+  sql.exec("DELETE FROM ui_layout WHERE scope NOT IN (SELECT value FROM json_each(?))", JSON.stringify(keep));
+};
 
 export const putLayout = (sql: SqlStorage, scope: string, body: Json): void => {
   sql.exec(

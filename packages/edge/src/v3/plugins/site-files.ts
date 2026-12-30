@@ -2,7 +2,6 @@
 // Both reach any upload under any name, so they need `control`, as `site.import` and `site.export` do.
 import { COPY_OP } from "../kernel/operation-references.ts";
 import {
-  READS,
   TARGET,
   decides,
   details,
@@ -270,7 +269,7 @@ export function siteFileOps(config: SiteFilesConfig) {
         copy: leftOut("With it, the call runs on the approvals of the copy and asks nobody."),
         ...BEFORE_MOVE_SHOWN,
       },
-      after: READS,
+      after: lost("Whoever asks keeps the file."),
       several: {
         together: ["offset", "copy"],
         async find({ cardId, id, beforeMove }) {

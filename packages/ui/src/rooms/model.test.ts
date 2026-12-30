@@ -418,7 +418,7 @@ describe("the flow of Rooms that nobody placed", () => {
         ),
     );
 
-  it("fills the screen: 21 Rooms with 137 cards stay readable at Fit on a laptop", () => {
+  it("fills the screen: 21 Rooms with 138 cards stay readable at Fit on a laptop", () => {
     const width = flowWidth(graph, EMPTY_LAYOUT, laptop);
     const boxes = layoutRoomsFrom(graph, {}, {}, undefined, undefined, width);
     expect(apart(boxes)).toBe(true);

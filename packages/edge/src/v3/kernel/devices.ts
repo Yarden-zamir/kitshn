@@ -7,7 +7,6 @@ import {
   KITSHN_ROOM_ID,
   cardTarget,
   effectiveAudience,
-  evaluateRule,
   said,
   everyoneViews,
   higherLevel,
@@ -29,6 +28,7 @@ import {
   lost,
   leftOut,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { PluginError, callOp, type Plugin } from "../plugins/contract.ts";

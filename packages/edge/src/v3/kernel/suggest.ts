@@ -28,8 +28,6 @@ import {
   signedInWireProblem,
   SIGNED_IN_TARGET_MESSAGE,
   KERNEL_SETS,
-  AT_PAGE,
-  refusalSentence,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
@@ -229,8 +227,6 @@ export const defaultWires = (wires: readonly SuggestedWireView[]): ApprovedWire[
   suggestedWires(wires).filter((wire) => "memberId" in wire.who);
 
 export const noMember = (id: string) =>
-  id === AT_PAGE ? refusalSentence({ reason: "page-not-yet" }) : noSuchMember(id);
-const noSuchMember = (id: string) =>
   `No Member ${id}.${id.startsWith("repo:") ? " The first deploy of a repository registers it." : ""}`;
 
 /** Why a Wire that asks `asks` cannot be for this recipient in this graph, or null. */

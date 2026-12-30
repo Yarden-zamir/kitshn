@@ -1,7 +1,6 @@
 // Activated installations review every edit against the same revision, including
 // ordinary invitations and removals. Only legacy maps send direct Wire operations.
 import {
-  sentAsks,
   mayAskThemselves,
   LEVELS,
   isAddress,
@@ -29,11 +28,15 @@ import {
   SIGNED_IN_LINE,
   signedInWireProblem,
   takesSignedIn,
+  type Asks,
+  AT_PAGE,
+  screenOf,
+  askedMember,
 } from "@kitshn/core/client";
 import { Address } from "../primitives/Address.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { IllustratedHeader } from "../primitives/IllustratedHeader.tsx";
-import { Requirements } from "./Requirements.tsx";
+import { Requirements, AT_PAGE_SAYS } from "./Requirements.tsx";
 import {
   matchesSource,
   requirementError,
@@ -77,7 +80,7 @@ export interface NewShare {
   /** Empty: the full level. */
   readonly ops: readonly string[];
   readonly needsPasskey: boolean;
-  readonly asks: MemberId | null;
+  readonly asks: Asks;
   /** `custom`: it ends at `end`. */
   readonly expiry: (typeof EXPIRY_PRESETS)[number]["value"] | "custom";
   readonly end: number | null;
@@ -394,15 +397,15 @@ function ApproverChips({
   );
 }
 
-/** Who approves each call of a Wire: nobody (it runs at once) or one Member. */
+/** Who approves each call of a Wire: nobody (it runs at once), the person at the page, or one Member. */
 export function AsksPicker({
   members,
   asks,
   onChange,
 }: {
   readonly members: readonly Member[];
-  readonly asks: MemberId | null;
-  readonly onChange: (asks: MemberId | null) => void;
+  readonly asks: Asks;
+  readonly onChange: (asks: Asks) => void;
 }) {
   return (
     <>
@@ -411,8 +414,17 @@ export function AsksPicker({
         <Button size="sm" pressed={asks === null} onClick={() => onChange(null)}>
           Runs at once
         </Button>
-        <MemberChoices members={members} selected={asks} choose={onChange} label="Find an approver" />
+        <Button size="sm" pressed={asks === AT_PAGE} onClick={() => onChange(AT_PAGE)}>
+          The person at the page
+        </Button>
+        <MemberChoices
+          members={members}
+          selected={askedMember(asks)}
+          choose={onChange}
+          label="Find an approver"
+        />
       </div>
+      {asks === AT_PAGE && <p className="matrix-note">{AT_PAGE_SAYS}</p>}
     </>
   );
 }
@@ -445,6 +457,18 @@ export interface WireEditorProps {
   readonly onNewMember?: ((share: NewShare) => void) | undefined;
 }
 
+/** Whether this Member would open things in front of a person: an agent, a device or a machine on a Screen. */
+const asksOnScreen = (graph: Graph, target: Target, id: MemberId): boolean => {
+  const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
+  const member = graph.members.get(id);
+  return (
+    card !== undefined &&
+    screenOf(card) !== null &&
+    member?.kind === "leaf" &&
+    !["person", "everyone", "view"].includes(member.verifier)
+  );
+};
+
 export function WireEditor(props: WireEditorProps) {
   const { graph, target, wire, now } = props;
   const [selected, setWho] = useState<MemberId | null>(wire?.who ?? null);
@@ -462,7 +486,7 @@ export function WireEditor(props: WireEditorProps) {
   const [checkedAt, setCheckedAt] = useState(now);
   const invalidEnd = end !== null && (!Number.isFinite(end) || end <= Math.max(now, checkedAt));
   const [ops, setOps] = useState<readonly string[]>(wire?.ops ?? []);
-  const [asks, setAsks] = useState<MemberId | null>(sentAsks(wire?.asks ?? null));
+  const [asks, setAsks] = useState<Asks>(wire?.asks ?? null);
   const [needsPasskey, setNeedsPasskey] = useState(wire?.needsPasskey ?? false);
 
   const { identity } = props;
@@ -472,6 +496,21 @@ export function WireEditor(props: WireEditorProps) {
   const [rows, setRows] = useState<readonly WireRequirement[]>(() =>
     source ? normalizeWireRequirements(source) : [],
   );
+  /**
+   * Somebody shares a Screen with an agent, so the question on the page is the proposal. It stands in the same field where
+   * anybody sees and changes it, and never takes the place of what they chose there.
+   */
+  const proposal = asks === AT_PAGE || (rows.length === 1 && rows[0]!.kind === "page");
+  const [proposed, setProposed] = useState(false);
+  const propose = (wanted: boolean) => {
+    const untouched = proposed ? proposal : asks === null && rows.length === 0;
+    if (!untouched || wanted === proposed) return;
+    setProposed(wanted);
+    setAsks(wanted ? AT_PAGE : null);
+    setRows(wanted ? [{ kind: "page" }] : []);
+    // View lets nobody open anything there.
+    if (wanted && level === "view") setLevel("use");
+  };
   const draft = [selected, personId, guest, level, expiry, deadline, ops, asks, needsPasskey, rows];
   useDraftHold(draft, props.sent ? draft : undefined);
   const stale =
@@ -711,6 +750,7 @@ export function WireEditor(props: WireEditorProps) {
                 setPersonId("");
                 setGuest(null);
                 setWho(id);
+                propose(asksOnScreen(graph, target, id));
               }}
               label={props.invite && props.onShare ? "Name or email address" : "Find a Member"}
               icon={props.memberIcon}

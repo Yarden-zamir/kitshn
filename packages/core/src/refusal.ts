@@ -323,21 +323,81 @@ const REASONS = {
     "Your share asks the person at the page first, and they may not do this themselves.",
     "Ask somebody with control for it.",
   ),
-  "page-not-yet": says("A share can't ask the person at the page yet.", "Choose a Member who approves."),
-  "view-cannot": says(
-    "You may do this, but this view may not.",
-    "Somebody with control can share it with the view.",
+  /** An older page shows this, because it does not know the question that comes with it. */
+  "asks-at-page": says("This needs your yes first.", "Reload the page of kitshn, then try again."),
+  "page-and-member": says(
+    "A share asks either the person at the page or a Member first, not both.",
+    "Choose one of them, or make two shares.",
   ),
-  "view-with-passkey": says(
-    "Through this view, this needs a passkey login from the last ten minutes.",
-    "Sign in with your passkey, then try again.",
+  // `view`: its name, as Who shows it. The person at the page has it in front of them.
+  "view-cannot": own<{ readonly view: string }>(({ view }) => ({
+    message: `You may do this, but "${view}" may not.`,
+    next: "Do it in a panel of kitshn, or ask somebody with control to share it with the view.",
+  })),
+  "view-with-passkey": own<{ readonly view: string }>(({ view }) => ({
+    message: `Through "${view}", this needs a passkey login from the last ten minutes.`,
+    next: "Sign in with your passkey, then try again.",
+  })),
+  // The page has no way to check these for what stays on it, such as a panel that somebody opens.
+  "view-asks-on-page": own<{ readonly view: string; readonly for: "passkey" | "approval" | "yes" }>(
+    ({ view, for: what }) => ({
+      message: `Only with ${{ passkey: "a passkey", approval: "an approval", yes: "your yes" }[what]} may "${view}" do this, and kitshn cannot ask for it here.`,
+      next: "Somebody with control can share the Screen with the view without it.",
+    }),
   ),
+  "caller-has-no-page": says(
+    "This caller belongs to nobody, so there is no page of its person.",
+    "Call screen.open_any and name the person. That needs a share with control on the Screen.",
+  ),
+  "no-page-open": says(
+    "Your person has no page of kitshn open now, so nothing opened, and nothing waits for later.",
+    "Ask them to open kitshn, then try again.",
+  ),
+  "page-on-other-screen": says(
+    "Your person has kitshn open, but no page shows this Screen now.",
+    "Ask them to choose this Screen, or name the one that they show.",
+  ),
+  "nobody-has-screen-open": says(
+    "No page shows this Screen now, so nothing opened, and nothing waits for later.",
+    "Open the Screen on a device, then try again.",
+  ),
+  "view-asks-its-page": own<{ readonly op: string }>(({ op }) => ({
+    message: `A view does not call ${op}.`,
+    next: "It asks its own page, with a request such as `open-card`.",
+  })),
+  "view-gone": says("This view is not here any more, so nothing changed.", "Reload the page."),
+  "view-asks-too": own<{ readonly view: string }>(({ view }) => ({
+    message: `Both you and "${view}" need an approval for this, and kitshn cannot ask for two at once.`,
+    next: "Do it in a panel of kitshn. Then only your own is needed.",
+  })),
+  /** A route of kitshn that is no operation, and that no view names. */
+  "view-cannot-ask": says("This address takes no call of a view.", "Do it in a panel of kitshn."),
+  // After the reason of the operation itself, which knows only of the person.
+  "view-lacks-part": own<{ readonly view: string }>(({ view }) => ({
+    message: `This also needs a share that "${view}" does not have.`,
+    next: "Do it in a panel of kitshn, or ask somebody with control to share the rest with the view.",
+  })),
+  /** What a view gets without a call, so its next step is another one. */
+  "view-has-state": own<{ readonly op: string }>(({ op }) => ({
+    message: `A view does not call ${op}. What its shares let it read of the map is in its \`state\` already.`,
+    next: "Use the state that the view gets. It gets a new one after each change.",
+  })),
+  "view-not-compared": own<{ readonly op: string }>(({ op }) => ({
+    message: `kitshn has nothing to compare with the shares of a view here, because ${op} names no share that it needs.`,
+    next: "Do it in a panel of kitshn, on the command line or with an agent.",
+  })),
   "view-takes-less": says(
     "A view can ask for one approval and for a passkey login at Cloudflare, and kitshn cannot check more for it yet.",
     "Leave the rest out. For a passkey, allow the one at Cloudflare and choose ten minutes or more.",
   ),
-  "only-view-can": says("This view may do this, but you may not.", "Ask somebody with control for it."),
-  "neither-can": says("Neither you nor this view may do this.", "Ask somebody with control for it."),
+  "only-view-can": own<{ readonly view: string }>(({ view }) => ({
+    message: `You may not do this, but "${view}" may.`,
+    next: "Ask somebody with control for it.",
+  })),
+  "neither-can": own<{ readonly view: string }>(({ view }) => ({
+    message: `This needs a share that "${view}" does not have.`,
+    next: "Ask somebody with control for it.",
+  })),
   "no-access": says("You don't have the access that this needs.", "Ask somebody with control for it."),
   "needs-control": says("You need control here to share it.", "Ask somebody with control to share it."),
   "more-than-you-hold": says(
@@ -453,3 +513,5 @@ export function refusalIn(body: unknown): string | null {
 }
 /** The same for a refusal that names no Member. */
 export const refusalSentence = (refusal: Refusal) => refusalLine(refusalText(refusal, () => null));
+/** The same without what to do next, where there is little room, such as in a menu. */
+export const refusalMessage = (refusal: Refusal) => refusalText(refusal, () => null).message;

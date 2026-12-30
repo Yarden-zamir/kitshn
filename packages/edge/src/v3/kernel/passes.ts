@@ -3,7 +3,6 @@
 // spec as the Worker stored it. A Pass lives `PASS_TTL_MS`, opens one Session, and only for the key that it names.
 import {
   MissingError,
-  evaluateRule,
   evaluateAnswer,
   canonicalJson,
   type AskId,
@@ -18,6 +17,7 @@ import {
   isRecord,
   steersPrograms,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Option, Schema } from "effect";
 import {
   actionEnvProblem,

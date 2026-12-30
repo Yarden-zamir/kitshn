@@ -1,7 +1,7 @@
 import { useSiteFace } from "./site-face.ts";
 import { parseCardIcon, suppliedIcon, type Card } from "@kitshn/core/client";
 import { useState } from "react";
-import { useUiPrefs } from "../lib/prefs.ts";
+import { useTilePrefs } from "../lib/prefs.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { cardFace, type CardIcon } from "./face.ts";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
@@ -30,7 +30,7 @@ export function CardMark({
   readonly fallback?: CardIcon;
   readonly localOnly?: boolean;
 }) {
-  const prefs = useUiPrefs();
+  const prefs = useTilePrefs();
   const choice = parseCardIcon(card.icon);
   const basic = fallback ?? cardFace(card).icon;
   if (choice?.kind === "symbol")

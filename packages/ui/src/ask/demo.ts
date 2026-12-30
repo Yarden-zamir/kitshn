@@ -1,7 +1,9 @@
 // The `?demo=1` fixture: a queue of Asks, the pending moves of the demo map and a fake Worker, so the route runs
 // with no backend.
 import {
+  cardTarget,
   line,
+  roomTarget,
   type AskDecision,
   type AskId,
   type CardId,
@@ -159,7 +161,7 @@ export function demoAsks(now: number): AskView[] {
   ];
 }
 
-/** A pending move Ask, with the exact text that the kernel stores (askText of packages/edge/src/v3/kernel/asks.ts). */
+/** A pending move Ask, with the text that the kernel writes (`ops.ts`). */
 function moveAsk(
   id: string,
   caller: AskView["caller"],
@@ -180,7 +182,8 @@ function moveAsk(
     op: "card.move",
     decision: { headline, lines: [line.change(headline)], undo: "history", access: "none" },
     level: "control",
-    command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId: to.id })}`,
+    moves: { what: cardTarget(cardRef.id as CardId), toRoomId: to.id as RoomId },
+    command: `move the card ${cardRef.id} to the Room ${to.id}`,
     intent,
     requested: "once",
     needsPasskey: false,
@@ -233,7 +236,8 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
         // A Folder move names no card: the kernel stores the Room of the Folder.
         card: null,
         op: "room.move",
-        command: `room.move ${JSON.stringify({ roomId: "previews", toParentRoomId: "games" })}`,
+        moves: { what: roomTarget("previews" as RoomId), toRoomId: "games" as RoomId },
+        command: "move the Room previews and everything in it into the Room games",
       },
     ],
   };

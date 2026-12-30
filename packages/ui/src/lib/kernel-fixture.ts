@@ -54,6 +54,7 @@ export const stateBody = () => ({
       endsAt: null,
     },
   ],
+  screens: [{ id: "screen-1", tiles: "map", arranges: false }],
   uiLayout: { map: { version: 1, rooms: { "home-lab": { x: 40, y: 80, cols: 4 } }, slots: {}, windows: {} } },
   pauseMode: "off",
   viewer: "ana",

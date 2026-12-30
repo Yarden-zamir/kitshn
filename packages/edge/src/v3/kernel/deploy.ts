@@ -33,7 +33,6 @@ import {
   cardHostnames,
   cardTarget,
   effectiveAudience,
-  evaluateRule,
   hasCapability,
   linksOf,
   type ChangeId,
@@ -89,7 +88,12 @@ import {
   said,
   withHostnames,
   DEFAULT_DEPLOY_REFS,
+  needsProblem,
+  viewOfConfig,
+  viewRequirements,
+  ViewConfigSchema,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { MACHINE_VISITORS } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -145,6 +149,7 @@ import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
 import { computerOf as clientOf } from "./same-computer.ts";
+import { viewLines, viewOffer } from "./card-view.ts";
 import { withEvents, type Brought, type BroughtEvent } from "./brought-events.ts";
 import { standingName } from "./pubsub.ts";
 import { startOf, type Landing, type StartRow } from "./starts.ts";
@@ -1341,6 +1346,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ingress: Schema.optionalKey(Schema.Literals(["lan"])),
           /** An explicit recipe Card must still exist at the placement the client reviewed. */
           existingPlace: Schema.optionalKey(CardIdSchema),
+          /** The view of kitshn that the app brings (`access/card-view`). A new card gets it, with the shares that it needs. */
+          view: Schema.optionalKey(ViewConfigSchema),
         }),
         output: Schema.Struct({
           cardId: CardIdSchema,
@@ -1618,13 +1625,32 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let answer: AskSpec["answer"] = null;
           let approvalId: AskId | undefined;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
+          // So does each share that its view needs. Whoever approves the app can lend the caller both.
+          const view = viewOfConfig(input.view);
+          const viewProblem = needsProblem(view?.needs ?? [], graph);
+          if (viewProblem !== null) throw new PluginError("invalid", viewProblem);
+          if (view?.needs.some(({ asks }) => asks) && !store.identityEnabled(sql))
+            throw new PluginError("refused", refusalSentence({ reason: "switched-off" }));
           const zoneNeeds = [
             ...(config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? []),
             // Whoever may only ask for a domain lacks this one, as a domain that kitshn has and they may not use.
             ...(adds.length > 0
               ? [runs(graph, caller, domainNeed, now).verdict === "run" ? domainNeed : NEW_DOMAIN]
               : []),
+            ...viewRequirements(graph.cards, undefined, input.view),
           ];
+          const offers = view ? { brings: viewOffer({ view, on: { cardId } }) } : {};
+          const viewSays = (sees: (target: Target) => boolean) =>
+            view
+              ? viewLines(
+                  graph,
+                  { view, needs: view.needs, on: { roomId }, served: onEdge && input.driver === "site" },
+                  sees,
+                  now,
+                )
+              : [];
+          const callerSees = (on: Target) =>
+            runs(graph, caller, { ...on, level: "view", op: null }, now).verdict === "run";
           const domainLines = [
             ...newDomains.flatMap(({ name }) =>
               newDomainLines(
@@ -1656,6 +1682,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             visitorLimits: input.visitorLimits ?? null,
             uploads: startsNeed(input.uploads),
             builds: startsNeed(sent),
+            // Only where there is one, so a no from before still holds.
+            ...(view && { view: { ...input.view } }),
           });
           const app: RepoApp | undefined =
             repoRun === undefined || input.cardId != null || caller.preview || caller.cause !== undefined
@@ -2144,6 +2172,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             };
             if (caller.oidcRepoId)
               endRequests(sql, appOf(caller.oidcRepoId, input.key), approvalId, writeTime);
+            const brings = input.view !== undefined && controls !== "once";
+            if (input.view && !brings) skipped.push("the view: an approver approved this once");
             const writer = new Writer(sql);
             const placed = writeRoom(writer, current, room, roomId);
             writer.card(cardId, {
@@ -2155,7 +2185,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               notes: "",
               links: [],
               tags: [],
-              capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
+              capabilities: {
+                workload: { version: 1, config: workload, grantedBy: null },
+                ...(brings ? { view: { version: 1, config: input.view!, grantedBy: null } } : {}),
+              },
             });
             if (input.driver === "site") reserveSite(sql, cardId);
             /** The code of a service runs on its machine, and that of a build on its own, so the app needs that there too. */
@@ -2344,6 +2377,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ...(asks === null ? [] : [asks]),
               ]),
               after: { undo: "call", access: wires.length > 0 || keeps === true ? "forever" : "none" },
+              ...offers,
               headline: (names) =>
                 said`New app ${repoRun ? said`from ${names.member(caller.memberId)}` : input.key}`.text,
               text: (names) =>
@@ -2358,6 +2392,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   ? [notUsedLine(notUsed, names.member(caller.memberId), names)]
                   : []),
                 ...claimSaid,
+                ...viewSays(sees),
                 ...settledAppLines(
                   {
                     placeId,
@@ -2431,6 +2466,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               requirements,
               after: FIRST_DEPLOY,
               askable: zoneNeeds,
+              ...offers,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               first: { cardId, placeId: PLACE_EDGE_ID },
@@ -2439,6 +2475,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               lines: [
                 ...domainLines,
                 ...claimSaid,
+                ...viewSays(callerSees),
                 ...(suggestsSignedIn(suggestion.wires) ? [SIGNED_IN_LINE] : []),
               ],
               ...(adds.length > 0 ? { once: true } : {}),
@@ -2463,11 +2500,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               requirements,
               after: FIRST_DEPLOY,
               askable: zoneNeeds,
+              ...offers,
               placeCriteria: criteria,
               ...suggestedUploads,
               lines: [
                 ...domainLines,
                 ...claimSaid,
+                ...viewSays(callerSees),
                 ...(input.driver === "site" && !lan ? [line.decides(MACHINE_VISITORS)] : []),
               ],
               ...(adds.length > 0 ? { once: true } : {}),

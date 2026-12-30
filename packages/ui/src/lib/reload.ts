@@ -60,6 +60,8 @@ let load = () => window.location.reload();
 
 export const reloadView = () => view;
 export const holdCount = () => holds.size;
+/** How long ago somebody used this page. */
+export const idleMs = () => Date.now() - touchedAt;
 /** Whether another view in this page would lose something. */
 export const viewHeld = () => [...holds.values()].includes(true);
 export function watchReload(listener: () => void): () => void {
