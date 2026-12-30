@@ -10,6 +10,9 @@ import {
   VERIFIERS,
   buildGraph,
   keepRequirements,
+  kernelRequirements,
+  type KernelCall,
+  type Requirement,
   getLeaf,
   showValue,
   type Asks,
@@ -226,6 +229,13 @@ export function reviewGraph(graph: Graph): Graph {
   reviews.set(graph, review);
   return review;
 }
+
+/**
+ * What a call needs. The end of a share needs control of its target, and the ordinary graph leaves out a share that it
+ * cannot enforce. So only its target comes from the graph of all shares, and the ordinary graph still decides.
+ */
+export const requirementsOf = (graph: Graph, call: KernelCall): Requirement[] =>
+  kernelRequirements(call.op === "wire.delete" ? reviewGraph(graph) : graph, call);
 
 /** The same map with each Member as `shown` gives it, for a reader who may not see all of them (`shownGraph`). */
 export function withMembers(graph: Graph, shown: (member: Member) => Member): Graph {

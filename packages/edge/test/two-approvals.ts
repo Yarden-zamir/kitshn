@@ -334,6 +334,10 @@ export async function fixture(
       }
       bridge.machineCall = async (_place, _card, name, _member, input) => {
         sites.calls.push(name);
+        if (name === "site.data") {
+          sites.inputs.push(input);
+          return (input as { call: string }).call === "writeRow" ? { ok: true, row: null } : null;
+        }
         if (name === "ssh-agent.identities") return { identities: sites.keys };
         if (name === "site.releases") return { staging: true, current: sites.current };
         if (name === "site.release_ready") return { ready: (input as { revision: string }).revision };

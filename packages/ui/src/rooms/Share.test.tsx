@@ -680,12 +680,17 @@ it("offers a person's own requests only where that can matter, and says no when 
     requirements: [{ kind: "approval", memberId: "team", self: false }],
   });
 });
-it.each(["invite", "edit", "remove"])(
-  "reviews an ordinary %s through identity and commits once",
+const DONE = { ok: true, data: { wireId: direct.id, changeId: "1" as never } } as const;
+it.each(["invite", "edit", "remove"] as const)(
+  "reviews an ordinary %s, and confirms it with one ordinary call on the click",
   async (kind) => {
     const identity = identityFixture();
-    const { open, click, read, runCall } = fixture();
-    open(graph, identity);
+    // Combined approvals wrote this share, and it asks for nothing.
+    const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
+    const wires = new Map(identity.wires).set(direct.id, { ...base, requirements: [] });
+    const { open, click, runCall } = fixture();
+    runCall.mockResolvedValue(DONE);
+    open(graph, { ...identity, wires });
     if (kind === "invite") {
       await click("Share");
       await click("bob", "Who");
@@ -694,21 +699,55 @@ it.each(["invite", "edit", "remove"])(
       if (kind === "edit") await click("USE");
     }
     await click(kind === "remove" ? "Review removal" : "Review access");
-    const proposal = vi.mocked(identity.review).mock.calls[0]![0];
-    expect(proposal).toMatchObject({
-      revision: "r1",
-      viewer: "alice",
-      wires: [
-        kind === "remove"
-          ? { id: direct.id, delete: true }
-          : { who: "bob", level: kind === "invite" ? "view" : "use", requirements: [] },
-      ],
-    });
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(identity.commit).not.toHaveBeenCalled();
-    await click("Confirm changes");
-    expect(identity.commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ proposal }));
+    expect(await screen.findByText("The external site will lose this grant.")).toBeTruthy();
     expect(runCall).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm changes" }));
+    // Before anything else is awaited, so the window of the passkey can open.
+    expect(runCall).toHaveBeenCalledExactlyOnceWith(
+      kind === "remove"
+        ? { name: "wire.delete", input: { wireId: direct.id } }
+        : {
+            name: "wire.set",
+            input: expect.objectContaining({
+              who: "bob",
+              level: kind === "invite" ? "view" : "use",
+              asks: null,
+              needsPasskey: false,
+              wireId: kind === "invite" ? null : direct.id,
+            }),
+          },
+      expect.objectContaining({
+        click: true,
+        // So the Worker refuses it if somebody else changed this share meanwhile.
+        sharing: expect.objectContaining({
+          reviewedWire: { viewerId: "alice", expectedWire: kind === "invite" ? null : direct },
+        }),
+      }),
+    );
+    expect(await screen.findByText(kind === "remove" ? /share is gone/ : /bob has access/)).toBeTruthy();
+    expect(identity.commit).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ["a refusal", { ok: false, error: { code: "refused", message: "Not today." } }, "Not today."],
+  ["an approval of somebody else", { ok: false, askId: "a1" }, /waits in your Inbox/],
+] as const)(
+  "shares without a review in one call, and says what comes back: %s",
+  async (_what, answer, says) => {
+    const identity = identityFixture();
+    const { open, click, runCall } = fixture();
+    runCall.mockResolvedValue(answer as never);
+    open(graph, identity);
+    await click("Share");
+    await click("bob", "Who");
+    await click("More ways to save");
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Share without review" }));
+    expect(runCall).toHaveBeenCalledOnce();
+    expect(await screen.findByText(says)).toBeTruthy();
+    expect(identity.review).not.toHaveBeenCalled();
+    expect(identity.commit).not.toHaveBeenCalled();
+    await click("Back");
+    expect(await screen.findByText("Review access")).toBeTruthy();
   },
 );
 it("keeps explicit empty Wires off legacy writes and refuses mismatched review", async () => {
@@ -874,6 +913,10 @@ it("reviews only public pin fields and checks independent proof refusal before s
   expect(identity.commit).not.toHaveBeenCalled();
 });
 
+/** Conditions that the ordinary call cannot say, so this share goes a way of its own. */
+const askTwo = async (click: (name: string, group: string) => Promise<void>) => {
+  for (const name of ["team", "alice"]) await click(name, "Who has to approve");
+};
 describe("a review while somebody else changes access", () => {
   /** Opens the review of a change, and then moves the map on. */
   async function moved(later: readonly string[]) {
@@ -881,7 +924,7 @@ describe("a review while somebody else changes access", () => {
     const { open, matrix, click, runCall } = fixture();
     const view = open(graph, identity);
     await click(/^bob ends/);
-    await click("USE");
+    await askTwo(click);
     await click("Review access");
     const before = await screen.findAllByText(/./, { selector: ".share-note" });
     expect(before.length).toBeGreaterThan(0);
@@ -917,7 +960,7 @@ describe("a review while somebody else changes access", () => {
     const { open, matrix, click } = fixture();
     const view = open(graph, identity);
     await click(/^bob ends/);
-    await click("USE");
+    await askTwo(click);
     await click("Review access");
     await confirm();
     const first = Promise.withResolvers<void>();
@@ -987,7 +1030,7 @@ it("lets another view replace a sent change, but not one that is still a draft",
   vi.mocked(identity.commit).mockResolvedValue("pending");
   open(graph, identity);
   await click(/^bob ends/);
-  await click("USE");
+  await askTwo(click);
   await click("Review access");
   await screen.findByText("Confirm changes");
   expect(viewHeld()).toBe(true);

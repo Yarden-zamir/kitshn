@@ -5,6 +5,7 @@ import {
   workloadDriver,
   type WorkloadDriver,
   type CardLook,
+  type Level,
   type Requirement,
   isRecord,
 } from "@kitshn/core";
@@ -162,6 +163,8 @@ export interface PreparedCall {
   readonly op: PluginOp;
   readonly input: unknown;
   readonly requirements: readonly Requirement[];
+  /** The requirements are those of `OpBase.wants`. */
+  readonly wanted?: { readonly level: Level; readonly unready: PluginError | undefined };
 }
 
 /** Introspection only exposes data. No verifier, presenter or handler crosses this boundary. */

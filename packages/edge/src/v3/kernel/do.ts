@@ -7703,11 +7703,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return error(400, "invalid", `A layout holds at most ${LAYOUT_MAX_CHARS} characters.`);
     // The same places again, such as from a second window, write nothing and wake nobody.
     if (text === JSON.stringify(before)) return Response.json({ ok: true, data: { scope } });
-    if (before === null)
-      store.dropLayouts(
-        sql,
-        [...graph.cards.values()].flatMap((each) => screenTiles(each) ?? []),
-      );
     store.putLayout(sql, scope, layout);
     // Whoever does not see a Screen hears nothing of it, except of the one that everybody starts with.
     const to = startScreen(graph.cards.values())?.id === screen ? "all" : { card: screen };
