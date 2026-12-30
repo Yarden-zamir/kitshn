@@ -11,7 +11,7 @@ import { dropLinesOf, hearScreen, hostScreen, screenLines, type ScreenHost } fro
 
 const BOT = { id: "bot" as MemberId, name: "Helper" };
 const SHOP = "shop" as CardId;
-const run = vi.fn();
+const run = vi.fn<ScreenHost["run"]>(() => null);
 const host: ScreenHost = {
   screen: "home",
   device: "computer",
@@ -152,6 +152,37 @@ describe("a call from outside", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(say().result).toBe("refused");
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends with the Screen that it was for, and never opens on another one", async () => {
+    act(() => screen.getByLabelText("Note").focus());
+    const release = holdPage(undefined, true);
+    expect(say()).toMatchObject({ result: "waits" });
+    release();
+    act(() => void hostScreen({ ...host, screen: "kitchen" }));
+    expect(screen.queryByRole("button", { name: "Yes, show it" })).toBeNull();
+    expect(
+      screen.getByText("Helper wanted to open Shop. This page shows another Screen now, so nothing opened."),
+    ).toBeTruthy();
+    // The same for a question, whose yes would come for the Screen from before.
+    act(() => void (stop = hostScreen(host)));
+    say({ asks: { quiet: [] } });
+    expect(screen.getByRole("dialog", { name: "Helper asks you" })).toBeTruthy();
+    act(() => void (stop = hostScreen({ ...host, screen: "kitchen" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("leads back to what it covered, with one press", async () => {
+    const show = vi.fn();
+    run.mockReturnValueOnce({ name: "Health", show });
+    say();
+    await userEvent.click(button("Back to Health"));
+    expect(show).toHaveBeenCalledOnce();
+    expect(screenLines()).toEqual([]);
+    // Over the Rooms alone, closing it is the way back.
+    say();
+    expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
   });
 
   it("never fills the page: the same call again takes the place of its line", () => {
