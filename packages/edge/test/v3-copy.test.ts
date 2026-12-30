@@ -23,7 +23,6 @@ import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
 import { fillInstallation, LEAK, OLD, rights, SECRET, tablesOf } from "./installation.ts";
 import { writeLater } from "./later.ts";
-import installer from "../public/install?raw";
 import type { V3Db } from "./v3-db-worker.ts";
 
 /** A copy of the whole installation (kernel/copy.ts), in real SQLite Durable Objects. */
@@ -440,6 +439,9 @@ declare global {
     glob<T>(pattern: string, options: object): Record<string, T>;
   }
 }
+const [installer] = Object.values(
+  import.meta.glob<string>("../public/install", { query: "?raw", import: "default", eager: true }),
+);
 /** Every form that kitshn ever wrote, as files. */
 const stored = import.meta.glob<string>("./copies/*.txt", { query: "?raw", import: "default", eager: true });
 
