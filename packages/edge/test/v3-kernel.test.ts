@@ -1,4 +1,6 @@
 import { copiedRows } from "./copy.ts";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { VISITOR_PAGE_HEADER } from "../src/v3/shared/visitor-page.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
 import { publishSeed, usualPreviews } from "./kernel.ts";
@@ -7018,7 +7020,7 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
         expect(await read()).toEqual(SVG);
         // Only the page was asked, and only as a stranger.
         expect(await web(object, (sites) => sites.calls)).toEqual(["https://trip.example.com/"]);
-        for (const href of ["big.png", "../../../map-icons/app", "/_headers", "none.png"]) {
+        for (const href of ["big.png", "../../../site-releases/other/one/x.png", "/_headers", "none.png"]) {
           await page(`<link rel="icon" href="${href}">`);
           expect(await read(), href).toBeNull();
         }
@@ -7123,30 +7125,71 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     expect((await written()) - between).toBe(same + 1);
   });
 
-  it("uses a private map icon behind Access until a site favicon is available", async () => {
+  it("takes the icon of an app behind a login only from the machine that runs it, and checks it again", async () => {
     const object = await seed();
-    const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
-    await bucket.put("map-icons/app", SVG);
-    await web(object, (sites) => {
-      sites.routes.set("https://app.example.com/", redirect("https://example.cloudflareaccess.com/login"));
+    await web(object, (sites) =>
+      sites.routes.set("https://app.example.com/", redirect("https://example.cloudflareaccess.com/login")),
+    );
+    await inDb(object, (sql) => {
+      for (const id of ["box", "other"])
+        putCard(sql, fixture(id, { roomId: "team", capabilities: { place: { kind: "machine" } } }));
+      putCard(sql, { ...getCard(sql, "app")!, placeId: "box" });
     });
-    expect((await meta(object, "ana")).body).toMatchObject({
-      faviconUrl: "/api/cards/app/favicon",
-      faviconSource: "fallback",
-    });
+    const written = () => inDb(object, (sql) => sql.exec("SELECT total_changes() AS n").one()["n"] as number);
+    /** What the card shows after this machine sent an icon for it, and how many rows that wrote. */
+    const send = async (placeId: string, icon: string | null, cardId = "app") => {
+      const before = await written();
+      await runInDurableObject(stub(object), async (_, state) => {
+        const attachment = { phase: "v3", placeId, protocol: V3_PROTOCOL, generation: "g1" };
+        const socket = { readyState: WebSocket.OPEN, deserializeAttachment: () => attachment };
+        const bridge = new ConnectBridge(state, { hosts: [], release: "dev" }, () => {});
+        await bridge.message(
+          socket as unknown as WebSocket,
+          JSON.stringify({ type: "card-icon", cardId, icon }),
+          () => loadGraph(state.storage.sql),
+        );
+      });
+      return (await written()) - before;
+    };
+    const shows = async () => {
+      if ((await meta(object, "ana")).body["faviconUrl"] === null) return null;
+      const answer = await request(object, "ana", "/api/cards/app/favicon");
+      expect(answer.headers.get("content-security-policy")).toContain("sandbox");
+      return new Uint8Array(await answer.arrayBuffer());
+    };
+    const data = (bytes: Uint8Array) => `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`;
+    expect(await shows()).toBeNull();
+    // Another machine, a card that is not there, and bytes that are no icon or too many.
+    expect(await send("other", data(SVG))).toBe(0);
+    expect(await send("box", data(SVG), "vault")).toBe(0);
+    expect(await send("box", data(SVG), "missing")).toBe(0);
+    expect(await send("box", data(new TextEncoder().encode("<html>")))).toBe(0);
+    expect(await send("box", "https://app.example.com/x.svg")).toBe(0);
+    const large = new Uint8Array(101 * 1024);
+    large.set(PNG);
+    expect(await send("box", data(large))).toBe(0);
+    expect(await shows()).toBeNull();
+
+    expect(await send("box", data(SVG))).toBeGreaterThan(0);
+    expect(await shows()).toEqual(SVG);
     expect((await request(object, "stranger", "/api/cards/app/favicon")).status).toBe(404);
-    const imageResponse = await request(object, "ana", "/api/cards/app/favicon");
-    expect(imageResponse.headers.get("content-security-policy")).toContain("sandbox");
-    expect(new Uint8Array(await imageResponse.arrayBuffer())).toEqual(SVG);
+    // A new start of the daemon sends it again, and that writes nothing.
+    expect(await send("box", data(SVG))).toBe(0);
+    await send("other", null);
+    expect(await shows()).toEqual(SVG);
+    await send("box", data(PNG));
+    expect(await shows()).toEqual(PNG);
+    await send("box", null);
+    expect(await shows()).toBeNull();
+
+    // A page that answers says itself which icon it has.
+    await send("box", data(SVG));
     await web(object, (sites) => {
       sites.routes.set("https://app.example.com/", html(""));
       sites.routes.set("https://app.example.com/favicon.ico", image(PNG));
     });
     await meta(object, "ana", "app", "?refresh=1");
-    expect(
-      new Uint8Array(await (await request(object, "ana", "/api/cards/app/favicon")).arrayBuffer()),
-    ).toEqual(PNG);
-    await bucket.delete("map-icons/app");
+    expect(await shows()).toEqual(PNG);
   });
 
   it("reads the head of a page larger than the cap", async () => {

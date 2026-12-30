@@ -16,8 +16,7 @@ export const faviconUrl = (meta?: SiteMeta | null) =>
 /** The icon of the website that a card shows: the one that somebody chose, or the automatic one unless this browser hides those. */
 export const siteIcon = (card: Card, meta: SiteMeta | null | undefined, favicons: boolean): string | null => {
   const choice = parseCardIcon(card.icon);
-  const shows =
-    choice?.kind === "auto" ? favicons : choice?.kind === "favicon" && meta?.faviconSource === "site";
+  const shows = choice?.kind === "auto" ? favicons : choice?.kind === "favicon";
   return shows ? (faviconUrl(meta) ?? null) : null;
 };
 

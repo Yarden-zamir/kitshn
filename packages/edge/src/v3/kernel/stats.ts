@@ -416,7 +416,7 @@ function writeIssues(sql: SqlStorage, placeId: CardId, next: IssueMap): void {
 }
 
 /** The card of a report, when it runs on the reporting place. */
-function reportedCard(graph: Graph, placeId: CardId, cardId: string): Card | null {
+export function reportedCard(graph: Graph, placeId: CardId, cardId: string): Card | null {
   const card = graph.cards.get(cardId as CardId);
   return card !== undefined && machinePlace(card) === placeId ? card : null;
 }

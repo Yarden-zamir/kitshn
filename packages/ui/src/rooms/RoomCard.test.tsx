@@ -146,16 +146,12 @@ describe("card tile site display", () => {
       checkedAt: 2,
       faviconUrl: "/api/cards/config/favicon",
     };
-    const mark = (icon: string | null, source: "site" | "fallback" = "site") => (
-      <CardMark card={{ ...card, icon }} meta={{ ...meta, faviconSource: source }} />
-    );
+    const mark = (icon: string | null) => <CardMark card={{ ...card, icon }} meta={meta} />;
     const view = render(mark(null));
     const src = () => view.container.querySelector("img")?.getAttribute("src");
     expect(src()).toBeUndefined();
     view.rerender(mark("favicon"));
     expect(src()).toBe("/api/cards/config/favicon?v=2");
-    view.rerender(mark("favicon", "fallback"));
-    expect(src()).toBeUndefined();
     view.rerender(<CardMark card={{ ...card, icon: "image:first" }} />);
     expect(src()).toBe("/api/cards/config/icon?v=image%3Afirst");
     fireEvent.error(view.container.querySelector("img")!);

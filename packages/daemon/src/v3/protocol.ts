@@ -105,8 +105,11 @@ import { Schema } from "effect";
  *
  * Minor 4.27 says which Jobs it knows (`jobs-known`), so a start that never arrived ends. An older daemon would close the
  * connection at the question, so nobody asks it (`speaksKnownJobs`).
+ *
+ * Minor 4.28 sends the icon of an app (`card-icon`). An older Worker would close the connection at it, so the daemon sends
+ * none there (`takesIcons`).
  */
-export const V3_PROTOCOL = "4.27.0";
+export const V3_PROTOCOL = "4.28.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -165,6 +168,8 @@ export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
 /** Whether a daemon runs a script that comes with its Job (4.24 or later). */
 export const speaksScripts = (protocol: string) => atLeast(protocol, 4, 24);
 
+/** Whether a Worker takes the icon of an app (4.28 or later). */
+export const takesIcons = (protocol: string) => atLeast(protocol, 4, 28);
 /** Whether a daemon says which Jobs it knows (4.27 or later). */
 export const speaksKnownJobs = (protocol: string) => atLeast(protocol, 4, 27);
 
@@ -1277,6 +1282,12 @@ export const DaemonV3Message = Schema.Union([
       CardId,
       Schema.Array(CardIssueSchema).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
     ),
+  }),
+  /** The icon of an app that runs here, as a `data:` address, or null when it has none. Sent after a start and on a change. */
+  Schema.Struct({
+    type: Schema.Literal("card-icon"),
+    cardId: CardId,
+    icon: Schema.NullOr(Text.check(Schema.isMaxLength(200_000))),
   }),
   /** K-1610: a call of the link proxy with an audit name, and the status of its answer. Never its body. */
   Schema.Struct({ type: Schema.Literal("link-audit"), cardId: CardId, name: Text, status: Schema.Int }),

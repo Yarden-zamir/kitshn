@@ -26,6 +26,7 @@
     "wrangler": "4.176.0"
   },
   "exports": {
+    "./page-icon": "./src/v3/shared/page-icon.ts",
     "./reads": "./src/v3/shared/reads.ts",
     "./content-login": "./src/v3/shared/content-login.ts",
     "./site-data": "./src/v3/shared/site-data.ts",

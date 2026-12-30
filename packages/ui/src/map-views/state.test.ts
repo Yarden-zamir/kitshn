@@ -40,7 +40,7 @@ describe("withSiteIcons", () => {
     const { graph } = await demoRoomsSource({ latencyMs: 0, live: false }).load();
     const { cards } = await drawn();
     const id = "trek-site" as CardId;
-    const shown = (icon: string | null, favicons: boolean, faviconSource: "site" | "fallback" = "site") => {
+    const shown = (icon: string | null, favicons: boolean) => {
       const about = {
         cardId: id,
         url: "https://trek.example.com/",
@@ -48,7 +48,7 @@ describe("withSiteIcons", () => {
         description: null,
         ogImage: null,
         faviconUrl: "/api/cards/trek-site/favicon",
-        faviconSource,
+        faviconSource: "site" as const,
         frameable: true,
         frameReason: null,
         checkedAt: 7,
@@ -62,7 +62,7 @@ describe("withSiteIcons", () => {
     };
     const address = "/api/cards/trek-site/favicon?v=7";
     expect([shown(null, true), shown(null, false)]).toEqual([address, null]);
-    expect([shown("favicon", false), shown("favicon", true, "fallback")]).toEqual([address, null]);
+    expect(shown("favicon", false)).toBe(address);
     expect(shown("emoji:🌱", true)).toBeNull();
   });
 });

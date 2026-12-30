@@ -232,6 +232,21 @@ async function handshake(worker: ReturnType<typeof fakeWorker>, accepted: Record
 }
 
 describe("/connect handshake (K-1704)", () => {
+  it("sends the icon of an app only to a Worker that takes it", async () => {
+    for (const [protocol, takes] of [
+      ["4.27.0", false],
+      [V3_PROTOCOL, true],
+    ] as const) {
+      const { worker, connection } = await setup();
+      expect(connection().cardIcon(C("app"), null)).toBe(false);
+      await handshake(worker, { protocol });
+      expect(connection().cardIcon(C("app"), "data:image/png;base64,iVBORw0KGgo=")).toBe(takes);
+      connection().cardHealth(C("app"), null);
+      await worker.next("card-health");
+      expect(worker.texts.some(({ type }) => type === "card-icon")).toBe(takes);
+    }
+  });
+
   it("opens with the Access token, signs the challenge for this host and names protocol 3", async () => {
     const { worker, key } = await setup();
     const answer = await handshake(worker);

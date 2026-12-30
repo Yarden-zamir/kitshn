@@ -57,12 +57,10 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
     icon.kind === "text" ? defaultSource + " · Supplied icon" : "Kitshn · " + defaultSource + " symbol";
   const { state, refresh } = useSiteMeta(siteMeta, card.id, address);
   const meta = readyMeta(state);
-  const fromSite = meta?.faviconSource === "site";
   const [broken, setBroken] = useState<string | null>(null);
   // The Worker reuses its favicon path across refreshes. Demo icons are already data URLs.
   const favicon = faviconUrl(meta);
   const available = favicon && broken !== favicon;
-  const live = available && fromSite;
   const loading = !state || state.status === "loading";
 
   const current = parseCardIcon(card.icon);
@@ -115,7 +113,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
   const choice = isCapabilityKey(source) ? (selected ? "cap:" + source : undefined) : choices[source];
   const saveGate = source === "upload" ? worstGate([gate, stageGate]) : gate;
   const disabled =
-    (source === "favicon" && !live) ||
+    (source === "favicon" && !available) ||
     saving ||
     saveGate.kind === "deny" ||
     choice === undefined ||
@@ -136,14 +134,11 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
   const builtin = glyph(icon);
   const siteImage = available ? <img alt="" src={favicon} onError={() => setBroken(favicon)} /> : builtin;
   let preview: ReactNode = builtin;
-  let description = source === "favicon" && !live ? "Favicon unavailable · " + defaultLabel : defaultLabel;
-  if ((source === "auto" && favicons && available) || (source === "favicon" && live)) {
+  let description =
+    source === "favicon" && !available ? "Favicon unavailable · " + defaultLabel : defaultLabel;
+  if ((source === "auto" && favicons && available) || (source === "favicon" && available)) {
     preview = siteImage;
-    description = fromSite
-      ? (website?.provider ?? "Website") + " · Website favicon"
-      : meta?.faviconSource === "fallback"
-        ? "Kitshn · Deployment artwork"
-        : "Cached icon";
+    description = (website?.provider ?? "Website") + " · Website favicon";
   } else if (isCapabilityKey(source)) {
     preview = selected ?? builtin;
     description = lookName(source) + (selected ? " · Supplied icon" : " unavailable · Using card default");
@@ -206,7 +201,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
       <Button
         key={value}
         className="icon-option"
-        disabled={value === "favicon" && !live}
+        disabled={value === "favicon" && !available}
         pressed={source === value}
         onClick={() => select(value)}
       >
@@ -242,7 +237,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
         </>
       }
     >
-      <div className="icon-preview" aria-live="polite">
+      <div className="icon-preview" aria-available="polite">
         <div className="icon-pair" aria-hidden="true">
           <span data-color={source === "symbol" ? color : undefined}>{preview}</span>
           <span data-color={source === "symbol" ? color : undefined}>{preview}</span>
@@ -331,8 +326,8 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
                   "favicon",
                   website.provider,
                   "Website favicon · " +
-                    (loading ? "Checking site…" : live ? website.address : "Favicon unavailable"),
-                  live ? siteImage : <Icon name="globe" />,
+                    (loading ? "Checking site…" : available ? website.address : "Favicon unavailable"),
+                  available ? siteImage : <Icon name="globe" />,
                 )}
                 <Button
                   size="sm"
@@ -347,11 +342,6 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
               </div>
             )}
             {supplied.map((key) => option(key, lookName(key), "Supplied icon", suppliedIcon(card, key)))}
-            {favicons && meta?.faviconSource === "fallback" && (
-              <small className="muted icon-origin">
-                Best available uses Kitshn’s deployment artwork until the website supplies a favicon.
-              </small>
-            )}
           </div>
         )}
         {saved && option("image", "Saved image", "Keep this image", <img src={saved} alt="" />)}

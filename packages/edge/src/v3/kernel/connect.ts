@@ -1,3 +1,4 @@
+import { recordMachineIcon } from "./site-meta.ts";
 import { publicName } from "./shown-members.ts";
 import { forgetShare, NO_END, noteOutside, openerOf, type Opener } from "./openers.ts";
 import type { Brought, BroughtEvent } from "./brought-events.ts";
@@ -214,6 +215,7 @@ import {
   recordCardIssue,
   syncCardIssues,
   type StatsRuntime,
+  reportedCard,
 } from "./stats.ts";
 import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
 import type { MachineLive, MachineSays } from "./machine-copies.ts";
@@ -1794,6 +1796,11 @@ export class ConnectBridge {
         if (result.added.length > 0) this.onCardIssues([{ cardId: message.cardId, added: result.added }]);
         return;
       }
+      case "card-icon":
+        // A machine speaks only for what runs on it, and the bytes are checked again.
+        if (reportedCard(graph(), attachment.placeId, message.cardId))
+          recordMachineIcon(this.ctx.storage.sql, message.cardId, message.icon);
+        return;
       case "card-issue-sync": {
         const synced = syncCardIssues(
           this.ctx.storage.sql,

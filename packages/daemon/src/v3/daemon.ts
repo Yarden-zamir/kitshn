@@ -90,6 +90,7 @@ import { eventFiles } from "./event-file.ts";
 import { recipeChildEnv, recipeRuntime } from "kitshn/recipe-callback";
 import { LocalEvents } from "./events.ts";
 import { AppEvents } from "./app-events.ts";
+import { AppIcons } from "./app-icons.ts";
 import { FACTS_INTERVAL_MS, type Facts, probeFacts } from "./facts.ts";
 import { machineOps } from "./machine-ops.ts";
 import { Outbox } from "./outbox.ts";
@@ -690,6 +691,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       onDeployed: (cardId) => {
         metrics.deployed(cardId);
         host.refreshExposures();
+        icons.soon();
       },
       onBuilt: () => void buildCache.clean(),
       onRemoved: (cardId) => metrics.remove(cardId),
@@ -713,6 +715,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       log,
     }),
   ]);
+  const icons = new AppIcons({
+    buckets: () => host.exposureBuckets(),
+    send: (cardId, icon) => current?.cardIcon(cardId, icon) ?? false,
+  });
+  host.onChange((change) => {
+    if (change === "exposures") icons.soon();
+  });
   // The session host follows the zone of `accepted`.
   machine.onChange(() => host.refreshExposures());
   const env: BackupEnv = {
@@ -1309,6 +1318,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         machine.accept(handshake);
         keepCaKey(data, handshake.sshCaPublicKey);
         reportSoon();
+        icons.soon();
         void refreshVaultCache(identity, log);
         options.onAccepted?.();
       },
@@ -1345,6 +1355,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     dropContainment();
     lanDoors.stop();
     cardIssues.stop();
+    icons.stop();
     plugins.stop();
     stopSessions();
     await service.stopAll();
