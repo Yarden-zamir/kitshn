@@ -173,6 +173,8 @@ export interface PlaceLive {
   readonly sshReady: boolean | null;
   /** What its SSH server needs before kitshn can log in there again. */
   readonly sshAgain?: import("./ssh-install.ts").SshAgain;
+  /** What its SSH server needs before kitshn can log in there for the first time. */
+  readonly sshFirst?: import("./ssh-install.ts").SshAgain;
   readonly protocol?: string;
   readonly mesh?: PlaceMeshMode;
   readonly uidCheck?: UidCheckMode;

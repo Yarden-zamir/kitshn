@@ -121,6 +121,7 @@ const isPlaceLive = (value: unknown) =>
   value.plugins.every((name) => typeof name === "string") &&
   (value.sshReady === null || typeof value.sshReady === "boolean") &&
   (value.sshAgain === undefined || isRecord(value.sshAgain)) &&
+  (value.sshFirst === undefined || isRecord(value.sshFirst)) &&
   (value.protocol === undefined || typeof value.protocol === "string") &&
   (value.mesh === undefined || value.mesh === "loopback" || value.mesh === "off") &&
   (value.uidCheck === undefined ||

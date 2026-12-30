@@ -105,6 +105,7 @@ import {
   type UidCheckMode,
   type SshAgain,
   sshAgainOf,
+  sshFirstOf,
   UNSTATED,
   afterOf,
   isRecord,
@@ -604,6 +605,8 @@ interface Attachment {
   readonly sshReady?: boolean | null;
   /** What its SSH server needs before kitshn can log in again. Before 28 Dec 2026 only whether it needs it. */
   readonly sshAgain?: SshAgain | boolean | null;
+  /** What it needs before the first login. */
+  readonly sshFirst?: SshAgain | null;
   readonly mesh?: PlaceMeshMode;
   /** Where the machine takes direct Sessions. Only `invite` tells it, together with a Pass. */
   readonly local?: LocalDoorAt | null;
@@ -1155,6 +1158,7 @@ export class ConnectBridge {
       plugins: attachment.plugins.map((plugin) => plugin.plugin),
       sshReady: attachment.sshReady ?? null,
       ...sshAgainView(attachment.sshAgain),
+      ...(attachment.sshFirst ? { sshFirst: attachment.sshFirst } : {}),
       ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
       ...(attachment.mesh === undefined ? {} : { mesh: attachment.mesh }),
       ...(attachment.uidCheck === undefined ? {} : { uidCheck: attachment.uidCheck }),
@@ -1594,6 +1598,7 @@ export class ConnectBridge {
         const sshReady = message.sshProblem === undefined ? null : message.sshProblem === null;
         // The daemon (ssh.ts) says "changed" only on a machine that trusted kitshn before.
         const sshAgain = sshAgainOf(message.sshProblem);
+        const sshFirst = sshFirstOf(message.sshProblem);
         const nextBase = {
           ...attachment,
           lastSeen: Date.now(),
@@ -1604,6 +1609,7 @@ export class ConnectBridge {
           user: message.user ?? null,
           sshReady,
           sshAgain,
+          sshFirst,
           ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
           ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
           ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
@@ -1634,6 +1640,7 @@ export class ConnectBridge {
                 plugins: message.plugins.map((plugin) => plugin.plugin),
                 sshReady,
                 ...sshAgainView(sshAgain),
+                ...(sshFirst === null ? {} : { sshFirst }),
                 // The effective containment states, as the daemon reports them (never the desired ones).
                 ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
                 ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
