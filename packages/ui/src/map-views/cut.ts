@@ -17,11 +17,14 @@ import {
   type ScreenName,
   type ViewCard,
   type ViewFacts,
+  type ViewMove,
   type ViewState,
 } from "@kitshn/core/client";
 import { useMemo } from "react";
 import type { ViewReads } from "../lib/state.ts";
+import { cardFace } from "../rooms/face.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
+import { moveWords } from "./state.ts";
 
 const NOTHING: ViewReads = { rooms: [], cards: [], members: [], wires: [] };
 const NONE = [] as const;
@@ -68,8 +71,37 @@ export function cutGraph(graph: Graph, reads: ViewReads, viewer: MemberId): Grap
   });
 }
 
-function cutFacts(facts: ViewFacts, reads: ViewReads): ViewFacts {
-  const graph = cutGraph(facts.graph, reads, facts.viewer);
+const namesIn = ({ members, rooms, cards }: Graph) => [
+  ...[...members.values(), ...rooms.values()].map(({ name }) => name),
+  ...[...cards.values()].map((card) => cardFace(card).title),
+];
+/** Whether a text of kitshn names somebody or something that the view may not read. */
+export function namesHidden(whole: Graph, read: Graph): (text: string) => boolean {
+  const known = new Set(namesIn(read));
+  const hidden = namesIn(whole).filter((name) => name.trim() !== "" && !known.has(name));
+  if (hidden.length === 0) return () => false;
+  const any = hidden.map((name) => name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("|");
+  const names = new RegExp(`(?<![\\p{L}\\p{N}])(?:${any})(?![\\p{L}\\p{N}])`, "u");
+  return (text) => names.test(text);
+}
+
+/** Who asks and who answers, by name only where the view reads that Member. */
+function cutAsk(ask: ViewMove["ask"], graph: Graph): ViewMove["ask"] {
+  const known = new Set([...graph.members.values()].map(({ name }) => name));
+  const named = (name: string) => (known.has(name) ? name : "somebody");
+  // Several people can have to say yes.
+  const all = known.has(ask.approver) ? [ask.approver] : ask.approver.split(/, and |, | and /);
+  const approver = new Intl.ListFormat("en").format(new Set(all.map(named)));
+  return { ...ask, approver, caller: { name: named(ask.caller.name) } };
+}
+
+/** What kitshn says of a view. An older one says nothing of any. One that names others and not this one gives it nothing. */
+function readsOf(id: MemberId, views: RoomsSnapshot["views"]) {
+  const says = views && Object.hasOwn(views, id) ? views[id]! : undefined;
+  return { says, reads: views === undefined ? ("all" as const) : (says?.reads ?? NOTHING) };
+}
+
+function cutFacts(facts: ViewFacts, graph: Graph, hides: (text: string) => boolean): ViewFacts {
   const cards = new Set<string>(graph.cards.keys());
   const wires = new Set<string>(graph.wires.keys());
   const about = (all: readonly string[]) => all.every((id) => cards.has(id) || graph.rooms.has(id as never));
@@ -96,7 +128,13 @@ function cutFacts(facts: ViewFacts, reads: ViewReads): ViewFacts {
     releases: only(facts.releases, cards),
     emptySites: facts.emptySites.filter((id) => cards.has(id)),
     machines: onlyIn(facts.machines, cards),
-    activity: onlyIn(facts.activity, cards),
+    // The words of a job come from a machine, and can name anything.
+    activity: new Map(
+      [...onlyIn(facts.activity, cards)].map(([id, job]) => [
+        id,
+        job.text !== null && hides(job.text) ? { ...job, text: null } : job,
+      ]),
+    ),
     env: new Map(
       [...onlyIn(facts.env, cards)].map(([id, { keys, ...env }]) => [
         id,
@@ -111,12 +149,25 @@ function cutFacts(facts: ViewFacts, reads: ViewReads): ViewFacts {
       ]),
     ),
     pages: only(facts.pages, cards),
-    moves: facts.moves.filter(({ subject, from, to }) =>
-      about([subject.kind === "card" ? subject.card.id : subject.room.id, from.id, to.id]),
-    ),
+    moves: facts.moves
+      .filter(({ subject, from, to }) =>
+        about([subject.kind === "card" ? subject.card.id : subject.room.id, from.id, to.id]),
+      )
+      .map((move) => ({ ...move, ask: cutAsk(move.ask, graph) })),
     // Which changes are on their way can name anything, so the view sees them once they are there.
     changes: NONE,
   };
+}
+
+/** Why a call did not run, as the view hears it. The person at the page reads the whole reason in kitshn. */
+export function reasonFor(why: string, view: MemberId, graph: Graph, snapshot: RoomsSnapshot): string {
+  const { says, reads } = readsOf(view, snapshot.views);
+  if (reads === "all") return why;
+  const hides = namesHidden(graph, cutGraph(graph, reads, snapshot.viewer as MemberId));
+  // Its own name says nothing new.
+  return hides(says ? why.replaceAll(says.name, "") : why)
+    ? "kitshn refused it. The reason names something that this view may not read."
+    : why;
 }
 
 /** The state that a view gets. */
@@ -125,21 +176,24 @@ export function useCut(
   state: ViewState,
   { views, screen }: Pick<RoomsSnapshot, "views" | "screen">,
 ): ViewState {
-  const id = viewMemberId(view);
-  const says = views && Object.hasOwn(views, id) ? views[id]! : undefined;
-  // An older kitshn says nothing of its views. One that names others and not this one gives it nothing.
-  const reads = views === undefined ? "all" : (says?.reads ?? NOTHING);
+  const { says, reads } = readsOf(viewMemberId(view), views);
   const { facts, rooms, cards, tiles } = state;
   const cutPart = useMemo(() => {
     if (reads === "all") return null;
-    const read = cutFacts(facts, reads);
-    const { graph } = read;
+    const graph = cutGraph(facts.graph, reads, facts.viewer);
+    const hides = namesHidden(facts.graph, graph);
+    const read = cutFacts(facts, graph, hides);
     const seen = (id: string) => graph.cards.has(id as CardId) || graph.rooms.has(id as never);
-    /** A change that names a Room which the view may not read says only that it waits. */
-    const pendingOf = <T extends ViewCard["pending"]>(pending: T): T =>
-      pending && pending.toRoomId !== null && !seen(pending.toRoomId)
-        ? { ...pending, toRoomId: null, label: "A change waits" }
-        : pending;
+    const moves = new Map(read.moves.map((move) => [move.ask.id, move]));
+    /** A change that names what the view may not read says only that it waits. */
+    const pendingOf = <T extends ViewCard["pending"]>(pending: T): T => {
+      if (!pending) return pending;
+      if (pending.toRoomId !== null && !seen(pending.toRoomId))
+        return { ...pending, toRoomId: null, label: "A change waits" };
+      const move = pending.askId === null ? undefined : moves.get(pending.askId);
+      const label = move ? moveWords(move) : pending.label;
+      return { ...pending, label: move || !hides(label) ? label : "A change waits" };
+    };
     const keyed = <T>(record: Readonly<Record<string, T>>) =>
       Object.fromEntries(Object.entries(record).filter(([key]) => seen(key.replace(/^(card|room):/, ""))));
     return {

@@ -2,6 +2,7 @@
 import {
   ends,
   higherLevel,
+  movedBy,
   targetKey,
   type AskDecision,
   type AskId,
@@ -165,6 +166,7 @@ export function toAskView(ask: Review): AskView {
     ask.cardId === null ? null : { id: ask.cardId as CardId, name: visibleText(ask.cardName ?? ask.cardId) };
   const room =
     ask.roomId === null ? null : { id: ask.roomId as RoomId, name: visibleText(ask.roomName ?? ask.roomId) };
+  const moves = movedBy(ask.op, ask.requirements);
   const choices = ask.choices?.map((each) => ({ ...each })) ?? null;
   const chosenPlaceId = ask.chosenPlaceId;
   const view = { card, requested: ask.requestedDuration, choices, chosenPlaceId };
@@ -185,6 +187,7 @@ export function toAskView(ask: Review): AskView {
     ...(part && { part }),
     room,
     op: ask.op,
+    ...(moves && { moves }),
     level: shown.map((need) => need.level).reduce(higherLevel),
     command: ask.text,
     ...(ask.spots && ask.spots.length > 0 && { spots: ask.spots }),

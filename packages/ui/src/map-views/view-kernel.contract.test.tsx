@@ -156,6 +156,8 @@ async function pageOf({ owner }: RealKernel, id: string) {
         onInspectMember={() => {}}
         onNewCard={() => {}}
         removedApps={new Set()}
+        onAppRemoved={() => {}}
+        apps={{} as never}
         onDrop={() => {}}
         layout={snapshot.layout}
         // As the App: what the frame places goes to the Screen that is open.

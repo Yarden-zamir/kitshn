@@ -1,9 +1,18 @@
 // The operations section of a card panel: its Cloudflare Problems (`diagnostics.read`), its Actions, the Deployments of
 // an app card, its Deploys / Jobs (`jobs.list`), and for an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down).
-// The delete dialog of an app card warns that `card.delete` alone leaves the app running.
-import type { Card, CardId, ExecOpOutput, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
-import { useState, useRef } from "react";
-import type { PluginOpResult } from "../lib/op.ts";
+// The delete dialog of an app card warns that `card.delete` alone leaves the app where it runs.
+import {
+  leftOnMachine,
+  type Card,
+  type CardId,
+  type ExecOpOutput,
+  type Graph,
+  type JobId,
+  type JobView,
+  type MemberId,
+} from "@kitshn/core/client";
+import { useEffect, useState, useRef } from "react";
+import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { pluginData, resultNotice } from "../lib/plugin-op.ts";
 import { Locked, messageOf, useLoad, when, AskLine } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -11,7 +20,16 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import type { ActionSchedulesSource, RunAction } from "./actions.ts";
-import { appKindOf, problemsOf, type AppKind, type AppOpsSource, type CfObject } from "./app-ops.ts";
+import {
+  appKindOf,
+  problemsOf,
+  removalOf,
+  removeApp,
+  type AppKind,
+  type AppOpsSource,
+  type CfObject,
+  type RemovalKind,
+} from "./app-ops.ts";
 import type { IssueMutesSource } from "../views/health.ts";
 import { CardActions, CardJobs } from "./CardJobs.tsx";
 import { CardDeployments } from "./CardDeployments.tsx";
@@ -39,18 +57,46 @@ function AskLink({ askId }: { readonly askId: string }) {
   );
 }
 
-const WHAT: Record<AppKind, { readonly action: string; readonly done: string; readonly stays: string }> = {
+const WHAT: Record<RemovalKind, { readonly action: string; readonly done: string }> = {
   compose: {
     action: "Remove app",
-    done: "Removed the app. The card stays, so a new deploy brings it back.",
-    stays: "its containers keep running on its machine",
+    done: "Removed the app and its data. The card stays, so a new deploy brings the app back.",
+  },
+  service: {
+    action: "Remove app",
+    done: "Removed the app. Its data and its logs stay on the machine. The card stays, so a new deploy brings it back.",
+  },
+  site: {
+    action: "Remove app",
+    done: "Removed the Site and its data. The card stays, so a new deploy brings its files back.",
   },
   worker: {
     action: "Tear down Worker",
     done: "Tore down the Worker. The card stays, so a new deploy brings it back.",
-    stays: "its Worker script keeps running on Cloudflare",
   },
 };
+const KEPT_DATA =
+  "Removed the app. Its volumes and its data stay on the machine. The card stays, so a new deploy brings it back.";
+
+/** The data goes only with a tick. kitshn cannot remove a Site without its data, so there the tick has to be set. */
+const DATA: Partial<Record<RemovalKind, string>> = {
+  compose: "Also delete its volumes and data folder. This cannot be undone.",
+  site: "Also delete its data. A Site goes only together with its data. This cannot be undone.",
+};
+function DataChoice({
+  kind,
+  checked,
+  onChange,
+}: {
+  readonly kind: RemovalKind;
+  readonly checked: boolean;
+  readonly onChange: (checked: boolean) => void;
+}) {
+  const label = DATA[kind];
+  return label === undefined ? null : (
+    <Checkbox label={label} checked={checked} onChange={(event) => onChange(event.target.checked)} />
+  );
+}
 
 export interface CardOpsProps {
   readonly card: Card;
@@ -101,6 +147,7 @@ export function CardOps(props: CardOpsProps) {
   /** The Job whose output shows. */
   const [open, setOpen] = useState<JobId | null>(linked);
   const app = appKindOf(card);
+  const removal = removalOf(card);
   const locked = [problems, jobs].find((each) => each.locked);
   return (
     <>
@@ -146,10 +193,10 @@ export function CardOps(props: CardOpsProps) {
           {...(app === null ? {} : { shown: (job: JobView) => !isDeployJob(job) })}
         />
       )}
-      {app !== null && (
+      {removal !== null && (
         <AppLifecycle
           card={card}
-          app={app}
+          kind={removal}
           source={source}
           onDone={() => {
             onRemoved(card.id);
@@ -191,33 +238,31 @@ function Problems({ rows }: { readonly rows: readonly CfObject[] }) {
 
 interface AppLifecycleProps {
   readonly card: Card;
-  readonly app: AppKind;
+  readonly kind: RemovalKind;
   readonly source: AppOpsSource;
   readonly onDone: () => void;
 }
 
-function AppLifecycle({ card, app, source, onDone }: AppLifecycleProps) {
+function AppLifecycle({ card, kind, source, onDone }: AppLifecycleProps) {
   const [confirm, setConfirm] = useState(false);
-  const [volumes, setVolumes] = useState(false);
+  const [data, setData] = useState(false);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const title = cardFace(card).title;
-  const what = WHAT[app];
+  const what = WHAT[kind];
 
   const run = async () => {
     setConfirm(false);
     setBusy(true);
-    const request =
-      app === "compose" ? () => source.remove(card.id, volumes) : () => source.teardown(card.id);
     try {
-      const result = await request();
-      setOutcome(outcomeOf(result, what.done));
+      const result = await removeApp(source, card.id, kind, data);
+      setOutcome(outcomeOf(result, kind === "compose" && !data ? KEPT_DATA : what.done));
       if (result.ok) onDone();
     } catch (error) {
       setOutcome({ text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });
     }
     setBusy(false);
-    setVolumes(false);
+    setData(false);
   };
 
   return (
@@ -237,35 +282,58 @@ function AppLifecycle({ card, app, source, onDone }: AppLifecycleProps) {
       )}
       <Dialog
         open={confirm}
-        onClose={() => setConfirm(false)}
-        heading={app === "compose" ? `Remove ${title}?` : `Tear down ${title}?`}
+        onClose={() => {
+          setConfirm(false);
+          setData(false);
+        }}
+        heading={kind === "worker" ? `Tear down ${title}?` : `Remove ${title}?`}
         footer={
           <>
-            <Button onClick={() => setConfirm(false)}>Cancel</Button>
-            <Button variant="danger" onClick={() => void run()}>
-              {app === "compose" ? (volumes ? "Remove app and data" : "Remove app") : "Tear down"}
+            <Button
+              onClick={() => {
+                setConfirm(false);
+                setData(false);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button variant="danger" disabled={kind === "site" && !data} onClick={() => void run()}>
+              {kind === "worker" ? "Tear down" : data ? "Remove app and data" : "Remove app"}
             </Button>
           </>
         }
       >
-        {app === "compose" ? (
-          <div className="card-ops-confirm">
+        <div className="card-ops-confirm">
+          {kind === "worker" ? (
             <p>
-              kitshn runs <code>docker compose down</code> for {title} on its machine. The card stays, so a
-              new deploy brings the app back.
+              kitshn deletes the Worker script of {title} and its KV namespaces on Cloudflare. The card stays,
+              so a new deploy brings the Worker back.
             </p>
-            <Checkbox
-              label="Also delete its volumes and data folder. This cannot be undone."
-              checked={volumes}
-              onChange={(event) => setVolumes(event.target.checked)}
-            />
-          </div>
-        ) : (
-          <p>
-            kitshn deletes the Worker script of {title} and its KV namespaces on Cloudflare. The card stays,
-            so a new deploy brings the Worker back.
-          </p>
-        )}
+          ) : kind === "compose" ? (
+            <>
+              <p>
+                kitshn removes the containers of {title}, the images that it built and its kept versions from
+                the machine. The card stays, so a new deploy brings the app back.
+              </p>
+              <p>
+                Its volumes and its data in <code>apps/{card.id}</code>, in the data folder of kitshn, stay,
+                unless you delete them here.
+              </p>
+            </>
+          ) : kind === "service" ? (
+            <p>
+              kitshn stops the process of {title} and removes its source from the machine. Its data and its
+              logs in <code>apps/{card.id}</code>, in the data folder of kitshn, stay. The card stays too, so
+              a new deploy brings the app back.
+            </p>
+          ) : (
+            <p>
+              kitshn removes the files, the earlier versions and the data of {title} from the machine. The
+              card stays, so a new deploy brings the files back, but not the data.
+            </p>
+          )}
+          <DataChoice kind={kind} checked={data} onChange={setData} />
+        </div>
       </Dialog>
     </section>
   );
@@ -275,8 +343,14 @@ export interface AppDeleteDialogProps {
   readonly card: Card;
   /** Null: a later version of kitshn put something here that this one does not know. */
   readonly app: AppKind | null;
+  /** The name of the machine that the app is on. */
+  readonly machine: string;
+  readonly source: AppOpsSource;
+  /** Whether this person may remove the app and delete the card. Else the dialog only deletes the card. */
+  readonly mayRemove: boolean;
   readonly onOpenCard: () => void;
-  readonly onDelete: () => void;
+  /** `removed`: the app went just before. */
+  readonly onDelete: (removed: boolean) => void;
   readonly onClose: () => void;
 }
 
@@ -285,33 +359,126 @@ export interface AppDeleteDialogProps {
  * `compose.remove` and keeps the `cf-app` body after a teardown, so only a removal from this tab skips this dialog.
  * Revisit when the card body says whether its app runs.
  */
-export function AppDeleteDialog({ card, app, onOpenCard, onDelete, onClose }: AppDeleteDialogProps) {
+export function AppDeleteDialog({
+  card,
+  app,
+  machine,
+  source,
+  mayRemove,
+  onOpenCard,
+  onDelete,
+  onClose,
+}: AppDeleteDialogProps) {
+  const left = leftOnMachine(card);
+  const [data, setData] = useState(false);
+  const [outcome, setOutcome] = useState<(Outcome & { readonly waits: boolean }) | null>(null);
+  const [checking, setChecking] = useState(false);
+  /** Whoever closes the dialog before the answer keeps the card, whatever the answer is. */
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => void (closed.current = true);
+  }, []);
+  const removes = left !== null && mayRemove;
+
+  const removeBoth = async (kind: RemovalKind) => {
+    setOutcome(null);
+    // Nobody may lose the app when it is certain already that the card stays.
+    setChecking(true);
+    let stays: string | null;
+    try {
+      stays = await source.cardStays(card.id);
+    } catch (error) {
+      stays = `kitshn could not check whether the card may go. ${messageOf(error)}`;
+    }
+    setChecking(false);
+    if (closed.current) return;
+    if (stays !== null)
+      return setOutcome({ text: `Nothing was removed. ${stays}`, askId: null, waits: false });
+    try {
+      const result = await removeApp(source, card.id, kind, data);
+      if (closed.current) return;
+      if (result.ok) return onDelete(true);
+      const { text, askId } = outcomeOf(result, "");
+      const waits = "identityRequest" in result && result.identityRequest === true;
+      setOutcome({
+        text: `The card stays. ${text}${waits ? " Delete the card once the app is gone." : ""}`,
+        askId,
+        waits,
+      });
+    } catch (error) {
+      // A login that somebody left stopped the call before it ran.
+      const ran = !(error instanceof OpTransportError && error.status === 401);
+      if (!closed.current)
+        setOutcome({
+          text: `The card stays. ${ran ? "No answer came, so the app can be gone or not. You can do it again. " : ""}${messageOf(error)}`,
+          askId: null,
+          waits: false,
+        });
+    }
+  };
+
   return (
     <Dialog
       open
+      // The card goes after the app, so this dialog says by itself how that goes on.
+      goesOn
+      busy={checking}
+      lateLoss="If you close this, the card stays."
       onClose={onClose}
       heading={`Delete ${cardFace(card).title}?`}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button onClick={onOpenCard}>Open card</Button>
-          <Button variant="danger" onClick={onDelete}>
-            Delete card anyway
+          {left === null && <Button onClick={onOpenCard}>Open card</Button>}
+          <Button variant={removes ? "default" : "danger"} onClick={() => onDelete(false)}>
+            {left === null ? "Delete card anyway" : "Delete only the card"}
           </Button>
+          {removes && outcome?.waits !== true && (
+            <Button
+              variant="danger"
+              disabled={left.driver === "site" && !data}
+              onClick={() => void removeBoth(left.driver)}
+            >
+              {data ? "Remove app and data, delete card" : "Remove app and delete card"}
+            </Button>
+          )}
         </>
       }
     >
-      <div className="panel-note" role="alert">
-        <p>
-          {app === null ? (
-            "kitshn does not know what runs here, so it cannot stop it."
-          ) : (
+      <div className="card-ops-confirm">
+        <div className="panel-note" role="alert">
+          {left !== null ? (
             <>
-              Deleting the card does not stop the app: {WHAT[app].stays}. Use {WHAT[app].action} in the card
-              first, unless you already did.
+              <p>
+                Deleting only the card removes nothing on <b>{machine}</b>. {left.stays} Its folder there is{" "}
+                <code>{left.folder}</code>, in the data folder of kitshn.
+              </p>
+              {removes ? (
+                <p>
+                  Or remove the app first.{" "}
+                  {left.driver === "service" && "Its data and its logs stay in that folder even then. "}
+                  Undo in History can bring back the card, but not an app that you removed.
+                </p>
+              ) : (
+                <p>Undo in History can bring back the card. Whoever controls it can remove the app.</p>
+              )}
             </>
+          ) : (
+            <p>
+              {app === "worker"
+                ? "Deleting the card does not stop the app: its Worker script keeps running on Cloudflare. Use Tear down Worker in the card first, unless you already did."
+                : "kitshn does not know what runs here, so it cannot stop it."}
+            </p>
           )}
-        </p>
+        </div>
+        {removes && <DataChoice kind={left.driver} checked={data} onChange={setData} />}
+        {outcome !== null && (
+          <p className="panel-note" role="status">
+            <span>{outcome.text}</span>
+            {outcome.askId !== null && <AskLink askId={outcome.askId} />}
+          </p>
+        )}
       </div>
     </Dialog>
   );

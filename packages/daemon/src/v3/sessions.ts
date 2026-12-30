@@ -1236,6 +1236,7 @@ export function execPort(
       }
       return waitFor((sink) => jobs.start(jobId, process, sink), wait);
     },
+    known: (jobIds) => jobIds.filter((jobId) => jobs.knows(jobId)),
     async stop(jobId, signal) {
       if (jobs.get(jobId) !== null) return jobs.stop(jobId, signal);
       // A Session with no process ends when its Job stops.

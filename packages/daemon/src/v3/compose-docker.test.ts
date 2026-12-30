@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { appSocketFolder } from "./apphost.ts";
 import { HELPER_IMAGE, markerIssues } from "./backup.ts";
+import { BuildCacheKeeper } from "./build-cache.ts";
 import { PluginHost } from "./plugin.ts";
 import { composePlugin } from "./plugins/compose.ts";
 import { activeProjectOf, readRecord, recoverReleases, stopProxy } from "./plugins/compose-release.ts";
@@ -126,6 +127,42 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     await expect(deploy("kitshn-test-old", "image: kitshn-test-maker-web")).rejects.toThrow(
       "image:kitshn-test-maker-web",
     );
+  }, 120_000);
+
+  it("removes build cache until the size fits that the card says, and nothing that an image uses", async () => {
+    // 629 MB each.
+    const names = ["one", "two", "three"].map((name) => `kitshn-test-cache:${name}`);
+    for (const name of names)
+      await sh(
+        `printf 'FROM ${IMAGE}\\nRUN ["/busybox", "dd", "if=/dev/zero", "of=/${name}", "bs=1M", "count=600"]\\n' | ` +
+          `docker build -q -t ${name} -`,
+      );
+    const clean = async (set: 1 | null) => {
+      const keeper = new BuildCacheKeeper({
+        data: tempFolder(),
+        // The clean-up belongs to Docker itself, whatever builder somebody chose.
+        runner: {
+          ...bunRunner,
+          stream: (argv, onChunk, signal) =>
+            bunRunner.stream(argv, onChunk, signal, { env: { BUILDX_BUILDER: "kitshn-test-none" } }),
+        },
+        log: () => {},
+        set: () => set,
+        onChanged: () => {},
+      });
+      await keeper.clean();
+      return keeper.report();
+    };
+    // The Docker of the runner is one of the whole computer.
+    expect(await clean(null)).toEqual({ docker: "shared" });
+    expect((await clean(1))!.last!.freed).toBeLessThan(600_000_000);
+    await sh(`docker image rm ${names.join(" ")}`);
+    const report = await clean(1);
+    expect(report).toEqual({ docker: "shared", last: { at: expect.any(Number), freed: expect.any(Number) } });
+    // Two went, and the third fits.
+    expect(report!.last!.freed).toBeGreaterThan(1_200_000_000);
+    expect(report!.last!.freed).toBeLessThan(1_800_000_000);
+    expect((await clean(1))!.last!.freed).toBe(0);
   }, 120_000);
 
   it("a paused app that a lost marker of a backup leaves is found and woken as Health says", async () => {

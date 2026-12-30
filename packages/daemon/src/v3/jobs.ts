@@ -361,6 +361,11 @@ export class Jobs {
     return this.#running.get(jobId) ?? null;
   }
 
+  /** Whether this Job came to this machine. Its folder is there before anything of it starts (`#newFolder`). */
+  knows(jobId: JobId): boolean {
+    return this.#running.has(jobId) || this.#unsaved.has(jobId) || existsSync(this.folder(jobId));
+  }
+
   /** Whether a running Job started in `folder`. Yes too while one runs that does not say where. */
   uses(folder: string): boolean {
     const cwdOf = (job: JobHandle) => readJson<ShimInfo>(join(job.folder, JOB_FILES.info))?.cwd;

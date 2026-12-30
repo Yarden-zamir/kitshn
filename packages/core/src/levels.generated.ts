@@ -116,6 +116,7 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "oauth.set": "control",
   "organize.createRoomAndMove": "control",
   "pause.set": "control",
+  "place.set_build_cache": "control",
   "place.set_ingress": "control",
   "place.set_local_network": "control",
   "place.set_mesh": "control",
