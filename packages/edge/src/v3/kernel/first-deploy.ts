@@ -3,6 +3,7 @@
 // changed an earlier request for the same app and that answer no longer counts: a caller with lasting access would
 // otherwise deploy the suggestion that the approver changed (#721).
 import {
+  askedMember,
   asTarget,
   callerLeaves,
   canonicalJson,
@@ -149,7 +150,7 @@ export function approverAgain(
   const leaves = callerLeaves(graph, memberId);
   const named = requirements.flatMap((need) =>
     effectiveAudience(graph, asTarget(need), now).grants.flatMap((grant) =>
-      grant.asks !== null && leaves.has(grant.leafId) && covers(grant, need, passkey) ? [grant.asks] : [],
+      leaves.has(grant.leafId) && covers(grant, need, passkey) ? (askedMember(grant.asks) ?? []) : [],
     ),
   );
   const calls = machines ? machines.map((machine) => [...requirements, machine]) : [requirements];
@@ -281,7 +282,7 @@ function namedApprovers(
     if (asking.length === 0) return [];
     return [
       asking.flatMap((grant) =>
-        grant.asks === null || combinedRequirements(graph, grant.source.wireId) ? [] : [grant.asks],
+        combinedRequirements(graph, grant.source.wireId) ? [] : (askedMember(grant.asks) ?? []),
       ),
     ];
   });

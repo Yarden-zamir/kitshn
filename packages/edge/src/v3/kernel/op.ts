@@ -140,6 +140,7 @@ import {
   keyMetas,
   PAUSE_MODES,
   EVERY_OP,
+  askedMember,
   asTarget,
   callerLeaves,
   canUsePasskey,
@@ -159,6 +160,7 @@ import {
   evaluateWireSet,
   GUEST_MESSAGE,
   isGuest,
+  isView,
   getCard,
   getRoom,
   isOpName,
@@ -4419,8 +4421,15 @@ export function refusal(
     ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
   );
   const missing = verdict.missing.map(({ requirement }) => requirement);
+  const asksPage = verdict.missing.every(({ atPage }) => atPage !== undefined)
+    ? refusalSentence({
+        reason: verdict.missing.some(({ atPage }) => atPage === "none") ? "no-page" : "page-cannot",
+      })
+    : null;
   const limit =
-    limitedShare(sql, graph, viewer, missing, now, name, share) ?? passkeyShare(graph, viewer, missing, now);
+    asksPage ??
+    limitedShare(sql, graph, viewer, missing, now, name, share) ??
+    passkeyShare(graph, viewer, missing, now);
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
 }
 
@@ -7021,8 +7030,10 @@ function creatorEffects(
   now: number,
 ): AskLine[] {
   const lines: AskLine[] = [];
-  if (extra !== null && extra.asks !== null) {
-    const approver = showValue(nameOf(graph, extra.asks));
+  // A new Room is never made on a page alone, so its creator asks a Member.
+  const asks = extra && askedMember(extra.asks);
+  if (extra !== null && asks !== null) {
+    const approver = showValue(nameOf(graph, asks));
     const self = !extra.requirements?.some((row) => row.kind === "approval" && !row.self);
     const end = extra.endsAt === null ? ", permanently" : ` until ${new Date(extra.endsAt).toISOString()}`;
     lines.push(
@@ -7030,7 +7041,7 @@ function creatorEffects(
         `The creator can ask to do anything in the new Room${end}. Each request needs ${extra.needsPasskey ? "a passkey and " : ""}an approval from ${approverText(approver, self)}.`,
       ),
     );
-    if (!answersEveryOp(graph, caller, extra.asks, self, now))
+    if (!answersEveryOp(graph, caller, asks, self, now))
       lines.push(
         line.change(
           `${approver} does not control the new Room and can approve only what their own access allows. An owner can change this on the map.`,
@@ -7555,6 +7566,8 @@ function memberSet(
       "refused",
       "A proxy token Member cannot be edited here: revoke it with proxy.revoke_token and issue a new one.",
     );
+  if (isView(existing))
+    throw invalid("A view is neither a person nor a login, so member.set does not change it.");
   if (existing !== undefined && existing.kind !== input.kind)
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const guest = input.kind === "leaf" && isGuest(existing) && input.guest !== false;
@@ -7572,6 +7585,8 @@ function memberSet(
       : input.kind === "identity"
         ? { kind: "identity", id: memberId, name: input.name, leafIds: input.leafIds }
         : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
+  const view = childrenOf(next).find((id) => isView(graph.members.get(id)));
+  if (view !== undefined) throw invalid(`${publicName(graph, view)} is a view, so it joins no group.`);
   if (next.kind === "identity") checkIdentityLeaves(graph, next);
   const visitor = childrenOf(next)
     .map((id) => graph.members.get(id))

@@ -344,7 +344,7 @@ describe("applyCall and K-105", () => {
     const owner = base.graph.wires.find((wire) => wire.id === "w-owner")!;
     const changed = applyCall(
       base,
-      { name: "wire.set", input: { ...owner, wireId: owner.id, level: "use" } },
+      { name: "wire.set", input: { ...owner, asks: null, wireId: owner.id, level: "use" } },
       "x",
     );
     expect(changed.graph.wires.filter((wire) => wire.id === owner.id)).toEqual([{ ...owner, level: "use" }]);
@@ -357,7 +357,7 @@ describe("applyCall and K-105", () => {
     expect(
       k105Refusal(
         snapshot(),
-        { name: "wire.set", input: { ...timed, wireId: timed.id, endsAt: NOW + 60_000 } },
+        { name: "wire.set", input: { ...timed, asks: null, wireId: timed.id, endsAt: NOW + 60_000 } },
         NOW,
       ),
     ).toMatch(/K-105/);

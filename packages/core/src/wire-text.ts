@@ -1,6 +1,6 @@
 // The words for a Wire's requirements and operations. The sharing editor and the kernel's review both use them, so a
 // person reads the same sentence in both.
-import { EVENTS_RUN, type Member, type MemberId, type Wire } from "./model.ts";
+import { AT_PAGE, EVENTS_RUN, type Asks, type Member, type MemberId, type Wire } from "./model.ts";
 import { opWords } from "./op-words.ts";
 import {
   ACCESS_WINDOW_MS,
@@ -40,7 +40,7 @@ const collisions = new WeakMap<Members, ReadonlySet<string>>();
 /** The name of a member, with its id when two members share the name. An unknown member keeps its id. */
 export function distinctName(graph: Members, id: string) {
   const member = graph.members.get(id as MemberId);
-  if (!member) return isUnseenApprover(id) ? UNSEEN_PERSON : id;
+  if (!member) return isUnseenApprover(id) ? UNSEEN_PERSON : id === AT_PAGE ? AT_PAGE_NAME : id;
   let duplicates = collisions.get(graph);
   if (!duplicates) {
     duplicates = duplicateNames(graph.members.values());
@@ -93,6 +93,10 @@ export function approverList(ids: readonly MemberId[], name: (id: MemberId) => s
     more === 0 ? [] : [`${more === 1 ? "one" : more} ${seen.length > 0 ? "more" : "whom you do not see"}`];
   return new Intl.ListFormat("en", { type: "conjunction" }).format([...seen.map(name), ...rest]);
 }
+export const AT_PAGE_NAME = "the person at the page";
+/** Whom a Wire asks, by name. */
+export const askedName = (asks: Exclude<Asks, null>, name: (id: MemberId) => string): string =>
+  asks === AT_PAGE ? AT_PAGE_NAME : name(asks);
 /** Who approves, in the same words wherever a share shows it. */
 export const approverText = (name: string, self: boolean | undefined) =>
   name + (self === false ? ", never for their own request" : "");
@@ -110,6 +114,8 @@ export function describeRequirements(
         switch (row.kind) {
           case "approval":
             return "Approval by " + approverText(name(row.memberId), row.self);
+          case "page":
+            return "Asks " + AT_PAGE_NAME;
           case "verification": {
             const age = row.maxAgeMs ?? defaultAgeMs;
             const unavailable = (id: string) =>

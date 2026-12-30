@@ -1003,6 +1003,14 @@ export const ADDITIONS: readonly Addition[] = [
     WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
+  // A view is nobody (`access/view`): it joins no set and no account, and nothing turns into one or back.
+  `CREATE TRIGGER IF NOT EXISTS member_edges_no_view BEFORE INSERT ON member_edges
+    WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'view'
+    BEGIN ${fail("a view joins no set or identity")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS members_no_view_conversion BEFORE UPDATE OF verifier, external_id ON members
+    WHEN (OLD.verifier = 'view' OR NEW.verifier = 'view')
+      AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
+    BEGIN ${fail("a view cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
   // Accounts left kitshn (#909). The table no longer takes the capability, as in a new kitshn, and its rows go. An older
   // kitshn that comes back widens the table again by itself.

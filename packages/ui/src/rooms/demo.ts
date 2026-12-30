@@ -2,6 +2,7 @@
 // `applyCall` and K-105 check as the optimistic UI.
 import { capabilityCard, type CardSpec } from "./capability-card.ts";
 import {
+  askedMember,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   KERNEL_SETS,
@@ -634,10 +635,10 @@ function demoDeleteRefusal(snapshot: RoomsSnapshot, call: Call): string | null {
     // As the kernel: a Wire whose approver set loses its last leaf would ask nobody.
     const before = buildGraph(graph);
     const after = buildGraph(applyCall(snapshot, call, "probe").graph);
-    const orphaned = [...after.wires.values()].filter(
-      (wire) =>
-        wire.asks !== null && leavesOf(before, wire.asks).size > 0 && leavesOf(after, wire.asks).size === 0,
-    );
+    const orphaned = [...after.wires.values()].filter((wire) => {
+      const asks = askedMember(wire.asks);
+      return asks !== null && leavesOf(before, asks).size > 0 && leavesOf(after, asks).size === 0;
+    });
     if (orphaned.length > 0)
       return `Without ${member.name}, nobody approves the Wires ${orphaned.map((wire) => wire.id).join(", ")}. Change their approver first.`;
   }

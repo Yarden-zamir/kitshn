@@ -1,6 +1,7 @@
 // After kitshn came back from a copy (`ReturnedCopy` of the core): the calls, what is left to do, and how to take
 // somebody out while everything else is still closed.
 import {
+  askedMember,
   KITSHN_ROOM_ID,
   checkK105,
   effectiveAudience,
@@ -124,9 +125,10 @@ export function takeOut(
         { name: member.verifier === "token" ? "device.revoke" : "member.delete", input: { memberId } },
       ]);
   }
-  const approves = [...graph.wires.values()].some(
-    ({ asks }) => asks === memberId || (asks !== null && graph.leavesOf.get(asks)?.has(memberId) === true),
-  );
+  const approves = [...graph.wires.values()].some(({ asks: whom }) => {
+    const asks = askedMember(whom);
+    return asks === memberId || (asks !== null && graph.leavesOf.get(asks)?.has(memberId) === true);
+  });
   const control = (each: Graph) =>
     effectiveAudience(each, roomTarget(KITSHN_ROOM_ID), now).grants.filter(hasFullControl);
   const before = control(graph);

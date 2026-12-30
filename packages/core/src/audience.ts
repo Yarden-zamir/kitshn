@@ -9,6 +9,7 @@ import {
   getLeaf,
   isRestrictedVerifier,
   leavesOf,
+  type Asks,
   type Graph,
   type Level,
   type MemberId,
@@ -26,7 +27,7 @@ export interface Grant {
   readonly level: Level;
   readonly ops: readonly string[] | null;
   readonly needsPasskey: boolean;
-  readonly asks: MemberId | null;
+  readonly asks: Asks;
   readonly self?: false;
   readonly endsAt: number | null;
   readonly source: { readonly wireId: WireId; readonly who: MemberId; readonly on: Target };

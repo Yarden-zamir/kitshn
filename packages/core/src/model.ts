@@ -13,6 +13,9 @@ export {
   higherLevel,
   isRestrictedVerifier,
   isStandardVerifier,
+  joinsNoSet,
+  CALLER_VERIFIERS,
+  type CallerVerifier,
   type Level,
   type RestrictedVerifier,
   type StandardVerifier,
@@ -188,6 +191,23 @@ export type Target =
   | { readonly targetKind: "room"; readonly targetId: RoomId }
   | { readonly targetKind: "card"; readonly targetId: CardId };
 
+/**
+ * The approver of a Wire that is no Member: the person at the page where the call runs, or that it reaches. Their yes
+ * counts for this page and this one change (`PageOfCall`). No Member id starts with `:`, and the type keeps the two
+ * apart, so nothing looks it up, counts it as an approver of others or names it by accident.
+ */
+export const AT_PAGE = ":page";
+/** Whom a Wire asks first. null: nobody. */
+export type Asks = MemberId | typeof AT_PAGE | null;
+/** The Member that a Wire asks, or null: it asks nobody, or the person at the page. */
+export const askedMember = (asks: Asks): MemberId | null => (asks === AT_PAGE ? null : asks);
+
+/**
+ * What a client sends as `asks` when it writes a Wire like this one again. No operation writes `AT_PAGE` yet, so kitshn
+ * refuses it. Without it the new Wire would ask nobody, and give more than this one.
+ */
+export const sentAsks = (asks: Asks) => asks as MemberId | null;
+
 export type Wire = Target & {
   readonly id: WireId;
   readonly who: MemberId;
@@ -195,8 +215,8 @@ export type Wire = Target & {
   /** null: the full level. A list: only these namespaced ops. */
   readonly ops: readonly string[] | null;
   readonly needsPasskey: boolean;
-  /** null: run at once. A Member: ask this Member first. */
-  readonly asks: MemberId | null;
+  /** null: run at once. A Member: ask this Member first. `AT_PAGE`: ask the person at the page first. */
+  readonly asks: Asks;
   /** false: the person who asks may not give the approval of `asks` themselves. Without it, they may. */
   readonly self?: false;
   /** Epoch ms. null: permanent. */
@@ -210,11 +230,14 @@ export type Wire = Target & {
  */
 export const EVERYONE_MEMBER_ID = "everyone" as MemberId;
 
-/** A restricted verifier (`proxy_token`) has no ordinary caller authority, including public grants. */
+/**
+ * The leaves whose Wires count for this caller. A restricted verifier (`proxy_token`) has no ordinary caller authority,
+ * including public grants. A view has only its own: what everybody holds makes no view stronger.
+ */
 export function callerLeaves(graph: Graph, caller: MemberId): ReadonlySet<MemberId> {
   const member = graph.members.get(caller);
   if (member?.kind !== "leaf" || isRestrictedVerifier(member.verifier)) return new Set();
-  return new Set([caller, EVERYONE_MEMBER_ID]);
+  return new Set(isView(member) ? [caller] : [caller, EVERYONE_MEMBER_ID]);
 }
 
 /** The email of a person, as an Access login proves it. */
@@ -233,6 +256,9 @@ export type LeafMember = {
   /** A person whom sharing created (guest.ts): in no set and no identity, and gone with its last Wire. */
   readonly guest?: true;
 };
+/** Whether this Member is a view of kitshn (`access/view`). */
+export const isView = (member: Member | undefined): boolean =>
+  member?.kind === "leaf" && member.verifier === "view";
 /**
  * One person or account behind several leaves, such as an email and the tokens of their phones. A Wire to it reaches
  * each of its leaves, and `principalOf` names it for any of them.

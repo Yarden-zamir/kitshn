@@ -5,6 +5,7 @@ import { compileAccess, daemonGrants } from "./compile.ts";
 import { checkK105 } from "./k105.ts";
 import { buildGraph } from "./build.ts";
 import {
+  AT_PAGE,
   EVERYONE_MEMBER_ID,
   LEVELS,
   KITSHN_ROOM_ID,
@@ -22,6 +23,7 @@ import {
 import { isPlaceCard } from "./card.ts";
 import { evaluateRule, type Requirement } from "./rule.ts";
 import { RANDOM_NOW, RANDOM_OPS, randomGraph } from "./testkit.ts";
+import { evaluateViewRule } from "./view-rule.ts";
 
 const SEEDS = 250;
 const NEVER = Number.MAX_SAFE_INTEGER;
@@ -61,7 +63,7 @@ function oracle(input: GraphInput) {
   const isPerson = (leaf: MemberId) => verifierOf(leaf) === "person";
   /**
    * A Wire reaches a caller through its own leaf, or through `everyone` unless `ownOnly`. Only a person proves a
-   * passkey, and `everyone` is no person.
+   * passkey, and `everyone` is no person. What everybody holds makes no view stronger.
    */
   const covering = (leaf: MemberId, need: Requirement, passkey: boolean, now: number, ownOnly: boolean) =>
     input.wires.filter(
@@ -69,7 +71,10 @@ function oracle(input: GraphInput) {
         chain(need).includes(`${w.targetKind}:${w.targetId}`) &&
         (w.endsAt === null || now < w.endsAt) &&
         ((leaves(w.who).includes(leaf) && (!w.needsPasskey || (passkey && isPerson(leaf)))) ||
-          (!ownOnly && leaves(w.who).includes(EVERYONE_MEMBER_ID) && !w.needsPasskey)) &&
+          (!ownOnly &&
+            verifierOf(leaf) !== "view" &&
+            leaves(w.who).includes(EVERYONE_MEMBER_ID) &&
+            !w.needsPasskey)) &&
         atLeast(w.level, need.level) &&
         (need.op === null ? w.ops === null : w.ops === null || w.ops.some((p) => patternCovers(p, need.op))),
     );
@@ -88,14 +93,49 @@ function oracle(input: GraphInput) {
     return wires.some(
       (w) =>
         w.asks !== null &&
+        w.asks !== AT_PAGE &&
         leaves(w.asks).some((id) =>
           personOf(id) === personOf(leaf)
             ? w.self !== false && isPerson(id)
-            : !isRestrictedVerifier(verifierOf(id)) && verifierOf(id) !== "oauth",
+            : !["proxy_token", "oauth", "view"].includes(verifierOf(id)!),
         ),
     )
       ? "ask"
       : "refuse";
+  };
+  type Asked = { readonly page: boolean; readonly member: boolean };
+  /** `access/view`: what a call asks for with this person at the page, who said yes or did not yet. null: refused. */
+  const pageVerdict = (
+    leaf: MemberId,
+    need: Requirement,
+    passkey: boolean,
+    now: number,
+    person: MemberId,
+    said: boolean,
+  ): Asked | null => {
+    if (isRestrictedVerifier(verifierOf(leaf))) return null;
+    const isView = verifierOf(leaf) === "view";
+    const wires = covering(leaf, need, passkey && !isView, now, false);
+    if (wires.some((w) => w.asks === null)) return { page: false, member: false };
+    if (wires.some((w) => w.asks === AT_PAGE) && isPerson(person)) {
+      const theirs =
+        leaf === person
+          ? { page: true, member: false }
+          : pageVerdict(person, need, passkey, now, person, said);
+      if (theirs !== null) return { page: !said, member: theirs.member };
+    }
+    const asker = isView ? person : leaf;
+    const answered = wires.some(
+      (w) =>
+        w.asks !== null &&
+        w.asks !== AT_PAGE &&
+        leaves(w.asks).some((id) =>
+          personOf(id) === personOf(asker)
+            ? w.self !== false && isPerson(id)
+            : !["proxy_token", "oauth", "view"].includes(verifierOf(id)!),
+        ),
+    );
+    return answered ? { page: false, member: true } : null;
   };
   const inPrivate = (target: Target) =>
     target.targetKind === "room"
@@ -114,6 +154,7 @@ function oracle(input: GraphInput) {
     /** The daemon grant tables also hold places (the direct path). */
     isDaemonReach: (leaf: MemberId) => ["person", "token", "place"].includes(verifierOf(leaf) ?? ""),
     audienceVerdict,
+    pageVerdict,
     inPrivate,
   };
 }
@@ -236,6 +277,61 @@ describe("property: every consumer of the audience agrees", () => {
     }
     expect(failures.slice(0, 10)).toEqual([]);
     // The generator must reach every outcome, or the property proves little.
+    for (const [outcome, count] of Object.entries(seen)) expect(count, outcome).toBeGreaterThan(0);
+  });
+});
+
+/** Few graphs hold a view, a yes at the page and a named approver at once. */
+const VIEW_SEEDS = 2_000;
+describe("property: a call through a view is the smaller of two", () => {
+  it(`holds on ${VIEW_SEEDS} random graphs`, { timeout: 20_000 }, () => {
+    const seen = { run: 0, atPage: 0, member: 0, both: 0, person: 0, view: 0, neither: 0 };
+    const failures: string[] = [];
+    for (let seed = 1; seed <= VIEW_SEEDS; seed++) {
+      const input = randomGraph(seed);
+      const graph = buildGraph(input);
+      const truth = oracle(input);
+      const leaves = input.members.flatMap((member) => (member.kind === "leaf" ? [member] : []));
+      const targets: Target[] = [
+        ...input.rooms.map((room) => roomTarget(room.id)),
+        ...input.cards.map((card) => cardTarget(card.id)),
+      ];
+      const people = leaves.filter(({ verifier }) => verifier === "person" || verifier === "token");
+      for (const { id: view } of leaves.filter(({ verifier }) => verifier === "view"))
+        for (const { id: caller } of people)
+          for (const target of targets)
+            for (const level of LEVELS)
+              for (const passkey of [false, true])
+                for (const said of [false, true]) {
+                  const need: Requirement = { ...target, level, op: RANDOM_OPS[0] };
+                  const page = { id: "tab", change: "one", yes: said ? { id: "tab", change: "one" } : null };
+                  const got = evaluateViewRule(
+                    graph,
+                    { caller, passkey, requirements: [need], view, page },
+                    RANDOM_NOW,
+                  );
+                  const theirs = truth.pageVerdict(caller, need, passkey, RANDOM_NOW, caller, said);
+                  const its = truth.pageVerdict(view, need, passkey, RANDOM_NOW, caller, said);
+                  const asks = { page: theirs?.page || its?.page, member: theirs?.member || its?.member };
+                  const want =
+                    theirs === null || its === null
+                      ? "refuse"
+                      : asks.page || asks.member
+                        ? `ask ${asks.page} ${asks.member}`
+                        : "run";
+                  const is =
+                    got.verdict === "ask"
+                      ? `ask ${got.atPage !== undefined} ${got.pending.length > 0}`
+                      : got.verdict;
+                  if (is !== want)
+                    failures.push(`seed ${seed} ${caller} ${view} ${level}: ${is}, want ${want}`);
+                  if (got.verdict === "refuse") seen[got.lacks === "both" ? "neither" : got.lacks]++;
+                  else if (got.verdict === "run") seen.run++;
+                  else seen[asks.page && asks.member ? "both" : asks.page ? "atPage" : "member"]++;
+                }
+    }
+    expect(failures).toEqual([]);
+    // The seeds reach each outcome, or the property would say nothing about it.
     for (const [outcome, count] of Object.entries(seen)) expect(count, outcome).toBeGreaterThan(0);
   });
 });

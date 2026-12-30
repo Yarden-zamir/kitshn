@@ -13,6 +13,7 @@ import {
   isJsonObject,
   isGoneOp,
   isStandardVerifier,
+  normalizeWireRequirements,
   principalOf,
   type JsonValue,
 } from "@kitshn/core";
@@ -578,7 +579,7 @@ export function approvedWires(sql: SqlStorage, graph: Graph) {
     ...[...graph.wires.values()].flatMap((wire) =>
       wire.asks === null || ids.has(wire.id)
         ? []
-        : [{ ...wire, approvals: [{ memberId: wire.asks, self: wire.self !== false }] }],
+        : [{ ...wire, approvals: normalizeWireRequirements(wire).filter((row) => row.kind === "approval") }],
     ),
     ...extended,
   ];

@@ -10,6 +10,7 @@ import {
   getLeaf,
   getWire,
   isRestrictedVerifier,
+  isView,
   leavesOf,
   principalOf,
   roomTarget,
@@ -47,18 +48,43 @@ export interface CallRequest {
   readonly requirements: readonly Requirement[];
   /** Who gets more by it, so nobody of them approves it. */
   readonly gains?: readonly MemberId[] | undefined;
+  /** Without it nobody is at a page, so a Wire that asks the person there gives nothing. */
+  readonly page?: PageOfCall | undefined;
 }
+
+/** The page that a call runs on, or the one that a call from outside reaches. */
+export interface PageOfCall {
+  readonly id: string;
+  /** Who is in front of it, by the login of a person. */
+  readonly person: MemberId;
+  /** Their session proved a passkey. */
+  readonly passkey: boolean;
+  /** What the call changes, as the kernel binds an approval to it. */
+  readonly change: string;
+  /** Their yes. It names its page and its change, so it counts for no other one. */
+  readonly yes: Pick<PageOfCall, "id" | "change"> | null;
+}
+
+export const saidYes = ({ id, change, yes }: PageOfCall): boolean => yes?.id === id && yes.change === change;
 
 export interface Missing {
   readonly requirement: Requirement;
   /** The active Wires that confer this level and op to someone: whom to ask for access. */
   readonly conferredBy: readonly WireId[];
+  /**
+   * A Wire of the caller asks the person at the page for this. `none`: the call has no page. `cannot`: the person there
+   * may not do it themselves, so their yes is worth nothing.
+   */
+  readonly atPage?: "none" | "cannot";
 }
 
 export type Run = { readonly verdict: "run" };
 export type Ask = {
   readonly verdict: "ask";
+  /** What a Member has to approve. Empty only where `atPage` is there. */
   readonly pending: readonly { readonly requirement: Requirement; readonly approvers: readonly MemberId[] }[];
+  /** What the person at the page has to confirm. Only a call with a `page` gets it. */
+  readonly atPage?: readonly Requirement[];
 };
 export type Refuse =
   | {
@@ -144,20 +170,36 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   // A call with no requirement would run unchecked.
   if (request.requirements.length === 0) throw new Error("A call needs at least one requirement");
   if (!callerLeaves(graph, request.caller).size) return refuseWithoutHints(request.requirements);
-  const pending: { requirement: Requirement; approvers: MemberId[] }[] = [];
+  const pending: { requirement: Requirement; approvers: readonly MemberId[] }[] = [];
+  const atPage: Requirement[] = [];
   const missing: Missing[] = [];
+  const { page } = request;
+  // Whoever uses a view is the one who asks, so a Wire of the view can keep them from approving their own request.
+  const asker = page && isView(graph.members.get(request.caller)) ? page.person : request.caller;
 
   for (const [i, asks] of askable(graph, request, now).entries()) {
     if (asks === null) continue;
     const requirement = request.requirements[i]!;
+    // The person at the page comes first: they are there, and nobody has to wait.
+    const theirs = asks.atPage && page ? confirms(graph, request, page, requirement, now) : null;
+    if (theirs) {
+      pending.push(...theirs);
+      if (page && !saidYes(page)) atPage.push(requirement);
+      continue;
+    }
     // An approver with nobody who can answer does not count.
-    const approvers = [...asks.keys()].filter((approver) =>
+    const approvers = [...asks.approvers.keys()].filter((approver) =>
       [...leavesOf(graph, approver)].some((id) =>
-        isApprover(graph, id, approver, request.caller, asks.get(approver)!, request.gains),
+        isApprover(graph, id, approver, asker, asks.approvers.get(approver)!, request.gains),
       ),
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
-    else missing.push({ requirement, conferredBy: conferringWires(graph, requirement, now) });
+    else
+      missing.push({
+        requirement,
+        conferredBy: conferringWires(graph, requirement, now),
+        ...(asks.atPage ? { atPage: page ? ("cannot" as const) : ("none" as const) } : {}),
+      });
   }
 
   if (missing.length > 0) {
@@ -165,8 +207,31 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
       !request.passkey && evaluateRule(graph, { ...request, passkey: true }, now).verdict !== "refuse";
     return { verdict: "refuse", reason: "missing", missing, passkeyHelps };
   }
-  if (pending.length > 0) return { verdict: "ask", pending };
+  if (pending.length > 0 || atPage.length > 0)
+    return { verdict: "ask", pending, ...(atPage.length > 0 ? { atPage } : {}) };
   return { verdict: "run" };
+}
+
+/**
+ * Whether the person at the page may confirm this, and what somebody else then still has to approve. They can say yes to
+ * what they may do themselves, and to no more: what asks somebody for them asks here too. That is no duty, so a guest
+ * can. null: they may not do it, so their yes is worth nothing.
+ */
+function confirms(
+  graph: Graph,
+  { caller, gains }: CallRequest,
+  page: PageOfCall,
+  requirement: Requirement,
+  now: number,
+): Ask["pending"] | null {
+  const member = graph.members.get(page.person);
+  if (member?.kind !== "leaf" || member.verifier !== "person") return null;
+  // Their own Wire asks them to confirm what they do.
+  if (caller === page.person) return [];
+  const { passkey } = page;
+  const own = { caller: page.person, passkey, requirements: [requirement], gains, page };
+  const verdict = evaluateRule(graph, own, now);
+  return verdict.verdict === "refuse" ? null : verdict.verdict === "ask" ? verdict.pending : [];
 }
 
 function conferringWires(graph: Graph, requirement: Requirement, now: number): WireId[] {
@@ -271,7 +336,7 @@ export interface AnswerRequest {
 
 /** Whether the shares that this caller asked through let them give the approval themselves. */
 export const allowsOwnRequest = (graph: Graph, ask: AnswerRequest["ask"], now: number): boolean =>
-  askable(graph, ask, now).every((asks) => asks?.get(ask.approverId) !== false);
+  askable(graph, ask, now).every((asks) => asks?.approvers.get(ask.approverId) !== false);
 
 /** Whether this leaf may give the approval, before its own access counts. Who may not can still deny. */
 export const mayApprove = (

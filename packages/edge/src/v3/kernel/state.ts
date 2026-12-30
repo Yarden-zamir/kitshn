@@ -8,6 +8,7 @@ import {
   type CardHealth,
   type CardIssue,
   type SiteReleaseState,
+  askedMember,
   callerLeaves,
   childrenOf,
   cardTarget,
@@ -206,7 +207,8 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
   const memberIds = new Set<MemberId>([viewer]);
   for (const wire of wires) {
     memberIds.add(wire.who);
-    if (wire.asks !== null) memberIds.add(wire.asks);
+    const asked = askedMember(wire.asks);
+    if (asked !== null) memberIds.add(asked);
   }
   if (grantsAccess) memberIds.add(KERNEL_SETS.signedIn.id as MemberId);
   return {

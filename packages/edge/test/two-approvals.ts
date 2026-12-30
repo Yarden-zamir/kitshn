@@ -8,7 +8,7 @@ import {
   KITSHN_ROOM_ID,
   type MemberId,
   type RequestView,
-  type Verifier,
+  type CallerVerifier,
   type WireRequirement,
   exportSessionJwk,
   jwkThumbprint,
@@ -1001,7 +1001,7 @@ export const run = ["npm", "run", "x"];
 export const command = { title: "X", level: "control", run };
 
 /** Each kind of caller, and what becomes of its detached command. A kind without an entry does not compile. */
-export type Kind = Verifier | "site button";
+export type Kind = CallerVerifier | "site button";
 
 export const REPO = {
   verifier: "repo",

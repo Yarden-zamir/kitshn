@@ -301,6 +301,21 @@ const REASONS = {
       "Ask an owner to share this." +
       (inMap ? " In the map you can share it with somebody whom you see there." : ""),
   })),
+  "no-page": says(
+    "Your share asks the person at the page first, and this call has no page.",
+    "Do it on a page of kitshn, or ask somebody with control for a share that asks a Member, who can answer later.",
+  ),
+  "page-cannot": says(
+    "Your share asks the person at the page first, and they may not do this themselves.",
+    "Ask somebody with control for it.",
+  ),
+  "page-not-yet": says("A share can't ask the person at the page yet.", "Choose a Member who approves."),
+  "view-cannot": says(
+    "You may do this, but this view may not.",
+    "Somebody with control can share it with the view.",
+  ),
+  "only-view-can": says("This view may do this, but you may not.", "Ask somebody with control for it."),
+  "neither-can": says("Neither you nor this view may do this.", "Ask somebody with control for it."),
   "no-access": says("You don't have the access that this needs.", "Ask somebody with control for it."),
   "needs-control": says("You need control here to share it.", "Ask somebody with control to share it."),
   "more-than-you-hold": says(

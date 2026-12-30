@@ -45,6 +45,7 @@ import {
   decides,
   details,
   said,
+  AT_PAGE,
 } from "@kitshn/core";
 import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
@@ -489,9 +490,14 @@ export function readStateSummary(
 const WireSet = kernelOps["wire.set"].input;
 const WireDelete = kernelOps["wire.delete"].input;
 const [roomWire, cardWire] = WireSet.members;
+// A Wire that is there can ask the person at the page, although `wire.set` writes none.
+const stored = {
+  id: WireDelete.fields.wireId,
+  asks: Schema.Union([Schema.Literal(AT_PAGE), roomWire.fields.asks]),
+};
 const WireRecord = Schema.Union([
-  Schema.Struct({ id: WireDelete.fields.wireId, ...Struct.omit(roomWire.fields, ["wireId"]) }),
-  Schema.Struct({ id: WireDelete.fields.wireId, ...Struct.omit(cardWire.fields, ["wireId"]) }),
+  Schema.Struct({ ...Struct.omit(roomWire.fields, ["wireId"]), ...stored }),
+  Schema.Struct({ ...Struct.omit(cardWire.fields, ["wireId"]), ...stored }),
 ]);
 const RoomIdSchema = kernelOps["room.delete"].input.fields.roomId;
 const AccessInput = Schema.Union([

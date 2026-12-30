@@ -236,6 +236,7 @@ export const PolicyFields = {
           memberId: Schema.String,
           self: Schema.Boolean,
         }),
+        Schema.Struct({ kind: Schema.Literal("page") }),
         Schema.Struct({
           kind: Schema.Literal("verification"),
           methods: Schema.Array(Schema.String),

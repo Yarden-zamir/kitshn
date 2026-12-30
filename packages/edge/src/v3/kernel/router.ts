@@ -1,6 +1,6 @@
 // The Worker side of the kernel: it verifies the caller, applies the passkey route (K-1723), and forwards the
 // request to the one Durable Object with the verified identity in a header that it alone sets.
-import { EVERYONE_MEMBER_ID, VERIFIERS, type OpError, type Verifier } from "@kitshn/core";
+import { CALLER_VERIFIERS, EVERYONE_MEMBER_ID, type CallerVerifier, type OpError } from "@kitshn/core";
 import { Schema } from "effect";
 import { cfAccessPlugin, type CfAccessConfig } from "../plugins/cf-access.ts";
 import type { IdentityVerifier, VerifiedIdentity } from "../plugins/contract.ts";
@@ -45,7 +45,7 @@ export const PUBLIC_OP_PREFIX = "/public/op/";
 
 /** What an identity verifier proved (plugin capability 8). */
 export interface Identity {
-  readonly verifier: Verifier;
+  readonly verifier: CallerVerifier;
   readonly externalId: string;
   /** The session came through the passkey Access app. Only `/op/passkey/*` turns it into `passkey: true`. */
   readonly passkeyApp: boolean;
@@ -87,7 +87,8 @@ export function createV3Verifier(config: V3VerifierConfig): Verify {
 
 /** The identity that the Durable Object trusts: the Worker is the only way in. */
 export const ForwardedCaller = Schema.Struct({
-  verifier: Schema.Literals(VERIFIERS),
+  // Never `view`: nobody signs in as one.
+  verifier: Schema.Literals(CALLER_VERIFIERS),
   externalId: Schema.String,
   passkey: Schema.Boolean,
   /** A pull request run (section 2.4): plugin ops get it in their caller and apply their preview rules. */

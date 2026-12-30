@@ -173,6 +173,10 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         });
         approvals.push(row);
         break;
+      case "page":
+        // Nothing runs on a page with a view yet, so nobody could ever say yes.
+        allow(false, { reason: "page-not-yet" });
+        break;
       case "signed-check":
         allow(
           row.issuers.every((id) =>
@@ -245,6 +249,7 @@ function routes(
 /** Why a share opens no website, port or Site: those check a login, and never a requirement like this. */
 const NO_ADDRESS = {
   approval: "a website cannot wait for approvals",
+  page: "a website cannot ask on a page of kitshn",
   "signed-check": "a website cannot read a signed check",
   "access-excluded": "a website knows no other passkey than the one at Cloudflare",
   freshness: "a website cannot ask for a passkey more than once a day",

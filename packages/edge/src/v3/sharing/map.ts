@@ -11,6 +11,7 @@ import {
   type Graph,
   INITIAL_VERIFICATION_AGE_MS,
   externalProjection,
+  firstAsked,
   normalizeWireRequirements,
   unseenApprover,
   type MemberId,
@@ -55,7 +56,7 @@ export function reviewGraphs(input: ReturnType<typeof policyInput>, defaultAgeMs
     const { requirements: _, ...scope } = wire;
     return {
       ...scope,
-      asks: rows.find((r) => r.kind === "approval")?.memberId ?? null,
+      asks: firstAsked(rows),
       needsPasskey: rows.some((r) => r.kind === "verification"),
     };
   });
