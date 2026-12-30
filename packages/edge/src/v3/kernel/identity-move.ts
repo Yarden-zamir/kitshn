@@ -10,6 +10,7 @@ import { deleteMeta, getMeta, putMeta } from "../db/store.ts";
 import { awaitsResume } from "./closed.ts";
 import { loadGraph } from "./graph.ts";
 import {
+  approverBlockers,
   identitySwitchedOn,
   identitySwitchState,
   moveBlockers,
@@ -121,7 +122,10 @@ export function moveWaits(
 ): { readonly text: string; readonly stops: boolean } | null {
   const move = moveDue(sql) === null ? null : read(sql);
   if (move === null || "never" in move) return null;
-  if (move.missing) {
+  // Read anew: an owner knows it before the day is over, and it goes once they changed the share.
+  const [approvers] = approverBlockers(sql, now);
+  if (approvers) return { text: approvers.message, stops: true };
+  if (move.missing && move.missing.code !== "approvers") {
     const { code, message, since } = move.missing;
     return code === "passkey-policy-unknown" && now - since < SILENT_MS
       ? null

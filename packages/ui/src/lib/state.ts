@@ -13,6 +13,7 @@ import {
   type CardAlerts,
   type CardId,
   type OpenLook,
+  type OwnerNo,
   type CardHealth,
   type CardIssue,
   type Member,
@@ -87,6 +88,8 @@ export interface KernelState {
    * does not send it.
    */
   readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
+  /** What owners said no to, on the Members of repositories that the viewer sees. Missing: nothing. */
+  readonly noes?: readonly OwnerNo[];
   /** The runs that wait for a machine and the apps that are closed. An older Worker sends none. */
   readonly waits?: import("@kitshn/core/client").CardWaits;
 }
@@ -156,6 +159,8 @@ export function decodeState(body: unknown): KernelState {
     (!Array.isArray(body.recipeCards) || !body.recipeCards.every((id) => typeof id === "string"))
   )
     throw new Error(`${where}: invalid recipe cards`);
+  if (body.noes !== undefined && !(Array.isArray(body.noes) && body.noes.every(isRecord)))
+    throw new Error(`${where}: invalid noes`);
   if (body.storesRevision !== undefined && typeof body.storesRevision !== "string")
     throw new Error(`${where}: invalid stores revision`);
   if (body.cardIssues !== undefined && !isCardIssues(body.cardIssues))

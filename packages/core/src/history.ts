@@ -14,6 +14,7 @@ import type {
   Room,
   Wire,
 } from "./client.ts";
+import { RECEIPT_TTL } from "./commands.ts";
 import { ACTIVE_JOB_STATES } from "./jobs.ts";
 
 export const HISTORY_CATEGORIES = ["all", "executions", "access", "map", "deploys", "failures"] as const;
@@ -133,6 +134,8 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "wire.delete": "Removed access grant Revoked",
   "member.set": "Updated Member",
   "member.delete": "Deleted Member",
+  "deploy.ask_again": "Let ask again",
+  "diagnostics.set_history": "Changed how long History stays",
   "pause.set": "Paused Resumed Put kitshn in lockdown Restarted public pages Changed pause state",
   "subscriptions.create": "Subscribed to",
   "subscriptions.update": "Changed the subscription",
@@ -232,7 +235,27 @@ export function historySearch(query: HistoryQuery): string {
   return text === "" ? "" : `?${text}`;
 }
 
+/** How long kitshn keeps what is over. An owner changes it in Settings or with `diagnostics.set_history`. */
+export interface HistoryKept {
+  /** For changes, and for requests that nothing needs any more. */
+  readonly days: number;
+  readonly jobDays: number;
+  /** The newest changes that stay, and always those of the last `HISTORY_KEPT_MIN_DAYS`. Search, Undo and the diagnosis of a card read each of them. */
+  readonly changes: number;
+}
+export const HISTORY_KEPT: HistoryKept = { days: 90, jobDays: 30, changes: 5000 };
+/** The same call can come back for so long, and kitshn then looks for what it did (`RECEIPT_TTL`). */
+export const HISTORY_KEPT_MIN_DAYS = RECEIPT_TTL / 86_400_000;
+const KEPT_WORDS = { days: ["", " days"], jobDays: ["Jobs ", " days"], changes: ["changes ", ""] } as const;
+/** What a change of it did, in one line: `90 to 30 days, Jobs 30 to 7 days`. */
+export const historySteps = (before: HistoryKept, next: HistoryKept): string =>
+  (["days", "jobDays", "changes"] as const)
+    .filter((key) => next[key] !== before[key])
+    .map((key) => `${KEPT_WORDS[key][0]}${before[key]} to ${next[key]}${KEPT_WORDS[key][1]}`)
+    .join(", ");
+
 export interface HistoryResponse {
+  readonly kept: HistoryKept;
   readonly items: readonly HistoryItem[];
   /**
    * The `before` cursor of the next page; null at the end. A page with few entries or none can have one too: kitshn

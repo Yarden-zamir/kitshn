@@ -2,6 +2,7 @@
 // newer kitshn exists, and how old the backups are. Only an owner who opens Settings reads it.
 import { Option, Schema } from "effect";
 import { dailyBackupCards } from "./backup.ts";
+import { historyKept } from "../db/store.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 
 /** The manifest of the latest release. A new one appears only when the Worker, the CLI or the daemon changed. */
@@ -40,6 +41,20 @@ export function newestVersion(get: () => typeof fetch) {
 }
 
 /** The last good backup of every card that the daily run backs up (K-1817). */
+/** What Settings says of History. The ids of changes have no holes that matter, so nothing counts the rows. */
+export function historyRead(sql: SqlStorage): InstallationRead["history"] {
+  const { first, last } = sql
+    .exec<{ first: number | null; last: number | null }>(
+      "SELECT (SELECT id FROM changes ORDER BY id LIMIT 1) AS first, (SELECT id FROM changes ORDER BY id DESC LIMIT 1) AS last",
+    )
+    .one();
+  return {
+    kept: historyKept(sql),
+    changes: first === null || last === null ? 0 : last - first + 1,
+    bytes: sql.databaseSize,
+  };
+}
+
 export function lastBackups(sql: SqlStorage): InstallationRead["backups"] {
   const good = new Map(
     sql

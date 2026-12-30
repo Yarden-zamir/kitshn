@@ -6,6 +6,7 @@ export * from "./do-draft.ts";
 export * from "./model.ts";
 export * from "./card.ts";
 export * from "./look.ts";
+export * from "./noes.ts";
 export * from "./card-look.ts";
 export * from "./deploy-refs.ts";
 export * from "./quiet.ts";

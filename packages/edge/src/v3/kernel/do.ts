@@ -1,3 +1,4 @@
+import { isNo, noesFor } from "./noes.ts";
 import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
@@ -8,6 +9,8 @@ import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
 import { hasProof } from "../identity/proof.ts";
+import { noRequest } from "@kitshn/core";
+import { pruneAsks } from "./ask-prune.ts";
 import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
@@ -648,7 +651,7 @@ import {
 import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
 import { GitHubHook, subscribesToGitHub } from "./github-hook.ts";
-import { lastBackups, newestVersion } from "./installation.ts";
+import { historyRead, lastBackups, newestVersion } from "./installation.ts";
 import { olderProgram, OutdatedCalls } from "./outdated-calls.ts";
 import type { InstallationRead, MachineInfo } from "../shared/reads.ts";
 import {
@@ -1084,6 +1087,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.changedRequests.clear();
     invalidate(this.ctx, runtime, { requests, members });
     this.tellHistory(runtime, requests);
+    // Who shows it on the Member of the repository.
+    if (requests.some((id) => isNo(this.ctx.storage.sql, id)))
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
   private announceRequests(runtime: ReturnType<typeof transport>): void {
     this.tellWindows(runtime);
@@ -1194,6 +1200,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
+  /** A message to every owner about what somebody did. No mute stops it (`ownersPush`). */
+  private tellOwners(memberId: MemberId, did: string): void {
+    this.pushLater("a message to the owners", async () => {
+      const sql = this.ctx.storage.sql;
+      const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
+      await this.deliverPush(targets, message, { urgency: "high", event: message.id });
+    });
+  }
   private readonly infrastructure = new InfrastructureManager();
   /** The copies of the installation itself (copies.ts). */
   protected readonly copies = new Copies({
@@ -1208,12 +1222,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => releaseSites(this.ctx.storage.sql, names, Date.now())),
     background: (work) => this.ctx.waitUntil(work),
     record: (memberId, did) => void this.recordChange(memberId, did),
-    tellOwners: (memberId, did) =>
-      this.pushLater("the use of a copy", async () => {
-        const sql = this.ctx.storage.sql;
-        const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
-        await this.deliverPush(targets, message, { urgency: "high", event: message.id });
-      }),
+    tellOwners: (memberId, did) => this.tellOwners(memberId, did),
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
@@ -4011,6 +4020,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const introspection = introspectionPlugins({
       ...this.introspectSource(),
       inspectRelease: (caller, input) => release.inspect(caller, input),
+      tellOwners: (memberId, did) => this.tellOwners(memberId, did),
+      settingChanged: (memberId, summary) => void this.recordChange(memberId, summary),
       planChanged: (memberId, plan) => {
         this.recordChange(memberId, `diagnostics.set_plan ${plan}`);
         this.ctx.waitUntil(this.scheduleAlarm(Date.now()));
@@ -6291,6 +6302,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
         canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
+        ...((noes) => (noes.length > 0 ? { noes } : {}))(noesFor(sql, graph, memberId, state.members, now)),
         ...((changedOver) => (changedOver === null ? {} : { changedOver }))(movedFor(sql, memberId, now)),
         ...((returned) => (returned === undefined ? {} : { returned }))(this.returnedFor(memberId, now)),
         ...(this.pageStop
@@ -7168,7 +7180,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ) {
         const missing = noAsk(sql, askId as AskId, memberId as MemberId);
         return missing.code === "not-found"
-          ? error(404, "not-found", "No such Ask.")
+          ? error(404, "not-found", noRequest(store.historyKept(sql).days))
           : error(410, missing.code, missing.message);
       }
       const newer = newerRequest(sql, ask);
@@ -7229,6 +7241,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               version: this.deployment()?.version ?? null,
               backups: lastBackups(sql),
               copies: this.copies.status(),
+              history: historyRead(sql),
               github: await this.githubHook.missing(),
               newest: await this.newestVersion(now),
               approvalsWait: moveWaits(sql, now),
@@ -8904,6 +8917,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           store.pruneHistory(this.ctx.storage.sql, now, () => {
             prunePresses(this.ctx.storage.sql, now);
             pruneForgotten(this.ctx.storage.sql, now);
+            return pruneAsks(this.ctx.storage.sql, now);
           });
         });
       } catch (error) {

@@ -323,6 +323,11 @@ const KEEPS: AskNames = {
 };
 /** Every optional input whose place says nothing when it is left out, and why the page needs no line for it. */
 const SILENT: Readonly<Record<string, readonly string[]>> = {
+  "The call names only what it changes, and at least one.": [
+    "diagnostics.set_history.days",
+    "diagnostics.set_history.jobDays",
+    "diagnostics.set_history.changes",
+  ],
   "A call holds a command or a script, and the page shows the one that it holds.": [
     "exec.run.argv",
     "exec.run.script",
@@ -507,8 +512,8 @@ const ROWS: readonly (readonly [name: string, input: object, says: readonly stri
     { repo: "example/shop", previewTrust: "strict", trustedActors: ["dana"] },
     [
       "Workflows of this repository can deploy the app: example/shop",
-      "Previews deploy without a question for: the owner of the repository",
-      "Previews also deploy without a question for: dana",
+      "May start previews of pull requests, and their builds on your machines: the owner of the repository",
+      "May also start previews and builds: dana",
     ],
   ],
   ["secrets.read", { key: "API_TOKEN" }, ["Reads the secret: API_TOKEN"]],
