@@ -6,6 +6,7 @@ import {
   lastsAnHour,
   LINE_KINDS,
   mayFold,
+  commandLines,
   commandPage,
   isRecord,
   nextPlainTime,

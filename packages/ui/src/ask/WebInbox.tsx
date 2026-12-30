@@ -53,6 +53,9 @@ export function WebInbox({ connection, ...view }: View & { connection: IdentityS
   return <Connected client={state} signOut={connection.signOut} {...view} />;
 }
 
+/** How this browser proved a passkey the last time. */
+const WAY_KEY = "kitshn:passkey-way";
+
 /** The requests of a list read the queue at the same moment, so one read serves them all. */
 function sharedReads(source: RequestSource): RequestSource {
   let together: Promise<Awaited<ReturnType<RequestSource["load"]>>> | undefined;
@@ -225,10 +228,12 @@ function Connected({
           ? devices.filter((d) => (d.expiresAt === null || d.expiresAt > Date.now()) && d.label === "browser")
           : [];
       const ways = [...(access ? ["access"] : []), ...keys.map((d) => "key:" + d.id)];
+      // A key of this browser needs no window. Only what worked here before says that the key is in this one.
+      const known = ways.find((way) => way === localStorage.getItem(WAY_KEY));
       // The press chose already. Only a browser that blocks the window, or a way that is not here, wants another one.
       const direct =
         response.action !== "attest" && ways.length > 0
-          ? await verifyBy(ways[0]!, active).catch((error: unknown) => {
+          ? await verifyBy(known ?? ways[0]!, active).catch((error: unknown) => {
               if (error instanceof OpTransportError && error.popupBlocked) return null;
               throw error;
             })
@@ -257,11 +262,13 @@ function Connected({
         check(
           (await client.send("respond", { response, providerId, attestation }, active)).accepted === true,
         );
-      } else
+      } else {
         await prove(client, response, active, {
           purpose: choice.purpose,
           ...(isRecord(requirement) && typeof requirement.id === "string" && { requirement: requirement.id }),
         });
+        localStorage.setItem(WAY_KEY, choice.purpose);
+      }
     }
     return {
       ...client.account,

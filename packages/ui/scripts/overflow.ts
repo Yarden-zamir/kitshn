@@ -666,31 +666,16 @@ const CHECKS: readonly Check[] = [
     await page.getByRole("button", { name: "Commands" }).click();
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
   }),
-  // Every request of the Inbox, one after the other.
-  map("inbox", async (page) => {
-    await page.getByRole("button", { name: /^Inbox/ }).click();
-    await page.locator(".request-pick", { hasNotText: "@example.com" }).first().click();
-    const next = page.getByRole("button", { name: "Next request" });
-    for (;;) {
-      const title = await page.locator(".decision-title").textContent();
-      await firstScreen(page).catch((error: Error) => {
-        throw new Error(`${title}: ${error.message}`);
-      });
-      if (await next.isDisabled()) break;
-      const place = await page.locator(".ask-count").textContent();
-      await next.click();
-      await page.waitForFunction((was) => document.querySelector(".ask-count")?.textContent !== was, place);
-    }
-  }),
+  // Every request of the Inbox stands there with its buttons.
   map("inbox-list", async (page) => {
     await page.getByRole("button", { name: /^Inbox/ }).click();
-    await page.locator(".request-pick", { hasText: "dana@example.com" }).waitFor();
-  }),
-  // A request of several people, from the same list.
-  map("inbox-account", async (page) => {
-    await page.getByRole("button", { name: /^Inbox/ }).click();
-    await page.locator(".request-pick", { hasText: "dana@example.com" }).click();
-    await firstScreen(page);
+    await page.locator(".inbox-list .decision", { hasText: "dana@example.com" }).waitFor();
+    const all = page.locator(".inbox-list .decision");
+    for (let at = 0; at < (await all.count()); at += 1) {
+      const buttons = all.nth(at).locator(".decision-actions .btn").first();
+      await buttons.scrollIntoViewIfNeeded();
+      if (!(await buttons.isVisible())) throw new Error(`Request ${at + 1} shows no button`);
+    }
   }),
   map("pending-move", async (page) => {
     await page.getByRole("button", { name: /^docs waits to move into Home lab/ }).press("Enter");

@@ -379,16 +379,6 @@ for (const [screen, options] of args.shots
     },
     options,
   );
-  await open(
-    "/",
-    [],
-    async (page, world) => {
-      await ready(page);
-      world.arrive(requestOf("deploy", "new"));
-      row("it comes while the map is open")[`${screen}: map`] = await presses(page, world);
-    },
-    options,
-  );
 }
 console.table(table);
 if (!args.measure)
@@ -400,23 +390,6 @@ if (!args.measure)
         `${name}, from ${from}: open it, and Approve`,
       );
 
-if (args.out)
-  for (const colorScheme of ["light", "dark"] as const)
-    for (const [screen, options] of [
-      ["desktop", {}],
-      ["phone", PHONE],
-    ] as const)
-      await open(
-        "/",
-        [],
-        async (page, world) => {
-          await ready(page);
-          world.arrive(requestOf("deploy", "new"));
-          await page.waitForTimeout(1_500);
-          await page.screenshot({ path: resolve(args.out!, `arrived-${screen}-${colorScheme}.png`) });
-        },
-        { ...options, colorScheme },
-      );
 if (args.out)
   for (const colorScheme of ["light", "dark"] as const)
     for (const [screen, options] of [

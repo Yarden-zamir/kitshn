@@ -37,7 +37,7 @@ it("names no button that is gone, when another approver left out the shares mean
     respond: vi.fn(async () => {
       // The passkey takes a while, and Kim answers first.
       now = view({ answered: true, without: "shares" });
-      return "verified" as const;
+      throw new Error("The request changed");
     }),
     verify: vi.fn(),
     disown: vi.fn(),
@@ -50,8 +50,8 @@ it("names no button that is gone, when another approver left out the shares mean
   });
   await waitFor(() => expect(button.disabled).toBe(false), { timeout: 3000 });
   fireEvent.click(button);
-  const words = await screen.findByText(/^Verified/);
-  await screen.findByRole("region", { name: "Only once" });
+  // The answer did not go out, and the page shows what there is to answer now.
+  expect(await screen.findByText(/^Response unconfirmed/)).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Approve once" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
-  expect(words.textContent).not.toContain("Approve");
 });

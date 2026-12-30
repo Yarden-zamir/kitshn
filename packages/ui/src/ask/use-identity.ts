@@ -134,8 +134,6 @@ export function useIdentity(
   useEffect(() => {
     if (visible && badge) dismiss(badge.live.map((item) => item.id));
   }, [visible, badge]);
-  /** Those that this person did not see yet. */
-  const fresh = requests.filter(({ id }) => !dismissed.includes(id));
   if (!active) return null;
   return {
     state: current,
@@ -147,7 +145,7 @@ export function useIdentity(
     asked,
     pending,
     count: current instanceof Identity ? pending.length : 0,
-    fresh: current instanceof Identity ? fresh : NONE,
+    announce: current instanceof Identity && pending.some((id) => !dismissed.includes(id)),
     dismiss: () => dismiss(pending),
     reconnect: async () => {
       setState("loading");

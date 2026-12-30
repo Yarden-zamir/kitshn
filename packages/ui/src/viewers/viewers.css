@@ -233,23 +233,6 @@
   }
 }
 
-/* A new request with its buttons. Closing it sits on the line of who asks. */
-.ask-arrived {
-  position: relative;
-  box-shadow: var(--shadow);
-  border-radius: var(--r-card);
-  background: var(--surface);
-}
-.ask-arrived .decision {
-  max-height: 62dvh;
-}
-.ask-arrived > .btn {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 1;
-}
-
 /* In the corner of a wide screen. On a phone it stands above or below the other toasts in their region. */
 @media (min-width: 721px) {
   .ask-toasts {
