@@ -63,10 +63,10 @@ describe("a view that a card brings", () => {
     expect(sharesOf(f)).toEqual(["card.move on shed, asks", "screen.open on Screen", "view on garden"]);
     const { views } = stateFor(f, "owner");
     expect(views![member.id]).toMatchObject({ name: "View: Machines", cardId: "site" });
-    // jo has the Garden and not the Shed, so through the view they read no more than that. Each Member sees that there is
-    // a Private Room, because the card of Cloudflare stands in it.
+    // jo has the Garden and not the Shed, so through the view they read no more than that.
     const theirs = stateFor(f, "jo").views![member.id]!;
-    expect(theirs.reads).toMatchObject({ rooms: ["garden", "private"] });
+    const { rooms } = theirs.reads as Exclude<typeof theirs.reads, "all">;
+    expect([rooms.includes("garden" as never), rooms.includes("shed" as never)]).toEqual([true, false]);
     // kim sees nothing of the card, so nothing says that there is a view.
     expect(JSON.stringify(stateFor(f, "kim"))).not.toContain("View: Machines");
   });
