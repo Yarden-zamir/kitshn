@@ -32,6 +32,7 @@ import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../db/identity-migrat
 import { migrateV3 } from "../db/schema.ts";
 import { addChange, deleteMeta, getMeta, identityEnabled, putMeta } from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
+import { sharesWithoutPerson } from "./approver-people.ts";
 import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
@@ -94,6 +95,7 @@ const BLOCKER_CODES = [
   "passkey-policy-unknown",
   "paused",
   "owner",
+  "approvers",
   "old-machines",
   "offline-machines",
 ] as const;
@@ -148,7 +150,16 @@ function localBlockers(source: IdentitySwitchSource, now: number): Blocker[] {
             message: "No person holds permanent control of kitshn without another approval.",
           } as const,
         ]),
+    ...approverBlockers(sql, now),
   ];
+}
+
+/** The shares whose requests nobody could answer once this is on. */
+export function approverBlockers(sql: SqlStorage, now: number): Blocker[] {
+  const shares = sharesWithoutPerson(loadGraph(sql), now);
+  if (shares.length === 0) return [];
+  const message = `No person can approve what these shares ask for: ${nameShares(sql, shares)}. With combined approvals an agent cannot approve. Name a person as the approver, or change the share.`;
+  return [{ code: "approvers", message }];
 }
 
 /** An older daemon loses its rules when the drain starts. An offline one may keep them until it reconnects. */
@@ -371,8 +382,8 @@ export const OFF_ENDS = [
 ];
 /** How many names stand in one line. */
 const NAMED = 10;
-/** The shares that give access only while it is on, by name. null: there are none. */
-export function namesOfShares(sql: SqlStorage): string | null {
+/** Shares by name, for whoever may read the status. */
+function nameShares(sql: SqlStorage, wires: readonly Wire[]): string {
   const graph = loadGraph(sql);
   const name = (wire: Wire) => {
     // Whoever reads the status may not read the address that a Member has as their name.
@@ -383,9 +394,14 @@ export function namesOfShares(sql: SqlStorage): string | null {
         : graph.cards.has(wire.targetId as CardId) && cardTitle(graph.cards.get(wire.targetId as CardId)!);
     return `${who} in ${at || wire.targetId}`;
   };
-  const shares = sharesToResume(sql).map(name).sort();
+  const shares = wires.map(name).sort();
   const more = shares.length > NAMED ? ` and ${shares.length - NAMED} more` : "";
-  return shares.length === 0 ? null : said`${shares.slice(0, NAMED)}`.text + more;
+  return said`${shares.slice(0, NAMED)}`.text + more;
+}
+/** The shares that give access only while it is on, by name. null: there are none. */
+export function namesOfShares(sql: SqlStorage): string | null {
+  const shares = sharesToResume(sql);
+  return shares.length === 0 ? null : nameShares(sql, shares);
 }
 /** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
 function whatEnds(sql: SqlStorage): string[] {

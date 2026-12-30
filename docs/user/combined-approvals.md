@@ -12,11 +12,13 @@ You have nothing to do. A new kitshn starts with combined approvals. An older on
 
 This is what kitshn does:
 
-1. It checks that the machines run a current daemon, that the passkey login has the right settings, and that one person controls all of kitshn without an approval.
+1. It checks that the machines run a current daemon, that the passkey login has the right settings, that one person controls all of kitshn without an approval, and that a person can give every approval that a share asks for.
 2. It keeps a copy of itself, if it has a storage for [copies](infrastructure.md#keep-a-copy-of-kitshn).
 3. It starts. About two minutes later the machines use the new rules, and a line on the map says so to everybody who was here before.
 
 If something is missing, **Health** says what to do, and kitshn tries again the next day. It says nothing during a Pause, and moves on within an hour after it. When Cloudflare does not answer, it tries each hour and tells you after two days.
+
+**Only a person can approve then.** An agent that a share names as approver, alone or in a group, cannot answer requests any more. If a share asks only agents, nobody could answer its requests, so kitshn waits, and **Health** and Settings name the share. Name a person as its approver, or change the share.
 
 kitshn does not wait for a machine that is offline: its old rules end. If its daemon is old, it gets the update when it connects, and gives nobody access until then.
 

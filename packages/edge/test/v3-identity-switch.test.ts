@@ -1410,7 +1410,10 @@ scenario("only a person with a passkey can approve that an agent turns it on", a
   putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "pad" as MemberId });
   const asBot = (enabled = true) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
   // No person could answer this request.
-  expect(await asBot()).toMatchObject({ ok: false, error: { code: "passkey" } });
+  expect(await asBot()).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringContaining("No person can approve") },
+  });
   putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
   for (const id of ["pad", "sam"]) addMemberEdge(f.sql, "crew", id);
   putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "crew" as MemberId });
@@ -3055,5 +3058,156 @@ describe("what nobody expects", () => {
     f.advance(60 * MINUTE);
     await f.map.alarm();
     expect(identitySwitchState(f.sql)).toBe("starting");
+  });
+});
+
+describe("a share whose approver is no person", () => {
+  const DAY = 24 * 60 * MINUTE;
+  type Kitshn = Awaited<ReturnType<typeof fixture>>;
+  const text = (names: string) =>
+    `No person can approve what these shares ask for: ${names}. With combined approvals an agent cannot approve. Name a person as the approver, or change the share.`;
+  const garden = (f: Kitshn) => {
+    putRoom(f.sql, { id: "garden", name: "Garden" } as never);
+    const login = (id: string, verifier: string, body: object = {}) =>
+      putMember(f.sql, {
+        kind: "leaf",
+        id,
+        verifier,
+        externalId: verifier === "person" ? id + "@example.com" : id + "-client",
+        body: { name: id, ...body },
+      } as never);
+    login("helper", "token");
+    login("second", "token");
+    login("lee", "person");
+    login("visitor", "person", { guest: true });
+  };
+  const group = (f: Kitshn, id: string, ...members: string[]) => {
+    putMember(f.sql, { kind: "set", id, body: { name: id } } as never);
+    for (const each of members) addMemberEdge(f.sql, id as never, each as never);
+  };
+  const asks = (f: Kitshn, approver: string, more: object = {}) =>
+    putWire(f.sql, {
+      ...admin,
+      id: "asks",
+      targetId: "garden",
+      who: "bot",
+      asks: approver,
+      ...more,
+    } as never);
+  const changed = (f: Kitshn) =>
+    f.sql.exec("UPDATE meta SET value=? WHERE key='graph_revision'", crypto.randomUUID());
+  const held = async (f: Kitshn) => {
+    changed(f);
+    return codes(await f.status()).includes("approvers");
+  };
+  const cases: [string, boolean, (f: Kitshn) => void][] = [
+    ["an agent alone", true, (f) => asks(f, "helper")],
+    ["a group of agents", true, (f) => (group(f, "crew", "helper", "second"), asks(f, "crew"))],
+    ["a group with one person", false, (f) => (group(f, "crew", "helper", "lee"), asks(f, "crew"))],
+    [
+      "a group in a group, with a person",
+      false,
+      (f) => {
+        group(f, "inner", "lee");
+        group(f, "crew", "helper", "inner");
+        asks(f, "crew");
+      },
+    ],
+    ["an empty group", true, (f) => (group(f, "crew"), asks(f, "crew"))],
+    ["a guest", true, (f) => asks(f, "visitor")],
+    ["a person", false, (f) => asks(f, "lee")],
+    ["everyone", false, (f) => asks(f, "everyone")],
+    ["a share that has ended", false, (f) => asks(f, "helper", { endsAt: Date.now() - 1000 })],
+    ["a share that ends later", true, (f) => asks(f, "helper", { endsAt: Date.now() + 90 * DAY })],
+    ["a share that asks nobody", false, (f) => asks(f, null as never)],
+  ];
+  for (const [what, stops, make] of cases)
+    scenario(`${what}: ${stops ? "holds it back" : "goes on"}`, async (f) => {
+      garden(f);
+      make(f);
+      expect(await held(f)).toBe(stops);
+      expect((await f.set(true)).ok).toBe(!stops);
+    });
+  for (const [what, stops, approvers, who = "bot", self = true] of [
+    ["two people", false, ["owner", "lee"]],
+    ["a person and an agent", true, ["owner", "helper"]],
+    ["one person and a group with the same person and an agent", true, ["lee", "crew"]],
+    [
+      "one group whose only person has the share, and may not approve for themselves",
+      true,
+      ["crew"],
+      "lee",
+      false,
+    ],
+    ["the same where they may", false, ["crew"], "lee"],
+  ] as [string, boolean, string[], string?, boolean?][])
+    scenario(`approvals of ${what}: ${stops ? "holds it back" : "goes on"}`, async (f) => {
+      garden(f);
+      group(f, "crew", "helper", "lee");
+      await f.turnOn();
+      f.share(combined(approvers, { id: "pair", level: "control", who: who as MemberId }, false, self));
+      await f.set(false);
+      expect(await held(f)).toBe(stops);
+      expect((await f.set(true)).ok).toBe(!stops);
+    });
+  scenario(
+    "an approver whose Member somebody removes: kitshn refuses that while the share needs them",
+    async (f) => {
+      garden(f);
+      asks(f, "lee");
+      changed(f);
+      expect(await f.op("member.delete", { memberId: "lee" })).toMatchObject({
+        ok: false,
+        error: { code: "invalid" },
+      });
+      expect(await held(f)).toBe(false);
+    },
+  );
+  scenario("the last person leaves the group of a share", async (f) => {
+    garden(f);
+    group(f, "crew", "helper", "lee");
+    asks(f, "crew");
+    expect(await held(f)).toBe(false);
+    expect(await f.op("member.delete", { memberId: "lee" })).toMatchObject({ ok: true });
+    expect(await held(f)).toBe(true);
+  });
+  scenario(
+    "kitshn waits, Health and Settings name it from the first hour, and it moves after a change",
+    async (f) => {
+      vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+      const copies = vi.spyOn(Copies.prototype, "beforeMove").mockResolvedValue();
+      garden(f);
+      asks(f, "helper");
+      changed(f);
+      await f.map.alarm();
+      const waits = { stops: true, text: text('"bot in Garden"') };
+      expect(moveWaits(f.sql, Date.now())).toEqual(waits);
+      expect((await f.status()).blockers).toEqual([{ code: "approvers", message: waits.text }]);
+      for (let day = 0; day < 3; day++) {
+        f.advance(DAY + MINUTE);
+        await f.map.alarm();
+        expect(identitySwitchState(f.sql)).toBe("off");
+      }
+      expect(copies).not.toHaveBeenCalled();
+      expect(moveWaits(f.sql, Date.now())).toEqual(waits);
+      asks(f, "lee");
+      changed(f);
+      expect(moveWaits(f.sql, Date.now())).toBeNull();
+      f.advance(DAY + MINUTE);
+      await f.map.alarm();
+      f.advance(DRAIN_MS);
+      await f.map.alarm();
+      expect(identitySwitchState(f.sql)).toBe("on");
+    },
+  );
+  scenario("a share that comes during the two minutes ends the start", async (f) => {
+    garden(f);
+    changed(f);
+    expect(await f.set(true)).toMatchObject({ ok: true });
+    asks(f, "helper");
+    changed(f);
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    expect(identitySwitchState(f.sql)).toBe("off");
   });
 });
