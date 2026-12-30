@@ -377,6 +377,12 @@ it("shows only what is unusual about where a command runs, and names root", () =
   for (const value of ["rooted", "administrator-of-photos", "system.user"])
     expect(lines([{ label: "As the user", value }])).toBe("");
   expect(lines([{ label: "Folder", value: "/srv/shop" }])).toBe("Folder · /srv/shop");
+  // A service of an app has an account of its own, and whoever gets the output can read the keys in it.
+  const service = "the one that the service sets";
+  expect(lines([{ label: "As the user", value: service }], "action.run")).toBe(`As the user · ${service}`);
+  const output = { label: "Output", value: "goes to the one who asked" };
+  expect(lines([output])).toBe("");
+  expect(lines([{ label: "Every key of Vault", value: "TOKEN" }, output])).toContain("Output · ");
   // Over SSH the caller chooses the account.
   expect(lines([], "exec.ssh")).toBe("As the user · ana");
 });

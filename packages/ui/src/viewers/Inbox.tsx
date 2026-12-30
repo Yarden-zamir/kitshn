@@ -219,7 +219,7 @@ export function RequestArrived({ identity }: { readonly identity: IdentityState 
   const waits = (item: RequestView) => requests.some(({ id }) => id === item.id);
   /** Somebody else can answer one of them before its turn. */
   const next = came.findIndex((item, index) => index > at && waits(item));
-  const over = shown !== undefined && !waits(shown);
+  const over = identity.known && shown !== undefined && !waits(shown);
   const close = () => {
     identity.dismiss();
     setCame([]);

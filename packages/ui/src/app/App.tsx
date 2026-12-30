@@ -2411,8 +2411,9 @@ export function App({
           />
         )}
 
-        {identity && !askToast && !inboxOpen && <RequestArrived identity={identity} />}
-        {askToast && !inboxOpen && (
+        {identity && !inboxOpen && <RequestArrived identity={identity} />}
+        {/* The other one can be in the middle of a passkey, so this one waits. */}
+        {askToast && !inboxOpen && !identity?.fresh.length && (
           <AskToast
             ask={askToast}
             onOpen={() => openAsk(askToast.id, false)}

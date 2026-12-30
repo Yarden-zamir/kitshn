@@ -373,6 +373,40 @@ for (const [screen, options] of args.shots
       "/",
       [requestOf("deploy", "one")],
       async (page, world) => {
+        // Somebody else answers, and kitshn sends a message, while a person reads.
+        const [mine] = world.requests[0]!.rows;
+        const kim = { ...mine!, id: "kim", label: "Kim", actions: [], nonce: null };
+        const show = (answered: boolean) => {
+          world.requests = world.requests.map((item) => ({ ...item, rows: [mine!, { ...kim, answered }] }));
+          world.events.forEach((send) => send());
+        };
+        show(false);
+        await ready(page);
+        await inbox(page).click();
+        await page.locator(".decision-details > summary").click();
+        const deny = page.getByRole("button", { name: "Deny" });
+        // They rest first, and a button at rest takes no focus.
+        await deny.click({ trial: true });
+        await deny.focus();
+        const before = await deny.elementHandle();
+        show(true);
+        await page.getByText("1 of 2 approved").waitFor();
+        assert.ok(
+          await page
+            .locator(".decision-details")
+            .getAttribute("open")
+            .then((open) => open !== null),
+          "Details stay open",
+        );
+        assert.ok(await before!.evaluate((element) => element === document.activeElement), "The focus stays");
+      },
+      options,
+    );
+  if (!args.measure)
+    await open(
+      "/",
+      [requestOf("deploy", "one")],
+      async (page, world) => {
         await ready(page);
         await inbox(page).click();
         for (const [name, count] of [

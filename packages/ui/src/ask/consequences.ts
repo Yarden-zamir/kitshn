@@ -299,18 +299,26 @@ const USUAL: Readonly<Record<string, string>> = {
 /**
  * Accounts that can do everything on their machine, as `userInfo()` of the daemon names them: root, and on Windows
  * `SYSTEM`, `Administrator` or the machine itself (`BOX$`), also with a domain in front. A machine says no more than the
- * name, so an administrator with another name is not among them. One that never said it is unknown, and shows too.
+ * name, so an administrator with another name is not among them. One that never said it is unknown, and shows too. A
+ * service of an app can have any account.
  */
-const SHOWN_ACCOUNT = /^(?:.*\\)?(?:root|system|administrator|.*\$)$|^the one that kitshn runs as there$/i;
+const SHOWN_ACCOUNT =
+  /^(?:.*\\)?(?:root|system|administrator|.*\$)$|^the one that (?:kitshn runs as there|the service sets)$/i;
 /** What the sentence says already, or what holds for almost every command. Details keep it. */
-const usualFact = (at: CommandAt | undefined, { label, value }: Command["facts"][number]) =>
+const usualFact = (
+  at: CommandAt | undefined,
+  { label, value }: Command["facts"][number],
+  facts: Command["facts"],
+) =>
   at !== undefined &&
+  // Whoever gets the output of a command with keys can read the keys in it.
+  !(label === "Output" && facts.some((fact) => fact.label.startsWith("Every key of "))) &&
   (USUAL[label] === value ||
     (label === "Machine" && value === at.target) ||
     // kitshn runs both as the account of its own program on that machine.
     (label === "As the user" && !SHOWN_ACCOUNT.test(value) && ["exec.run", "action.run"].includes(at.op)));
 export const usualFacts = ({ facts }: Command, at: CommandAt) =>
-  facts.filter((fact) => usualFact(at, fact)).map(({ label, value }) => `${label} · ${value}`);
+  facts.filter((fact) => usualFact(at, fact, facts)).map(({ label, value }) => `${label} · ${value}`);
 
 /**
  * The boxes of a command: what somebody can type into it, the command itself, and where it runs. With `at`, it leaves
@@ -324,7 +332,7 @@ export function commandMusts(
 ): readonly Must[] {
   const { query, schedule } = command;
   const page = commandPage(
-    { ...command, facts: command.facts.filter((fact) => !usualFact(at, fact)) },
+    { ...command, facts: command.facts.filter((fact) => !usualFact(at, fact, command.facts)) },
     caller,
   );
   return [

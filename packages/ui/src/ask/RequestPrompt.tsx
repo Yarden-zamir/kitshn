@@ -226,11 +226,12 @@ function since(at: number) {
 
 /** The host displays its authenticated account and HTTPS origin outside this untrusted review. */
 export function RequestPrompt(props: RequestPromptProps) {
-  // Another version, and another look at it, starts from the top: nothing counts as read, and the buttons rest.
+  // Another version, and another look at it, starts from the top: nothing counts as read, and the buttons rest. The answer
+  // of somebody else is no other version, so the focus and open Details stay.
   const changed = props.onLookAgain !== undefined;
   return (
     <Review
-      key={JSON.stringify([changed, props.request])}
+      key={JSON.stringify([changed, readOf(props.request)])}
       {...props}
       arriving={props.arriving === true || changed}
     />

@@ -148,6 +148,8 @@ export function useIdentity(
     pending,
     count: current instanceof Identity ? pending.length : 0,
     fresh: current instanceof Identity ? fresh : NONE,
+    /** Whether `requests` is the last answer of kitshn. A read that failed says nothing about them. */
+    known: badge?.client === current,
     dismiss: () => dismiss(pending),
     reconnect: async () => {
       setState("loading");

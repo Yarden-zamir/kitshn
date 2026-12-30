@@ -465,8 +465,14 @@ describe("a new request on the map", () => {
   const identity = (ids: string[], dismiss = () => {}) => {
     const requests = ids.map(request);
     // Without a sign-in, WebInbox shows no request. This is about their order.
-    return { state: "offline", fresh: requests, requests, dismiss } as unknown as IdentityState;
+    return { state: "offline", known: true, fresh: requests, requests, dismiss } as unknown as IdentityState;
   };
+  it("stays while the queue cannot be read", async () => {
+    const { rerender } = render(<RequestArrived identity={identity(["a", "b"])} />);
+    rerender(<RequestArrived identity={{ ...identity([]), known: false }} />);
+    await new Promise((done) => setTimeout(done, 1_700));
+    expect(screen.getByText("1 of 2")).toBeTruthy();
+  });
   it("shows several one after the other in the same place, and skips one that somebody else answered", async () => {
     const dismiss = vi.fn();
     const { rerender } = render(<RequestArrived identity={identity(["a", "b", "c"], dismiss)} />);

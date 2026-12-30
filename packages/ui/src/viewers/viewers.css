@@ -241,6 +241,27 @@
   border-radius: var(--r-card);
   box-shadow: var(--shadow);
 }
+/* It changes sides when a panel opens or closes. The second of two quick taps never lands on it then. */
+@keyframes ask-rests {
+  from,
+  to {
+    pointer-events: none;
+  }
+}
+@keyframes ask-rests-beside {
+  from,
+  to {
+    pointer-events: none;
+  }
+}
+.ask-arrived {
+  animation: ask-rests 0.5s;
+  /* Nothing moves, so it holds for less motion too (tokens.css). */
+  animation-duration: 0.5s !important;
+}
+body:has(.overlay) .ask-arrived {
+  animation-name: ask-rests-beside;
+}
 .ask-arrived .decision {
   max-height: 62dvh;
 }
@@ -397,4 +418,10 @@ body:has(.ask-toasts) .matrix:not(.panel-body .matrix) {
   background: var(--tint);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
+}
+/* Up to here a panel and the request do not fit beside each other, so the end of the panel scrolls free above it. */
+@media (min-width: 721px) and (max-width: 1271px) {
+  body:has(.ask-arrived) .overlay > .panel-body {
+    padding-bottom: 62dvh;
+  }
 }
