@@ -57,6 +57,7 @@ async function fixture(storage: DurableObjectStorage) {
     fail: false,
     paused: false,
     defaultAgeMs: 600000,
+    passkeys: "yes" as "yes" | "no" | "away",
     wires: [grant("caller", "alice", verify)],
   };
   const s = new Sessions(
@@ -70,7 +71,12 @@ async function fixture(storage: DurableObjectStorage) {
       keys: async () => keys.publicKey,
       person: (email) => ({ member: email.split("@")[0]!, generation: "1" }),
       trustVersion: () => "1",
-      passkeyPolicyConfirmed: () => true,
+      // As `AccessPolicy`: possible until Cloudflare says no.
+      passkeyPolicyPossible: () => state.passkeys !== "no",
+      passkeyPolicyConfirmed: () => {
+        if (state.passkeys === "away") throw new Refused({ reason: "provider-unreachable" });
+        return state.passkeys === "yes";
+      },
     },
     () => state.now,
   );
@@ -220,6 +226,22 @@ test("a verified detached job waits for the exact origin and commits once after 
   expect(phone.start(input)).toMatchObject({ state: "consumed", id });
   expect(count("dispatch")).toBe(1);
 });
+for (const then of ["yes", "no"] as const)
+  test(`a verification waits while Cloudflare does not answer, and then it says ${then}`, async (f) => {
+    const { state, alice, start, response, token, count } = f;
+    const { id } = start();
+    const action = response(alice, id, "verify");
+    const { nonce } = alice.issueProof(action, "access");
+    await alice.submitProof(action, nonce, { method: "access", token: await token("alice", "step") });
+    state.passkeys = "away";
+    expect(alice.read(id)!.state).toBe("ready");
+    expect(refusal(() => alice.start(call))).toBe("provider-unreachable");
+    expect(count("dispatch")).toBe(0);
+    state.passkeys = then;
+    expect(alice.read(id)!.state).toBe(then === "yes" ? "ready" : "stale");
+    if (then === "yes") expect(alice.start(call)).toMatchObject({ id, state: "consumed" });
+    expect(count("dispatch")).toBe(then === "yes" ? 1 : 0);
+  });
 test("overlapping sets reserve distinct principals and a failed automatic dispatch rolls back", async ({
   state,
   login,

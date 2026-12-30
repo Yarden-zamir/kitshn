@@ -10,7 +10,8 @@
 //   way.
 // - The frame cuts the state for each view with one function. `rooms` and `cards` say nothing about any other card or
 //   person, only `label` of something pending names others. `facts` holds the rest: the Members, the Wires and who asks.
-// - The order of `rooms` and `cards` is part of the contract, so somebody learns one order and finds it in every view.
+// - The order of `rooms` and `cards` is part of the contract, so somebody learns one order and finds it in every view. The
+//   Rooms go by name, and Private comes last, because it holds what nobody looks for each day.
 // - Each text can hold any characters: any length, any script, and characters that change the direction of writing. Show
 //   it as text, never as HTML, and keep its direction to itself (`dir="auto"` or `<bdi>`).
 // - A request is never the consent of a person. A view can send one with nobody there. Where a change needs a yes, the

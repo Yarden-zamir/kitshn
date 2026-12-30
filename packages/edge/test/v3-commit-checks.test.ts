@@ -11,6 +11,7 @@ import { FALLBACK_AFTER_MS } from "../src/v3/kernel/pubsub.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { webhookSecret } from "../src/v3/plugins/github-webhook.ts";
 import { githubWebhook } from "../src/v3/worker.ts";
+import { testClock } from "./clock.ts";
 import { inDb, stub, wire } from "./kernel.ts";
 import { SHOP, addMachine, ana, bob, op, seed as seedMap, send, wireRepo } from "./new-app.ts";
 
@@ -198,16 +199,14 @@ class GitHub {
 }
 
 let github: GitHub;
-let offset = 0;
+let clock: ReturnType<typeof testClock>;
 beforeEach(({ onTestFailed }) => {
   onTestFailed(() => console.log(`What GitHub heard in this test:\n${github.story.join("\n")}`));
   github = new GitHub();
   vi.stubGlobal("fetch", github.fetch);
-  const clock = Date.now.bind(Date);
   // Each test starts at 08:00 UTC. A test that lets hours pass must not cross midnight only because it ran late in the day.
   const day = 24 * 60 * MINUTE;
-  offset = day - (clock() % day) + 8 * 60 * MINUTE;
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  clock = testClock((now) => now + day - (now % day) + 8 * 60 * MINUTE);
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -229,7 +228,7 @@ async function restart(object: string, online = true) {
 const settle = (object: string) => runInDurableObject(stub(object), (instance) => instance.backgroundDone());
 /** Time passes, and the alarm runs until nothing of a check is due. */
 async function passes(object: string, ms: number) {
-  offset += ms;
+  clock.passes(ms);
   for (let turn = 0; turn < 4; turn++) {
     await runInDurableObject(stub(object), (instance) => instance.alarm());
     await settle(object);
@@ -1406,7 +1405,7 @@ describe("the fallback on GitHub Actions", () => {
     await tag(object);
     github.down = false;
     // By now it is sure that the lost start never started a workflow.
-    offset += 5 * MINUTE;
+    clock.passes(5 * MINUTE);
     expect(await op(object, ana, "deliveries.cancel", { deliveryId: first!.id })).toMatchObject({ ok: true });
     await settle(object);
     expect(github.runs).toHaveLength(1);
@@ -1604,7 +1603,7 @@ describe("the fallback on GitHub Actions", () => {
     await op(object, ana, "pause.set", { paused: true });
     github.down = false;
     await passes(object, MINUTE);
-    offset += 4 * 24 * 60 * MINUTE;
+    clock.passes(4 * 24 * 60 * MINUTE);
     await op(object, ana, "pause.set", { paused: false });
     await settle(object);
     await passes(object, 6 * MINUTE);
@@ -2085,7 +2084,7 @@ describe("GitHub Actions without a free machine", () => {
     const QUEUE = { ...FALLBACK, on: "github.pushed", concurrency: { mode: "queue" } };
     const pushes = async (object: string, letter: string) => {
       // The order of the commits is the order of their time.
-      offset += 1000;
+      clock.passes(1000);
       await sends(object, "push", {
         ref: "refs/heads/main",
         after: letter.repeat(40),
@@ -2188,7 +2187,7 @@ describe("GitHub Actions without a free machine", () => {
       const spec = { ...FALLBACK, files: ["*.dmg"], concurrency: { mode: "queue", limit: 5 } };
       const object = await seed(spec, false);
       await tag(object, "v1", "a".repeat(40));
-      offset += 1000;
+      clock.passes(1000);
       await tag(object, "v1", "b".repeat(40));
       // Another tag does not wait.
       await tag(object, "v2", "c".repeat(40));
@@ -2565,7 +2564,7 @@ describe("an edit of a build", () => {
   it("keeps the order of a queue", async () => {
     const object = await seed({ on: "github.pushed", concurrency: { mode: "queue" } });
     for (const letter of ["a", "b", "c"]) {
-      offset += 1000;
+      clock.passes(1000);
       const more = { after: letter.repeat(40), pusher: { name: "ann" } };
       await sends(object, "push", { ref: "refs/heads/main", ...more });
     }
@@ -2670,7 +2669,7 @@ describe("an edit of a build", () => {
         .toArray(),
     );
   const pushes = async (object: string, letter: string, branch = "main") => {
-    offset += 1000;
+    clock.passes(1000);
     await sends(object, "push", {
       ref: `refs/heads/${branch}`,
       after: letter.repeat(40),

@@ -55,7 +55,7 @@ export function FolderWindow(props: FolderWindowProps) {
 
   const title = (
     <span className="win-title">
-      <strong className="clip" data-rename-room={folder.id}>
+      <strong className="clip" data-rename-room={folder.id} dir="auto">
         {folder.name}
       </strong>
       <span className="muted clip">

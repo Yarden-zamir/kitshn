@@ -19,7 +19,7 @@ import {
   type ViewRight,
   type ViewState,
 } from "@kitshn/core/client";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -211,6 +211,8 @@ async function page(
         onChangeIcon={() => {}}
         onOpenHistory={() => {}}
         removedApps={new Set()}
+        onAppRemoved={() => {}}
+        apps={{} as never}
         onDrop={() => {}}
         layout={snapshot.layout}
         onLayout={() => seen.opened.push("tiles")}
@@ -337,12 +339,27 @@ describe("a right that goes away while something is open", () => {
     expect(await seen.ask!({ ...REQUESTS["move-cards"], screen: seen.state!.screen })).toBe("refused");
   });
 
+  it("removes no app with its card where the view may not", async () => {
+    const both = async (may: readonly ViewRight[]) => {
+      cleanup();
+      const { start } = await page(may);
+      await start({ ask: "delete-card", cardId: RIFFLE });
+      const dialog = await screen.findByRole("dialog", { name: /^Delete riffle/ });
+      return within(dialog).queryByRole("button", { name: /^Remove app and delete card/ });
+    };
+    expect(await both([FULL])).toBeTruthy();
+    // A list of names holds no removal.
+    expect(await both([without("card.move")])).toBeNull();
+  });
+
   it("fails the delete in the warning before it", async () => {
     const { start, share, names, seen } = await page();
     const heard = await start({ ask: "delete-card", cardId: RIFFLE });
     const dialog = await screen.findByRole("dialog", { name: /^Delete riffle/ });
     await share([without("card.delete")]);
-    await act(async () => void fireEvent.click(within(dialog).getByRole("button", { name: /anyway/ })));
+    await act(
+      async () => void fireEvent.click(within(dialog).getByRole("button", { name: "Delete only the card" })),
+    );
     await waitFor(() => expect(heard.answer).toBe("refused"));
     expect(names()).toEqual([]);
     expect(seen.notice).toMatch(/"View: Map" may not/);

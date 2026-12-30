@@ -389,12 +389,14 @@ export class Requests {
     const reset: string[] = [];
     for (const row of review.rows) {
       const answer = row.answer;
+      const counts = () => {
+        const valid = this.authority.valid(review, row, answer!);
+        // An outage proves nothing. The answer stays, and `commit` refuses until somebody can tell.
+        return valid === true || valid === "waits";
+      };
       if (verifies(row) && session === "ended") reset.push(row.id);
       else if (answer && this.authority.takenBack?.(answer)) reset.push(row.id);
-      else if (
-        answer &&
-        (!(answer.validUntil > review.now) || this.authority.valid(review, row, answer) !== true)
-      ) {
+      else if (answer && (!(answer.validUntil > review.now) || !counts())) {
         if (!verifies(row)) return this.close(review, "stale");
         reset.push(row.id);
       }

@@ -33,8 +33,10 @@ body,
 }
 .brand {
   position: relative;
-  width: var(--target);
-  height: var(--target);
+  /* The logo grows with the text of the browser. */
+  flex: none;
+  width: max(var(--target), 2.2rem);
+  height: max(var(--target), 2.2rem);
   display: grid;
   place-items: center;
   border-radius: var(--r-ctl);

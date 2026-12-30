@@ -1104,6 +1104,48 @@ describe("Asks", () => {
       error: expect.stringContaining("holds cards"),
     });
   });
+  it("says before a deletion what keeps the card, in the words of the deletion, and changes nothing", async () => {
+    const { object } = await prepareMove();
+    const input = { cardId: "app" };
+    const check = async (who: Who) =>
+      (await op(object, who, "state.readiness", { _passive: true, call: { op: "card.delete", input } })).body
+        .data;
+    const counts = () =>
+      inDb(object, (sql) =>
+        ["asks", "cards", "changes", "jobs"].map(
+          (name) => sql.exec(`SELECT COUNT(*) AS n FROM ${name}`).one().n,
+        ),
+      );
+    const before = await counts();
+    expect(await check("ana")).toMatchObject({ decision: "ready" });
+    expect(await check("agent")).toMatchObject({ decision: "approval" });
+    const same = async (who: Who) => {
+      const now = await check(who);
+      expect(now).toMatchObject({ decision: "refused", reason: "card-stays" });
+      expect((await op(object, who, "card.delete", input)).body.error?.message).toBe(now!["message"]);
+      return String(now!["message"]);
+    };
+    // Somebody who may not delete it learns nothing about it.
+    const nothing = await check("bob");
+    await inDb(object, (sql) =>
+      sql.exec(
+        "INSERT INTO \"values\" (card_id, key, value, encrypted, set_at) VALUES ('app', 'KEY', 'x', 0, 1)",
+      ),
+    );
+    expect(await same("ana")).toContain("holds values");
+    // Nobody is asked about a card that has to stay.
+    expect(await same("agent")).toContain("holds values");
+    expect(await check("bob")).toEqual({ ...nothing, checkedAt: expect.any(Number) });
+    await inDb(object, (sql) => {
+      putRoom(sql, { id: "den", parentRoomId: null, name: "Den" });
+      const links = [{ relation: "uses" as const, toCardId: "app", config: {} }];
+      putCard(sql, fixture("payroll", { roomId: "den", links }));
+    });
+    expect(await same("ana")).toContain("payroll (uses)");
+    expect(await same("agent")).toMatch(/^A Card that you do not see still uses app\./);
+    const after = await counts();
+    expect([after[0], after[2], after[3]]).toEqual([before[0], before[2], before[3]]);
+  });
   it("names nothing in a reason that the caller may not see", async () => {
     const { object } = await prepareMove();
     const uses = (from: string) =>

@@ -30,6 +30,7 @@ import {
   type OpOutput,
   type RequestView,
   type Refusal,
+  movedBy,
   type Target,
   DEPLOY_SET_ID,
   PLACE_EDGE_ID,
@@ -1044,12 +1045,27 @@ function stillThere({ wires }: Graph, made: object): boolean {
   const ids = all?.map((each) => each.wireId) ?? (wireId === undefined ? [] : [wireId]);
   return ids.every((id) => wires.has(id as never));
 }
+/** Cloudflare does not answer, so nobody can tell whether a passkey login still counts. */
+const WAITS: readonly Refusal["reason"][] = ["provider-unreachable", "approval-waits"];
+const WAIT_TEXTS = [
+  refusalSentence({ reason: "provider-unreachable" }),
+  refusalSentence({ reason: "approval-waits" }),
+];
+/** Why a call that starts by itself is "offline" now, for the page of its request. */
+export const startsLater = (message: string) =>
+  WAIT_TEXTS.includes(message)
+    ? "kitshn can't reach Cloudflare to check an approval. It starts when kitshn can, for up to an hour."
+    : "Its machine is offline. It starts when the machine is back, for up to an hour.";
 /** The engine says in its own words why it cannot go on. */
 function explained<T>(run: () => T): T {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Refused) throw refused(error.refusal);
+    if (error instanceof Refused)
+      // "offline": whatever waits for this request tries again.
+      throw WAITS.includes(error.refusal.reason)
+        ? new OpFailure("offline", refusalSentence(error.refusal))
+        : refused(error.refusal);
     if (error instanceof Error && error.message === "Request unavailable")
       throw refused({ reason: "request-gone" });
     throw error;
@@ -1565,9 +1581,12 @@ export function requestCommand(
 
 /** The Room that the card or Folder of this request goes to, or null. What moves is its first target. */
 export function movesTo(sql: SqlStorage, { id, op }: Pick<RequestView, "id" | "op">): string | null {
+  // Few requests move something, so the other ones read nothing.
   if (op !== "card.move" && op !== "room.move") return null;
-  const to = operationReference(sql, id)?.review.spec.requirements[1];
-  return to?.targetKind === "room" ? to.targetId : null;
+  return (
+    movedBy(op, (operationReference(sql, id)?.review.spec.requirements ?? []) as readonly Target[])
+      ?.toRoomId ?? null
+  );
 }
 
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */

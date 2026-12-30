@@ -35,6 +35,82 @@ const without = (id: string): Graph => {
 
 const menuItem = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`^${name}`) });
 
+/** The machine attic whose card and daemon say this about its build cache. */
+const buildCache = (set: unknown, live?: object) => {
+  const attic = graph.cards.get("attic" as CardId)!;
+  const place = attic.capabilities["place"]!;
+  const config = { ...place.config, ...(set === null ? {} : { buildCache: set }) };
+  const card = { ...attic, capabilities: { ...attic.capabilities, place: { ...place, config } } };
+  const { run } = renderCard("attic", live && { liveMachines: { attic: live } }, card as typeof attic);
+  const group = screen.getByRole("group", { name: /^Build cache of/ });
+  const row = within(group.parentElement!);
+  return { run, row, text: () => group.parentElement!.textContent };
+};
+
+describe("the build cache of a machine", () => {
+  const last = { at: NOW - 2 * 24 * 60 * 60_000, freed: 14_250_000_000 };
+  it("shows the default with the last clean-up, and saves another size only on Save", async () => {
+    const { run, row, text } = buildCache(null, { buildCache: { docker: "own", last } });
+    expect(row.getByRole("button", { name: "Default" }).getAttribute("aria-pressed")).toBe("true");
+    expect(text()).toContain("Now · At most 10 GB");
+    expect(text()).toContain("also cache that you make by hand with the account of kitshn");
+    expect(text()).toContain("Last clean-up 2d ago: 14.3 GB removed.");
+    await userEvent.click(row.getByRole("button", { name: "Keep at most" }));
+    const size = row.getByRole("spinbutton", { name: "GB" });
+    expect((size as HTMLInputElement).value).toBe("10");
+    await userEvent.clear(size);
+    expect((row.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.type(size, "25");
+    expect(run).not.toHaveBeenCalled();
+    await userEvent.click(row.getByRole("button", { name: "Save" }));
+    expect(run).toHaveBeenCalledWith("place.set_build_cache", { placeId: "attic", buildCache: 25 });
+  });
+
+  it("starts as off on a Docker that others may use, says why, and its owner turns it on", async () => {
+    const { run, row, text } = buildCache(null, { buildCache: { docker: "shared" } });
+    expect(row.getByRole("button", { name: "Default" }).getAttribute("aria-pressed")).toBe("true");
+    expect(text()).toContain("Now · Off");
+    expect(text()).toContain("others may use this Docker too");
+    await userEvent.click(row.getByRole("button", { name: "Keep at most" }));
+    expect(run).not.toHaveBeenCalled();
+    expect(text()).toContain("Not saved yet.");
+    expect(text()).toContain("also cache of others who use this Docker");
+    await userEvent.click(row.getByRole("button", { name: "Save" }));
+    expect(run).toHaveBeenCalledWith("place.set_build_cache", { placeId: "attic", buildCache: 10 });
+  });
+
+  it.each([
+    ["Off", "off"],
+    ["Default", "default"],
+  ])("goes to %s with one press", async (name, buildCacheValue) => {
+    const { run, row } = buildCache(20, { buildCache: { docker: "own" } });
+    expect(row.queryByRole("button", { name: "Save" })).toBeNull();
+    await userEvent.click(row.getByRole("button", { name }));
+    expect(run).toHaveBeenCalledWith("place.set_build_cache", {
+      placeId: "attic",
+      buildCache: buildCacheValue,
+    });
+  });
+
+  it.each<[string, unknown, object | undefined, string]>([
+    ["the clean-up of others", 20, { docker: "shared" }, "also cache of others who use this Docker."],
+    ["an old Docker", 20, { docker: "own", old: true }, "This Docker is too old: a limit needs Buildx 0.18"],
+    ["no Docker", null, { docker: "none" }, "No Docker answers"],
+    ["no clean-up yet", 20, { docker: "own" }, "No clean-up yet"],
+    ["a failure", 20, { docker: "own", last: { ...last, freed: null } }, "The clean-up 2d ago did not work"],
+    ["an older kitshn", null, undefined, "10 GB where Docker runs without root in the account of kitshn"],
+  ])("says %s", (_what, set, said, words) => {
+    expect(buildCache(set, said === undefined ? {} : { buildCache: said }).text()).toContain(words);
+  });
+
+  it("names no value for a machine that is away and has no setting", () => {
+    const { row, text } = buildCache(null);
+    expect(row.getByRole("button", { name: "Default" }).getAttribute("aria-pressed")).toBe("true");
+    expect(text()).not.toContain("Now ·");
+    expect(text()).toContain("while the machine is connected");
+  });
+});
+
 describe("card capabilities", () => {
   it("keeps dedicated setup available on a card with a workload", async () => {
     const { section } = renderCard("riffle");

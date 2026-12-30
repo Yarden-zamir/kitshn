@@ -471,6 +471,12 @@ describe("cards", () => {
     // A closed list of Rooms keeps the selection.
     await userEvent.keyboard("{Escape}");
     expect(picked()).toEqual(["pi", "studio"]);
+    // A phone has no Escape, so the way out is a button.
+    await userEvent.click(screen.getByRole("button", { name: "Move to…" }));
+    const asks = (await screen.findByRole("group", { name: "Move to" })).closest<HTMLElement>("dialog")!;
+    await userEvent.click(within(asks).getByRole("button", { name: "Cancel" }));
+    expect(picked()).toEqual(["pi", "studio"]);
+    expect(call.mock.calls.filter(([name]) => name === "card.move")).toEqual([]);
     await userEvent.click(screen.getByRole("button", { name: "Move to…" }));
     const rooms = await screen.findByRole("group", { name: "Move to" });
     await userEvent.click(within(rooms).getByRole("button", { name: /^Stores/ }));

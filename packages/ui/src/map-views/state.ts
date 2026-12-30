@@ -164,7 +164,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       mayAnswer: false,
     },
   });
-  const rooms: ViewRoom[] = orderedRooms(graph).map((room) => ({
+  const madeRooms: ViewRoom[] = orderedRooms(graph).map((room) => ({
     id: room.id,
     name: room.name,
     parentId: room.parentRoomId,
@@ -174,9 +174,15 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
     pending: byTarget.get(targetKey(roomTarget(room.id))) ?? null,
   }));
   for (const each of plan.arrivals)
-    if (each.kind === "folder") rooms.push(making(each.key, each.name, each.label, each.passkey, each.to.id));
+    if (each.kind === "folder")
+      madeRooms.push(making(each.key, each.name, each.label, each.passkey, each.to.id));
   for (const each of plan.rooms)
-    rooms.push(making(each.room.id, each.room.name, each.label, each.passkey, null));
+    madeRooms.push(making(each.room.id, each.room.name, each.label, each.passkey, null));
+
+  const rooms = [
+    ...madeRooms.filter((room) => !room.isPrivate),
+    ...madeRooms.filter((room) => room.isPrivate),
+  ];
 
   const mainOf = (card: Card, address: string | null): ViewMain | null => {
     const url = address === null ? null : addressUrl(address);

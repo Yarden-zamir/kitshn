@@ -14,6 +14,7 @@ import { planReset, parseReset, PLAN_LIMIT_CLOSE } from "@kitshn/core/usage";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { dailyLimit, limitResponse, noteRefusal, refusedSince } from "../src/v3/plan-limit.ts";
 import worker, { serveHost, createSiteCache, ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { testClock } from "./clock.ts";
 import { strangerKeys, accessToken, stubAccessCerts } from "./access.ts";
 
 const message = "Exceeded allowed rows read in Durable Objects free tier.";
@@ -237,9 +238,7 @@ it("serves public releases and files through SQL exhaustion, including rules and
 
 it("an owner stops even warm pages without the kernel, and resume rebuilds only current grants", async () => {
   stubAccessCerts();
-  const clock = Date.now.bind(Date);
-  let ahead = 0;
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + ahead);
+  const clock = testClock();
   const owner = "owner@example.com";
   const token = await accessToken("admin-aud", { email: owner });
   const origin = "https://kit.example.com";
@@ -366,7 +365,7 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   const page = warm(1, "/"),
     notes = warm(2, "/_kitshn/data/notes");
   for (const read of [page, notes]) expect((await read(0)).status).toBe(503);
-  ahead += 3000;
+  clock.passes(3000);
   await runInDurableObject(stub(), () => {
     restore?.();
     restore = undefined;
@@ -408,7 +407,7 @@ it("an owner stops even warm pages without the kernel, and resume rebuilds only 
   }
   expect(await (await restart(id, confirmed, true)).json()).toMatchObject({ ok: true });
   expect((await map()).pageStop).toBeUndefined();
-  ahead += 2000;
+  clock.passes(2000);
   expect((await page()).status).toBe(403);
   expect((await notes()).status).toBe(401);
   expect((await bucket.head(pageKey(hosts[0]!)))?.etag).not.toBe(old?.etag);

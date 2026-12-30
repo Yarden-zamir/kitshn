@@ -164,6 +164,18 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     await expect(jobs.start(J("j1"), sh("true"))).rejects.toThrow("already ran");
   });
 
+  it("knows a Job from the moment that its start came, and also after its end", async () => {
+    const { jobs } = jobsIn();
+    expect(jobs.knows(J("known"))).toBe(false);
+    // Before anything of it runs, so nobody takes a Job that is about to start for one that never came.
+    const start = jobs.start(J("known"), sh("true"));
+    expect(jobs.knows(J("known"))).toBe(true);
+    await (
+      await start
+    ).ended;
+    expect([jobs.knows(J("known")), jobs.knows(J("other"))]).toEqual([true, false]);
+  });
+
   it("masks the values of maskValues in the live output and the spool, even split across writes", async () => {
     const { jobs } = jobsIn();
     const seen = collect();
