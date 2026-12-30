@@ -464,3 +464,5 @@ export function refusalIn(body: unknown): string | null {
 }
 /** The same for a refusal that names no Member. */
 export const refusalSentence = (refusal: Refusal) => refusalLine(refusalText(refusal, () => null));
+/** The same without what to do next, where there is little room, such as in a menu. */
+export const refusalMessage = (refusal: Refusal) => refusalText(refusal, () => null).message;

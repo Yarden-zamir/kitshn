@@ -5,6 +5,7 @@ import {
   VIEW_CONTRACT,
   VIEW_REQUESTS,
   cardTarget,
+  refusalMessage,
   roomTarget,
   targetKey,
   viewMemberId,
@@ -736,7 +737,7 @@ export function ViewFrame({
       history: onOpenHistory !== undefined,
       icons: onChangeIcon !== undefined,
       ask: (each) => void ask({ ...each, screen }),
-      stops: (each) => viewRefusalOf(each, rights),
+      stops: (each) => viewRefusalOf(each, rights, refusalMessage),
       copy,
     };
     const anchor = inside(request.at);

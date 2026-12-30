@@ -176,16 +176,16 @@ function saysOf({ graph, snapshot, view }: Rights, needs: readonly Requirement[]
  * Why the view may not do this, in words that name it. null: it may, perhaps after a passkey or an approval, which the
  * change asks for as ever. What stays on the page meets no kernel that could ask, so there only an outright share counts.
  */
-export function viewRefusalOf(request: ViewAsk, rights: Rights): string | null {
+export function viewRefusalOf(request: ViewAsk, rights: Rights, say = refusalSentence): string | null {
   const says = saysOf(rights, needsOf(request, rights));
   if (says === null || says.may === "run") return null;
   const onPage = VIEW_REQUESTS[request.ask].every(isScreenName) && request.ask !== "place-tiles";
   if (says.may !== "no") {
     if (!onPage) return null;
     const what = says.may === "passkey" ? "passkey" : "approval";
-    return refusalSentence({ reason: "view-asks-on-page", view: says.name, for: what });
+    return say({ reason: "view-asks-on-page", view: says.name, for: what });
   }
-  return refusalSentence(viewRefusal({ lacks: "view", passkeyHelps: false }, says.name));
+  return say(viewRefusal({ lacks: "view", passkeyHelps: false }, says.name));
 }
 
 /** A view can ask for the pages of many cards at once, and gets those that it may read. */
