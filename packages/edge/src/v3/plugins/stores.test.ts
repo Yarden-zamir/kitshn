@@ -193,8 +193,10 @@ describe("universal secrets and values", () => {
     expect(await names("owner")).toEqual({ keys: ["API_KEY", "REGION"] });
     expect(await names("api")).toEqual({ keys: ["API_KEY"] });
     expect(await names("region")).toEqual({ keys: ["REGION"] });
-    for (const who of ["viewer", "asker", "step", EVERYONE_MEMBER_ID])
+    for (const who of ["viewer", "asker", EVERYONE_MEMBER_ID])
       await expect(names(who)).rejects.toMatchObject({ code: "refused" });
+    // It says what is missing, and asks nobody (test/v3-owner-reads.test.ts).
+    await expect(names("step")).rejects.toMatchObject({ code: "passkey" });
     rows.delete("app/API_KEY");
     expect(await names("owner")).toEqual({ keys: ["REGION"] });
     await set("API_KEY", "plain", false);

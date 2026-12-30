@@ -153,6 +153,76 @@ describe.each([
       },
     ));
 
+  it("the names of keys for a command line ask nobody and tell nobody, whoever reads them", () =>
+    inside(
+      on,
+      (f) => {
+        putMember(f.sql, {
+          kind: "leaf",
+          id: "m-box",
+          verifier: "place",
+          externalId: "box",
+          body: { name: "box" },
+        });
+        f.unshare();
+        for (const who of ["jo", "bot", "m-box"])
+          putWire(f.sql, {
+            ...top,
+            id: who,
+            targetId: "garden",
+            who,
+            needsPasskey: true,
+            asks: null,
+          } as never);
+      },
+      async (f) => {
+        const input = { cardId: "site", _passive: true };
+        const names = "secrets.names";
+        const heard: string[] = [];
+        const page = await f.connect("jo", "/ws", (message) => (heard.push(JSON.stringify(message)), null));
+        const quiet = heard.length;
+        /** Every row, but how often and by which program something was called. */
+        const rows = () =>
+          f.sql
+            .exec<{ name: string }>(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY 1",
+            )
+            .toArray()
+            .map(({ name }) => [
+              name,
+              f.sql
+                .exec(
+                  `SELECT * FROM "${name}"${name === "meta" ? " WHERE key NOT IN ('operation_usage','outdated_calls')" : ""}`,
+                )
+                .toArray(),
+            ]);
+        // The login of the command line, which is there before.
+        if (on) await f.identity("jo", "inbox", {});
+        const before = [rows(), [...f.told], await (f.storage as DurableObjectStorage).getAlarm()];
+        const calls: Record<
+          string,
+          () => Promise<{ ok: boolean; askId?: string; error?: { code: string } }>
+        > = {
+          "a person": () => f.op("jo", names, input),
+          "a person on the page": () => f.onPage("jo", null, `/op/${names}`, input),
+          ...(on && { "a person with a login of the command line": () => f.own("jo", names, input) }),
+          "an agent": () => f.op("bot", names, input),
+          "a machine": () => f.as({ verifier: "place", externalId: "box" }, names, input),
+        };
+        for (const [who, call] of Object.entries(calls)) {
+          const answer = await call();
+          // A share that needs a passkey opens nothing for an agent or a machine, so nothing is missing there.
+          const code = who.startsWith("a person") ? "passkey" : "refused";
+          expect(answer, who).toMatchObject({ ok: false, error: { code } });
+          expect(answer.askId, who).toBeUndefined();
+        }
+        expect([rows(), f.told, await (f.storage as DurableObjectStorage).getAlarm()]).toEqual(before);
+        await scheduler.wait(50);
+        expect(heard.slice(quiet)).toEqual([]);
+        page.close();
+      },
+    ));
+
   it.each(Object.keys(PASSKEY))("and changes nothing without the passkey: %s", (shape) =>
     inside(on, PASSKEY[shape]!, async (f) => {
       const before = f.sql.exec("SELECT count(*) AS n FROM changes").one()["n"];
