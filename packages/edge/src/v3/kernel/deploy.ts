@@ -2278,7 +2278,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 const why = app && newAppVerdict(graph, caller.memberId, needs, fits, now);
                 if (why && "refused" in why)
                   throw new PluginError("refused", newAppRefusal(why.refused, { placeCriteria: criteria }));
-                throw lacks(missing);
+                // Whoever may not ask for the Room reads the name of no machine.
+                const rest = [roomNeed, ...zoneNeeds];
+                throw lacks(
+                  missing.includes(roomNeed) ? rest.filter((need) => missing.includes(need)) : missing,
+                );
               }
               // Each part has somebody, and nobody can say yes to all of it.
               if (combined.readers(caller.memberId, requirements, caller.session)?.length === 0)
