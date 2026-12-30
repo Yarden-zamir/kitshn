@@ -24,6 +24,8 @@ export interface AdviceCommand {
 /** One to three. So no kind can come without advice, and none can tell a long story. */
 export type Steps = readonly [string] | readonly [string, string] | readonly [string, string, string];
 export interface Advice {
+  /** The plugin that wrote it. kitshn does not vouch for its words, so each place that shows them names it. */
+  readonly plugin?: string;
   /** Each short. They say what to look at, and never promise a repair. */
   readonly steps: Steps;
   readonly command: AdviceCommand | null;
@@ -52,6 +54,10 @@ export interface AdviceReader {
   readonly version: string | null;
 }
 
+/** The plugin that wrote the text of a problem, or null for a text of kitshn. */
+export const pluginOf = ({ kind }: Pick<Issue, "kind">): string | null =>
+  kind.includes(".") ? kind.slice(0, kind.indexOf(".")) : null;
+
 /** Who can fix it. null for what an owner of kitshn fixes. */
 export const responsible = (issue: Issue, { graph, snapshot, now }: AdviceReader) =>
   issue.target === null ? null : responsibilityFor(graph, issue.target, snapshot.viewer, now, snapshot.admin);
@@ -60,13 +66,13 @@ export const responsible = (issue: Issue, { graph, snapshot, now }: AdviceReader
 export function adviceFor(issue: Issue, reader: AdviceReader): Advice {
   const { advice, cardId } = issue;
   const { command: run } = advice;
-  if (run === null) return advice;
+  if (run === null && advice.plugin === undefined) return advice;
   const { graph, snapshot, now, gateOptions } = reader;
   const card = cardId === null ? undefined : graph.cards.get(cardId);
   const who = responsible(issue, reader);
   const may =
-    run.caller === snapshot.viewer ||
-    (run.needs === null
+    run?.caller === snapshot.viewer ||
+    (run === null || run.needs === null
       ? (who?.viewerCan ?? snapshot.admin)
       : card !== undefined &&
         cardOpGate(graph, snapshot.viewer, card, run.needs.level, run.needs.op, now, {
@@ -108,11 +114,14 @@ export function problemText(issue: Issue, others: readonly string[], reader: Adv
   const machine = card?.placeId == null ? card : graph.cards.get(card.placeId);
   const ran = versionOf(machine, reader);
   const advice = adviceFor(issue, reader);
-  const run = advice.command;
+  // Nobody checked the command of a plugin. So it is no line of a text that somebody pastes into a terminal.
+  const theirs = advice.plugin !== undefined && advice.command !== null;
+  const run = theirs ? null : advice.command;
   const there = run?.on === undefined ? undefined : graph.cards.get(run.on);
+  const writer = pluginOf(issue);
   const at = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
   return [
-    `Problem: ${issue.name}. ${issue.text}`,
+    `Problem: ${issue.name}. ${writer === null ? "" : `The plugin ${writer} reports: `}${issue.text}`,
     ...(card === undefined ? [] : [`Card: ${cardFace(card).title}, ID ${card.id}`]),
     ...(issue.since === null ? [] : [`Since ${at(issue.since)}, copied ${at(now)}`]),
     ...issue.facts.flatMap(([label, value]) => (SHARED_FACTS.has(label) ? [`${label}: ${value}`] : [])),
@@ -121,7 +130,11 @@ export function problemText(issue: Issue, others: readonly string[], reader: Adv
       ? []
       : [`Machine: ${cardFace(machine).title}, kitshn ${ran}`]),
     ...others.map((other) => `Also: ${other}`),
+    ...(advice.plugin === undefined
+      ? []
+      : [`The next lines are from the plugin ${advice.plugin} and not from kitshn. Check them first.`]),
     ...advice.steps.map((step, index) => `${index + 1}. ${step}`),
+    ...(theirs ? ["The plugin also names a command. The note in kitshn shows it."] : []),
     ...(run && there ? [`Run this on ${cardFace(there).title} itself:`] : []),
   ]
     .map(comment)

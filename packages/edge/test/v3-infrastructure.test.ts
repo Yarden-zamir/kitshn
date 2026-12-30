@@ -550,7 +550,7 @@ it("recovers a lost bucket reply, and tests the storage with a real local R2 rou
     const { status, op, deployed, BUCKET } = ctx;
     expect(await storage(ctx)).toMatchObject({
       storage: "missing",
-      needs: { what: expect.stringContaining("storage.create_bucket") },
+      needs: { what: expect.stringContaining("can create an empty one") },
     });
     status.loss = true;
     const lost = await op("owner", "storage.create_bucket");

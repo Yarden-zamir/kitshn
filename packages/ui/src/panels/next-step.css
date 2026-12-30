@@ -1,0 +1,25 @@
+/* What has to happen before a refused call can work, with its button (NextStep.tsx). */
+.next-step {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  overflow-wrap: anywhere;
+}
+.next-step p {
+  margin: 0;
+}
+.next-step a:not(.btn) {
+  color: var(--ink);
+  font-weight: 700;
+}
+.next-step-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

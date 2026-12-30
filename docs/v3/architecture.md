@@ -60,6 +60,7 @@ A plugin reports the problems of a Card that holds its capability, and Health an
 ```
 
 - Each kind is `<plugin>.<kind>` and stands in `issues` of the plugin's `register`. `slotId` tells several problems of one kind apart.
+- `advice` says what somebody can do: `{ "steps": ["…"], "command": "…" }`. It takes 1 to 3 steps of up to 160 characters, and at most one command, on one line, of up to 200 ordinary letters and signs. The note behind the "!" shows it with the name of the plugin, and never as advice of kitshn. kitshn runs the command nowhere. Only whoever controls the Card gets the advice, and everybody else who sees the Card gets the problem alone. Advice that breaks a limit goes, and the problem stays. The advice of one Card takes at most 2 KB, that of the worst problems first.
 - `"issues": []` clears the reports of this plugin for the Card. So does the end of its connection.
 
 [Socket permissions](../internals/providers.md) define a local trust boundary. Other processes under the same OS account can connect. A caller that receives a value must also respect its [key metadata](../../packages/core/src/key-meta.ts).
