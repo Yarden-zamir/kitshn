@@ -93,15 +93,26 @@ export const refused = (part: string) => ({
   ok: false,
   error: { code: "refused", message: expect.stringContaining(part) },
 });
-export const count = (object: string) =>
-  inDb(object, (sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks").one().n);
-export const pending = (object: string) =>
-  inDb(object, (sql) =>
-    sql
-      .exec<{ id: string }>("SELECT id FROM asks WHERE state = 'pending'")
-      .toArray()
-      .map((row) => row.id),
-  );
+/** Every request, or each open one: the ones of today, and the ones from before. */
+const requests = (object: string, open: boolean) =>
+  inDb(object, (sql) => {
+    const today = sql.exec("SELECT 1 FROM sqlite_master WHERE name='request_parents'").toArray().length > 0;
+    return [
+      ...sql.exec<{ id: string }>(`SELECT id FROM asks${open ? " WHERE state='pending'" : ""}`),
+      ...(today
+        ? sql.exec<{ id: string }>(
+            `SELECT id FROM request_parents p ${
+              open
+                ? `WHERE closed IS NULL AND EXISTS (SELECT 1 FROM request_rows r LEFT JOIN request_answers a
+                   ON a.parent=r.parent AND a.row_id=r.id WHERE r.parent=p.id AND a.parent IS NULL)`
+                : ""
+            }`,
+          )
+        : []),
+    ].map(({ id }) => id);
+  });
+export const count = async (object: string) => (await requests(object, false)).length;
+export const pending = (object: string) => requests(object, true);
 /** Every Wire of the repository, as `target level ops`. */
 export const wiresOfRepo = (object: string) =>
   inDb(object, (sql) =>

@@ -12,6 +12,8 @@ interface Answered {
   readonly duration?: string;
   readonly wires?: unknown;
   readonly _passive?: unknown;
+  /** "Approve once". */
+  readonly without?: "shares";
 }
 
 /** null: this call is not about a new request, or not from somebody who can open one. */
@@ -57,7 +59,13 @@ export async function answersNew(
     Response.json({ ok: false, error: { code: "refused", message } }, { status: 403 });
   const row = seen?.rows.find(({ actions }) => actions.some((action) => action === answer));
   if (!row) return refused("This request asks somebody else.");
-  const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: answer };
+  const response = {
+    requestId: askId,
+    rowId: row.id,
+    nonce: row.nonce,
+    action: answer,
+    without: answered.without,
+  };
   const said = await post<{ accepted?: true; error?: { reason: string } }>("respond", { response }, login);
   return said.accepted ? Response.json({ ok: true, data: {} }) : refused(said.error?.reason ?? "");
 }
