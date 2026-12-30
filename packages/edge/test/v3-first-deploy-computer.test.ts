@@ -346,7 +346,7 @@ describe("the first run of the repository", () => {
     const page = await text(f, askId, "jo");
     expect(isNew(page)).toBe(true);
     // Nor does jo hear of a card that they do not see.
-    expect(page).not.toContain("already");
+    expect(page).not.toContain("kitshn does not use it");
     expect(await f.approve("jo", askId)).toEqual({ accepted: true });
     const made = await run(f, 1, { suggest: { room: "Shed" } });
     expect(made).toMatchObject({ ok: true, data: { created: true } });
@@ -506,7 +506,7 @@ describe("the first run of the repository", () => {
       f.changed();
       const { askId } = await run(f, 1, { suggest: { room: "Shed" } });
       expect(await text(f, askId, "jo")).toContain(
-        "The card Older one names acme/shop already. kitshn does not use it, because whoever approves this app must also control all of that card.",
+        'The card "Older one" names acme/shop already. kitshn does not use it, because whoever approves this app must also control all of that card.',
       );
     });
 
