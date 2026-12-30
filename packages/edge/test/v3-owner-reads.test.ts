@@ -102,10 +102,12 @@ describe("an owner with a passkey share", () => {
         expect([ok, shared(f)]).toEqual([true, []]);
         // Undo brings back all of it.
         const { changeId } = data as { changeId: string };
-        const before = f.sql.exec("SELECT patch FROM changes WHERE id=?", changeId).one()["patch"];
+        const { patch } = f.sql
+          .exec<{ patch: string }>("SELECT patch FROM changes WHERE id=?", changeId)
+          .one();
         expect(await call(f, "change.undo", { changeId })).toMatchObject({ ok: true });
         expect(shared(f)).toEqual([{ id: "given", level: "use" }]);
-        expect(recordedWire(f.sql, "given")).toEqual(JSON.parse(String(before))[0].before);
+        expect(recordedWire(f.sql, "given")).toEqual(JSON.parse(patch)[0].before);
       }),
   );
 
