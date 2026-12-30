@@ -87,7 +87,7 @@ const admin = {
 /** The live Access app and policy of the passkey login, as the installer makes them. */
 function stubCloudflare() {
   stubAccessCerts();
-  const live = { down: false, hangs: false, session: "10m", onRead: () => {} };
+  const live = { down: false, hangs: false, session: "10m", mfa: undefined as unknown, onRead: () => {} };
   const stub = vi.mocked(globalThis.fetch);
   const certs = stub.getMockImplementation()!;
   stub.mockImplementation(async (input, init) => {
@@ -103,6 +103,10 @@ function stubCloudflare() {
         result: [row],
         result_info: { page: 1, count: 1, total_count: 1, total_pages: 1 },
       });
+    if (url.pathname.endsWith("/access/organizations"))
+      return live.mfa === "refused"
+        ? Response.json({ success: false, errors: [{ message: "no" }], result: null }, { status: 403 })
+        : Response.json({ success: true, errors: [], result: { name: "team", mfa_config: live.mfa } });
     if (url.pathname.endsWith("/access/apps"))
       return page({
         id: "app",

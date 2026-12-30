@@ -394,12 +394,24 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           ]);
           return policy.confirmed()
             ? null
-            : {
-                code: "passkey-policy",
-                message:
-                  "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
-              };
+            : policy.takesProvider()
+              ? {
+                  code: "passkey-account",
+                  message:
+                    'Cloudflare can take the second step of a sign-in provider in place of the passkey, so kitshn takes no passkey now. In Cloudflare Zero Trust, turn off "Use identity provider MFA" in the MFA settings of Access, or run the kitshn installer again.',
+                }
+              : {
+                  code: "passkey-policy",
+                  message:
+                    "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
+                };
         } catch {
+          if (policy.unreadable)
+            return {
+              code: "passkey-token",
+              message:
+                'The Cloudflare token of kitshn may not read the MFA settings of the account, so kitshn takes no passkey now. Give the token "Account > Access: Organizations, Identity Providers, and Groups > Read".',
+            };
           return {
             code: "passkey-policy-unknown",
             message: "Could not read the passkey login from Cloudflare. Try again in a minute.",

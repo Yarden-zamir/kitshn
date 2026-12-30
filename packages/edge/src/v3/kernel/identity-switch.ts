@@ -95,6 +95,8 @@ const BLOCKER_CODES = [
   "cloudflare",
   "passkey-policy",
   "passkey-policy-unknown",
+  "passkey-account",
+  "passkey-token",
   "paused",
   "owner",
   "approvers",

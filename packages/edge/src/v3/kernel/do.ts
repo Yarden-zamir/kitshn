@@ -66,6 +66,7 @@ import {
   identitySwitchedOn,
 } from "./identity-switch.ts";
 import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
+import { POLICY_READS } from "../identity/access-policy.ts";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
 import {
@@ -2852,6 +2853,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       : { ok: false, status: 403, message: wrongRef ?? blocked };
   }
 
+  /** What an owner has to repair at Cloudflare before a passkey counts, or null. An outage repairs itself. */
+  private async passkeyLogin(): Promise<string | null> {
+    if (!identitySwitchedOn(this.ctx.storage.sql)) return null;
+    const problem = await this.identitySetup().passkeyPolicy();
+    return problem === null || problem.code === "passkey-policy-unknown" ? null : problem.message;
+  }
+
   /**
    * Why a passkey login does not count, null if it does, or `unchecked` for a call that works without the check. From
    * the identity storage version on, a Wire can ask for the bounds that `ordinaryConditions` takes as given: a login of
@@ -3334,7 +3342,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await requests.prepare?.();
     const groups = new Map<string, PushDeviceTarget[]>();
     for (const { id, target } of requests.deliveries(
-      CALLS_PER_RUN - (runtime.bindings.preparePolicy ? 2 : 0),
+      CALLS_PER_RUN - (runtime.bindings.preparePolicy ? POLICY_READS : 0),
     )) {
       const group = groups.get(id) ?? [];
       group.push(target);
@@ -7273,6 +7281,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               github: await this.githubHook.missing(),
               newest: await this.newestVersion(now),
               approvalsWait: moveWaits(sql, now),
+              passkeyLogin: await this.passkeyLogin(),
               ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);

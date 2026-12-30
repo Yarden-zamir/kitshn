@@ -560,6 +560,14 @@ describe("the GitHub App", () => {
   });
 });
 
+it("says at once why no passkey counts, with the way to Cloudflare", () => {
+  const found = (passkeyLogin: string | null) => only("passkey_login", healthIssues(input({ passkeyLogin })));
+  expect(found("Turn that off.")).toMatchObject([
+    { when: "now", text: "Turn that off.", fix: { kind: "link", label: "Open Cloudflare" } },
+  ]);
+  expect(found(null)).toEqual([]);
+});
+
 it("says what kitshn waits for before it changes over, and nothing else", () => {
   const found = (approvalsWait: HealthInput["approvalsWait"]) =>
     only("approvals_wait", healthIssues(input({ approvalsWait: approvalsWait ?? null })));
