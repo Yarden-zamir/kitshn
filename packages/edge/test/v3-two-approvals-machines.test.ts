@@ -9,6 +9,9 @@ import {
   buildGraph,
   notAsked,
   openUploads,
+  PAGE_HEADER,
+  REQUEST_HEADER,
+  YES_HEADER,
 } from "@kitshn/core";
 import { describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL, noSuchJob } from "../../daemon/src/v3/protocol.ts";
@@ -6243,7 +6246,32 @@ describe("a look into the data of a Site", () => {
       );
       f.changed();
       expect(await shown(f)).toEqual(FEW);
-      expect(await removes(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+      // A change can ask, for one version of the row. Until that yes, the row stays.
+      expect(await removes(f)).toMatchObject({ ok: false, error: { code: "invalid" } });
+      expect(await count(f, "own", "owner")).toBe(1);
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario("asks at the page for what the view may do only with a yes", async (f) => {
+      await withData(f);
+      f.shareAll([
+        { id: "view:map", targetId: KITSHN_ROOM_ID, who: "view:map", requirements: [{ kind: "page" }] },
+        { id: "use", targetId: KITSHN_ROOM_ID, who: "view:map", level: "use", requirements: [] },
+        { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+      ]);
+      const [{ revision: ifVersion }] = (await rows(f, "own", "owner")).data.rows;
+      const input = { cardId, collection: "own", action: "delete", id: "own", ifVersion };
+      const more = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+      const send = (yes?: string) =>
+        f.onPage("jo", "view:map", "/op/site.rows_mutate", input, {
+          more: { ...more, ...(yes && { [YES_HEADER]: yes }) },
+        });
+      const asked = await send();
+      const { question } = asked.error as unknown as { question: { change: string } };
+      expect(JSON.stringify(question)).toContain("own");
+      expect(await count(f, "own", "owner")).toBe(1);
+      expect(await send(question.change)).toMatchObject({ ok: true });
+      expect(await count(f, "own", "owner")).toBe(0);
       expect(f.requests()).toEqual([]);
     });
 
@@ -6253,10 +6281,13 @@ describe("a look into the data of a Site", () => {
         { id: "view:map", targetId: KITSHN_ROOM_ID, who: "view:map", requirements: [approval("owner")] },
         { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
       ]);
-      const asked = await removes(f);
+      const [{ revision: ifVersion }] = (await rows(f, "own", "owner")).data.rows;
+      const remove = () =>
+        through(f, "site.rows_mutate", { collection: "own", action: "delete", id: "own", ifVersion });
+      const asked = await remove();
       expect(asked).toMatchObject(asks);
       await f.approve("owner", asked.askId);
-      expect(await removes(f)).toMatchObject({ ok: true });
+      expect(await remove()).toMatchObject({ ok: true });
       expect(await count(f, "own", "owner")).toBe(0);
     });
   });

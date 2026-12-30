@@ -321,13 +321,13 @@ While the app is closed, `/_kitshn/*` answers 503 with the code `closed` and `Re
 
 ## Try it locally
 
-Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` without a kitshn server or a Cloudflare account.
+Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` without a kitshn server or a Cloudflare account. The first run downloads wrangler, and pages wait for it.
 
 ```sh
 kitshn try --port 8787
 ```
 
-For hot updates, run `pnpm exec vite --host 127.0.0.1 --strictPort` in the app folder. In a second terminal run the following command and open `http://127.0.0.1:8787`.
+For hot updates, run `pnpm exec vite --host 127.0.0.1 --strictPort` in the app folder. In a second terminal run this and open `http://127.0.0.1:8787`.
 
 ```sh
 pnpm exec kitshn try --upstream http://127.0.0.1:5173 --port 8787
@@ -335,7 +335,7 @@ pnpm exec kitshn try --upstream http://127.0.0.1:5173 --port 8787
 
 Kitshn skips the Site build, serves `/_kitshn/*` locally and forwards other HTTP requests and WebSocket upgrades to Vite. The upstream must be a local HTTP origin on a separate port. Restart the preview after changing the recipe. Stop Vite separately.
 
-The default test Member has `use`. To check another permission, stop the preview and set `KITSHN_TRY_AS` when you start it again.
+The default test Member has `use`. To check another permission, start the preview with `KITSHN_TRY_AS`.
 
 ```sh
 KITSHN_TRY_AS=view kitshn try --port 8787
