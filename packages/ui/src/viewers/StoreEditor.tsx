@@ -28,6 +28,7 @@ import {
 } from "../rooms/actions.ts";
 import { KeyDetails, KeyHealth } from "./KeyHealth.tsx";
 import {
+  holdsAction,
   newTestActionName,
   ownTestAction,
   presetAction,
@@ -291,14 +292,13 @@ export function StoreEditor({
   const saveTest = (key: string, draft: PresetDraft) =>
     void change(async () => {
       const name = testNameOf(key);
-      const written = withAction(
-        card,
-        name,
-        presetAction(draft, key, isSecret(key)),
-        ownTestAction(card, data.keys[key]),
-      );
-      if ("error" in written) throw new Error(written.error);
-      await stores.configureActions(card.id, written.actions);
+      const action = presetAction(draft, key, isSecret(key));
+      const own = ownTestAction(card, data.keys[key]);
+      if (own === name || !holdsAction(card, name, action)) {
+        const written = withAction(card, name, action, own);
+        if ("error" in written) throw new Error(written.error);
+        await stores.configureActions(card.id, written.actions);
+      }
       if (await setKeyMeta(key, { ...data.keys[key], testAction: name })) {
         setDetails(null);
         setNotice(`Saved the test of ${key}. It runs every 8 hours and after each new value.`);

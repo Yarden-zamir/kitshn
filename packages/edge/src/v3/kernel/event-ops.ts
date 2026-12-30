@@ -543,7 +543,8 @@ function severalPeople(
   const [event, ...needs] = requirements;
   const said = subscriptionPage(sql, graph, entries, publicName(graph, caller.memberId), gone);
   const page = { ...said, needs, check };
-  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
+  // It runs with nobody there, so a passkey that the caller gave just now goes into the request too.
+  const rule = evaluateRule(graph, { caller: caller.memberId, passkey: false, requirements }, now);
   if (rule.verdict !== "refuse") return null;
   const gated = withPage(several, page, graph, caller, plugins.combined)!(
     { op: name, text: page.headline, hash, requirements: [event!], after: BY_CALL, recipe },

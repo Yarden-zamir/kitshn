@@ -442,6 +442,11 @@ interface OpBase<I extends Schema.Top> {
     readonly page?: import("../kernel/service-page.ts").Page;
     /** The same for a page that depends on the caller. Its `check` throws `Unchanged` for a call that does nothing. */
     pageFor?(input: I["Type"], caller: PluginCaller): import("../kernel/service-page.ts").Page | null;
+    /**
+     * What the call sets up that runs by itself later as this caller, and all that each run needs. Nobody gives a passkey
+     * then, so a request keeps the one that its person gives for this call (`restsOnPasskey`).
+     */
+    runsLater?(input: I["Type"], memberId: MemberId): readonly Requirement[];
     /** Input fields that name a part of one thing, such as an offset. The approvals cover all of it. */
     readonly together?: readonly string[];
     /** The operation that reads a part of what this one gives, with a ticket (`OpContext.ticket`). */
