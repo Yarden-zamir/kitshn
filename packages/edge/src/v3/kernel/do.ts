@@ -280,7 +280,16 @@ import { answerableAsks, askState, callerAsks, endOf } from "./ask-state.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import {
+  ANOTHER_SHARE,
+  actionsOf,
+  definitionOf,
+  deployOf,
+  endJob,
+  isExecOp,
+  jobEvent,
+  type ExecRuntime,
+} from "./exec.ts";
 import { isStatsOp, seesCard, withoutAdvice } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { standingName, EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
@@ -1835,6 +1844,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const kind = actionKindOf(action);
       const byHand = jobExecution(job).origin === "request";
       const told = !byHand ? "by-itself" : kind === "http" ? "by-hand" : null;
+      // Somebody replaced the Action while it ran, so its end says nothing about the new one.
+      const ran = progress["definition"];
+      if (typeof ran === "string" && ran !== definitionOf(action)) return told;
       // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
       if (progress["health"] === true) return told;
       const passed = job.state === "succeeded";
