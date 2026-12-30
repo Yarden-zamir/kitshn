@@ -538,8 +538,9 @@ export async function refreshMeta(
   let { icon } = found;
   const old = store.getPluginKv(context.sql, SITE_META_KIND, cardId);
   const before = old && Option.getOrNull(decodeCached(new TextDecoder().decode(old)));
+  // An error page can bring an icon of its own, such as the one of a maintenance service. It shows only where none is known.
   const kept =
-    !icon && !settled && before?.source === start.href && before.meta.faviconSource === "site"
+    (!icon || !answered) && !settled && before?.source === start.href && before.meta.faviconSource === "site"
       ? store.getBlob(context.sql, faviconBlobId(cardId))
       : null;
   if (!icon && !kept) {
@@ -551,13 +552,13 @@ export async function refreshMeta(
     deleteCardSiteMeta(context.sql, cardId);
     return meta;
   }
-  if (icon) {
+  if (kept) meta = { ...meta, faviconUrl: faviconPath(cardId), faviconSource: "site" };
+  else if (icon) {
     const stored = before?.meta.faviconUrl ? store.getBlob(context.sql, faviconBlobId(cardId)) : null;
     if (stored?.contentType !== icon.contentType || !sameBytes(stored.bytes, icon.bytes))
       store.putBlob(context.sql, { id: faviconBlobId(cardId), ...icon });
     meta = { ...meta, faviconUrl: faviconPath(cardId), faviconSource: icon.source };
-  } else if (kept) meta = { ...meta, faviconUrl: faviconPath(cardId), faviconSource: "site" };
-  else store.deleteBlob(context.sql, faviconBlobId(cardId));
+  } else store.deleteBlob(context.sql, faviconBlobId(cardId));
   const cached: typeof CachedMeta.Type = {
     iconsChecked: true,
     iconsRead: 2,

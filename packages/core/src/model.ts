@@ -297,12 +297,19 @@ export interface GraphInput {
   readonly members: readonly Member[];
 }
 
+/** Whoever looks something up asks whether a text is an ID, so it needs no cast. An ID of another kind is refused. */
+type Asked<Id> = Id | (string & { readonly "~effect/Brand"?: never });
+export type ById<Id extends string, T> = ReadonlyMap<Id, T> & {
+  get(id: Asked<Id>): T | undefined;
+  has(id: Asked<Id>): boolean;
+};
+
 /** A validated graph with its indexes. Make one with `buildGraph` (build.ts). */
 export interface Graph {
-  readonly rooms: ReadonlyMap<RoomId, Room>;
-  readonly cards: ReadonlyMap<CardId, Card>;
-  readonly wires: ReadonlyMap<WireId, Wire>;
-  readonly members: ReadonlyMap<MemberId, Member>;
+  readonly rooms: ById<RoomId, Room>;
+  readonly cards: ById<CardId, Card>;
+  readonly wires: ById<WireId, Wire>;
+  readonly members: ById<MemberId, Member>;
   readonly wiresOn: ReadonlyMap<string, readonly Wire[]>;
   /** The leaves of each Member, identities and sets expanded transitively. A leaf holds only itself. */
   readonly leavesOf: ReadonlyMap<MemberId, ReadonlySet<MemberId>>;

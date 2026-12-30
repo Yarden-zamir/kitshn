@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import {
   CARD_TAGS,
   FIRST_TILES,
@@ -553,10 +554,17 @@ export const linksTo = (
     .toArray()
     .map((row) => ({ fromCardId: row.from_card_id, relation: oneOf(LINK_RELATIONS, row.relation) }));
 
+const APPS_DELETED = "apps_deleted";
+/** How many apps were deleted here. Each ID that kitshn makes from the name of an app counts on it (kernel/placement.ts). */
+export const appsDeleted = (sql: SqlStorage): string => getMeta(sql, APPS_DELETED) ?? "1";
+
 export const hasScreen = (sql: SqlStorage): boolean =>
   sql.exec("SELECT 1 FROM card_capabilities WHERE capability = 'screen' LIMIT 1").toArray().length > 0;
 
 export const deleteCard = (sql: SqlStorage, id: string): void => {
+  // The preview of a pull request has the ID of its app and its number, and comes back as the same one.
+  if (id.startsWith("app-") && !/-pr-\d+$/.test(id))
+    putMeta(sql, APPS_DELETED, String(Number(appsDeleted(sql)) + 1));
   sql.exec("DELETE FROM cards WHERE id = ?", id);
   forgetWaiting(sql);
   // A machine takes its last report with it, and a card with values their revision.
@@ -1162,14 +1170,17 @@ const change = (row: ChangeRow): Change => ({ ...row, patch: parse(row.patch) })
 /** Returns the id of the new change. */
 export const addChange = (
   sql: SqlStorage,
-  value: Omit<Change, "id"> & { undoBlocked?: string | null },
+  value: Omit<Change, "id" | "summary"> & {
+    readonly summary: ChangeSummary;
+    readonly undoBlocked?: string | null;
+  },
 ): number => {
   const row = sql
     .exec<{ id: number }>(
       "INSERT INTO changes (at, member, summary, patch, undoes,undo_blocked) VALUES (?, ?, ?, ?, ?,?) RETURNING id",
       value.at,
       value.member,
-      value.summary,
+      typeof value.summary === "string" ? value.summary : value.summary.says,
       JSON.stringify(value.patch),
       value.undoes,
       value.undoBlocked ?? null,

@@ -499,9 +499,7 @@ describe("The health of each key", () => {
       expect(run).toHaveBeenCalledWith("card.set_capability", {
         cardId: "secrets",
         capability: "values_meta",
-        config: expect.objectContaining({
-          keys: expect.objectContaining({ DATABASE_URL: { testAction: name } }),
-        }),
+        config: { keys: { DATABASE_URL: { testAction: name } } },
       }),
     );
   });
@@ -553,11 +551,8 @@ describe("The health of each key", () => {
       expect(run).toHaveBeenCalledWith(
         "card.set_capability",
         expect.objectContaining({
-          config: expect.objectContaining({
-            keys: expect.objectContaining({
-              CF_API_TOKEN: expect.objectContaining({ testAction: "test_key_c4f9q2" }),
-            }),
-          }),
+          // The key names that test already, so nothing about it changes.
+          config: { keys: { CF_API_TOKEN: {} } },
         }),
       ),
     );
@@ -618,14 +613,14 @@ describe("The health of each key", () => {
       expect(run).toHaveBeenCalledWith(
         "card.set_capability",
         expect.objectContaining({
-          config: expect.objectContaining({
-            keys: expect.objectContaining({
+          config: {
+            keys: {
               SESSION_KEY: {
                 description: "Cookie signing key",
                 expiresAt: Date.UTC(2031, 0, 31, 23, 59, 59),
               },
-            }),
-          }),
+            },
+          },
         }),
       ),
     );

@@ -9,6 +9,7 @@ import {
   type AskNames,
   type AskTemplate,
 } from "@kitshn/core";
+import { OP_WORDS } from "@kitshn/core/client";
 import { Schema, SchemaAST } from "effect";
 import { describe, expect, it } from "vitest";
 import { pauseHeadline, pauseLines } from "./pause-page.ts";
@@ -23,7 +24,7 @@ interface Contract {
   readonly gate?: string;
 }
 const all = contracts({} as never).all as unknown as Readonly<Record<string, Contract>>;
-/** Each operation that can raise a request, as in `op-words.test.ts`. The gate of a stats op says that it only reads. */
+/** Each operation that can raise a request. The gate of a stats op says that it only reads. */
 const asking = Object.entries(all).filter(
   ([name, op]) => op.after !== undefined || op.gate === "handler" || Object.hasOwn(statsOps, name),
 );
@@ -130,6 +131,10 @@ describe("the page of a request", () => {
           ];
     });
     expect(wrong).toEqual([]);
+  });
+
+  it("says what each operation that can ask wants", () => {
+    expect(asking.map(([name]) => name).filter((op) => !Object.hasOwn(OP_WORDS, op))).toEqual([]);
   });
 
   it("leaves an input out, or a whole operation, only with a reason", () => {
@@ -407,6 +412,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "service.publish.files",
   ],
   "The new thing gets a name or an ID that kitshn makes.": ["machine.join.name", "site.rows_mutate.id"],
+  "Only what a call names goes, so without it nothing does.": ["stores.set_bindings.remove"],
   "The call only reads, and it reads no more than its access allows.": [
     "service.logs.lines",
     "site.deliveries.hook",
@@ -423,6 +429,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "stores.check.env",
     "stores.check.given",
     "stores.check.previewStores",
+    "stores.check.remove",
     "stores.consumers.candidate",
     "stores.env.given",
     "stores.env.previewStores",

@@ -2,6 +2,7 @@
 // The models of the Activity view against the demo map, where `you` owns kitshn and sam holds a
 // temporary control Wire on minecraft.
 import {
+  OPERATION_LEVELS,
   SITE_RELEASE_STATES,
   buildGraph,
   capabilityConfig,
@@ -14,10 +15,9 @@ import {
   type JobView,
   type MemberId,
 } from "@kitshn/core/client";
-import { readFileSync } from "node:fs";
-import { execOpNames, JOB_KINDS, JOB_STATES, jobExecution, opNames } from "@kitshn/core";
+import { JOB_KINDS, JOB_STATES, jobExecution } from "@kitshn/core";
 import {
-  CHANGE_WORDS,
+  changeNames,
   type HistoryAskItem,
   type HistoryChangeItem,
   type HistoryItem,
@@ -281,12 +281,7 @@ describe("sentenceOf", () => {
   });
 
   it("never says the name of an operation", () => {
-    const generated = readFileSync(
-      new URL("../../../core/src/operations.generated.ts", import.meta.url),
-      "utf8",
-    );
-    const adapterOps = [...generated.matchAll(/^  readonly "([^"]+)": \{$/gm)].map((match) => match[1]!);
-    const ops = [...opNames, ...execOpNames, ...Object.keys(CHANGE_WORDS), ...adapterOps];
+    const ops = [...Object.keys(OPERATION_LEVELS), ...changeNames];
     expect(ops.length).toBeGreaterThan(80);
     for (const op of ops)
       for (const item of [

@@ -1058,6 +1058,8 @@ describe("Asks", () => {
     expect(asked.says("detail")).toEqual([settings]);
     expect(await undone("card.set_capability", keys(false))).toEqual([
       "Set the values_meta capability of the card vault to (hidden)",
+      // The Undo lets previews have them again.
+      "Pull request previews can get each key of the card that has no setting of its own for them.",
       settings,
     ]);
     expect(await undone("card.set_data", { cardId: "app", name: "Notes", notes: "x" })).toEqual([
@@ -6952,6 +6954,21 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       await answers(first, second);
       expect(await read()).toBe("site");
     }
+    // A maintenance page brings an icon of its own.
+    const notice = `<link rel="icon" href="data:image/svg+xml,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg'/>")}">`;
+    const shown = async () =>
+      (await request(object, "ana", "/api/cards/app/favicon")).headers.get("content-type");
+    for (const [status, type] of [
+      [503, "image/png"],
+      [200, "image/svg+xml"],
+    ] as const) {
+      await answers(
+        () => new Response(html(notice)().body, { status, headers: { "content-type": "text/html" } }),
+        none,
+      );
+      expect(await read()).toBe("site");
+      expect(await shown()).toBe(type);
+    }
     await answers(html(""), none);
     expect(await read()).toBeNull();
 
@@ -7726,6 +7743,20 @@ describe("deploy previews and OIDC isolation", () => {
       config: { keys: { PROD_URL: { allowInPreviews: false } } },
     });
     expect(meta.body.ok).toBe(true);
+    // Somebody who sees only one other key writes, with all that they see and with an open switch for the card.
+    await inDb(object, (sql) => {
+      const ops = ["card.set_capability", "secrets.read.PUBLIC", "values.read.PUBLIC"];
+      putWire(sql, wire("w-bob-one", { targetKind: "card", targetId: "vault", who: "bob", ops }));
+    });
+    for (const config of [
+      { allowInPreviews: true, keys: { PUBLIC: { description: "x" } } },
+      { keys: {} },
+      {},
+    ]) {
+      const input = { cardId: "vault", capability: "values_meta", config };
+      const wrote = await op(object, "bob", "card.set_capability", input);
+      expect(wrote.body.ok, JSON.stringify(wrote.body)).toBe(true);
+    }
     const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
     const listed = (await op(object, pr42, "secrets.list", { cardId: "vault" })).body.data as {
       keys: { key: string; value?: string; previewValue?: string }[];

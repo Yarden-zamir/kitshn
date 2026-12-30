@@ -1,5 +1,6 @@
 // The ops of events, subscriptions and deliveries (`eventOps` of `@kitshn/core`): the one rule, the Pause and the
 // callers that each op takes, around the engine of pubsub.ts.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { buildReads } from "./app-rights.ts";
 import { publicName } from "./shown-members.ts";
 import type { Holds } from "./passes.ts";
@@ -111,6 +112,7 @@ import {
   readsCommand,
   runOnProblem,
   showsEvent,
+  budgetReset,
   showsSubscription,
   missedSites,
   specProblem,
@@ -828,7 +830,11 @@ function listed(
 }
 
 /** The History summary of a subscription change: the op, the subscription, the event and its subject. */
-const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
+const summaryOf = (
+  op: `subscriptions.${"create" | "update" | "end" | "delete"}`,
+  id: string,
+  spec: SubscriptionSpec,
+): ChangeSummary => {
   const subject = subjectTarget(spec);
   return `${op} ${id} ${spec.on} ${subject.targetKind}:${subject.targetId}`;
 };
@@ -1362,9 +1368,10 @@ function run(
       // The check never shows what an earlier machine printed.
       onPrinted?.(leased.row.id, null);
       return {
-        // Only the end of the lease is new. GitHub hears of the start right after this (`notifyEnded`). A look at the
-        // approvals (`holds`) can change more.
-        ...(holds ? {} : { due: leased.leaseUntil }),
+        // Only the end of the lease is new, and its rows can be the last of the day: then what waits needs the alarm at
+        // midnight. GitHub hears of the start right after this (`notifyEnded`). A look at the approvals (`holds`) can
+        // change more.
+        ...(holds ? {} : { due: Math.min(leased.leaseUntil, budgetReset(now)) }),
         ...plain({
           delivery: {
             deliveryId: leased.row.id,

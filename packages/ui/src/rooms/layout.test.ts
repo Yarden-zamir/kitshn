@@ -3,13 +3,14 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SaidNo } from "../lib/page-questions.ts";
 import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
-import { ECHO_GRACE_MS, SAVE_DELAY_MS, useSyncedLayout } from "./layout.ts";
+import { ECHO_GRACE_MS, NoAnswer, RETRY_MS, SAVE_DELAY_MS, useSyncedLayout } from "./layout.ts";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 });
 afterEach(() => vi.useRealTimers());
 
+const room = (x: number) => ({ x, y: 0, cols: 4 });
 const patch = (x: number) => ({ rooms: { home: { x, y: 0, cols: 4 } } });
 const at = (x: number): Layout => ({ ...EMPTY_LAYOUT, rooms: { home: { x, y: 0, cols: 4 } } });
 
@@ -162,17 +163,63 @@ describe("useSyncedLayout", () => {
     expect(x()).toBe(9);
   });
 
-  it("adopts a layout from another tab that landed while its own save was in flight", async () => {
-    const { hook, save, move, wait, x } = mount(at(0));
-    let answer = () => {};
-    save.mockImplementationOnce(() => new Promise<void>((resolve) => (answer = resolve)));
-    move(2);
-    await wait();
-    hook.rerender({ server: at(2) });
-    hook.rerender({ server: at(7) });
-    expect(x()).toBe(2);
-    await act(async () => answer());
-    expect(x()).toBe(7);
+  it.each(["arrives", "gets lost"])(
+    "is done with a move that kitshn showed, when its answer %s",
+    async (what) => {
+      const { hook, save, move, wait, x } = mount(at(0));
+      const answer = Promise.withResolvers<void>();
+      save.mockImplementationOnce(() => answer.promise);
+      const heard: boolean[] = [];
+      act(() =>
+        hook.result.current[1](
+          () => at(2),
+          undefined,
+          (kept) => heard.push(kept),
+        ),
+      );
+      await wait();
+      hook.rerender({ server: at(2) });
+      expect(heard).toEqual([true]);
+      // Somebody else moves the same Room later, and that place stays.
+      hook.rerender({ server: at(7) });
+      expect(x()).toBe(7);
+      await act(async () => (what === "arrives" ? answer.resolve() : answer.reject(new NoAnswer("closed"))));
+      await act(async () => vi.advanceTimersByTimeAsync(RETRY_MS));
+      expect(x()).toBe(7);
+      expect(heard).toEqual([true]);
+      expect(save).toHaveBeenCalledOnce();
+      // The same while it waits for its next try, and the next move goes on.
+      save.mockRejectedValueOnce(new NoAnswer("offline"));
+      move(3);
+      await wait();
+      hook.rerender({ server: at(3) });
+      move(4);
+      await wait();
+      expect(save.mock.calls.map(([tiles]) => tiles.rooms!.home!.x)).toEqual([2, 3, 4]);
+    },
+  );
+
+  it("tries again after its time or with new places from kitshn, and not when the page draws", async () => {
+    const save = vi.fn(async () => {
+      throw new NoAnswer("offline");
+    });
+    const [first, said] = [at(0), vi.fn()];
+    // The page makes this function anew each time that it draws.
+    const hook = renderHook(({ server }) => useSyncedLayout(server, save, (text) => said(text)), {
+      initialProps: { server: first },
+    });
+    act(() => hook.result.current[1](() => at(7)));
+    await act(async () => vi.advanceTimersByTimeAsync(SAVE_DELAY_MS));
+    for (let i = 0; i < 6; i++) await act(async () => hook.rerender({ server: first }));
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => hook.rerender({ server: at(0) }));
+    expect(save).toHaveBeenCalledTimes(2);
+    // That try started the time again.
+    await act(async () => vi.advanceTimersByTimeAsync(RETRY_MS - 1));
+    expect(save).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(said).toHaveBeenCalledOnce();
   });
 
   it("serializes saves so a slower earlier save never overwrites a newer drag", async () => {
@@ -219,6 +266,33 @@ describe("useSyncedLayout", () => {
     expect(x()).toBe(5);
   });
 
+  it("keeps the places of a Screen that somebody left: in their order, and never on the next one", async () => {
+    const written: string[] = [];
+    let answer = () => {};
+    const to = (screen: string) => async (tiles: ViewTilesPatch) => {
+      const x = tiles.rooms!.home!.x;
+      if (x === 1) await new Promise<void>((resolve) => (answer = resolve));
+      written.push(`${screen} ${x}`);
+    };
+    const hook = renderHook(({ screen, server }) => useSyncedLayout(server, to(screen), vi.fn(), screen), {
+      initialProps: { screen: "desk", server: at(0) },
+    });
+    const { 1: atDesk } = hook.result.current;
+    const wait = () => act(async () => vi.advanceTimersByTimeAsync(SAVE_DELAY_MS));
+    act(() => atDesk(() => at(1)));
+    await wait();
+    act(() => atDesk(() => at(2)));
+    // The first save is still on its way, and a card that somebody dropped here lands later.
+    hook.rerender({ screen: "wall", server: at(7) });
+    act(() => atDesk(() => at(3)));
+    await wait();
+    expect(written).toEqual([]);
+    await act(async () => answer());
+    // The last two are one gesture.
+    expect(written).toEqual(["desk 1", "desk 3"]);
+    expect(hook.result.current[0]).toEqual(at(7));
+  });
+
   it("sends only what changed, so what somebody else placed meanwhile stays", async () => {
     const two = (home: number, shed: number): Layout => ({
       ...EMPTY_LAYOUT,
@@ -250,18 +324,67 @@ describe("useSyncedLayout", () => {
     ]);
   });
 
-  it("sends again what a failed save lost, together with the next change", async () => {
-    const { hook, save, wait } = mount(EMPTY_LAYOUT);
-    let fail = () => {};
-    save.mockImplementationOnce(
-      () => new Promise<void>((_, reject) => (fail = () => reject(new Error("offline")))),
-    );
-    const room = { x: 1, y: 0, cols: 4 };
-    act(() => hook.result.current[1]((now) => ({ ...now, rooms: { home: room } })));
-    await wait();
-    act(() => hook.result.current[1]((now) => ({ ...now, rooms: { ...now.rooms, shed: room } })));
-    await wait();
-    await act(async () => fail());
-    expect(save).toHaveBeenLastCalledWith({ rooms: { home: room, shed: room } }, undefined);
+  /** Two Rooms, moved one after the other. `answer` ends the save of the first one. */
+  const moveTwo = async () => {
+    const { hook, save, onError, wait } = mount({ ...at(0), rooms: { ...at(0).rooms, shed: room(0) } });
+    let answer = (_error: Error) => {};
+    save.mockImplementationOnce(() => new Promise<void>((_, reject) => (answer = reject)));
+    const heard: string[] = [];
+    const place = async (id: string, x: number) => {
+      act(() =>
+        hook.result.current[1](
+          (now) => ({ ...now, rooms: { ...now.rooms, [id]: room(x) } }),
+          undefined,
+          (kept) => heard.push(`${id} ${kept}`),
+        ),
+      );
+      await wait();
+    };
+    await place("home", 7);
+    const rooms = () => Object.values(hook.result.current[0].rooms).map(({ x }) => x);
+    return {
+      save,
+      onError,
+      wait,
+      heard,
+      place,
+      rooms,
+      answer: (error: Error) => act(async () => answer(error)),
+    };
+  };
+  it.each([true, false])(
+    "a refused place goes back alone, also when the next one waits: %s",
+    async (waits) => {
+      const { save, onError, heard, place, rooms, answer } = await moveTwo();
+      if (!waits) await answer(new Error("Ask an owner."));
+      await place("shed", 20);
+      expect(rooms()).toEqual([waits ? 7 : 0, 20]);
+      if (waits) await answer(new Error("Ask an owner."));
+      expect(rooms()).toEqual([0, 20]);
+      expect(save.mock.calls.map(([patch]) => patch)).toEqual([
+        { rooms: { home: room(7) } },
+        { rooms: { shed: room(20) } },
+      ]);
+      expect(heard).toEqual(["home false", "shed true"]);
+      expect(onError).toHaveBeenCalledOnce();
+    },
+  );
+  it("keeps what got no answer on the page, says so once, and sends it again in its order", async () => {
+    const { save, onError, heard, place, rooms, answer } = await moveTwo();
+    save.mockRejectedValueOnce(new NoAnswer("offline"));
+    await answer(new NoAnswer("offline"));
+    await place("shed", 20);
+    expect(rooms()).toEqual([7, 20]);
+    expect(heard).toEqual([]);
+    await act(async () => vi.advanceTimersByTimeAsync(RETRY_MS));
+    await act(async () => vi.advanceTimersByTimeAsync(RETRY_MS));
+    expect(save.mock.calls.map(([patch]) => Object.keys(patch.rooms!))).toEqual([
+      ["home"],
+      ["home"],
+      ["home"],
+      ["shed"],
+    ]);
+    expect(heard).toEqual(["home true", "shed true"]);
+    expect(onError.mock.calls).toEqual([[expect.stringMatching(/^Not saved yet/)]]);
   });
 });

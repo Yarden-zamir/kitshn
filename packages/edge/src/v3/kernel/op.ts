@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
 import { operationSet } from "@kitshn/core/client";
@@ -148,6 +149,7 @@ import {
   organizeGrants,
   type OrganizeEffects,
   keyMetas,
+  writeValuesMeta,
   PAUSE_MODES,
   EVERY_OP,
   askedMember,
@@ -960,6 +962,42 @@ export interface PluginRun {
   ) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
+  /** Only `refusalOf`: the change runs and is taken back. `approved`: somebody said yes to it, or would have to. */
+  readonly trial?: { readonly approved: boolean };
+}
+
+/** What of the installation can refuse a change of the map. A look and the change itself get the same. */
+export type MapLimits = Pick<
+  PluginRun,
+  "askKey" | "registry" | "zones" | "validateCardHostname" | "checkSiteFiles" | "capabilityRules"
+>;
+
+/**
+ * Why kitshn would refuse this change of the map now, or null. The change itself runs and is taken back. So nobody keeps
+ * a second list of the reasons, and a new reason to refuse counts here from its first day. The gate is not part of it:
+ * ask only for somebody who may make the change, because the answer can say something about its target.
+ */
+export async function refusalOf(
+  storage: Storage,
+  { memberId, passkey }: Pick<Caller, "memberId" | "passkey">,
+  call: LocalCall,
+  approved: boolean,
+  now: number,
+  limits: MapLimits,
+): Promise<OpError | null> {
+  const caller: Caller = { memberId, passkey, preview: false, plugin: null, ask: NO_ASK_HINT };
+  try {
+    await run(storage, caller, call.op, call.input, now, {
+      ...limits,
+      body: null,
+      publish: () => {},
+      trial: { approved },
+    });
+    return null;
+  } catch (error) {
+    const said = toOpError(error);
+    return { ...said, message: shownRefusal(loadGraph(storage.sql), memberId, said.message, now) };
+  }
 }
 
 /** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
@@ -1368,7 +1406,7 @@ async function lookFirst(
 const recordLook = (
   sql: SqlStorage,
   by: MemberId,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   stays = "Nothing takes back what somebody read.",
 ) => recordChange(sql, new Writer(sql), by, summary, now, null, stays);
@@ -1387,7 +1425,7 @@ function recordPause(
     // Several people have no ordinary request.
     const one = used && decodeSpec(used.spec).answer?.by;
     const approvers = one ? [one] : request ? whoApproved(sql, request) : [];
-    const summary = ["pause.set", mode, ...approvers].join(" ");
+    const summary: ChangeSummary = `pause.set ${[mode, ...approvers].join(" ")}`;
     recordChange(sql, new Writer(sql), by, summary, now, null, "Pause and Resume are no change of the map.");
   } catch (error) {
     console.error("v3 Pause not written to History", error);
@@ -2336,7 +2374,7 @@ async function run(
       // Only the try-out before somebody is asked has no request. `checkLook` lets nobody else come here.
       if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
       const endsAt = plugins.combined!()!.openLook(request);
-      const summary = `card.look ${call.input.cardId} ${endsAt}`;
+      const summary: ChangeSummary = `card.look ${call.input.cardId} ${endsAt}`;
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
     const mode = pauseModeOf(sql);
@@ -2391,6 +2429,14 @@ async function run(
             return write(null, null, untaken(graph, caller, call, now), true);
           }))
       : undefined;
+  if (plugins.trial) {
+    const { approved } = plugins.trial;
+    tryOut(storage, () => {
+      check(approved);
+      return write(null, null, call, approved);
+    });
+    return { result: { ok: true, data: null }, events: [] } satisfies OpOutcome;
+  }
   /** The map as this leaves it, or null where it cannot work. The call itself says why, once its caller may know. */
   const tried = () => {
     try {
@@ -2687,37 +2733,34 @@ function requireSeesChangedMetaKeys(
   const after = entries(afterConfig?.["keys"]);
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const key of keys)
-    if (
-      canonicalJson(before[key]) !== canonicalJson(after[key]) &&
-      !seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false)
-    )
-      throw new OpFailure(
-        "refused",
-        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
-      );
+    if (canonicalJson(before[key]) !== canonicalJson(after[key]))
+      requireSeesKey(graph, caller, card, key, now);
+}
+
+/** Refuses somebody who may not name `key`. Whom their passkey lets name it reads that, so a page asks for it. */
+function requireSeesKey(graph: Graph, caller: Caller, card: Card, key: string, now: number): void {
+  const sees = (passkey: boolean) => seesKey(graph, caller.memberId, card.id, key, now, passkey);
+  if (sees(caller.passkey ?? false)) return;
+  const member = graph.members.get(caller.memberId);
+  if (member?.kind === "leaf" && canUsePasskey(member.verifier) && sees(true))
+    throw new OpFailure("passkey", "Confirm with your passkey.");
+  throw new OpFailure(
+    "refused",
+    `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
+  );
 }
 
 /**
- * The `values_meta` config that a write keeps. A caller who may not list the keys of the card sees only the metadata of
- * the keys that it reads (`shownCard`), so its write changes only those: the entry of a key that it may not name stays
- * as it was, and a change to one is refused.
+ * The `values_meta` config that a write keeps (`writeValuesMeta`). A caller who may not list the keys of the card sees
+ * only the metadata of the keys that it reads (`shownCard`), so its write changes only those. Any other key in the write
+ * is refused, even one equal to the stored entry: else a caller could guess the metadata of a key that it may not name
+ * and learn from the answer whether the guess was right.
  */
 function keyMetaWrite(graph: Graph, caller: Caller, card: Card, config: JsonObject, now: number): JsonObject {
-  const entries = (value: unknown) => (isJsonObject(value) ? value : {});
-  const before = entries(capabilityConfig(card, "values_meta")?.["keys"]);
-  const after = entries(config["keys"]);
-  const sees = (key: string) => seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false);
-  const hidden = Object.keys(before).filter((key) => !sees(key));
-  // Any hidden key in the write is refused, even one equal to the stored entry: else a caller could guess the
-  // metadata of a key that it may not name and learn from the answer whether the guess was right.
-  for (const key of Object.keys(after))
-    if (!sees(key))
-      throw new OpFailure(
-        "refused",
-        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
-      );
-  if (hidden.length === 0) return config;
-  return { ...config, keys: { ...after, ...Object.fromEntries(hidden.map((key) => [key, before[key]!])) } };
+  const keys = config["keys"];
+  for (const key of isJsonObject(keys) ? Object.keys(keys) : [])
+    requireSeesKey(graph, caller, card, key, now);
+  return writeValuesMeta(capabilityConfig(card, "values_meta") ?? {}, config) as JsonObject;
 }
 
 /** The card of a configured zone stays: installed and attached zones both use `syncZoneCards`. */
@@ -5170,7 +5213,7 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
       : share.who.flatMap((each) => ("memberId" in each ? [each.memberId] : []));
   const { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } = share;
   const grant = { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } as Omit<Wire, "id" | "who">;
-  if (!(targetKind === "card" ? graph.cards : graph.rooms).has(targetId as never)) return undefined;
+  if (!(targetKind === "card" ? graph.cards.has(targetId) : graph.rooms.has(targetId))) return undefined;
   const added = who
     .filter((id) => graph.members.has(id as MemberId))
     .map((id, at) => ({ ...grant, id: `new:${at}`, who: id }) as Wire);
@@ -7230,8 +7273,8 @@ function undoRequirements(
   ];
 }
 
-/** Refuses to delete a card that something still needs. `state.readiness` asks the same before anything happens. */
-export function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
+/** Refuses to delete a card that something still needs. */
+function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
   if ([...graph.cards.values()].some((each) => each.placeId === cardId))
     throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
   if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
@@ -7396,7 +7439,7 @@ export function commit(
   writer: Writer,
   /** A Member alone stands behind it with what they hold and no passkey. Only what `OWN_RULES` names has another rule. */
   by: MemberId | ChangedBy,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   undoes: number | null,
   undoBlocked: string | null = null,
@@ -7437,7 +7480,7 @@ function endAppsOfMovedLogins(sql: SqlStorage, writer: Writer, caller: MemberId,
     endRequestsOf(sql, entry.id);
     for (const app of appsOf(sql, entry.id as MemberId)) {
       const rows = new Writer(sql);
-      const done = (summary: string) => commit(sql, rows, caller, summary, now, null);
+      const done = (summary: ChangeSummary) => commit(sql, rows, caller, summary, now, null);
       deleteMemberRows(sql, rows, loadGraph(sql), app as MemberId, now, done);
     }
   }
@@ -7447,7 +7490,7 @@ function recordChange(
   sql: SqlStorage,
   writer: Writer,
   caller: MemberId,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   undoes: number | null,
   undoBlocked: string | null,
@@ -7757,7 +7800,7 @@ function writeMetadata(
   sql: SqlStorage,
   writer: Writer,
   call: Extract<LocalCall, { op: "card.set_data" | "card.set_tags" | "room.rename" }>,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
 ) {
   checkMetadata(sql, call);
   switch (call.op) {
@@ -7806,7 +7849,7 @@ function execute(
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
-  const done = (summary: string) => {
+  const done = (summary: ChangeSummary) => {
     if (!writer.patch.length) return NO_CHANGE;
     if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
     const gives = call.op === "wire.set" || call.op === "wire.share" ? call.op : givers;
@@ -8191,7 +8234,7 @@ function memberSet(
   graph: Graph,
   input: OpInput<"member.set">,
   now: number,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
   /** The caller may read that somebody has this address. */
   tellsTaken: boolean,
 ): OpOutput<"member.set"> {
@@ -8352,7 +8395,7 @@ export function deleteMemberRows(
   graph: Graph,
   memberId: MemberId,
   now: number,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
 ): OpOutput<"member.delete"> {
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);
