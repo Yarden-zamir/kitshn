@@ -65,7 +65,7 @@ If kitshn knows the needs of the builds only later, for example from an older co
 - **Do not ask for a while:** give the repository that operation without an approver, with an end. When the same request came three times in a week, its page offers this as **Give access for a while…**.
 - **Never ask:** the same without an end.
 
-**A page that you drop on the map** asks once, for the page and its first files. Other files ask again. A page that has no files after a day goes away again. If you ask for an address that only an approver may give, it stays reserved for this page.
+**A page that you drop on the map** asks once, for the page and its first files. Other files ask again. A page that has no files after a day goes away again. If you ask for an address that only an approver may give, it stays reserved for this page. For an address in another domain than that of the map, which you do not see, [ask for the domain first](infrastructure.md#add-a-publishing-domain). `kitshn publish` does that by itself.
 
 **A page from `kitshn publish`.** If somebody else can open the page before it starts, the same command asks again.
 

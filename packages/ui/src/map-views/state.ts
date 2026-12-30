@@ -185,7 +185,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
   const cardOf = (card: Card): ViewCard => {
     const face = cardFace(card);
     const job = activity.get(card.id);
-    const { level, words } = levels.get(card.id) ?? NO_LEVEL;
+    const { level, words, advice } = levels.get(card.id) ?? NO_LEVEL;
     const kind = lookName(lookOf(card));
     const address = checksAddress(snapshot.siteReleases[card.id]) ? null : face.address;
     const place = card.placeId === null ? undefined : graph.cards.get(card.placeId);
@@ -197,6 +197,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       kind,
       health: level,
       wrong: words,
+      advice,
       // Cloudflare is no machine that somebody could look after.
       on: place && place.id !== PLACE_EDGE_ID ? { cardId: place.id, name: cardFace(place).title } : null,
       line: words ?? [address, kind].find((text) => text !== null && !sameText(text, face.title)) ?? "",
@@ -223,6 +224,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
         kind: "Card",
         health: "unknown",
         wrong: null,
+        advice: null,
         on: null,
         line: "",
         running: null,

@@ -96,6 +96,7 @@ const CHECKS: { readonly [Ask in ViewAsk["ask"]]: Check } = {
   "open-member": fields<Asked<"open-member">>({ memberId: orNull(id) }),
   "open-history": fields<Asked<"open-history">>({ of: subject }),
   "open-icons": card,
+  "what-to-do": card,
   visit: card,
   "open-request": fields<Asked<"open-request">>({ askId: id }),
   menu: fields<Asked<"menu">>({

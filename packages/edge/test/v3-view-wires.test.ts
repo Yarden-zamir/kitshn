@@ -51,6 +51,7 @@ const CALLS: { readonly [Request in keyof typeof VIEW_REQUESTS]: "page" | ((f: F
   "open-member": "page",
   "open-history": "page",
   "open-icons": "page",
+  "what-to-do": "page",
   visit: "page",
   "open-request": "page",
   menu: "page",

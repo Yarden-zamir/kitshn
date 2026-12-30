@@ -254,6 +254,7 @@ function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
   switch (request.ask) {
     case "open-card":
     case "open-icons":
+    case "what-to-do":
     case "visit":
     case "run-action":
       return card(request.cardId);

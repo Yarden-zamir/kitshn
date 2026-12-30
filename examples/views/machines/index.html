@@ -66,6 +66,22 @@
       background: none;
       font-size: 0.85rem;
     }
+    /* The sign of kitshn for something that is wrong. */
+    .sign {
+      width: 22px;
+      height: 22px;
+      margin-left: 8px;
+      padding: 0;
+      border: 1.5px solid #19191b;
+      border-radius: 4px;
+      background: #ffb02e;
+      color: #19191b;
+      font-weight: 800;
+      line-height: 1;
+    }
+    .sign.problem {
+      background: #ff7a6b;
+    }
     meter {
       display: block;
       width: 110px;
@@ -127,6 +143,14 @@
       };
       const button = (className, text, onclick) => make("button", { className, onclick, dir: "auto" }, text);
       const link = (card) => button("link", card.name, () => ask({ ask: "open-card", cardId: card.id }));
+      /** What is wrong, and the sign that opens what to do about it, with the command to copy. kitshn draws that note. */
+      const state = (card) => {
+        const text = card.wrong ?? words[card.health];
+        if (card.advice === null) return [text];
+        const sign = button(`sign ${card.health}`, "!", () => ask({ ask: "what-to-do", cardId: card.id }));
+        sign.ariaLabel = `What to do: ${card.name}, ${text}`;
+        return [text, sign];
+      };
       const meter = (label, value, max, text) =>
         make("label", {}, make("small", {}, `${label} ${text}`), make("meter", { value, max, high: max * 0.9 }));
       const giga = (bytes) => (bytes / 2 ** 30).toFixed(1);
@@ -143,7 +167,8 @@
       }
       const app = (card) => {
         const item = make("li", {}, link(card));
-        if (words[card.health]) item.append(` · ${words[card.health]}`);
+        const [text, ...sign] = state(card);
+        if (text) item.append(` · ${text}`, ...sign);
         // kitshn asks the person first, and shows what happens. A no comes back here as `why`.
         if (card.kind === "Compose app")
           item.append(
@@ -168,7 +193,7 @@
             const apps = state.cards.filter((each) => each.on?.cardId === machine.id);
             const cells = [
               [link(machine)],
-              [words[machine.health]],
+              state(machine),
               load(machine),
               [apps.length ? make("ul", {}, ...apps.map(app)) : "Nothing that you see"],
             ];

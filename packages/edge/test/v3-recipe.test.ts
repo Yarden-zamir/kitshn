@@ -1303,8 +1303,9 @@ describe("reserved plugin names", () => {
     expect(names.length).toBeGreaterThan(3);
     for (const name of names)
       expect([name, pluginNameProblem(name, KERNEL_NAMESPACES)]).toEqual([name, expect.any(String)]);
-    for (const name of [...BUILT_IN_PLUGINS, "exec", "github", "localhost", "device"])
+    for (const name of [...BUILT_IN_PLUGINS, "exec", "github", "localhost", "device", "kitshn"])
       expect(RECIPE_RESERVED_NAMES.has(name)).toBe(true);
+    expect(pluginNameProblem("kitshn-support", KERNEL_NAMESPACES)).toBeNull();
   });
 });
 
@@ -1856,7 +1857,7 @@ describe("zone cards on deploys", () => {
     });
     expect(elsewhere.status).toBe(403);
     expect(elsewhere.body.error?.message).toBe(
-      "Refused: shop-pr-5.other.org needs the right to use its domain, which an owner can share.",
+      "You may not use the domain of shop-pr-5.other.org here yet. Ask for it with domains.add.",
     );
   });
 

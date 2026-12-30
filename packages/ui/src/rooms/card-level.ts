@@ -7,6 +7,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type ViewAdvice,
   type ViewHealth,
 } from "@kitshn/core/client";
 import { createContext, useContext } from "react";
@@ -21,8 +22,10 @@ export interface CardLevel {
   readonly level: ViewHealth;
   /** What is wrong, in a few words. It never names another card or a person. null: nothing to say. */
   readonly words: string | null;
+  /** What to do about it. null: nothing is wrong, or Health says it on another card. */
+  readonly advice: ViewAdvice | null;
 }
-export const NO_LEVEL: CardLevel = { level: "unknown", words: null };
+export const NO_LEVEL: CardLevel = { level: "unknown", words: null, advice: null };
 /** The levels for the tiles of the Map. */
 export const CardLevels = createContext<ReadonlyMap<CardId, CardLevel>>(new Map());
 export const useCardLevel = (cardId: CardId): CardLevel => useContext(CardLevels).get(cardId) ?? NO_LEVEL;
@@ -50,29 +53,31 @@ export const LEVEL_DOT: Readonly<Record<ViewHealth, DotState | null>> = {
 /** Nothing watches these, so "well" would say nothing: files and pages that Cloudflare serves, and Cloudflare itself. */
 export const cannotBeIll = (card: Card) => card.id === PLACE_EDGE_ID || workloadDriver(card) === "site";
 
-export function cardLevels({
+export function cardLevels<Known extends CardIssue>({
   graph,
   snapshot,
   machines,
   issues,
+  advise,
 }: {
   readonly graph: Graph;
   readonly snapshot: Pick<RoomsSnapshot, "cardHealth" | "emptySites" | "placements">;
   readonly machines: MachineBadges;
   /** What Health says now, "Fix now" first. */
-  readonly issues: readonly CardIssue[];
+  readonly issues: readonly Known[];
+  readonly advise: (issue: Known) => ViewAdvice | null;
 }): ReadonlyMap<CardId, CardLevel> {
   /** The first of each card is the worst one. */
-  const ill = new Map<CardId, CardIssue>();
+  const ill = new Map<CardId, Known>();
   for (const issue of issues)
     if (issue.cardId !== null && !ill.has(issue.cardId)) ill.set(issue.cardId, issue);
-  const levelOf = (card: Card): CardLevel => {
+  const signOf = (card: Card): Omit<CardLevel, "advice"> & { readonly issue?: Known } => {
     const issue = ill.get(card.id);
-    if (issue?.when === "now") return { level: "problem", words: issueLine(issue) };
+    if (issue?.when === "now") return { level: "problem", words: issueLine(issue), issue };
     const host = card.placeId === null ? undefined : ill.get(card.placeId);
     if (host?.kind === "machine_offline" && workloadDriver(card) !== null)
       return { level: "attention", words: "Its machine is offline" };
-    if (issue) return { level: "attention", words: issueLine(issue) };
+    if (issue) return { level: "attention", words: issueLine(issue), issue };
     if (snapshot.emptySites?.includes(card.id)) return { level: "attention", words: "No file yet" };
     const misplaced = placementWarning(card, snapshot.placements);
     // Another person looks after that machine, and nobody here can say how the app is.
@@ -85,5 +90,10 @@ export function cardLevels({
     if (status === "stopped") return { level: "off", words: "Stopped" };
     return { level: cannotBeIll(card) ? "unknown" : LEVEL[status], words: null };
   };
-  return new Map([...graph.cards.values()].map((card) => [card.id, levelOf(card)]));
+  return new Map(
+    [...graph.cards.values()].map((card) => {
+      const { issue, ...sign } = signOf(card);
+      return [card.id, { ...sign, advice: issue ? advise(issue) : null }];
+    }),
+  );
 }

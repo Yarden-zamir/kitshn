@@ -57,6 +57,7 @@ const card = (
   kind,
   health: "ok",
   wrong: null,
+  advice: null,
   on: null,
   line,
   running: null,
@@ -75,7 +76,15 @@ const ROOMS = [
 /** One of each: a problem, something that runs, a change that waits, a Folder, a name that is no plain text. */
 const CARDS = [
   card("studio", "home", "Machine", "Connected"),
-  card("pi", "home", "Machine", "Offline", { health: "problem", wrong: "Offline" }),
+  card("pi", "home", "Machine", "Offline", {
+    health: "problem",
+    wrong: "Offline",
+    advice: {
+      steps: ["Turn it on, and check its internet connection.", "If it is on, run this on it."],
+      command: { text: "kitshn status", on: "machine" },
+      plugin: null,
+    },
+  }),
   card("photos", "media", "Compose app", "photos.example.com", {
     on: { cardId: "studio" as CardId, name: "studio" },
     main: { kind: "visit", url: "https://photos.example.com" },

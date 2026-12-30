@@ -37,6 +37,8 @@ export const EDGE_BUILT_IN_PLUGINS: readonly string[] = [
   "plugins",
   "state",
   "diagnostics",
+  "domains",
+  "storage",
 ];
 export const BUILT_IN_PLUGINS: readonly string[] = [
   ...new Set([...EDGE_BUILT_IN_PLUGINS, ...MACHINE_BUILT_IN_PLUGINS]),
@@ -49,7 +51,7 @@ export const BUILT_IN_PLUGINS: readonly string[] = [
 export const KITSHN2_PLUGIN = "kitshn2";
 
 /**
- * The names that no external plugin takes: the fields of an app, the built-in plugins and the built-in capabilities.
+ * The names that no external plugin takes: the fields of an app, the built-in plugins and capabilities, and kitshn.
  * The daemon refuses them in `register` and a recipe in `plugin.kind`, so `plugin("<name>", ...)` and `<name>.deploy`
  * never mean two things. `pluginNameProblem` adds the namespaces of the kernel ops.
  */
@@ -59,12 +61,14 @@ export const RECIPE_RESERVED_NAMES: ReadonlySet<string> = new Set([
   ...BUILT_IN_CAPABILITIES,
   KITSHN2_PLUGIN,
   ACCOUNTS_GONE,
+  // The note of a problem says which words are of a plugin and not of kitshn.
+  "kitshn",
 ]);
 
 /** Why an external plugin cannot take this name, or null. `kernelNamespaces`: the namespaces of the kernel ops. */
 export function pluginNameProblem(name: string, kernelNamespaces: ReadonlySet<string>): string | null {
   if (RECIPE_RESERVED_NAMES.has(name))
-    return `${name} is a field of a recipe, a built-in plugin or a capability`;
+    return `${name} is a field of a recipe, a built-in plugin, a capability or kitshn itself`;
   if (kernelNamespaces.has(name)) return `${name} is a namespace of the kernel ops`;
   return null;
 }

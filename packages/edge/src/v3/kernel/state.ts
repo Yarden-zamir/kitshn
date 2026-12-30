@@ -35,6 +35,7 @@ import {
   type CardAlerts,
   type CardId,
   type OpenLook,
+  type Grant,
   type Graph,
   type Member,
   type MemberId,
@@ -197,12 +198,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
   let grantsAccess = false;
   const reach = (target: Target) => {
     const mine = grantsOn(graph, target, now).filter((grant) => leaves.has(grant.leafId));
-    if (
-      mine.some(
-        (grant) => authority.wires.has(grant.source.wireId) && hasFullControl(grant) && grant.asks === null,
-      )
-    )
-      controlled.add(targetKey(target));
+    if (mine.some(isOutright(authority))) controlled.add(targetKey(target));
     grantsAccess ||= mine.some((grant) =>
       covers(grant, { ...target, level: "control", op: "wire.set" }, true),
     );
@@ -321,6 +317,24 @@ export function viewsFor(
       },
     ]),
   );
+}
+
+/** Full control that asks nobody. `authority`: the map with only the Wires that hold now. */
+const isOutright = (authority: Graph) => (grant: Grant) =>
+  authority.wires.has(grant.source.wireId) && hasFullControl(grant) && grant.asks === null;
+
+/** Whether a viewer controls a card in full, as `visibleGraph` reads it to show who else has access. */
+export function controlsCard(
+  graph: Graph,
+  viewer: MemberId,
+  cardId: CardId,
+  now: number,
+  authority = graph,
+): boolean {
+  const leaves = callerLeaves(graph, viewer);
+  return effectiveAudience(graph, cardTarget(cardId), now)
+    .grants.filter((grant) => leaves.has(grant.leafId))
+    .some(isOutright(authority));
 }
 
 /**
@@ -594,7 +608,9 @@ export function readState(
     recipeCards: apps.map((app) => app.cardId),
     storesRevision,
     cardHealth: cardHealthOf(sql, graph, cards),
-    cardIssues: cardIssuesOf(sql, graph, cards),
+    cardIssues: cardIssuesOf(sql, graph, cards, (cardId) =>
+      controlsCard(graph, viewer, cardId, now, map?.authority),
+    ),
     liveMachines,
     cardAlerts: cardAlertsOf(sql, shownCards, now),
   };

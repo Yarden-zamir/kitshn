@@ -116,13 +116,13 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 | In the state | What it is |
 | --- | --- |
 | `rooms` | `id`, `name`, `parentId` of a Folder, `isPrivate`, `isPublic`, `color`, `pending` |
-| `cards` | `id`, `roomId`, `name`, `icon`, `kind`, `health`, `wrong`, `line`, `on` (its machine), `running`, `main` (its address or first Action), `isPublic`, `isAlone`, `pending` |
+| `cards` | `id`, `roomId`, `name`, `icon`, `kind`, `health`, `wrong`, `advice`, `line`, `on` (its machine), `running`, `main` (its address or first Action), `isPublic`, `isAlone`, `pending` |
 | `facts` | The rest: `graph` with all fields of the Rooms, cards, Members and Wires (each a `Map` by ID), `viewer`, `machines`, `activity`, `env` and more |
 | `tiles` | Where everything stands on the Map |
 | `selected`, `openCard`, `found`, `searchText`, `show`, `lens` | What the person does now. The first three need `screen.read`, and the text `screen.search`. |
 | `paused`, `look`, `settings` | Whether kitshn takes changes now, and how the page looks |
 
-`health` is `ok`, `attention`, `problem`, `off` or `unknown`. Nothing watches an `unknown` card, so show no state for it. The [types](https://github.com/Yarden-zamir/kitshn/blob/main/packages/core/src/view-contract.ts) say each field.
+`health` is `ok`, `attention`, `problem`, `off` or `unknown`. Nothing watches an `unknown` card, so show no state for it. `wrong` says what is wrong, and `advice` what to do about it: up to three `steps` and a `command` to copy. Where `advice` is there, show a small "!" that asks for `what-to-do`. kitshn then opens the same note as on the Map, with the button that repairs it. The [types](https://github.com/Yarden-zamir/kitshn/blob/main/packages/core/src/view-contract.ts) say each field.
 
 ### What it can ask for
 
@@ -130,7 +130,7 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 
 | Ask for | It needs |
 | --- | --- |
-| `{ ask: "open-card", cardId }`, `visit`, `menu`, `share`, `new`, `choose-room` | `screen.open` |
+| `{ ask: "open-card", cardId }`, `what-to-do`, `visit`, `menu`, `share`, `new`, `choose-room` | `screen.open` |
 | `{ ask: "select", cardIds }` | `screen.select` |
 | `{ ask: "move-cards", cardIds, roomId }` | `card.move` |
 | `{ ask: "place-tiles", tiles }` | `screen.arrange` |

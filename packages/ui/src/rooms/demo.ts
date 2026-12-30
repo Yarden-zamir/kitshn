@@ -239,6 +239,10 @@ export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]
       severity: "warning",
       since: now - 2 * HOUR,
       detail: "The camera card has 8% of its storage left.",
+      advice: {
+        steps: ["Move the recordings that you want to keep.", "Let the camera keep fewer days."],
+        command: "camera-cli storage --by-day",
+      },
     },
   ],
 });

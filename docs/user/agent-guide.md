@@ -47,6 +47,8 @@ Run `kitshn publish <path> --json` and give the person the `address`. The same p
 
 Inspect the existing recipe and workflow first. Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. The first deploy of a new app makes its Card, from GitHub Actions and from a laptop. For one local app use `kitshn deploy --app <key>`, with `--room` for the Room of a new Card (else Private). A Card that GitHub Actions deploys changes from here only with `--to <card>`: use that only if the person asked for it. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user.
 
+**What only a person can do,** such as to buy a domain, comes as `needs`. Show its `what`, `where` and `next` to the person, then go on. `needs.call` is a call that makes yours possible. `deploy`, `address` and `share` ask for a domain themselves. See `infrastructure`.
+
 ## Share with a person
 
 Use the address that the person gave you. Never guess or complete one.

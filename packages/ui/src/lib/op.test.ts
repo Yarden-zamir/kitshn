@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { jsonBody } from "./kernel-fixture.ts";
-import { viewMemberId, type AskId, type CardId, type RoomId } from "@kitshn/core/client";
+import type { AskId, CardId, RoomId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -40,15 +40,9 @@ it("opts in only marked HTTPS map reads to identity dispatch", async () => {
   await callPluginOp("state.read", {});
   await callPluginOp("state.access", { _passive: true, roomId: "work" });
   await callPluginOp("diagnostics.read", {});
-  const rename = { roomId: "work" as RoomId, name: "Work" };
-  await callOp("room.rename", rename);
-  // The kernel refuses the call of a view on that way, so a rename on the Map takes the ordinary one.
-  await callOp("room.rename", rename, { view: viewMemberId("map") });
   expect(fetch.mock.calls.map(([, init]) => new Headers(init.headers).get("Kitshn-Identity"))).toEqual([
     null,
     "1",
-    "1",
-    null,
     "1",
     null,
   ]);

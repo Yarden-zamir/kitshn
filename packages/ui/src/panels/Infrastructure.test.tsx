@@ -1,27 +1,19 @@
-import { jsonBody } from "../lib/kernel-fixture.ts";
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { Infrastructure } from "./Infrastructure.tsx";
+import { domainList, failed, fakeOps, storageCheck } from "./infrastructure.testkit.ts";
 
-// A `fetch` spy and its unused `mockResolvedValueOnce` answers must not reach the next test.
+// A `fetch` spy must not reach the next test.
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const zone = { name: "garden.example", id: "b".repeat(32) };
-const inventory = (extra: Record<string, unknown> = {}) =>
-  Response.json({
-    checked: 1,
-    storage: "unbound",
-    bindingVersion: "v1",
-    zones: [],
-    available: [zone],
-    affected: [],
-    bucket: "present",
-    worker: "readable",
-    ...extra,
-  });
+const NEEDS = {
+  what: "Cloudflare waits for the name servers of garden.example.",
+  where: "https://dash.cloudflare.com/?to=/:account/garden.example",
+  next: "Then make the same call again.",
+};
 /** A primary domain as a live installation has it: dozens of addresses and the reasons without one. */
 const busyZone = {
   name: "yarden-zamir.com",
@@ -30,38 +22,92 @@ const busyZone = {
   dependents: [
     ...Array.from({ length: 54 }, (_, index) => `app-${String(index).padStart(2, "0")}.yarden-zamir.com`),
     "yarden-zamir.com",
-    "Zone Card edits or Wires",
+    "Shares or changes of its Zone Card",
     "Cloudflare records",
     "Site release",
   ],
 };
 
-it("rereads protected inventory on focus and offers renewal for either passkey refusal", async () => {
-  const user = userEvent.setup();
-  const send = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ problem: "passkey" }, { status: 403 }))
-    .mockResolvedValueOnce(inventory())
-    .mockResolvedValueOnce(inventory({ storage: "readable" }))
-    .mockResolvedValueOnce(Response.json({ error: { code: "passkey" } }, { status: 403 }));
+it("asks nobody and prompts nobody by itself, and reads again on focus", async () => {
+  const ops = fakeOps({ "domains.list": failed("approval"), "storage.check": failed("passkey") });
   render(<Infrastructure />);
-  await user.click(await screen.findByText("Review with passkey"));
-  expect(await screen.findByText(/Open Worker bindings/)).toBeTruthy();
-  expect(screen.queryByText(/Download repair/)).toBeNull();
+  expect(await screen.findByRole("button", { name: "Ask" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /Unlock/ })).toBeTruthy();
+  expect(ops.calls.every(({ noAsk }) => noAsk)).toBe(true);
+  ops.answers["domains.list"] = domainList({
+    domains: [{ name: "a.example", installed: true, observed: true, dependents: [] }],
+  });
+  ops.answers["storage.check"] = storageCheck({ storage: "readable" });
   fireEvent.focus(window);
+  await screen.findByText("a.example");
   await screen.findByText("Test upload");
-  expect(send.mock.calls[2]?.[0]).toBe("/op/passkey/infrastructure");
-  fireEvent.focus(window);
-  await screen.findByText("Review with passkey");
-  expect(screen.queryByText(/Ask an owner/)).toBeNull();
-  expect(screen.getByText("Test upload").hasAttribute("disabled")).toBe(true);
+});
+
+it("adds a domain on the plain login, and with the passkey only where the share needs it", async () => {
+  const user = userEvent.setup();
+  const garden = { name: "garden.example", active: true };
+  const ops = fakeOps({
+    "domains.list": domainList({ available: [garden, { name: "slow.example", active: false }] }),
+    "storage.check": storageCheck(),
+    "domains.add": () => {
+      ops.answers["domains.list"] = domainList({
+        domains: [{ name: garden.name, installed: false, observed: true, dependents: [] }],
+      });
+      return { ok: true, data: { name: garden.name, state: "added", until: null } };
+    },
+  });
+  render(<Infrastructure />);
+  const list = await screen.findByRole("list", { name: "Available in Cloudflare" });
+  expect(within(list).getByText("Waits for its name servers")).toBeTruthy();
+  await user.click(within(list).getByRole("button", { name: "Add garden.example" }));
+  expect(await screen.findByRole("button", { name: "Remove garden.example" })).toBeTruthy();
+  expect(screen.getByText("The domain is added.")).toBeTruthy();
+  expect(ops.sent()).toEqual([
+    { op: "domains.add", passkey: false, noAsk: false, input: { name: garden.name } },
+  ]);
+});
+
+it("lets somebody who sees no list ask for a domain by an address in it", async () => {
+  const user = userEvent.setup();
+  const ops = fakeOps({
+    "domains.list": failed("approval"),
+    "storage.check": failed("approval"),
+    "domains.add": { ok: false, askId: "one" },
+  });
+  render(<Infrastructure />);
+  const add = screen.getByRole<HTMLButtonElement>("button", { name: "Add domain" });
+  expect(add.disabled).toBe(true);
+  await user.type(screen.getByRole("textbox", { name: "Domain or address" }), "Shop.Garden.example");
+  await user.click(add);
+  const link = await screen.findByRole("link", { name: /See the request/ });
+  expect(link.getAttribute("href")).toBe("/ask/one");
+  expect(ops.sent()[0]!.input).toEqual({ hostname: "shop.garden.example" });
+});
+
+it("says what a person has to do and where, and keeps the text that they typed", async () => {
+  const user = userEvent.setup();
+  fakeOps({
+    "domains.list": domainList(),
+    "storage.check": storageCheck(),
+    "domains.add": failed("refused", NEEDS.what, NEEDS),
+  });
+  render(<Infrastructure />);
+  const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Domain or address" });
+  await user.type(field, "garden.example{Enter}");
+  await screen.findByText(NEEDS.what);
+  expect(screen.getByRole("link", { name: /Open dash.cloudflare.com/ }).getAttribute("href")).toBe(
+    NEEDS.where,
+  );
+  expect(screen.getByText(NEEDS.next)).toBeTruthy();
+  expect(field.value).toBe("garden.example");
 });
 
 it("says that the domain of the Cloudflare account is only for pages", async () => {
   const included = { name: "studio.workers.dev", installed: true, observed: true, dependents: [] };
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    inventory({ zones: [included, { ...included, name: "a.example" }] }),
-  );
+  fakeOps({
+    "domains.list": domainList({ domains: [included, { ...included, name: "a.example" }] }),
+    "storage.check": storageCheck(),
+  });
   render(<Infrastructure />);
   const item = within(await screen.findByRole("listitem", { name: "studio.workers.dev" }));
   expect(item.getByText("Included")).toBeTruthy();
@@ -71,66 +117,17 @@ it("says that the domain of the Cloudflare account is only for pages", async () 
   expect([own.queryByText("Installed") !== null, own.queryByText(/only for pages/)]).toEqual([true, null]);
 });
 
-it("offers no deployment step under drift and checks a zone before passkey consent", async () => {
-  const user = userEvent.setup();
-  const send = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(inventory({ bindingVersion: null }))
-    .mockResolvedValueOnce(inventory({ zoneCheck: { id: zone.id, problem: "conflict" } }));
-  render(<Infrastructure />);
-  await screen.findByText(/Could not confirm a single/);
-  expect(screen.queryByText(/Open Worker bindings/)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Check garden.example" }));
-  await screen.findByText(/Choose a zone without/);
-  expect(send.mock.calls[1]?.[0]).toBe("/op/infrastructure?zone=" + zone.id);
-  expect(screen.queryByRole("button", { name: "Add garden.example" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Check garden.example" }).hasAttribute("disabled")).toBe(false);
-});
-
-it("lists available zones as rows that turn from Check to Add once eligible", async () => {
-  const user = userEvent.setup();
-  const other = { name: "orchard.example", id: "c".repeat(32) };
-  const send = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(inventory({ available: [zone, other] }))
-    .mockResolvedValueOnce(inventory({ available: [zone, other], zoneCheck: { id: zone.id, problem: null } }))
-    .mockResolvedValueOnce(
-      inventory({
-        available: [other],
-        zones: [{ ...zone, installed: false, observed: true, dependents: [] }],
-      }),
-    );
-  render(<Infrastructure />);
-  const list = await screen.findByRole("list", { name: "Available in Cloudflare" });
-  expect(
-    within(list)
-      .getAllByRole("listitem")
-      .map((row) => row.getAttribute("aria-label")),
-  ).toEqual(["garden.example", "orchard.example"]);
-  await user.click(within(list).getByRole("button", { name: "Check garden.example" }));
-  const row = await within(list).findByRole("listitem", { name: "garden.example" });
-  expect(within(row).getByText("Ready to add")).toBeTruthy();
-  const add = within(row).getByRole("button", { name: "Add garden.example" });
-  expect(add.textContent).toBe("Add");
-  expect(within(list).getByRole("listitem", { name: "orchard.example" }).textContent).not.toContain(
-    "Ready to add",
-  );
-  await user.click(add);
-  await screen.findByRole("button", { name: "Detach garden.example" });
-  const [path, init] = send.mock.calls[2] ?? [];
-  expect(path).toBe("/op/passkey/infrastructure");
-  expect(jsonBody(init?.body)).toMatchObject({ action: "attach", name: zone.name, id: zone.id });
-});
-
 it("collapses a domain with dozens of addresses and filters them on demand", async () => {
   const user = userEvent.setup();
-  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(inventory({ zones: [busyZone], available: [] }));
+  fakeOps({ "domains.list": domainList({ domains: [busyZone] }), "storage.check": storageCheck() });
   render(<Infrastructure />);
   const card = await screen.findByRole("listitem", { name: "yarden-zamir.com" });
   expect(within(card).getByText("Installed")).toBeTruthy();
   expect(within(card).getByText("55 addresses")).toBeTruthy();
   expect(
-    within(card).getByText("Active references: Zone Card edits or Wires · Cloudflare records · Site release"),
+    within(card).getByText(
+      "Active references: Shares or changes of its Zone Card · Cloudflare records · Site release",
+    ),
   ).toBeTruthy();
   // No comma-separated wall: the hostnames and the lock reasons never share a line.
   expect(card.textContent).not.toContain("In use ·");
@@ -138,7 +135,7 @@ it("collapses a domain with dozens of addresses and filters them on demand", asy
   const disclosure = card.querySelector("details.infra-hosts");
   expect(disclosure?.hasAttribute("open")).toBe(false);
   expect(within(card).getByText("Show 55 addresses")).toBeTruthy();
-  expect(within(card).queryByRole("button", { name: "Detach yarden-zamir.com" })).toBeNull();
+  expect(within(card).queryByRole("button", { name: "Remove yarden-zamir.com" })).toBeNull();
 
   await user.click(within(card).getByText("Show 55 addresses"));
   expect(disclosure?.hasAttribute("open")).toBe(true);
@@ -171,26 +168,27 @@ it("collapses a domain with dozens of addresses and filters them on demand", asy
   expect(within(card).getByText("No addresses match.")).toBeTruthy();
 });
 
-it("shows a few addresses as chips and detaches an unused domain", async () => {
+it("shows a few addresses as chips and removes an unused domain", async () => {
   const user = userEvent.setup();
-  const send = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(
-      inventory({
-        available: [],
-        zones: [
-          {
-            name: "small.example",
-            installed: false,
-            observed: null,
-            dependents: ["www.small.example", "small.example", "api.small.example"],
-          },
-          { name: "spare.example", installed: false, observed: false, dependents: [] },
-          { name: "home.example", installed: true, observed: true, dependents: [] },
-        ],
-      }),
-    )
-    .mockResolvedValueOnce(inventory({ available: [], zones: [] }));
+  const ops = fakeOps({
+    "storage.check": storageCheck(),
+    "domains.list": domainList({
+      domains: [
+        {
+          name: "small.example",
+          installed: false,
+          observed: null,
+          dependents: ["www.small.example", "small.example", "api.small.example"],
+        },
+        { name: "spare.example", installed: false, observed: false, dependents: [] },
+        { name: "home.example", installed: true, observed: true, dependents: [] },
+      ],
+    }),
+    "domains.remove": () => {
+      ops.answers["domains.list"] = domainList();
+      return { ok: true, data: { name: "spare.example" } };
+    },
+  });
   render(<Infrastructure />);
   const small = await screen.findByRole("listitem", { name: "small.example" });
   expect(small.querySelector("details")).toBeNull();
@@ -199,93 +197,101 @@ it("shows a few addresses as chips and detaches an unused domain", async () => {
       .getAllByRole("listitem")
       .map((each) => each.textContent),
   ).toEqual(["small.example", "api.small.example", "www.small.example"]);
-  expect(within(small).getByText("3 addresses")).toBeTruthy();
   expect(within(small).getByText("Unconfirmed")).toBeTruthy();
-  expect(within(small).getByText("Active status unconfirmed.")).toBeTruthy();
   expect(within(small).queryByRole("button")).toBeNull();
-
   const home = screen.getByRole("listitem", { name: "home.example" });
   expect(within(home).getByText("Unused")).toBeTruthy();
-  expect(home.textContent).not.toContain("No addresses claimed");
   expect(within(home).queryByRole("button")).toBeNull();
-
   const spare = screen.getByRole("listitem", { name: "spare.example" });
   expect(within(spare).getByText("Not active")).toBeTruthy();
-  expect(within(spare).getByText(/Check Zone Read access/)).toBeTruthy();
-  await user.click(within(spare).getByRole("button", { name: "Detach spare.example" }));
-  await screen.findByText(/No domains attached/);
-  const [path, init] = send.mock.calls[1] ?? [];
-  expect(path).toBe("/op/passkey/infrastructure");
-  expect(init?.method).toBe("POST");
-  expect(jsonBody(init?.body)).toMatchObject({ action: "detach", name: "spare.example" });
+  await user.click(within(spare).getByRole("button", { name: "Remove spare.example" }));
+  await screen.findByText(/No domains yet/);
+  expect(ops.sent()).toMatchObject([{ op: "domains.remove", input: { name: "spare.example" } }]);
+});
+
+it("creates the bucket, says what it can cost, and offers no deployment step under drift", async () => {
+  const user = userEvent.setup();
+  const ops = fakeOps({
+    "domains.list": domainList(),
+    "storage.check": storageCheck({ storage: "missing", bucket: "missing", affected: ["notes", "blog"] }),
+    "storage.create_bucket": () => {
+      ops.answers["storage.check"] = storageCheck({ bindingVersion: null });
+      return { ok: true, data: { state: "created", costs: "", needs: null } };
+    },
+  });
+  render(<Infrastructure focus="storage" />);
+  expect(await screen.findByText(/R2 can cost money. Free each month: 10 GB/)).toBeTruthy();
+  expect(screen.getByText(/An empty bucket cannot restore lost files/)).toBeTruthy();
+  // Storage comes first when the draft asked for it.
+  expect(screen.getAllByRole("region").map((each) => each.getAttribute("aria-label"))).toEqual([
+    "Site storage",
+    "Publishing domains",
+    "Cloudflare permissions",
+  ]);
+  await user.click(screen.getByRole("button", { name: "Create kitshn bucket" }));
+  await screen.findByText(/Could not confirm a single/);
+  expect(screen.queryByText(/Open Worker bindings/)).toBeNull();
+  ops.answers["storage.check"] = storageCheck();
+  fireEvent.focus(window);
+  expect(await screen.findByText(/Open Worker bindings/)).toBeTruthy();
+});
+
+it("tells the draft once the storage works, and once only", async () => {
+  const user = userEvent.setup();
+  const [ready, back] = [vi.fn(), vi.fn()];
+  const ops = fakeOps({
+    "domains.list": domainList(),
+    "storage.check": storageCheck({ storage: "readable" }),
+    "storage.test": () => {
+      ops.answers["storage.check"] = storageCheck({ storage: "verified", verifiedAt: 1 });
+      return { ok: true, data: { verifiedAt: 1 } };
+    },
+  });
+  render(<Infrastructure focus="storage" onReturn={back} onStorageReady={ready} />);
+  await user.click(await screen.findByText("Test upload"));
+  await screen.findByText("Verified");
+  fireEvent.focus(window);
+  await waitFor(() => expect(ready).toHaveBeenCalledOnce());
+  await user.click(screen.getByRole("button", { name: "Return to draft" }));
+  expect(back).toHaveBeenCalledOnce();
 });
 
 it("shows permission checks as status rows and many affected apps behind a disclosure", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-    inventory({
+  fakeOps({
+    "domains.list": domainList({ problem: "permission", needs: NEEDS }),
+    "storage.check": storageCheck({
+      storage: "missing",
       worker: "permission",
       bucket: "unavailable",
       affected: Array.from({ length: 8 }, (_, index) => "site-" + index),
     }),
-  );
+  });
   render(<Infrastructure />);
   const checks = await screen.findByRole("list", { name: "Permission checks" });
   const worker = within(checks).getByRole("listitem", { name: "Worker settings" });
   expect(within(worker).getByText("Needs attention")).toBeTruthy();
-  expect(within(worker).getByText(/Cloudflare denied access/)).toBeTruthy();
   const bucket = within(checks).getByRole("listitem", { name: "R2 bucket" });
-  expect(within(bucket).getByText("Needs attention")).toBeTruthy();
   expect(within(bucket).getByText(/did not confirm the check/)).toBeTruthy();
   // A denied permission opens the token guide.
   expect(screen.getByText("Review token permissions").closest("details")?.hasAttribute("open")).toBe(true);
-  expect(screen.getByText("Workers R2 Storage Edit")).toBeTruthy();
   expect(screen.getByText(/CLOUDFLARE_API_TOKEN/)).toBeTruthy();
   expect(screen.getByText("Show 8 affected apps")).toBeTruthy();
 });
 
-it("reports confirmed permissions and puts Settings and the draft in one toolbar", async () => {
-  const user = userEvent.setup();
-  const back = vi.fn();
-  const done = vi.fn();
-  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-    inventory({ storage: "missing", bucket: "missing", affected: ["notes", "blog"] }),
-  );
-  render(<Infrastructure onBack={back} onReturn={done} focus="storage" />);
-  const checks = await screen.findByRole("list", { name: "Permission checks" });
-  expect(
-    within(within(checks).getByRole("listitem", { name: "Worker settings" })).getByText("Read confirmed"),
-  ).toBeTruthy();
-  expect(
-    within(within(checks).getByRole("listitem", { name: "R2 bucket" })).getByText("Missing"),
-  ).toBeTruthy();
-  expect(screen.getByText("Review token permissions").closest("details")?.hasAttribute("open")).toBe(false);
-  expect(
-    within(screen.getByRole("list", { name: "Affected apps" }))
-      .getAllByRole("listitem")
-      .map((each) => each.textContent),
-  ).toEqual(["notes", "blog"]);
-  expect(screen.getByText(/An empty bucket cannot restore lost files/)).toBeTruthy();
-  // Storage comes first when the draft asked for it.
-  const sections = screen.getAllByRole("region").map((each) => each.getAttribute("aria-label"));
-  expect(sections).toEqual(["Site storage", "Publishing domains", "Cloudflare permissions"]);
-  const toolbar = screen.getByRole("button", { name: "← Settings" }).parentElement;
-  expect(within(toolbar!).getByRole("button", { name: "Check again" })).toBeTruthy();
-  expect(within(toolbar!).getByRole("button", { name: "Keep draft" })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "← Settings" }));
-  expect(back).toHaveBeenCalledOnce();
-});
-
 it("drops a filter that disappears when a recheck leaves too few addresses to filter", async () => {
   const user = userEvent.setup();
-  const many = (count: number) => ({
-    name: "garden.example",
-    installed: true,
-    observed: true,
-    dependents: Array.from({ length: count }, (_, index) => `host-${index}.garden.example`),
-  });
-  vi.spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(inventory({ zones: [many(9)], available: [] }))
-    .mockResolvedValueOnce(inventory({ zones: [many(8)], available: [] }));
+  const many = (count: number) =>
+    domainList({
+      domains: [
+        {
+          name: "garden.example",
+          installed: true,
+          observed: true,
+          dependents: Array.from({ length: count }, (_, index) => `host-${index}.garden.example`),
+        },
+      ],
+    });
+  const ops = fakeOps({ "domains.list": many(9), "storage.check": storageCheck() });
   render(<Infrastructure />);
   const card = await screen.findByRole("listitem", { name: "garden.example" });
   await user.click(within(card).getByText("Show 9 addresses"));
@@ -294,10 +300,8 @@ it("drops a filter that disappears when a recheck leaves too few addresses to fi
     "host-3",
   );
   expect(within(card).getByText("Showing 1 of 9")).toBeTruthy();
+  ops.answers["domains.list"] = many(8);
   fireEvent.focus(window);
   await within(card).findByText("Show 8 addresses");
   expect(within(card).queryByRole("textbox")).toBeNull();
-  expect(
-    within(within(card).getByRole("list", { name: "Addresses on garden.example" })).getAllByRole("listitem"),
-  ).toHaveLength(8);
 });

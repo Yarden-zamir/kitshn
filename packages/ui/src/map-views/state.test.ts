@@ -22,7 +22,7 @@ const drawn = async (
     activity: none,
     actions,
     pending: [],
-    levels: cardLevels({ graph, snapshot, machines: none, issues }),
+    levels: cardLevels({ graph, snapshot, machines: none, issues, advise: () => null }),
   });
 };
 

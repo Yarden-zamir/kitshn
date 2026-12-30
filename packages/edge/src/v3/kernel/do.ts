@@ -76,12 +76,14 @@ import {
   type ImportStatus,
   type ReviewSource,
 } from "./return.ts";
-import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
+import { ADD_OP, InfrastructureManager, runtimeZones, within as inDomain } from "./infrastructure.ts";
+import { dueDefaultShares } from "./default-shares.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import { forgetPublished } from "./site-file.ts";
 import type { CheckSiteFiles } from "./workload-placement.ts";
 import {
+  HOSTNAME,
   jobExecution,
   type RecipeEvents,
   EVERYONE_MEMBER_ID,
@@ -272,7 +274,7 @@ import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
-import { isStatsOp, seesCard } from "./stats.ts";
+import { isStatsOp, seesCard, withoutAdvice } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { standingName, EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
@@ -785,6 +787,12 @@ function callPage(request: Request, graph: Graph, memberId: MemberId): Pick<Call
   return { page: { id, yes: yes ?? null, request: sent } };
 }
 
+/** The view through which somebody calls, as the page of kitshn names it (`access/through-view`). */
+const callView = (request: Request): Pick<Caller, "view"> => {
+  const view = request.headers.get(VIEW_HEADER);
+  return view === null ? {} : { view: view as MemberId };
+};
+
 /** For a token address that the Worker still held for open. The app tries again, and nothing ends. */
 const APPS_CLOSED: TokenAnswer = {
   status: 503,
@@ -1229,6 +1237,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
+  /** The publishing domains and the Site storage (infrastructure.ts). */
+  private readonly infrastructure = new InfrastructureManager({
+    storage: this.ctx.storage,
+    installation: () => {
+      const installation = this.installation();
+      if (!installation) return null;
+      const included = this.addedZones().flatMap(({ name }) => (isIncluded(name) ? [name] : []));
+      return {
+        ...installation,
+        installed: [...installation.installed, ...included],
+        enabled: this.cloudflare() !== null,
+      };
+    },
+    changed: () => {
+      this.cachedZones = undefined;
+      this.cloudflareOnce = undefined;
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      this.pushGrants();
+      this.ctx.waitUntil(this.scheduleAlarm(Date.now()));
+    },
+  });
   /** A message to every owner about what somebody did. No mute stops it (`ownersPush`). */
   private tellOwners(memberId: MemberId, did: string): void {
     this.pushLater("a message to the owners", async () => {
@@ -1237,7 +1266,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await this.deliverPush(targets, message, { urgency: "high", event: message.id });
     });
   }
-  private readonly infrastructure = new InfrastructureManager();
   /** The copies of the installation itself (copies.ts). */
   protected readonly copies = new Copies({
     sql: () => this.ctx.storage.sql,
@@ -1428,6 +1456,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.returned = returned?.resumedAt === null ? returned : null;
           this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
+          dueDefaultShares(ctx.storage, Date.now());
           this.turnedOff = this.offAsked();
         }),
       0,
@@ -3043,7 +3072,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** `edge`: kitshn serves it itself, not a machine or a Worker of its own. */
-  private validateCardHostname(host: string, managed: boolean, retainedSite = false, edge = true): void {
+  private validateCardHostname(
+    host: string,
+    managed: boolean,
+    retainedSite = false,
+    edge = true,
+    /** Domains that this call adds itself. */
+    adds: readonly string[] = [],
+  ): void {
     const cf = this.cloudflare();
     // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
     if (isSessionHost(host))
@@ -3062,8 +3098,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(connect?.extraZones ?? []),
       ...this.addedZones().map((z) => z.name),
     ];
-    if (managed && !extraZoneNames.length && (cf?.zoneId === "" || zone === ""))
-      throw new PluginError("refused", "Add a DNS zone before publishing a hostname.");
+    if (managed && adds.some((name) => inDomain(host, name))) return;
+    const known = [...extraZoneNames, ...(zone ? [zone.toLowerCase()] : [])];
+    const manages = known.length > 0 || cf?.zoneId === "" || zone === "";
+    if (managed && manages && HOSTNAME.test(host) && !known.some((name) => inDomain(host, name)))
+      throw this.unknownDomain(host);
     if (managed && (zone || extraZoneNames.length) && !(retainedSite && host === zone?.toLowerCase())) {
       const problem = tunnelHostProblem(host, zone || null, reserved, extraZoneNames);
       if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
@@ -3071,6 +3110,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!managed || !isIncluded(host)) return;
     const refusal = includedRefusal(host, edge) ?? (this.takenNames.has(host) ? ADDRESS_IN_USE : null);
     if (refusal !== null) throw new PluginError("refused", refusal);
+  }
+
+  /**
+   * An address in a domain that its caller may not use. It says the same whether kitshn has the domain or not, because only
+   * whoever may list them learns that. Whoever may add domains just makes the call that it names.
+   */
+  private unknownDomain(host: string, mayAdd = false): PluginError {
+    const what = mayAdd
+      ? `kitshn does not have the domain of ${host} yet.`
+      : `You may not use the domain of ${host} here yet.`;
+    const next = mayAdd ? "Add it with domains.add." : "Ask for it with domains.add.";
+    return new PluginError("refused", `${what} ${next}`, undefined, {
+      what,
+      where: `https://${this.deployment()?.host ?? "kitshn.com"}/`,
+      next: mayAdd
+        ? "After that, make the same call again."
+        : "Once you may use the domain, make the same call again.",
+      call: { op: ADD_OP, input: { hostname: host } },
+    });
   }
 
   /** The included domain, when pages of this kitshn can live there. */
@@ -3117,6 +3175,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     viewer: MemberId | undefined = claimant?.memberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
     edge?: boolean,
+    adds?: readonly string[],
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
@@ -3130,7 +3189,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, !external, retained.includes(host), page);
+      this.validateCardHostname(host, !external, retained.includes(host), page, adds);
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", hostTakenText(graph, { host, holder: owner }, viewer, Date.now()));
@@ -3139,7 +3198,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };
     const { memberId, passkey, op, now } = claimant;
     const refused = zoneClaimRefusal(graph, claimed, [{ memberId, passkey }], claim, op, now);
-    if (refused !== null) throw new PluginError("refused", `Refused: ${refused}.`);
+    if (refused === null) return;
+    const held = new Set([...claimed].filter(([, holder]) => holder === cardId).map(([host]) => host));
+    throw this.unknownDomain(hostnames.map((raw) => raw.toLowerCase()).find((host) => !held.has(host)) ?? "");
   }
 
   /** The GitHub App of this kitshn, or null. */
@@ -4078,8 +4139,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge),
+      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge, adds) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge, adds),
+      domains: this.infrastructure,
+      unknownDomain: (host) => this.unknownDomain(host),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -4196,6 +4259,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       clipboard,
       actions,
       this.copies.plugin(() => reviewReturn(this.reviewSource())),
+      this.infrastructure.domains(),
+      this.infrastructure.siteStorage(),
     ];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
@@ -6630,10 +6695,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         : publicOp
           ? "/op/" + url.pathname.slice(PUBLIC_OP_PREFIX.length)
           : url.pathname;
-    const protectedInfrastructure = url.pathname === "/op/passkey/infrastructure";
-    const infrastructureRead =
-      url.pathname === "/op/infrastructure" || (protectedInfrastructure && request.method === "GET");
-    const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const joinToken = isJoinTokenPath(path);
     const takeover = takeoverHost(path);
@@ -6746,9 +6807,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
-    // Only these ways look at the view that a call names. Any other one would answer as if no view had asked.
+    // Only these ways look at the view that a call names. Any other one would answer as if no view had asked. On the way of
+    // combined approvals, what `runOperation` runs looks at it, and the reads that it answers itself do not.
+    const answersItself = [READ_MAP, "state.access"].includes(opName) || isSharing(opName);
     const ofView =
-      (postOp && !identityDispatch && !automated && !machineEvent && !infrastructureWrite) ||
+      (postOp && !(identityDispatch && answersItself) && !automated && !machineEvent) ||
       path === LAYOUT_PATH ||
       siteRoute(path) !== null;
     if (request.headers.has(VIEW_HEADER) && !ofView)
@@ -6761,8 +6824,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       !!mapRuntime ||
       checkIds !== undefined ||
       identityDispatch ||
-      infrastructureRead ||
-      infrastructureWrite ||
       passive ||
       incomplete ||
       (path === "/mcp" && tool === null);
@@ -6774,10 +6835,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.freshOwner();
       }
     }
-    // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
-    // only hands over the token, which is checked at each use.
+    // The CLI page only hands over the token, which is checked at each use.
     let unchecked = false;
-    if (forwarded.value.passkey && !protectedInfrastructure && !isPasskeyCliPath(path)) {
+    if (forwarded.value.passkey && !isPasskeyCliPath(path)) {
       const refusal = await this.passkeyRefusal(
         forwarded.value,
         tool?.name ?? opName,
@@ -6798,8 +6858,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         !postOp ||
         url.pathname !== "/op/" + opName ||
         joinToken ||
-        infrastructureRead ||
-        infrastructureWrite ||
         forwardedCaller.verifier !== "person" ||
         forwardedCaller.preview ||
         forwardedCaller.passkey ||
@@ -6835,6 +6893,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           passkey: false,
           plugin: null,
           ask: hint,
+          ...callView(request),
+          ...callPage(request, loadGraph(sql), member as MemberId),
         };
         const outcome = await runtime.bindings.dispatch(
           runtime.sessions,
@@ -6925,44 +6985,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return old;
       }
     }
-    if (infrastructureRead || infrastructureWrite) {
-      if (
-        forwardedCaller.verifier !== "person" ||
-        request.method !== (infrastructureRead ? "GET" : "POST") ||
-        passive ||
-        incomplete ||
-        (protectedInfrastructure && !forwardedCaller.passkey)
-      )
-        return error(403, "refused", "Open Infrastructure as the owner.");
-      const member = findLeaf(graph, "person", forwardedCaller.externalId);
-      const installation = this.installation();
-      if (!member || !installation) return error(403, "refused", "Open Infrastructure as the owner.");
-      return this.infrastructure.serve(
-        this.ctx.storage,
-        {
-          ...installation,
-          installed: [
-            ...installation.installed,
-            ...this.addedZones().flatMap(({ name }) => (isIncluded(name) ? [name] : [])),
-          ],
-          enabled: this.cloudflare() !== null,
-        },
-        member,
-        forwardedCaller.passkey,
-        Option.getOrUndefined(input),
-        () =>
-          this.admit(sql, forwardedCaller, true).ok &&
-          (!protectedInfrastructure ||
-            Math.abs(Date.now() - (forwardedCaller.issuedAt ?? 0) * 1000) < 600000),
-        () => {
-          this.cachedZones = undefined;
-          this.cloudflareOnce = undefined;
-          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-          this.pushGrants();
-        },
-        url.searchParams.get("zone"),
-      );
-    }
     // `everyone` calls only on `/public/op`, and nobody else does: the Worker sets the caller of each path so.
     if (publicOp !== (forwardedCaller.verifier === "everyone"))
       return publicOp
@@ -7007,7 +7029,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (typeof hint === "string") return error(400, "invalid", hint);
     const { verifier, externalId } = forwardedCaller;
     const leaf = findLeaf(graph, verifier, externalId);
-    const view = request.headers.get(VIEW_HEADER) as MemberId | null;
     let caller: Caller = {
       memberId,
       current: () =>
@@ -7017,8 +7038,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
       passkey: forwardedCaller.passkey,
       ...(request.headers.has("origin") ? { from: "browser" as const } : {}),
-      ...(view === null ? {} : { view }),
       ...callPage(request, graph, memberId),
+
+      ...callView(request),
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,
@@ -8026,6 +8048,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.effectiveZones(),
+      unknownDomain: (host, mayAdd) => this.unknownDomain(host, mayAdd),
       validateCardHostname: (host, managed, retainedSite, edge) =>
         this.validateCardHostname(host, managed, retainedSite, edge),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
@@ -8197,6 +8220,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : { ...event, connection: visible },
           );
         };
+      }
+      if (event.type === "card.issue" && event.issues.some((issue) => issue.advice)) {
+        const bare = JSON.stringify({
+          ...event,
+          issues: event.issues.map(withoutAdvice),
+        } satisfies LiveEvent);
+        messageFor = (viewer) =>
+          viewer !== undefined && audience.controls(viewer, event.cardId as CardId, now) ? message : bare;
       }
       for (const socket of sockets) {
         try {

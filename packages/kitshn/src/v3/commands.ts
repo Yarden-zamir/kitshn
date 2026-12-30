@@ -799,6 +799,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     notes: [
       "The same path updates the same page. A taken name gets another address.",
+      "To choose the address, also in a new domain, publish first and then run: kitshn address <page> <hostname>. It asks for a domain that kitshn does not have.",
       "Exit 3: the page waits for an approval. Run the same command again after it.",
       "Hidden files, links and node_modules stay out. The command names what it left out.",
     ],
@@ -819,6 +820,27 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "Of several addresses it replaces the main one, which is the first. The others stay.",
       "Exit 3: the change waits for an approval. Run the same command again after it.",
       "The address of an app from a recipe changes in its recipe.",
+    ],
+  },
+  {
+    name: "domains",
+    scope: "app",
+    group: "Publish & access",
+    summary: "show, check, add or remove the domains that kitshn publishes at",
+    server: true,
+    arity: [0, 2],
+    usage: ["domains [check|add|remove <domain|address>] [--json]"],
+    args: [
+      { values: ["check", "add", "remove"] },
+      { text: "a domain, or an address in it such as app.example.com" },
+    ],
+    flags: [{ name: "json", about: "print the answer of kitshn" }],
+    examples: ["kitshn domains", "kitshn domains add app.example.com --wait-for-approval 600"],
+    notes: [
+      "Without a share for it, an owner is asked. Exit 3: run the same command again after the yes.",
+      "A yes gives you every free address of the domain for a day. deploy, address and share ask for a domain by themselves.",
+      "If kitshn cannot do it, such as buying a domain, it says what a person has to do and where.",
+      "remove works only while nothing uses the domain.",
     ],
   },
   {

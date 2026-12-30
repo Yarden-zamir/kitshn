@@ -8,6 +8,7 @@ import {
   PAGE_HEADER,
   type PageQuestion,
   REQUEST_HEADER,
+  VIEW_HEADER,
   roomTarget,
   type RoomId,
   YES_HEADER,
@@ -16,7 +17,7 @@ import {
 import { describe, expect, vi } from "vitest";
 import { getCard, putRoom } from "../src/v3/db/store.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { type Answer, approval, type Fixture, scenario } from "./two-approvals.ts";
+import { type Answer, approval, type Fixture, kimVerifies, scenario } from "./two-approvals.ts";
 
 const MAP = "view:map" as MemberId;
 const PAGE = "00000000-0000-4000-8000-00000000000a";
@@ -302,6 +303,98 @@ describe("writing a share that asks at the page", () => {
       asks: AT_PAGE,
     });
   });
+});
+
+scenario("asks first where somebody also verifies in place, and once for both", async (f) => {
+  asks(f);
+  f.grant("garden", "kim", { id: "passkey", needsPasskey: true });
+  f.changed();
+  const kim = await f.browser("kim");
+  const request = crypto.randomUUID();
+  const rename = async (more: Record<string, string> = {}) => {
+    const headers = {
+      [VIEW_HEADER]: MAP,
+      [PAGE_HEADER]: PAGE,
+      [REQUEST_HEADER]: request,
+      "Kitshn-Identity": "1",
+      ...more,
+    };
+    const body = JSON.stringify({ roomId: "garden", name: "Yard" });
+    const response = await kim("/op/room.rename", { method: "POST", headers, body });
+    return { status: response.status, ...(await response.json<Omit<Said, "status">>()) };
+  };
+  const { question } = (await rename()).error!;
+  expect(question).toMatchObject({ op: "room.rename", view: { id: MAP } });
+  const { askId } = await rename({ [YES_HEADER]: question!.change });
+  expect(askId).toBeTruthy();
+  await kimVerifies(f, askId!);
+  expect(await rename({ "x-kitshn-request-parent": askId! })).toMatchObject({ ok: true });
+});
+
+scenario("stays closed where the share of the view wants a passkey, too", async (f) => {
+  const proves = { kind: "verification", methods: ["access-passkey"], maxAgeMs: 60_000 };
+  f.shareAll([{ id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [proves, { kind: "page" }] }]);
+  f.grant("garden", "kim", { id: "passkey", needsPasskey: true });
+  f.changed();
+  const kim = await f.browser("kim");
+  const headers = {
+    [VIEW_HEADER]: MAP,
+    [PAGE_HEADER]: PAGE,
+    [REQUEST_HEADER]: crypto.randomUUID(),
+    "Kitshn-Identity": "1",
+  };
+  const body = JSON.stringify({ roomId: "garden", name: "Yard" });
+  const response = await kim("/op/room.rename", { method: "POST", headers, body });
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: "refused" } });
+});
+
+scenario("asks before a view gives somebody access, and gives it after the yes", async (f) => {
+  asks(f);
+  const wire = { wireId: null, ...roomTarget("garden" as RoomId), who: "kim", level: "view", ops: null };
+  const input = { ...wire, needsPasskey: false, asks: null, endsAt: null };
+  const request = crypto.randomUUID();
+  const { question } = (await send(f, "wire.set", input, { request })).error!;
+  expect(JSON.stringify(question)).toContain("kim");
+  expect(await send(f, "wire.set", input, { request, yes: question!.change })).toMatchObject({ ok: true });
+});
+
+scenario("takes the yes to a Room of a card with several shares, in whatever order they come", async (f) => {
+  asks(f);
+  const share = (who: string, level: string) => ({
+    who,
+    level,
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  });
+  const input = {
+    name: "Garden + Shed",
+    parentRoomId: null,
+    cards: [{ cardId: "site", fromRoomId: "garden" }],
+    wires: [share("jo", "control"), share("kim", "view")],
+    promoteWireIds: [],
+  };
+  // Each try gives the shares new IDs, so one that depends on them fails sooner or later.
+  const request = crypto.randomUUID();
+  const yes = (
+    await send(f, "organize.createRoomAndMove", { requestId: "room-of-card", ...input }, { request })
+  ).error!.question!.change;
+  for (let i = 0; i < 12; i++) {
+    const again = await send(
+      f,
+      "organize.createRoomAndMove",
+      { requestId: "room-of-card", ...input },
+      { request },
+    );
+    expect(again.error!.question!.change).toBe(yes);
+  }
+  const other = { requestId: "room-of-card", ...input, wires: [share("jo", "control"), share("kim", "use")] };
+  expect((await send(f, "organize.createRoomAndMove", other, { request, yes })).error).toMatchObject({
+    code: "confirm",
+  });
+  const done = { requestId: "room-of-card", ...input };
+  expect(await send(f, "organize.createRoomAndMove", done, { request, yes })).toMatchObject({ ok: true });
 });
 
 describe("a yes to a new Folder", () => {

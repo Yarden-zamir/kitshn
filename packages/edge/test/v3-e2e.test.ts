@@ -471,7 +471,9 @@ describe("/connect", () => {
           files: [{ path: "index.html", contentType: "text/html", sha256: "a".repeat(64) }],
         },
       });
-      expect(JSON.stringify(result.body)).toContain("Hostname external.corp.internal is not allowed");
+      expect(JSON.stringify(result.body)).toContain(
+        "kitshn does not have the domain of external.corp.internal yet.",
+      );
       await runInDurableObject(object, (_, state) => {
         expect(getCard(state.storage.sql, cardId)?.placeId).toBe("lan-source");
         expect(
@@ -2647,6 +2649,16 @@ describe("first-owner bootstrap", () => {
         level: "control",
         ops: null,
         asks: null,
+        endsAt: null,
+      },
+      // Whoever joins later can ask the owners for a domain.
+      {
+        targetKind: "card",
+        targetId: "place-edge",
+        who: "all:members",
+        level: "control",
+        ops: ["domains.add", "domains.list", "storage.check", "storage.create_bucket", "storage.test"],
+        asks: "owners",
         endsAt: null,
       },
     ]);
@@ -6788,7 +6800,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       );
       expect([answer.status, said(answer)]).toEqual([
         403,
-        expect.stringContaining("needs the right to use its domain"),
+        expect.stringContaining("You may not use the domain of pr-3b.example.com here yet."),
       ]);
       expect(await f.asks()).toBe(before);
       await inObject((sql) => sql.exec("DELETE FROM cards WHERE id='app-pr-3'"));
@@ -7156,7 +7168,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             [`${other}.example.com`, `is already in use. The card ${other} (${other}) holds it.`],
             [HOST, "reserved host of kitshn"],
             ["kitshn-s-vps-1.example.com", "session host of a machine"],
-            ["app.elsewhere.test", "is not allowed"],
+            ["app.elsewhere.test", "kitshn does not have the domain of app.elsewhere.test yet."],
             ["not a name", name === "service.apply" ? "such as app.example.com" : ""],
           ] as const) {
             const requestId = crypto.randomUUID();
@@ -7202,7 +7214,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           const refused = await deploy[name]("partner", ["free.example.com"]);
           expect([refused.status, text(refused)]).toEqual([
             403,
-            expect.stringContaining("a domain that you do not see"),
+            expect.stringContaining("You may not use the domain of free.example.com here yet."),
           ]);
           expect(await reached()).toEqual(before);
           expect((await deploy[name]("partner", [`${id}.example.com`])).status).toBe(200);

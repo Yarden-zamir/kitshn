@@ -98,6 +98,7 @@ export type {
   OpName,
   OpOutput,
   OpResult,
+  NextStep,
 } from "./ops.ts";
 export type { EventDef, EventEnvelope, EventPayload, EventType } from "./events.ts";
 export type {

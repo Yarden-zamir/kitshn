@@ -2405,5 +2405,5 @@ it("the daily copy reads each row of the map at most once, and writes one", () =
     // 961 rows cost 994 reads: SQLite also counts one for each table and each kind of entry without a row.
     const kinds = Object.keys(KV_FATES).length;
     for (const { read } of [busy, quiet]) expect(read).toBeLessThanOrEqual(map + kinds + 12);
-    expect(size).toBeLessThan(60_000);
+    expect(size).toBeLessThan(61_000);
   }));

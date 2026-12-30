@@ -6,7 +6,7 @@ import { describe, expect } from "vitest";
 import { contracts } from "../scripts/operations.ts";
 import { call, inside, looseRegistry, reason, setup } from "./every-operation.ts";
 import { inputs, key } from "./op-inputs.ts";
-import { approval, type Fixture, scenario } from "./two-approvals.ts";
+import { approval, type Fixture, kimVerifies, scenario } from "./two-approvals.ts";
 import { getCard, putCard, putJob } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 
@@ -214,7 +214,40 @@ describe("what a handler checks inside", () => {
     expect(await read(MAP)).toMatchObject({ ok: true });
   });
 
+  /** The page sends these on the way of combined approvals, so that somebody can verify in place. */
+  const IN_PLACE = {
+    "room.rename": { roomId: "garden", name: "Yard" },
+    "card.set_tags": { cardId: "site", tags: ["archived"] },
+    "card.set_data": { cardId: "site", name: "New" },
+  } as const;
+  for (const [name, input] of Object.entries(IN_PLACE))
+    scenario(`keeps to the shares of the view where somebody verifies in place: ${name}`, async (f) => {
+      expect(await f.own("owner", name, input, { view: MAP })).toMatchObject({ ok: true });
+      only(f, "card.move");
+      expect(await f.own("owner", name, input, { view: MAP })).toMatchObject({
+        error: { code: "refused", message: expect.stringMatching(OF_THE_VIEW) },
+      });
+      only(f, name);
+      f.unshare();
+      f.grant("garden", "kim", { id: "passkey", needsPasskey: true });
+      f.changed();
+      const { askId } = await f.own("kim", name, input, { view: MAP });
+      expect(askId, name).toBeTruthy();
+      await kimVerifies(f, askId!);
+      // The share of the view counts when it runs, and not only when they asked.
+      only(f, "card.move");
+      expect(await f.own("kim", name, input, { view: MAP, parent: askId! })).toMatchObject({ ok: false });
+      only(f, name);
+      const again = await f.own("kim", name, input, { view: MAP });
+      if (again.askId) await kimVerifies(f, again.askId);
+      expect(
+        again.ok ? again : await f.own("kim", name, input, { view: MAP, parent: again.askId! }),
+      ).toMatchObject({ ok: true });
+    });
+
   scenario("answers no view on an address that does not look at its shares", async (f) => {
+    for (const name of ["state.read", "state.access"])
+      expect(await f.own("owner", name, {}, { view: MAP }), name).toMatchObject({ status: 403 });
     const get = { method: "GET" };
     for (const path of ["state", "history", "asks/mine", "asks/pending", "plugins", "sessions", "machines"])
       expect(await f.onPage("owner", MAP, "/api/" + path, undefined, get), path).toMatchObject({

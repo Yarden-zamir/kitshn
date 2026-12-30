@@ -73,12 +73,12 @@ describe("card tile drift", () => {
     const cards = await screen.findByRole("region", { name: "Cards configured on attic" });
     expect(cards.textContent).toContain("wiki · " + warning);
   });
-  it("tags an app whose store values changed after its deploy, and names the store in the tooltip", async () => {
+  it("marks an app whose store values changed after its deploy with one sign, and none that is up to date", async () => {
     render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
     await screen.findByRole("region", { name: "Room Home lab" });
-    const tag = within(tile(/^riffle/)).getByText("Out of date");
-    expect(tipOf(tag.closest(".tile-drift"))).toContain("(secrets)");
-    expect(within(tile(/^trek-site/)).queryByText("Out of date")).toBeNull();
+    expect(tile(/^riffle/).querySelectorAll(".tile-problem")).toHaveLength(1);
+    expect(within(tile(/^riffle/)).queryByText("Out of date")).toBeNull();
+    expect(tile(/^handbook/).querySelector(".tile-problem")).toBeNull();
   });
 });
 
@@ -350,21 +350,20 @@ describe("Folder face", () => {
 });
 
 describe("card health badges", () => {
-  it("shows OOMKilled and Unhealthy with a tooltip, short on a 1×1 tile, and names them in the tile", async () => {
+  it("shows one sign for all problems of an app, in the color of the worst, and names them in the tile", async () => {
     render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
     await screen.findByRole("region", { name: "Room Sites" });
     const riffle = tile(/^riffle,/);
     expect(riffle.getAttribute("aria-label")).toContain("Unhealthy in web");
-    const unhealthy = within(riffle).getByRole("img", { name: "Unhealthy in web" });
-    expect(unhealthy.classList.contains("warning")).toBe(true);
-    expect(tipOf(unhealthy)).toBe("Unhealthy: a container fails its health check.");
+    const badges = [...riffle.querySelectorAll(".health-badge")];
+    expect(badges.map((each) => [each.textContent, each.classList.contains("warning")])).toEqual([
+      ["!", true],
+    ]);
     const preview = tile(/^pr-88/);
-    const oom = within(preview).getByRole("img", { name: "OOMKilled in web" });
-    expect(oom.classList.contains("coral")).toBe(true);
-    // The badge text follows the tile size: the demo tiles of both are 1×1 or larger.
-    expect(["OOM", "OOMKilled"]).toContain(oom.textContent);
+    expect(preview.getAttribute("aria-label")).toContain("OOMKilled in web");
+    expect(preview.querySelector(".tile-problem")?.classList).toContain("coral");
     // A card with no problem has no badge.
-    expect(tile(/^trek-site/).querySelector(".health-badge")).toBeNull();
+    expect(tile(/^handbook/).querySelector(".health-badge")).toBeNull();
   });
 
   it("turns the status LED of a stopped or faulted app away from online, while its plugin status still says online", async () => {
@@ -387,12 +386,12 @@ describe("card health badges", () => {
     };
     render(<App demo source={source} />);
     await screen.findByRole("region", { name: "Room Sites" });
-    // Stopped: the LED alone says it, with no second badge.
+    // Stopped: the LED says it, and the one sign says what to do.
     const riffle = tile(/^riffle,/);
     expect(riffle.classList.contains("down")).toBe(true);
     expect(riffle.getAttribute("aria-label")).toBe("riffle, compose, Stopped");
     expect(within(riffle).getByRole("img", { name: "Stopped" }).classList).toContain("offline");
-    expect(riffle.querySelector(".health-badge")).toBeNull();
+    expect(riffle.querySelectorAll(".health-badge")).toHaveLength(1);
     // OOMKilled: a problem, never the green online LED.
     const preview = tile(/^pr-88/);
     expect(preview.classList.contains("down")).toBe(true);
@@ -420,8 +419,9 @@ describe("card health badges", () => {
     expect(secrets.getAttribute("aria-label")).toBe(
       "secrets, vault, 1 key expired, 1 check failing, 1 key expires soon",
     );
-    expect(secrets.querySelector(".health-badge")?.classList).toContain("warning");
-    expect(tile(/^config,/).querySelector(".health-badge")?.classList).toContain("warning");
+    expect(secrets.querySelector(".tile-problem")?.classList).toContain("warning");
+    expect(tile(/^config,/).querySelector(".tile-problem")?.classList).toContain("warning");
+    expect(tile(/^handbook/).querySelector(".tile-problem")).toBeNull();
     expect(tile(/^riffle,/).getAttribute("aria-label")).not.toContain("check failing");
   });
 });

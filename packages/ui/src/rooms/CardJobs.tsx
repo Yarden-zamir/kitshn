@@ -33,7 +33,8 @@ import {
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
-import type { IssueMutesSource } from "../views/health.ts";
+import { jobIssue, type IssueMutesSource } from "../views/health.ts";
+import { ProblemMark } from "../views/Problems.tsx";
 import { OutcomeNote, StandingRow, standingCall, type Outcome } from "./Standing.tsx";
 import { cardFace, cardTitle, memberName } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
@@ -195,6 +196,7 @@ export function CardActions(props: CardActionsProps) {
           {detailed.map((each) => (
             <li key={each.action.name} className="ops-item card-action-row" aria-label={each.action.title}>
               <ActionDetails
+                cardId={card.id}
                 action={each.action}
                 graph={graph}
                 view={views?.find((view) => view.actionName === each.action.name) ?? null}
@@ -206,6 +208,7 @@ export function CardActions(props: CardActionsProps) {
           {hiddenAuto.map((action) => (
             <li key={action.name} className="ops-item card-action-row" aria-label={action.title}>
               <ActionDetails
+                cardId={card.id}
                 action={action}
                 graph={graph}
                 view={views?.find((view) => view.actionName === action.name) ?? null}
@@ -266,11 +269,13 @@ interface Standing {
  * values). A healthy Action shows no health: only a failure is news.
  */
 function ActionDetails({
+  cardId,
   action,
   graph,
   view,
   standing,
 }: {
+  readonly cardId: CardId;
   readonly action: CardAction;
   readonly graph: Graph;
   readonly standing: Standing;
@@ -312,6 +317,7 @@ function ActionDetails({
       {view !== null && view.lastStatus === "failing" && (
         <span className="card-panel-row">
           <Tag tone="coral">{`Failing · ${view.consecutiveFailures} in a row`}</Tag>
+          <ProblemMark cardId={cardId} />
           {view.lastError !== null && <span className="ops-meta card-ops-wrap">{view.lastError}</span>}
         </span>
       )}
@@ -769,6 +775,7 @@ function JobRow({
         <span className="card-panel-row">
           <Tag tone={activityTone(job)}>{`${job.kind} · ${job.state}`}</Tag>
           {exit !== null && <Tag tone={job.state === "succeeded" ? "green" : "coral"}>{exit}</Tag>}
+          <ProblemMark issue={jobIssue(graph, { ...job, cardId: card.id }, job.endedAt ?? job.createdAt)} />
         </span>
         <span className="muted ops-meta">
           {when(job.createdAt)} · {memberName(graph, job.caller, job.callerName)}

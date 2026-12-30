@@ -1248,7 +1248,8 @@ function stillBad(
   }
   if (about.startsWith("issue:")) {
     const card = cardOf("issue:");
-    const issue = card && cardIssuesOf(sql, graph, [card])[card.id]?.find(({ kind }) => kind === name);
+    const issue =
+      card && cardIssuesOf(sql, graph, [card], () => false)[card.id]?.find(({ kind }) => kind === name);
     const batch = card && issue ? cardIssuePush(sql, graph, card.id, issue, now) : null;
     return batch && card ? [batch, `An issue on ${cardTitle(card)} is still there`] : null;
   }

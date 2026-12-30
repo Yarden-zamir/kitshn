@@ -481,7 +481,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
       const zone =
         zoneOf(state) ??
         includedDomain(new URL(client.server).hostname) ??
-        usage("kitshn has no domain, so a page gets no address. Add a domain on the map.");
+        usage("kitshn has no domain, so a page gets no address. Add one: kitshn domains add <domain>.");
       const blank = { path, cardId: null, digest: "", live: false, requestId: "" };
       page = {
         ...(page ?? blank),
