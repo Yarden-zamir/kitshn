@@ -294,16 +294,19 @@ export default defineApps({
     expect(status, text).toBe(0);
     // A new kitshn starts with combined approvals. The first tests here are for one without them.
     const token = await cloudflare.login({ email: ANA }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
-    const off = await cloudflare.visit("/op/identity.set", {
-      method: "POST",
-      headers: {
-        "cf-access-jwt-assertion": token,
-        "content-type": "application/json",
-        origin: `https://${HOST}`,
-      },
-      body: JSON.stringify({ enabled: false }),
+    const ask = async (op: string, input: object) => {
+      const answer = await cloudflare.visit("/op/" + op, {
+        method: "POST",
+        headers: { "cf-access-jwt-assertion": token, "content-type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      return (await answer.json()) as { data: { offConfirm: string } };
+    };
+    const { data } = await ask("identity.status", {});
+    expect(await ask("identity.set", { enabled: false, confirm: data.offConfirm })).toMatchObject({
+      ok: true,
+      data: { state: "off", moves: false },
     });
-    expect(await off.json()).toMatchObject({ ok: true, data: { state: "off", moves: false } });
     map = door(
       // Nothing listens on port 1.
       async () => (away ? 1 : Number((await cloudflare.address()).port)),
