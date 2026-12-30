@@ -72,7 +72,7 @@ import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import type { Activity } from "../rooms/activity.ts";
 import { newWireCall } from "../rooms/apply.ts";
 import { appKindOf, mayRemoveWithCard, type AppOpsSource } from "../rooms/app-ops.ts";
-import { AppDeleteDialog } from "../rooms/AppOps.tsx";
+import { AppDeleteDialog, type Removed } from "../rooms/AppOps.tsx";
 import { resultNotice } from "../lib/plugin-op.ts";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import { cardFace } from "../rooms/face.ts";
@@ -713,33 +713,33 @@ export function ViewFrame({
     deleting?.answered(answer);
     setDeleting(null);
   };
-  const deleteCard = async (card: Card, removed = false): Promise<Answer> => {
+  const deleteCard = async (card: Card, removed: Removed = null): Promise<Answer> => {
     // Its person said yes to both in the dialog. A second question could keep a card whose app is gone.
-    const asked = removed && leavesToPerson("card.delete", cardTarget(card.id), rights);
+    const asked = removed !== null && leavesToPerson("card.delete", cardTarget(card.id), rights);
     const deleted = await store.run("card.delete", { cardId: card.id }, asked ? {} : { view: by });
     const { title } = cardFace(card);
     if (deleted.ok)
       store.setNotice(
         undoable(
           removed
-            ? `Removed the app and deleted ${title}. Undo brings back only the card.`
+            ? `Removed the app${removed === "data" ? " and its data" : ""} and deleted ${title}. Undo brings back only the card.`
             : `Deleted ${title}.`,
           [deleted],
         ),
       );
-    else if (removed) store.setNotice(cardStays(card, resultNotice(deleted)));
+    else if (removed) store.setNotice(cardStays(card, removed, resultNotice(deleted)));
     return answerOf(deleted);
   };
   /** Its app went just before, so nobody may think that nothing happened. */
-  const cardStays = (card: Card, why: string | null) =>
-    `Removed the app of ${cardFace(card).title}. The card is still there: ${why}`;
+  const cardStays = (card: Card, removed: Removed, why: string | null) =>
+    `Removed the app of ${cardFace(card).title}${removed === "data" ? " and its data" : ". Its data stays on the machine"}. The card is still there: ${why}`;
   /** Checks the right again: the dialog can have been open for a while. */
-  const confirmDelete = async (card: Card, removed: boolean) => {
+  const confirmDelete = async (card: Card, removed: Removed) => {
     if (removed) facts.onAppRemoved(card.id);
     const refused = refusalOf({ ask: "delete-card", cardId: card.id }, rights);
     if (refused !== null)
       store.setNotice(
-        removed ? cardStays(card, refused) : sayNo({ ask: "delete-card", cardId: card.id }, refused),
+        removed ? cardStays(card, removed, refused) : sayNo({ ask: "delete-card", cardId: card.id }, refused),
       );
     const answered = deleting?.answered;
     setDeleting(null);
