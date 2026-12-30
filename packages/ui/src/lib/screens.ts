@@ -61,17 +61,20 @@ export const screenName = ({ name }: Pick<ScreenShown, "name">) => name ?? "The 
 export interface ChosenScreen {
   /** null: this kitshn has none, so the tiles stay in this tab. */
   readonly screen: ScreenShown | null;
-  /** Somebody chose one that is not here for them any more, so this is another one. */
-  readonly gone: boolean;
+  /** Where somebody chose one that is not here for them any more, so this is another one. */
+  readonly gone: "address" | "device" | null;
 }
 export function chosenScreen(
   screens: readonly ScreenShown[],
   address: ScreenAddress,
   prefs: Pick<UiPrefs, "screen">,
 ): ChosenScreen {
-  const wanted = address.screen ?? prefs.screen;
-  const found = screens.find(({ id }) => id === wanted);
-  return { screen: found ?? screens[0] ?? null, gone: wanted !== null && !found && screens.length > 0 };
+  const find = (id: string | null) => screens.find((each) => each.id === id);
+  const gone = (id: string | null) => id !== null && !find(id) && screens.length > 0;
+  return {
+    screen: find(address.screen) ?? find(prefs.screen) ?? screens[0] ?? null,
+    gone: gone(address.screen) ? "address" : address.screen === null && gone(prefs.screen) ? "device" : null,
+  };
 }
 
 /** The snapshot as this Screen shows it, with its own tiles. */

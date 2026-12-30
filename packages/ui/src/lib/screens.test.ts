@@ -23,13 +23,15 @@ describe("the Screen of a device", () => {
   const chosen = (search: string, screen: string | null = null) =>
     chosenScreen(screens, addressOf(search), { screen });
   it("is the one in the address, else the one that somebody chose, else the start", () => {
-    expect(chosen("?screen=wall", "home")).toEqual({ screen: wall, gone: false });
-    expect(chosen("", "wall")).toEqual({ screen: wall, gone: false });
-    expect(chosen("")).toEqual({ screen: home, gone: false });
+    expect(chosen("?screen=wall", "home")).toEqual({ screen: wall, gone: null });
+    expect(chosen("", "wall")).toEqual({ screen: wall, gone: null });
+    expect(chosen("")).toEqual({ screen: home, gone: null });
   });
   it("goes back to one that is there, and says so", () => {
-    expect(chosen("", "taken-away")).toEqual({ screen: home, gone: true });
-    expect(chosenScreen([], addressOf("?screen=x"), { screen: null })).toEqual({ screen: null, gone: false });
+    expect(chosen("", "taken-away")).toEqual({ screen: home, gone: "device" });
+    // A dead link does not change what the device shows by itself.
+    expect(chosen("?screen=taken-away", "wall")).toEqual({ screen: wall, gone: "address" });
+    expect(chosenScreen([], addressOf("?screen=x"), { screen: null })).toEqual({ screen: null, gone: null });
   });
   it("shows the tiles of that Screen, and changes nothing where it is open already", () => {
     const snapshot = { screen: home, layout: home.layout } as RoomsSnapshot;

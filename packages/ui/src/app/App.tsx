@@ -584,16 +584,16 @@ export function App({
     ...everyScreen,
     snapshot: everyScreen.snapshot && onScreen(everyScreen.snapshot, shownScreen.screen),
   };
-  // The one that somebody chose here went, so this device forgets it, and says which one it shows now.
-  const goneTo = shownScreen.gone ? shownScreen.screen : null;
+  // The one that somebody chose here went, so this page forgets it, and says which one it shows now.
+  const { gone: goneFrom, screen: goneTo } = shownScreen;
   useEffect(() => {
-    if (goneTo === null) return;
-    writeUiPrefs({ screen: null });
-    setScreenAddress({ screen: null });
+    if (goneFrom === null || goneTo === null) return;
+    if (goneFrom === "device") writeUiPrefs({ screen: null });
+    else setScreenAddress({ screen: null });
     everyScreen.setNotice(
       `The Screen of this device is not here any more. It shows “${screenName(goneTo)}” now.`,
     );
-  }, [goneTo, everyScreen.setNotice]);
+  }, [goneFrom, goneTo, everyScreen.setNotice]);
   const loginPrompt = useLoginPrompt();
   // A silent cookie check lets the next gated action open Access on the original gesture.
   useEffect(() => {
