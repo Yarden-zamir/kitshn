@@ -271,7 +271,8 @@ scenario(
     const done = await set();
     expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
     expect(await works()).toEqual([true, true]);
-    // The next deploy keeps what rests on that request.
+    // The next deploy keeps what rests on that request, and asks only for itself.
+    await kimVerifies(f, (await deploy()).askId!);
     expect(await deploy()).toMatchObject({ ok: true });
     f.sql.exec("DELETE FROM wires WHERE id='kims'");
     f.changed();
