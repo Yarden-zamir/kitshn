@@ -988,6 +988,13 @@
   .tile-problem::after {
     inset: -18px -16px -18px -8px;
   }
+  /* A crowded row cuts off what does not fit, so this keeps its size and lets the room of the sign out. */
+  :is(.tile-marks, .tile-badges):has(> .tile-problem):has(> :nth-child(3)) {
+    box-sizing: content-box;
+    margin-block: -18px;
+    padding-block: 18px;
+    row-gap: 36px;
+  }
 }
 /* `everyone` in the Wire editor, green as its chips (matrix-diff.css). */
 .btn.everyone:not([aria-pressed="true"]) {
