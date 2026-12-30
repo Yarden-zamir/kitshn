@@ -1604,7 +1604,10 @@ export function requestCommand(
     : restart
       ? starts
         ? "starts"
-        : "refused"
+        : // A change without a Job, such as a share, leaves nothing to look at. Its use of the approval says that it went.
+          !why && consumed(sql, id)
+          ? null
+          : "refused"
       : (press?.ran ?? (why ? "refused" : null));
   return {
     ...("argv" in command ? { command } : {}),

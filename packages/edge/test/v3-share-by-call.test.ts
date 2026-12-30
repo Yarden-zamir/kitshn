@@ -1,6 +1,6 @@
 // An agent or a program shares by a call, under a share that needs several approvals. The last approval makes the share,
 // exactly as its approvers read it.
-import { approvalDecision, type MemberId } from "@kitshn/core";
+import { approvalDecision, requestEnd, type MemberId } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { deleteMeta, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
@@ -73,6 +73,9 @@ describe("a share by a call", () => {
         ends_at: call.endsAt,
       };
       expect(wiresOf(f)).toEqual([made]);
+      // Its page says the same.
+      const page = (await f.view("owner", id))!;
+      expect(requestEnd(page, Date.now())).toBe("Everybody approved, and it went ahead.");
       // A command line that waits sends the call again then, also one from before.
       expect(approvalDecision(await status(f, id), id, op)).toBe("done");
       const again = await f.op("bot", op, call);

@@ -23,6 +23,8 @@ import { cardFace } from "./face.ts";
 import { checksAddress } from "./site-face.ts";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
 import { WireEditor, type NewShare } from "./WireEditor.tsx";
+import { kernelCall } from "./apply.ts";
+import { gateOptionsOf, kernelGate } from "./impact.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import {
@@ -43,7 +45,7 @@ import {
 } from "./sharing.ts";
 import { useGuestShare } from "./GuestShare.tsx";
 import { useIdentityReview } from "./IdentityReview.tsx";
-import { matchesSource, type IdentitySharing } from "../ask/identity-sharing.ts";
+import { matchesSource, ordinaryCall, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./share.css";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
@@ -303,6 +305,18 @@ export function useSharing(props: Props) {
           (identity.manageTrust && typeof editor === "string" && !graph.members.has(next.who))) &&
         (next.endsAt === null || next.endsAt > Date.now())
       );
+    },
+    (edit) => {
+      const call = ordinaryCall(edit, "wires" in edit ? identity?.wires.get(edit.wires[0].id) : undefined);
+      if (call === null) return null;
+      const { kind } = kernelGate(
+        graph,
+        snapshot.viewer,
+        kernelCall(call),
+        Date.now(),
+        gateOptionsOf(snapshot),
+      );
+      return runCall(call, { click: true, passkey: kind === "passkey" });
     },
   );
   useEffect(() => {

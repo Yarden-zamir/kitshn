@@ -19,7 +19,6 @@ import {
   isActive,
   isSelfReportedSet,
   signedInWireProblem,
-  kernelRequirements,
   leavesOf,
   receivesWire,
   targetKey,
@@ -38,6 +37,7 @@ import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } fro
 import { impactTargets, type PolicyMap } from "../sharing/map.ts";
 import { pickApprover, type Caller } from "./op.ts";
 import { guestApproverProblem } from "./suggest.ts";
+import { requirementsOf } from "./graph.ts";
 import { shownGraph } from "./shown-members.ts";
 import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
 
@@ -59,7 +59,7 @@ function decision(
   { memberId: caller, passkey, pauseMode, now }: WirePreviewContext,
 ) {
   if (pauseMode !== "off" && call.op === "wire.set") return "paused";
-  const requirements = kernelRequirements(graph, call);
+  const requirements = requirementsOf(graph, call);
   const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
   if (verdict.verdict === "refuse")
     return verdict.reason === "missing" && verdict.passkeyHelps ? "caller-proof" : "missing-access";
@@ -244,7 +244,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
 
   const audience = (snapshot: Graph, target: Target) =>
     accessAudience(snapshot, target, context, full, wires, snapshot === after ? { id, oldId } : undefined);
-  const targets = kernelRequirements(graph, call).map(asTarget);
+  const targets = requirementsOf(graph, call).map(asTarget);
   const changes = impactTargets(graph, targets, visible).map((target) => ({
     target,
     current: audience(graph, target),

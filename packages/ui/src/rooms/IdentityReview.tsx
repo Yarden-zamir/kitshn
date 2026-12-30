@@ -5,6 +5,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "../ask/identity-sharing.ts";
+import type { OpName, OpResult } from "@kitshn/core/client";
 import { reasonFor, Refusal } from "../ask/identity.ts";
 import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 
@@ -20,12 +21,20 @@ type Stage =
       added: readonly string[];
       changed: boolean;
     }
-  | { kind: "saving" | "pending" | "checking receipt"; proposal: Proposal };
+  | { kind: "pending" | "checking receipt"; proposal: Proposal }
+  | { kind: "saving" }
+  /** Somebody else has to approve it. */
+  | { kind: "waits" };
 
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
-  onCommitted: (proposal: Proposal) => void,
+  onCommitted: (edit: IdentityEdit) => void,
   canConfirm: (proposal: Proposal) => boolean = () => true,
+  /**
+   * Sends the change as an ordinary call, which asks for a passkey or an approval by itself. null: it cannot say this
+   * one. It runs on the stack of the click, so that the window of the passkey can open.
+   */
+  ordinary: (edit: IdentityEdit) => Promise<OpResult<OpName>> | null = () => null,
 ) {
   const runtime = useContext(MapSharing);
   const [stage, setStage] = useState<Stage>({ kind: "editing" });
@@ -35,7 +44,7 @@ export function useIdentityReview(
   const uncertain = stage.kind === "pending" || stage.kind === "checking receipt";
   // The browser keeps a change that was sent, and the Inbox continues it, so another view loses nothing.
   useHold(active, ASK_HOLD_MS);
-  useHold(active && !uncertain);
+  useHold(active && !uncertain && stage.kind !== "waits");
   const back = () => {
     if (!busy && !uncertain) setStage({ kind: "editing" });
   };
@@ -81,13 +90,32 @@ export function useIdentityReview(
     }
   };
   const start = async (edit: IdentityEdit, atOnce = false) => {
-    if (!active) await check(edit, null, atOnce);
+    if (!active && !(atOnce && (await send(edit)))) await check(edit, null, atOnce);
+  };
+  /** false: the ordinary call cannot say this change, and nothing is sent. */
+  const send = async (edit: IdentityEdit) => {
+    if (lock.current) return true;
+    const sent = ordinary(edit);
+    if (sent === null) return false;
+    lock.current = true;
+    setStage({ kind: "saving" });
+    try {
+      const result = await sent;
+      if (result.ok) {
+        setStage({ kind: "editing" });
+        onCommitted(edit);
+      } else if ("askId" in result) setStage({ kind: "waits" });
+      else failed(result.error.message);
+    } finally {
+      lock.current = false;
+    }
+    return true;
   };
   const finish = async (proposal: Proposal, review?: IdentityReview) => {
     if (!identity || lock.current || identity.viewer !== proposal.viewer) return;
-    if (review && (!allowed(proposal) || review.blocked !== undefined)) return;
+    if (review && (!allowed(proposal) || review.blocked !== undefined || (await send(proposal)))) return;
     lock.current = true;
-    setStage({ kind: review ? "saving" : "checking receipt", proposal });
+    setStage(review ? { kind: "saving" } : { kind: "checking receipt", proposal });
     try {
       const result = review ? await identity.commit(review) : await identity.status(proposal.requestId);
       if (result === "committed") {
@@ -107,6 +135,10 @@ export function useIdentityReview(
     }
   };
   const review = stage.kind === "review" ? stage.review : null;
+  const receipt =
+    stage.kind === "pending"
+      ? runtime?.receipts.find(({ id }) => id === stage.proposal.requestId)
+      : undefined;
   const stale = review !== null && !allowed(review.proposal);
   // New lines came in under the finger, so the button rests for a moment.
   const news = stage.kind === "review" && stage.changed ? stage.review.reviewKey : null;
@@ -136,9 +168,19 @@ export function useIdentityReview(
         </p>
       )}
       {stage.kind === "failed" && <p role="alert">{stage.message}</p>}
+      {stage.kind === "waits" && (
+        <>
+          <p role="status">Waiting for approval. The last yes makes this change, also when you leave.</p>
+          {runtime && <Button onClick={runtime.openInbox}>Open Inbox</Button>}
+        </>
+      )}
       {stage.kind === "pending" && (
         <>
-          <p role="status">Change unconfirmed. Check the result before trying again.</p>
+          <p role="status">
+            {(receipt?.state ?? "unknown") === "unknown"
+              ? "Change unconfirmed. Check the result before trying again."
+              : "Nothing changed yet. This change waits in your Inbox for your passkey or for an approval."}
+          </p>
           {runtime && (
             <Button variant="primary" onClick={runtime.openInbox}>
               Continue in Inbox
