@@ -205,11 +205,18 @@ describe("AskApp", () => {
     expect(screen.getByRole("button", { name: /^Approve/ })).toHaveProperty("disabled", false);
   });
 
-  it("says that a linked Ask is closed instead of opening another one", async () => {
+  it("says of a link without a request how long kitshn keeps one, instead of opening another one", async () => {
+    const words = "kitshn knows no such request. It keeps requests for 30 days.";
+    const noSuch = () => words;
     const { source } = fakeSource([makeAsk({ id: "ask-2" as AskId })]);
-    render(<AskApp askId={"ask-1" as AskId} source={source} />);
+    const none = { ...fakeSource([]).source, noSuch };
+    const { unmount } = render(<AskApp askId={"ask-1" as AskId} source={none} />);
     await act(async () => {});
-    expect(screen.getByRole("status").textContent).toContain("This request is closed");
+    expect(screen.getByRole("status").textContent).toBe(words);
+    unmount();
+    render(<AskApp askId={"ask-1" as AskId} source={{ ...source, noSuch }} />);
+    await act(async () => {});
+    expect(screen.getByRole("status").textContent).toBe(words);
     expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Next (1)" })).toBeTruthy();
   });

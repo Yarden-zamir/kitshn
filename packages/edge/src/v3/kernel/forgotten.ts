@@ -1,5 +1,5 @@
 // Rows that named a card or a call that is gone. Nobody reads them any more, so the daily retention removes them.
-import { CHANGES_KEPT_DAYS } from "../db/store.ts";
+import { historyKept } from "../db/store.ts";
 
 const DAY = 86_400_000;
 /** So many rows of each table for a day, as `pruneHistory`. */
@@ -25,7 +25,7 @@ export function pruneForgotten(sql: SqlStorage, now: number): void {
     `DELETE FROM site_drops WHERE (caller, request_id) IN (SELECT caller, request_id FROM site_drops
       WHERE created<? AND (card_id IS NULL OR (card_id NOT IN (SELECT id FROM cards)
         AND card_id NOT IN (SELECT card_id FROM site_heads))) LIMIT ?)`,
-    now - CHANGES_KEPT_DAYS * DAY,
+    now - historyKept(sql).days * DAY,
     BATCH,
   );
   for (const [table, column, prefix] of [

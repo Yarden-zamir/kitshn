@@ -259,12 +259,23 @@ describe("one request", () => {
     expect(ends).toHaveLength(4);
   });
 
-  it("holds a no until somebody starts a run by hand, also with another command", async () => {
-    await deny(object, await asks(object));
-    const other = build({ handler: { kind: "command", run: "make all" } });
-    expect(await sync(object, run(3))).toMatchObject(refused("the owner said no to this"));
-    expect(await sync(object, run(4), [other])).toMatchObject(refused("the owner said no to this"));
-    await asks(object, run(5, 1, "workflow_dispatch"));
+  it("holds a no for every run, also with another command, order or time limit", async () => {
+    const request = await asks(object);
+    await deny(object, request);
+    const other = build({
+      handler: { kind: "command", run: "make all" },
+      runOn: ["m-b", "m-a"],
+      timeout: 60_000,
+    });
+    expect(await sync(object, run(3))).toMatchObject(refused("somebody who may decide said no to this"));
+    expect(await sync(object, run(4), [other])).toMatchObject(
+      refused("somebody who may decide said no to this"),
+    );
+    for (const who of [run(3, 2), run(5, 1, "workflow_dispatch")])
+      expect(await sync(object, who)).toMatchObject(refused("somebody who may decide said no to this"));
+    await asks(object, run(6), [build({ secrets: undefined })]);
+    expect(await op(object, ana, "deploy.ask_again", { request })).toMatchObject({ ok: true });
+    await asks(object, run(7));
   });
 
   it("goes to the approver that a Wire names, for the machines that this person controls", async () => {

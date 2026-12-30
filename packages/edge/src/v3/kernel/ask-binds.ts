@@ -153,6 +153,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "oauth.set": ITSELF,
   "pause.set": ITSELF,
   "diagnostics.set_plan": ITSELF,
+  "diagnostics.set_history": ITSELF,
   "copies.make": ITSELF,
   "copies.recovery_key": ITSELF,
   "copies.keep_on": ITSELF,
@@ -176,6 +177,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "deploy.start": { ...WORKLOAD, untilStart: true },
   "deploy.redeploy": WORKLOAD,
   "deploy.recipe_save": ITSELF,
+  "deploy.ask_again": ITSELF,
   // The app gets another way in for everybody who may open it.
   "routes.configure": withAudience("workload", "place"),
   "compose.restart": WORKLOAD,

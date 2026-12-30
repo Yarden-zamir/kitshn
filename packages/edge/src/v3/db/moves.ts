@@ -55,6 +55,8 @@ export const TABLE_FATES = {
   asks: "never",
   run_restarts: "never",
   deploy_starts: "never",
+  /** As the requests. Another kitshn makes other hashes of what a recipe asks for, so no question would match. */
+  app_noes: "never",
   passes: "never",
   secrets: "never",
   offline_drops: "never",
@@ -121,6 +123,8 @@ export const META_FATES = {
   /** The folder of the copies on a machine, and which machine that is: it comes back under its own card. */
   installation_id: "moves",
   copies_machine: "moves",
+  /** How long an owner wants to keep History. */
+  history_kept: "moves",
   /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
   "machine-policy:*": "moves",
   /** What an owner said about the plan of the account. */
@@ -136,6 +140,7 @@ export const META_FATES = {
   stores_revision: "again",
   alarm_settings: "again",
   history_retention_due: "again",
+  asks_pruned_to: "again",
   operation_usage: "again",
   usage_state: "again",
   outdated_calls: "again",

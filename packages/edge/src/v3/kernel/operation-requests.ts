@@ -93,7 +93,8 @@ import { hasStart } from "./starts.ts";
 import { resolveRunOn } from "./placement.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
-import { standingRequests } from "./standing.ts";
+import { noteNo } from "./noes.ts";
+import { keptRequests } from "./standing.ts";
 import {
   awaitsCall,
   endRestart,
@@ -335,7 +336,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
     ...(hooks.browser ? { browser: hooks.browser } : {}),
     source: () => operationSource(hooks),
     paused: () => pauseModeOf(s.sql) !== "off",
-    kept: () => standingRequests(s.sql),
+    kept: () => keptRequests(s.sql),
     past(id) {
       const { takenBackBy, job, review } = stored(id) ?? {};
       const place =
@@ -348,7 +349,10 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       };
     },
     stage(change) {
-      if (change.closed) keepReason(s.sql, loadGraph(s.sql), change.requestId);
+      if (change.closed) {
+        keepReason(s.sql, loadGraph(s.sql), change.requestId);
+        noteNo(s.sql, change.requestId);
+      }
       const saved = change.ready ? stored(change.requestId) : undefined;
       if (change.closed) saidNo(s.sql, change.requestId, s.now());
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
@@ -1209,9 +1213,6 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         }
       return null;
     },
-    /** Another attempt of the run asks the same: the one that somebody started by hand counts. */
-    askedAgain: (id: string, attempt: number) =>
-      changeReference(sessions.sql, id, "json_set(projection,'$.newApp.attempt',?)", attempt),
     verifies: (caller: MemberId, requirements: readonly Requirement[]) =>
       requests().verifies(caller, requirements, sessions.now()),
     /**

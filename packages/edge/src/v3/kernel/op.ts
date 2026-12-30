@@ -3,10 +3,11 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { keepsSettings } from "./repo-settings.ts";
+import { endNo, keepNo, noHolds } from "./noes.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { lastsAnHour } from "@kitshn/core";
+import { lastsAnHour, noRequest } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
@@ -460,7 +461,6 @@ import {
   newAppRefusal,
   newAppVerdict,
   newerRun,
-  NO_HOLDS,
   openRequests,
   replaceApprovals,
   type FirstDeploy,
@@ -1794,7 +1794,7 @@ async function run(
     return storage.transactionSync(() => {
       const taken = several?.takeBack(caller, askId) ?? null;
       if (taken === "passkey") throw new OpFailure("passkey", "Confirm with your passkey.");
-      if (taken !== null && taken !== true) throw takeBackRefused(taken, askId);
+      if (taken !== null && taken !== true) throw takeBackRefused(sql, taken, askId);
       const outcome: OpOutcome =
         taken === true
           ? { result: { ok: true, data: {} }, events: [] }
@@ -5174,10 +5174,14 @@ function closed({ state, spec }: Pick<store.Ask, "state" | "spec">): OpFailure {
   return refused({ reason: "request-closed", state: how[state] }, "invalid");
 }
 
+/** One that never was, one that the caller does not see and one that went with old History all read the same. */
+const goneAsk = (sql: SqlStorage, askId: AskId) =>
+  new OpFailure("not-found", `No Ask ${askId}. ${noRequest(store.historyKept(sql).days)}`);
+
 /** As for an ordinary request: a hidden one reads as missing, and one that ended says how. */
-const takeBackRefused = (refusal: Refusal, askId: AskId) =>
+const takeBackRefused = (sql: SqlStorage, refusal: Refusal, askId: AskId) =>
   refusal.reason === "request-gone"
-    ? new OpFailure("not-found", `No Ask ${askId}.`)
+    ? goneAsk(sql, askId)
     : refused(refusal, refusal.reason === "request-closed" ? "invalid" : "refused");
 
 /** While combined approvals are off, their requests are over. Whoever asked or was asked hears that. */
@@ -5202,12 +5206,12 @@ export function noAsk(sql: SqlStorage, askId: AskId, memberId: MemberId): OpFail
         { reason: "request-closed", state: over.closed === null || over.off === 1 ? "off" : over.closed },
         "invalid",
       )
-    : new OpFailure("not-found", `No Ask ${askId}.`);
+    : goneAsk(sql, askId);
 }
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
   const ask = store.getAsk(sql, askId);
-  if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  if (ask === null) throw goneAsk(sql, askId);
   if (ask.state !== "pending" || ask.expiresAt <= now) throw closed(ask);
   return ask;
 }
@@ -5861,8 +5865,8 @@ async function answer(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   // A visitor with no login never answers an Ask: refuse before reading so decided vs missing ids never leak.
-  if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("not-found", `No Ask ${input.askId}.`);
   const sql = storage.sql;
+  if (caller.memberId === EVERYONE_MEMBER_ID) throw goneAsk(sql, input.askId);
   if (input.answer === "revoke")
     return storage.transactionSync(() => {
       const outcome = revokeApproval(storage, graph, caller, input.askId, now);
@@ -5897,6 +5901,13 @@ async function answer(
       if (store.decideAsk(sql, askId, "denied") === null) throw closed(store.getAsk(sql, askId)!);
       closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+      const { app, newApp } = decodeSpec(ask.spec);
+      if (app && newApp?.owner)
+        keepNo(
+          sql,
+          { key: app, asked: newApp.asked },
+          { caller: ask.caller, request: askId, by: caller.memberId, at: now },
+        );
       keepRepoLine(sql, graph, ask);
       plugins.command?.confirm({});
     });
@@ -6140,6 +6151,7 @@ async function answer(
   let presses = false;
   const { recorded, data, made } = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null) throw closed(store.getAsk(sql, askId)!);
+    if (spec.app) endNo(sql, spec.app);
     if (run !== undefined || spec.client) markUsed(sql, askId, now);
     const writer = new Writer(sql);
     const existing = new Set<string>();
@@ -6362,7 +6374,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
       });
     case "denied":
       if (spec.newApp?.owner && spec.answer !== null)
-        return step(`${NO_HOLDS[0]!.toUpperCase()}${NO_HOLDS.slice(1)}`, { kind: "stop", reason: "denied" });
+        return step(`T${noHolds({ request: ask.id }).slice(1)}`, { kind: "stop", reason: "denied" });
       return spec.answer === null
         ? step("The caller cancelled this Ask.", { kind: "stop", reason: "cancelled" })
         : step("Denied. Do not retry the same call. Ask the approver what to change.", {

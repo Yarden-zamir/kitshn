@@ -221,7 +221,8 @@ describe("a machine that was connected again", () => {
           expect(next.askId, JSON.stringify(next)).toEqual(expect.any(String));
           // A no holds for the next push of the repository.
           await f.op("owner", "ask.answer", { askId: next.askId, answer: "deny" });
-          if (repo) expect((await publish("e")).error?.message).toContain("the owner said no to this");
+          if (repo)
+            expect((await publish("e")).error?.message).toContain("somebody who may decide said no to this");
           // Whoever lost the app asks nobody.
           f.sql.exec("DELETE FROM wires WHERE id=?", `w:${cardId}:deploy:${repo ? "shop" : "bot"}`);
           f.sql.exec("DELETE FROM wires WHERE id LIKE 'both%' OR id='asks'");

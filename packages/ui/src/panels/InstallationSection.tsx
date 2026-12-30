@@ -8,6 +8,7 @@ import type { IconName } from "../primitives/Icons.tsx";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { Facts, Row } from "../views/Row.tsx";
 import { ago, fullTime } from "./history.ts";
+import { HistoryKeptRow } from "./HistoryKept.tsx";
 import { Loaded, useLoad, type Load } from "./load.tsx";
 import type { InstallationRead, PanelsSource, RuntimeInfo } from "./source.ts";
 
@@ -24,6 +25,8 @@ export interface InstallationSectionProps {
   readonly cardName: (cardId: CardId) => string;
   readonly onBackups: () => void;
   readonly onInspectPlugins: () => void;
+  /** Something of this section changed. */
+  readonly onReload: () => void;
 }
 
 interface State {
@@ -211,6 +214,16 @@ export function InstallationSection(props: InstallationSectionProps) {
                 <Facts facts={facts} />
               </Row>
             ))}
+            {read.status === "ready" && (
+              <HistoryKeptRow
+                history={read.data.history}
+                set={source.setHistory}
+                onSaved={props.onReload}
+                now={now}
+                open={open === "history"}
+                onToggle={() => setOpen(open === "history" ? null : "history")}
+              />
+            )}
           </ul>
         )}
       </Loaded>

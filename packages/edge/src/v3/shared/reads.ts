@@ -1,6 +1,7 @@
 // The answers of the read ops and routes that agents, the CLI and the UI read: `plugins.list` (`GET /api/plugins`),
 // `state.read`, `diagnostics.read` and `GET /api/cards/<cardId>/meta`. Pure, so the daemon CLI and the UI import the
 // types without the Worker.
+import type { HistoryKept } from "@kitshn/core/history";
 import {
   CARD_TAGS,
   LEVELS,
@@ -128,6 +129,8 @@ export interface InstallationRead {
    * to `url`, the page of GitHub where a person repairs it. null: there is no page, and `text` is whole.
    */
   readonly github: readonly { readonly text: string; readonly url: string | null }[];
+  /** How long kitshn keeps History, how many changes it has now, and the size of its whole database. */
+  readonly history: { readonly kept: HistoryKept; readonly changes: number; readonly bytes: number };
   /** Who goes on calling with a program that is older than this kitshn, for more than a day (kernel/outdated-calls.ts). */
   readonly oldPrograms: readonly {
     readonly memberId: string;
@@ -383,6 +386,18 @@ export const StateSummary = Schema.Struct({
   cards: Schema.Array(CardView),
   places: Schema.Array(MachineInfo),
   members: Schema.Array(MemberView),
+  /** What owners said no to, for the Members of repositories (`OwnerNo`). Missing: nothing. */
+  noes: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        request: Schema.String,
+        memberId: Schema.String,
+        by: Schema.NullOr(Schema.String),
+        at: Schema.Number,
+        text: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
   /** The pending Asks that the caller can answer. */
   asksToAnswer: Schema.Array(AskSummary),
   /** The caller's own pending Asks. */

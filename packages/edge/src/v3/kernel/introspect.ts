@@ -1,3 +1,4 @@
+import { noesFor } from "./noes.ts";
 import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
@@ -95,6 +96,7 @@ import { approvedWorker } from "./takeover.ts";
 import { SHOWN_JOB, jobReader, shownJobArgs } from "./job-view.ts";
 import type { CloudflarePlan } from "@kitshn/core/usage";
 import { setPlan } from "./cloudflare-plan.ts";
+import { setHistory } from "./history-kept.ts";
 import { changeRows } from "./parity.ts";
 import { showsRepos, type RepoDefaults } from "./repo-settings.ts";
 import { READ_MAP, holdsTopRoom, seenMap, shownCard } from "./state.ts";
@@ -116,6 +118,9 @@ export interface Deployment {
 export interface IntrospectSource {
   readonly inspectRelease?: import("./release.ts").InspectRelease;
   readonly repos?: () => RepoDefaults;
+  /** A push to every owner. */
+  readonly tellOwners?: (memberId: MemberId, did: string) => void;
+  readonly settingChanged?: (memberId: MemberId, summary: string) => void;
   readonly planChanged?: (memberId: MemberId, plan: CloudflarePlan) => void;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
@@ -441,7 +446,9 @@ export function readStateSummary(
     () => graph.cards.values(),
     source.repos?.() ?? { previewTrust: "same-repo", entries: [] },
   );
+  const noes = noesFor(source.sql, graph, viewer, visible.members, now);
   return {
+    ...(noes.length > 0 ? { noes } : {}),
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
@@ -1068,6 +1075,11 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
     {
       kind: "diagnostics",
       ops: {
+        set_history: setHistory(
+          sql,
+          (memberId, summary) => source.settingChanged?.(memberId, summary),
+          (memberId, did) => source.tellOwners?.(memberId, did),
+        ),
         set_plan: setPlan(sql, (memberId, plan) => source.planChanged?.(memberId, plan)),
         read: callOp({
           description:

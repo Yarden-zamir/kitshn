@@ -408,6 +408,8 @@ describe("the first run of the repository", () => {
     const { askId } = await run(f);
     expect(await f.op("owner", "ask.answer", { askId, answer: "deny" })).toMatchObject({ ok: true });
     expect(workload(f, cardId)["claim"]).toBeUndefined();
+    // This no is about that card, so it holds nothing back (`deploys/a-no-holds`).
+    expect(f.sql.exec("SELECT 1 FROM app_noes").toArray()).toEqual([]);
     const next = await run(f, 2);
     expect(isNew(await text(f, next.askId))).toBe(true);
     expect(await f.approve("owner", next.askId)).toEqual({ accepted: true });

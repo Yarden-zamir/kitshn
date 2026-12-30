@@ -29,6 +29,7 @@ import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
   hasStatus,
+  HISTORY_KEPT,
   historySearch,
   inCategory,
   type HistoryResponse,
@@ -5558,6 +5559,7 @@ describe("parity routes", () => {
           shown: graph,
         });
         expect(await response.json(), query).toEqual({
+          kept: HISTORY_KEPT,
           items: [],
           next: null,
           includeChanges: true,
