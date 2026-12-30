@@ -119,6 +119,8 @@ const REPLAYABLE: ReadonlySet<DeliveryState> = new Set(["failed", "dead", "cance
 export const DELIVERIES_KEPT_MS = 7 * 24 * 60 * 60_000;
 /** With a `key`, a claim looks past this many waiting runs of busy keys in one subscription. */
 const MAX_BUSY = 100;
+/** While at most this many runs are due, a claim looks only at their subscriptions. */
+const DUE_READ = 4;
 /** The most rows that one claim looks at. */
 const MAX_LOOKED = 1000;
 const PRUNE_BATCH = 500;
@@ -1937,6 +1939,31 @@ export class EventEngine {
   }
 
   /**
+   * The subscriptions with a due run that `placeId` may take: one that waits for it, or for no machine. Most claims find
+   * none, so this one look at what is due spares them the look at each subscription. Null with a longer backlog: then a
+   * claim looks at all of them.
+   */
+  waiting(placeId: CardId, now: number): ReadonlySet<string> | null {
+    const due = this.#sql
+      .exec<{ sub: string; target: ExecutionTarget; place: CardId | null }>(
+        `SELECT subscription_id AS sub, target, place_id AS place FROM deliveries
+         WHERE state = 'pending' AND next_at <= ? LIMIT ?`,
+        now,
+        DUE_READ + 1,
+      )
+      .toArray();
+    if (due.length > DUE_READ) return null;
+    const onEdge = placeId === PLACE_EDGE_ID;
+    return new Set(
+      due
+        .filter(
+          ({ target, place }) => (target === "machine") !== onEdge && (place === null || place === placeId),
+        )
+        .map(({ sub }) => sub),
+    );
+  }
+
+  /**
    * Leases the next due delivery that the machine `placeId` should run. It reads only the deliveries of the
    * subscriptions whose `runOn` names the machine, so a backlog of another machine never hides its own. Among the
    * machines on which the subscriber holds `events.run`, the first online one in priority order runs it;
@@ -1960,6 +1987,7 @@ export class EventEngine {
      * rests on approvals: the caller asks for that once nothing else is due, because it can take a moment.
      */
     holds?: Holds,
+    waiting = this.waiting(placeId, now),
   ): {
     row: DeliveryRow;
     sub: Subscription;
@@ -1967,7 +1995,7 @@ export class EventEngine {
     execution: Execution;
     leaseUntil: number;
   } | null {
-    if (this.budgetSpent(now)) return null;
+    if (waiting?.size === 0 || this.budgetSpent(now)) return null;
     const onEdge = placeId === PLACE_EDGE_ID;
     if (!onEdge && !takesRuns(placeId)) return null;
     const machinesOf = new Map<
@@ -1976,6 +2004,7 @@ export class EventEngine {
     >();
     const eligibleIds: string[] = [];
     for (const sub of this.allSubscriptions()) {
+      if (waiting?.has(sub.id) === false) continue;
       if (sub.request !== undefined && !holds) continue;
       if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
       if (!onEdge && needsRuntime(sub.spec) && pinnedRecipes === false) continue;
