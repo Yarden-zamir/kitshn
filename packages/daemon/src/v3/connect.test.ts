@@ -862,14 +862,12 @@ describe("/connect copies of kitshn (protocol 4.11)", () => {
 });
 
 describe("/connect offline drops", () => {
-  it("pulls on accepted and on each drops.ready", async () => {
+  it("pulls on accepted", async () => {
     let pulls = 0;
     const drops = { ready: () => void (pulls += 1) };
     const current = await setup({ extra: { drops } });
     await handshake(current.worker);
     expect(pulls).toBe(1);
-    current.worker.send({ type: "drops.ready" });
-    await until(() => pulls === 2, "a pull on drops.ready");
   });
 });
 

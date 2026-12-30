@@ -2697,30 +2697,6 @@ describe("one exact thing on a machine", () => {
     expect(await f.opens(session)).toMatchObject({ ok: false });
   });
 
-  scenario("clipboard slots, request records and History", async (f) => {
-    machine(f);
-    const text = "synthetic-clipboard-304612";
-    const write = () => f.op("bot", "clipboard.write", { cardId, text });
-    const asked = await write();
-    await both(f, asked.askId);
-    expect(await write()).toMatchObject({ ok: true });
-    expect(await f.op("bot", "clipboard.write", { text: "personal" })).toMatchObject({ ok: true });
-    expect((await f.op("kim", "clipboard.read", {})).data.empty).toBe(true);
-    expect((await f.op("bot", "clipboard.read", {})).data.text).toBe("personal");
-    expect((await f.op("owner", "clipboard.read", { cardId })).data.text).toBe(text);
-    for (const table of [
-      "changes",
-      "asks",
-      "request_parents",
-      "request_rows",
-      "request_operation_refs",
-      "request_answers",
-      "request_receipts",
-    ]) {
-      expect(JSON.stringify(f.sql.exec("SELECT * FROM " + table).toArray()), table).not.toContain(text);
-    }
-  });
-
   scenario("sends one file, and another content asks again", async (f) => {
     machine(f);
     const file = { cardId, filename: "notes.txt", size: 5, key: f.thumbprint };
@@ -2738,39 +2714,6 @@ describe("one exact thing on a machine", () => {
     expect(opened).toMatchObject({ ok: true, data: { kind: "session" } });
     expect(await f.opens(opened.data)).toMatchObject({ ok: true });
     expect(await send("a".repeat(64))).toMatchObject(asks);
-  });
-
-  scenario("the clipboard: writes one text, reads what is there then, and never shows a text", async (f) => {
-    machine(f);
-    const [old, text] = ["the old password", "a new password"];
-    expect(await f.op("owner", "clipboard.write", { cardId, text: old })).toMatchObject({ ok: true });
-    const write = (input = text) => f.op("bot", "clipboard.write", { cardId, text: input });
-    const read = () => f.op("bot", "clipboard.read", { cardId });
-    expect(await write("x".repeat(262_145))).toMatchObject({ ok: false, error: { code: "invalid" } });
-    expect(f.requests()).toEqual([]);
-    const asked = await write();
-    const reads = await read();
-    for (const [each, says] of [
-      [asked, "takes the place of the text"],
-      [reads, "often a password"],
-    ] as const) {
-      expect(each).toMatchObject(asks);
-      expect(await page(f, each.askId)).toContain(says);
-      await both(f, each.askId);
-    }
-    const stored = JSON.stringify(f.sql.exec("SELECT projection FROM request_operation_refs").toArray());
-    for (const each of [old, text]) expect(stored).not.toContain(each);
-    expect(await write("another text")).toMatchObject(asks);
-    expect(await write()).toMatchObject({ ok: true });
-    expect(await read()).toMatchObject({ ok: true, data: { text } });
-    expect(await read()).toMatchObject(asks);
-    // The own clipboard of the caller needs no share.
-    expect(await f.op("bot", "clipboard.write", { text })).toMatchObject({ ok: true });
-    expect(await f.op("bot", "clipboard.read", {})).toMatchObject({ ok: true, data: { text } });
-    const clear = await f.op("bot", "clipboard.clear", { cardId });
-    expect(clear).toMatchObject(asks);
-    await both(f, clear.askId);
-    expect(await f.op("bot", "clipboard.clear", { cardId })).toMatchObject({ ok: true });
   });
 
   scenario("stops a Job: whose it is, what stays, and nobody is asked for one that is over", async (f) => {

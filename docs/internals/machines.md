@@ -57,8 +57,6 @@ The Worker checks Cloudflare in the background when a machine needs this proof. 
   - The caller trusts only the certificate that came with the Pass, compared as a whole. Then the bytes go to [the session endpoint](../../packages/daemon/src/v3/sessions.ts) that the tunnel uses, so the Pass, the proof of the key, the lease, a lockdown and History work as always.
   - The direct route starts first and the tunnel 100 ms later, or at once when the direct one fails. The first nonce wins, and only the winner gets the proof. So a Pass is spent once, and a direct route that fails is never an error. After 35 s without an open Session, everything closes and the caller hears that the machine did not answer. The machine itself waits up to 30 s for kitshn and then says why it refuses, so its answer comes first. Once a direct Session of a copy broke, the rest of that copy uses the tunnel.
 
-Offline vault access requires an explicit card TTL. The cache lifetime of each key also ends with its last independent grant or its own expiry. The CLI ignores old cache files that lack these bounds. A later revocation cannot take a value back from a process. [Vault tests](../../packages/kitshn/src/v3/vault-cache.test.ts)
-
 ## Jobs and placement
 
 - **K-609** Among machines, the one with the lower `order` in its place card comes first, then the one with the lower id. Known limit: only machines from kitshn 2 have an order, and no operation sets one. A machine has no labels: Member sets group machines (K-640).

@@ -916,7 +916,7 @@ describe("card.delete of an app card", () => {
     [
       "waits for an approval",
       { ok: false, askId: "ask-7", identityRequest: true },
-      /waits for an approval.*Delete the card once the app is gone/,
+      /asked for an approval.*Delete the card once the app is gone/,
     ],
     ["gets no answer", new Error("fetch failed"), /the app can be gone or not.*fetch failed/],
   ])("keeps the card when the removal %s", async (_name, answer, says) => {

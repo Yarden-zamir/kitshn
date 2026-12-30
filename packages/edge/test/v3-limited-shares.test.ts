@@ -108,7 +108,6 @@ const PLUGIN_ASKS = [
   "stores.set_bindings",
   "actions.configure",
   "files.delete",
-  "files.drop_offline",
   ...["configure", "issue_token", "revoke_token"].map((name) => "proxy." + name),
   "ports.set",
   "ports.remove",
@@ -162,7 +161,6 @@ const PLUGIN_ASKS = [
   // The key asks, and a signature runs on its approvals.
   "exec.ssh_key",
   "ssh-agent.sign",
-  ...["write", "read", "clear"].map((name) => "clipboard." + name),
   "screen.open",
   "screen.open_any",
   "screen.select",

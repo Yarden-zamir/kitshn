@@ -22,15 +22,14 @@ type Stage =
       changed: boolean;
     }
   | { kind: "pending" | "checking receipt"; proposal: Proposal }
-  | { kind: "saving" }
-  /** Somebody else has to approve it. */
-  | { kind: "waits" };
+  | { kind: "saving" };
 
 const IN_INBOX = "Nothing changed yet. This change waits in your Inbox for your passkey or for an approval.";
 
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
-  onCommitted: (edit: IdentityEdit) => void,
+  /** `asked`: nothing changed yet, because kitshn asked for an approval or a passkey first. */
+  onCommitted: (edit: IdentityEdit, asked?: boolean) => void,
   canConfirm: (proposal: Proposal) => boolean = () => true,
   /**
    * Sends the change as an ordinary call, which asks for a passkey or an approval by itself. null: it cannot say this
@@ -46,7 +45,7 @@ export function useIdentityReview(
   const uncertain = stage.kind === "pending" || stage.kind === "checking receipt";
   // The browser keeps a change that was sent, and the Inbox continues it, so another view loses nothing.
   useHold(active, ASK_HOLD_MS);
-  useHold(active && !uncertain && stage.kind !== "waits");
+  useHold(active && !uncertain);
   const back = () => {
     if (!busy && !uncertain) setStage({ kind: "editing" });
   };
@@ -103,11 +102,10 @@ export function useIdentityReview(
     setStage({ kind: "saving" });
     try {
       const result = await sent;
-      if (result.ok) {
+      if (result.ok || "askId" in result) {
         setStage({ kind: "editing" });
-        onCommitted(edit);
-      } else if ("askId" in result) setStage({ kind: "waits" });
-      else failed(result.error.message);
+        onCommitted(edit, !result.ok);
+      } else failed(result.error.message);
     } finally {
       lock.current = false;
     }
@@ -170,12 +168,6 @@ export function useIdentityReview(
         </p>
       )}
       {stage.kind === "failed" && <p role="alert">{stage.message}</p>}
-      {stage.kind === "waits" && (
-        <>
-          <p role="status">{IN_INBOX}</p>
-          {runtime && <Button onClick={runtime.openInbox}>Open Inbox</Button>}
-        </>
-      )}
       {stage.kind === "pending" && (
         <>
           <p role="status">
