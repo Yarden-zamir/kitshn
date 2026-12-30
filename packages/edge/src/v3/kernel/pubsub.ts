@@ -133,6 +133,8 @@ export const WAITING_READ = 100;
  * of a table or of an index: `cursor.rowsWritten` counts both, and the engine adds up that real count (`spend`).
  */
 export const EVENT_ROWS_PER_DAY = 50_000;
+/** When the next day of the budget begins. */
+export const budgetReset = (now: number) => (Math.floor(now / 86_400_000) + 1) * 86_400_000;
 /** The same on the paid plan. A loop of events still ends, long before it costs much. */
 export const EVENT_ROWS_PER_DAY_PAID = 500_000;
 /**
@@ -3119,7 +3121,7 @@ export class EventEngine {
       .toArray();
     const at = row?.at ?? null;
     if (!this.budgetSpent(now)) return at;
-    const reset = (Math.floor(now / 86_400_000) + 1) * 86_400_000;
+    const reset = budgetReset(now);
     if (at !== null && at <= reset) return at;
     return this.#sql
       .exec("SELECT 1 FROM deliveries WHERE state='pending' AND next_at<=? LIMIT 1", reset)

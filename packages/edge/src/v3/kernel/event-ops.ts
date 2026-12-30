@@ -111,6 +111,7 @@ import {
   readsCommand,
   runOnProblem,
   showsEvent,
+  budgetReset,
   showsSubscription,
   missedSites,
   specProblem,
@@ -1362,9 +1363,10 @@ function run(
       // The check never shows what an earlier machine printed.
       onPrinted?.(leased.row.id, null);
       return {
-        // Only the end of the lease is new. GitHub hears of the start right after this (`notifyEnded`). A look at the
-        // approvals (`holds`) can change more.
-        ...(holds ? {} : { due: leased.leaseUntil }),
+        // Only the end of the lease is new, and its rows can be the last of the day: then what waits needs the alarm at
+        // midnight. GitHub hears of the start right after this (`notifyEnded`). A look at the approvals (`holds`) can
+        // change more.
+        ...(holds ? {} : { due: Math.min(leased.leaseUntil, budgetReset(now)) }),
         ...plain({
           delivery: {
             deliveryId: leased.row.id,
