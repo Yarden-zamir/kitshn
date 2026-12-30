@@ -2,7 +2,15 @@
 // Only K-105 and Pause override the owner (pillar 2).
 import { effectiveAudience, hasFullControl } from "./audience.ts";
 import { mayHoldDuty } from "./guest.ts";
-import { KITSHN_ROOM_ID, getLeaf, roomTarget, type Graph, type MemberId, type WireId } from "./model.ts";
+import {
+  KITSHN_ROOM_ID,
+  callerLeaves,
+  getLeaf,
+  roomTarget,
+  type Graph,
+  type MemberId,
+  type WireId,
+} from "./model.ts";
 
 export type K105Result =
   | { readonly ok: true; readonly owners: readonly MemberId[] }
@@ -31,4 +39,16 @@ export function checkK105(
       owners.add(grant.leafId);
   if (owners.size === 0) return { ok: false, reason: "no-permanent-owner" };
   return { ok: true, owners: [...owners].sort() };
+}
+
+/**
+ * Whether somebody is an owner: full control of kitshn, also where their share asks for a passkey or an approval first. It
+ * says who they are, so a page can speak to them, and it gives nothing: the rule of each call says what they may do now.
+ */
+export function isOwner(graph: Graph, viewer: MemberId, now: number): boolean {
+  if (!graph.rooms.has(KITSHN_ROOM_ID)) return false;
+  const leaves = callerLeaves(graph, viewer);
+  return effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.some(
+    (grant) => leaves.has(grant.leafId) && hasFullControl(grant),
+  );
 }

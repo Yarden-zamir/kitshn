@@ -1,6 +1,7 @@
 // The images of cards for a page in another website. Their addresses are of kitshn, and need the login of the person, so
 // that page gets the image itself as a `data:` address.
 import type { ViewState } from "@kitshn/core/client";
+import { faviconUrl } from "../rooms/CardMark.tsx";
 
 /** An icon that somebody uploads has 100 KB at most. */
 const LARGEST = 200_000;
@@ -46,7 +47,7 @@ export const imagesOf = ({ cards, facts }: Pick<ViewState, "cards" | "facts">): 
   ...new Set(
     [
       ...cards.map(({ icon }) => icon.image),
-      ...Object.values(facts.pages).map(({ about }) => about?.faviconUrl),
+      ...Object.values(facts.pages).map(({ about }) => faviconUrl(about)),
     ].filter((each): each is string => typeof each === "string" && isOwn(each)),
   ),
 ];
@@ -83,7 +84,10 @@ export function withImages(state: ViewState, now: number): ViewState {
                   id,
                   page.about === null
                     ? page
-                    : { ...page, about: { ...page.about, faviconUrl: shown(page.about.faviconUrl) } },
+                    : {
+                        ...page,
+                        about: { ...page.about, faviconUrl: shown(faviconUrl(page.about) ?? null) },
+                      },
                 ]),
               ),
             },

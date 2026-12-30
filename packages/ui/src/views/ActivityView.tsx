@@ -282,7 +282,7 @@ function EntryRow(props: RowProps & { readonly item: HistoryItem }) {
             Undo
           </Button>
         ) : fixers !== null && !fixers.viewerCan ? (
-          <span className="row-ask">Ask {fixers.people[0]?.name ?? "an owner"}</span>
+          <span className="muted">Ask {fixers.people[0]?.name ?? "an owner"}</span>
         ) : undefined
       }
     >

@@ -19,7 +19,7 @@ import { isSharing } from "./operation-references.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { combinedRequirements, reviewGraph } from "./graph.ts";
-import { identitySwitchedOn } from "./identity-switch.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import { isEnrollment, type Share } from "./share.ts";
 
 /** The reason to add when only a share with a passkey covers `needs`, and the caller is no person. null: that is not it. */

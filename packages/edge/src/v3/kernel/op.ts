@@ -20,7 +20,8 @@ import {
   OWN_RULES,
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
-import { identitySwitchedOn, switchedOnAt } from "./identity-switch.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
+import { switchedOnAt } from "./identity-switch.ts";
 import { nameOldRequest } from "./old-requests.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";

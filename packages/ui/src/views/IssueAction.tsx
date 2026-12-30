@@ -1,6 +1,13 @@
 // The one button of an issue, for Health and for the note behind "!": it repairs the problem or leads to where somebody
 // does. Whoever may not press it reads whom to ask.
-import type { Card, CardId, Graph, RoomId, UpdateWait } from "@kitshn/core/client";
+import {
+  isOwner,
+  type Card,
+  type CardId,
+  type Graph,
+  type RoomId,
+  type UpdateWait,
+} from "@kitshn/core/client";
 import type { CloudflarePlan } from "@kitshn/core/usage";
 import { useState, type ReactNode } from "react";
 import type { PluginOpResult } from "../lib/op.ts";
@@ -66,7 +73,7 @@ export function whoFixes(issue: Issue, { graph, snapshot, now, gateOptions }: Is
     op !== null &&
     card !== undefined &&
     cardOpGate(graph, viewer, card, "control", op, now, strict).kind !== "deny";
-  return { mine: may || (who === null ? admin : who.viewerCan), who };
+  return { mine: may || (who === null ? isOwner(graph, viewer, now) : who.viewerCan), who };
 }
 
 export function IssueAction(
@@ -77,7 +84,7 @@ export function IssueAction(
   return mine ? (
     <FixButton {...props} fix={issue.fix} />
   ) : (
-    <span className="row-ask">Ask {who?.people[0]?.name ?? "an owner"}</span>
+    <span className="muted">Ask {who?.people[0]?.name ?? "an owner"}</span>
   );
 }
 

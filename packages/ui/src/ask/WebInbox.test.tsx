@@ -216,7 +216,7 @@ it("sends a passkey and its answer in one call, once, and only for the version t
       // A lost reply is no reason to send it again.
       const response = { action: "approve", requestId: "one", rowId: "review", nonce: "private" };
       expect(sent("/op/passkey/identity/answer")).toEqual([
-        { response, purpose: "access", requirement: "extra" },
+        { response, viewer: "sam", purpose: "access", requirement: "extra" },
       ]);
     }
     expect(sent("/api/identity/respond")).toEqual([]);
@@ -480,6 +480,7 @@ it("sends a denial once and trusts only the refreshed inbox for dismissal", asyn
   expect(replies).toHaveLength(1);
   expect(jsonBody(replies[0]?.[1].body)).toEqual({
     response: { requestId: "one", rowId: "review", action: "deny", nonce: "private" },
+    viewer: "sam",
   });
 });
 
@@ -534,4 +535,71 @@ it.each([
   enabled.remove();
   expect(await keptAsRequest("r1" as AskId)).toBe(false);
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("reads a request that is over no more, and one that went ahead again", async () => {
+  const states: Record<string, string> = {
+    one: "denied",
+    two: "cancelled",
+    three: "expired",
+    four: "consumed",
+  };
+  const named: string[][] = [];
+  vi.stubGlobal("fetch", async (_: string, init: RequestInit) => {
+    const { opened = [] } = jsonBody(init.body) as { opened?: string[] };
+    named.push(opened);
+    const requests = opened.map((id) => ({ ...request, id, state: states[id] }));
+    return Response.json({ ...inbox, requests });
+  });
+  const client = new Identity(
+    { origin, installation: "home", member: "sam", email: person.email },
+    Date.now() + 60000,
+    () => {},
+  );
+  const ids = Object.keys(states);
+  // Each part of the page asks for its own, at the same moment.
+  const message = async () => {
+    named.length = 0;
+    const [queue] = await Promise.all(ids.map((id) => client.load(id)));
+    return Object.fromEntries(queue!.requests.map(({ id, state }) => [id, state]));
+  };
+  expect(await message()).toEqual(states);
+  expect(named).toEqual([ids]);
+  for (let again = 0; again < 2; again += 1) {
+    expect(await message()).toEqual(states);
+    expect(named).toEqual([["four"]]);
+  }
+  client.close();
+});
+
+it("answers in a browser that keeps nothing for a page", async () => {
+  vi.stubGlobal("localStorage", {
+    getItem: () => {
+      throw new Error("denied");
+    },
+    clear: () => {},
+  });
+  const calls = routes({ "/api/identity/respond": () => ({ accepted: true }) });
+  render(<MobileInbox opened="one" />);
+  await press("Approve");
+  await waitFor(() => expect(calls.mock.calls.some(([path]) => path.endsWith("/respond"))).toBe(true));
+});
+
+it("reads on when a read hangs", async () => {
+  let calls = 0;
+  vi.stubGlobal("fetch", (_: string, { signal }: RequestInit) =>
+    ++calls === 1
+      ? new Promise((_done, fail) => signal!.addEventListener("abort", () => fail(signal!.reason)))
+      : Promise.resolve(Response.json(inbox)),
+  );
+  const client = new Identity(
+    { origin, installation: "home", member: "sam", email: person.email },
+    Date.now() + 60000,
+    () => {},
+  );
+  const hangs = client.load().catch(() => "closed");
+  await waitFor(() => expect(calls).toBe(1));
+  expect((await client.load()).requests).toHaveLength(1);
+  client.close();
+  expect(await hangs).toBe("closed");
 });

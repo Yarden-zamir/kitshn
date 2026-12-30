@@ -1598,8 +1598,8 @@ scenario("an owner whose share needs a passkey can still reach the switch once i
   await f.map.alarm();
   const state = async (person: string) =>
     (await f.fetchAs(person, "/api/state", { headers: { "Kitshn-Identity": "1" } })).json<object>();
-  // Whole-map reads carry no passkey, so this owner is no `admin` there.
-  expect(await state("owner")).toMatchObject({ admin: false, canSwitchIdentity: true });
+  // A read needs no passkey, as before the switch.
+  expect(await state("owner")).toMatchObject({ admin: true, canSwitchIdentity: true });
   expect(await state("sam")).toMatchObject({ admin: false, canSwitchIdentity: false });
   expect(await f.op("identity.status", {}, { passkey: false })).toMatchObject({ error: { code: "passkey" } });
   expect(await f.op("identity.status", {})).toMatchObject({ ok: true, data: { state: "on" } });
@@ -3666,3 +3666,28 @@ describe("a Cloudflare account that takes the second step of a sign-in provider 
       expect(await health(f)).toContain("Use identity provider MFA");
     }));
 });
+
+scenario(
+  "an answer counts only for the person whose page sent it, also when another tab signed in since",
+  async (f) => {
+    putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+    for (const id of ["sam", "owner"]) addMemberEdge(f.sql, "crew", id);
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    await f.turnOn();
+    putWire(f.sql, { ...admin, id: "sams", targetId: "garden", who: "sam" as MemberId });
+    f.share(combined(["crew"], { level: "control" }));
+    const asked = await f.op(
+      "room.rename",
+      { roomId: "garden", name: "Yard" },
+      { person: "bot", passkey: false },
+    );
+    const { askId } = approve(asked);
+    const row = (await f.view("sam", askId))!.rows[0]!;
+    const response = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "approve" };
+    const send = async (person: string) =>
+      (await f.identity(person, "/api/identity/respond", { response, viewer: "sam" })).status;
+    expect(await send("owner")).toBe(409);
+    expect((await f.view("sam", askId))?.state).toBe("pending");
+    expect(await send("sam")).toBe(200);
+  },
+);

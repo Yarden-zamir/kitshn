@@ -59,7 +59,7 @@ export async function answerProved(
   /** One that was fetched as the request came on screen. */
   early?: Challenge | null,
 ) {
-  const body = { response, ...proving };
+  const body = { response, viewer: client.account.member, ...proving };
   if (proving.purpose === "access")
     return check((await client.send("answer", body, signal, true)).accepted === true);
   const signed = await sign(client, response, signal, proving, early).catch((error: unknown) => {

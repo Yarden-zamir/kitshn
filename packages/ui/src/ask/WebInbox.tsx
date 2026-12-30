@@ -55,6 +55,14 @@ export function WebInbox({ connection, ...view }: View & { connection: IdentityS
 
 /** How this browser proved a passkey the last time. */
 const WAY_KEY = "kitshn:passkey-way";
+function lastWay() {
+  try {
+    return localStorage.getItem(WAY_KEY);
+  } catch {
+    // A browser that keeps nothing asks each time.
+    return null;
+  }
+}
 
 interface Choice {
   purpose: string;
@@ -176,6 +184,8 @@ function Connected({
   const source = useMemo<RequestSource | null>(() => {
     if (!controller) return null;
     const { signal } = controller;
+    /** Another tab of this browser can sign in as somebody else meanwhile. kitshn takes no answer of theirs from here. */
+    const viewer = client.account.member;
     let snapshot: Awaited<ReturnType<Identity["load"]>> | undefined;
     let version = 0;
     /** For each request with a proof on its way: ends it if the request changed. */
@@ -197,7 +207,7 @@ function Connected({
           : [];
       const all = [...(access ? ["access"] : []), ...keys.map((d) => "key:" + d.id)];
       // A key of this browser needs no window. Only what worked here before says that the key is in this one.
-      const known = all.find((way) => way === localStorage.getItem(WAY_KEY));
+      const known = all.find((way) => way === lastWay());
       return { access, keys, count: all.length, first: known ?? all[0] };
     };
     const shown = new Set<string>();
@@ -244,7 +254,8 @@ function Connected({
       // kitshn takes a proof only for the version that the person read. This only closes the window early.
       proving.set(request.id, () => {
         const latest = snapshot?.requests.find((item) => item.id === request.id);
-        if (!latest || readOf(latest) !== readOf(request)) attempt.abort();
+        // A read that failed says nothing about the request.
+        if (snapshot && (!latest || readOf(latest) !== readOf(request))) attempt.abort();
       });
       const active = AbortSignal.any([
         signal,
@@ -389,7 +400,7 @@ function Connected({
           for (;;) {
             try {
               if (next !== undefined) await collect(response, next);
-              else check((await client.send("respond", { response }, signal)).accepted === true);
+              else check((await client.send("respond", { response, viewer }, signal)).accepted === true);
               return;
             } catch (error) {
               if (!(error instanceof Refusal) || error.reason !== "verify-first") throw error;

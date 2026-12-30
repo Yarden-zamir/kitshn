@@ -200,7 +200,9 @@ export async function passkeyLogin(signal: AbortSignal) {
   check(ready.ok && !ready.redirected);
 }
 
-type Queue = Awaited<ReturnType<Identity["read"]>>;
+type Queue = Awaited<ReturnType<Identity["inbox"]>>;
+/** The next read waits this long for the one before it. A phone that wakes up can hold a read that never ends. */
+const READ_WAIT_MS = 3_000;
 /** kitshn takes no more of them in one read. */
 const OPENED_MAX = 50;
 /** What the answer of this person to a request has to prove first. */
@@ -338,14 +340,27 @@ export class Identity {
         this.next = undefined;
         return this.read(wanted);
       });
-      this.reading = result.catch(() => {});
+      // Whoever asks drops the answer of an older read that comes after a newer one.
+      this.reading = this.reading.then(() =>
+        Promise.race([result.catch(() => {}), new Promise((done) => setTimeout(done, READ_WAIT_MS))]),
+      );
       this.next = { opened: wanted, result };
     }
     if (opened) this.next.opened.add(opened);
     return this.next.result;
   };
-  private async read(opened: ReadonlySet<string>) {
-    const body = opened.size > 0 ? { opened: [...opened].slice(-OPENED_MAX) } : {};
+  /** Nothing about these changes any more, so no message of kitshn reads them again. */
+  private ended = new Map<string, RequestView>();
+  private async read(wanted: ReadonlySet<string>): Promise<Queue> {
+    const ended = [...wanted].flatMap((id) => this.ended.get(id) ?? []);
+    const queue = await this.inbox([...wanted].filter((id) => !this.ended.has(id)));
+    // One that went ahead can still run, so it is read again.
+    for (const item of queue.requests)
+      if (["denied", "cancelled", "expired"].includes(item.state)) this.ended.set(item.id, item);
+    return ended.length > 0 ? { ...queue, requests: [...queue.requests, ...ended] } : queue;
+  }
+  private async inbox(opened: readonly string[]) {
+    const body = opened.length > 0 ? { opened: opened.slice(-OPENED_MAX) } : {};
     const data = await this.send("inbox", body, this.lifetime.signal);
     this.assertAccount(data);
     const { origin, installation, member } = this.account;
