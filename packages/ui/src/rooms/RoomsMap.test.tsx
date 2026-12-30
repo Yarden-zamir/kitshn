@@ -8,6 +8,7 @@ import { UI_PREFS_KEY, writeUiPrefs } from "../lib/prefs.ts";
 import { demoRoomsSource, DEMO_SCREEN } from "./demo.ts";
 import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, ROOM_GRID } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
+import { BY_MAP } from "../map-views/view-fixture.ts";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
@@ -174,14 +175,14 @@ describe("Rooms map", () => {
     expect(call).toHaveBeenCalledWith(
       "card.move",
       { cardId: "minecraft", toRoomId: "machines" },
-      { passkey: true },
+      { passkey: true, ...BY_MAP },
     );
     expect(call.mock.calls.map(([name]) => name)).not.toContain("organize.createRoomAndMove");
   });
 
   it("leaves the layout of the target Room alone on a ⌘ Sum drop", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const save = vi.spyOn(source, "saveLayout");
+    const save = vi.spyOn(source, "saveTiles");
     const { call } = renderApp(source);
     const machines = await room("Machines");
     hold(tile(/^minecraft/), machines, { metaKey: true });
@@ -198,11 +199,11 @@ describe("Rooms map", () => {
             expect.objectContaining({ who: "t3-studio" }),
           ]),
         }),
-        { passkey: true },
+        { passkey: true, ...BY_MAP },
       ),
     );
     await new Promise((resolve) => setTimeout(resolve, 600));
-    const slots = save.mock.calls.map(([layout]) => Object.keys(layout.slots));
+    const slots = save.mock.calls.map(([layout]) => Object.keys(layout.slots ?? {}));
     expect(slots.flat()).not.toContain("card:minecraft");
   });
 
@@ -257,7 +258,7 @@ describe("Rooms map", () => {
 
   it("puts a Room back where it was when Escape cancels its drag", async () => {
     const { source } = renderApp();
-    const save = vi.spyOn(source, "saveLayout");
+    const save = vi.spyOn(source, "saveTiles");
     const games = await room("Games");
     const at = () => ({ left: games.style.left, top: games.style.top });
     const before = at();
@@ -271,7 +272,7 @@ describe("Rooms map", () => {
     expect(at()).toEqual(before);
     // Nothing of the half-done drag reaches the saved layout.
     await new Promise((resolve) => setTimeout(resolve, 600));
-    for (const [layout] of save.mock.calls) expect(layout.rooms["games"]).toBeUndefined();
+    for (const [layout] of save.mock.calls) expect(layout.rooms?.["games"]).toBeUndefined();
   });
 
   it("opens no menu for the contextmenu of a touch long-press, and keeps the right-click menu", async () => {
@@ -339,7 +340,7 @@ describe("Rooms map", () => {
     expect(ghostPill()).toBe("Sites has folders, so it cannot nest.");
     expect(machines.classList.contains("over-combine")).toBe(false);
     release();
-    expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("room.move");
 
     hold(roomTab("Games"), machines);
     expect(document.querySelector(".ghost")).toBeNull();
@@ -350,7 +351,7 @@ describe("Rooms map", () => {
     expect(call).toHaveBeenCalledWith(
       "room.move",
       { roomId: "games", toParentRoomId: "machines" },
-      { passkey: true },
+      { passkey: true, ...BY_MAP },
     );
     expect(await within(await room("Machines")).findByRole("button", { name: /^Folder Games/ })).toBeTruthy();
   });
@@ -376,10 +377,7 @@ describe("Rooms map", () => {
     const onRender = vi.fn();
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     // Left on the map, so the Access Matrix beside it has room to move.
-    await source.saveLayout(
-      { ...EMPTY_LAYOUT, rooms: { "home-lab": { x: -900, y: 20, cols: 4 } } },
-      "screen" as CardId,
-    );
+    await source.saveTiles({ rooms: { "home-lab": { x: -900, y: 20, cols: 4 } } }, "screen" as CardId);
     const check = vi.spyOn(source.stores, "checkMany");
     render(
       <Profiler id="app" onRender={onRender}>
@@ -655,7 +653,7 @@ describe("Who panel on the map", () => {
     const who = await openWho();
     await userEvent.click(memberRow(who, "dana"));
     expect(memberRow(who, "dana").getAttribute("aria-selected")).toBe("true");
-    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("wire.set");
 
     hold(memberRow(who, "dana"), games);
     expect(ghostPill()).toBe("dana: drop on a Room, card or tier");
@@ -682,7 +680,7 @@ describe("Who panel on the map", () => {
     fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 32, clientY: 20 });
     expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
     fireEvent.pointerUp(window, { pointerType: "mouse", clientX: 32, clientY: 20 });
-    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("wire.set");
 
     // Touch press on a Member row never starts drag-to-wire.
     fireEvent.pointerDown(row, { button: 0, pointerType: "touch", clientX: 20, clientY: 20 });
@@ -715,7 +713,7 @@ describe("Who panel on the map", () => {
     fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
     fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
     release();
-    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("wire.set");
   });
 
   it("drags Everyone onto a tier like any Member, and never onto the Private room", async () => {
@@ -727,7 +725,7 @@ describe("Who panel on the map", () => {
     const everyone = memberRow(await openWho(), "Everyone");
     drag(everyone, await room("Private"));
     expect(await screen.findByText("The Private room holds no Wires. Drop on a card instead.")).toBeTruthy();
-    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("wire.set");
     hold(everyone, tier(matrix, "view"));
     expect(tier(matrix, "view").classList.contains("over")).toBe(true);
     release();
@@ -824,7 +822,7 @@ describe("quick rename on the map", () => {
     expect(input.maxLength).toBe(120);
     fireEvent.change(input, { target: { value: "  Guide  " } });
     await userEvent.keyboard("{Enter}");
-    expect(call).toHaveBeenCalledExactlyOnceWith("card.set_data", { cardId: "docs", name: "Guide" });
+    expect(call).toHaveBeenCalledExactlyOnceWith("card.set_data", { cardId: "docs", name: "Guide" }, BY_MAP);
     expect(await within(await room("Sites")).findByText("Guide")).toBeTruthy();
   });
 
@@ -848,7 +846,11 @@ describe("quick rename on the map", () => {
     const input = await rename(within(folder).getByText("jellyfin"));
     fireEvent.change(input, { target: { value: "Cinema" } });
     await userEvent.keyboard("{Enter}");
-    expect(call).toHaveBeenCalledExactlyOnceWith("card.set_data", { cardId: "jellyfin", name: "Cinema" });
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      "card.set_data",
+      { cardId: "jellyfin", name: "Cinema" },
+      BY_MAP,
+    );
     expect(await within(folder).findByText("Cinema")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Folder Media" })).toBeNull();
 
@@ -861,7 +863,7 @@ describe("quick rename on the map", () => {
     const title = await rename(within(win).getByText("Media"));
     fireEvent.change(title, { target: { value: "Movies" } });
     await userEvent.keyboard("{Enter}");
-    expect(call).toHaveBeenLastCalledWith("room.rename", { roomId: "media", name: "Movies" });
+    expect(call).toHaveBeenLastCalledWith("room.rename", { roomId: "media", name: "Movies" }, BY_MAP);
     expect(await screen.findByRole("region", { name: "Folder Movies" })).toBeTruthy();
   });
 
@@ -974,12 +976,12 @@ describe("Folders", () => {
     expect({ left: moved.style.left, top: moved.style.top }).not.toEqual(before);
     expect(moved.classList.contains("landed")).toBe(true);
     expect(document.querySelector(".ghost")).toBeNull();
-    expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("room.move");
   });
 
   it("resizes a Folder tile from its corner knob with a live preview, and saves the new slot", async () => {
     const { source } = renderApp();
-    const save = vi.spyOn(source, "saveLayout");
+    const save = vi.spyOn(source, "saveTiles");
     const sites = await room("Sites");
     const knob = folderTile(sites).querySelector(".knob") ?? fail("no knob");
     const step = (CELL_W + GAP) * scale();
@@ -999,6 +1001,7 @@ describe("Folders", () => {
           slots: expect.objectContaining({ "room:previews": expect.objectContaining({ w: 2, h: 2 }) }),
         }),
         DEMO_SCREEN,
+        BY_MAP.view,
       ),
     );
   });
@@ -1022,7 +1025,7 @@ describe("Folders", () => {
 
     drag(slots()[1]!, await room("Games"));
     await waitFor(() =>
-      expect(call).toHaveBeenCalledWith("card.move", { cardId: "pr-415", toRoomId: "games" }),
+      expect(call).toHaveBeenCalledWith("card.move", { cardId: "pr-415", toRoomId: "games" }, BY_MAP),
     );
   });
 
@@ -1037,14 +1040,14 @@ describe("Folders", () => {
     expect(games.querySelector(".slot-ghost")).toBeTruthy();
     release();
 
-    expect(call).toHaveBeenCalledWith("room.move", { roomId: "previews", toParentRoomId: "games" });
+    expect(call).toHaveBeenCalledWith("room.move", { roomId: "previews", toParentRoomId: "games" }, BY_MAP);
     expect(await within(await room("Games")).findByRole("button", { name: /^Folder Previews/ })).toBeTruthy();
     expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
   });
 
   it("saves no slot for a Folder whose room.move the Worker refuses, and leaves it in its Room", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const save = vi.spyOn(source, "saveLayout");
+    const save = vi.spyOn(source, "saveTiles");
     const send = source.call;
     const { call } = renderApp(source);
     call.mockImplementation(async (name, input, options) =>
@@ -1055,10 +1058,11 @@ describe("Folders", () => {
     const sites = await room("Sites");
     hold(folderTile(sites), await room("Games"));
     release();
-    await waitFor(() => expect(call).toHaveBeenCalledWith("room.move", expect.anything()));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("room.move", expect.anything(), BY_MAP));
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(folderTile(await room("Sites"))).toBeTruthy();
-    for (const [layout] of save.mock.calls) expect(Object.keys(layout.slots)).not.toContain("room:previews");
+    for (const [layout] of save.mock.calls)
+      expect(Object.keys(layout.slots ?? {})).not.toContain("room:previews");
   });
 
   it("closes the Folder window on a click outside it, and keeps it on a click inside", async () => {
@@ -1082,7 +1086,7 @@ describe("Folders", () => {
 
     drag(folderTile(sites), folderWindow);
 
-    expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("room.move");
   });
 
   it("deletes a Folder once its last card is dragged out, and closes its window", async () => {
@@ -1098,15 +1102,15 @@ describe("Folders", () => {
     // You control Home lab with no Ask: a move into Games would wait for dana (demo Asks stay pending).
     await userEvent.click(within(await openMove()).getAllByRole("button", { name: /^Home lab/ })[0]!);
     await within(await room("Home lab")).findByRole("button", { name: /^pr-412/ });
-    expect(call).not.toHaveBeenCalledWith("room.delete", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("room.delete");
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
 
     drag(within(folderWindow).getByRole("button", { name: /^pr-415/ }), await room("Home lab"));
 
-    await waitFor(() => expect(call).toHaveBeenCalledWith("room.delete", { roomId: "previews" }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("room.delete", { roomId: "previews" }, BY_MAP));
     expect(call.mock.calls.slice(-2)).toEqual([
-      ["card.move", { cardId: "pr-415", toRoomId: "home-lab" }],
-      ["room.delete", { roomId: "previews" }],
+      ["card.move", { cardId: "pr-415", toRoomId: "home-lab" }, BY_MAP],
+      ["room.delete", { roomId: "previews" }, BY_MAP],
     ]);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Folder Previews" })).toBeNull());
     expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
@@ -1126,7 +1130,11 @@ describe("Folders", () => {
     await userEvent.click(within(win).getByRole("button", { name: "Folder Previews actions" }));
     const menu = screen.getByRole("menu", { name: "Folder Previews actions" });
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Turn into Room" }));
-    expect(call).toHaveBeenCalledWith("room.turn_into_room", { roomId: "previews" }, { passkey: true });
+    expect(call).toHaveBeenCalledWith(
+      "room.turn_into_room",
+      { roomId: "previews" },
+      { passkey: true, ...BY_MAP },
+    );
   });
 
   it("reaches Access through the actions menu on a 1-column Folder window", async () => {
@@ -1447,14 +1455,13 @@ describe("room snap to grid", () => {
 
   it("snaps Room, multi-Room and Folder window drags to ROOM_GRID when enabled, and shows the aligned grid", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    await source.saveLayout(
+    await source.saveTiles(
       {
-        ...EMPTY_LAYOUT,
         rooms: { private: { x: 0, y: 20, cols: 4 }, games: { x: 546, y: 20, cols: 3 } },
       },
       "screen" as CardId,
     );
-    const save = vi.spyOn(source, "saveLayout");
+    const save = vi.spyOn(source, "saveTiles");
     renderApp(source);
     const games = await room("Games");
     const privateRoom = await room("Private");
@@ -1527,6 +1534,7 @@ describe("room snap to grid", () => {
           }),
         }),
         DEMO_SCREEN,
+        BY_MAP.view,
       ),
     );
 

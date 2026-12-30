@@ -130,10 +130,10 @@ const kept = ({ sql }: Fixture) =>
     ),
   );
 const refusedFor = (view: string) => ({
-  error: { code: "refused", message: expect.stringContaining(`"${view}" may not`) },
+  error: { code: "refused", message: expect.stringMatching(new RegExp(`"${view}" (may not|does not have)`)) },
 });
 /** The kernel let it through. What comes after, such as an app without a machine, is no matter of shares. */
-const letThrough = ({ error }: Answer) => !/may not/.test(error?.message ?? "");
+const letThrough = ({ error }: Answer) => !/may not|does not have/.test(error?.message ?? "");
 
 describe("each right that somebody takes away from the Map", () => {
   for (const [request, names] of Object.entries(VIEW_REQUESTS) as [ViewAsk["ask"], readonly string[]][]) {

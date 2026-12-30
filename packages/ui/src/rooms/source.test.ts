@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
+import { buildGraph, VIEW_HEADER, type CardId, type MemberId } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { jsonBody, routeFetch, stateBody } from "../lib/kernel-fixture.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
@@ -110,13 +110,17 @@ describe("httpRoomsSource", () => {
   it("writes the tiles of a Screen to PUT /api/layout", async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true }));
     vi.stubGlobal("fetch", fetch);
-    const layout = { ...EMPTY_LAYOUT, rooms: { "home-lab": { x: 1, y: 2, cols: 3 } } };
-    await httpRoomsSource.saveLayout(layout, "screen" as CardId);
+    const tiles = { rooms: { "home-lab": { x: 1, y: 2, cols: 3 } }, slots: { "card:gone": null } };
+    await httpRoomsSource.saveTiles(tiles, "screen" as CardId, "view:map" as MemberId);
 
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/layout");
     expect(init.method).toBe("PUT");
-    expect(jsonBody(init.body)).toEqual({ screen: "screen", body: layout });
+    expect(jsonBody(init.body)).toEqual({ screen: "screen", tiles });
+    // kitshn's page names the view, and what somebody does in a panel names none.
+    expect(new Headers(init.headers).get(VIEW_HEADER)).toBe("view:map");
+    await httpRoomsSource.saveTiles(tiles, "screen" as CardId);
+    expect(new Headers(fetch.mock.calls[1]![1].headers).has(VIEW_HEADER)).toBe(false);
   });
 
   it("fails when the Worker refuses the layout", async () => {
@@ -124,7 +128,7 @@ describe("httpRoomsSource", () => {
       "fetch",
       vi.fn(async () => new Response("{}", { status: 400 })),
     );
-    await expect(httpRoomsSource.saveLayout(EMPTY_LAYOUT, "screen" as CardId)).rejects.toThrow(/HTTP 400/);
+    await expect(httpRoomsSource.saveTiles({}, "screen" as CardId)).rejects.toThrow(/HTTP 400/);
   });
 
   it("seeds httpRoomsSource.siteMeta from inline GET /api/state siteMeta and skips malformed entries", async () => {

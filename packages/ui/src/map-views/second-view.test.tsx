@@ -4,12 +4,14 @@ import {
   buildGraph,
   type CardId,
   type ViewTiles,
+  type ViewTilesPatch,
   type MemberId,
   type RoomId,
   type ViewAsk,
   type ViewProps,
   type ViewRequest,
   type ViewState,
+  viewMemberId,
 } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -22,6 +24,7 @@ import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
 import { ViewFrame, type Arranged } from "./frame.tsx";
 import { useViewPage } from "./page.ts";
+import { sourceWithView } from "./view-fixture.ts";
 
 const [NOTES, MINECRAFT, DOCS] = ["notes-page", "minecraft", "docs"] as CardId[] as [CardId, CardId, CardId];
 const [GAMES, STORES, SITES] = ["games", "stores", "sites"] as RoomId[] as [RoomId, RoomId, RoomId];
@@ -50,7 +53,7 @@ function Page({
 }) {
   const store = useRooms(source, () => {});
   const saveTiles = useCallback(
-    (tiles: ViewTiles) => source.saveLayout(tiles, store.snapshot!.screen!.id),
+    (tiles: ViewTilesPatch, by?: MemberId) => source.saveTiles(tiles, store.snapshot!.screen!.id, by),
     [source, store.snapshot],
   );
   const [layout, setLayout] = useSyncedLayout(store.snapshot?.layout ?? null, saveTiles, store.setNotice);
@@ -90,7 +93,11 @@ function Page({
 }
 
 /** The second view: it keeps what it gets, and a test asks through it. */
-async function secondView(source: RoomsSource = demoRoomsSource({ latencyMs: 0, live: false }), search = "") {
+/** A kitshn that has a second view, with the shares of the Map. */
+const kitshn = (more: object = {}) =>
+  sourceWithView(demoRoomsSource({ latencyMs: 0, live: false, ...more }), "second");
+
+async function secondView(source: RoomsSource = kitshn(), search = "") {
   const call = vi.spyOn(source, "call");
   let state!: ViewState;
   let send!: ViewProps["ask"];
@@ -136,7 +143,7 @@ it("gets plain data only, with the Members and the Wires", async () => {
   const seen: ViewState[] = [];
   render(
     <Page
-      source={demoRoomsSource({ latencyMs: 0, live: false, moves: true })}
+      source={kitshn({ moves: true })}
       hear={() => {}}
       view={({ state }) => {
         seen.push(state);
@@ -203,7 +210,7 @@ it("moves a card with a slot and a reason, and the tile lands in its slot", asyn
   expect(view.call).toHaveBeenCalledWith(
     "card.move",
     { cardId: NOTES, toRoomId: GAMES },
-    { passkey: true, intent: "It belongs there" },
+    { passkey: true, intent: "It belongs there", view: viewMemberId("second") },
   );
   expect(card(view.state(), NOTES).roomId).toBe(GAMES);
   expect(view.state().tiles.slots["card:notes-page"]).toEqual(slot);
@@ -224,7 +231,11 @@ it("renames a Room in place, in a field of its own", async () => {
   expect(view.state().busy).toBe(true);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(await view.tell({ ask: "rename-room", roomId: GAMES, name: " Play " })).toBe("done");
-  expect(view.call).toHaveBeenCalledWith("room.rename", { roomId: GAMES, name: "Play" });
+  expect(view.call).toHaveBeenCalledWith(
+    "room.rename",
+    { roomId: GAMES, name: "Play" },
+    { view: viewMemberId("second") },
+  );
   expect(view.state().naming).toBeNull();
   expect(view.state().rooms.find((room) => room.id === GAMES)?.name).toBe("Play");
 });
@@ -346,7 +357,7 @@ it("answers a request that it does not know, and refuses one for another Screen"
 
 /** A kitshn whose viewer loses every Wire once \`lose\` runs. */
 function losing() {
-  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const source = kitshn();
   const { load, subscribe } = source;
   let lost = false;
   let notify: (event: LiveEvent) => void = () => {};
@@ -412,7 +423,7 @@ it("refuses each change of the view itself once the right is gone", async () => 
 });
 
 it("draws the Map from a copy of the state alone, with nothing of the page around it", async () => {
-  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const source = kitshn();
   const { load } = source;
   vi.spyOn(source, "load").mockImplementation(async () => {
     const all = await load();

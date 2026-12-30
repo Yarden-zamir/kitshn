@@ -1,8 +1,17 @@
-// Whether a request of a view may go on: what it names is there for this viewer, and the one rule lets this viewer do it.
-// The frame asks it once for each request, at the moment of the change. So a right that somebody took away while a menu or
-// a list of Rooms was open is gone here too.
+// Whether a request of a view may go on: what it names is there for this viewer, the one rule lets this viewer do it, and the
+// shares of the view allow it too (`access/view`). The frame asks it once for each request, at the moment of the change. So a
+// right that somebody took away while a menu or a list of Rooms was open is gone here too. The kernel looks again.
 import {
   PRIVATE_ROOM_ID,
+  SCREEN_LEVELS,
+  VIEW_LEFT_OUT,
+  VIEW_REQUESTS,
+  kernelRequirements,
+  organizeRequirements,
+  refusalSentence,
+  viewMay,
+  viewMemberId,
+  viewRefusal,
   cardTarget,
   roomTarget,
   targetKey,
@@ -11,11 +20,14 @@ import {
   type Graph,
   type KernelCall,
   type MemberId,
+  type Requirement,
   type RoomId,
+  type ScreenName,
   type Target,
   type ViewAsk,
   type ViewSubject,
 } from "@kitshn/core/client";
+import { actionOp, actionsOf, manualActions } from "../rooms/actions.ts";
 import { kernelCall, newWireCall } from "../rooms/apply.ts";
 import { gateOptionsOf, kernelGate, moveGate } from "../rooms/impact.ts";
 import { sumWires } from "../rooms/model.ts";
@@ -25,7 +37,12 @@ import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 export interface Rights {
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
+  /** The entry of the view in the switch (`map`), or null for what somebody does in a panel. */
+  readonly view: string | null;
 }
+
+/** Stands for the Screen where a kitshn has none. A request that names it goes on, and its tiles stay in this tab. */
+export const NO_SCREEN = "no-screen" as CardId;
 
 /** The same words for what is gone and for what this viewer may not see. */
 export const GONE = "This is not here any more, so nothing changed.";
@@ -71,7 +88,7 @@ const cardsOf = (graph: Graph, ids: readonly CardId[]) => ids.flatMap((id) => gr
 
 /** Why nobody can give a Member access here, or null. */
 export function accessRefusal(
-  { graph, snapshot }: Rights,
+  { graph, snapshot }: Pick<Rights, "graph" | "snapshot">,
   of: ViewSubject,
   memberId: MemberId,
   level: Parameters<typeof newWireCall>[2],
@@ -84,8 +101,118 @@ export function accessRefusal(
   return gate.kind === "deny" ? gate.reason : null;
 }
 
+const isScreenName = (name: string): name is ScreenName => Object.hasOwn(SCREEN_LEVELS, name);
+const onScreen = ({ snapshot }: Rights, names: readonly string[]): Requirement[] =>
+  names
+    .filter(isScreenName)
+    .map((op) => ({ ...cardTarget(snapshot.screen?.id ?? NO_SCREEN), level: SCREEN_LEVELS[op], op }));
+
+/** What a request needs of its view: each name of `VIEW_REQUESTS`, on what it changes. The kernel looks at the same. */
+export function needsOf(request: ViewAsk, rights: Rights): readonly Requirement[] {
+  const { graph } = rights;
+  const of = (call: KernelCall) => kernelRequirements(graph, call);
+  const onCard = (cardId: CardId, level: Requirement["level"], op: string) => ({
+    ...cardTarget(cardId),
+    level,
+    op,
+  });
+  switch (request.ask) {
+    case "read-pages":
+      return request.cardIds.map((cardId) => onCard(cardId, "view", "state.read"));
+    case "check-env":
+      return [];
+    case "run-action": {
+      const card = graph.cards.get(request.cardId);
+      const { viewer } = rights.snapshot;
+      // The one that a view shows as the `main` of the card (state.ts).
+      const [first] = card
+        ? manualActions(actionsOf(card), graph, viewer, card, Date.now(), gateOptionsOf(rights.snapshot))
+        : [];
+      return first ? [onCard(request.cardId, first.action.level, actionOp(first.action.name))] : [];
+    }
+    case "move-cards":
+      return cardsOf(graph, request.cardIds)
+        .filter(({ roomId }) => roomId !== request.roomId)
+        .flatMap(({ id }) => of({ op: "card.move", input: { cardId: id, toRoomId: request.roomId } }));
+    case "move-room":
+      return graph.rooms.get(request.roomId)?.parentRoomId === request.toRoomId
+        ? []
+        : of({ op: "room.move", input: { roomId: request.roomId, toParentRoomId: request.toRoomId } });
+    case "turn-into-room":
+      return of({ op: "room.turn_into_room", input: { roomId: request.folderId } });
+    case "rename-card":
+    case "rename-room":
+      return of(kernelCall(renameCall(request, request.name)));
+    case "new-folder":
+      return of({ op: "room.create", input: { name: "New folder", parentRoomId: request.roomId } });
+    case "make-folder":
+      return organizeRequirements(graph, folderPlan(cardsOf(graph, request.cardIds), request.roomId));
+    case "make-room": {
+      const card = graph.cards.get(request.cardId);
+      return card ? organizeRequirements(graph, roomPlan(graph, card, request.wiresOf, Date.now())) : [];
+    }
+    case "delete-card":
+      return of({ op: "card.delete", input: { cardId: request.cardId } });
+    case "delete-room":
+      return of({ op: "room.delete", input: { roomId: request.roomId } });
+    case "give-access":
+      return of(kernelCall(newWireCall(targetOf(request.of), request.memberId, request.level)));
+    default:
+      return onScreen(rights, VIEW_REQUESTS[request.ask]);
+  }
+}
+
+/** What the shares of the view say to these needs. An older kitshn says nothing of its views. */
+function saysOf({ graph, snapshot, view }: Rights, needs: readonly Requirement[]) {
+  if (view === null || snapshot.views === undefined) return null;
+  const says = Object.hasOwn(snapshot.views, viewMemberId(view))
+    ? snapshot.views[viewMemberId(view)]
+    : undefined;
+  if (!says) return { may: "no" as const, name: view };
+  return { may: viewMay(says.may, graph, needs), name: says.name };
+}
+
+/**
+ * Why the view may not do this, in words that name it. null: it may, perhaps after a passkey or an approval, which the
+ * change asks for as ever. What stays on the page meets no kernel that could ask, so there only an outright share counts.
+ */
+export function viewRefusalOf(request: ViewAsk, rights: Rights): string | null {
+  const says = saysOf(rights, needsOf(request, rights));
+  if (says === null || says.may === "run") return null;
+  const onPage = VIEW_REQUESTS[request.ask].every(isScreenName) && request.ask !== "place-tiles";
+  if (says.may !== "no") {
+    if (!onPage) return null;
+    const what = says.may === "passkey" ? "passkey" : "approval";
+    return refusalSentence({ reason: "view-asks-on-page", view: says.name, for: what });
+  }
+  return refusalSentence(viewRefusal({ lacks: "view", passkeyHelps: false }, says.name));
+}
+
+/** A view can ask for the pages of many cards at once, and gets those that it may read. */
+export function readablePages(request: Extract<ViewAsk, { ask: "read-pages" }>, rights: Rights) {
+  const may = (cardId: CardId) => viewRefusalOf({ ...request, cardIds: [cardId] }, rights) === null;
+  const cardIds = request.cardIds.filter(may);
+  return cardIds.length > 0 ? { cardIds } : {};
+}
+
+/** Whether the view may do a part that its request can go on without (`VIEW_LEFT_OUT`). */
+export function viewMayPart<Request extends keyof typeof VIEW_LEFT_OUT>(
+  request: Request,
+  part: keyof (typeof VIEW_LEFT_OUT)[Request] & string,
+  rights: Rights,
+  on: Target | null = null,
+): boolean {
+  const name = (VIEW_LEFT_OUT[request] as Readonly<Record<string, string>>)[part]!;
+  const needs = on === null ? onScreen(rights, [name]) : [{ ...on, level: "control" as const, op: name }];
+  const says = saysOf(rights, needs);
+  return says === null || says.may !== "no";
+}
+
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
-export function refusalOf(request: ViewAsk, rights: Rights): string | null {
+export const refusalOf = (request: ViewAsk, rights: Rights): string | null =>
+  personRefusalOf(request, rights) ?? viewRefusalOf(request, rights);
+
+function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
   const { graph, snapshot } = rights;
   const now = Date.now();
   const options = gateOptionsOf(snapshot);

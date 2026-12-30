@@ -1,0 +1,372 @@
+// `access/view` in the page: what the shares of a view do not allow looks off and is refused, in words that name the view,
+// while another view still can. Each request comes from the table of the contract, so a new one has to say here what it is.
+import {
+  buildGraph,
+  PLACE_EDGE_ID,
+  roomTarget,
+  SCREEN_LEVELS,
+  VIEW_LEFT_OUT,
+  VIEW_OPERATIONS,
+  VIEW_REQUESTS,
+  viewMemberId,
+  type CardId,
+  type MemberId,
+  type RoomId,
+  type ViewAsk,
+  type ViewProps,
+  type ViewRight,
+  type ViewState,
+} from "@kitshn/core/client";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { demoRoomsSource } from "../rooms/demo.ts";
+import { CLEAN } from "../rooms/lenses.ts";
+import type { LiveEvent, RoomsSnapshot } from "../rooms/source.ts";
+import { useRooms } from "../rooms/store.ts";
+import { cutGraph } from "./cut.ts";
+import { ViewFrame } from "./frame.tsx";
+import { needsOf, viewMayPart, viewRefusalOf } from "./rights.ts";
+import { withView } from "./view-fixture.ts";
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+const NAMES = [...VIEW_OPERATIONS, ...Object.keys(SCREEN_LEVELS)];
+const FULL: ViewRight = { on: null, level: "control", ops: null, needsPasskey: false, asks: false };
+const without = (...names: readonly string[]): ViewRight => ({
+  ...FULL,
+  ops: NAMES.filter((name) => !names.includes(name)),
+});
+const MAP = viewMemberId("map");
+const [DOCS, NOTES, MINECRAFT, RIFFLE] = ["docs", "notes-page", "minecraft", "riffle"] as CardId[] as [
+  CardId,
+  CardId,
+  CardId,
+  CardId,
+];
+const [GAMES, SITES, PREVIEWS] = ["games", "sites", "previews"] as RoomId[] as [RoomId, RoomId, RoomId];
+const of = { cardId: DOCS };
+
+/** One of each request, on things that the owner of the demo may change. */
+const REQUESTS: { readonly [Request in ViewAsk["ask"]]: Extract<ViewAsk, { ask: Request }> } = {
+  knows: { ask: "knows", things: ["fit"] },
+  select: { ask: "select", cardIds: [DOCS] },
+  lens: { ask: "lens", lens: CLEAN },
+  highlight: { ask: "highlight", memberId: null },
+  "open-card": { ask: "open-card", cardId: DOCS },
+  "open-member": { ask: "open-member", memberId: null },
+  "open-history": { ask: "open-history", of },
+  "open-icons": { ask: "open-icons", cardId: DOCS },
+  visit: { ask: "visit", cardId: DOCS },
+  "open-request": { ask: "open-request", askId: "gone" as never },
+  menu: { ask: "menu", of, at: { x: 1, y: 1 } },
+  share: { ask: "share", of },
+  "edit-name": { ask: "edit-name", of },
+  "choose-room": { ask: "choose-room", cardIds: [DOCS] },
+  new: { ask: "new", what: "card", roomId: null },
+  search: { ask: "search", text: "x" },
+  "place-tiles": { ask: "place-tiles", tiles: { rooms: { games: { x: 1, y: 2, cols: 3 } } } },
+  "read-pages": { ask: "read-pages", cardIds: [DOCS] },
+  "check-env": { ask: "check-env", wanted: true },
+  "run-action": { ask: "run-action", cardId: RIFFLE },
+  "move-cards": { ask: "move-cards", cardIds: [NOTES], roomId: SITES },
+  "move-room": { ask: "move-room", roomId: PREVIEWS, toRoomId: GAMES },
+  "turn-into-room": { ask: "turn-into-room", folderId: PREVIEWS },
+  "rename-card": { ask: "rename-card", cardId: DOCS, name: "Other" },
+  "rename-room": { ask: "rename-room", roomId: GAMES, name: "Other" },
+  "new-folder": { ask: "new-folder", roomId: GAMES },
+  "make-folder": { ask: "make-folder", cardIds: [DOCS, NOTES], roomId: SITES },
+  "make-room": { ask: "make-room", cardId: MINECRAFT, wiresOf: SITES },
+  "delete-card": { ask: "delete-card", cardId: MINECRAFT },
+  "delete-room": { ask: "delete-room", roomId: GAMES },
+  "give-access": { ask: "give-access", of, memberId: "dana" as MemberId, level: "view" },
+};
+const ALL = Object.values(REQUESTS);
+
+const base = await demoRoomsSource({ latencyMs: 0, live: false }).load();
+const withRights = (snapshot: RoomsSnapshot, may: readonly ViewRight[]): RoomsSnapshot => ({
+  ...snapshot,
+  views: { ...snapshot.views, [MAP]: { name: "View: Map", reads: "all", may } },
+});
+const rightsOf = (may: readonly ViewRight[], view: string | null = "map") => ({
+  graph: buildGraph(base.graph),
+  snapshot: withRights(base, may),
+  view,
+});
+
+describe("what a view may ask for", () => {
+  it.each(ALL)("says for $ask each name that its share needs", (request) => {
+    const needs = needsOf(request, rightsOf([FULL])).map(({ op }) => op);
+    if (request.ask === "check-env") return expect(needs).toEqual([]);
+    for (const name of VIEW_REQUESTS[request.ask])
+      expect(
+        needs.some((op) => (name === "action.*" ? op!.startsWith("action.") : op === name)),
+        name,
+      ).toBe(true);
+    expect(viewRefusalOf(request, rightsOf([FULL]))).toBeNull();
+  });
+
+  for (const request of ALL)
+    for (const name of request.ask === "check-env" ? [] : VIEW_REQUESTS[request.ask])
+      it(`stops ${request.ask} without ${name}, names the view, and leaves the List and the person alone`, () => {
+        const rights = rightsOf([without(name)]);
+        expect(viewRefusalOf(request, rights)).toMatch(/"View: Map" may not/);
+        expect(viewRefusalOf(request, { ...rights, view: "list" })).toBeNull();
+        expect(viewRefusalOf(request, { ...rights, view: null })).toBeNull();
+      });
+
+  it("needs an outright share for what stays on the page, and lets kitshn ask for a change", () => {
+    const passkey = rightsOf([{ ...FULL, needsPasskey: true }]);
+    expect(viewRefusalOf(REQUESTS["open-card"], passkey)).toMatch(/Only with a passkey may "View: Map"/);
+    expect(viewRefusalOf(REQUESTS["rename-card"], passkey)).toBeNull();
+    const asks = rightsOf([{ ...FULL, asks: true }]);
+    expect(viewRefusalOf(REQUESTS.select, asks)).toMatch(/Only with an approval/);
+    expect(viewRefusalOf(REQUESTS["delete-room"], asks)).toBeNull();
+  });
+
+  it("gives nothing to a view that kitshn does not name, and everything where it names none", () => {
+    expect(viewRefusalOf(REQUESTS["open-card"], rightsOf([FULL], "machines"))).toMatch(/may not/);
+    const older = { ...rightsOf([]), snapshot: { ...base, views: undefined } };
+    expect(viewRefusalOf(REQUESTS["open-card"], older)).toBeNull();
+  });
+
+  it("knows the parts that a request goes on without", () => {
+    const rights = rightsOf([without("screen.arrange", "room.delete")]);
+    expect(viewMayPart("move-cards", "slots", rights)).toBe(false);
+    expect(viewMayPart("move-cards", "folders", rights, roomTarget(PREVIEWS))).toBe(false);
+    expect(viewMayPart("move-cards", "folders", rightsOf([FULL]), roomTarget(PREVIEWS))).toBe(true);
+    for (const parts of Object.values(VIEW_LEFT_OUT))
+      for (const name of Object.values(parts)) expect(NAMES).toContain(name);
+  });
+});
+
+/** The frame around the Map and the real store, with a kitshn whose shares of the Map change. */
+async function page(first: readonly ViewRight[] = [FULL]) {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const { load, subscribe } = source;
+  let may = first;
+  let notify: (event: LiveEvent) => void = () => {};
+  vi.spyOn(source, "load").mockImplementation(async () => withRights(withView(await load(), "other"), may));
+  vi.spyOn(source, "subscribe").mockImplementation((onEvent, onLive) => {
+    notify = onEvent;
+    return subscribe(onEvent, onLive);
+  });
+  const call = vi.spyOn(source, "call");
+  const seen: { state?: ViewState; ask?: ViewProps["ask"]; notice?: unknown; opened: unknown[] } = {
+    opened: [],
+  };
+  const View = ({ state, ask }: ViewProps) => {
+    seen.state = state;
+    seen.ask = ask;
+    return <div data-testid="view" />;
+  };
+  function Page() {
+    const store = useRooms(source, () => {});
+    const { snapshot } = store;
+    seen.notice = store.notice;
+    if (!snapshot) return null;
+    return (
+      <ViewFrame
+        id="map"
+        view={View}
+        graph={buildGraph(snapshot.graph)}
+        snapshot={snapshot}
+        search="docs"
+        now={Date.now()}
+        store={store}
+        activity={new Map()}
+        selection={new Set([DOCS])}
+        onSelect={() => seen.opened.push("select")}
+        onOpenCard={() => seen.opened.push("card")}
+        openCard={DOCS}
+        onSearch={() => seen.opened.push("search")}
+        onChangeIcon={() => {}}
+        onOpenHistory={() => {}}
+        removedApps={new Set()}
+        onDrop={() => {}}
+        layout={snapshot.layout}
+        onLayout={() => seen.opened.push("tiles")}
+        page={{
+          lens: CLEAN,
+          setLens: () => {},
+          highlight: () => {},
+          who: null,
+          knows: () => false,
+          onKnows: () => {},
+          command: null,
+        }}
+      />
+    );
+  }
+  render(<Page />);
+  await screen.findByTestId("view");
+  const tell = async (request: ViewAsk) => {
+    let answer: unknown;
+    await act(async () => {
+      answer = await seen.ask!({ ...request, screen: seen.state!.screen });
+    });
+    return answer;
+  };
+  const start = async (request: ViewAsk) => {
+    const heard: { answer?: unknown } = {};
+    await act(async () => {
+      void seen.ask!({ ...request, screen: seen.state!.screen }).then((it) => (heard.answer = it));
+    });
+    return heard;
+  };
+  /** Somebody changes the shares of the Map elsewhere. */
+  const share = (next: readonly ViewRight[]) =>
+    act(async () => {
+      may = next;
+      notify({ type: "graph.changed", changeId: crypto.randomUUID() });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  const names = () => call.mock.calls.map(([name]) => name);
+  return { seen, tell, start, share, names, call };
+}
+
+describe("the frame", () => {
+  it.each(ALL.filter(({ ask }) => ask !== "check-env"))(
+    "refuses $ask without its share, sends nothing, and says why",
+    async (request) => {
+      const { tell, seen, names } = await page([without(...VIEW_REQUESTS[request.ask])]);
+      expect(await tell(request)).toBe("refused");
+      expect(names()).toEqual([]);
+      expect(seen.opened).toEqual([]);
+      if (request.ask === "knows" || request.ask === "read-pages") expect(seen.notice).toBeNull();
+      else expect(seen.notice).toMatch(/"View: Map" may not/);
+    },
+  );
+
+  it("sends each change under the name of the view", async () => {
+    const { tell, call } = await page();
+    expect(await tell(REQUESTS["rename-card"])).toBe("done");
+    expect(call).toHaveBeenCalledWith("card.set_data", { cardId: DOCS, name: "Other" }, { view: MAP });
+  });
+
+  it("moves the cards without their places, and leaves the empty Folder, where the view may not do those", async () => {
+    const { tell, names, seen } = await page([without("screen.arrange", "room.delete")]);
+    const cardIds = seen.state!.cards.filter(({ roomId }) => roomId === PREVIEWS).map(({ id }) => id);
+    expect(cardIds.length).toBeGreaterThan(0);
+    const slots = cardIds.map((cardId, at) => ({ cardId, col: at, row: 9, w: 1, h: 1 }));
+    expect(await tell({ ask: "move-cards", cardIds, roomId: SITES, slots })).toBe("done");
+    expect(new Set(names())).toEqual(new Set(["card.move"]));
+    expect(seen.opened).toEqual([]);
+    expect(seen.state!.rooms.some(({ id }) => id === PREVIEWS)).toBe(true);
+  });
+
+  it("deletes the empty Folder where the view may", async () => {
+    const { tell, names, seen } = await page();
+    const cardIds = seen.state!.cards.filter(({ roomId }) => roomId === PREVIEWS).map(({ id }) => id);
+    expect(await tell({ ask: "move-cards", cardIds, roomId: SITES })).toBe("done");
+    expect(names().at(-1)).toBe("room.delete");
+  });
+});
+
+describe("a menu of kitshn that a view opens", () => {
+  const items = () => screen.getAllByRole("menuitem") as HTMLButtonElement[];
+  it.each([
+    ["Delete card", "card.delete", { cardId: NOTES }],
+    ["Rename", "room.rename", { roomId: GAMES }],
+    ["New folder", "room.create", { roomId: GAMES }],
+    ["Turn into Room", "room.turn_into_room", { roomId: PREVIEWS }],
+  ] as const)("shows %s off without %s, and says why", async (label, name, about) => {
+    const { start, share } = await page([without(name)]);
+    await start({ ask: "menu", of: about, at: { x: 1, y: 1 } });
+    const entry = items().find((item) => item.textContent!.startsWith(label))!;
+    expect(entry.disabled || entry.getAttribute("aria-disabled") === "true").toBe(true);
+    expect(entry.textContent).toMatch(/"View: Map" may not/);
+    await share([FULL]);
+    await act(async () => void fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" }));
+    await start({ ask: "menu", of: about, at: { x: 1, y: 1 } });
+    const again = items().find((item) => item.textContent!.startsWith(label))!;
+    expect(again.textContent).not.toMatch(/may not/);
+  });
+
+  it("refuses an entry whose right went away while the menu was open", async () => {
+    const { start, share, names, seen } = await page();
+    await start({ ask: "menu", of: { roomId: GAMES }, at: { x: 1, y: 1 } });
+    await share([without("room.create")]);
+    await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: /^New folder/ })));
+    expect(names()).toEqual([]);
+    expect(seen.notice).toMatch(/"View: Map" may not/);
+  });
+});
+
+describe("a right that goes away while something is open", () => {
+  it("fails the move in the list of Rooms, which then shows each Room off", async () => {
+    const { start, share, names, seen } = await page();
+    const heard = await start({ ask: "choose-room", cardIds: [NOTES] });
+    const rooms = within(screen.getByRole("group", { name: "Move to" }));
+    const target = () => rooms.getByRole("button", { name: /^Machines/ });
+    expect(target().getAttribute("aria-disabled")).toBeNull();
+    await share([without("card.move")]);
+    expect(target().getAttribute("aria-disabled")).toBe("true");
+    await act(async () => void fireEvent.click(target()));
+    expect(names()).toEqual([]);
+    expect(heard.answer).toBeUndefined();
+    // A press that was on its way is refused too.
+    expect(await seen.ask!({ ...REQUESTS["move-cards"], screen: seen.state!.screen })).toBe("refused");
+  });
+
+  it("fails the delete in the warning before it", async () => {
+    const { start, share, names, seen } = await page();
+    const heard = await start({ ask: "delete-card", cardId: RIFFLE });
+    const dialog = await screen.findByRole("dialog", { name: /^Delete riffle/ });
+    await share([without("card.delete")]);
+    await act(async () => void fireEvent.click(within(dialog).getByRole("button", { name: /anyway/ })));
+    await waitFor(() => expect(heard.answer).toBe("refused"));
+    expect(names()).toEqual([]);
+    expect(seen.notice).toMatch(/"View: Map" may not/);
+  });
+
+  it("fails the new name in the dialog of kitshn", async () => {
+    const { tell, share, names, seen } = await page();
+    await tell({ ask: "edit-name", of: { roomId: GAMES } });
+    await share([without("room.rename")]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Other" } });
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Rename" })));
+    expect(names()).toEqual([]);
+    expect(seen.notice).toMatch(/"View: Map" may not/);
+  });
+});
+
+describe("what a view reads", () => {
+  it("is the same object where its share gives it all, so nothing draws again", async () => {
+    const { seen } = await page();
+    expect(seen.state).toMatchObject({ selected: [DOCS], openCard: DOCS, searchText: "docs" });
+    expect(seen.state!.facts.complete).toBe(true);
+  });
+
+  it("holds neither the search text nor what is open without the names for them", async () => {
+    const { seen, share } = await page([without("screen.search")]);
+    expect(seen.state!.searchText).toBeNull();
+    expect(seen.state!.found!.cards).toContain(DOCS);
+    expect(seen.state!.openCard).toBe(DOCS);
+    await share([without("screen.read")]);
+    expect(seen.state).toMatchObject({ searchText: "docs", openCard: null, selected: [] });
+  });
+
+  it("names nothing outside of the part that it may read", () => {
+    const graph = buildGraph(base.graph);
+    const room = graph.rooms.get(SITES)!;
+    const cards = [...graph.cards.values()].filter(({ roomId }) => roomId === SITES);
+    const wires = [...graph.wires.values()].filter(({ targetId }) => targetId === SITES);
+    const members = wires.map(({ who }) => who);
+    const cut = cutGraph(
+      graph,
+      { rooms: [SITES], cards: cards.map(({ id }) => id), wires: wires.map(({ id }) => id), members },
+      base.viewer,
+    );
+    expect([...cut.rooms.values()]).toEqual([room]);
+    expect(cut.cards.size).toBe(cards.length);
+    const text = JSON.stringify([...cut.cards.values(), ...cut.wires.values(), ...cut.members.values()]);
+    // The built-in edge is in every kitshn.
+    const hidden = [...graph.cards.values()].filter(
+      ({ id, roomId }) => roomId !== SITES && id !== PLACE_EDGE_ID,
+    );
+    for (const { id } of hidden) expect(text).not.toContain(`"${id}"`);
+  });
+});

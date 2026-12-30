@@ -6,6 +6,7 @@ import { demoRoomsSource } from "../rooms/demo.ts";
 import { CLEAN } from "../rooms/lenses.ts";
 import { createSiteMetaStore } from "../rooms/site-meta.ts";
 import { ViewFrame, type FrameFacts } from "./frame.tsx";
+import { withView } from "./view-fixture.ts";
 
 const CARD = "minecraft" as CardId;
 const GONE_CARD = "gone" as CardId;
@@ -13,7 +14,7 @@ const GONE_ROOM = "gone" as RoomId;
 
 /** The frame around a view that only keeps what it gets. `moves`: what kitshn answers to a change. */
 async function frame(moves: () => Promise<unknown> = async () => ({ ok: true, data: { changeId: "1" } })) {
-  const snapshot = await demoRoomsSource({ latencyMs: 0, live: false }).load();
+  const snapshot = withView(await demoRoomsSource({ latencyMs: 0, live: false }).load(), "test");
   const setNotice = vi.fn();
   const change = vi.fn(async (calls: readonly unknown[]) => Promise.all(calls.map(moves)));
   const store = {

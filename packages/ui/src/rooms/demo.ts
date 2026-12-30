@@ -38,6 +38,14 @@ import {
   FIRST_TILES,
   firstViewWire,
   MADE_VIEWS,
+  cardTarget,
+  inheritanceChain,
+  isView,
+  patchTiles,
+  roomTarget,
+  targetKey,
+  type Target,
+  viewRights,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
@@ -173,6 +181,26 @@ const wire = (
 
 /** The card that holds the tiles. */
 export const DEMO_SCREEN = "screen-demo";
+/** What each view may do in the demo, as the kernel says it (`viewsFor` of the edge). */
+export function demoViews(input: GraphInput, now: number): NonNullable<RoomsSnapshot["views"]> {
+  const graph = buildGraph(input);
+  return Object.fromEntries(
+    input.members.filter(isView).map(({ id, name }) => {
+      const may = viewRights(graph, id, input, [DEMO_SCREEN as CardId], now);
+      const chain = (target: Target) => inheritanceChain(graph, target).map(targetKey);
+      const reads = (target: Target) =>
+        may.some(({ on }) => on !== null && chain(target).includes(targetKey(on)));
+      const cards = input.cards.filter((each) => reads(cardTarget(each.id)));
+      const rooms = new Set([
+        ...input.rooms.filter((each) => reads(roomTarget(each.id))).map((each) => each.id),
+        ...cards.map(({ roomId }) => roomId),
+      ]);
+      const all = may.some(({ on }) => on === null);
+      const part = { rooms: [...rooms], cards: cards.map((each) => each.id), members: [], wires: [] };
+      return [id, { name, may, reads: all ? ("all" as const) : part }];
+    }),
+  );
+}
 
 /** A proxy of v2: route rules, two secret headers from the vault `secrets`, and one more response header. */
 export const DEMO_RULED_PROXY = {
@@ -1546,11 +1574,16 @@ export function demoRoomsSource({
 
   return {
     checkRoute: async () => ({ outcome: "unavailable" }),
-    load: async () => ({ ...snapshot, layout, recipeNeeds: demoRecipeNeeds(snapshot.graph) }),
-    async saveLayout(next) {
-      layout = next;
+    load: async () => ({
+      ...snapshot,
+      layout,
+      recipeNeeds: demoRecipeNeeds(snapshot.graph),
+      views: demoViews(snapshot.graph, Date.now()),
+    }),
+    async saveTiles(tiles) {
+      layout = patchTiles(layout, tiles);
       try {
-        localStorage.setItem(layoutKey, JSON.stringify(next));
+        localStorage.setItem(layoutKey, JSON.stringify(layout));
       } catch {
         // A full or blocked storage only loses the arrangement, which is visual.
       }

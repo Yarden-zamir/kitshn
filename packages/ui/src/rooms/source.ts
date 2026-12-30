@@ -8,6 +8,8 @@ import {
   localConnection,
   type MachineConnection,
   isRecord,
+  VIEW_HEADER,
+  type ViewTilesPatch,
 } from "@kitshn/core/client";
 import type {
   BuiltinInput,
@@ -89,7 +91,7 @@ export interface RoomsSnapshot {
   readonly admin: boolean;
   /** The Screen that this page shows. Missing: none is there, so the tiles stay in this tab. */
   readonly screen?: NonNullable<KernelState["screens"]>[number] | undefined;
-  /** What each view may read (`access/view`), by its Member. */
+  /** What each view may do (`access/view`), by its Member. */
   readonly views?: KernelState["views"] | undefined;
   /** The tiles of the Screen. */
   readonly layout: Layout;
@@ -157,13 +159,13 @@ export interface RoomsSource {
   readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
   readonly release?: typeof callPluginOp;
   readonly load: () => Promise<RoomsSnapshot>;
-  /** Stores the map arrangement. It never changes access. */
-  readonly saveLayout: (layout: Layout, screen: CardId) => Promise<void>;
+  /** Changes places on a Screen, for everybody. It never changes access. `view`: through which view somebody does it. */
+  readonly saveTiles: (tiles: ViewTilesPatch, screen: CardId, view?: MemberId) => Promise<void>;
   /** `passkey` routes the call through the passkey Access app (K-1723); `intent` is the Why of its Ask. */
   readonly call: <K extends OpName>(
     name: K,
     input: OpInput<K>,
-    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "requestId"> & {
+    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "requestId" | "view"> & {
       reviewedWire?: ReviewedWire;
     },
   ) => Promise<OpResult<K>>;
@@ -360,14 +362,17 @@ export const httpRoomsSource: RoomsSource = {
     seedFromState(httpSiteMeta, snapshot.graph.cards, state.siteMeta);
     return snapshot;
   },
-  async saveLayout(layout, screen) {
+  async saveTiles(tiles, screen, view) {
     const response = await fetch("/api/layout", {
       method: "PUT",
       credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ screen, body: layout }),
+      headers: { "content-type": "application/json", ...(view === undefined ? {} : { [VIEW_HEADER]: view }) },
+      body: JSON.stringify({ screen, tiles }),
     });
-    if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
+    if (response.ok) return;
+    const answer: unknown = await response.json().catch(() => null);
+    const said = isRecord(answer) && isRecord(answer.error) ? answer.error.message : null;
+    throw new Error(typeof said === "string" ? said : `HTTP ${response.status}`);
   },
   async access(input) {
     const result = await callPluginOp("state.access", input, null, { interactive: false });

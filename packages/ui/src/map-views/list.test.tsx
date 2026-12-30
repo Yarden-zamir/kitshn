@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
+import { viewMemberId } from "@kitshn/core/client";
 import { demoRoomsSource } from "../rooms/demo.ts";
 
 beforeEach(() => {
@@ -221,7 +222,9 @@ describe.each(["map", "list"])("the frame around the view %s", (view) => {
 
   it("deletes a card", async () => {
     const { call } = await menu("Delete card");
-    await waitFor(() => expect(call).toHaveBeenCalledWith("card.delete", { cardId: "minecraft" }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("card.delete", { cardId: "minecraft" }, { view: viewMemberId(view) }),
+    );
   });
 
   it("asks before it deletes a card whose app still runs", async () => {

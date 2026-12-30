@@ -72,17 +72,28 @@ export interface MoveContext {
   /** Whether `graph` is the full admin graph (`snapshot.admin`). */
   readonly admin?: boolean;
   readonly pauseMode?: PauseMode;
+  /** Why nobody moves these cards there from here, such as a view that may not (`viewRefusalOf`). null: they can. */
+  readonly stops?: (toRoomId: RoomId) => string | null;
+}
+
+function gateTo(
+  { graph, cards, viewer, now, admin = true, pauseMode = "off", stops }: MoveContext,
+  to: RoomId,
+): Gate {
+  const gate = moveGate(graph, viewer, cards, to, now, { complete: admin, pauseMode });
+  const why = gate.kind === "deny" ? null : (stops?.(to) ?? null);
+  return why === null ? gate : { kind: "deny", reason: why };
 }
 
 /** The preview of moving the cards to `toRoomId`, or null when there is no such Room. */
 export function movePreview(context: MoveContext, toRoomId: RoomId | null): MovePreview | null {
-  const { graph, cards, viewer, now, admin = true, pauseMode = "off" } = context;
+  const { graph, cards, now } = context;
   const to = toRoomId === null ? undefined : graph.rooms.get(toRoomId);
   if (to === undefined) return null;
   return {
     to,
     diff: moveDiff(graph, cards, to.id, now),
-    gate: moveGate(graph, viewer, cards, to.id, now, { complete: admin, pauseMode }),
+    gate: gateTo(context, to.id),
   };
 }
 
@@ -98,7 +109,7 @@ export interface RoomPickerProps extends MoveContext {
 
 /** The rows of the Move picker, and under them the headline and the gate of the previewed move. */
 export function RoomPicker(props: RoomPickerProps) {
-  const { graph, cards, viewer, now, admin = true, pauseMode = "off", preview, onPreview, onMove } = props;
+  const { graph, cards, now, preview, onPreview, onMove } = props;
   const shown = movePreview(props, preview);
   const froms = roomsOf(graph, cards);
   const press = useTouchPress();
@@ -124,9 +135,7 @@ export function RoomPicker(props: RoomPickerProps) {
         <RoomDirectory key={froms[0]?.id} rooms={orderedRooms(graph)} selected={froms[0]?.id ?? null}>
           {(room) => {
             const current = cards.every((card) => card.roomId === room.id);
-            const gate = current
-              ? null
-              : moveGate(graph, viewer, cards, room.id, now, { complete: admin, pauseMode });
+            const gate = current ? null : gateTo(props, room.id);
             const blocked = gate?.kind === "deny";
             return (
               <Button

@@ -1,3 +1,4 @@
+import type { MemberId, ViewTilesPatch } from "@kitshn/core/client";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
@@ -8,15 +9,16 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+const patch = (x: number) => ({ rooms: { home: { x, y: 0, cols: 4 } } });
 const at = (x: number): Layout => ({ ...EMPTY_LAYOUT, rooms: { home: { x, y: 0, cols: 4 } } });
 
 function mount(first: Layout, canSave = true) {
-  const save = vi.fn(async (_layout: Layout) => {});
+  const save = vi.fn(async (_tiles: ViewTilesPatch, _by?: MemberId) => {});
   const onError = vi.fn();
   const hook = renderHook(({ server }) => useSyncedLayout(server, canSave ? save : null, onError), {
     initialProps: { server: first as Layout | null },
   });
-  const move = (x: number) => act(() => hook.result.current[1](() => at(x)));
+  const move = (x: number, by?: string) => act(() => hook.result.current[1](() => at(x), by as MemberId));
   const wait = () => act(async () => vi.advanceTimersByTimeAsync(SAVE_DELAY_MS));
   return { hook, save, move, wait, x: () => hook.result.current[0].rooms.home?.x };
 }
@@ -30,7 +32,7 @@ describe("useSyncedLayout", () => {
     expect(save).not.toHaveBeenCalled();
     await wait();
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith(at(2));
+    expect(save).toHaveBeenCalledWith(patch(2), undefined);
     expect(x()).toBe(2);
   });
 
@@ -126,7 +128,7 @@ describe("useSyncedLayout", () => {
     const { hook, save, move, wait, x } = mount(at(0));
     let finishFirst = () => {};
     let finishSecond = () => {};
-    const written: Layout[] = [];
+    const written: ViewTilesPatch[] = [];
     save
       .mockImplementationOnce(
         (layout) =>
@@ -158,11 +160,57 @@ describe("useSyncedLayout", () => {
 
     await act(async () => finishFirst());
     expect(save).toHaveBeenCalledTimes(2);
-    expect(save).toHaveBeenLastCalledWith(at(5));
+    expect(save).toHaveBeenLastCalledWith(patch(5), undefined);
 
     await act(async () => finishSecond());
-    expect(written.map((l) => l.rooms.home?.x)).toEqual([2, 5]);
+    expect(written.map((l) => l.rooms?.["home"]?.x)).toEqual([2, 5]);
     hook.rerender({ server: at(5) });
     expect(x()).toBe(5);
+  });
+
+  it("sends only what changed, so what somebody else placed meanwhile stays", async () => {
+    const two = (home: number, shed: number): Layout => ({
+      ...EMPTY_LAYOUT,
+      rooms: { home: { x: home, y: 0, cols: 4 }, shed: { x: shed, y: 0, cols: 4 } },
+    });
+    const { hook, save, wait } = mount(two(0, 0));
+    act(() => hook.result.current[1](() => two(1, 0)));
+    await wait();
+    expect(save).toHaveBeenLastCalledWith(patch(1), undefined);
+    // The server merged the place of the shed that another tab sent.
+    hook.rerender({ server: two(1, 7) });
+    await act(async () => vi.advanceTimersByTimeAsync(ECHO_GRACE_MS));
+    expect(hook.result.current[0]).toEqual(two(1, 7));
+    act(() => hook.result.current[1](({ rooms: { shed } }) => ({ ...EMPTY_LAYOUT, rooms: { shed: shed! } })));
+    await wait();
+    expect(save).toHaveBeenLastCalledWith({ rooms: { home: null } }, undefined);
+  });
+
+  it("sends the tiles of a view under its name, and those of a panel under none", async () => {
+    const { save, move, wait } = mount(at(0));
+    move(1, "view:map");
+    move(2, "view:map");
+    move(3);
+    await wait();
+    await wait();
+    expect(save.mock.calls).toEqual([
+      [patch(2), "view:map"],
+      [patch(3), undefined],
+    ]);
+  });
+
+  it("sends again what a failed save lost, together with the next change", async () => {
+    const { hook, save, wait } = mount(EMPTY_LAYOUT);
+    let fail = () => {};
+    save.mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (fail = () => reject(new Error("offline")))),
+    );
+    const room = { x: 1, y: 0, cols: 4 };
+    act(() => hook.result.current[1]((now) => ({ ...now, rooms: { home: room } })));
+    await wait();
+    act(() => hook.result.current[1]((now) => ({ ...now, rooms: { ...now.rooms, shed: room } })));
+    await wait();
+    await act(async () => fail());
+    expect(save).toHaveBeenLastCalledWith({ rooms: { home: room, shed: room } }, undefined);
   });
 });

@@ -7,12 +7,14 @@ import {
   INTENT_HEADER,
   NO_ASK_HEADER,
   REPEAT_HEADER,
+  VIEW_HEADER,
   REQUEST_HEADER,
   answersOnce,
   hasCommandReceipt,
   isRecord,
   requestIdOf,
   recoverCommand,
+  type MemberId,
   type OpInput,
   type OpName,
   type OpResult,
@@ -38,6 +40,8 @@ export interface CallOpOptions {
    * ignores it.
    */
   readonly intent?: string | undefined;
+  /** The view through which somebody does this (`access/view`). Without it, it is their own act, as in a panel. */
+  readonly view?: MemberId | undefined;
   /** Let the request finish after the page closes, for a commit on `pagehide`. */
   readonly keepalive?: boolean;
   readonly signal?: AbortSignal;
@@ -479,13 +483,14 @@ const isVerified = (name: string) =>
 function headersOf(
   name: string,
   init: RequestInit,
-  { intent, noAsk, repeats }: CallOpOptions,
+  { intent, noAsk, repeats, view }: CallOpOptions,
   requestId: string,
 ): Headers {
   const headers = new Headers(init.headers);
   headers.set(REQUEST_HEADER, requestId);
   if (noAsk) headers.set(NO_ASK_HEADER, "1");
   if (repeats) headers.set(REPEAT_HEADER, "1");
+  if (view !== undefined) headers.set(VIEW_HEADER, view);
   if (
     (name === "state.read" || name === "state.access" || name === "command.status" || isVerified(name)) &&
     identityEnabled()

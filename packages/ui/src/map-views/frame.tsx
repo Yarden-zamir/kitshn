@@ -5,7 +5,9 @@ import {
   VIEW_CONTRACT,
   VIEW_REQUESTS,
   cardTarget,
+  roomTarget,
   targetKey,
+  viewMemberId,
   workloadDriver,
   type AskId,
   type Card,
@@ -83,7 +85,7 @@ import { addressUrl } from "../viewers/AddressPill.tsx";
 import type { StoresSource } from "../viewers/stores.ts";
 import type { Issue } from "../views/health.ts";
 import { useCovered } from "./covered.ts";
-import { cutFor } from "./cut.ts";
+import { useCut } from "./cut.ts";
 import { useMemberDrag, type MemberDrop } from "./member-drag.tsx";
 import {
   cardItems,
@@ -102,12 +104,17 @@ import {
   accessRefusal,
   folderPlan,
   isHere,
+  NO_SCREEN,
+  readablePages,
   refusalOf,
   renameCall,
   roomPlan,
   sameSubject,
   subjectOf,
   targetOf,
+  viewMayPart,
+  viewRefusalOf,
+  type Rights,
   GONE,
 } from "./rights.ts";
 import { roomsAndCards, searchOf } from "./state.ts";
@@ -145,9 +152,6 @@ const onTheme = (onChange: () => void) => {
   };
 };
 
-/** Stands for the Screen where a kitshn has none. A request that names it goes on, and its tiles stay in this tab. */
-export const NO_SCREEN = "no-screen" as CardId;
-
 /** What the page gives the frame, for every view. */
 export interface FrameFacts {
   readonly graph: Graph;
@@ -177,7 +181,7 @@ export interface FrameFacts {
   readonly onOpenCard: (cardId: CardId) => void;
   readonly onChangeIcon?: (cardId: CardId) => void;
   /** Opens the question of an Action, or starts one that needs none. */
-  readonly onRunAction?: (card: Card, action: string) => void;
+  readonly onRunAction?: (card: Card, action: string, view: MemberId) => void;
   /** The app cards whose app this tab removed: their delete needs no warning. */
   readonly removedApps: ReadonlySet<CardId>;
   /**
@@ -219,7 +223,7 @@ export interface FrameFacts {
   readonly onFocusRoom?: (roomId: RoomId) => void;
   /** The places of the Screen. */
   readonly layout: ViewTiles;
-  readonly onLayout: (update: (current: ViewTiles) => ViewTiles) => void;
+  readonly onLayout: (update: (current: ViewTiles) => ViewTiles, view?: MemberId) => void;
   /** Every Room got a new place: the places before, for the Undo of the page, and the new ones. */
   readonly onArranged?: (arranged: Arranged) => void;
   /** The lens and the commands of the page (page.ts). */
@@ -250,6 +254,8 @@ const NO_LIST = [] as const;
 /** What came of a request. A refusal says why, or null when the person knows already: they said no, or read it. */
 type Answer = Exclude<ViewAnswer, "refused"> | { readonly refused: string | null };
 const TOLD: Answer = { refused: null };
+/** What a view asks for by itself, as it draws. Nobody waits for it, so a refusal shows no message each time. */
+const BY_ITSELF: ReadonlySet<ViewAsk["ask"]> = new Set(["knows", "read-pages", "check-env"]);
 const told = (answer: ViewAnswer): Answer => (answer === "refused" ? TOLD : answer);
 /** The store said already why it refused. */
 const answerOf = (result: OpResult<OpName> | undefined): Answer =>
@@ -376,6 +382,9 @@ export function ViewFrame({
 }: FrameFacts & { readonly id: string; readonly view: ComponentType<ViewProps> }) {
   const { graph, snapshot, now, store, activity, selection, onOpenCard, requested, page, layout } = facts;
   const screen = snapshot.screen?.id ?? NO_SCREEN;
+  /** What the view asks for goes out under its name, and what somebody does in a panel of kitshn does not. */
+  const by = viewMemberId(id);
+  const rights: Rights = { graph, snapshot, view: id };
   const { askSource, onAsksChanged, onOpenHistory, onInspectMember, onChangeIcon, removedApps } = facts;
   const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
   const myAsks = facts.myAsks ?? NO_ASKS;
@@ -539,9 +548,14 @@ export function ViewFrame({
   // --- a Member that somebody drags in ----------------------------------------------------------------------
   const reviewDrop = useRef<((target: MemberDrop["target"], call: Call) => void) | null>(null);
   /** Gives a Member a full Wire. */
-  const giveAccess = async (of: ViewSubject, memberId: MemberId, level: Level): Promise<Answer> => {
+  const giveAccess = async (
+    of: ViewSubject,
+    memberId: MemberId,
+    level: Level,
+    view?: MemberId,
+  ): Promise<Answer> => {
     const target = targetOf(of);
-    const result = await store.runCall(newWireCall(target, memberId, level), { click: true });
+    const result = await store.runCall(newWireCall(target, memberId, level), { click: true, view });
     if (result.ok) {
       const name = graph.members.get(memberId)?.name ?? memberId;
       store.setNotice(undoable(`${name} now has ${level} on ${targetName(graph, target)}.`, [result]));
@@ -607,7 +621,7 @@ export function ViewFrame({
   /** Saves the places of tiles that came into a Room, in the render that shows them there. */
   const land = (roomId: RoomId, coming: readonly Coming[]) => {
     const { graph: seen } = drawnTiles.current;
-    facts.onLayout((current) => landTiles(seen, current, roomId, coming));
+    facts.onLayout((current) => landTiles(seen, current, roomId, coming), by);
   };
 
   // --- deletes ----------------------------------------------------------------------------------------------
@@ -622,13 +636,13 @@ export function ViewFrame({
     setDeleting(null);
   };
   const deleteCard = async (card: Card): Promise<Answer> => {
-    const deleted = await store.run("card.delete", { cardId: card.id });
+    const deleted = await store.run("card.delete", { cardId: card.id }, { view: by });
     if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
     return answerOf(deleted);
   };
   /** Checks the right again: the dialog can have been open for a while. */
   const confirmDelete = async (card: Card) => {
-    const refused = refusalOf({ ask: "delete-card", cardId: card.id }, { graph, snapshot });
+    const refused = refusalOf({ ask: "delete-card", cardId: card.id }, rights);
     if (refused !== null) store.setNotice(refused);
     const answered = deleting?.answered;
     setDeleting(null);
@@ -722,6 +736,7 @@ export function ViewFrame({
       history: onOpenHistory !== undefined,
       icons: onChangeIcon !== undefined,
       ask: (each) => void ask({ ...each, screen }),
+      stops: (each) => viewRefusalOf(each, rights),
       copy,
     };
     const anchor = inside(request.at);
@@ -815,7 +830,7 @@ export function ViewFrame({
         const main = drawn.cards.find((each) => each.id === request.cardId)?.main;
         if (!card || main?.kind !== "action") return { refused: GONE };
         if (!facts.onRunAction) return "unknown";
-        facts.onRunAction(card, main.name);
+        facts.onRunAction(card, main.name, by);
         return "done";
       }
       case "open-request": {
@@ -856,21 +871,23 @@ export function ViewFrame({
         facts.onSearch?.(request.text);
         return "done";
       case "place-tiles":
-        facts.onLayout((current) => patchTiles(current, request.tiles));
+        facts.onLayout((current) => patchTiles(current, request.tiles), by);
         if (request.all === true)
           facts.onArranged?.({ before: layout, rooms: patchTiles(layout, request.tiles).rooms });
         return "done";
       case "read-pages":
         for (const cardId of request.cardIds) {
           const address = addresses.get(cardId);
-          if (address !== undefined) store.siteMeta.load(cardId, address);
+          if (address !== undefined) store.siteMeta.load(cardId, address, by);
         }
         return "done";
       case "check-env":
         setEnvWanted(request.wanted);
         return "done";
       case "move-cards": {
-        const { cardIds, roomId, reason, slots } = request;
+        const { cardIds, roomId, reason } = request;
+        // Without the right on the Screen the cards still move, and find a place of their own.
+        const slots = viewMayPart("move-cards", "slots", rights) ? request.slots : undefined;
         const cards = cardIds.flatMap((cardId) => graph.cards.get(cardId) ?? []);
         const leaving = cards.filter((card) => card.roomId !== roomId);
         if (leaving.length === 0) return "done";
@@ -885,18 +902,22 @@ export function ViewFrame({
         const { ok, waits } = await moveCards(store, graph, cards, roomId, {
           click: true,
           intent: reason,
+          view: by,
+          keeps: (folder) => !viewMayPart("move-cards", "folders", rights, roomTarget(folder.id)),
           slots: waitsThere ? new Map([[first.cardId, rectIn(first)]]) : undefined,
           onLanded: coming && (() => land(roomId, coming)),
         });
         return ok ? "done" : waits ? "waits" : TOLD;
       }
       case "move-room": {
-        const { roomId, toRoomId, slot } = request;
+        const { roomId, toRoomId } = request;
+        const slot = viewMayPart("move-room", "slots", rights) ? request.slot : undefined;
         if (graph.rooms.get(roomId)?.parentRoomId === toRoomId) return "done";
         const [result] = await store.runBatch(
           [{ name: "room.move", input: { roomId, toParentRoomId: toRoomId } }],
           {
             click: true,
+            view: by,
             onCommit: ([done]) => {
               if (done?.ok === true && slot) land(toRoomId, [{ ...rectIn(slot), key: folderKey(roomId) }]);
             },
@@ -905,7 +926,7 @@ export function ViewFrame({
         return answerOf(result);
       }
       case "turn-into-room":
-        return answerOf(await store.run("room.turn_into_room", { roomId: request.folderId }));
+        return answerOf(await store.run("room.turn_into_room", { roomId: request.folderId }, { view: by }));
       case "rename-card":
       case "rename-room": {
         const name = request.name.trim();
@@ -914,17 +935,22 @@ export function ViewFrame({
         if (name === "" || name === started) return "done";
         if (current !== started)
           return { refused: "The name changed or disappeared. Look at it again and try once more." };
-        return answerOf(await store.runCall(renameCall(request, name)));
+        return answerOf(await store.runCall(renameCall(request, name), { view: by }));
       }
       case "new-folder":
-        return answerOf(await store.run("room.create", { name: "New folder", parentRoomId: request.roomId }));
+        return answerOf(
+          await store.run("room.create", { name: "New folder", parentRoomId: request.roomId }, { view: by }),
+        );
       case "make-folder":
       case "make-room": {
         const cards =
           request.ask === "make-room"
             ? [graph.cards.get(request.cardId)!]
             : request.cardIds.flatMap((cardId) => graph.cards.get(cardId) ?? []);
-        const slot = request.ask === "make-folder" && request.slot ? rectIn(request.slot) : undefined;
+        const slot =
+          request.ask === "make-folder" && request.slot && viewMayPart("make-folder", "slots", rights)
+            ? rectIn(request.slot)
+            : undefined;
         const plan =
           request.ask === "make-room"
             ? roomPlan(graph, cards[0]!, request.wiresOf, Date.now())
@@ -932,11 +958,12 @@ export function ViewFrame({
         let result: OpResult<OpName> | undefined;
         await organize(store, plan, {
           gate: organizeGate(graph, snapshot, plan, Date.now()),
+          view: by,
           ...(slot && { slot }),
           onAnswer: (given) => (result = given),
           onCommit: (roomId) => {
             const key = folderKey(roomId);
-            if (slot) facts.onLayout((current) => patchTiles(current, { slots: { [key]: slot } }));
+            if (slot) facts.onLayout((current) => patchTiles(current, { slots: { [key]: slot } }), by);
             setMade((before) => ({ roomId, turn: (before?.turn ?? 0) + 1 }));
           },
         });
@@ -951,30 +978,31 @@ export function ViewFrame({
         return told(await new Promise<ViewAnswer>((answered) => setDeleting({ cardId: card.id, answered })));
       }
       case "delete-room": {
-        const deleted = await store.run("room.delete", { roomId: request.roomId });
+        const deleted = await store.run("room.delete", { roomId: request.roomId }, { view: by });
         const name = graph.rooms.get(request.roomId)?.name;
         if (deleted.ok) store.setNotice(undoable(`Deleted ${name}.`, [deleted]));
         return answerOf(deleted);
       }
       case "give-access":
-        return giveAccess(request.of, request.memberId, request.level);
+        return giveAccess(request.of, request.memberId, request.level, by);
     }
   };
   /**
    * The one way in and out for every request of every view. It looks at the right now, with the graph of now, also when
    * the request comes from a menu or a dialog that was open for a while. And nothing is refused without a word.
    */
-  const serve = async (request: ViewRequest): Promise<ViewAnswer> => {
-    if (!Object.hasOwn(VIEW_REQUESTS, request.ask)) return "unknown";
+  const serve = async (sent: ViewRequest): Promise<ViewAnswer> => {
+    if (!Object.hasOwn(VIEW_REQUESTS, sent.ask)) return "unknown";
+    const request = sent.ask === "read-pages" ? { ...sent, ...readablePages(sent, rights) } : sent;
     const named = request.ask === "rename-card" || request.ask === "rename-room";
     if (named && naming !== null && sameSubject(naming.of, request)) setNaming(null);
     const refused =
       request.screen === screen
-        ? refusalOf(request, { graph, snapshot })
+        ? refusalOf(request, rights)
         : "This Screen is not here any more, so nothing changed.";
     const given = refused === null ? await answer(request) : { refused };
     if (typeof given === "string" || "picked" in given) return given;
-    if (given.refused !== null) store.setNotice(given.refused);
+    if (given.refused !== null && !BY_ITSELF.has(request.ask)) store.setNotice(given.refused);
     return "refused";
   };
   // Before the layout effects of the view, which can ask already.
@@ -1009,6 +1037,7 @@ export function ViewFrame({
     look: { dark, phone: narrow || isPhoneDevice(), narrow, touch, stillness, covered },
     settings,
   };
+  const cut = useCut(id, state, snapshot);
   const [firstMoving] = movingCards;
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
@@ -1017,7 +1046,7 @@ export function ViewFrame({
   return (
     // The panel of the drag fades, so a drop reaches what lies under it (who-panel.css).
     <div ref={frame} className={cx("view-frame", carried !== null && "who-drag")} {...outside.handlers}>
-      <View state={cutFor(id, state)} ask={ask} />
+      <View state={cut} ask={ask} />
       {outside.pill}
       {member.pill}
       {menu && (menu.of === null || isHere(graph, menu.of)) && (
@@ -1066,6 +1095,12 @@ export function ViewFrame({
             now={now}
             admin={snapshot.admin}
             pauseMode={snapshot.pauseMode}
+            stops={(roomId) =>
+              viewRefusalOf(
+                { ask: "move-cards", cardIds: movingCards.map((card) => card.id), roomId },
+                rights,
+              )
+            }
             always
             foot="Read only here. Open the card to edit Wires."
             onMove={(roomId, reason) => {

@@ -24,6 +24,7 @@ import { AppDeleteDialog, CardOps, type CardOpsProps } from "./AppOps.tsx";
 import { demoJob, RIFFLE_ACTIONS } from "./demo-exec.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { JobsSource } from "./jobs.ts";
+import { BY_MAP } from "../map-views/view-fixture.ts";
 
 beforeEach(() => localStorage.clear());
 
@@ -770,7 +771,7 @@ describe("card.delete of an app card", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
     const warn = await screen.findByRole("dialog", { name: "Delete riffle?" });
     expect(within(warn).getByRole("alert").textContent).toMatch(/containers keep running/);
-    expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.delete");
 
     await userEvent.click(within(warn).getByRole("button", { name: "Open card" }));
     const panel = await screen.findByRole("dialog", { name: "riffle" });
@@ -784,7 +785,7 @@ describe("card.delete of an app card", () => {
         name: "Delete card anyway",
       }),
     );
-    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" });
+    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" }, BY_MAP);
   });
 
   it("says that it cannot stop what it does not know", () => {
@@ -820,7 +821,7 @@ describe("card.delete of an app card", () => {
 
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
-    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" });
+    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" }, BY_MAP);
     expect(screen.queryByRole("dialog", { name: "Delete riffle?" })).toBeNull();
   });
 });

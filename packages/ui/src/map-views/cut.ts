@@ -1,9 +1,197 @@
-// What a view may read, in one place.
-import type { ViewState } from "@kitshn/core/client";
+// What a view may read, in one place (`access/view`). The kernel says it for each view (`snapshot.views`), and the frame
+// leaves the rest out before the view gets its state.
+import {
+  buildGraph,
+  cardTarget,
+  HIDDEN_PLACE_ID,
+  PLACE_EDGE_ID,
+  SCREEN_LEVELS,
+  viewMay,
+  viewMemberId,
+  type Card,
+  type CardId,
+  type Graph,
+  type Member,
+  type MemberId,
+  type ScreenName,
+  type ViewCard,
+  type ViewFacts,
+  type ViewState,
+} from "@kitshn/core/client";
+import { useMemo } from "react";
+import type { ViewReads } from "../lib/state.ts";
+import type { RoomsSnapshot } from "../rooms/source.ts";
 
-/**
- * The state that the view `view` gets. For now each view gets what the person at the page may see, because a view has no
- * Wires of its own yet (https://github.com/Yarden-zamir/kitshn/issues/1219). They cut `rooms`, `cards`, `facts` and
- * `searchText` here, and nowhere else.
- */
-export const cutFor = (_view: string, state: ViewState): ViewState => state;
+const NOTHING: ViewReads = { rooms: [], cards: [], members: [], wires: [] };
+const NONE = [] as const;
+
+/** The entries of a record of cards that the view may read. */
+const only = <T>(record: Readonly<Record<string, T>>, cards: ReadonlySet<string>) =>
+  Object.fromEntries(Object.entries(record).filter(([id]) => cards.has(id)));
+const onlyIn = <T>(map: ReadonlyMap<CardId, T>, cards: ReadonlySet<string>) =>
+  new Map([...map].filter(([id]) => cards.has(id)));
+
+/** The part of the map that these IDs name, which names nothing outside of itself. */
+export function cutGraph(graph: Graph, reads: ViewReads, viewer: MemberId): Graph {
+  const [rooms, cards, wires] = [reads.rooms, reads.cards, reads.wires].map((ids) => new Set<string>(ids));
+  const members = new Set<string>([...reads.members, viewer]);
+  const placeOf = ({ placeId }: Card) =>
+    placeId === null || placeId === PLACE_EDGE_ID || cards!.has(placeId) ? placeId : HIDDEN_PLACE_ID;
+  return buildGraph({
+    rooms: [...graph.rooms.values()].filter(({ id }) => rooms!.has(id)),
+    cards: [...graph.cards.values()].flatMap((card) =>
+      cards!.has(card.id) && rooms!.has(card.roomId)
+        ? [
+            {
+              ...card,
+              placeId: placeOf(card),
+              links: card.links.filter(({ toCardId }) => cards!.has(toCardId)),
+            },
+          ]
+        : [],
+    ),
+    members: [...graph.members.values()].flatMap((member): Member[] => {
+      if (!members.has(member.id)) return [];
+      if (member.kind === "leaf") return [member];
+      return member.kind === "set"
+        ? [{ ...member, memberIds: member.memberIds.filter((id) => members.has(id)) }]
+        : [{ ...member, leafIds: member.leafIds.filter((id) => members.has(id)) }];
+    }),
+    wires: [...graph.wires.values()].filter(
+      (wire) =>
+        wires!.has(wire.id) &&
+        members.has(wire.who) &&
+        (wire.targetKind === "card" ? cards! : rooms!).has(wire.targetId) &&
+        (wire.asks === null || !graph.members.has(wire.asks as MemberId) || members.has(wire.asks)),
+    ),
+  });
+}
+
+function cutFacts(facts: ViewFacts, reads: ViewReads): ViewFacts {
+  const graph = cutGraph(facts.graph, reads, facts.viewer);
+  const cards = new Set<string>(graph.cards.keys());
+  const wires = new Set<string>(graph.wires.keys());
+  const about = (all: readonly string[]) => all.every((id) => cards.has(id) || graph.rooms.has(id as never));
+  return {
+    ...facts,
+    graph,
+    // A "no" that the view works out from a part of the map is not final.
+    complete: false,
+    approvers: Object.fromEntries(Object.entries(facts.approvers).filter(([id]) => wires.has(id))),
+    looks: facts.looks.filter(({ cardId }) => cards.has(cardId)),
+    health: only(facts.health, cards),
+    alerts: only(facts.alerts, cards),
+    needs: Object.fromEntries(
+      Object.entries(only(facts.needs, cards)).map(([id, all]) => [
+        id,
+        all.filter((each) => cards.has(each)),
+      ]),
+    ),
+    placements: Object.fromEntries(
+      Object.entries(only(facts.placements, cards)).filter(
+        ([, { lastDeploy }]) => !lastDeploy || lastDeploy === PLACE_EDGE_ID || cards.has(lastDeploy),
+      ),
+    ),
+    releases: only(facts.releases, cards),
+    emptySites: facts.emptySites.filter((id) => cards.has(id)),
+    machines: onlyIn(facts.machines, cards),
+    activity: onlyIn(facts.activity, cards),
+    env: new Map(
+      [...onlyIn(facts.env, cards)].map(([id, { keys, ...env }]) => [
+        id,
+        {
+          ...env,
+          keys: keys.map((key) => ({
+            ...key,
+            source: key.source && cards.has(key.source.storeId) ? key.source : null,
+            candidates: key.candidates.filter((each) => cards.has(each)),
+          })),
+        },
+      ]),
+    ),
+    pages: only(facts.pages, cards),
+    moves: facts.moves.filter(({ subject, from, to }) =>
+      about([subject.kind === "card" ? subject.card.id : subject.room.id, from.id, to.id]),
+    ),
+    // Which changes are on their way can name anything, so the view sees them once they are there.
+    changes: NONE,
+  };
+}
+
+/** The state that a view gets. */
+export function useCut(
+  view: string,
+  state: ViewState,
+  { views, screen }: Pick<RoomsSnapshot, "views" | "screen">,
+): ViewState {
+  const id = viewMemberId(view);
+  const says = views && Object.hasOwn(views, id) ? views[id]! : undefined;
+  // An older kitshn says nothing of its views. One that names others and not this one gives it nothing.
+  const reads = views === undefined ? "all" : (says?.reads ?? NOTHING);
+  const { facts, rooms, cards, tiles } = state;
+  const cutPart = useMemo(() => {
+    if (reads === "all") return null;
+    const read = cutFacts(facts, reads);
+    const { graph } = read;
+    const seen = (id: string) => graph.cards.has(id as CardId) || graph.rooms.has(id as never);
+    /** A change that names a Room which the view may not read says only that it waits. */
+    const pendingOf = <T extends ViewCard["pending"]>(pending: T): T =>
+      pending && pending.toRoomId !== null && !seen(pending.toRoomId)
+        ? { ...pending, toRoomId: null, label: "A change waits" }
+        : pending;
+    const keyed = <T>(record: Readonly<Record<string, T>>) =>
+      Object.fromEntries(Object.entries(record).filter(([key]) => seen(key.replace(/^(card|room):/, ""))));
+    return {
+      facts: read,
+      seen,
+      rooms: rooms
+        .filter((room) => graph.rooms.has(room.id))
+        .map((room) => ({ ...room, pending: pendingOf(room.pending) })),
+      cards: cards
+        .filter((card) => graph.cards.has(card.id))
+        .map((card) => ({
+          ...card,
+          on: card.on && seen(card.on.cardId) ? card.on : null,
+          pending: pendingOf(card.pending),
+        })),
+      tiles: {
+        ...tiles,
+        rooms: keyed(tiles.rooms),
+        slots: keyed(tiles.slots),
+        windows: keyed(tiles.windows),
+        display: keyed(tiles.display),
+      },
+    };
+  }, [reads, facts, rooms, cards, tiles]);
+  const onScreen = (op: ScreenName) =>
+    views === undefined ||
+    (screen !== undefined &&
+      viewMay(says?.may ?? NONE, facts.graph, [
+        { ...cardTarget(screen.id), level: SCREEN_LEVELS[op], op },
+      ]) === "run");
+  const [readsPage, readsSearch] = [onScreen("screen.read"), onScreen("screen.search")];
+  if (cutPart === null && readsPage && readsSearch) return state;
+  const { seen, ...part } = cutPart ?? { seen: () => true };
+  const known = <T extends object>(of: T | null): T | null =>
+    of && Object.values(of).every((each) => typeof each !== "string" || seen(each)) ? of : null;
+  return {
+    ...state,
+    ...part,
+    found: state.found && {
+      cards: state.found.cards.filter(seen),
+      rooms: state.found.rooms.filter(seen),
+    },
+    spotlight: state.spotlight !== null && seen(state.spotlight) ? state.spotlight : null,
+    moved: state.moved && { ...state.moved, cardIds: state.moved.cardIds.filter(seen) },
+    made: state.made && seen(state.made.roomId) ? state.made : null,
+    // What somebody has open and selected is a right of its own, and so is what they typed.
+    ...(readsPage
+      ? {
+          selected: state.selected.filter(seen),
+          openCard: state.openCard !== null && seen(state.openCard) ? state.openCard : null,
+          share: state.share && known(state.share.of) ? state.share : null,
+        }
+      : { selected: NONE, openCard: null, share: null }),
+    ...(readsSearch ? {} : { searchText: null }),
+  };
+}

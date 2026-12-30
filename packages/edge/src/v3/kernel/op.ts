@@ -1737,7 +1737,7 @@ async function run(
     }
   }
   // A view passes on no more than it holds either, also by a share that its person may give.
-  if (call.op === "wire.set" || call.op === "organize.createRoomAndMove") {
+  if (caller.view && (call.op === "wire.set" || call.op === "organize.createRoomAndMove")) {
     const requirements = kernelRequirements(graph, call);
     for (const grant of call.op === "wire.set" ? [call.input] : organizeGrants(call.input))
       checkView(graph, caller, { requirements, grant }, now);

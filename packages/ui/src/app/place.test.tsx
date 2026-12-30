@@ -84,9 +84,8 @@ describe("Arrange Rooms", () => {
 
   it("moves placed Rooms only on command, and Undo brings every Room back", async () => {
     const from = source();
-    await from.saveLayout(
+    await from.saveTiles(
       {
-        ...EMPTY_LAYOUT,
         rooms: { games: { x: 3000, y: 2000, cols: 3 }, "home-lab": { x: -500, y: 40, cols: 4 } },
       },
       "screen" as CardId,
@@ -173,9 +172,8 @@ describe("Overview mode", () => {
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
     const from = source();
     // The first is so wide that a phone shows it below the zoom of the setting.
-    await from.saveLayout(
+    await from.saveTiles(
       {
-        ...EMPTY_LAYOUT,
         rooms: { games: { x: 0, y: 0, cols: 6 }, "home-lab": { x: 0, y: 2000, cols: 2 } },
       },
       "screen" as CardId,

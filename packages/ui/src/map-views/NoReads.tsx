@@ -13,7 +13,7 @@ export function readsNothing(
   member: MemberId,
 ): boolean {
   if (views === undefined || rooms.length + cards.length === 0) return false;
-  const reads = Object.hasOwn(views, member) ? views[member] : undefined;
+  const reads = Object.hasOwn(views, member) ? views[member]!.reads : undefined;
   return reads !== "all" && (reads === undefined || reads.rooms.length + reads.cards.length === 0);
 }
 

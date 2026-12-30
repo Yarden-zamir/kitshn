@@ -16,6 +16,8 @@ import {
   type PlaceLive,
   type RoomId,
   isRecord,
+  type MemberId,
+  type Room,
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { KernelReadError } from "../lib/kernel.ts";
@@ -136,6 +138,8 @@ export interface BatchOptions {
   readonly quiet?: boolean;
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
+  /** The view through which somebody does this (`CallOpOptions.view`). */
+  readonly view?: MemberId | undefined;
   /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
   readonly passkey?: boolean | undefined;
   /**
@@ -167,7 +171,7 @@ export interface BatchOptions {
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
-  { intent, passkey = false, click, sharing }: BatchOptions,
+  { intent, passkey = false, click, sharing, view }: BatchOptions,
   login: Promise<void> | null,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
@@ -187,6 +191,7 @@ async function sendCalls(
       ...(click === false && { interactive: false }),
       ...(passkey && { passkey: true }),
       ...(intent && { intent }),
+      ...(view !== undefined && { view }),
     };
     const response =
       Object.keys(options).length === 0
@@ -779,8 +784,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     return result;
   };
   /** `runCall` with the output typed by op name. */
-  const run = <K extends OpName>(name: K, input: OpInput<K>) =>
-    runCall({ name, input } as Call) as Promise<OpResult<K>>;
+  const run = <K extends OpName>(name: K, input: OpInput<K>, options?: BatchOptions) =>
+    runCall({ name, input } as Call, options) as Promise<OpResult<K>>;
 
   const undoLast = () => {
     const changeId = undo.at(-1);
@@ -862,8 +867,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       runBatch: trackedBatch,
       // A flow inside a flow is part of it: the outer action already draws it.
       trackAction: (_steps, inner) => inner(tracked),
-      run: async <K extends OpName>(name: K, input: OpInput<K>) => {
-        const [result] = await trackedBatch([{ name, input } as Call]);
+      run: async <K extends OpName>(name: K, input: OpInput<K>, options?: BatchOptions) => {
+        const [result] = await trackedBatch([{ name, input } as Call], options);
         if (result === undefined) throw new Error(`trackAction: no result for ${name}`);
         return result as OpResult<K>;
       },
@@ -917,6 +922,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
 /** What a move sends besides its cards. `onLanded`: runs in the render that shows the landed moves. */
 export interface MoveOptions extends Omit<BatchOptions, "onCommit"> {
+  /** Folders that stay when they are empty, because the view that moves their cards may not delete them. */
+  readonly keeps?: ((folder: Room) => boolean) | undefined;
   readonly onLanded?: (() => void) | undefined;
 }
 
@@ -929,7 +936,11 @@ export type TrackAction = <T>(
 
 export interface RoomsStore {
   readonly access?: RoomsSource["access"];
-  readonly run: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
+  readonly run: <K extends OpName>(
+    name: K,
+    input: OpInput<K>,
+    options?: BatchOptions,
+  ) => Promise<OpResult<K>>;
   /**
    * The snapshot that the store draws, for a part of the card panel that reads live state (machines, card issues).
    * Optional: a test or a narrow caller may hand a store without it, and the part then shows no live state.
@@ -956,14 +967,14 @@ export async function moveCards(
   graph: Graph,
   cards: readonly Card[],
   toRoomId: RoomId,
-  { onLanded, ...options }: MoveOptions = {},
+  { onLanded, keeps, ...options }: MoveOptions = {},
 ): Promise<{
   readonly ok: boolean;
   /** The move did not happen yet: somebody has to say yes first. */
   readonly waits?: boolean;
   readonly dismantled: readonly RoomId[];
 }> {
-  const folders = emptiedFolders(graph, cards, toRoomId);
+  const folders = emptiedFolders(graph, cards, toRoomId).filter((folder) => !keeps?.(folder));
   const moves = moveCalls(cards, toRoomId);
   // Limit: a refused `room.delete` also stops the deletes after it. Revisit when a move can succeed where a delete fails.
   const deletes: readonly Call[] = folders.map((folder) => ({

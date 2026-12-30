@@ -132,6 +132,18 @@ export const patchSeen = (patch: ViewTilesPatch, sees: (target: Target) => boole
     }),
   );
 
+/** The part of a patch that names what somebody sees. null: nothing is left. */
+export function patchOf(patch: ViewTilesPatch, sees: (target: Target) => boolean): ViewTilesPatch | null {
+  const parts = PARTS.flatMap((part) => {
+    const kept = Object.entries(patch[part] ?? {}).filter(([key]) => {
+      const target = targetOf(part, key);
+      return target !== null && sees(target);
+    });
+    return kept.length === 0 ? [] : [[part, Object.fromEntries(kept)] as const];
+  });
+  return parts.length === 0 ? null : (Object.fromEntries(parts) as ViewTilesPatch);
+}
+
 /** The places of what somebody sees. */
 export const tilesSeen = (tiles: ViewTiles, sees: (target: Target) => boolean): ViewTiles => ({
   version: 1,

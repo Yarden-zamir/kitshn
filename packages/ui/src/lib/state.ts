@@ -18,6 +18,8 @@ import {
   type CardIssue,
   type Member,
   type MemberId,
+  type ViewRight,
+  type WireId,
   type PauseMode,
   type PlaceLive,
   type Room,
@@ -53,10 +55,8 @@ export interface KernelState {
   readonly uiLayout: Readonly<Record<string, unknown>>;
   /** The Screens, the first one first, and the key of their tiles in `uiLayout`. */
   readonly screens?: readonly { readonly id: CardId; readonly tiles: string; readonly arranges: boolean }[];
-  /** What each view may read, by its Member. `all`: whatever is here. */
-  readonly views?: Readonly<
-    Record<string, "all" | { readonly rooms: readonly RoomId[]; readonly cards: readonly CardId[] }>
-  >;
+  /** What each view may do here, by its Member. */
+  readonly views?: Readonly<Record<string, ViewSays>>;
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
@@ -142,6 +142,28 @@ const isLiveMachines = (value: unknown) => isRecord(value) && Object.values(valu
  * Checks the frame of `GET /api/state`. Limit: the fields of each Room, card, Member and Wire are not checked one by
  * one; `buildGraph` checks their references. Revisit when the kernel shares a client-safe schema of `V3State`.
  */
+/** What a view may read of this state. */
+export interface ViewReads {
+  readonly rooms: readonly RoomId[];
+  readonly cards: readonly CardId[];
+  readonly members: readonly MemberId[];
+  readonly wires: readonly WireId[];
+}
+export interface ViewSays {
+  /** Its name in Who. */
+  readonly name: string;
+  /** `all`: whatever is here. */
+  readonly reads: ViewReads | "all";
+  readonly may: readonly ViewRight[];
+}
+const isViewSays = (value: unknown): boolean =>
+  isRecord(value) &&
+  typeof value.name === "string" &&
+  Array.isArray(value.may) &&
+  (value.reads === "all" ||
+    (isRecord(value.reads) &&
+      [value.reads.rooms, value.reads.cards, value.reads.members, value.reads.wires].every(Array.isArray)));
+
 export function decodeState(body: unknown): KernelState {
   const where = "/api/state";
   if (!isRecord(body)) throw new Error(`${where}: the answer is not an object`);
@@ -160,16 +182,7 @@ export function decodeState(body: unknown): KernelState {
     )
   )
     throw new Error(`${where}: invalid Screens`);
-  if (
-    body.views !== undefined &&
-    !(
-      isRecord(body.views) &&
-      Object.values(body.views).every(
-        (each) =>
-          each === "all" || (isRecord(each) && Array.isArray(each.rooms) && Array.isArray(each.cards)),
-      )
-    )
-  )
+  if (body.views !== undefined && !(isRecord(body.views) && Object.values(body.views).every(isViewSays)))
     throw new Error(`${where}: invalid views`);
   if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
     throw new Error(`${where}: pauseMode is not a pause mode`);

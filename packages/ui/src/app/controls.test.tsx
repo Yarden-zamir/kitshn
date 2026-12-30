@@ -8,6 +8,7 @@ import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { callOp, resetPasskeySession, SESSION_EXPIRED } from "../lib/op.ts";
 import { App } from "./App.tsx";
+import { BY_MAP } from "../map-views/view-fixture.ts";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
@@ -81,7 +82,7 @@ describe("New Room and Room controls", () => {
     const input = screen.getByRole("textbox", { name: "Rename Games" });
     await userEvent.clear(input);
     await userEvent.type(input, "Play{Enter}");
-    expect(call).toHaveBeenCalledWith("room.rename", { roomId: "games", name: "Play" });
+    expect(call).toHaveBeenCalledWith("room.rename", { roomId: "games", name: "Play" }, BY_MAP);
     expect(await room("Play")).toBeTruthy();
   });
 });
@@ -418,7 +419,7 @@ describe("deletes", () => {
     await room("Games");
     fireEvent.contextMenu(tile(/^minecraft/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
-    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "minecraft" });
+    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "minecraft" }, BY_MAP);
     await waitFor(() => expect(screen.queryByRole("button", { name: /^minecraft/ })).toBeNull());
     expect(await screen.findByText("Deleted minecraft.")).toBeTruthy();
   });
@@ -447,7 +448,11 @@ describe("deletes", () => {
     await waitFor(() => expect(undo.disabled).toBe(false));
     await userEvent.click(screen.getByRole("button", { name: "Room Garden actions" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete room" }));
-    expect(call).toHaveBeenCalledWith("room.delete", { roomId: expect.any(String) }, { passkey: true });
+    expect(call).toHaveBeenCalledWith(
+      "room.delete",
+      { roomId: expect.any(String) },
+      { passkey: true, ...BY_MAP },
+    );
     await waitFor(() => expect(screen.queryByRole("region", { name: "Room Garden" })).toBeNull());
   });
 });
@@ -631,7 +636,7 @@ describe("card menu", () => {
     await userEvent.click(within(move).getByRole("button", { name: /^Games/ }));
     // Games asks dana: an empty Why sends the move with no intent.
     await userEvent.click(within(await dialog("Ask dana")).getByRole("button", { name: "Send request" }));
-    expect(call).toHaveBeenCalledWith("card.move", { cardId: "riffle", toRoomId: "games" });
+    expect(call).toHaveBeenCalledWith("card.move", { cardId: "riffle", toRoomId: "games" }, BY_MAP);
     // The move waits for dana as a pending Ask: its ghost shows in Games and the card stays.
     expect(await screen.findByRole("button", { name: /^riffle waits to move into Games/ })).toBeTruthy();
 
@@ -817,7 +822,7 @@ describe("topbar + menu", () => {
     await userEvent.type(nameField, "dir/");
     expect(submit.disabled).toBe(true);
 
-    expect(call).not.toHaveBeenCalledWith("card.create", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.create");
   });
 });
 

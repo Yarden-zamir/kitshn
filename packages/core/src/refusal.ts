@@ -324,6 +324,13 @@ const REASONS = {
     message: `Through "${view}", this needs a passkey login from the last ten minutes.`,
     next: "Sign in with your passkey, then try again.",
   })),
+  // The page has no way to check these for what stays on it, such as a panel that somebody opens.
+  "view-asks-on-page": own<{ readonly view: string; readonly for: "passkey" | "approval" }>(
+    ({ view, for: what }) => ({
+      message: `Only with ${what === "passkey" ? "a passkey" : "an approval"} may "${view}" do this, and the page cannot ask for one here.`,
+      next: "Somebody with control can share the Screen with the view without it.",
+    }),
+  ),
   "view-gone": says("This view is not here any more, so nothing changed.", "Reload the page."),
   "view-asks-too": own<{ readonly view: string }>(({ view }) => ({
     message: `Both you and "${view}" need an approval for this, and kitshn cannot ask for two at once.`,
@@ -335,11 +342,11 @@ const REASONS = {
     "Leave the rest out. For a passkey, allow the one at Cloudflare and choose ten minutes or more.",
   ),
   "only-view-can": own<{ readonly view: string }>(({ view }) => ({
-    message: `"${view}" may do this, but you may not.`,
+    message: `You may not do this, but "${view}" may.`,
     next: "Ask somebody with control for it.",
   })),
   "neither-can": own<{ readonly view: string }>(({ view }) => ({
-    message: `"${view}" may not do this.`,
+    message: `This needs a share that "${view}" does not have.`,
     next: "Ask somebody with control for it.",
   })),
   "no-access": says("You don't have the access that this needs.", "Ask somebody with control for it."),

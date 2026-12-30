@@ -275,6 +275,7 @@ async function op(
   return { status: response.status, body: (await response.json()) as OpAnswer };
 }
 
+const TILES = { rooms: { team: { x: 1, y: 2, cols: 4 } } };
 const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
 const screenOf = (object: string) =>
@@ -4616,13 +4617,13 @@ describe("Cloudflare reconciler", () => {
 
     const layout = await request(object, "ana", "/api/layout", {
       method: "PUT",
-      body: JSON.stringify({ screen: await screenOf(object), body: { team: { x: 1, y: 2 } } }),
+      body: JSON.stringify({ screen: await screenOf(object), tiles: TILES }),
     });
     expect(layout.status).toBe(200);
     expect(await alarmAt(object)).toBe(await maintenanceAlarm(object));
     expect(await cfTake(object)).toEqual([]);
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
-    expect(state.uiLayout).toEqual({ map: { team: { x: 1, y: 2 } } });
+    expect(state.uiLayout).toEqual({ map: { version: 1, slots: {}, windows: {}, display: {}, ...TILES } });
     expect(
       (await request(object, "ana", "/api/layout", { method: "PUT", body: JSON.stringify({ screen: "" }) }))
         .status,
@@ -5301,7 +5302,7 @@ describe("admin and the Private room", () => {
     const object = await seed();
     const screen = await screenOf(object);
     const put = async (who: Who, on: string) => {
-      const body = JSON.stringify({ screen: on, body: {} });
+      const body = JSON.stringify({ screen: on, tiles: {} });
       const response = await request(object, who, "/api/layout", { method: "PUT", body });
       return { status: response.status, text: await response.text() };
     };

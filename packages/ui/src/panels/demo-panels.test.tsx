@@ -128,7 +128,7 @@ describe("History", () => {
       within(panel).getByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
     );
     expect(await within(panel).findByText("Who gains and loses access if you undo it")).toBeTruthy();
-    expect(call).not.toHaveBeenCalledWith("change.undo", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("change.undo");
     await userEvent.click(within(panel).getByRole("button", { name: "Confirm Undo" }));
     expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
     // Undo removes a Wire. The replaced panel must drop reads made under the previous grants.

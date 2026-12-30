@@ -9,6 +9,7 @@ import {
   type ViewAsk,
   type ViewCard,
   type ViewMenuEntry,
+  type ViewSubject,
 } from "@kitshn/core/client";
 import type { MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, gateSentence } from "../rooms/ActionGate.tsx";
@@ -28,37 +29,44 @@ export interface MenuFacts {
   readonly history: boolean;
   readonly icons: boolean;
   readonly ask: (request: ViewAsk) => void;
+  /** Why the view that opened the menu may not do this, or null (`viewRefusalOf`). */
+  readonly stops: (request: ViewAsk) => string | null;
   readonly copy: (text: string) => void;
 }
 
-const shareItem = (
-  { shares, ask }: MenuFacts,
-  of: Extract<ViewAsk, { ask: "open-history" }>["of"],
-): MenuItem => ({
-  id: "access",
-  label: shares ? "Share" : "Access Matrix",
-  onSelect: () => ask({ ask: "share", of }),
-});
-const historyItem = (
-  { history, ask }: MenuFacts,
-  of: Extract<ViewAsk, { ask: "open-history" }>["of"],
-): MenuItem[] =>
-  history ? [{ id: "history", label: "View history", onSelect: () => ask({ ask: "open-history", of }) }] : [];
+/**
+ * An entry that asks for something. It looks off, with the reason, where the view may not do it. `then`: what the person
+ * goes on to there, which the view may not do either.
+ */
+function entry(
+  { ask, stops }: MenuFacts,
+  item: Omit<MenuItem, "onSelect">,
+  request: ViewAsk,
+  then: ViewAsk = request,
+): MenuItem {
+  const why = item.disabled === true ? null : (stops(request) ?? stops(then));
+  return { ...item, ...(why === null ? {} : { disabled: true, hint: why }), onSelect: () => ask(request) };
+}
+
+const shareItem = (facts: MenuFacts, of: ViewSubject): MenuItem =>
+  entry(facts, { id: "access", label: facts.shares ? "Share" : "Access Matrix" }, { ask: "share", of });
+const historyItem = (facts: MenuFacts, of: ViewSubject): MenuItem[] =>
+  facts.history ? [entry(facts, { id: "history", label: "View history" }, { ask: "open-history", of })] : [];
 
 export function cardItems(facts: MenuFacts, card: Card): MenuItem[] {
-  const { graph, snapshot, now, ask, copy } = facts;
+  const { graph, snapshot, now, copy } = facts;
   const { id: cardId } = card;
   const address = checksAddress(snapshot.siteReleases[cardId]) ? null : cardFace(card).address;
   const edit = { op: "card.set_data", input: { cardId } } as const;
   return [
-    { id: "open", label: "Open", onSelect: () => ask({ ask: "open-card", cardId }) },
+    entry(facts, { id: "open", label: "Open" }, { ask: "open-card", cardId }),
     // The card panel holds the name and notes (`CardAbout`).
-    { id: "rename", label: "Rename or edit notes", onSelect: () => ask({ ask: "open-card", cardId }) },
+    entry(facts, { id: "rename", label: "Rename or edit notes" }, { ask: "open-card", cardId }),
     ...(facts.icons && kernelGate(graph, snapshot.viewer, edit, now, gateOptionsOf(snapshot)).kind !== "deny"
-      ? [{ id: "icon", label: "Change icon…", onSelect: () => ask({ ask: "open-icons", cardId }) }]
+      ? [entry(facts, { id: "icon", label: "Change icon…" }, { ask: "open-icons", cardId })]
       : []),
     shareItem(facts, { cardId }),
-    { id: "move", label: "Move to…", onSelect: () => ask({ ask: "choose-room", cardIds: [cardId] }) },
+    entry(facts, { id: "move", label: "Move to…" }, { ask: "choose-room", cardIds: [cardId] }),
     ...historyItem(facts, { cardId }),
     { id: "copy-id", label: "Copy card ID", onSelect: () => copy(cardId) },
     {
@@ -69,40 +77,30 @@ export function cardItems(facts: MenuFacts, card: Card): MenuItem[] {
         if (address !== null) copy(addressUrl(address) ?? address);
       },
     },
-    {
-      id: "delete",
-      label: "Delete card",
-      danger: true,
-      ...cardDeleteBlock(graph, card),
-      onSelect: () => ask({ ask: "delete-card", cardId }),
-    },
+    entry(
+      facts,
+      { id: "delete", label: "Delete card", danger: true, ...cardDeleteBlock(graph, card) },
+      { ask: "delete-card", cardId },
+    ),
   ];
 }
 
 /** The `main` of a card, for a view that shows it. */
-export const mainItems = ({ ask }: MenuFacts, cardId: CardId, main: ViewCard["main"]): MenuItem[] =>
+export const mainItems = (facts: MenuFacts, cardId: CardId, main: ViewCard["main"]): MenuItem[] =>
   main === null
     ? []
     : [
         main.kind === "visit"
-          ? { id: "main", label: "Visit", onSelect: () => ask({ ask: "visit", cardId }) }
-          : { id: "main", label: main.title, onSelect: () => ask({ ask: "run-action", cardId }) },
+          ? entry(facts, { id: "main", label: "Visit" }, { ask: "visit", cardId })
+          : entry(facts, { id: "main", label: main.title }, { ask: "run-action", cardId }),
       ];
 
 /** Several cards at once. `card`: the one that somebody pressed. */
-export function pickedItems({ ask }: MenuFacts, cardIds: readonly CardId[], card: Card): MenuItem[] {
+export function pickedItems(facts: MenuFacts, cardIds: readonly CardId[], card: Card): MenuItem[] {
   return [
-    {
-      id: "move",
-      label: `Move ${cardIds.length} cards to…`,
-      onSelect: () => ask({ ask: "choose-room", cardIds }),
-    },
-    {
-      id: "one",
-      label: `Open ${cardFace(card).title}`,
-      onSelect: () => ask({ ask: "open-card", cardId: card.id }),
-    },
-    { id: "clear", label: "Clear the selection", onSelect: () => ask({ ask: "select", cardIds: [] }) },
+    entry(facts, { id: "move", label: `Move ${cardIds.length} cards to…` }, { ask: "choose-room", cardIds }),
+    entry(facts, { id: "one", label: `Open ${cardFace(card).title}` }, { ask: "open-card", cardId: card.id }),
+    entry(facts, { id: "clear", label: "Clear the selection" }, { ask: "select", cardIds: [] }),
   ];
 }
 
@@ -110,10 +108,11 @@ const isFilled = (graph: Graph, room: Room) =>
   [...graph.cards.values()].some((card) => card.roomId === room.id) ||
   [...graph.rooms.values()].some((each) => each.parentRoomId === room.id);
 
-function deleteItem({ graph, ask }: MenuFacts, room: Room, label: string): MenuItem {
+function deleteItem(facts: MenuFacts, room: Room, label: string): MenuItem {
+  const { graph } = facts;
   const isPrivate = room.id === PRIVATE_ROOM_ID;
   const stays = isPrivate || isFilled(graph, room);
-  return {
+  const item = {
     id: "delete",
     label,
     danger: true,
@@ -121,50 +120,52 @@ function deleteItem({ graph, ask }: MenuFacts, room: Room, label: string): MenuI
     ...(stays
       ? { hint: isPrivate ? "The Private room stays." : "Move its cards and folders out first." }
       : {}),
-    onSelect: () => ask({ ask: "delete-room", roomId: room.id }),
   };
+  return entry(facts, item, { ask: "delete-room", roomId: room.id });
 }
+
+const renameItem = (facts: MenuFacts, { id: roomId, name }: Room, nameHere: boolean) =>
+  entry(
+    facts,
+    { id: "rename", label: "Rename" },
+    { ask: "edit-name", of: { roomId }, here: nameHere },
+    { ask: "rename-room", roomId, name },
+  );
 
 /** The entries of a top-level Room. `nameHere`: the view draws the field for the name. */
 export function roomItems(facts: MenuFacts, room: Room, nameHere: boolean): MenuItem[] {
-  const { ask, copy } = facts;
+  const { copy } = facts;
   const { id: roomId } = room;
   // The kernel never wires or renames Private.
   const isPrivate = roomId === PRIVATE_ROOM_ID;
   const of = { roomId };
   return [
     ...(!isPrivate || facts.shares ? [shareItem(facts, of)] : []),
-    ...(isPrivate
-      ? []
-      : [
-          {
-            id: "rename",
-            label: "Rename",
-            onSelect: () => ask({ ask: "edit-name", of, here: nameHere }),
-          },
-        ]),
+    ...(isPrivate ? [] : [renameItem(facts, room, nameHere)]),
     ...historyItem(facts, of),
     { id: "copy-id", label: "Copy Room ID", onSelect: () => copy(roomId) },
-    { id: "folder", label: "New folder", onSelect: () => ask({ ask: "new-folder", roomId }) },
+    entry(facts, { id: "folder", label: "New folder" }, { ask: "new-folder", roomId }),
     deleteItem(facts, room, "Delete room"),
   ];
 }
 
 /** The Rooms that a Folder can move into, with the gate of each move under its name. */
-export const folderMoveItems = ({ graph, snapshot, now, ask }: MenuFacts, folder: Room): MenuItem[] =>
-  topRooms(graph)
+export const folderMoveItems = (facts: MenuFacts, folder: Room): MenuItem[] => {
+  const { graph, snapshot, now } = facts;
+  return topRooms(graph)
     .filter((room) => room.id !== PRIVATE_ROOM_ID && room.id !== folder.parentRoomId)
     .map((room) => {
       const call = { op: "room.move", input: { roomId: folder.id, toParentRoomId: room.id } } as const;
       const gate = kernelGate(graph, snapshot.viewer, call, now, gateOptionsOf(snapshot));
-      return {
+      const item = {
         id: `move-${room.id}`,
         label: gate.kind === "allow" ? room.name : `${room.name} ${GATE_GLYPH[gate.kind]}`,
         disabled: gate.kind === "deny",
         ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
-        onSelect: () => ask({ ask: "move-room", roomId: folder.id, toRoomId: room.id }),
       };
+      return entry(facts, item, { ask: "move-room", roomId: folder.id, toRoomId: room.id });
     });
+};
 
 /** The entries of a Folder. `onMove` opens the list of Rooms in place of the menu. */
 export function folderItems(
@@ -173,20 +174,16 @@ export function folderItems(
   nameHere: boolean,
   onMove: () => void,
 ): MenuItem[] {
-  const { ask, copy } = facts;
+  const { copy } = facts;
   const { id: roomId } = folder;
   const of = { roomId };
   return [
     shareItem(facts, of),
-    { id: "rename", label: "Rename", onSelect: () => ask({ ask: "edit-name", of, here: nameHere }) },
+    renameItem(facts, folder, nameHere),
     ...historyItem(facts, of),
     { id: "copy-id", label: "Copy Folder ID", onSelect: () => copy(roomId) },
     { id: "move", label: "Move to…", onSelect: onMove },
-    {
-      id: "room",
-      label: "Turn into Room",
-      onSelect: () => ask({ ask: "turn-into-room", folderId: roomId }),
-    },
+    entry(facts, { id: "room", label: "Turn into Room" }, { ask: "turn-into-room", folderId: roomId }),
     deleteItem(facts, folder, "Delete folder"),
   ];
 }

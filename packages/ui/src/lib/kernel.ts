@@ -127,7 +127,7 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
   return response.json();
 }
 
-export const getJson = (path: string) => readJson(path);
+export const getJson = (path: string, init?: Pick<RequestInit, "headers">) => readJson(path, init);
 
 const isRequirement = (value: unknown): value is Requirement =>
   isRecord(value) &&

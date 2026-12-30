@@ -7,6 +7,7 @@ import {
   type Card,
   type Graph,
   type GraphInput,
+  type MemberId,
   type OpName,
   type OpResult,
   type Organization,
@@ -51,6 +52,7 @@ export async function organize(
     onCommit?: (roomId: RoomId) => void;
     onAnswer?: (result: OpResult<OpName> | undefined) => void;
     intent?: string | undefined;
+    view?: MemberId | undefined;
   } = {},
 ): Promise<RoomId | null> {
   if (options.gate?.kind === "deny") {
@@ -62,6 +64,7 @@ export async function organize(
     {
       click: true,
       intent: options.intent,
+      view: options.view,
       passkey: options.gate === undefined ? undefined : options.gate.kind === "passkey",
       folderSlot: options.slot,
       onCommit: ([done]) => {

@@ -2848,7 +2848,10 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     expect((await op("owner", "card.move", { cardId, toRoomId: "dev" })).status).toBe(200);
     const { screens } = (await (await send("owner", "/api/state")).json()) as V3State;
     const layout = (who: Who) =>
-      send(who, "/api/layout", { method: "PUT", body: JSON.stringify({ screen: screens[0]!.id, body: {} }) });
+      send(who, "/api/layout", {
+        method: "PUT",
+        body: JSON.stringify({ screen: screens[0]!.id, tiles: {} }),
+      });
     expect((await layout("partner")).status).toBe(403);
     expect((await layout("owner")).status).toBe(200);
   });

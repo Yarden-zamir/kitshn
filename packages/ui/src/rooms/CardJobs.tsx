@@ -350,8 +350,15 @@ function runInterruption(error: unknown): Outcome {
   return UNCONFIRMED;
 }
 
-export function selectAction(card: Card, viewer: MemberId, name: string, imported?: DoDraft) {
-  return { cardId: card.id, version: card.capabilities.actions?.version, viewer, name, imported };
+/** `view`: the view that asked for it (`access/view`). */
+export function selectAction(
+  card: Card,
+  viewer: MemberId,
+  name: string,
+  imported?: DoDraft,
+  view?: MemberId,
+) {
+  return { cardId: card.id, version: card.capabilities.actions?.version, viewer, name, imported, view };
 }
 export type ActionSelection = ReturnType<typeof selectAction>;
 

@@ -162,9 +162,9 @@ describe("access/view: the smaller of two", () => {
       passkeyHelps: false,
     });
     for (const [lacks, says] of [
-      ["person", '"View: Map" may do this, but you may not.'],
+      ["person", 'You may not do this, but "View: Map" may.'],
       ["view", 'You may do this, but "View: Map" may not.'],
-      ["both", '"View: Map" may not do this.'],
+      ["both", 'This needs a share that "View: Map" does not have.'],
     ] as const)
       expect(refusalSentence(viewRefusal({ lacks, passkeyHelps: false }, "View: Map"))).toContain(says);
   });

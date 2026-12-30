@@ -16,9 +16,13 @@ import {
   type JobId,
   type ChangeId,
   type Graph,
+  type GraphInput,
   type KernelCall,
   type MemberId,
   type RoomId,
+  type ViewTilesPatch,
+  patchOf,
+  targetKey,
   hostsOf,
   importDoDraft,
   PLACE_EDGE_ID,
@@ -37,6 +41,7 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -616,15 +621,30 @@ export function App({
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
-  // Whoever does not read the whole map gets no tiles, and would save a part of them over the others. They arrange the map
-  // in this tab only, and so does everybody without `screen.arrange`.
-  const { admin: readsAll, screen } = store.snapshot ?? {};
-  const saveTo = readsAll === true && screen?.arranges === true ? screen.id : null;
-  const saveLayout = useMemo(
-    () => (saveTo === null ? null : (tiles: Layout) => source.saveLayout(tiles, saveTo)),
+  // Somebody without `screen.arrange` places the tiles in this tab only.
+  const { screen } = store.snapshot ?? {};
+  const saveTo = screen?.arranges === true ? screen.id : null;
+  /** The map of the last render: a place of what is gone since stays here, because kitshn takes no change of it. */
+  const seenNow = useRef<GraphInput | null>(null);
+  useInsertionEffect(() => {
+    seenNow.current = store.snapshot?.graph ?? null;
+  });
+  const saveTiles = useMemo(
+    () =>
+      saveTo === null
+        ? null
+        : async (tiles: ViewTilesPatch, view: MemberId | undefined) => {
+            const seen = seenNow.current;
+            const here = new Set<string>([
+              ...(seen?.rooms ?? []).map(({ id }) => `room:${id}`),
+              ...(seen?.cards ?? []).map(({ id }) => `card:${id}`),
+            ]);
+            const known = patchOf(tiles, (target) => here.has(targetKey(target)));
+            if (known !== null) await source.saveTiles(known, saveTo, view);
+          },
     [source, saveTo],
   );
-  const [layout, setLayout] = useSyncedLayout(store.snapshot?.layout ?? null, saveLayout, store.setNotice);
+  const [layout, setLayout] = useSyncedLayout(store.snapshot?.layout ?? null, saveTiles, store.setNotice);
 
   /** The last Arrange, while its Undo is still possible: until somebody moves a Room. */
   const [lastArrange, setLastArrange] = useState<Arranged | null>(null);
@@ -1627,8 +1647,8 @@ export function App({
                 openCard={openCard}
                 onOpenCard={openCardPanel}
                 onChangeIcon={setIconTarget}
-                onRunAction={(card, action) =>
-                  setActionSelection(selectAction(card, snapshot.viewer as MemberId, action))
+                onRunAction={(card, action, view) =>
+                  setActionSelection(selectAction(card, snapshot.viewer as MemberId, action, undefined, view))
                 }
                 removedApps={removedApps}
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
@@ -2179,7 +2199,9 @@ export function App({
             viewer={snapshot?.viewer}
             now={now}
             gateOptions={{ complete: snapshot?.admin === true, pauseMode }}
-            run={source.runAction}
+            run={(cardId, action, params, opts) =>
+              source.runAction(cardId, action, params, { ...opts, view: actionSelection.view })
+            }
             onClose={() => setActionSelection(null)}
             onActivity={() => {
               setActionSelection(null);

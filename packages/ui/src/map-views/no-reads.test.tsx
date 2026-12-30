@@ -2,6 +2,7 @@ import { buildGraph, firstViewWire, viewMemberId, type MemberId } from "@kitshn/
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import type { ViewReads } from "../lib/state.ts";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { NoReads, readsNothing } from "./NoReads.tsx";
@@ -9,7 +10,9 @@ import { NoReads, readsNothing } from "./NoReads.tsx";
 const MAP = viewMemberId("map");
 const NOW = Date.now();
 const base = await demoRoomsSource().load();
-const nothing = { [MAP]: { rooms: [], cards: [] } };
+const says = (reads: ViewReads | "all") => ({ [MAP]: { name: "View: Map", reads, may: [] } });
+const none: ViewReads = { rooms: [], cards: [], members: [], wires: [] };
+const nothing = says(none);
 
 function show(more: Partial<RoomsSnapshot> = {}) {
   const snapshot = { ...base, graph: demoGraph(NOW), views: nothing, ...more };
@@ -33,10 +36,8 @@ describe("a view that may read nothing", () => {
     expect(readsNothing({ graph, views: nothing }, MAP)).toBe(true);
     // Its Member is gone: an older kitshn could delete it.
     expect(readsNothing({ graph, views: {} }, MAP)).toBe(true);
-    expect(readsNothing({ graph, views: { [MAP]: "all" } }, MAP)).toBe(false);
-    expect(readsNothing({ graph, views: { [MAP]: { rooms: [], cards: [graph.cards[0]!.id] } } }, MAP)).toBe(
-      false,
-    );
+    expect(readsNothing({ graph, views: says("all") }, MAP)).toBe(false);
+    expect(readsNothing({ graph, views: says({ ...none, cards: [graph.cards[0]!.id] }) }, MAP)).toBe(false);
     // A kitshn that does not say it, and a person who sees nothing either.
     expect(readsNothing({ graph, views: undefined }, MAP)).toBe(false);
     expect(readsNothing({ graph: { ...graph, rooms: [], cards: [] }, views: nothing }, MAP)).toBe(false);
