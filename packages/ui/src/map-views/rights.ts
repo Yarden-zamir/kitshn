@@ -249,9 +249,12 @@ export function mayAsk(rights: Rights): readonly ViewAsk["ask"][] {
   return [...known.filter((ask) => VIEW_REQUESTS[ask].every(may)), "call"];
 }
 
-/** Whether the view may start this operation on a card or a Room, perhaps after a question. */
-export const viewMayRun = (op: string, on: Target, rights: Rights): boolean =>
-  (saysOf(rights, [{ ...on, level: "control", op }])?.may ?? "run") !== "no";
+/**
+ * Whether the share of the view leaves this to the person alone, so a dialog of kitshn is enough. Not where it asks a Member
+ * or needs a passkey: the dialog does neither.
+ */
+export const leavesToPerson = (op: string, on: Target, rights: Rights): boolean =>
+  ["run", "page"].includes(saysOf(rights, [{ ...on, level: "control", op }])?.may ?? "run");
 
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
 export const refusalOf = (request: ViewAsk, rights: Rights): string | null =>

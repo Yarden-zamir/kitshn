@@ -151,7 +151,10 @@ async function page(
     readonly reads?: ViewReads | "all";
     readonly from?: (snapshot: RoomsSnapshot) => RoomsSnapshot;
   } & Partial<
-    Pick<ComponentProps<typeof ViewFrame>, "asksToAnswer" | "myAsks" | "actions" | "issues" | "activity">
+    Pick<
+      ComponentProps<typeof ViewFrame>,
+      "asksToAnswer" | "myAsks" | "actions" | "issues" | "activity" | "apps"
+    >
   > = {},
 ) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
@@ -495,6 +498,30 @@ describe("a right that goes away while something is open", () => {
     expect(await both([FULL])).toBeTruthy();
     // A list of names holds no removal.
     expect(await both([without("card.move")])).toBeNull();
+    // The dialog is a question to the person at the page. It asks no Member and proves no passkey for the view.
+    expect(await both([{ ...FULL, asks: "page" }])).toBeTruthy();
+    expect(await both([{ ...FULL, asks: true }])).toBeNull();
+    expect(await both([{ ...FULL, needsPasskey: true }])).toBeNull();
+  });
+
+  it("asks nobody again for the card once its app is gone", async () => {
+    const remove = vi.fn(async () => ({ ok: true, data: {} }));
+    const apps = {
+      cardStays: async () => null,
+      remove,
+      teardown: remove,
+      removeService: remove,
+      removeSite: remove,
+    };
+    const { start, call } = await page([{ ...FULL, asks: "page" }], { apps: apps as never });
+    const press = async (name: RegExp) =>
+      act(async () => void fireEvent.click(await screen.findByRole("button", { name })));
+    const views = () =>
+      call.mock.calls.flatMap(([name, , opts]) => (name === "card.delete" ? [opts?.view ?? null] : []));
+    await start({ ask: "delete-card", cardId: RIFFLE });
+    await press(/^Remove app and delete card/);
+    await waitFor(() => expect(views()).toEqual([null]));
+    expect(remove).toHaveBeenCalledOnce();
   });
 
   it("fails the delete in the warning before it", async () => {

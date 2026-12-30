@@ -132,7 +132,7 @@ import {
   targetOf,
   viewMayPart,
   viewRefusesOnly,
-  viewMayRun,
+  leavesToPerson,
   viewRefusalOf,
   type Rights,
   GONE,
@@ -708,7 +708,9 @@ export function ViewFrame({
     setDeleting(null);
   };
   const deleteCard = async (card: Card, removed = false): Promise<Answer> => {
-    const deleted = await store.run("card.delete", { cardId: card.id }, { view: by });
+    // Its person said yes to both in the dialog. A second question could keep a card whose app is gone.
+    const asked = removed && leavesToPerson("card.delete", cardTarget(card.id), rights);
+    const deleted = await store.run("card.delete", { cardId: card.id }, asked ? {} : { view: by });
     const { title } = cardFace(card);
     if (deleted.ok)
       store.setNotice(
@@ -1261,10 +1263,12 @@ export function ViewFrame({
           app={appKindOf(deletingCard)}
           machine={deletingPlace ? cardFace(deletingPlace).title : "its machine"}
           source={facts.apps}
-          // This dialog of kitshn is the question, so a share of the view that asks first is enough.
+          // This dialog asks the person at the page and nobody else, so both steps have to be theirs alone.
           mayRemove={
             mayRemoveWithCard(graph, snapshot.viewer, deletingCard, now, gateOptionsOf(snapshot)) &&
-            viewMayRun(leftOnMachine(deletingCard)!.remove, cardTarget(deletingCard.id), rights)
+            [leftOnMachine(deletingCard)!.remove, "card.delete"].every((op) =>
+              leavesToPerson(op, cardTarget(deletingCard.id), rights),
+            )
           }
           onOpenCard={() => {
             endDeleting("refused");
