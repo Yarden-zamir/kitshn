@@ -197,7 +197,7 @@ export async function address(
       }
       if (/\bneeds\b.*\bcard:zone-/.test(message))
         return fail(
-          `You have no right to use names of the domain of ${host}, so nobody was asked. An owner of this kitshn can give you Use on the Card of that domain. A new page with kitshn publish --name <name> can still ask for its address.`,
+          `You have no right to use names of the domain of ${host}, so nobody was asked. An owner of this kitshn can give you Use on the Card of that domain.`,
         );
       return dataOf(client, OP, answer) as never;
     }

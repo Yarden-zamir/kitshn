@@ -140,6 +140,7 @@ function renderOps(props: Partial<CardOpsProps> = {}) {
     jobs: fakeJobs(),
     runAction: vi.fn<RunAction>(async () => ({ ok: true, data: { kind: "started", jobId: "run-1" } })),
     actionSchedules: vi.fn<ActionSchedulesSource>(async () => []),
+    mutes: { mute: vi.fn(async () => {}) },
     graph,
     viewer: YOU,
     now: Date.UTC(2026, 11, 1, 12),
@@ -659,6 +660,49 @@ describe("scheduled Actions", () => {
     expect(within(check).getByText("GET api.riffle.example.com")).toBeTruthy();
     const snapshot = screen.getByRole("listitem", { name: "Snapshot media" });
     expect(within(snapshot).queryByText(/Failing/)).toBeNull();
+  });
+
+  it("says who hears of a failure before one, and mutes it for the viewer", async () => {
+    const mutes = { mute: vi.fn(async () => {}) };
+    let you: "hears" | "muted" | "muted-everywhere" = "hears";
+    const actionSchedules = schedulesOf(async () => [row({ tells: { anybody: true, you } })]);
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules, mutes });
+    expect(await screen.findByText(/whoever controls this card gets a push\.$/)).toBeTruthy();
+    you = "muted";
+    await userEvent.click(screen.getByRole("button", { name: "Mute for me" }));
+    expect(mutes.mute).toHaveBeenLastCalledWith("action_failing", "nas", "forever");
+    expect(await screen.findByText(/You muted this\.$/)).toBeTruthy();
+    you = "muted-everywhere";
+    await userEvent.click(screen.getByRole("button", { name: "Unmute" }));
+    expect(mutes.mute).toHaveBeenLastCalledWith("action_failing", "nas", null);
+    // One button for one card would not end this one.
+    expect(await screen.findByText(/You muted this for every card/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Unmute" })).toBeNull();
+  });
+
+  it("says when a failure would reach nobody, by choice or for want of a device", async () => {
+    const silent = card(
+      "silent",
+      { place: { kind: "machine" }, actions: { nightly: { ...NIGHTLY, notify: "never", secrets: [] } } },
+      { roomId: "home-lab" },
+    );
+    const map = buildGraph({ ...demo, cards: [...demo.cards, silent] });
+    const view = renderOps({
+      card: silent,
+      graph: map,
+      now: NOW,
+      actionSchedules: async () => [row({ tells: null })],
+    });
+    expect(await screen.findByText("No push if it fails")).toBeTruthy();
+    expect(screen.queryByText(/gets a push/)).toBeNull();
+    view.unmount();
+    renderOps({
+      card: nas,
+      graph: withNas,
+      now: NOW,
+      actionSchedules: async () => [row({ tells: { anybody: false, you: "hears" } })],
+    });
+    expect(await screen.findByText(/nobody gets a push: nobody who controls this card/)).toBeTruthy();
   });
 
   it("runs a scheduled Action by hand like any other", async () => {

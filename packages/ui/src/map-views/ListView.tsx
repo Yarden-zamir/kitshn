@@ -15,6 +15,7 @@ import type {
 import {
   memo,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -32,6 +33,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { MoveSticker } from "../primitives/MoveSticker.tsx";
+import { ProblemSign } from "../primitives/ProblemSign.tsx";
 import { useListDrag, type Lift } from "./list-drag.ts";
 import { useAsk } from "./view.ts";
 import "./list.css";
@@ -249,6 +251,11 @@ function ComingRow({
   );
 }
 
+/** A line of the List: the heading of a Room, a card or "Show more". Its `data-stop` is what the arrow keys go to. */
+const LINE = ".list-card, .list-head, .list-all";
+const stopOf = (line: HTMLElement) =>
+  line.dataset["stop"] === undefined ? line.querySelector<HTMLElement>("[data-stop]") : line;
+
 /** What a row does. One object for the life of the List, so a row draws again only when its card changes. */
 interface RowActs {
   readonly down: (card: ViewCard, event: ReactPointerEvent<HTMLElement>) => void;
@@ -338,6 +345,13 @@ const Row = memo(function Row(props: RowProps) {
         </span>
         {card.running && <span className={cx("list-run", card.running.state)}>{card.running.label}</span>}
       </button>
+      {!picking && card.advice !== null && (
+        <ProblemSign
+          tone={card.health === "problem" ? "coral" : "warning"}
+          text={`${card.name}, ${card.wrong ?? ""}`}
+          onPress={() => acts.ask({ ask: "what-to-do", cardId: card.id })}
+        />
+      )}
       {pending !== null && <Waits pending={pending} to={to} onOpen={acts.ask} />}
       {!picking && main !== null && (
         <Button
@@ -649,12 +663,42 @@ export function ListView(props: ViewProps) {
   }));
 
   // --- keyboard: up and down through what shows, left and right between Rooms, or to fold -------------------------
+  /**
+   * The List is one Tab stop: the line where somebody was last, with the buttons in it. A screen reader still finds every
+   * button, because a `tabindex` of -1 only leaves the Tab order.
+   */
+  const line = useRef<{ element: HTMLElement | null; index: number }>({ element: null, index: 0 });
+  const standAt = (element: HTMLElement | null) => {
+    const box = root.current;
+    if (!box) return;
+    const lines = [...box.querySelectorAll<HTMLElement>(LINE)].filter((each) => stopOf(each) !== null);
+    // The line can go, with a deleted card, a fold or a search. Then the next one takes its place.
+    const index =
+      element !== null && lines.includes(element)
+        ? lines.indexOf(element)
+        : search === null
+          ? Math.min(line.current.index, lines.length - 1)
+          : 0;
+    const now = lines[index] ?? null;
+    line.current = { element: now, index: Math.max(index, 0) };
+    for (const each of lines)
+      for (const button of each.matches("button") ? [each] : each.querySelectorAll("button"))
+        button.tabIndex = each === now ? 0 : -1;
+  };
+  useLayoutEffect(() => standAt(line.current.element));
+  const standHere = (event: { readonly target: EventTarget }) => {
+    const at = (event.target as HTMLElement).closest<HTMLElement>(LINE);
+    if (at !== null && at !== line.current.element) standAt(at);
+  };
+
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape" && picking !== null) {
       setPicking(null);
       return;
     }
-    const here = (event.target as HTMLElement).closest<HTMLElement>("[data-stop]");
+    const target = event.target as HTMLElement;
+    const inLine = target.closest<HTMLElement>(LINE);
+    const here = inLine && stopOf(inLine);
     const box = root.current;
     if (!here || !box || event.altKey || event.metaKey || event.ctrlKey) return;
     const stops = [...box.querySelectorAll<HTMLElement>("[data-stop]")];
@@ -669,6 +713,8 @@ export function ListView(props: ViewProps) {
     const room = heads.findLastIndex((head) => stops.indexOf(head) <= at);
     const isHead = here.dataset["stop"] !== "card";
     const isOpen = here.getAttribute("aria-expanded") === "true";
+    // The other buttons of a line keep their own keys.
+    if (!here.contains(target) && !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     const stacked = look.phone;
     const foldHere = () => {
       event.preventDefault();
@@ -717,6 +763,9 @@ export function ListView(props: ViewProps) {
     }
   };
 
+  const standFor = useEffectEvent((target: HTMLElement | undefined) => {
+    if (target) standHere({ target });
+  });
   // What the frame points at comes into view, and so does the card whose panel opens.
   const shownCard = show?.cardId ?? null;
   const shownRoom = show?.roomId ?? null;
@@ -728,10 +777,12 @@ export function ListView(props: ViewProps) {
         shownCard !== null
           ? box.querySelector<HTMLElement>(`[data-card="${CSS.escape(shownCard)}"]`)
           : box.querySelector<HTMLElement>(`[data-head="${CSS.escape(shownRoom ?? "")}"]`);
-      if (target) reveal(target, box, NOT_COVERED, shownCard !== null);
+      if (!target) return;
+      reveal(target, box, NOT_COVERED, shownCard !== null);
+      return target;
     };
     settle.current = aim;
-    aim();
+    standFor(aim());
   }, [wanted, shownCard, shownRoom]);
   useLayoutEffect(() => {
     const box = root.current;
@@ -746,12 +797,14 @@ export function ListView(props: ViewProps) {
     if (before.current === null) before.current = { top: box.scrollTop, left: box.scrollLeft };
     const aim = () => {
       const target = box.querySelector<HTMLElement>(`[data-card="${CSS.escape(openCard)}"]`);
-      if (target) reveal(target, box, { bottom: covered.bottom });
+      if (!target) return;
+      reveal(target, box, { bottom: covered.bottom });
+      return target;
     };
     // The room that the panel takes changes the size of the List, which then aims again: at this card, and not back at
     // the place of the last visit. A screen reader presses with no pointer, so nothing else said that somebody is here.
     settle.current = aim;
-    aim();
+    standFor(aim());
   }, [state.openCard, covered.right, covered.bottom]);
 
   // --- drawing ----------------------------------------------------------------------------------------------
@@ -998,6 +1051,9 @@ export function ListView(props: ViewProps) {
         ref={root}
         className="list-rooms"
         onKeyDown={onKeyDown}
+        // Safari gives a button that somebody clicks no focus.
+        onPointerDownCapture={standHere}
+        onFocusCapture={standHere}
         onScroll={(event) => {
           if (event.target !== event.currentTarget) return;
           const { scrollTop, scrollLeft } = event.currentTarget;

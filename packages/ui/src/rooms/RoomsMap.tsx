@@ -22,6 +22,7 @@ import {
 } from "@kitshn/core/client";
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -46,10 +47,8 @@ import {
   baseLens,
   cardEnd,
   edgeAnchors,
-  endCard,
   escapeLens,
   lensFilterSet,
-  needsEnvChecks,
   prepareLens,
   type EdgeEnd,
   type TileLens,
@@ -157,6 +156,7 @@ import { markText, markWords, pendingMarks, type PendingMark } from "./pending-a
 import { PendingActionLayer, flowLinks, pendingActionPlan } from "./PendingActions.tsx";
 import { FlightMoveLayer, PendingMoveLayer, placeMoves } from "./PendingMoves.tsx";
 import { flightMoves, ghostCounts, type FlightMove } from "./pending-moves.ts";
+import { CardLevels } from "./card-level.ts";
 import { alertsOf, healthOf } from "./health.ts";
 
 type Point = { readonly x: number; readonly y: number };
@@ -445,9 +445,8 @@ const KEEPS_KEYS = "input, textarea, select, [contenteditable='true'], [role='di
 
 /** The Map as a view: the state and `ask`, and nothing else. */
 export function RoomsMap(props: ViewProps) {
-  const { facts, settings } = props.state;
   return (
-    <Given facts={facts} settings={settings}>
+    <Given state={props.state}>
       <MapView {...props} />
     </Given>
   );
@@ -532,6 +531,7 @@ function MapView(props: ViewProps) {
   const { facts, tiles: layout, dropRoom, lens, settings: uiPrefs, naming } = state;
   const { graph, now, activity, moves: everyPending, changes: actions, viewer } = facts;
   const { needs: recipeNeeds, health: cardHealth, placements, env: checks } = facts;
+  const levels = useContext(CardLevels);
   useEffect(() => tell({ ask: "knows", things: KNOWS }), [tell]);
   const siteMeta = usePagesStore(facts.pages, tell);
   /** What the sharing panel shows, which the Map places beside its Room. */
@@ -576,6 +576,7 @@ function MapView(props: ViewProps) {
     (askId: ViewMove["ask"]["id"]) => tell({ ask: "open-request", askId }),
     [tell],
   );
+  const showProblem = useCallback((cardId: CardId) => tell({ ask: "what-to-do", cardId }), [tell]);
   const viewport = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLSpanElement>(null);
@@ -814,12 +815,12 @@ function MapView(props: ViewProps) {
         overlays,
         override,
         recipeNeeds,
-        cardHealth,
         placements,
+        levels,
         checks,
         activity,
       }),
-    [graph, now, lens, overlays, override, recipeNeeds, cardHealth, placements, checks, activity],
+    [graph, now, lens, overlays, override, recipeNeeds, placements, levels, checks, activity],
   );
   /** What a hover changes the lens on: the ends of its edges and the cards they light, or the machines of Placement. */
   const hoverable = useMemo<ReadonlySet<EdgeEnd>>(() => {
@@ -834,7 +835,6 @@ function MapView(props: ViewProps) {
   }, [lens.id, graph, prepared]);
   const hover = useHoverEnd(hoverable);
   const focus = hover ?? (selection.size === 1 ? cardEnd([...selection][0]!) : null);
-  const focusCard = focus === null ? null : endCard(focus);
   const resolved = useFocusLens(prepared, focus);
   const highlight = resolved.highlight;
   const tileOf = (cardId: CardId): TileLens | undefined => resolved.tiles.get(cardId);
@@ -851,12 +851,6 @@ function MapView(props: ViewProps) {
       (item.kind === "card" ? [item.card] : item.cards).some((card) => tileOf(card.id)?.tone === "hit"),
     );
 
-  const wantChecks = needsEnvChecks(
-    lens,
-    overlays,
-    focusCard === null ? undefined : graph.cards.get(focusCard),
-  );
-  useEffect(() => tell({ ask: "check-env", wanted: wantChecks }), [tell, wantChecks]);
   /** The highlighted Member, which the highlight pill names with the top-level Rooms it reaches. */
   const activeMember = who === null ? undefined : graph.members.get(who);
   // From the Member's own reach, not `highlight`: a search that takes over the highlight leaves the pill count alone.
@@ -2441,6 +2435,7 @@ function MapView(props: ViewProps) {
         pendingMove={pendingFrom.get(item.rect.id)}
         pendingMark={marks.get(item.rect.id)}
         onOpenMove={showMove}
+        onProblem={showProblem}
         selected={chosen.has(card.id)}
         lifted={
           drag?.kind === "card" &&
@@ -2451,7 +2446,6 @@ function MapView(props: ViewProps) {
         activity={activity.get(card.id)}
         health={healthOf(cardHealth, card.id)}
         alerts={alertsOf(facts.alerts, card.id)}
-        envBlocked={resolved.envTags.has(card.id)}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={siteMeta}

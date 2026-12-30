@@ -37,7 +37,9 @@ import {
   type ActionTrigger,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
+import { Option, Schema } from "effect";
 import { getCard, getJob, type JobCause } from "../db/store.ts";
+import { digest } from "../identity/session.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
@@ -61,6 +63,7 @@ import {
   type HttpActionRuntime,
   type ReservedTargets,
 } from "./http-action.ts";
+import { OpFailure } from "./op.ts";
 import { OWN_SHARES, type Basis, type Holds } from "./passes.ts";
 import {
   approvalCovers,
@@ -113,6 +116,18 @@ export const BACKUP_SCHEDULE = {
 /** The health of an Action that starts on its own: null until its first run ended. */
 export type HealthStatus = "ok" | "failing";
 
+/**
+ * Who gets the pushes of the failing Actions of a card: whoever controls it. `anybody`: one of them has a device. `you`:
+ * whether the viewer is one of them, and what they muted themselves. It never says that somebody else muted something.
+ */
+export interface FailureTells {
+  readonly anybody: boolean;
+  readonly you: "hears" | "muted" | "muted-everywhere" | "no";
+}
+
+/** When an Action that starts by itself tells people: `on-fail` until it says something else. */
+export const notifyWhen = (action: Pick<RecipeAction, "notify">) => action.notify ?? "on-fail";
+
 /** One row of `action_schedules`, as `actions.schedules` answers it. */
 export interface ScheduleView {
   readonly actionName: string;
@@ -127,6 +142,8 @@ export interface ScheduleView {
   readonly consecutiveFailures: number;
   /** Why the last run failed, with no secret of the card; null after a pass. */
   readonly lastError: string | null;
+  /** Who gets a push when it fails, as this viewer may know it. Null: nobody, because it says `notify: "never"`. */
+  readonly tells: FailureTells | null;
   /** The people who approved that it runs by itself, and how that ended. Null: it needs none. */
   readonly approval: ApprovalView | null;
 }
@@ -663,7 +680,7 @@ export function nextScheduleAt(sql: SqlStorage): number | null {
 }
 
 /** The schedule rows of one card, by Action name. */
-export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
+export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => FailureTells): ScheduleView[] {
   const card = getCard(sql, cardId);
   const actions = card === null ? {} : actionsOf(card);
   // Another Member can set it up again with an ordinary share, and then it carries no request.
@@ -671,7 +688,7 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
     const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
     return request === undefined ? null : approvalView(sql, request, name);
   };
-  return sql
+  const rows = sql
     .exec<{
       action_name: string;
       schedule: string | null;
@@ -685,27 +702,35 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
       consecutive_failures: number;
       last_error: string | null;
     }>("SELECT * FROM action_schedules WHERE card_id = ? ORDER BY action_name", cardId)
-    .toArray()
-    .map((row) => ({
-      actionName: row.action_name,
-      schedule: row.schedule,
-      trigger: row.trigger,
-      nextRunAt: row.next_run_at,
-      lastRunAt: row.last_run_at,
-      lastJobId: row.last_job_id,
-      lastOutcome: row.last_outcome,
-      lastStatus: row.last_status,
-      lastCheckedAt: row.last_checked_at,
-      consecutiveFailures: row.consecutive_failures,
-      lastError: row.last_error,
-      approval: approvalOf(row.action_name),
-    }));
+    .toArray();
+  const told = rows.length === 0 ? null : tells();
+  return rows.map((row) => ({
+    actionName: row.action_name,
+    schedule: row.schedule,
+    trigger: row.trigger,
+    nextRunAt: row.next_run_at,
+    lastRunAt: row.last_run_at,
+    lastJobId: row.last_job_id,
+    lastOutcome: row.last_outcome,
+    lastStatus: row.last_status,
+    lastCheckedAt: row.last_checked_at,
+    consecutiveFailures: row.consecutive_failures,
+    lastError: row.last_error,
+    tells:
+      Object.hasOwn(actions, row.action_name) && notifyWhen(actions[row.action_name]!) === "never"
+        ? null
+        : told,
+    approval: approvalOf(row.action_name),
+  }));
 }
 
 /** How one run of an Action ended, for its health. */
 export interface ActionRunEnd {
   readonly cardId: CardId;
   readonly actionName: string;
+  readonly kind: ActionKind;
+  /** Somebody started it, so its failed Job tells people as any other. */
+  readonly byHand: boolean;
   readonly passed: boolean;
   /** An `http` Action got 401 or 403: it fails at once, with no second try. */
   readonly authError: boolean;
@@ -721,13 +746,21 @@ export type HealthChange =
   | { readonly kind: "recovered" }
   | null;
 
+/** `rings`: whoever did not hear of this failure yet hears of it now (`tellOnce`). A command may before it is `failing`. */
+export interface HealthStep {
+  readonly change: HealthChange;
+  readonly rings: boolean;
+}
+const NO_STEP: HealthStep = { change: null, rings: false };
+
 /**
  * Writes the end of one run into the health of its row, which only an Action that starts on its own has; a run by
  * hand counts too. A pass makes it `ok` at once. A failure counts, and the Action becomes `failing` only at
  * `FAILING_AFTER` failures in a row, or at the first auth error, so one network blip never alerts anybody. The row
- * keeps `failing` until a pass. Returns the change that an event and a push announce.
+ * keeps `failing` until a pass. People hear of a command at its first failure, because a nightly one runs again only a
+ * day later, and of a lost right at once. An `http` Action waits until it is `failing`.
  */
-export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthChange {
+export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthStep {
   const where = [end.cardId, end.actionName] as const;
   const [row] = sql
     .exec<{
@@ -739,27 +772,65 @@ export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthChange {
       ...where,
     )
     .toArray();
-  if (row === undefined || (row.last_checked_at !== null && row.last_checked_at > end.at)) return null;
+  if (row === undefined || (row.last_checked_at !== null && row.last_checked_at > end.at)) return NO_STEP;
   if (end.passed) {
     sql.exec(
-      "UPDATE action_schedules SET last_status = 'ok', consecutive_failures = 0, last_error = NULL, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
+      "UPDATE action_schedules SET last_status = 'ok', consecutive_failures = 0, last_error = NULL, told = NULL, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
       end.at,
       ...where,
     );
-    return row.last_status === "failing" ? { kind: "recovered" } : null;
+    return row.last_status === "failing" ? { change: { kind: "recovered" }, rings: false } : NO_STEP;
   }
   const failures = row.consecutive_failures + 1;
   const starts = row.last_status !== "failing" && failures >= (end.authError ? 1 : FAILING_AFTER);
   const error = end.error === null ? null : end.error.slice(0, LAST_ERROR_MAX);
   sql.exec(
-    "UPDATE action_schedules SET last_status = ?, consecutive_failures = ?, last_error = ?, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
+    // The first one after a pass forgets who heard, also when an older kitshn, which does not know it, saw that pass.
+    `UPDATE action_schedules SET last_status = ?, consecutive_failures = ?, last_error = ?, last_checked_at = ?${failures === 1 ? ", told = NULL" : ""} WHERE card_id = ? AND action_name = ?`,
     starts ? "failing" : row.last_status,
     failures,
     error,
     end.at,
     ...where,
   );
-  return starts ? { kind: "failed", consecutiveFailures: failures, error } : null;
+  return {
+    change: starts ? { kind: "failed", consecutiveFailures: failures, error } : null,
+    rings: end.kind === "http" || end.authError ? starts || row.last_status === "failing" : !end.byHand,
+  };
+}
+
+const Told = Schema.fromJsonString(Schema.Struct({ of: Schema.String, who: Schema.Array(Schema.String) }));
+/**
+ * Those of `who` who did not hear yet that this Action fails, and keeps that they did now. A pass or a retest forgets
+ * it, and so does another definition: whoever repaired the Action has to hear that it still fails. It writes only for
+ * somebody new, so an Action that fails each hour costs no row.
+ */
+export function tellOnce(
+  sql: SqlStorage,
+  cardId: CardId,
+  actionName: string,
+  action: RecipeAction,
+  who: readonly MemberId[],
+): readonly MemberId[] {
+  const where = [cardId, actionName] as const;
+  const [row] = sql
+    .exec<{ told: string | null }>(
+      "SELECT told FROM action_schedules WHERE card_id = ? AND action_name = ?",
+      ...where,
+    )
+    .toArray();
+  if (row === undefined) return [];
+  const of = digest(canonicalJson(withoutStamps(action)));
+  const told = row.told === null ? null : Option.getOrNull(Schema.decodeUnknownOption(Told)(row.told));
+  const known = told?.of === of ? told.who : [];
+  const fresh = who.filter((each) => !known.includes(each));
+  if (fresh.length > 0)
+    sql.exec(
+      "UPDATE action_schedules SET told = ? WHERE card_id = ? AND action_name = ?",
+      JSON.stringify({ of, who: [...known, ...fresh] }),
+      ...where,
+    );
+  return fresh;
 }
 
 /** Whether an Action has a row, so its runs keep a health. */
@@ -788,12 +859,12 @@ export interface ScheduleDeps {
   /** Whether the approvals of an Action hold now, asked again at the start of each run. Missing: this kitshn has none. */
   readonly holds?: () => Promise<Holds>;
   readonly dailyBackups?: ((now: number) => Promise<readonly CardId[] | null>) | null;
-  /** Announces a health change that happened without a Job (such as `skipped:unauthorized`). */
-  readonly onHealthChange?: (
+  /** Announces what a run without a Job did to the health (such as `skipped:unauthorized`). */
+  readonly onHealth?: (
     card: Card,
     actionName: string,
     action: RecipeAction,
-    change: NonNullable<HealthChange>,
+    step: HealthStep,
     authError: boolean,
   ) => void;
 }
@@ -928,7 +999,7 @@ export async function runRetest(
     ...(commandId === undefined ? {} : { commandId }),
     onStart: () =>
       sql.exec(
-        "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL WHERE card_id = ? AND action_name = ?",
+        "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL, told = NULL WHERE card_id = ? AND action_name = ?",
         ...where,
       ),
   });
@@ -1030,15 +1101,17 @@ async function runOne(
     return ended;
   const grantedBy = definerOf(graph, action);
   const fails = (error: string, authError: boolean) => {
-    const change = recordHealth(deps.sql, {
+    const step = recordHealth(deps.sql, {
       cardId: card.id,
       actionName,
+      kind: actionKindOf(action),
+      byHand: false,
       passed: false,
       authError,
       error,
       at: now,
     });
-    if (change !== null) deps.onHealthChange?.(card, actionName, action, change, authError);
+    deps.onHealth?.(card, actionName, action, step, authError);
   };
   const unauthorized = (): { readonly outcome: ScheduleOutcome } => {
     fails("The Member who defined this Action lost access.", true);
@@ -1139,6 +1212,7 @@ async function runOne(
     return runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);
   }
   options.onStart?.();
+  let made = false;
   try {
     const jobId = await startScheduledAction({
       sql: deps.sql,
@@ -1153,13 +1227,18 @@ async function runOne(
       runtime: deps.runtime,
       publish: deps.publish,
       startTimeoutMs: deps.startTimeoutMs ?? SCHEDULE_START_TIMEOUT_MS,
-      onJob,
+      onJob: (jobId) => {
+        made = true;
+        onJob(jobId);
+      },
       basis,
     });
     return { outcome: "started", jobId };
   } catch (error) {
+    // Its Job waits for a word of the machine, and counts as lost when none came for a day or two (`pruneHistory`).
     if (error instanceof UnconfirmedJobRequest) return { outcome: "unconfirmed" };
-    // The Job row (when there is one) ended as failed, which pushes like any failed Job.
+    // The end of its Job says that it failed. Without a Job, nothing else would.
+    if (!made) fails(error instanceof OpFailure ? error.message : "kitshn could not start it.", false);
     console.warn(`v3 ${origin} run of Action ${actionName} of ${cardId} did not start`, error);
     return { outcome: "failed" };
   }

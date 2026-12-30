@@ -1106,7 +1106,23 @@ export type OpName = keyof KernelOps;
 export type OpInput<K extends OpName> = KernelOps[K]["input"]["Type"];
 export type OpOutput<K extends OpName> = KernelOps[K]["output"]["Type"];
 
+/** What a person has to do outside of kitshn, or a call that makes it possible. Every such answer has these fields. */
+export const NextStepSchema = Schema.Struct({
+  what: Schema.String,
+  /** A link to the place where they do it. */
+  where: Schema.String,
+  /** How it goes on after that. */
+  next: Schema.String,
+  /** The operation that does it, or asks somebody who can. */
+  call: Schema.optionalKey(
+    Schema.Struct({ op: Schema.String, input: Schema.Record(Schema.String, Schema.String) }),
+  ),
+});
+export type NextStep = typeof NextStepSchema.Type;
+
 export interface OpError {
+  /** The call can work once somebody did this. */
+  readonly needs?: NextStep;
   /** The target may have acted already. Check its Job before retrying. */
   readonly unconfirmed?: true;
   /**

@@ -17,7 +17,7 @@ import {
   sendRelease,
   type MissingFiles,
 } from "@kitshn/core/publish";
-import { PluginOpRefused } from "../../lib/plugin-op.ts";
+import { PluginOpRefused, refusedAs } from "../../lib/plugin-op.ts";
 import { OpTransportError, type PluginOpResult } from "../../lib/op.ts";
 import type { SitePage } from "./deploy.ts";
 import type { DropOps, DropResult } from "./types.ts";
@@ -25,7 +25,6 @@ import type { DropOps, DropResult } from "./types.ts";
 export type SiteOps = Omit<DropOps, "deployBundle">;
 type Draft = NonNullable<ReleaseProgress["draft"]>;
 export const pendingKey = (viewer: string) => "kitshn.site." + encodeURIComponent(viewer) + "/";
-class CreationRefused extends Error {}
 export class PendingSite extends Error {
   readonly cards: CardId[];
   readonly askId: string | undefined;
@@ -310,7 +309,7 @@ export async function sendSite(
       )
         localStorage.removeItem(key);
       if (!result.ok && "error" in result && !result.error.unconfirmed && result.error.code !== "internal")
-        throw new CreationRefused(result.error.message);
+        throw refusedAs(result.error.message, result);
       cardId = dataOf<{ cardId: CardId }>(result).cardId;
       if (!cardId) throw new Error("Card creation is unconfirmed.");
     }
@@ -320,7 +319,7 @@ export async function sendSite(
       pages,
     );
   } catch (error) {
-    if (error instanceof CreationRefused || (!cardId && error instanceof PluginOpRefused)) throw error;
+    if (!cardId && error instanceof PluginOpRefused) throw error;
     throw paused(error, cardId);
   }
 }

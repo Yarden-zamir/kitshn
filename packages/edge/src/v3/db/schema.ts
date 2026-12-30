@@ -290,7 +290,7 @@ export const TABLES = {
   ) STRICT`,
   // One row per Action that starts on its own (kernel/schedules.ts): a cron `schedule` (with `next_run_at`), a
   // `trigger`, or both, and the built-in daily backup (`BACKUP_SCHEDULE`). `last_*` is what the last such run did, for
-  // `concurrency` and the map, and `consecutive_failures` its health. The kernel rebuilds the rows from the cards after
+  // `concurrency` and the map, and `consecutive_failures` its health. `told`: who heard of it since it last passed. The kernel rebuilds the rows from the cards after
   // every graph change, so no foreign key, and a run never bumps a capability version or lands in History.
   action_schedules: `CREATE TABLE IF NOT EXISTS action_schedules (
     card_id TEXT NOT NULL,
@@ -305,6 +305,7 @@ export const TABLES = {
     last_checked_at INTEGER,
     consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
     last_error TEXT,
+    told TEXT CHECK (told IS NULL OR json_valid(told)),
     PRIMARY KEY (card_id, action_name),
     CHECK ((schedule IS NULL) = (next_run_at IS NULL)),
     CHECK (schedule IS NOT NULL OR trigger IS NOT NULL)
@@ -603,6 +604,9 @@ const INDEXES = [
  * an attested sub-identity (`<placeId>/<plugin>:<subject>`) is a `place` leaf too, but no machine.
  */
 const isGuestRow = (row: string) => `(json_extract(${row}.body, '$.guest') IS 1)`;
+const isAMember = (row: string) =>
+  `(${row}.verifier IN ('person', 'token', 'place', 'repo') AND NOT ${isGuestRow(row)})`;
+export const DEFAULT_SHARES_KEY = "default_shares";
 const KERNEL_SET_RULES = [
   // `access/guest`: a guest gets nothing that nobody shared with them, so People leaves them out.
   [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person' AND NOT ${isGuestRow(row)}`],
@@ -611,6 +615,7 @@ const KERNEL_SET_RULES = [
     (row: string) => `${row}.verifier = 'place' AND instr(${row}.external_id, '/') = 0`,
   ],
   [KERNEL_SETS.repos.id, (row: string) => `${row}.verifier = 'repo'`],
+  [KERNEL_SETS.members.id, isAMember],
 ] as const;
 // Approval previews and the membership triggers must select the same automatic sets.
 const membershipQuery = KERNEL_SET_RULES.map(
@@ -658,7 +663,9 @@ const GUEST_ADDITIONS = [
    WHEN ${isGuestRow("NEW")} AND NEW.verifier IS NOT 'person'
    BEGIN ${fail("only a person is a guest")}; END`,
   // Only Undo of "make them a full Member" comes here, and it first refuses with the name of the set.
-  `CREATE TRIGGER IF NOT EXISTS members_guest_leaves_sets BEFORE UPDATE OF body ON members
+  // It names every kernel set, so it is made again with each new one.
+  "DROP TRIGGER IF EXISTS members_guest_leaves_sets",
+  `CREATE TRIGGER members_guest_leaves_sets BEFORE UPDATE OF body ON members
    WHEN ${isGuestRow("NEW")} AND NOT ${isGuestRow("OLD")}
      AND EXISTS (SELECT 1 FROM member_edges e WHERE e.member_id = NEW.id AND e.set_id NOT IN (${kernelSetIds}))
    BEGIN ${fail("a guest joins no set or identity")}; END`,
@@ -988,6 +995,13 @@ export const ADDITIONS: readonly Addition[] = [
   `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
     VALUES ('${KERNEL_SETS.signedIn.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.signedIn.name })}',
       '${JSON.stringify(KERNEL_SETS.signedIn.managedBy)}')`,
+  `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
+    VALUES ('${KERNEL_SETS.members.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.members.name })}',
+      '${JSON.stringify(KERNEL_SETS.members.managedBy)}')`,
+  `INSERT OR IGNORE INTO member_edges (set_id, member_id)
+    SELECT '${KERNEL_SETS.members.id}', m.id FROM members m WHERE m.kind = 'leaf' AND ${isAMember("m")}`,
+  // A kitshn from before gets the default shares once (kernel/default-shares.ts). A new one gets them with its owners.
+  `INSERT OR IGNORE INTO meta (key, value) SELECT '${DEFAULT_SHARES_KEY}', 'due' WHERE EXISTS (SELECT 1 FROM wires)`,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS run_restarts_due ON run_restarts(due) WHERE due IS NOT NULL",
   "DROP INDEX IF EXISTS asks_restart_due",
@@ -1011,6 +1025,11 @@ export const ADDITIONS: readonly Addition[] = [
   {
     when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('values') WHERE name = 'set_at')",
     run: ['ALTER TABLE "values" ADD COLUMN set_at INTEGER'],
+  },
+  // Each person hears once that an Action fails, also one who could not hear its first failure.
+  {
+    when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('action_schedules') WHERE name = 'told')",
+    run: ["ALTER TABLE action_schedules ADD COLUMN told TEXT CHECK (told IS NULL OR json_valid(told))"],
   },
   "CREATE INDEX IF NOT EXISTS deliveries_concurrency ON deliveries (subscription_id, concurrency_key) WHERE state IN ('pending', 'leased') AND concurrency_key != ''",
   "CREATE INDEX IF NOT EXISTS deliveries_debounce ON deliveries (subscription_id, debounce_key) WHERE state = 'pending' AND attempt = 0 AND debounce_key IS NOT NULL",
