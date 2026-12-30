@@ -4125,6 +4125,24 @@ async function runPlugin(
     const level = card && combined ? dataLevel(graph, caller, card, now, combined) : undefined;
     if (need && level) call = { ...call, requirements: [need, { ...need, level, op: null }] };
   }
+  if (op.wants) {
+    const reached = async () => {
+      const { rule, combined } = await ruled();
+      return (
+        rule.verdict !== "refuse" ||
+        ("passkeyHelps" in rule && rule.passkeyHelps) ||
+        !!combined?.readers(caller.memberId, call.requirements)
+      );
+    };
+    const wants = (await reached()) ? await op.wants(call.input, pluginCaller(caller)) : null;
+    if (wants) {
+      const plain = call;
+      const [{ level }] = wants.needs as readonly [Requirement];
+      const requirements = wants.needs.map((need) => ({ ...need, op: name }));
+      call = { ...plain, requirements, wanted: { level, unready: wants.unready } };
+      if (!(await reached())) call = plain;
+    }
+  }
   if (!op.starts) {
     if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
     return runPrepared(storage, caller, call, rawInput, now, plugins, op.continues ? {} : null);
@@ -4340,6 +4358,7 @@ async function runPrepared(
     () => null,
     (error: unknown) => ({ error }),
   );
+  if (call.wanted?.unready) unready ??= { error: call.wanted.unready };
   const parts = combined?.partsBy
     ? reached(call.requirements.map((need) => ({ ...need, op: combined.partsBy! })))
     : false;
@@ -4693,6 +4712,7 @@ async function runPrepared(
             : OWN_SHARES,
       notInPerson(caller) ? null : plugins.identityRequest?.login,
     ),
+    ...(call.wanted ? { level: call.wanted.level } : {}),
     now,
     body: plugins.body,
     ...(start ? { start } : {}),

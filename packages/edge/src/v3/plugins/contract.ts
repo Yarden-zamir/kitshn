@@ -252,6 +252,8 @@ export interface OpContext {
   /** The release that the page of an approved rollback named, as the input field that the machine takes. */
   readonly chosenRelease?: Readonly<Record<string, string>>;
   readonly caller: PluginCaller;
+  /** The level on the card that the gate checked, where a rule of the thing wanted more (`OpBase.wants`). */
+  readonly level?: Level;
   readonly now: number;
   /** A share of the caller asks the person at the page. The page that the call reaches asks them (`OpBase.reachesPage`). */
   readonly asksAtPage?: boolean;
@@ -429,6 +431,15 @@ interface OpBase<I extends Schema.Top> {
    * the refused call starts no Job. `asks`: the call needs an approval, a new one or one that it already has.
    */
   beforeAsk?(input: I["Type"], memberId: MemberId, asks: boolean): void;
+  /**
+   * What a rule of the thing itself wants beyond `requires`, such as the rule of a row, for a caller who may make the
+   * call or ask for it. The gate then checks that instead, and a caller whom no share brings there stays at `requires`.
+   * It throws what no approval can grant. `unready`: why nobody is asked for it yet.
+   */
+  wants?(
+    input: I["Type"],
+    caller: PluginCaller,
+  ): Promise<{ readonly needs: readonly Need[]; readonly unready?: PluginError | undefined } | null>;
   /** The same for what takes time to find out. It throws, and only a caller who would ask reads why. */
   ready?(input: I["Type"], caller: PluginCaller): Promise<unknown>;
   /**

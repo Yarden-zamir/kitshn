@@ -3,6 +3,7 @@
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
 import { publicName } from "../kernel/shown-members.ts";
 import {
+  cardTarget,
   PLACE_EDGE_ID,
   atLeast,
   higherLevel,
@@ -65,6 +66,7 @@ import {
   hasActiveFeatures,
   keyProblem,
   readScope,
+  ruleAllows,
   rulesOf,
   sortBy,
   uploadRulesOf,
@@ -281,6 +283,18 @@ export function sitePlugin(config: SiteConfig): Plugin {
       shape: collection.shape,
     };
   }
+
+  interface RowCall {
+    readonly cardId: CardId;
+    readonly collection: string;
+    readonly action: "create" | "patch" | "delete";
+  }
+  const rowRule = ({ cardId, collection, action }: RowCall) => {
+    const { create, update, delete: remove } = collectionOf(cardId, collection).rules;
+    return { create, patch: update, delete: remove }[action];
+  };
+  const notByRule = ({ collection, action }: RowCall) =>
+    new PluginError("refused", `The ${action} rule of ${collection} does not let you ${action} this row.`);
 
   /**
    * The caller of a row or upload rule. The one rule already proved `proven` on the card for this op, so the level is
@@ -689,7 +703,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       rows_mutate: callOp({
         description:
-          "Create, patch (JSON Merge Patch) or delete a row of a collection of an Active Site, under its rules. Open pages see it live. Pass the revision in ifVersion to reject a stale edit even after replacement. Numeric ifVersion remains supported.",
+          "Create, patch (JSON Merge Patch) or delete a row of a collection of an Active Site, under its rules. Open pages see it live. Pass the revision in ifVersion to reject a stale edit even after replacement. Numeric ifVersion remains supported. A change that somebody has to approve because of the rule of its row needs the revision.",
         input: Schema.Union([
           Schema.Struct({
             cardId: CardIdSchema,
@@ -731,6 +745,31 @@ export function sitePlugin(config: SiteConfig): Plugin {
         },
         after: ({ action }) => (action === "delete" ? lost("The row goes for good.") : BY_CALL),
         beforeAsk: ({ cardId, collection }) => void collectionOf(cardId, collection),
+        async wants(input, { memberId, passkey }) {
+          const { cardId, collection, action } = input;
+          const allow = rowRule(input);
+          if (config.levelOf(cardId, memberId, passkey === true) === "control") return null;
+          const row =
+            action === "create" || !allow.startsWith("author")
+              ? undefined
+              : await dataOf(cardId, memberId).getRow(collection, input.id);
+          const principalId = config.principalOf(memberId);
+          // The same for a row that is not there, so nobody learns which IDs others hold.
+          const may = (level: Level) => ruleAllows(allow, { level, principalId }, row?.createdBy);
+          if (may("use")) return null;
+          if (!may("control")) throw notByRule(input);
+          return {
+            needs: [{ ...cardTarget(cardId), level: "control" }],
+            ...(action !== "create" && typeof input.ifVersion !== "string"
+              ? {
+                  unready: new PluginError(
+                    "invalid",
+                    `An approval to ${action} a row holds for one version of it. Send its revision from site.rows_list as ifVersion.`,
+                  ),
+                }
+              : {}),
+          };
+        },
         async run(context, input) {
           const { rules, indexes, shape } = collectionOf(input.cardId, input.collection);
           const change: RowChange =
@@ -739,8 +778,6 @@ export function sitePlugin(config: SiteConfig): Plugin {
               : input.action === "patch"
                 ? { kind: "patch", id: input.id, patch: input.patch }
                 : { kind: "delete", id: input.id };
-          const allow =
-            input.action === "create" ? rules.create : input.action === "patch" ? rules.update : rules.delete;
           const ifVersion = input.action === "create" ? undefined : input.ifVersion;
           const result = await dataOf(input.cardId, context.caller.memberId).writeRow(
             {
@@ -748,7 +785,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
               collection: input.collection,
               change,
               ifMatch: ifMatchOf(ifVersion),
-              guard: { caller: ruleCaller(context, input.cardId, "use"), allow, read: rules.read },
+              guard: {
+                caller: ruleCaller(context, input.cardId, context.level ?? "use"),
+                allow: rowRule(input),
+                read: rules.read,
+              },
               indexes,
             },
             context.caller.cause ?? null,
@@ -756,10 +797,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           if (result.ok) return { row: result.row };
           switch (result.reason) {
             case "refused":
-              throw new PluginError(
-                "refused",
-                `The ${input.action} rule of ${input.collection} does not let you ${input.action} this row.`,
-              );
+              throw notByRule(input);
             case "missing":
               throw new PluginError("not-found", `No row ${change.id} in ${input.collection}.`);
             case "exists":
