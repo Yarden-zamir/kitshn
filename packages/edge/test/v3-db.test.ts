@@ -774,7 +774,11 @@ describe("migrateV3", () => {
     await withEmpty((sql, storage) => {
       sql.exec(olderDatabases[file]!);
       // The Rooms that every kitshn has since its first start.
-      sql.exec("INSERT INTO rooms (id, name) VALUES (?, 'Private'), (?, 'kitshn')", PRIVATE_ROOM_ID, KITSHN_ROOM_ID);
+      sql.exec(
+        "INSERT INTO rooms (id, name) VALUES (?, 'Private'), (?, 'kitshn')",
+        PRIVATE_ROOM_ID,
+        KITSHN_ROOM_ID,
+      );
       store.putMeta(sql, "v3_schema_version", String(V3_BASE_SCHEMA_VERSION));
       migrateV3(storage);
       expect(objectsOf(sql)).toEqual(fresh);

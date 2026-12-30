@@ -58,11 +58,19 @@ describe("the first start", () => {
       if (kind === "from before") {
         // Off, so that the tables go in any order.
         sql.exec("PRAGMA foreign_keys = OFF");
-        for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB '_*' AND name NOT GLOB 'sqlite_*'").toArray())
+        for (const { name } of sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB '_*' AND name NOT GLOB 'sqlite_*'",
+          )
+          .toArray())
           sql.exec(`DROP TABLE "${name}"`);
         sql.exec(older!);
         // The Rooms that every kitshn has since its first start.
-        sql.exec("INSERT INTO rooms (id, name) VALUES (?, 'Private'), (?, 'kitshn')", PRIVATE_ROOM_ID, KITSHN_ROOM_ID);
+        sql.exec(
+          "INSERT INTO rooms (id, name) VALUES (?, 'Private'), (?, 'kitshn')",
+          PRIVATE_ROOM_ID,
+          KITSHN_ROOM_ID,
+        );
         putMeta(sql, "v3_schema_version", "19");
         sql.exec("INSERT INTO ui_layout (scope, body) VALUES ('map', ?)", JSON.stringify(tiles));
       }
@@ -73,9 +81,13 @@ describe("the first start", () => {
       // Its tiles are the ones from before, which nobody moves and an older kitshn still reads.
       expect(screenTiles(screen!)).toBe(FIRST_TILES);
       if (kind === "from before")
-        expect(JSON.parse(sql.exec<{ body: string }>("SELECT body FROM ui_layout").one().body)).toEqual(tiles);
+        expect(JSON.parse(sql.exec<{ body: string }>("SELECT body FROM ui_layout").one().body)).toEqual(
+          tiles,
+        );
       expect(byId(wiresOfViews(sql))).toEqual(FIRST_WIRES);
-      const views = [...loadGraph(sql).members.values()].filter((each) => "verifier" in each && each.verifier === "view");
+      const views = [...loadGraph(sql).members.values()].filter(
+        (each) => "verifier" in each && each.verifier === "view",
+      );
       expect(views.map(({ name }) => name).toSorted()).toEqual(["View: List", "View: Map"]);
 
       const all = () => [byId(wiresOfViews(sql)), screens(sql), views.length];
@@ -132,7 +144,13 @@ describe("whoever placed the tiles before", () => {
     migrateV3(storage);
     sql.exec("DELETE FROM cards WHERE id=?", screens(sql)[0]!.id);
     for (const id of people)
-      putMember(sql, { kind: "leaf", id, verifier: "person", externalId: `${id}@example.com`, body: { name: id } });
+      putMember(sql, {
+        kind: "leaf",
+        id,
+        verifier: "person",
+        externalId: `${id}@example.com`,
+        body: { name: id },
+      });
     const share = (who: string, more: object) =>
       putWire(sql, { ...top, id: who, who, level: "control", ops: null, ...more } as never);
     share("whole", {});
@@ -230,7 +248,10 @@ describe("a Screen", () => {
   });
 
   scenario("lists the first one first, however many there are", async (f) => {
-    putCard(f.sql, card("a-display", { roomId: "garden", capabilities: { screen: { tiles: "a-display" } } } as never));
+    putCard(
+      f.sql,
+      card("a-display", { roomId: "garden", capabilities: { screen: { tiles: "a-display" } } } as never),
+    );
     expect(screensOf(loadGraph(f.sql), "owner" as MemberId, Date.now()).map(({ tiles }) => tiles)).toEqual([
       FIRST_TILES,
       "a-display",
@@ -247,9 +268,14 @@ describe("a Screen", () => {
       ["card.remove_capability", {}],
       ["card.set_capability", { config: { tiles: "other" } }],
     ] as const)
-      expect(await f.op("owner", op, { cardId: id, capability: "screen", ...input }), op).toMatchObject({ ok: false });
+      expect(await f.op("owner", op, { cardId: id, capability: "screen", ...input }), op).toMatchObject({
+        ok: false,
+      });
     expect(screenTiles(screens(f.sql)[0]!)).toBe(FIRST_TILES);
-    putCard(f.sql, card("display", { roomId: "garden", capabilities: { screen: { tiles: "display" } } } as never));
+    putCard(
+      f.sql,
+      card("display", { roomId: "garden", capabilities: { screen: { tiles: "display" } } } as never),
+    );
     const gone = await f.op("owner", "card.delete", { cardId: id });
     expect(gone).toMatchObject({ ok: true });
     expect(screens(f.sql).map((each) => each.id)).toEqual(["display"]);
@@ -267,7 +293,10 @@ describe("the views that kitshn brings", () => {
     expect(await f.op("owner", "wire.set", wire)).toMatchObject({ ok: true });
     expect(stateOf(f, "owner").wires.find(({ id }) => id === "view:map")).toMatchObject({ level: "view" });
     expect(await f.op("owner", "wire.delete", { wireId: "view:map" })).toMatchObject({ ok: true });
-    expect(stateOf(f, "owner").views).toMatchObject({ "view:map": { rooms: [], cards: [] }, "view:list": "all" });
+    expect(stateOf(f, "owner").views).toMatchObject({
+      "view:map": { rooms: [], cards: [] },
+      "view:list": "all",
+    });
   });
 
   scenario("are nobody whom a page or a request names, and they reach nothing by themselves", async (f) => {
@@ -278,7 +307,9 @@ describe("the views that kitshn brings", () => {
     expect(named(effectiveAudience(...at).grants).filter((id) => id.startsWith("view:"))).toEqual([]);
     // The person's own rule finds no grant of a view.
     const own = callerLeaves(graph, "kim" as MemberId);
-    expect(grantsOn(graph, cardTarget("site" as never), Date.now()).filter((g) => own.has(g.leafId))).toEqual([]);
+    expect(grantsOn(graph, cardTarget("site" as never), Date.now()).filter((g) => own.has(g.leafId))).toEqual(
+      [],
+    );
     expect(await f.op("kim", "card.move", { cardId: "site", toRoomId: "shed" })).toMatchObject({ ok: false });
     const { askId } = await f.op("bot", "card.set_data", { cardId: "site", name: "New" });
     expect(JSON.stringify(await f.view("jo", askId!))).not.toContain("View: ");
@@ -298,7 +329,9 @@ describe("the views that kitshn brings", () => {
     expect(await read("kim")).not.toMatch(/card:secret|View: Accounts/);
     expect(await read("owner")).toContain("card:secret");
     // Once they see the card, they read its view too.
-    f.shareAll([{ id: "s", targetKind: "card", targetId: "secret", level: "view", who: "kim", requirements: [] }]);
+    f.shareAll([
+      { id: "s", targetKind: "card", targetId: "secret", level: "view", who: "kim", requirements: [] },
+    ]);
     expect(await read("kim")).toContain(name);
   });
 });

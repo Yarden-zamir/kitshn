@@ -281,7 +281,8 @@ const screenOf = (object: string) =>
   inDb(
     object,
     (sql) =>
-      sql.exec<{ id: string }>("SELECT card_id AS id FROM card_capabilities WHERE capability='screen'").one().id,
+      sql.exec<{ id: string }>("SELECT card_id AS id FROM card_capabilities WHERE capability='screen'").one()
+        .id,
   );
 
 /** `card.set_capability` of the workload of a card, with these keys set in its current config. */
@@ -5310,7 +5311,10 @@ describe("admin and the Private room", () => {
     expect(await put("ana", "app")).toEqual(await put("bob", screen));
     expect(await put("bob", "nothing")).toEqual(await put("bob", screen));
     await inDb(object, (sql) =>
-      putWire(sql, wire("w-tiles", { targetKind: "card", targetId: screen, who: "bob", ops: ["screen.arrange"] })),
+      putWire(
+        sql,
+        wire("w-tiles", { targetKind: "card", targetId: screen, who: "bob", ops: ["screen.arrange"] }),
+      ),
     );
     expect((await put("bob", screen)).status).toBe(200);
   });

@@ -2631,7 +2631,13 @@ describe("first-owner bootstrap", () => {
       { id: "zone-example_com", capabilities: { zone: {} }, roomId: PRIVATE_ROOM_ID },
     ]);
     const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
-    expect(emails.sort()).toEqual(["everyone", "kitshn:list", "kitshn:map", "owner@example.com", "second@example.com"]);
+    expect(emails.sort()).toEqual([
+      "everyone",
+      "kitshn:list",
+      "kitshn:map",
+      "owner@example.com",
+      "second@example.com",
+    ]);
     expect(owner.memberEdges.filter((edge) => edge.setId === "owners")).toHaveLength(2);
     expect(owner.wires.filter(({ who }) => !who.startsWith("view:"))).toMatchObject([
       {

@@ -513,7 +513,9 @@ describe("the owners that the installer names", () => {
         [true, "guest"],
       ]);
       expect(owners[1]!.id).toBe("guest");
-      const people = [...loadGraph(sql).wires.values()].flatMap(({ who }) => (who.startsWith("view:") ? [] : [who]));
+      const people = [...loadGraph(sql).wires.values()].flatMap(({ who }) =>
+        who.startsWith("view:") ? [] : [who],
+      );
       expect(people).toEqual(owners.map(({ id }) => id));
       expect(wholeGraph(sql).members.get("guest" as never)).not.toHaveProperty("guest");
     });
@@ -634,7 +636,11 @@ describe("a copy that does not come back into an empty kitshn", () => {
     new TextEncoder().encode(change(new TextDecoder().decode(bytes)));
   it.each([
     ["seal", (bytes: Uint8Array) => edited(bytes, (text) => text.replace('"Shop"', '"Shoq"'))],
-    ["newer", (bytes: Uint8Array) => edited(bytes, (text) => text.replace(`{"form":${COPY_FORM}`, `{"form":${COPY_FORM + 1}`))],
+    [
+      "newer",
+      (bytes: Uint8Array) =>
+        edited(bytes, (text) => text.replace(`{"form":${COPY_FORM}`, `{"form":${COPY_FORM + 1}`)),
+    ],
     ["not-a-copy", () => new TextEncoder().encode("hello")],
   ] as const)("stays shut and says %s, and the right file goes on", async (code, change) => {
     vi.spyOn(console, "error").mockImplementation(() => {});

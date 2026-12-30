@@ -453,7 +453,10 @@ describe("a stored copy", () => {
       // One from before the Screen and the views gets them as an update does, once.
       const { cards, wires } = loadGraph(sql);
       expect([...cards.values()].map(screenTiles).filter(Boolean)).toEqual([FIRST_TILES]);
-      expect([...wires.keys()].filter((id) => id.startsWith("view:")).sort()).toEqual(["view:list", "view:map"]);
+      expect([...wires.keys()].filter((id) => id.startsWith("view:")).sort()).toEqual([
+        "view:list",
+        "view:map",
+      ]);
       const { value } = store.getValue(sql, "vault", "TOKEN")!;
       expect(await open(await storeKey(RECOVERY_KEY), "vault", "TOKEN", value)).toBe(SECRET);
       // An approval from before "may approve their own requests" allowed it. A later one says what it says.

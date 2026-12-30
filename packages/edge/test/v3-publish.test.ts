@@ -214,7 +214,10 @@ describe("the approval of a page", () => {
       viewers: { everyone: false, people: 1 },
     });
     expect((await op(object, agent, "release.deploy", deploy)).data.page.version).toBe(1);
-    const wires = await inDb(object, (sql) => sql.exec("SELECT id FROM wires WHERE who NOT GLOB 'view:*'").toArray().length);
+    const wires = await inDb(
+      object,
+      (sql) => sql.exec("SELECT id FROM wires WHERE who NOT GLOB 'view:*'").toArray().length,
+    );
     expect(wires).toBe(3);
   });
 
