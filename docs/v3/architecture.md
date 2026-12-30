@@ -140,7 +140,7 @@ The Worker seals secrets at rest. Delivery paths carry secret markers with the v
 
 `place-edge` represents Cloudflare. Use [machinePlace](../../packages/core/src/model.ts) to identify a machine. [Placement](../../packages/edge/src/v3/kernel/placement.ts) matches a request against eligible machines. A change of place alone transfers no data. Active Sites stay on their current place.
 
-Machines use a tunnel or [LAN ingress](../user/places.md). A LAN door exposes a public Card to the local network. The [daemon](../../packages/daemon/src/v3/policy.ts) enforces timed permission changes locally. After at most two minutes without fresh policy, protected connections close. Local workloads and detached Jobs can continue.
+Machines use a tunnel. The [daemon](../../packages/daemon/src/v3/policy.ts) enforces timed permission changes locally. After at most two minutes without fresh policy, protected connections close. Local workloads and detached Jobs can continue.
 
 ## 3. Two paths to a machine: direct and relay
 

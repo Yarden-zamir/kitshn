@@ -27,10 +27,6 @@ import { CAPABILITY_RULES, externalRules, type CapabilityRules } from "./capabil
 import { viewConfigProblem } from "./card-view.ts";
 import { KEY_DESCRIPTION_MAX, MAX_WARN_BEFORE_DAYS, rotateUrlProblem } from "./key-meta.ts";
 
-/** A port that a LAN door opens on every address of the machine (section 2.6). */
-const isLanPort = (port: unknown) =>
-  typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535;
-
 /** A Worker script name that Cloudflare accepts. It holds no `/`, `.`, `?` or `#`, so it cannot leave its API path. */
 export const WORKER_SCRIPT_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** The script of the kitshn Worker itself (`SCRIPT` of the bootstrap): no card may name it. */
@@ -57,7 +53,6 @@ const WorkloadConfig = CapabilityConfig.check(
     (config: Schema.JsonObject) =>
       typeof config["driver"] === "string" &&
       (WORKLOAD_DRIVERS as readonly string[]).includes(config["driver"]) &&
-      (config["lanPort"] === undefined || isLanPort(config["lanPort"])) &&
       (config["hostAccess"] === undefined || isHostAccessList(config["hostAccess"])) &&
       (config["ingress"] === undefined ||
         (config["ingress"] === "lan" && config["driver"] !== "cf-worker")) &&
@@ -65,7 +60,7 @@ const WorkloadConfig = CapabilityConfig.check(
         config["script"] === undefined ||
         workerScriptProblem(config["script"]) === null),
     {
-      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a lanPort (if any) from 1 to 65535, a hostAccess list (if any) of up to ${COMPOSE_HOST_ACCESS_MAX} unique strings, an ingress (if any) of lan on a driver other than cf-worker, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
+      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a hostAccess list (if any) of up to ${COMPOSE_HOST_ACCESS_MAX} unique strings, an ingress (if any) of lan on a driver other than cf-worker, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
     },
   ),
 );

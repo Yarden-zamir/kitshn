@@ -64,7 +64,6 @@ import {
 } from "./connect.ts";
 import { BuildCacheKeeper } from "./build-cache.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
-import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { LocalDoor } from "./local-door.ts";
 import { Jobs } from "./jobs.ts";
 import { withLastingPort } from "./lasting-port.ts";
@@ -588,13 +587,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   /** Another card of this machine that has the port. The record of a deleted card holds nothing. */
   const portHolder = (port: number, cardId: CardId) =>
     host.portHolder(port, (id) => id !== cardId && grants.has(id));
-  const lanDoors = new LanDoors({
-    allows: (id, port) => grants.get(id)?.lanPort === port,
-    holder: (port, id) => portHolder(port, id),
-    localService: (cardId) => host.localService(cardId),
-    log,
-    until,
-  });
   grants.validUntil = 0;
   const access = new AccessTable();
   const reach = new ReachTable();
@@ -1019,7 +1011,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             composeGuard: true,
             localRoute: true,
             otherKitshn: commandPath?.other() ?? null,
-            lanDoors: lanDoors.list(),
           };
         },
       },
@@ -1190,13 +1181,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       cardIssues.pruneCards(grants, placeId);
       // Without a lease nothing is open, and that says nothing about the approvals.
       if (policy?.fresh() && localhost.closeEnded(grants)) host.refreshExposures();
-      const wanted = wantedDoors(grants.all());
       void tellLocal();
       buildCache.settingChanged();
-      await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
-      // One that stays closed because its port belongs to another card is no failure of the policy.
-      if (lanDoors.list().some((door) => door.problem !== null && !door.held))
-        throw new Error("A LAN door did not open.");
+      await Promise.all([cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       if (
         process.platform !== "win32" &&
         grants
@@ -1338,7 +1325,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     gate.stop();
     cardMesh.stop();
     dropContainment();
-    lanDoors.stop();
     cardIssues.stop();
     plugins.stop();
     stopSessions();

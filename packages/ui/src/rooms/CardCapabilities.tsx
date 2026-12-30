@@ -1,7 +1,7 @@
 // The capabilities of a card in its panel (docs/v3/architecture.md section 6.2): one row per capability with a summary
 // of its config, Remove where `card.remove_capability` may remove it, `+ Add capability` with the capabilities that the
 // panel can add (`card.set_capability`) under `CAPABILITY_RULES`, the place a workload runs on (`card.set_place`) and the
-// settings of a machine (`place.set_ingress`, `place.set_mesh`, `place.set_local_network`, `place.set_build_cache`). The bigger editors of a capability
+// settings of a machine (`place.set_mesh`, `place.set_local_network`, `place.set_build_cache`). The bigger editors of a capability
 // (Actions, Active Site, proxy, values) stay in their own sections of the panel.
 import {
   BUILT_IN_CAPABILITIES,
@@ -34,7 +34,6 @@ import {
   type JsonObject,
   type JsonValue,
   type MemberId,
-  type PlaceIngress,
   type PlaceLive,
   type LocalNetworkMode,
   type PlaceMeshMode,
@@ -75,11 +74,6 @@ const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], 
 
 export const capabilityName = (key: CapabilityKey): string =>
   externalPluginOf(key) ?? CAPABILITY_NAMES[key as keyof typeof CAPABILITY_NAMES];
-
-const INGRESS_OPTIONS = [
-  { value: "tunnel", label: "Tunnel" },
-  { value: "lan", label: "LAN" },
-] as const satisfies readonly { value: PlaceIngress; label: string }[];
 
 const MESH_OPTIONS = [
   { value: "loopback", label: "Loopback" },
@@ -379,25 +373,6 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                   </>
                 )}
                 {key === "repo" && <DeployRefs {...props} />}
-                {key === "place" && machine && (
-                  <div className="capability-head">
-                    <span className="muted">Ingress</span>
-                    <Segmented
-                      label={`Ingress of ${cardFace(card).title}`}
-                      options={INGRESS_OPTIONS}
-                      value={placeIngress(card)}
-                      disabled={!allowed("place.set_ingress")}
-                      onChange={(ingress) =>
-                        void store.run("place.set_ingress", { placeId: card.id, ingress })
-                      }
-                    />
-                    <span className="muted capability-sum">
-                      {placeIngress(card) === "lan"
-                        ? "No Cloudflare object: a card opens its LAN port when everyone views it."
-                        : "Cloudflare DNS, Tunnel and Access."}
-                    </span>
-                  </div>
-                )}
                 {key === "place" && machine && mesh !== null && (
                   <div className="capability-head">
                     <span className="muted">Loopback mesh</span>

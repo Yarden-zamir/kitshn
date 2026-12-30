@@ -37,8 +37,7 @@ interface View {
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
  * studio in its card panel. `endpoint`: the card panel of the proxy Anthropic API, its addresses and config.
- * `capabilities`: the Capabilities section of riffle. `add-capability`: the `+ Add capability` menu of secrets open. `lan-card`:
- * the wiki on the LAN machine attic, with its `LAN · Everyone` badge. `lan-machine`: attic with its ingress control.
+ * `capabilities`: the Capabilities section of riffle. `add-capability`: the `+ Add capability` menu of secrets open.
  * `edge-card`: the card panel of place-edge. `events`: the Events section of the repo card example/riffle, its
  * subscriptions and deliveries. `events-uploads`: the same for the files that visitors uploaded to trek-site.
  * `who-auto`: the Who panel with its Auto sets group open on Docker.
@@ -88,8 +87,6 @@ type Shot =
   | "machine-card"
   | "capabilities"
   | "add-capability"
-  | "lan-card"
-  | "lan-machine"
   | "edge-card"
   | "endpoint"
   | "hoist"
@@ -135,8 +132,6 @@ const UI_SHOTS = [
   "machine-card",
   "capabilities",
   "add-capability",
-  "lan-card",
-  "lan-machine",
   "edge-card",
   "events",
   "events-uploads",
@@ -519,14 +514,6 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
       .getByRole("region", { name: "Capabilities" })
       .evaluate((region) => region.scrollIntoView({ block: "nearest" }));
     await panel.getByRole("button", { name: "+ Add capability" }).click();
-  } else if (shot === "lan-card") {
-    await openCard(page, "wiki");
-  } else if (shot === "lan-machine") {
-    const panel = await openCard(page, "attic");
-    await panel.getByRole("list", { name: "Loaded plugins" }).waitFor();
-    await panel
-      .getByRole("group", { name: "Ingress of attic" })
-      .evaluate((group) => group.scrollIntoView({ block: "nearest" }));
   } else if (shot === "edge-card") {
     await openCard(page, "Cloudflare edge");
   } else if (shot === "events" || shot === "events-uploads") {

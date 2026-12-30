@@ -94,7 +94,6 @@ const CHANGES = {
   "oauth.connect": "access",
   "oauth.disconnect": "access",
   "oauth.set": "access",
-  "place.set_ingress": "map",
   "place.set_mesh": "map",
   "place.set_local_network": "map",
   "place.set_build_cache": "map",

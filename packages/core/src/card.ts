@@ -183,8 +183,8 @@ export const isPlaceCard = (card: HasCapabilities) => hasCapability(card, "place
 export const PLACE_KINDS = ["machine", "edge"] as const;
 
 /**
- * How traffic reaches the cards of a place. `tunnel` (the default): Cloudflare DNS, Tunnel and Access. `lan`: no
- * Cloudflare object at all; a card stays on loopback and the mesh until a `view` Wire of `everyone` opens it on the LAN.
+ * How traffic reaches the cards of a place. `tunnel` (the default): Cloudflare DNS, Tunnel and Access. `lan`, which only a
+ * machine from before 3.0 can have: no Cloudflare object at all, so a card stays on loopback and the mesh.
  */
 export const PLACE_INGRESSES = ["tunnel", "lan"] as const;
 export type PlaceIngress = (typeof PLACE_INGRESSES)[number];
@@ -196,14 +196,14 @@ export function placeIngress(place: HasCapabilities): PlaceIngress {
 }
 
 /**
- * The ingress a workload asks for itself (`workload.ingress`). Only `lan` exists: a LAN workload on a machine with
+ * The own ingress of a workload (`workload.ingress`). Only `lan` exists, on cards from before 3.0: a LAN workload on a machine with
  * tunnel ingress gets no Cloudflare object, as every card of a `lan` machine does. Missing: the workload follows its
  * machine. `workloadIngress` (compile.ts) combines both; machine-wide `lan` stays the ceiling.
  */
 export const WORKLOAD_INGRESSES = ["lan"] as const;
 export type WorkloadIngress = (typeof WORKLOAD_INGRESSES)[number];
 
-/** The ingress that the card's own workload asks for, or null when it follows its machine. */
+/** The ingress of the card's own workload, or null when it follows its machine. */
 export function ownWorkloadIngress(card: HasCapabilities): WorkloadIngress | null {
   return capabilityConfig(card, "workload")?.["ingress"] === "lan" ? "lan" : null;
 }

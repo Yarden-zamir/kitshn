@@ -272,7 +272,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. A write of `values_meta` keeps what it leaves out, and `null` [takes something out](cards.md#key-details-expiry-and-tests). Other configuration writes replace the whole config, so send the other fields along.
+Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. A write of `values_meta` keeps what it leaves out, and `null` [takes something out](cards.md#key-details-expiry-and-tests). Other configuration writes replace the whole config, so send the other fields along.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'
@@ -320,8 +320,5 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 - If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.
 - Active Sites cannot change or restore place while they hold data. A confirmed release identifies where the code ran. It cannot show whether another place received later writes. Back up each place that may hold data. Verify the data on a separate Card before switching traffic.
 - A Worker or Compose card whose recipe changes to `site()` moves on its next production deploy, after the Owner approves on `/ask` (see [Move an app to a site](places.md#move-an-app-to-a-site)).
-- A workload can use [LAN ingress](places.md#a-single-lan-workload-on-a-shared-machine) while other Cards on the same machine keep their tunnel routes.
-- A machine card has an ingress control: `Tunnel` (the default, through Cloudflare) or `LAN` (`place.set_ingress`).
-- A card on a `LAN` machine that `everyone` can view shows a `LAN · Everyone` badge with its `lanPort` in its panel, and a `LAN` pill on its tile: that port is open to the network of the machine. Lockdown closes it.
 
-[Where a card runs](places.md) explains places, sites on a machine and the LAN.
+[Where a card runs](places.md) explains places and sites on a machine.

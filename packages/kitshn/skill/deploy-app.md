@@ -66,30 +66,6 @@ With `source: true`, commit the files first. The CLI streams a Git archive of th
 
 A service gets its Actions when it is live. Until then, and after a deploy that fails, it keeps the previous ones. Set `actions: {}` to clear them. Omitting the field leaves them alone. Run `kitshn do <card> sync` between ticks. Check Jobs for command output and `kitshn logs <card> --plugin service --tail 50` for the supervised process. A successful start confirms process launch. Check the app endpoint separately. An update of kitshn does not touch a running service. After a reboot, a crash or a manual restart of the daemon, redeploy services that report `needs-env`.
 
-## Serve an app only on the LAN
-
-Set `ingress: "lan"` on `compose`, `service` or a machine `site`. kitshn then makes no Cloudflare DNS record, Tunnel route or Access application for the card. A full hostname outside your kitshn zones works, such as a name on your own DNS server.
-
-```ts
-import { defineApps, service } from "kitshn";
-
-export default defineApps({
-  tools: service({
-    runsOn: "place:os-linux",
-    ingress: "lan",
-    hostname: "tools.corp.internal",
-    command: ["bun", "server.ts"],
-  }),
-});
-```
-
-- A `gateway` implies `ingress: "lan"`. You do not need to set both.
-- A deploy without `card` asks `deploy.ensure_card` for a LAN card. When you name an existing tunnel Card, switching to LAN requires control of that Card and its machine. Verify that the app can go offline at its old address before approving.
-- A LAN workload can share a machine with apps that use the Cloudflare Tunnel. The gateway itself needs a joined machine with LAN ingress.
-- The CLI checks ingress before sending secrets or source. For an existing Card, it reads the effective ingress from `state.read` or checks the binding through `routes.configure`. If it cannot verify LAN ingress, it stops. Upgrade an older server before using a shared machine.
-- `kitshn apply` makes a LAN service card only on a machine with LAN ingress.
-- Workers, edge Sites, files and ports cannot use LAN ingress. A LAN app has no previews.
-
 ## Connect apps and supply values
 
 Use `defineApps` for named apps. Start each key with a lowercase letter. Use lowercase letters, digits and internal hyphens. Keys have no separate length limit. Set an explicit hostname if the generated DNS label exceeds 63 characters. Set `card` explicitly if the key would otherwise serve as a Card ID longer than 64 characters. Both constructors accept a function of `{ zone, zones, repo }`.
@@ -286,7 +262,7 @@ Run `kitshn deploy` in the folder of the recipe. The first time, it makes the ca
 
 **GitHub Actions deploys the same repository later.** Its first run finds the card that a computer made, and asks for it instead of a second one. The request goes to somebody who controls the card and can approve new apps of this repository. It names everybody who controls the card or can open it, because the same holds for what the repository deploys there. After a yes, the repository deploys to it. After a no, the card does not name the repository any more. The next run then asks for a card of its own, and the next deploy from a computer makes another one, unless you name this card with `--to`. If nobody can do both, or the card runs on a machine that a new card of this recipe could not go to, the run asks for a card of its own at once. If several cards name the repository, or the app changed its kind, the run asks for a card of its own. The request for it names the older card and says why it was not used, if everybody who approves it may see that card. If a share lets the repository make the card without a yes, it asks nobody and makes its own.
 
-This also holds for an app [only on the LAN](deploy-app.md#serve-an-app-only-on-the-lan). The request then says that only the network of its machine reaches the card. If the recipe asks for the LAN and the card is not there yet, the same yes takes it from Cloudflare, and the request says so first.
+This also holds for an app [that only its local network reaches](places.md#a-card-that-only-its-local-network-reaches). The request then says that only the network of its machine reaches the card.
 
 From then on, `kitshn deploy` on a computer does not change that card by itself. It stops and prints the command with `--to` that does.
 

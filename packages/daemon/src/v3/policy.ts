@@ -27,7 +27,6 @@ function validProjection(policy: Policy, initial: PolicyView) {
     }
   for (const view of [initial, ...policy.transitions.map(({ value }) => value)])
     for (const table of view.tables) {
-      if (!table.public && table.lanPort !== undefined) return false;
       if (table.activeSite && table.public !== (table.activeSite.everyoneLevel !== null)) return false;
       if (table.rows.some((row) => row.needsPasskey && row.verifier !== "person")) return false;
     }

@@ -3576,9 +3576,9 @@ describe("one exact thing on a machine", () => {
       expect(hosts(sent.policy.transitions.find((each) => each.at === until)!.value.tables)).toEqual([]);
     });
 
-    scenario("asks nobody for a card on the local network, whose door no approval closes", async (f) => {
+    scenario("asks nobody for a card that only its local network reaches", async (f) => {
       ready(f);
-      putCard(f.sql, dev({}, { ingress: "lan", lanPort: 8080 }));
+      putCard(f.sql, dev({}, { ingress: "lan" }));
       f.changed();
       expect((await call(f)).error!.message).toContain("answers only on the local network");
       expect(f.requests()).toEqual([]);

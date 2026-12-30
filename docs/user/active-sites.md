@@ -593,7 +593,7 @@ export default defineApp(
 - **With one approver or several, the last approval starts the restart, and nobody has to press again.** That is so for a prepared press, as in this example.
 - For the ordinary `kitshn.op` helper, an Ask answers HTTP 202 with `{ status: "ask", askId, url }`. An approval starts nothing there: `wait()` says `approved`, and your page sends the same call again. `url` is the Approval page on the kitshn admin host.
 - The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
-- An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `copies.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `release.*`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export`, `site.upload_add`, `site.upload_read` and `site.sql`. The caller must be signed in.
+- An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `copies.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `release.*`, `github.link_repo`, `site.configure`, `site.import`, `site.export`, `site.upload_add`, `site.upload_read` and `site.sql`. The caller must be signed in.
 
 ### 4. Media gallery or drop box
 

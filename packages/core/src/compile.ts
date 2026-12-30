@@ -231,11 +231,6 @@ export interface DaemonGrants {
    * plugin checks `use` for visitors that hold no Wire of their own.
    */
   readonly public: boolean;
-  /**
-   * The LAN door of the card (section 2.2): it is `lan` on a machine (`workloadIngress`), `everyone` views it, and its
-   * workload names a `lanPort`. The daemon then serves the card on that port of every address of the machine. Missing: no door.
-   */
-  readonly lanPort?: number;
   /** One row per leaf and passkey need, with the highest level. */
   readonly rows: readonly GrantRow[];
   /** Only the Worker adds this projection, in a leased policy: on external cards, and on a port that approvals opened. */
@@ -317,15 +312,13 @@ export function daemonGrants(
     });
   }
   const card = graph.cards.get(cardId);
-  // K-1504: Lockdown drops every Bypass. A public card and a LAN door are Bypasses too, so they close as well.
+  // K-1504: Lockdown drops every Bypass. A public card is a Bypass too, so it closes as well.
   const open = publicView && pauseMode !== "lockdown";
-  const lanPort = card === undefined || !open ? null : lanDoorPort(graph, card);
   const data = card === undefined || workloadDriver(card) !== "site" ? null : capabilityConfig(card, "data");
   return {
     cardId,
     ...(card === undefined ? {} : { capabilities: capabilityKeys(card) }),
     public: open,
-    ...(lanPort === null ? {} : { lanPort }),
     rows: [...rows.values()].sort(byLeafThenPasskey),
     ...(data === null
       ? {}
@@ -357,8 +350,8 @@ function everyoneLevel(grants: readonly Grant[]): Level | null {
 }
 
 /**
- * How traffic reaches a card. `lan` when its machine has `ingress: "lan"` (the ceiling of every card there), when its
- * own workload asks for `lan`, or when it previews an app whose workload asks for `lan`: kitshn then makes no
+ * How traffic reaches a card. `lan` comes from before 3.0 and nothing sets it any more: its machine has it (the ceiling of
+ * every card there), its own workload, or the app that it previews. It never drops by itself, so kitshn makes no
  * Cloudflare DNS record, Tunnel route, Access application or tunnel host for it. `tunnel` otherwise. Writes keep a
  * `lan` workload off the edge (`moveProblem`, `deploy.ensure_card`, schema triggers); if one got there, it would still
  * read `lan`, so it fails closed.
@@ -374,13 +367,6 @@ export function workloadIngress(
   const parentId = previewOf(card);
   const parent = parentId === null ? undefined : graph.cards.get(parentId as CardId);
   return parent !== undefined && ownWorkloadIngress(parent) === "lan" ? "lan" : "tunnel";
-}
-
-/** The `lanPort` of a card's workload on a machine when the card is `lan` (`workloadIngress`); null otherwise. */
-export function lanDoorPort(graph: Pick<Graph, "cards">, card: Card): number | null {
-  if (machinePlace(card) === null || workloadIngress(graph, card) !== "lan") return null;
-  const port = capabilityConfig(card, "workload")?.["lanPort"];
-  return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
 }
 
 /** The grant table of one machine: every card that runs on the place, its own place card included. */

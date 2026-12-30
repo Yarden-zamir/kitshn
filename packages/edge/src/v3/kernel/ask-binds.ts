@@ -167,7 +167,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
 
   // Change a machine.
   "machine.join": to("place"),
-  "place.set_ingress": to("place"),
   "place.set_mesh": to("place"),
   "place.set_local_network": to("place"),
   "place.set_build_cache": to("place"),

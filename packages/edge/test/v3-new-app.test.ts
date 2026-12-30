@@ -258,12 +258,6 @@ describe("a new app on a machine", () => {
     const answer = await deploy(object, run(1), compose);
     expect(answer).toMatchObject(refused("no machine of Deploy machines for runsOn any machine"));
     expect(await count(object)).toBe(0);
-    // A LAN app also needs a machine that finished its join.
-    await addMachine(object, "m-a", false);
-    expect(await deploy(object, run(1), { ...compose, ingress: "lan" })).toMatchObject(
-      refused("finished its join"),
-    );
-    expect(await count(object)).toBe(0);
   });
 
   it("asks the owner, who picks the machine", async () => {
@@ -301,52 +295,6 @@ describe("a new app on a machine", () => {
     const askId = await asked(object, run(1), compose);
     expect(await respond(object, askId)).toMatchObject({ ok: true });
     expect(await deploy(object, run(1, 2), compose)).toMatchObject({ ok: true, data: { placeId: "m-a" } });
-  });
-
-  it("offers, takes and uses only a machine that finished its join for a LAN app", async () => {
-    const object = await seed();
-    await addMachine(object, "m-a", false);
-    await addMachine(object, "m-b");
-    const lan = { ...compose, ingress: "lan" };
-    const askId = await asked(object, run(1), lan);
-    expect((await view(object, askId))!.choices!.map(({ id }) => id)).toEqual(["m-b"]);
-    expect(await respond(object, askId, { choice: "m-a" })).toMatchObject({
-      ok: false,
-      error: { code: "invalid", message: expect.stringContaining("m-a is not one of") },
-    });
-    // One machine fits, so the answer needs no choice.
-    expect(await respond(object, askId)).toMatchObject({ ok: true });
-    expect(await deploy(object, run(1, 2), lan)).toMatchObject({ ok: true, data: { placeId: "m-b" } });
-  });
-
-  it("takes no machine that left its join after the request", async () => {
-    const object = await seed();
-    await addMachine(object, "m-a");
-    const lan = { ...compose, ingress: "lan" };
-    const askId = await asked(object, run(1), lan);
-    await inDb(object, (sql) => {
-      const machine = getCard(sql, "m-a")!;
-      putCard(sql, {
-        ...machine,
-        capabilities: { place: { ...machine.capabilities.place!, config: { machine: {} } } },
-      });
-    });
-    expect((await view(object, askId))!.choices).toEqual([]);
-    expect(await respond(object, askId)).toMatchObject({
-      ok: false,
-      error: { code: "invalid", message: expect.stringContaining("finished its join") },
-    });
-  });
-
-  it("runs a LAN app of a repository that holds every machine on the one that finished its join", async () => {
-    const object = await seed();
-    await addMachine(object, "m-a", false);
-    await addMachine(object, "m-b");
-    await wireRepo(object, "w-shop", {});
-    expect(await deploy(object, run(1), { ...compose, ingress: "lan" })).toMatchObject({
-      ok: true,
-      data: { placeId: "m-b" },
-    });
   });
 
   it("asks nobody when the named approver holds no fitting machine", async () => {

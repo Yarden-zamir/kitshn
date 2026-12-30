@@ -27,7 +27,7 @@ Undo restores eligible graph rows. A compensating operation, such as a new deplo
 ## The Pause
 
 - **K-1504** A Pause only lowers access, and Resume undoes it. Rules:
-  - `pause` leaves Access as the graph says and takes no new Asks. `lockdown` also closes public cards behind a login, and on machines it closes the ports of public port cards and every LAN door.
+  - `pause` leaves Access as the graph says and takes no new Asks. `lockdown` also closes public cards behind a login, and on machines it closes the ports of public port cards.
   - A read op still runs. An op that only takes access away still runs too, so an operator can close a leaking card: `card.move` to `Private`, `wire.delete` (also of an `everyone` Wire), `member.delete`, `machine.join` with `cutOff`, and plugin ops with `lowersAccess`. The Worker honours `lowersAccess` only from edge plugins and built-in machine plugins, so an external plugin cannot opt out of the Pause.
   - A Pause ends each open request and each unused approval, of one person or of several. While it lasts, the mode says so and nothing of them counts. Resume is the only way out, so its transaction closes them for good (`kernel/pause-end.ts`). The Pause writes none of it, because it has to work at the daily limit too. Closing them at the next look would let the result depend on who opened what.
   - Every other change is refused. A device invite exchange gets 423 and keeps its code, and so does a machine that joins or connects again, also after a cut off during the Pause, if the code needed no approval. A Pause ends a code that somebody approved (K-1706). The daemon update still runs (K-627).

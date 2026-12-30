@@ -167,7 +167,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "actions.webhook_token": ["read the webhook key of", "read the webhook key of"],
   "proxy.configure": SETTINGS,
   "site.configure": SETTINGS,
-  "place.set_ingress": SETTINGS,
   "place.set_mesh": SETTINGS,
   "place.set_local_network": SETTINGS,
   "place.set_build_cache": SETTINGS,

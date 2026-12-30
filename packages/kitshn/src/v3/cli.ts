@@ -114,7 +114,6 @@ import {
   isEnsuredField,
   type PluginField,
   hostnamesOf,
-  ingressOf,
   normalizeComposeProxies,
   pluginFieldOf,
   pluginKindOf,
@@ -683,63 +682,6 @@ async function deployComposeBundle(
   return hostnames.map((h) => `https://${h}`);
 }
 
-/** Whether the machine card `placeId` shows `ingress: "lan"` in `state.read` (`placeIngress` of core). */
-function lanMachine(state: Awaited<ReturnType<typeof remote.readState>>, placeId: string | null): boolean {
-  if (placeId === null || placeId === PLACE_EDGE_ID) return false;
-  const place = state.cards.find((card) => card.id === placeId)?.configs["place"];
-  return isRecord(place) && place["ingress"] === "lan";
-}
-
-async function requireLan(
-  client: OpClient,
-  key: string,
-  cardId: string,
-  reported: string | null,
-  app: App,
-): Promise<void> {
-  if (reported !== null) {
-    if (reported === "lan") return;
-    return fail(
-      `${key} asks for LAN ingress, but deploy.ensure_card reports ${reported} ingress for ${cardId}. kitshn sent no source, secrets or routes.`,
-    );
-  }
-  const state = await remote.readState(client);
-  const card = state.cards.find((each) => each.id === cardId);
-  // Only a server reporting workload ingress understands an opt-in. Pin explicit
-  // Cards to the observed driver and machine so a stale selection cannot create a new Card.
-  if (card?.ingress === "tunnel" && card.placeId && card.placeId !== PLACE_EDGE_ID && app.card === cardId) {
-    const field = pluginFieldOf(app);
-    if (!isEnsuredField(field)) return fail("Select a machine workload for LAN ingress.");
-    const result = await callData(client, "deploy.ensure_card", {
-      cardId,
-      key,
-      driver: ensuredDriverOf(field),
-      hostnames: [],
-      ingress: "lan",
-      existingPlace: card.placeId,
-    });
-    if (
-      isRecord(result) &&
-      result["ingress"] === "lan" &&
-      result["cardId"] === cardId &&
-      result["placeId"] === card.placeId
-    )
-      return;
-    return fail(
-      "The server did not confirm LAN ingress on the selected machine. No source or secrets were sent.",
-    );
-  }
-  if (
-    card?.placeId &&
-    card.placeId !== PLACE_EDGE_ID &&
-    (card.ingress === "lan" || (card.ingress === undefined && lanMachine(state, card.placeId)))
-  )
-    return;
-  return fail(
-    `${key} asks for LAN ingress, and kitshn cannot verify that ${cardId} serves only on the LAN: ${card === undefined ? "state.read does not show the card" : card.placeId === null || card.placeId === PLACE_EDGE_ID ? "the card runs on no machine" : `its machine ${card.placeId} does not show ingress lan`}. kitshn sent no source, secrets or routes. Verify LAN ingress on the workload or update kitshn.`,
-  );
-}
-
 /**
  * `kitshn apply`: puts the `service` and `card-actions` apps of a local recipe (dotfiles, a home server) on a machine,
  * straight through `/op`, with no GitHub run. Each app goes to the card that the recipe names, else to the
@@ -769,12 +711,6 @@ async function apply(
     if (app.service?.runsOn !== undefined)
       return fail(
         "runsOn selects the machine on first deploy. Use kitshn deploy or omit runsOn for kitshn apply.",
-      );
-    const lan = field === "service" && ingressOf(app) === "lan";
-    // card.create takes no ingress. On a shared machine use deploy.ensure_card to opt in atomically.
-    if (lan && app.card === undefined && !lanMachine(state, place.placeId))
-      return fail(
-        `${key} asks for LAN ingress, and ${place.name} does not show ingress lan. kitshn apply makes no card, and sends no source or secrets. Deploy with runsOn to select LAN for this app alone.`,
       );
     let cardId = app.card ?? null;
     if (cardId === null) {
@@ -807,7 +743,6 @@ async function apply(
     const label = nameWithId(title, cardId);
     const appLabel = title === key ? label : `${key}: ${label}`;
     if (field === "service") {
-      if (lan) await requireLan(client, key, cardId, null, app);
       const env = await appEnv(client, io, app, cardId, false, params);
       await deployService(
         target,
@@ -1087,8 +1022,6 @@ async function ensureCard(
 ): Promise<{
   readonly cardId: string;
   readonly pendingMove: PendingMove | null;
-  /** The ingress of the card that the server reports, or null when it reports none. */
-  readonly ingress: string | null;
 }> {
   const driver = ensuredDriverOf(field) ?? fail(`unreachable: ${key} has a card of its own.`);
   const inActions = io.env["GITHUB_ACTIONS"] === "true";
@@ -1150,8 +1083,6 @@ async function ensureCard(
     ...(releaseDigest === undefined ? {} : { releaseDigest }),
     // Its page and its shares are one request.
     ...(app.view ? { view: viewConfig(await placesFor(client, app.view), app.view) } : {}),
-    // A first deploy makes the card with LAN ingress: no Cloudflare address, so a hostname outside the zones works.
-    ...(ingressOf(app) === "lan" ? { ingress: "lan" } : {}),
   });
   if (here && !answer.ok && "error" in answer && answer.error.message.startsWith("Name a cardId"))
     return fail(
@@ -1169,8 +1100,7 @@ async function ensureCard(
     isRecord(pending) && (from === "cf-worker" || from === "compose") && typeof pending["note"] === "string"
       ? { from, note: pending["note"] }
       : null;
-  const ingress = typeof data["ingress"] === "string" ? data["ingress"] : null;
-  return { cardId: data["cardId"], pendingMove, ingress };
+  return { cardId: data["cardId"], pendingMove };
 }
 
 /** A pull request run of an app that moves to a site on the merge: the driver that its card still runs. */
@@ -1386,11 +1316,8 @@ async function deployApp(
             files && (await jobSpecHash({ site: app.site, files })),
           )
         : fail(`unreachable: ${key} has no card.`)
-      : { cardId: ownCardId, pendingMove: null, ingress: null };
+      : { cardId: ownCardId, pendingMove: null };
   const prodCardId = prod.cardId;
-  // Refuse an unverified LAN card, before sending source, secrets or
-  // starting the app. A LAN app has no previews.
-  if (ingressOf(app) === "lan") await requireLan(client, key, prodCardId, prod.ingress, app);
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });
   let environment = "prod";
@@ -1568,10 +1495,6 @@ async function deployApp(
         ...events,
       })) as SiteRelease;
       if (!plan?.revision) return fail("release.deploy returned no revision.");
-      if (plan.placeId === PLACE_EDGE_ID && ingressOf(app) === "lan")
-        return fail(
-          `${key} asks for LAN ingress, but release.deploy plans ${targetCardId} on place-edge. kitshn sent no files.`,
-        );
       if (plan.leftOut) io.err(`kitshn: ${label}Left out in previews: ${plan.leftOut.join(", ")}.`);
       const ref = { cardId: targetCardId, revision: plan.revision };
       if (plan.state === "staging") {

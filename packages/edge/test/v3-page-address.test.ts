@@ -40,7 +40,7 @@ class MapObject extends ProductionKitshnV3 {
     return null;
   }
   validate(hosts: string[], cardId = "new", edge?: boolean) {
-    this.validateDeployHostnames(cardId as never, hosts, undefined, false, undefined, undefined, edge);
+    this.validateDeployHostnames(cardId as never, hosts, undefined, false, undefined, edge);
   }
 }
 

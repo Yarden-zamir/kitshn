@@ -25,7 +25,6 @@ function view(level: "control" | "view"): PolicyView {
         cardId,
         public: open,
         tunnelHosts: ["127.0.0.1"],
-        ...(open ? { lanPort: 6789 } : {}),
         rows: [{ ...owner, verifier: "person", level, needsPasskey: false }],
       },
     ],
@@ -81,7 +80,8 @@ describe("machine policy", () => {
     const marked = { ...snapshot, identityProjection: true as const };
     expect(await policy.apply(marked, initial)).toBe(true);
     expect(grants.check(cardId, visitor, "control").allowed).toBe(true);
-    const invalid = { ...initial, tables: initial.tables.map((table) => ({ ...table, public: false })) };
+    const rows = [{ ...owner, verifier: "repo" as const, level: "view" as const, needsPasskey: true }];
+    const invalid = { ...initial, tables: initial.tables.map((table) => ({ ...table, rows })) };
     expect(
       await policy.apply(
         { ...marked, revision: 2, transitions: [{ at: clock.now + 100, value: invalid }] },
@@ -292,11 +292,9 @@ describe("machine policy", () => {
     expect(link()).toHaveProperty("target");
     expect(grants.check(cardId, visitor, "control").allowed).toBe(true);
     expect(reach.list()).toHaveLength(1);
-    expect(grants.get(cardId)?.lanPort).toBe(6789);
     clock.now += 60000;
     expect(grants.check(cardId, visitor, "control").allowed).toBe(false);
     expect(grants.check(cardId, visitor, "view").allowed).toBe(true);
-    expect(grants.get(cardId)?.lanPort).toBeUndefined();
     expect(reach.list()).toEqual([]);
     expect(closed).toEqual([[job]]);
     expect(policy.allowsSession(job)).toBe(false);
@@ -585,8 +583,8 @@ describe("machine policy", () => {
       await Bun.sleep(20);
       return open();
     };
-    // Another port, another capability, and another machine with a new token.
-    grants.replace([{ ...table, lanPort: 6789, capabilities: ["proxy"] }], "2", [
+    // Another capability, and another machine with a new token.
+    grants.replace([{ ...table, capabilities: ["proxy"] }], "2", [
       studio,
       { clientId: "c-new", placeId: C("other") },
     ]);

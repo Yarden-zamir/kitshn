@@ -508,7 +508,6 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
           op: call.op,
         },
       ];
-    case "place.set_ingress":
     case "place.set_mesh":
     case "place.set_local_network":
     case "place.set_build_cache":

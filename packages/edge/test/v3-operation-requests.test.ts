@@ -633,7 +633,6 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   "card.set_place": { cardId: "app", placeId: "attic" },
   "card.set_capability": { cardId: "apple", capability: "values_meta", config: {} },
   "card.remove_capability": { cardId: "app", capability: "workload" },
-  "place.set_ingress": { placeId: "box", ingress: "lan" },
   "place.set_mesh": { placeId: "box", mesh: "loopback" },
   "place.set_local_network": { placeId: "box", localNetwork: "off" },
   "place.set_build_cache": { placeId: "box", buildCache: 20 },

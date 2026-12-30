@@ -4986,7 +4986,6 @@ function firstWithoutDomain(
       : op === "card.set_capability" && input["config"];
   // Where an outside address works, it is not what is missing.
   const outsideWorks =
-    (op === "deploy.ensure_card" && input["ingress"] === "lan") ||
     (card !== undefined && workloadIngress(graph, card) === "lan") ||
     (isRecord(workload) && workload["driver"] !== "site");
   return namedHosts(input).find((host) => {
@@ -7953,10 +7952,7 @@ function execute(
         capabilities["workload"]["hostAccess"].length > 0
       )
         throw invalid("card.create sets no hostAccess: approve host access through deploy instead.");
-      if (capabilities["workload"]?.["ingress"] !== undefined)
-        throw invalid(
-          "card.create sets no ingress: opt in to LAN ingress through deploy.ensure_card instead.",
-        );
+      if (capabilities["workload"]?.["ingress"] !== undefined) throw invalid("card.create sets no ingress.");
       for (const [key, config] of Object.entries(capabilities)) keepsDeployer(key, null, config);
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
@@ -8023,11 +8019,11 @@ function execute(
             "refused",
             "hostAccess changes only through deploy with full machine control (K-818).",
           );
-        // A LAN opt-in binds its own consent, and leaving LAN would open the workload through Cloudflare.
+        // Leaving the local network would open the workload through Cloudflare.
         if ((card?.capabilities.workload?.config["ingress"] ?? null) !== (config["ingress"] ?? null))
           throw new OpFailure(
             "refused",
-            "Workload ingress changes only through deploy.ensure_card with ingress lan. A LAN workload stays LAN.",
+            "No call changes the ingress of a card. One from before 3.0 that is only on the local network stays off the internet.",
           );
       }
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
@@ -8056,19 +8052,6 @@ function execute(
         throw invalid("Finish Site cleanup before removing the workload.");
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
-    }
-    case "place.set_ingress": {
-      const { placeId, ingress } = call.input;
-      if (placeId === PLACE_EDGE_ID)
-        throw invalid("place-edge is the Cloudflare edge: its ingress stays tunnel.");
-      const card = found(store.getCard(sql, placeId), "card", placeId);
-      const place = card.capabilities.place;
-      if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
-      writer.capability(placeId, "place", {
-        config: { ...place.config, ingress },
-        grantedBy: place.grantedBy,
-      });
-      return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
     case "place.set_mesh":
     case "place.set_local_network":

@@ -277,14 +277,14 @@ describe.each([
       });
     }));
 
-  it("names the domain that is missing, and no outside address that works", () =>
+  it("names the domain that is missing", () =>
     inside(combined, async (f) => {
       f.unshare();
       share(f, "garden", null);
       f.changed();
-      const input = { ...ensure, driver: "compose", hostnames: ["nas.corp.internal", HOST], ingress: "lan" };
+      const input = { ...ensure, driver: "compose", hostnames: ["nas.example.com", HOST] };
       const { error } = await f.op("bot", "deploy.ensure_card", input);
-      expect(JSON.stringify(error)).not.toContain("domain of nas.corp.internal");
+      expect(JSON.stringify(error)).not.toContain("domain of nas.example.com");
       const config = { driver: "compose", hostnames: ["nas.corp.internal", HOST] };
       const set = { cardId: "app", capability: "workload", config };
       expect((await f.op("bot", "card.set_capability", set)).error?.message).toContain(
@@ -317,14 +317,6 @@ describe.each([
       expect(own.oneUse).toBe(true);
     }),
   );
-
-  // On the local network a new name works, and their own request does not tell it from a domain here either.
-  it.skipIf(combined)("their request for an app on the local network", async () => {
-    const all = await told(combined, "asks owner", (f, host) =>
-      f.op("bot", "deploy.ensure_card", { ...ensure, driver: "compose", ingress: "lan", hostnames: [host] }),
-    );
-    expect([...all].slice(1), [...all][0]).toEqual([]);
-  });
 
   it("also where they asked for longer than once", async () => {
     const all = await told(combined, "asks owner", async (f, host) => {

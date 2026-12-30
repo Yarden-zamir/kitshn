@@ -615,14 +615,12 @@ export type AdapterOperations = {
         readonly perVisitorPerDay: false | number;
       };
       readonly releaseDigest?: string;
-      readonly ingress?: "lan";
       readonly existingPlace?: string;
       readonly view?: { readonly [x: string]: Schema.Json };
     };
     readonly output: {
       readonly cardId: string;
       readonly created: boolean;
-      readonly ingress?: "lan";
       readonly placeId: string | null;
       readonly roomId: string | null;
       readonly skipped: globalThis.ReadonlyArray<string>;

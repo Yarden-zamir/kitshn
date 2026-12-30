@@ -659,8 +659,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
     hostnames: readonly string[],
     viewer: MemberId,
   ) {
-    const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
-    config.validateHostnames?.(card.id, hostnames, undefined, lan, viewer, placeId === PLACE_EDGE_ID);
+    config.validateHostnames?.(card.id, hostnames, undefined, viewer, placeId === PLACE_EDGE_ID);
   }
   /**
    * Whether only several people can give this caller what a hook, webhook or button needs. Somebody whose share asks one
@@ -2028,7 +2027,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
           .combined?.()
           ?.readers(caller.memberId, [{ ...cardTarget(card.id), level: "control", op: OP }]);
       if (!covered || !dropMatches(graph, drop, draft, key!, card)) changed();
-      config.validateHostnames?.(card.id, hostnames, undefined, undefined, caller.memberId);
+      config.validateHostnames?.(card.id, hostnames, undefined, caller.memberId);
       validateFiles(replacement.files);
     }
     const ask = drop.ask_id ? store.getAsk(sql, drop.ask_id) : null;

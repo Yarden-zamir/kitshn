@@ -115,7 +115,6 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "organize.createRoomAndMove",
   "pause.set",
   "place.set_build_cache",
-  "place.set_ingress",
   "place.set_local_network",
   "place.set_mesh",
   "place.stats",

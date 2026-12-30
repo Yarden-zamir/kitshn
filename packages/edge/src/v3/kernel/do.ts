@@ -3321,7 +3321,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     hostnames: readonly string[],
     claimant?: HostClaimant,
     siteRelease = false,
-    lan?: boolean,
     viewer: MemberId | undefined = claimant?.memberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
     edge?: boolean,
@@ -3333,7 +3332,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const retained = siteRelease ? retainedSiteHosts(graph, cardId) : [];
     // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
     const existing = graph.cards.get(cardId);
-    const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
+    const external = existing !== undefined && workloadIngress(graph, existing) === "lan";
     const page =
       edge ??
       (existing === undefined || (workloadDriver(existing) === "site" && machinePlace(existing) === null));
@@ -4292,8 +4291,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge, adds) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan, viewer, edge, adds),
+      validateHostnames: (cardId, hostnames, claimant, viewer, edge, adds) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, viewer, edge, adds),
       domains: this.infrastructure,
       unknownDomain: (host) => this.unknownDomain(host),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
@@ -4325,8 +4324,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const release = (this.release = releasePlugin({
       ...deployConfig,
       landEvents: (...landed) => void this.landEvents(...landed),
-      validateHostnames: (cardId, hostnames, claimant, lan, viewer, edge) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan, viewer, edge),
+      validateHostnames: (cardId, hostnames, claimant, viewer, edge) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, viewer, edge),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
@@ -4575,7 +4574,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   end: (job) => void endStart(this.ctx.storage.sql, job),
                 },
                 validateHostnames: (cardId, hostnames, viewer) =>
-                  this.validateDeployHostnames(cardId, hostnames, undefined, false, undefined, viewer),
+                  this.validateDeployHostnames(cardId, hostnames, undefined, false, viewer),
               },
               (events) => this.publish(events),
               () =>

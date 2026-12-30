@@ -53,7 +53,6 @@ import {
   CARD_TAGS,
   EXTERNAL_PREFIX,
   OP_PATTERN,
-  PLACE_INGRESSES,
   BUILD_CACHE_GB,
   LOCAL_NETWORK_MODES,
   PLACE_MESH_MODES,
@@ -317,7 +316,7 @@ const changedAddresses = ({ cardId, capability, config }: SetCapability, names: 
   addressChange(names.config(cardId, capability), config, names.hostnamesElsewhere(cardId, capability));
 /** The addresses and ports that a capability opens stand on the first screen, the names of its other settings in Details. */
 function capabilityLines(key: string, config: Settings, gone: readonly string[] = []): readonly AskLine[] {
-  const { hostname: _, hostnames: _all, lanPort, port, protocol, script, ...rest } = config;
+  const { hostname: _, hostnames: _all, port, protocol, script, ...rest } = config;
   const words = (value: unknown) =>
     (Array.isArray(value) ? value : [value]).filter(
       (each): each is string | number => typeof each === "string" || typeof each === "number",
@@ -326,7 +325,6 @@ function capabilityLines(key: string, config: Settings, gone: readonly string[] 
   return [
     ...(addresses.length ? [deciding(said`Address: ${addresses}`)] : []),
     ...stopsAt(gone),
-    ...words(lanPort).map((port) => deciding(said`Port on the local network: ${port}`)),
     ...words(port).map((each) =>
       deciding(
         typeof protocol === "string"
@@ -950,15 +948,6 @@ export const kernelOps = {
     ask: { text: "delete the Member {memberId}" },
     shows: { memberId: leftOut(IN_EFFECTS) },
     after: BY_HISTORY,
-  }),
-  "place.set_ingress": defineOp({
-    input: Schema.Struct({ placeId: CardId, ingress: Schema.Literals(PLACE_INGRESSES) }),
-    output: Changed,
-    description:
-      "Set how traffic reaches the cards of a machine: tunnel (Cloudflare DNS, Tunnel and Access) or lan (no Cloudflare object; a card stays on loopback and the mesh until a view Wire of everyone opens its lanPort on the LAN).",
-    ask: { text: "set the ingress of the machine {placeId} to {ingress}" },
-    shows: { placeId: TARGET, ingress: decides("Traffic comes in over") },
-    after: BY_CALL,
   }),
   "place.set_mesh": defineOp({
     input: Schema.Struct({ placeId: CardId, mesh: Schema.Literals(PLACE_MESH_MODES) }),

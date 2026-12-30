@@ -178,7 +178,6 @@ export interface SettledApp extends NewApp {
   readonly placeId: string;
   readonly hostnames: readonly string[];
   readonly skipped: readonly string[];
-  readonly lan: boolean;
   /** Whether the deployer can keep control of the new app. "already": they control its Room without an approval. */
   readonly keeps: boolean | "already";
   readonly deployer: Said;
@@ -206,7 +205,6 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
         : said`It runs on the machine ${names.card(app.placeId)}.`
       ).text,
     ),
-    ...(app.lan ? [line.decides("Only its own network reaches it. Cloudflare gets no address for it.")] : []),
     ...inside(null, { hostnames: addresses }, { hostnames: app.hostnames }, names),
     ...reaches.map((text) => line.decides(`Outside its containers: ${text}`)),
     ...opens.map(line.open),
@@ -260,12 +258,12 @@ export function givenCardLines(
     readonly addresses: readonly string[];
     readonly controllers: readonly { readonly id: MemberId; readonly limited: boolean }[];
     readonly openers: readonly MemberId[];
-    /** `onLan`: only the network of its machine reaches it. `joins`: the yes makes that so, for good. `port`: `lanPort`. */
-    readonly network: { readonly onLan: boolean; readonly joins: boolean; readonly port: boolean };
+    /** From before 3.0: only the network of its machine reaches it. */
+    readonly onLan: boolean;
   },
   names: AskNames,
 ): readonly AskLine[] {
-  const { deployer, addresses: hosts, network } = card;
+  const { deployer, addresses: hosts } = card;
   // Whom somebody who reads this may not see only counts.
   const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) => {
     const known = all.flatMap(({ id, limited }) => {
@@ -288,24 +286,8 @@ export function givenCardLines(
       ).text,
     ),
     ...(hosts.length > 0 ? [line.decides(said`Its addresses: ${hosts}`.text)] : []),
-    ...(network.onLan
+    ...(card.onLan
       ? [line.decides(said`Only its own network reaches it, and so what ${deployer} deploys to it.`.text)]
-      : []),
-    ...(network.joins
-      ? [
-          line.decides(
-            network.onLan
-              ? "It stays on that network, also if its machine uses the tunnel again."
-              : "After a yes, only its own network reaches it, as the recipe says. Cloudflare stops serving it. Its DNS records, its sign-in and its tunnel routes go.",
-          ),
-        ]
-      : []),
-    ...(network.port && (network.onLan || network.joins)
-      ? [
-          line.open(
-            "An Everyone Wire can open the LAN port on every machine address, including public addresses.",
-          ),
-        ]
       : []),
     line.power(
       said`These control the card, and so what ${deployer} deploys to it and the keys there: ${people}.`.text,
@@ -315,7 +297,7 @@ export function givenCardLines(
       : []),
     ...keepsLines({ ...card, several: false, builds: null }, names),
     onceSays(
-      said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card${network.joins ? said`. The change to the network of its machine stays` : said``}`
+      said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card`
         .text,
     ),
     line.choice(

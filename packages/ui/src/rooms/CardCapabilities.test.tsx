@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { DEMO_VIEWER } from "../ask/demo.ts";
 import { CardCapabilities } from "./CardCapabilities.tsx";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
-import { lanDoors } from "./model.ts";
 import type { RoomsStore } from "./store.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -348,18 +347,9 @@ describe("card capabilities", () => {
     expect(smtp.run).not.toHaveBeenCalled();
   });
 
-  it("sets the ingress of a machine, and shows place-edge with no ingress and no Remove", async () => {
-    const { run } = renderCard("attic");
-    const ingress = screen.getByRole("group", { name: "Ingress of attic" });
-    expect(within(ingress).getByRole("button", { name: "LAN" }).getAttribute("aria-pressed")).toBe("true");
-    await userEvent.click(within(ingress).getByRole("button", { name: "Tunnel" }));
-    expect(run).toHaveBeenCalledWith("place.set_ingress", { placeId: "attic", ingress: "tunnel" });
-  });
-
-  it("shows place-edge as always online, with no ingress control and no Remove", () => {
+  it("shows place-edge as always online, with no Remove", () => {
     const { section } = renderCard("place-edge");
     expect(within(section).getByText("Cloudflare edge · always online")).toBeTruthy();
-    expect(within(section).queryByRole("group", { name: /^Ingress/ })).toBeNull();
     expect(within(section).queryByRole("button", { name: /^Remove/ })).toBeNull();
   });
 
@@ -527,13 +517,5 @@ describe("card capabilities", () => {
       cardId: perKey.id,
       capability: "values_meta",
     });
-  });
-});
-
-describe("LAN doors", () => {
-  it("opens the lanPort of a card on a lan machine that everyone views, and closes it in Lockdown", () => {
-    expect([...lanDoors(graph, NOW, "off")]).toEqual([["wiki", 8080]]);
-    expect([...lanDoors(graph, NOW, "pause")]).toEqual([["wiki", 8080]]);
-    expect(lanDoors(graph, NOW, "lockdown").size).toBe(0);
   });
 });

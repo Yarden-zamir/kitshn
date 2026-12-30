@@ -263,7 +263,6 @@ export const CardGrants = Schema.Struct({
   cardId: CardId,
   capabilities: Schema.optionalKey(Schema.Array(Text)),
   public: Schema.Boolean,
-  lanPort: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
   rows: Schema.Array(
     Schema.Struct({
       leafId: MemberId,
@@ -1512,12 +1511,6 @@ export interface LocalStatus {
   readonly localRoute?: true;
   /** Whether this daemon enforces the Compose containment guard (`K-818`). */
   readonly composeGuard?: boolean;
-  /** The LAN doors of a `lan` place (lan-doors.ts): each card that `everyone` reaches on the LAN, its port and problem. */
-  readonly lanDoors?: readonly {
-    readonly cardId: string;
-    readonly port: number;
-    readonly problem: string | null;
-  }[];
 }
 
 /** One peer on the loopback mesh (mesh.ts), as `kitshn mesh` and the local status show it. */

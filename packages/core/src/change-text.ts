@@ -286,9 +286,6 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
     case "card.set_place":
       if (parts.length === 3) return ["Set place of ", cardPart(parts[1]!), " to ", cardPart(parts[2]!)];
       break;
-    case "place.set_ingress":
-      if (parts.length === 3) return ["Set ingress of ", cardPart(parts[1]!), ` to ${parts[2]}`];
-      break;
     case "place.set_mesh":
       if (parts.length === 3) return ["Set loopback mesh of ", cardPart(parts[1]!), ` to ${parts[2]}`];
       break;

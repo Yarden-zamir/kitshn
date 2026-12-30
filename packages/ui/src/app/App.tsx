@@ -27,7 +27,6 @@ import {
   importDoDraft,
   PLACE_EDGE_ID,
   unseenPlace,
-  daemonGrants,
   hasCapability,
   isMachineCard,
   siteFile,
@@ -2780,7 +2779,6 @@ function CardPanel({
   const routing = site && checksAddress(release);
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
-  const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
   const [section, setSection] = useState<"data" | "automation" | undefined>();
@@ -2902,7 +2900,6 @@ function CardPanel({
           )}
           <ProblemMark cardId={card.id} />
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
-          {lanPort !== undefined && <Tag tone="green">{`LAN · Everyone :${lanPort}`}</Tag>}
           {(host || unseen) && (
             <>
               <span className="muted">Configured place</span>

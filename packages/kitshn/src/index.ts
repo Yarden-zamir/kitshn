@@ -835,15 +835,6 @@ interface ComposePreviews extends Previews {
   readonly limits?: PreviewLimits;
 }
 
-/** A machine app that serves only on the LAN. */
-interface Routed {
-  /**
-   * `"lan"`: kitshn makes no Cloudflare DNS record, Tunnel route or Access application for the card, so a full hostname
-   * outside the zones of this kitshn works. The first deploy asks for it; a later deploy refuses a card it cannot verify
-   * on the LAN. A LAN app has no previews.
-   */
-  readonly ingress?: "lan";
-}
 interface AppCommon {
   /** The card id. Leave it out: kitshn then finds or creates the card of this repo and key. */
   readonly card?: string;
@@ -906,7 +897,6 @@ const app = (field: RecipeField, options: object): AppSpec => ({ [APP]: { field,
 /** A Docker Compose app on a machine of the set Deploy machines that `runsOn` names. */
 export const compose = (
   options: AppCommon &
-    Routed &
     WithEnv &
     CardSecrets &
     Viewed &
@@ -997,7 +987,6 @@ export type ActiveSite = Omit<SiteConfig, "hooks"> & {
  */
 export const site = (
   options: AppCommon &
-    Routed &
     Placed &
     Viewed &
     ActiveSite & {
@@ -1047,7 +1036,6 @@ export const ports = (
  */
 export const service = (
   options: AppCommon &
-    Routed &
     Viewed &
     WithEnv & {
       readonly command: readonly [string, ...string[]];
