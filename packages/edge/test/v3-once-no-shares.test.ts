@@ -2,7 +2,10 @@
 // however the app is made later, until somebody approves shares for it.
 import type { MemberId } from "@kitshn/core";
 import { expect } from "vitest";
-import { putMember, putWire } from "../src/v3/db/store.ts";
+import { putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { noesFor } from "../src/v3/kernel/noes.ts";
 import { DAY, type Fixture, TWO, scenario } from "./two-approvals.ts";
 
 const EVERYONE = { who: { kind: "everyone" }, level: "view" };
@@ -32,12 +35,12 @@ async function once(f: Fixture) {
   return askId!;
 }
 /** The deployer controls the Room now, so it needs nobody for a new app there. */
-const controlsRoom = (f: Fixture) =>
+const controlsRoom = (f: Fixture, who = "bot") =>
   putWire(f.sql, {
     id: "own",
     targetKind: "room",
     targetId: "garden",
-    who: "bot" as MemberId,
+    who: who as MemberId,
     level: "control",
     ops: null,
     needsPasskey: false,
@@ -110,6 +113,51 @@ scenario("a later no gives no share either", async (f) => {
   expect(shared(f)).not.toContain("everyone");
 });
 
+for (const jo of ["says nothing", "says no"])
+  scenario(`a yes of one of two gives no share either, where the other one ${jo}`, async (f) => {
+    await once(f);
+    await scheduler.wait(5);
+    const { askId } = await deploy(f, [EVERYONE, EVERYONE]);
+    await f.approve("owner", askId);
+    if (jo === "says no")
+      expect(await f.op("jo", "ask.answer", { askId, answer: "deny" })).toMatchObject({ ok: true });
+    controlsRoom(f);
+    expect(await deploy(f)).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
+    expect(shared(f)).not.toContain("everyone");
+  });
+
+scenario(
+  "it holds for the app of a repository also after somebody deleted another app, or this one",
+  async (f) => {
+    f.share(TWO, { who: "shop" });
+    putCard(f.sql, card("app-other", { roomId: "garden" }));
+    f.changed();
+    const input = {
+      key: "app",
+      driver: "cf-worker",
+      hostnames: [],
+      suggest: { room: "Garden", wires: [EVERYONE] },
+    };
+    const run = (id: string) => f.run(id, undefined, { name: "deploy.ensure_card", input });
+    const { askId } = await run("1");
+    await f.approveOnce("jo", askId!);
+    await f.approve("owner", askId);
+    // Who lists what somebody said no to on the repository, and this is a yes.
+    const graph = loadGraph(f.sql);
+    const members = [...graph.members.values()];
+    expect(noesFor(f.sql, graph, "owner" as MemberId, members, Date.now())).toEqual([]);
+    expect(await f.op("owner", "card.delete", { cardId: "app-other" })).toMatchObject({ ok: true });
+    controlsRoom(f, "shop");
+    f.changed();
+    const made = await run("2");
+    expect(made).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
+    // Making the app ends every no to it, and not this one.
+    const { cardId } = made.data as { cardId: string };
+    expect(await f.op("owner", "card.delete", { cardId })).toMatchObject({ ok: true });
+    expect(await run("3")).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
+  },
+);
+
 scenario("a share that somebody makes by hand stays with the next deploy", async (f) => {
   await once(f);
   expect(await deploy(f)).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
@@ -137,28 +185,66 @@ scenario("whoever makes the app with a right of their own gives its shares", asy
   expect(shared(f)).toContain("everyone");
 });
 
-scenario("also when they said once before kitshn was updated", async (f) => {
-  await once(f);
-  f.update();
-  controlsRoom(f);
-  expect(await deploy(f)).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
-});
-
-scenario("for as long as History keeps the request, and not only while its call can come back", async (f) => {
+scenario("it holds for longer than the request and its page in History, and over an update", async (f) => {
   await once(f);
   await later(f, 30);
-  expect([rows(f, "request_parents"), rows(f, "past_requests")]).toEqual([0, 1]);
+  await later(f, 90);
+  expect([rows(f, "request_parents"), rows(f, "past_requests")]).toEqual([0, 0]);
+  f.update();
   controlsRoom(f);
   expect(await deploy(f)).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
   expect(shared(f)).not.toContain("everyone");
 });
 
-scenario("after that, the recipe counts as for an app that nobody asked about", async (f) => {
+scenario("the end of the app does not end it", async (f) => {
   await once(f);
-  await later(f, 30);
-  await later(f, 90);
-  expect([rows(f, "request_parents"), rows(f, "past_requests")]).toEqual([0, 0]);
+  expect(await deploy(f)).toMatchObject({ ok: true, data: { created: true } });
+  expect(await f.op("owner", "card.delete", { cardId: "web" })).toMatchObject({ ok: true });
   controlsRoom(f);
-  expect(await deploy(f)).toMatchObject({ ok: true, data: { created: true, skipped: [] } });
-  expect(shared(f)).toContain("everyone");
+  expect(await deploy(f)).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
+});
+
+scenario("it stands in one row once everybody approved, and nobody can take it for a no", async (f) => {
+  const kept = () => f.sql.exec("SELECT app, asked FROM app_noes").toArray();
+  f.share(TWO);
+  const { askId } = await deploy(f);
+  await f.approveOnce("jo", askId!);
+  // One of two said yes, so nothing is decided.
+  expect(kept()).toEqual([]);
+  await f.approve("owner", askId);
+  expect(kept()).toEqual([{ app: "bot:web", asked: "shares" }]);
+  expect(await f.op("owner", "deploy.ask_again", { request: askId })).toMatchObject({
+    error: { code: "not-found" },
+  });
+});
+
+scenario("a recipe without shares says nothing about them", async (f) => {
+  await once(f);
+  await scheduler.wait(5);
+  const { askId } = await deploy(f, []);
+  for (const who of ["jo", "owner"]) await f.approve(who, askId);
+  controlsRoom(f);
+  expect(await deploy(f)).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
+});
+
+scenario("the app that a computer deploys has it by who deploys and what they say it is", async (f) => {
+  f.share(TWO);
+  const claim = { repo: "acme/tool" };
+  const from = (more: object = {}) =>
+    f.op("bot", "deploy.ensure_card", {
+      key: "app",
+      driver: "cf-worker",
+      hostnames: [],
+      suggest: { room: "Garden", wires: [EVERYONE] },
+      claim,
+      ...more,
+    });
+  const { askId, error } = await from();
+  expect(error?.message).toBeUndefined();
+  await f.approveOnce("jo", askId!);
+  await f.approve("owner", askId);
+  controlsRoom(f);
+  expect(await from()).toMatchObject({ ok: true, data: { created: true, skipped: [OUT] } });
+  // Another app of the same person has no such answer.
+  expect(await from({ key: "other" })).toMatchObject({ ok: true, data: { created: true, skipped: [] } });
 });

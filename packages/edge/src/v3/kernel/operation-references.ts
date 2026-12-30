@@ -49,6 +49,8 @@ export type Projection = {
   asItself?: true;
   review: Described;
   run?: Omit<Run, "attempt">;
+  /** The new app whose page names shares (`noteShares`). */
+  shares?: string;
   /** A repository that no share serves asks an owner for this app (first-deploy.ts). */
   newApp?: AskedApp;
   /** Its verification opens every share of this login that takes a passkey, for as long as a passkey login counts. */

@@ -26,6 +26,10 @@ import { loadGraph } from "./graph.ts";
 import { publicName } from "./shown-members.ts";
 import { holdsTopRoom, onTopRoom, READ_MAP } from "./top-room.ts";
 
+/** In place of a question: "Approve once" is a no to the shares of a new app only, until people approve shares for it. */
+const SHARES = "shares";
+const A_NO = `asked<>'${SHARES}'`;
+
 export interface No {
   readonly caller: string;
   /** Its request, for as long as kitshn keeps that. */
@@ -64,7 +68,7 @@ export const noOf = (
 /** `asked`: only for this question. A yes ends every no to the app. */
 export const endNo = (sql: SqlStorage, app: string, asked?: string) =>
   asked === undefined
-    ? sql.exec("DELETE FROM app_noes WHERE app=?", app)
+    ? sql.exec(`DELETE FROM app_noes WHERE app=? AND ${A_NO}`, app)
     : sql.exec("DELETE FROM app_noes WHERE app=? AND asked=?", app, asked);
 
 /** A request of several people closed: a no stays, and a yes ends one. */
@@ -85,7 +89,21 @@ export function noteNo(sql: SqlStorage, request: string): void {
   else keepNo(sql, app, { caller: row.caller, request, by: row.by, at: row.at });
 }
 export const isNo = (sql: SqlStorage, request: string) =>
-  sql.exec("SELECT 1 FROM app_noes WHERE request=?", request).toArray().length > 0;
+  sql.exec(`SELECT 1 FROM app_noes WHERE request=? AND ${A_NO}`, request).toArray().length > 0;
+
+/** Everybody approved a new app whose page names shares: as it says, or one of them without the shares. */
+export function noteShares(
+  sql: SqlStorage,
+  app: string,
+  request: string,
+  no: Pick<No, "caller" | "at">,
+): void {
+  const once = "SELECT 1 FROM request_answers WHERE parent=? AND json_extract(decision,'$.without')='shares'";
+  if (sql.exec(once, request).toArray().length === 0) endNo(sql, app, SHARES);
+  else keepNo(sql, { key: app, asked: SHARES }, { ...no, request, by: null });
+}
+export const sharesLeftOut = (sql: SqlStorage, app: string): boolean =>
+  sql.exec("SELECT 1 FROM app_noes WHERE app=? AND asked=?", app, SHARES).toArray().length > 0;
 
 const ASK_AGAIN = "deploy.ask_again";
 const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
@@ -123,7 +141,9 @@ export function noesFor(
   now: number,
 ): readonly OwnerNo[] {
   const rows = sql
-    .exec<Kept>("SELECT app, request, caller, by_member, at, text FROM app_noes ORDER BY at DESC")
+    .exec<Kept>(
+      `SELECT app, request, caller, by_member, at, text FROM app_noes WHERE ${A_NO} ORDER BY at DESC`,
+    )
     .toArray();
   if (rows.length === 0) return [];
   const seen = new Set<string>(members.map(({ id }) => id));
@@ -155,7 +175,9 @@ export const askAgain = (
 ) => {
   const { sql } = storage;
   const kept = (request: string) =>
-    sql.exec<Kept & { asked: string }>("SELECT * FROM app_noes WHERE request=?", request).toArray()[0];
+    sql
+      .exec<Kept & { asked: string }>(`SELECT * FROM app_noes WHERE request=? AND ${A_NO}`, request)
+      .toArray()[0];
   const found = (request: string) => {
     const no = kept(request);
     if (!no) throw new PluginError("not-found", "There is no such no any more. The repository can ask.");

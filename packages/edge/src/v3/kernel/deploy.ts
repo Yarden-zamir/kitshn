@@ -6,7 +6,7 @@
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
 import type { ChangeSummary } from "@kitshn/core/history";
-import { askAgain } from "./noes.ts";
+import { askAgain, sharesLeftOut } from "./noes.ts";
 import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
@@ -1392,6 +1392,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const claim = caller.oidcRepoId || input.cardId ? undefined : input.claim;
           const repo = claim ? claimedName(claim) : callerRepo(graph, caller.memberId);
           const repoRun = repoRunOf(graph, caller);
+          /** Whose app it is, whatever ID its card gets. A computer has no repository, so its app belongs to who deploys. */
+          const sharesOf = caller.oidcRepoId
+            ? appOf(caller.oidcRepoId, input.key)
+            : `${caller.memberId}:${claim ? claimText(claim) + " " : ""}${input.cardId ?? input.key}`;
           // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
           const onEdge =
             input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
@@ -2357,6 +2361,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
             const given = new Set(wires.map(({ index }) => index));
             const made = { placeId, room: null, wires: wires.map(({ wire }) => wire), skipped, key };
+            const shares = made.wires.length > 0 ? sharesOf : undefined;
             const place = candidates.find(({ id }) => id === placeId);
             const known = ownerAsks && repoRun ? knownRepo(graph, repoRun) : null;
             const hash = await askBinding(key, ENSURE_OP, {
@@ -2375,7 +2380,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               hash,
               requirements,
-              deploys: { cardId, lent, place: placeId, instead, newApp },
+              deploys: { cardId, lent, place: placeId, instead, newApp, shares },
               ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
@@ -2597,7 +2602,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               writeTime,
               skipped,
             ).map(({ wire }) => wire);
-            if (wires.length > 0 && several?.leftOut(caller.memberId, cardId)) {
+            if (wires.length > 0 && sharesLeftOut(sql, sharesOf)) {
               wires = [];
               skipped.push("the shares: an approver approved this once");
             }
