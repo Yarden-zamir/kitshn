@@ -3,6 +3,7 @@
 import {
   buildGraph,
   type CardId,
+  type ViewTiles,
   type MemberId,
   type RoomId,
   type ViewAsk,
@@ -11,7 +12,7 @@ import {
   type ViewState,
 } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Activity } from "../rooms/activity.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -48,11 +49,11 @@ function Page({
   readonly hear: (page: { arranged: Arranged | null; notice: unknown }) => void;
 }) {
   const store = useRooms(source, () => {});
-  const [layout, setLayout] = useSyncedLayout(
-    store.snapshot?.layout ?? null,
-    source.saveLayout,
-    store.setNotice,
+  const saveTiles = useCallback(
+    (tiles: ViewTiles) => source.saveLayout(tiles, store.snapshot!.screen!.id),
+    [source, store.snapshot],
   );
+  const [layout, setLayout] = useSyncedLayout(store.snapshot?.layout ?? null, saveTiles, store.setNotice);
   const [selection, setSelection] = useState(NONE);
   const arranged = useRef<Arranged | null>(null);
   const input = store.snapshot?.graph;

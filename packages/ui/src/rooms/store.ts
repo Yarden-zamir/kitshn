@@ -18,7 +18,7 @@ import {
   isRecord,
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
-import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
+import { KernelReadError } from "../lib/kernel.ts";
 import { machineConnected } from "../lib/machine-back.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts";
@@ -719,7 +719,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       event.type === "graph.changed" ||
       event.type === "recipe.changed" ||
       event.type === "card.alerts" ||
-      (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
+      event.type === "layout.changed"
     ) {
       reread.current?.run();
     }

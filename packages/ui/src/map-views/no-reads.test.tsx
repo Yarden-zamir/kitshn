@@ -1,0 +1,60 @@
+import { buildGraph, firstViewWire, viewMemberId, type MemberId } from "@kitshn/core/client";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
+import type { RoomsSnapshot } from "../rooms/source.ts";
+import { NoReads, readsNothing } from "./NoReads.tsx";
+
+const MAP = viewMemberId("map");
+const NOW = Date.now();
+const base = await demoRoomsSource().load();
+const nothing = { [MAP]: { rooms: [], cards: [] } };
+
+function show(more: Partial<RoomsSnapshot> = {}) {
+  const snapshot = { ...base, graph: demoGraph(NOW), views: nothing, ...more };
+  const runCall = vi.fn(async () => ({ ok: true }));
+  render(
+    <NoReads
+      name="Map"
+      member={MAP}
+      graph={buildGraph(snapshot.graph)}
+      snapshot={snapshot}
+      now={NOW}
+      store={{ runCall } as never}
+    />,
+  );
+  return { runCall };
+}
+
+describe("a view that may read nothing", () => {
+  it("is one whose shares leave nothing of a map that is not empty", () => {
+    const graph = demoGraph(NOW);
+    expect(readsNothing({ graph, views: nothing }, MAP)).toBe(true);
+    // Its Member is gone: an older kitshn could delete it.
+    expect(readsNothing({ graph, views: {} }, MAP)).toBe(true);
+    expect(readsNothing({ graph, views: { [MAP]: "all" } }, MAP)).toBe(false);
+    expect(readsNothing({ graph, views: { [MAP]: { rooms: [], cards: [graph.cards[0]!.id] } } }, MAP)).toBe(
+      false,
+    );
+    // A kitshn that does not say it, and a person who sees nothing either.
+    expect(readsNothing({ graph, views: undefined }, MAP)).toBe(false);
+    expect(readsNothing({ graph: { ...graph, rooms: [], cards: [] }, views: nothing }, MAP)).toBe(false);
+  });
+
+  it("says so, and gives the first share back to whoever may give it", async () => {
+    const { runCall } = show();
+    expect(screen.getByRole("status").textContent).toContain("The Map may read nothing.");
+    await userEvent.click(screen.getByRole("button", { name: "Share everything with the Map" }));
+    expect(runCall).toHaveBeenCalledWith(
+      { name: "wire.set", input: { wireId: null, ...firstViewWire(MAP) } },
+      { click: true },
+    );
+  });
+
+  it("offers nothing to somebody else, and nothing in a Pause", () => {
+    show({ viewer: "dana" as MemberId });
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Ask an owner of this kitshn");
+  });
+});

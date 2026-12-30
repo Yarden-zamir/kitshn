@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CardId } from "@kitshn/core/client";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
@@ -83,10 +84,13 @@ describe("Arrange Rooms", () => {
 
   it("moves placed Rooms only on command, and Undo brings every Room back", async () => {
     const from = source();
-    await from.saveLayout({
-      ...EMPTY_LAYOUT,
-      rooms: { games: { x: 3000, y: 2000, cols: 3 }, "home-lab": { x: -500, y: 40, cols: 4 } },
-    });
+    await from.saveLayout(
+      {
+        ...EMPTY_LAYOUT,
+        rooms: { games: { x: 3000, y: 2000, cols: 3 }, "home-lab": { x: -500, y: 40, cols: 4 } },
+      },
+      "screen" as CardId,
+    );
     await start(from);
     const before = places();
     expect(before["Room Games"]).toBe("3000px 2000px");
@@ -169,10 +173,13 @@ describe("Overview mode", () => {
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
     const from = source();
     // The first is so wide that a phone shows it below the zoom of the setting.
-    await from.saveLayout({
-      ...EMPTY_LAYOUT,
-      rooms: { games: { x: 0, y: 0, cols: 6 }, "home-lab": { x: 0, y: 2000, cols: 2 } },
-    });
+    await from.saveLayout(
+      {
+        ...EMPTY_LAYOUT,
+        rooms: { games: { x: 0, y: 0, cols: 6 }, "home-lab": { x: 0, y: 2000, cols: 2 } },
+      },
+      "screen" as CardId,
+    );
     await start(from);
     const map = screen.getByRole("application", { name: "Rooms map" });
     const lines = () => map.hasAttribute("data-overview");

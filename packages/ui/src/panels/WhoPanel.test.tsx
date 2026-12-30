@@ -194,6 +194,7 @@ describe("WhoPanel", () => {
       "Devices & Tokens",
       "Machines",
       "Repos",
+      "Views",
       "Auto sets",
     ]);
     expect(within(list).getByRole("option", { name: /^family/ }).textContent).toContain("dana, sam");
@@ -475,6 +476,20 @@ describe("WhoPanel", () => {
     ]);
     await userEvent.click(toggle);
     expect(within(list).queryByRole("option", { name: /^Docker/ })).toBeNull();
+  });
+
+  it("folds all views into one group, which says that they give nobody access", async () => {
+    const { list } = setup();
+    const toggle = within(list).getByRole("button", { name: /^▸?\s*Views/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("they give nobody access");
+    expect(within(list).queryByRole("option", { name: /View: Map/ })).toBeNull();
+    await userEvent.click(toggle);
+    const views = within(within(list).getByRole("group", { name: "Views" })).getAllByRole("option");
+    expect(views.map((option) => option.querySelector("strong")?.textContent)).toEqual([
+      "View: List",
+      "View: Map",
+    ]);
   });
 
   it("opens the Auto sets group when the panel opens on an automated set", () => {

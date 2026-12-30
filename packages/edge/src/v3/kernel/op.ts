@@ -161,7 +161,9 @@ import {
   evaluateWireSet,
   GUEST_MESSAGE,
   isGuest,
+  isOwnView,
   isView,
+  screenTiles,
   getCard,
   getRoom,
   isOpName,
@@ -2069,7 +2071,10 @@ async function run(
       if (!approved) capWire(graph, caller, shareGrant(share), now, "wire.share");
     }
     // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
-    if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
+    if (call.op === "card.delete") {
+      zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
+      lastScreenStays(graph, call.input.cardId);
+    }
     // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
     const claim = writtenClaim(call);
     // Other capabilities may point to an external address. Only managed Sites need their zone checked here.
@@ -7656,6 +7661,14 @@ function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
   }
 }
 
+/** The tiles of the Map and the List are on a Screen, so without any they would have no place to stay. */
+function lastScreenStays(graph: Graph, cardId: CardId): void {
+  const isScreen = (card: Card | undefined) => card !== undefined && screenTiles(card) !== null;
+  if (!isScreen(graph.cards.get(cardId))) return;
+  if (![...graph.cards.values()].some((card) => card.id !== cardId && isScreen(card)))
+    throw invalid("This is the only Screen. It holds the places of the Rooms and cards, so it stays.");
+}
+
 /** Refuses a Wire for, or asked of, a `place` set: what a daemon reports of itself grants nothing (`isSelfReportedSet`). */
 function selfReportedRefusal(graph: Graph, ...memberIds: readonly (MemberId | null)[]): void {
   for (const memberId of memberIds)
@@ -7701,6 +7714,10 @@ export function deleteMemberRows(
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);
   if (member.kind === "set" && member.managedBy !== undefined) throw managedSetRefusal(member);
+  if (isView(member) && isOwnView(member))
+    throw invalid(
+      `${member.name} is a view that kitshn brings, so it stays. Change or remove its share instead: then it may do less.`,
+    );
   if (memberId === DEPLOY_SET_ID)
     throw invalid(
       `${publicName(graph, memberId)} is the set of the machines that deploys may use (K-610), so it stays. Take machines out of it instead.`,

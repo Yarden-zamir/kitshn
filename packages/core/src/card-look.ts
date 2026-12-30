@@ -24,7 +24,8 @@ import {
 
 /**
  * What the map shows for a card, from its capabilities in this order: `place`, the `workload` driver (`file` for a site
- * in single-file mode), `proxy`, `repo`, `zone`, `values_meta` (a vault), `actions`, an external plugin, else `plain`.
+ * in single-file mode), `proxy`, `repo`, `zone`, `values_meta` (a vault), `actions`, `screen`, an external plugin, else
+ * `plain`.
  */
 export type CardLook =
   | "place"
@@ -35,6 +36,7 @@ export type CardLook =
   | "zone"
   | "vault"
   | "actions"
+  | "screen"
   | ExternalCapability
   | "plain";
 
@@ -48,6 +50,7 @@ export function cardLook(card: HasCapabilities): CardLook {
   if (hasCapability(card, "zone")) return "zone";
   if (hasCapability(card, "values_meta")) return "vault";
   if (hasCapability(card, "actions")) return "actions";
+  if (hasCapability(card, "screen")) return "screen";
   const external = capabilityKeys(card).find((key) => externalPluginOf(key) !== null);
   return external === undefined ? "plain" : (external as ExternalCapability);
 }

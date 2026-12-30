@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { UI_PREFS_KEY, writeUiPrefs } from "../lib/prefs.ts";
-import { demoRoomsSource } from "./demo.ts";
+import { demoRoomsSource, DEMO_SCREEN } from "./demo.ts";
 import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, ROOM_GRID } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
 
@@ -376,7 +376,10 @@ describe("Rooms map", () => {
     const onRender = vi.fn();
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     // Left on the map, so the Access Matrix beside it has room to move.
-    await source.saveLayout({ ...EMPTY_LAYOUT, rooms: { "home-lab": { x: -900, y: 20, cols: 4 } } });
+    await source.saveLayout(
+      { ...EMPTY_LAYOUT, rooms: { "home-lab": { x: -900, y: 20, cols: 4 } } },
+      "screen" as CardId,
+    );
     const check = vi.spyOn(source.stores, "checkMany");
     render(
       <Profiler id="app" onRender={onRender}>
@@ -995,6 +998,7 @@ describe("Folders", () => {
         expect.objectContaining({
           slots: expect.objectContaining({ "room:previews": expect.objectContaining({ w: 2, h: 2 }) }),
         }),
+        DEMO_SCREEN,
       ),
     );
   });
@@ -1443,10 +1447,13 @@ describe("room snap to grid", () => {
 
   it("snaps Room, multi-Room and Folder window drags to ROOM_GRID when enabled, and shows the aligned grid", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    await source.saveLayout({
-      ...EMPTY_LAYOUT,
-      rooms: { private: { x: 0, y: 20, cols: 4 }, games: { x: 546, y: 20, cols: 3 } },
-    });
+    await source.saveLayout(
+      {
+        ...EMPTY_LAYOUT,
+        rooms: { private: { x: 0, y: 20, cols: 4 }, games: { x: 546, y: 20, cols: 3 } },
+      },
+      "screen" as CardId,
+    );
     const save = vi.spyOn(source, "saveLayout");
     renderApp(source);
     const games = await room("Games");
@@ -1519,6 +1526,7 @@ describe("room snap to grid", () => {
             previews: expect.objectContaining({ x: pos(win).x, y: pos(win).y }),
           }),
         }),
+        DEMO_SCREEN,
       ),
     );
 

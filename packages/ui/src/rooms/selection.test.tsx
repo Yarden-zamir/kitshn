@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CardId } from "@kitshn/core/client";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "./demo.ts";
 import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
@@ -10,7 +11,7 @@ afterEach(() => vi.restoreAllMocks());
 
 function renderApp(rooms: Layout["rooms"] = {}) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
-  void source.saveLayout({ ...EMPTY_LAYOUT, rooms });
+  void source.saveLayout({ ...EMPTY_LAYOUT, rooms }, "screen" as CardId);
   const call = vi.spyOn(source, "call");
   render(<App demo source={source} />);
   return { call };

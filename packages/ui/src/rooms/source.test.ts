@@ -107,16 +107,16 @@ describe("httpRoomsSource", () => {
     await expect(httpRoomsSource.load()).rejects.toThrow(/memberEdges/);
   });
 
-  it("writes the layout to PUT /api/layout in the map scope", async () => {
+  it("writes the tiles of a Screen to PUT /api/layout", async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true }));
     vi.stubGlobal("fetch", fetch);
     const layout = { ...EMPTY_LAYOUT, rooms: { "home-lab": { x: 1, y: 2, cols: 3 } } };
-    await httpRoomsSource.saveLayout(layout);
+    await httpRoomsSource.saveLayout(layout, "screen" as CardId);
 
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/layout");
     expect(init.method).toBe("PUT");
-    expect(jsonBody(init.body)).toEqual({ scope: "map", body: layout });
+    expect(jsonBody(init.body)).toEqual({ screen: "screen", body: layout });
   });
 
   it("fails when the Worker refuses the layout", async () => {
@@ -124,7 +124,7 @@ describe("httpRoomsSource", () => {
       "fetch",
       vi.fn(async () => new Response("{}", { status: 400 })),
     );
-    await expect(httpRoomsSource.saveLayout(EMPTY_LAYOUT)).rejects.toThrow(/HTTP 400/);
+    await expect(httpRoomsSource.saveLayout(EMPTY_LAYOUT, "screen" as CardId)).rejects.toThrow(/HTTP 400/);
   });
 
   it("seeds httpRoomsSource.siteMeta from inline GET /api/state siteMeta and skips malformed entries", async () => {

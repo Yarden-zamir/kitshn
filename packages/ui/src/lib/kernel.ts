@@ -18,9 +18,6 @@ import {
 import { DURATION_ORDER, type DeployPart, type SharePart } from "../ask/model.ts";
 import { checkPlan, isRedirectResponse } from "./op.ts";
 
-/** The `ui_layout` scope of the Rooms map. */
-export const LAYOUT_SCOPE = "map";
-
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
 
 /** One machine that a deploy Ask can run on, resolved live from the graph and machine status. */

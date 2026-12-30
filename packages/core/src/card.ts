@@ -23,12 +23,13 @@ export const WRITTEN_CAPABILITIES = [
   "data",
   "hooks",
   "expose",
+  "screen",
 ] as const;
 /**
  * `access/view`: a later version writes these, and an update can go back from it to this one. So this one reads a card
  * that holds one, whatever its config says. It serves nothing for it, and nothing here writes one.
  */
-export const LATER_CAPABILITIES = ["screen", "view"] as const;
+export const LATER_CAPABILITIES = ["view"] as const;
 /** The capabilities that kitshn itself serves. A plugin of a machine adds `external:<plugin>`. */
 export const BUILT_IN_CAPABILITIES = [...WRITTEN_CAPABILITIES, ...LATER_CAPABILITIES] as const;
 export type BuiltInCapability = (typeof BUILT_IN_CAPABILITIES)[number];

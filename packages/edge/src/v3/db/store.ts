@@ -756,13 +756,13 @@ export const getMember = (sql: SqlStorage, id: string): Member | null => {
 };
 
 /**
- * Whether the store holds a Member that someone made: besides the built-in `everyone`, the automated sets and the set
- * Deploy machines, which every store holds.
+ * Whether the store holds a Member that someone made: besides the built-in `everyone`, the automated sets, the set
+ * Deploy machines and the views, which every store holds.
  */
 export const holdsMembers = (sql: SqlStorage): boolean =>
   sql
     .exec(
-      "SELECT id FROM members WHERE id != ? AND id != ? AND managed_by IS NULL LIMIT 1",
+      "SELECT id FROM members WHERE id != ? AND id != ? AND managed_by IS NULL AND verifier IS NOT 'view' LIMIT 1",
       EVERYONE_MEMBER_ID,
       DEPLOY_SET_ID,
     )

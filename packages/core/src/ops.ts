@@ -1147,8 +1147,8 @@ export const opNames = Object.keys(kernelOps) as OpName[];
 export const routeOpNames = [
   "address.take_over",
   "change.read",
-  "layout.set",
   "machine.read",
+  "screen.arrange",
   "session.sign_out_all",
   "zone.expose",
 ] as const;

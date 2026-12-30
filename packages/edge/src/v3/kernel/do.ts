@@ -86,6 +86,7 @@ import {
   EVERYONE_MEMBER_ID,
   type KeyRef,
   KITSHN_ROOM_ID,
+  screenTiles,
   ASK_DURATIONS,
   INTENT_HEADER,
   INTENT_MAX_CHARS,
@@ -672,6 +673,7 @@ import {
   topRoomGrants,
   seenMembers,
 } from "./state.ts";
+import { arranges } from "./screens.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
@@ -7141,14 +7143,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return this.mapResponse(sql, graph, memberId, now);
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
-      // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
-      if (!holdsTopRoom(graph, memberId, "layout.set" satisfies RouteOpName, now))
-        return error(
-          403,
-          "refused",
-          `Only a member with control on the Room ${KITSHN_ROOM_ID} arranges the shared map.`,
-        );
-      return this.putLayout(request);
+      return this.putLayout(request, graph, memberId, now);
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
@@ -7734,11 +7729,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** `ui_layout` only: it never changes access, so it makes no Cloudflare call and no History entry. */
-  private async putLayout(request: Request): Promise<Response> {
+  private async putLayout(
+    request: Request,
+    graph: Graph,
+    memberId: MemberId,
+    now: number,
+  ): Promise<Response> {
     const body = await readJson(request);
     const write = Option.flatMap(body, Schema.decodeUnknownOption(LayoutWrite));
-    if (Option.isNone(write)) return error(400, "invalid", "Send { scope, body } as JSON.");
-    const { scope } = write.value;
+    if (Option.isNone(write)) return error(400, "invalid", "Send { screen, body } as JSON.");
+    const { screen } = write.value;
+    const card = graph.cards.get(screen as CardId);
+    const scope = card && screenTiles(card);
+    // The same answer for a card that is no Screen, so it tells nobody what is there.
+    if (!scope || !arranges(graph, memberId, screen as CardId, now))
+      return error(
+        403,
+        "refused",
+        `Only a Member with control on the Screen places its tiles for everybody.`,
+      );
     // It came from `request.json()`, so it is JSON.
     const layout = write.value.body as store.Json;
     if (JSON.stringify(layout).length > LAYOUT_MAX_CHARS)

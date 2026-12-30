@@ -28,7 +28,7 @@ import type {
 } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
-import { LAYOUT_SCOPE, decodeAsk, getJson } from "../lib/kernel.ts";
+import { decodeAsk, getJson } from "../lib/kernel.ts";
 import { decodeState, graphOf, isCardIssueList, type KernelState } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
@@ -85,9 +85,13 @@ export interface RoomsSnapshot {
   readonly returned?: KernelState["returned"];
   /** The leaf Member of the viewer: the one rule runs for them before a call (impact.ts). */
   readonly viewer: MemberId;
-  /** The viewer reads the whole map through the top Room: only then the map saves its layout and offers owner panels. */
+  /** The viewer reads the whole map through the top Room: only then the map offers owner panels. */
   readonly admin: boolean;
-  /** The `ui_layout` body of the map scope. */
+  /** The Screen that this page shows. Missing: none is there, so the tiles stay in this tab. */
+  readonly screen?: NonNullable<KernelState["screens"]>[number] | undefined;
+  /** What each view may read (`access/view`), by its Member. */
+  readonly views?: KernelState["views"] | undefined;
+  /** The tiles of the Screen. */
   readonly layout: Layout;
   /** Visible cards with a stored recipe that the viewer can check without an Ask or passkey, including previews. */
   readonly recipeCards?: readonly CardId[];
@@ -154,7 +158,7 @@ export interface RoomsSource {
   readonly release?: typeof callPluginOp;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
-  readonly saveLayout: (layout: Layout) => Promise<void>;
+  readonly saveLayout: (layout: Layout, screen: CardId) => Promise<void>;
   /** `passkey` routes the call through the passkey Access app (K-1723); `intent` is the Why of its Ask. */
   readonly call: <K extends OpName>(
     name: K,
@@ -243,6 +247,9 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
+  // A device shows the first one, until it can choose.
+  ...(state.screens?.[0] ? { screen: state.screens[0] } : {}),
+  ...(state.views ? { views: state.views } : {}),
   ...(state.connections
     ? {
         connections: Object.fromEntries(
@@ -265,7 +272,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   canSwitchIdentity: state.canSwitchIdentity === true,
   ...(state.changedOver === undefined ? {} : { changedOver: state.changedOver }),
   ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
-  layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
+  layout: decodeLayout(state.uiLayout[state.screens?.[0]?.tiles ?? ""]),
   recipeNeeds: state.recipeNeeds,
   ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
   ...(state.storesRevision === undefined ? {} : { storesRevision: state.storesRevision }),
@@ -353,12 +360,12 @@ export const httpRoomsSource: RoomsSource = {
     seedFromState(httpSiteMeta, snapshot.graph.cards, state.siteMeta);
     return snapshot;
   },
-  async saveLayout(layout) {
+  async saveLayout(layout, screen) {
     const response = await fetch("/api/layout", {
       method: "PUT",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ scope: LAYOUT_SCOPE, body: layout }),
+      body: JSON.stringify({ screen, body: layout }),
     });
     if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
   },

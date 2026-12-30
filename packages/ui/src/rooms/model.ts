@@ -10,6 +10,7 @@ import {
   PRIVATE_ROOM_ID,
   cardTarget,
   effectiveAudience,
+  grantsOn,
   everyoneViews,
   effectiveWires,
   higherLevel,
@@ -536,15 +537,18 @@ export const canJoin = (member: Member) =>
 /** Who may approve: whoever may join a group, but no app. */
 export const canApprove = (member: Member) => canJoin(member) && !isConnectedApp(member);
 
-export const audienceLeaves = (graph: Graph, memberId: MemberId) =>
-  new Set(leavesOf(graph, memberId)).add(EVERYONE_MEMBER_ID);
+/** What everybody holds counts for each Member too, and for no view. */
+export const audienceLeaves = (graph: Graph, memberId: MemberId) => {
+  const leaves = new Set(leavesOf(graph, memberId));
+  return isView(graph.members.get(memberId)) ? leaves : leaves.add(EVERYONE_MEMBER_ID);
+};
 
 /** Where a Member reaches, by its leaves, read from the audience engine. */
 export function memberReach(graph: Graph, memberId: MemberId, now: number): Highlight {
   const leaves = audienceLeaves(graph, memberId);
   const best = (target: Target) => {
     let level: Level | null = null;
-    for (const grant of effectiveAudience(graph, target, now).grants)
+    for (const grant of grantsOn(graph, target, now))
       if (leaves.has(grant.leafId)) level = level === null ? grant.level : higherLevel(level, grant.level);
     return level;
   };
@@ -653,13 +657,13 @@ export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", 
 
 /**
  * How many top-level Rooms each Member reaches at `now`, as `memberReach` counts them, computed in a single
- * O(cards + rooms) pass over `effectiveAudience` instead of calling `memberReach` once per Member.
+ * O(cards + rooms) pass over `grantsOn` instead of calling `memberReach` once per Member.
  */
 export function memberRoomCounts(graph: Graph, now: number): ReadonlyMap<MemberId, number> {
   const top = (id: RoomId) => graph.rooms.get(id)?.parentRoomId ?? id;
   const leafRooms = new Map<MemberId, Set<RoomId>>();
   const record = (target: Target, topRoomId: RoomId) => {
-    for (const grant of effectiveAudience(graph, target, now).grants) {
+    for (const grant of grantsOn(graph, target, now)) {
       let set = leafRooms.get(grant.leafId);
       if (set === undefined) {
         set = new Set<RoomId>();

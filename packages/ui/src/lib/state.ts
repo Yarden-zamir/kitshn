@@ -21,6 +21,7 @@ import {
   type PauseMode,
   type PlaceLive,
   type Room,
+  type RoomId,
   type SiteReleaseState,
   type Wire,
 } from "@kitshn/core/client";
@@ -50,6 +51,12 @@ export interface KernelState {
   readonly memberEdges: readonly { readonly setId: MemberId; readonly memberId: MemberId }[];
   readonly wires: readonly Wire[];
   readonly uiLayout: Readonly<Record<string, unknown>>;
+  /** The Screens, the first one first, and the key of their tiles in `uiLayout`. */
+  readonly screens?: readonly { readonly id: CardId; readonly tiles: string; readonly arranges: boolean }[];
+  /** What each view may read, by its Member. `all`: whatever is here. */
+  readonly views?: Readonly<
+    Record<string, "all" | { readonly rooms: readonly RoomId[]; readonly cards: readonly CardId[] }>
+  >;
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
   readonly pageStop?: { readonly id: string; readonly closesAt: number; readonly canRestart: boolean };
@@ -141,6 +148,27 @@ export function decodeState(body: unknown): KernelState {
   if (!edges.every((edge) => typeof edge.setId === "string" && typeof edge.memberId === "string"))
     throw new Error(`${where}: a member edge has no setId or memberId`);
   if (!isRecord(body.uiLayout)) throw new Error(`${where}: uiLayout is not an object`);
+  if (
+    body.screens !== undefined &&
+    !(
+      Array.isArray(body.screens) &&
+      body.screens.every(
+        (each) => isRecord(each) && typeof each.id === "string" && typeof each.tiles === "string",
+      )
+    )
+  )
+    throw new Error(`${where}: invalid Screens`);
+  if (
+    body.views !== undefined &&
+    !(
+      isRecord(body.views) &&
+      Object.values(body.views).every(
+        (each) =>
+          each === "all" || (isRecord(each) && Array.isArray(each.rooms) && Array.isArray(each.cards)),
+      )
+    )
+  )
+    throw new Error(`${where}: invalid views`);
   if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
     throw new Error(`${where}: pauseMode is not a pause mode`);
   if (body.returned !== undefined && !RETURNED_STATES.some((state) => state === body.returned))

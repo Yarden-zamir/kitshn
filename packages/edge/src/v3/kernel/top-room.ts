@@ -3,7 +3,7 @@ import {
   KITSHN_ROOM_ID,
   callerLeaves,
   covers,
-  effectiveAudience,
+  grantsOn,
   roomTarget,
   type Graph,
   type MemberId,
@@ -26,7 +26,7 @@ export const onTopRoom = (op: string): Requirement => ({
 export function topRoomGrants(graph: Graph, viewer: MemberId, op: string, now: number) {
   const need = onTopRoom(op);
   const leaves = callerLeaves(graph, viewer);
-  return effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.filter(
+  return grantsOn(graph, roomTarget(KITSHN_ROOM_ID), now).filter(
     (grant) => leaves.has(grant.leafId) && grant.asks === null && covers(grant, need, true),
   );
 }

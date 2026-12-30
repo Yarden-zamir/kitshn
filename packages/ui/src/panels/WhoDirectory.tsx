@@ -51,20 +51,28 @@ const reachText = (reach: MemberSummary["reach"], complete: boolean) =>
 /** A set that the kernel or the `place` plugin keeps: its keeper holds its members. */
 const isAutoSet = (row: MemberSummary) => row.member.kind === "set" && row.member.managedBy !== undefined;
 
+/** The groups that stay closed until somebody opens them. */
+type Fold = "auto" | "views";
+const foldOf = (row: MemberSummary): Fold | null =>
+  isAutoSet(row) ? "auto" : row.kind === "view" ? "views" : null;
+const FOLD_NOTE: Readonly<Record<Fold, string>> = {
+  auto: "kept by kitshn",
+  views: "they give nobody access",
+};
+
 interface Section {
   readonly title: string | null;
   readonly rows: readonly MemberSummary[];
-  /** The Auto sets group: collapsed until opened. */
-  readonly auto?: true;
+  readonly fold?: Fold;
 }
 
 export function WhoDirectory(props: WhoDirectoryProps) {
   const { graph, summaries, query, filter, selected } = props;
   const listId = useId();
-  const autoId = useId();
+  const foldId = useId();
   // Opens with the panel when it opens on an automated set, as a Member chip of `place:docker` does.
-  const [autoOpen, setAutoOpen] = useState(() =>
-    summaries.some((row) => row.member.id === selected && isAutoSet(row)),
+  const [open, setOpen] = useState<ReadonlySet<Fold>>(
+    () => new Set(summaries.flatMap((row) => (row.member.id === selected ? (foldOf(row) ?? []) : []))),
   );
   const rows = filterMembers(summaries, query, filter);
   const grouped = filter === "all" && query.trim() === "";
@@ -72,12 +80,17 @@ export function WhoDirectory(props: WhoDirectoryProps) {
     ? [
         ...WHO_KINDS.map(({ kind, section }) => ({
           title: section,
-          rows: rows.filter((row) => row.kind === kind && !isAutoSet(row)),
+          rows: rows.filter((row) => row.kind === kind && foldOf(row) === null),
         })),
-        { title: "Auto sets", rows: rows.filter(isAutoSet), auto: true as const },
+        { title: "Views", rows: rows.filter((row) => foldOf(row) === "views"), fold: "views" as const },
+        { title: "Auto sets", rows: rows.filter((row) => foldOf(row) === "auto"), fold: "auto" as const },
       ].filter((section) => section.rows.length > 0)
     : [{ title: null, rows }];
-  const shown = (section: Section) => section.auto !== true || autoOpen;
+  const shown = ({ fold }: Section) => fold === undefined || open.has(fold);
+  const toggle = (fold: Fold) =>
+    setOpen((before) =>
+      before.has(fold) ? new Set([...before].filter((each) => each !== fold)) : new Set([...before, fold]),
+    );
   const ordered = sections.flatMap((section) => (shown(section) ? section.rows : []));
   const optionId = (id: MemberId) => `${listId}-${id}`;
 
@@ -162,24 +175,24 @@ export function WhoDirectory(props: WhoDirectoryProps) {
         {ordered.length === 0 && <p className="muted who-empty">No Member matches.</p>}
         {sections.map((section) => (
           <div key={section.title ?? "all"} role="group" aria-label={section.title ?? "Members"}>
-            {section.auto === true ? (
+            {section.fold !== undefined ? (
               <button
                 type="button"
                 className="label who-list-label who-auto-toggle"
-                aria-expanded={autoOpen}
-                aria-controls={autoId}
-                onClick={() => setAutoOpen((open) => !open)}
+                aria-expanded={shown(section)}
+                aria-controls={foldId + section.fold}
+                onClick={() => toggle(section.fold!)}
               >
-                <span aria-hidden="true">{autoOpen ? "▾" : "▸"}</span>
+                <span aria-hidden="true">{shown(section) ? "▾" : "▸"}</span>
                 {section.title}
                 <Tag tone="plain">{section.rows.length}</Tag>
-                <span className="who-auto-note">kept by kitshn</span>
+                <span className="who-auto-note">{FOLD_NOTE[section.fold]}</span>
               </button>
             ) : (
               section.title !== null && <div className="label who-list-label">{section.title}</div>
             )}
             {shown(section) && (
-              <div id={section.auto === true ? autoId : undefined}>
+              <div id={section.fold === undefined ? undefined : foldId + section.fold}>
                 {section.rows.map((row) => (
                   <Row
                     key={row.member.id}

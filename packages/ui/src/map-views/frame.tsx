@@ -145,8 +145,8 @@ const onTheme = (onChange: () => void) => {
   };
 };
 
-/** The one Screen of today. It becomes a card (https://github.com/Yarden-zamir/kitshn/issues/1219). */
-export const SCREEN = "screen" as CardId;
+/** Stands for the Screen where a kitshn has none. A request that names it goes on, and its tiles stay in this tab. */
+export const NO_SCREEN = "no-screen" as CardId;
 
 /** What the page gives the frame, for every view. */
 export interface FrameFacts {
@@ -375,6 +375,7 @@ export function ViewFrame({
   ...facts
 }: FrameFacts & { readonly id: string; readonly view: ComponentType<ViewProps> }) {
   const { graph, snapshot, now, store, activity, selection, onOpenCard, requested, page, layout } = facts;
+  const screen = snapshot.screen?.id ?? NO_SCREEN;
   const { askSource, onAsksChanged, onOpenHistory, onInspectMember, onChangeIcon, removedApps } = facts;
   const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
   const myAsks = facts.myAsks ?? NO_ASKS;
@@ -720,7 +721,7 @@ export function ViewFrame({
       shares: store.access !== undefined,
       history: onOpenHistory !== undefined,
       icons: onChangeIcon !== undefined,
-      ask: (each) => void ask({ ...each, screen: SCREEN }),
+      ask: (each) => void ask({ ...each, screen }),
       copy,
     };
     const anchor = inside(request.at);
@@ -968,7 +969,7 @@ export function ViewFrame({
     const named = request.ask === "rename-card" || request.ask === "rename-room";
     if (named && naming !== null && sameSubject(naming.of, request)) setNaming(null);
     const refused =
-      request.screen === SCREEN
+      request.screen === screen
         ? refusalOf(request, { graph, snapshot })
         : "This Screen is not here any more, so nothing changed.";
     const given = refused === null ? await answer(request) : { refused };
@@ -983,7 +984,7 @@ export function ViewFrame({
 
   const state: ViewState = {
     contract: VIEW_CONTRACT,
-    screen: SCREEN,
+    screen,
     ...drawn,
     facts: viewFacts,
     tiles: layout,
@@ -1032,7 +1033,7 @@ export function ViewFrame({
       {naming && !naming.here && (
         <NameDialog
           naming={naming}
-          onRename={(name) => void ask({ ...renameOf(naming.of, name), screen: SCREEN })}
+          onRename={(name) => void ask({ ...renameOf(naming.of, name), screen })}
           onClose={() => setNaming(null)}
         />
       )}
@@ -1070,7 +1071,7 @@ export function ViewFrame({
             onMove={(roomId, reason) => {
               setMoving(null);
               const cardIds = movingCards.map((card) => card.id);
-              const move = { ask: "move-cards", cardIds, roomId, screen: SCREEN } as const;
+              const move = { ask: "move-cards", cardIds, roomId, screen } as const;
               void ask(reason === undefined ? move : { ...move, reason }).then(moving.chosen);
             }}
           />

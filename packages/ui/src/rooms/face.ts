@@ -50,6 +50,7 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   port: { icon: "game", label: "Port" },
   repo: { icon: "branch", label: "Repository" },
   actions: { icon: "bolt", label: "Actions" },
+  screen: { icon: "fit", label: "Screen" },
   plain: { icon: "card", label: "Card" },
   "kitshn.admin": { icon: "admin", label: "Admin" },
   page: { icon: "file", label: "Page" },

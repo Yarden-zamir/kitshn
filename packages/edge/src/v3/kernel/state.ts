@@ -16,6 +16,7 @@ import {
   covers,
   effectiveAudience,
   fillKeyRefs,
+  grantsOn,
   HIDDEN_KEY,
   hasFullControl,
   isJsonObject,
@@ -62,6 +63,7 @@ import { cachedMetas } from "./site-meta.ts";
 import { siteHeads } from "./release-store.ts";
 import { openLooks } from "./looks.ts";
 import { cardAlertsOf } from "./expiry.ts";
+import { screensOf, type ScreenView } from "./screens.ts";
 import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
 /**
@@ -99,8 +101,10 @@ export interface V3State {
   /** The open looks inside (`card.look`) of the viewer, and those into the cards that they control. */
   readonly looks?: readonly OpenLook[];
   readonly pageClosures?: ReturnType<typeof pageStatus>;
-  /** What each view may read of `rooms` and `cards` (`access/view`), by its Member. Without a view it is not there. */
-  readonly views?: Readonly<Record<string, ViewReads>>;
+  /** The Screens, the first one first. */
+  readonly screens: readonly ScreenView[];
+  /** What each view may read of `rooms` and `cards` (`access/view`), by its Member. `all`: whatever is there. */
+  readonly views?: Readonly<Record<string, ViewReads | "all">>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
   /** The viewer reads the whole map (`READ_MAP` on the top Room): the UI offers owner-only actions only then. */
@@ -179,8 +183,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number, author
   const leaves = callerLeaves(graph, viewer);
   let grantsAccess = false;
   const reach = (target: Target) => {
-    const audience = effectiveAudience(graph, target, now);
-    const mine = audience.grants.filter((grant) => leaves.has(grant.leafId));
+    const mine = grantsOn(graph, target, now).filter((grant) => leaves.has(grant.leafId));
     if (
       mine.some(
         (grant) => authority.wires.has(grant.source.wireId) && hasFullControl(grant) && grant.asks === null,
@@ -244,7 +247,7 @@ export function viewReads(
   { graph, authority = graph }: { readonly graph: Graph; readonly authority?: Graph | undefined },
   visible: { readonly rooms: readonly Room[]; readonly cards: readonly Card[] },
   now: number,
-): Readonly<Record<string, ViewReads>> | null {
+): Readonly<Record<string, ViewReads | "all">> | null {
   const cards = new Set(visible.cards.map((card) => viewOfCard(card.id)));
   const views = [...graph.members.values()]
     .filter(isView)
@@ -252,8 +255,8 @@ export function viewReads(
   if (views.length === 0) return null;
   return Object.fromEntries(
     views.map(({ id }) => {
-      const all = holdsTopRoom(authority, id, READ_MAP, now);
-      const seen = all ? visible : visibleGraph(graph, id, now, authority);
+      if (holdsTopRoom(authority, id, READ_MAP, now)) return [id, "all" as const];
+      const seen = visibleGraph(graph, id, now, authority);
       const [roomIds, cardIds] = [seen.rooms, seen.cards].map(
         (list) => new Set<string>(list.map((each) => each.id)),
       );
@@ -518,6 +521,7 @@ export function readState(
     ...(map ? { approvers: severalApprovers(map, wires) } : {}),
     ...looksFor(sql, graph, viewer, now),
     uiLayout,
+    screens: screensOf(graph, viewer, now),
     pauseMode,
     // Who reads the whole map also follows an address whose Card is gone.
     pageClosures: pageStatus(sql, admin ? undefined : new Set(shownCards.map((card) => card.id)), now),
@@ -552,6 +556,7 @@ export function readState(
 export const LAYOUT_MAX_CHARS = 256 * 1024;
 
 export const LayoutWrite = Schema.Struct({
-  scope: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  /** The card of the Screen. */
+  screen: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
   body: Schema.Unknown,
 });

@@ -616,12 +616,15 @@ export function App({
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
-  const [layout, setLayout] = useSyncedLayout(
-    store.snapshot?.layout ?? null,
-    // Only an admin writes the shared layout; a non-admin arranges the map in this tab only.
-    store.snapshot?.admin === true ? source.saveLayout : null,
-    store.setNotice,
+  // Whoever does not read the whole map gets no tiles, and would save a part of them over the others. They arrange the map
+  // in this tab only, and so does everybody without `screen.arrange`.
+  const { admin: readsAll, screen } = store.snapshot ?? {};
+  const saveTo = readsAll === true && screen?.arranges === true ? screen.id : null;
+  const saveLayout = useMemo(
+    () => (saveTo === null ? null : (tiles: Layout) => source.saveLayout(tiles, saveTo)),
+    [source, saveTo],
   );
+  const [layout, setLayout] = useSyncedLayout(store.snapshot?.layout ?? null, saveLayout, store.setNotice);
 
   /** The last Arrange, while its Undo is still possible: until somebody moves a Room. */
   const [lastArrange, setLastArrange] = useState<Arranged | null>(null);
@@ -1601,6 +1604,7 @@ export function App({
                 )}
               <RoomsView
                 id={roomsView.id}
+                name={roomsView.name}
                 linkedId={linkedId}
                 shown={shownRoom}
                 onFocusRoom={focusRoom}

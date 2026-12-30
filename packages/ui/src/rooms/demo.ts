@@ -35,6 +35,9 @@ import {
   normalAddress,
   type MachineConnection,
   DEFAULT_DEPLOY_REFS,
+  FIRST_TILES,
+  firstViewWire,
+  MADE_VIEWS,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
@@ -167,6 +170,9 @@ const wire = (
     ? { ...common, targetKind: "room", targetId: targetId as RoomId }
     : { ...common, targetKind: "card", targetId: targetId as CardId };
 };
+
+/** The card that holds the tiles. */
+export const DEMO_SCREEN = "screen-demo";
 
 /** A proxy of v2: route rules, two secret headers from the vault `secrets`, and one more response header. */
 export const DEMO_RULED_PROXY = {
@@ -430,6 +436,10 @@ export function demoGraph(now: number): GraphInput {
       }),
       // The card of the DNS zone of this kitshn, as the Worker makes it (zones.ts): in Private, named by its domain.
       card("zone-example_com", PRIVATE_ROOM_ID, { name: "example.com", capabilities: { zone: {} } }),
+      card(DEMO_SCREEN, PRIVATE_ROOM_ID, {
+        name: "Screen",
+        capabilities: { screen: { tiles: FIRST_TILES } },
+      }),
       ...DEMO_ENV_CARDS,
     ],
     members: [
@@ -481,8 +491,10 @@ export function demoGraph(now: number): GraphInput {
         ...auto,
         memberIds: [...memberIds] as MemberId[],
       })),
+      ...MADE_VIEWS.map((view): Member => ({ kind: "leaf", verifier: "view", ...view })),
     ],
     wires: [
+      ...MADE_VIEWS.map(({ id }): Wire => ({ id: id as string as WireId, ...firstViewWire(id) })),
       // K-105: you hold the top Room. A passkey on it, so the demo shows the gates of the one rule (impact.ts) on Rooms
       // that you do not wire.
       wire("w-owner", `room:${KITSHN_ROOM_ID}`, "you", "control", { needsPasskey: true }),
@@ -899,6 +911,7 @@ export function demoRoomsSource({
         text: 'Create Worker app "api" at api.example.com.',
       },
     ],
+    screen: { id: DEMO_SCREEN as CardId, tiles: FIRST_TILES, arranges: true },
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
     recipeCards: Object.values(DEMO_RECIPE.current.cards) as CardId[],

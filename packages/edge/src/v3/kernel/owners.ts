@@ -26,12 +26,13 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
   if (emails.length === 0) throw new Error("The owner bootstrap needs at least one email");
   const sql = storage.sql;
   storage.transactionSync(() => {
-    // The zone cards come from the Worker settings at the start of the object, before any owner; place-edge is built in.
+    // The zone cards come from the Worker settings at the start of the object, before any owner; place-edge and the first
+    // Screen are built in.
     const holdsCards =
       sql
         .exec(
           `SELECT id FROM cards c WHERE c.id != ? AND NOT EXISTS (
-             SELECT 1 FROM card_capabilities z WHERE z.card_id = c.id AND z.capability = 'zone') LIMIT 1`,
+             SELECT 1 FROM card_capabilities z WHERE z.card_id = c.id AND z.capability IN ('zone', 'screen')) LIMIT 1`,
           PLACE_EDGE_ID,
         )
         .toArray().length > 0;

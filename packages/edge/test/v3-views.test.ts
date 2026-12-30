@@ -1,5 +1,5 @@
-// `access/view`: a map that holds the Member of a view, and a Wire that asks the person at the page. No operation makes
-// either of them yet, so these tests write the rows that a later version writes.
+// `access/view`: a map that holds one more view, and a Wire that asks the person at the page. No operation makes either
+// of them yet, so these tests write the rows that a later version writes. What kitshn makes itself: `v3-screens.test.ts`.
 import {
   AT_PAGE,
   KITSHN_ROOM_ID,
@@ -21,7 +21,8 @@ import { writeLater } from "./later.ts";
 import { type Fixture, scenario, TWO } from "./two-approvals.ts";
 
 const PAGE: WireRequirement = { kind: "page" };
-const view = ({ sql }: Fixture, id = "map", externalId = "kitshn:map") =>
+/** One more view of kitshn, beside the Map and the List. */
+const view = ({ sql }: Fixture, id = "map", externalId = "kitshn:other") =>
   putMember(sql, { kind: "leaf", id, verifier: "view", externalId, body: { name: `View: ${id}` } });
 const stateOf = ({ sql }: Fixture, who: string) =>
   readState(
@@ -32,15 +33,18 @@ const stateOf = ({ sql }: Fixture, who: string) =>
     undefined,
     policyMap(identitySnapshot(sql), who as MemberId, Date.now()),
   );
+/** The cards that a view may read, as the page takes them. */
+const readBy = (state: ReturnType<typeof stateOf>, id: string) => {
+  const reads = state.views![id]!;
+  return reads === "all" ? state.cards.map((each) => each.id) : [...reads.cards];
+};
 const top = { targetId: KITSHN_ROOM_ID, level: "view" };
 
 describe("a map with views", () => {
-  scenario("a kitshn makes no view and no Wire that asks at the page by itself", async (f) => {
-    expect(f.sql.exec("SELECT id FROM members WHERE verifier='view'").toArray()).toEqual([]);
+  scenario("a kitshn makes no Wire that asks at the page by itself", async (f) => {
     expect(
       f.sql.exec("SELECT 1 FROM wire_requirements WHERE conditions GLOB '*\"page\"*'").toArray(),
     ).toEqual([]);
-    expect(stateOf(f, "owner")).not.toHaveProperty("views");
   });
 
   scenario("the map holds the Member and its Wire, and kitshn goes on", async (f) => {
@@ -84,7 +88,7 @@ describe("a map with views", () => {
     const set = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["map"] };
     for (const input of [
       { ...leaf, memberId: null, verifier: "view", externalId: "mine" },
-      { ...leaf, memberId: "map", verifier: "view", externalId: "kitshn:map" },
+      { ...leaf, memberId: "map", verifier: "view", externalId: "kitshn:other" },
     ])
       expect(await f.op("owner", "member.set", input)).toMatchObject({ ok: false });
     expect(
@@ -117,7 +121,7 @@ describe("a map with views", () => {
       endsAt: null,
     });
     const answer = await f
-      .as({ verifier: "view", externalId: "kitshn:map" }, "card.move", { cardId: "site", toRoomId: "shed" })
+      .as({ verifier: "view", externalId: "kitshn:other" }, "card.move", { cardId: "site", toRoomId: "shed" })
       .catch((cause: unknown) => ({ ok: false, thrown: cause }));
     expect(answer).toMatchObject({ ok: false });
     expect(f.sql.exec("SELECT room_id FROM cards WHERE id='site'").one()).toEqual({ room_id: "garden" });
@@ -240,9 +244,9 @@ describe("what a view may read", () => {
     expect(guest.rooms.map(({ id }) => id)).toEqual(["garden"]);
     expect(guest.members.map(({ id }) => id)).toEqual(["guest"]);
     expect(guest.wires.map(({ id }) => id)).toEqual(["g"]);
-    expect(guest.views).toEqual({ map: { rooms: ["garden"], cards: ["site"] } });
+    expect(guest.views).toMatchObject({ map: { rooms: ["garden"], cards: ["site"] } });
     const owner = stateOf(f, "owner");
-    expect(owner.views!["map"]!.cards.toSorted()).toEqual(owner.cards.map(({ id }) => id).toSorted());
+    expect(readBy(owner, "map").toSorted()).toEqual(owner.cards.map(({ id }) => id).toSorted());
   });
 
   scenario("is never more than its own Wires, and what everybody sees gives it nothing", async (f) => {
@@ -252,12 +256,12 @@ describe("what a view may read", () => {
       { id: "open", ...site, targetId: "app", who: EVERYONE_MEMBER_ID, requirements: [] },
       { id: "v", ...site, who: "map", requirements: [] },
     ]);
-    expect(stateOf(f, "owner").views).toEqual({ map: { rooms: ["garden"], cards: ["site"] } });
+    expect(stateOf(f, "owner").views).toMatchObject({ map: { rooms: ["garden"], cards: ["site"] } });
     f.shareAll([{ id: "v", delete: true } as never]);
-    expect(stateOf(f, "owner").views).toEqual({ map: { rooms: [], cards: [] } });
+    expect(stateOf(f, "owner").views).toMatchObject({ map: { rooms: [], cards: [] } });
     // Kim sees what everybody sees, and a view with more rights shows no more than that.
     f.shareAll([{ id: "all", ...top, level: "control", who: "map", requirements: [] }]);
-    expect(stateOf(f, "kim").views).toEqual({ map: { rooms: ["garden"], cards: ["app"] } });
+    expect(stateOf(f, "kim").views).toMatchObject({ map: { rooms: ["garden"], cards: ["app"] } });
   });
 
   scenario("follows an end and a Wire that asks as it does for a person", async (f) => {
@@ -302,7 +306,7 @@ describe("what a view may read", () => {
       putWire(f.sql, { ...locked, targetKind: "room", id, who } as never);
     const { cards, views } = stateOf(f, "kim");
     expect(cards.length).toBeGreaterThan(0);
-    expect(views!["map"]!.cards).toEqual(cards.map(({ id }) => id));
+    expect(views!["map"]).toMatchObject({ cards: cards.map(({ id }) => id) });
     const call = {
       caller: "jo" as MemberId,
       requirements: [{ targetKind: "room", targetId: "garden", level: "view", op: "card.read" } as never],
@@ -321,8 +325,8 @@ describe("what a view may read", () => {
       { id: "v", ...top, who: "machines", requirements: [] },
       { id: "k", targetId: "garden", who: "kim", level: "view", requirements: [] },
     ]);
-    expect(stateOf(f, "kim")).not.toHaveProperty("views");
-    expect(Object.keys(stateOf(f, "owner").views!)).toEqual(["machines"]);
+    expect(stateOf(f, "kim").views).not.toHaveProperty("machines");
+    expect(stateOf(f, "owner").views).toHaveProperty("machines");
   });
 
   scenario(
@@ -347,7 +351,7 @@ describe("what a view may read", () => {
         ok: false,
         error: { code: "paused" },
       });
-      expect(stateOf(f, "jo").views!["map"]!.cards).toContain("site");
+      expect(readBy(stateOf(f, "jo"), "map")).toContain("site");
     },
   );
 });

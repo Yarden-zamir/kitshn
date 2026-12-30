@@ -90,8 +90,9 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   hooks: rules({ ops: [], externalSync: false }),
   // Not undoable until its writer exists and checks the zone and hostnames of what Undo would bring back.
   expose: rules({ ops: [], externalSync: true }),
-  // Nothing here writes them (`LATER_CAPABILITIES`).
+  // kitshn makes the first Screen, and Undo brings one back with its card.
   screen: rules({ ops: [], externalSync: false }),
+  // Nothing here writes it (`LATER_CAPABILITIES`).
   view: rules({ ops: [], externalSync: false }),
 };
 

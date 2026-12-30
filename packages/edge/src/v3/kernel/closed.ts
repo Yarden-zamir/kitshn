@@ -3,6 +3,7 @@
 // holds nobody else. So every reader of the graph, such as a machine, a page or Cloudflare, refuses all others, also a
 // reader that nobody thought of. `return.ts` brings the copy back and makes this record.
 import {
+  AT_PAGE,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
@@ -87,8 +88,14 @@ interface Rows {
   readonly members: readonly store.Member[];
   readonly edges: ReadonlyMap<string, readonly { readonly set_id: string; readonly member_id: string }[]>;
   readonly cards: readonly store.Card[];
-  readonly wires: readonly unknown[];
+  readonly wires: readonly (store.StoredPolicyWire | store.Wire)[];
 }
+/** One that asks a Member names somebody who is not here before Resume. */
+const asksNoMember = (wire: Rows["wires"][number]) =>
+  "requirements" in wire && wire.requirements
+    ? wire.requirements.every(({ kind }) => kind !== "approval")
+    : (wire.asks ?? null) === null || wire.asks === AT_PAGE;
+const isStoredView = (member: store.Member) => member.kind === "leaf" && member.verifier === "view";
 
 /** The named owners that nobody took out or took full control from. `whole`: the stored graph. */
 export function ownersLeft({ owners }: Returned, whole: Graph, now: number): readonly MemberId[] {
@@ -107,7 +114,9 @@ export function closedRows<T extends Rows>(rows: T, owners: readonly MemberId[])
     if (
       member.id === EVERYONE_MEMBER_ID ||
       member.kind === "set" ||
-      (member.kind === "leaf" && member.verifier === "place" && cards.has(member.externalId))
+      (member.kind === "leaf" &&
+        // A view gives nobody anything, and without its Wire the owner would see no Map to look at.
+        (member.verifier === "view" || (member.verifier === "place" && cards.has(member.externalId))))
     )
       kept.add(member.id);
   const edges = new Map(
@@ -115,21 +124,25 @@ export function closedRows<T extends Rows>(rows: T, owners: readonly MemberId[])
   );
   for (const member of rows.members)
     if (member.kind === "identity" && (edges.get(member.id)?.length ?? 0) > 0) kept.add(member.id);
+  const views = new Set(rows.members.flatMap((each) => (isStoredView(each) ? [each.id] : [])));
   return {
     ...rows,
     members: rows.members.filter(({ id }) => kept.has(id)),
     edges: new Map([...edges].filter(([set]) => kept.has(set))),
-    wires: owners.map((id): store.Wire => ({
-      id: `returned:${id}`,
-      targetKind: "room",
-      targetId: KITSHN_ROOM_ID,
-      who: id,
-      level: "control",
-      ops: null,
-      needsPasskey: false,
-      asks: null,
-      endsAt: null,
-    })),
+    wires: [
+      ...rows.wires.filter((wire) => views.has(wire.who) && asksNoMember(wire)),
+      ...owners.map((id): store.Wire => ({
+        id: `returned:${id}`,
+        targetKind: "room",
+        targetId: KITSHN_ROOM_ID,
+        who: id,
+        level: "control",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      })),
+    ],
   } as T;
 }
 
