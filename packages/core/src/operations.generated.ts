@@ -1398,6 +1398,7 @@ export type AdapterOperations = {
           | "passkey-policy-unknown"
           | "paused"
           | "owner"
+          | "approvers"
           | "old-machines"
           | "offline-machines";
         readonly message: string;
@@ -1423,6 +1424,7 @@ export type AdapterOperations = {
           | "passkey-policy-unknown"
           | "paused"
           | "owner"
+          | "approvers"
           | "old-machines"
           | "offline-machines";
         readonly message: string;
