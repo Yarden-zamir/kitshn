@@ -22,7 +22,7 @@ import {
 } from "@kitshn/core/client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { askPerson, hostQuestions, openQuestions, pauseView } from "../lib/page-questions.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { configDriftOf } from "../rooms/deployments.ts";
@@ -41,6 +41,8 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
+// A pause lasts as long as the page, and these tests share one.
+afterEach(() => pauseView(MAP, false));
 
 const NAMES: readonly string[] = [...new Set(Object.values(VIEW_REQUESTS).flat()), "room.delete"];
 const FULL: ViewRight = { on: null, level: "control", ops: null, needsPasskey: false, asks: false };
@@ -287,13 +289,30 @@ describe("a view that asks its person", () => {
   it("changes and opens nothing while its person paused it, and says so until they let it go on", async () => {
     const { tell, seen, names } = await page();
     act(() => pauseView(MAP));
-    expect(screen.getByText(/^You paused the Map/)).toBeTruthy();
+    // The frame can be on the page before it listens, and catches up then.
+    expect(await screen.findByText(/^You paused the Map/)).toBeTruthy();
     for (const request of WORKED_OUT.filter(({ ask }) => !["knows", "read-pages"].includes(ask)))
       expect(await tell(request), request.ask).toBe("refused");
     expect([names(), seen.opened]).toEqual([[], []]);
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Let it go on" })));
     expect(screen.queryByText(/^You paused/)).toBeNull();
     expect(await tell(REQUESTS["rename-room"])).toBe("done");
+  });
+
+  it("says that it is paused, also when the pause came before the frame listened", async () => {
+    let drawn = false;
+    let early: Element | null | undefined;
+    const watch = new MutationObserver(() => {
+      if (drawn || screen.queryByTestId("view") === null) return;
+      drawn = true;
+      pauseView(MAP);
+      early = document.querySelector(".view-paused");
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    await page();
+    watch.disconnect();
+    expect([drawn, early]).toEqual([true, null]);
+    expect(await screen.findByText(/^You paused the Map/)).toBeTruthy();
   });
 
   it("hears what is wrong where a refusal names the next step, and kitshn gets the button for it", async () => {
