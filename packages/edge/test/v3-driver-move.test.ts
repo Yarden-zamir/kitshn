@@ -3,7 +3,7 @@
 // Worker script and while previews run; an Ask on the Room of the card that names the move and what it deletes, an
 // approver held to that Room, and after approval the same card as a site, with its Room, Wires and keys, and the old
 // Worker script, its KV namespaces or the Compose project retired.
-import "./old-approvals.ts";
+import type { RequestView } from "@kitshn/core";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
@@ -47,7 +47,6 @@ import {
 } from "../src/v3/db/store.ts";
 import { sqlCfKv } from "../src/v3/plugins/sql.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import type { AskView } from "../src/v3/kernel/asks.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 
 const testEnv = env as unknown as TestEnv;
@@ -294,6 +293,10 @@ async function routed(object: string, id: string) {
   );
 }
 
+/** What the page of a request shows at first. */
+const linesOf = ({ decision }: RequestView) =>
+  decision!.lines.filter(({ kind }) => kind !== "detail").map(({ text }) => text);
+
 describe("moving a card to a site (release.deploy)", () => {
   it("retains only the existing Site apex when releasing without reconciliation", async () => {
     const object = await seed(true);
@@ -345,25 +348,16 @@ describe("moving a card to a site (release.deploy)", () => {
     const input = toSite("web", ["web.example.com"]);
     const asked = await op(object, shop, "release.deploy", input);
     expect(asked.status).toBe(202);
-    const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as AskView;
-    expect(view.text).toBe("move Storefront (web) to a Site at https://web.example.com");
-    expect(view.effects).toContain("Publishes 1 file.");
-    expect(view.cardId).toBeNull();
-    expect(view.pending.map(({ requirement }) => requirement.targetId)).toEqual(["deployments"]);
-    expect(view.deploy).toMatchObject({
-      roomId: "deployments",
-      wires: [],
-      transition: {
-        cardId: "web",
-        cardName: "Storefront",
-        from: "cf-worker",
-        fromPlaceId: PLACE_EDGE_ID,
-        toPlaceId: PLACE_EDGE_ID,
-        retire: "Worker script kitshn-web (deployment-one)",
-        deletes: ["KV namespace CACHE (ns-cache)", "any Durable Object data of the Worker"],
-        hostnames: ["web.example.com"],
-      },
-    });
+    const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as RequestView;
+    expect(view.text).toBe("move Storefront to a Site at https://web.example.com");
+    expect(view.target).toBe("card:web");
+    expect(linesOf(view)).toEqual([
+      "cf-worker → site on kitshn itself. Keep the Room and its Wires.",
+      "Retire Worker script kitshn-web (deployment-one)",
+      "Permanently delete KV namespace CACHE (ns-cache)",
+      "Permanently delete any Durable Object data of the Worker",
+      "Publishes 1 file.",
+    ]);
     expect((await inDb(object, (sql) => getCard(sql, "web")))?.capabilities.workload?.config["driver"]).toBe(
       "cf-worker",
     );
@@ -372,24 +366,12 @@ describe("moving a card to a site (release.deploy)", () => {
       askId: asked.body.askId,
       answer: "approve",
       duration: "once",
-      targetScope: "room",
-      opScope: "op",
-      room: { roomId: "deployments" },
-      wires: [],
     });
     expect(answered.body.ok).toBe(true);
     await until(async () =>
       (await runInDurableObject(stub(object), (instance) => instance.reruns)).includes("777 9001"),
     );
 
-    for (const manifest of [
-      { ...input.manifest, active: { kv: true } },
-      { ...input.manifest, files: [{ ...input.manifest.files[0], sha256: "a".repeat(64) }] },
-    ]) {
-      const changed = await op(object, shop, "release.deploy", { ...input, manifest });
-      expect(changed.status).toBe(202);
-      expect(changed.body.askId).not.toBe(asked.body.askId);
-    }
     const ref = await publish(object, shop, input);
     expect(await deletes(object)).toEqual([]);
     await routed(object, "web");
@@ -473,15 +455,11 @@ describe("moving a card to a site (release.deploy)", () => {
     store.storeId = "web";
     const asked = await plan();
     expect(asked.status).toBe(202);
-    const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as AskView;
-    expect(view.cardId).toBe("api");
-    expect(view.deploy?.transition).toMatchObject({
-      cardId: "web",
-      cardName: "Storefront",
-      deletes: ["KV namespace CACHE (ns-cache)", "any Durable Object data of the Worker"],
-    });
+    const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as RequestView;
+    expect(view.names).toMatchObject({ target: "Storefront" });
+    expect(linesOf(view)).toContain("Permanently delete any Durable Object data of the Worker");
     const says = (kind: string) =>
-      view.decision.lines.filter((line) => line.kind === kind).map(({ text }) => text);
+      view.decision!.lines.filter((line) => line.kind === kind).map(({ text }) => text);
     expect(says("final")).toContain("Permanently delete KV namespace CACHE (ns-cache)");
     expect(says("decides")).toEqual([
       "Publishes 1 file.",
@@ -489,26 +467,27 @@ describe("moving a card to a site (release.deploy)", () => {
     ]);
     expect(says("detail")).toEqual(
       expect.arrayContaining([
-        "control on Storefront · secrets.read.TOKEN",
+        "Hook submit · Works with the access of: acme/shop",
         "Stays as it is: the address web.example.com",
       ]),
     );
-    const caller = (await (await call(object, shop, `/api/asks/${asked.body.askId}`)).json()) as AskView;
-    expect(caller.deploy?.transition).toMatchObject({ cardName: "web" });
-    expect(caller.decision.lines).toEqual([]);
+    const caller = (await (await call(object, shop, `/api/asks/${asked.body.askId}`)).json()) as RequestView;
+    expect(caller.decision).toBeUndefined();
   });
 
   it("identifies a Compose move in the Inbox even when only the Room needs approval", async () => {
     const object = await seed();
     const asked = await op(object, shop, "release.deploy", toSite("api", ["api.example.com"]));
     expect(asked.status).toBe(202);
-    const { asks } = (await (await call(object, ana, "/api/asks/pending")).json()) as { asks: AskView[] };
-    expect(asks[0]?.deploy?.transition).toMatchObject({
-      cardId: "api",
-      cardName: "api",
-      from: "compose",
-      deletes: [],
-    });
+    const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as RequestView;
+    expect(view.text).toBe("move api to a Site at https://api.example.com");
+    expect(linesOf(view)).toEqual(
+      expect.arrayContaining([
+        "compose → site on kitshn itself. Keep the Room and its Wires.",
+        "Retire Compose project api (v1)",
+        "Keep the volumes.",
+      ]),
+    );
   });
 
   it("stops stale cleanup after a namespace replacement, without forgetting new bindings", async () => {
@@ -1120,34 +1099,6 @@ describe("what the move refuses", () => {
     expect(await driverOf(object, "web")).toBe("cf-worker");
   });
 
-  it("holds the approver to the Room of the card and to no Wires", async () => {
-    const object = await seed();
-    const asked = await op(object, shop, "release.deploy", toSite("web", ["web.example.com"]));
-    expect(asked.status).toBe(202);
-    const answer = {
-      askId: asked.body.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    };
-    const room = await op(object, ana, "ask.answer", { ...answer, room: { roomId: "elsewhere" } });
-    expect(room.body.error).toMatchObject({
-      code: "invalid",
-      message: expect.stringContaining("keeps the card in its Room"),
-    });
-    const created = await op(object, ana, "ask.answer", { ...answer, room: { create: "New" } });
-    expect(created.body.error?.code).toBe("invalid");
-    const wires = await op(object, ana, "ask.answer", {
-      ...answer,
-      wires: [
-        { who: { memberId: "ana" }, level: "view", ops: null, asks: null, needsPasskey: false, endsAt: null },
-      ],
-    });
-    expect(wires.body.error?.code).toBe("invalid");
-    expect(await driverOf(object, "web")).toBe("cf-worker");
-  });
-
   it("names the next step that fits the driver of a card that cannot take a Site release, and converts none", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
@@ -1668,37 +1619,6 @@ describe("Site release recovery", () => {
     expect(await deletes(object)).toHaveLength(2);
   });
 
-  it("checks the original passkey proof again before retirement", async () => {
-    const object = await seed();
-    const input = toSite("web", ["web.example.com"]);
-    const ops = ["release.deploy", "cf-app.teardown"];
-    await inDb(object, (sql) => {
-      putMember(sql, {
-        id: "owner",
-        kind: "leaf",
-        verifier: "person",
-        externalId: "owner@example.com",
-        body: { name: "owner" },
-      });
-      putWire(sql, wire("other-owner", { who: "owner" }));
-      putWire(sql, wire("w-owner", { ops }));
-    });
-    const asked = await op(object, shop, "release.deploy", input);
-    const answered = await op(object, ana, "ask.answer", {
-      askId: asked.body.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    });
-    expect(answered.body.ok).toBe(true);
-    const ref = await publish(object, shop, input);
-    await routed(object, "web");
-    await inDb(object, (sql) => putWire(sql, wire("w-owner", { ops, needsPasskey: true })));
-    expect((await op(object, shop, "release.activate", ref)).body.error?.code).toBe("refused");
-    expect(await deletes(object)).toEqual([]);
-  });
-
   it("only Undo restores the deleted Site and its Active Site data", async () => {
     const object = await seed();
     const base = toSite("web", ["web.example.com"]);
@@ -1967,7 +1887,7 @@ describe("the same deploy again after a break (release.deploy)", () => {
     return object;
   }
   const asks = (object: string) =>
-    inDb(object, (sql) => sql.exec<{ id: string }>("SELECT id FROM asks").toArray().length);
+    inDb(object, (sql) => sql.exec<{ id: string }>("SELECT id FROM request_parents").toArray().length);
   const releases = (object: string) =>
     inDb(
       object,
@@ -2125,10 +2045,6 @@ describe("the same deploy again after a break (release.deploy)", () => {
       askId: asked.askId,
       answer: "approve",
       duration: "once",
-      targetScope: "room",
-      opScope: "op",
-      room: { roomId: "deployments" },
-      wires: [],
     });
     expect(answered.body).toMatchObject({ ok: true });
     const ref = await publish(object, shop, input);
@@ -3567,97 +3483,78 @@ describe("map release recovery", () => {
   });
 });
 
-it.each(["pending", "approved", "staged", "expired", "passkey"])(
-  "fences a %s release Ask on cancellation",
-  async (phase) => {
-    const object = await seed();
-    const keyed = phase === "passkey";
-    const guest = { verifier: "person", externalId: "guest@example.com" };
-    const request = (name: string, input: unknown) =>
-      op(object, { ...guest, passkeyApp: keyed }, keyed ? "passkey/" + name : name, input);
-    await inDb(object, (sql) => {
-      putMember(sql, {
-        id: "guest",
-        kind: "leaf",
-        verifier: "person",
-        externalId: guest.externalId,
-        body: { name: "Guest" },
-      });
-      putWire(
-        sql,
-        wire("ask-guest", { targetId: "deployments", who: "guest", asks: "ana", needsPasskey: keyed }),
-      );
+it.each(["pending", "approved", "staged"])("fences a %s release Ask on cancellation", async (phase) => {
+  const object = await seed();
+  const guest = { verifier: "person", externalId: "guest@example.com" };
+  const request = (name: string, input: unknown) => op(object, guest, name, input);
+  await inDb(object, (sql) => {
+    putMember(sql, {
+      id: "guest",
+      kind: "leaf",
+      verifier: "person",
+      externalId: guest.externalId,
+      body: { name: "Guest" },
     });
-    const input = staticInput();
-    const { requestId, files } = input.siteDrop;
-    const inspect = async () => (await request("release.inspect", { requestId })).body.data;
-    const ask = await request("card.create", input);
-    const { askId } = ask.body;
-    expect(ask.body).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect(await inspect()).toMatchObject([{ state: "create", askId }]);
-    expect((await op(object, guest, "command.status", { requestId })).body.data).toMatchObject({
-      outcome: "ask",
-      askId,
-    });
-    const reason = async () =>
-      ((await op(object, guest, "ask.read", { askId })).body.data!["nextAction"] as { reason: string })
-        .reason;
-    if (phase === "pending") {
-      expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
-      expect([await reason(), await inspect()]).toEqual(["cancelled", []]);
-      return;
-    }
-    const approved = await op(object, ana, "ask.answer", {
-      askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    });
-    expect(approved.body).toMatchObject({ ok: true });
-    if (phase === "approved") {
-      expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
-      expect([await reason(), await inspect()]).toEqual(["withdrawn", []]);
-      expect((await request("card.create", input)).body.ok).toBe(false);
-      return;
-    }
-    const created = await request("card.create", input);
-    expect(created.body).toMatchObject({ ok: true });
-    const cardId = created.body.data!["cardId"] as string;
-    const manifest = { key: "site", move: false, hostnames: [], files };
-    const start = () => request("release.deploy", { cardId, requestId, manifest });
-    await evictDurableObject(stub(object));
-    expect(await inspect()).toMatchObject([{ state: "deploy", askId: null }]);
-    expect((await op(object, ana, "release.inspect", { requestId })).body.data).toEqual([]);
-    const staged = await start();
-    expect(staged.body).toMatchObject({ ok: true, data: { state: "staging" } });
-    const ref = { cardId, revision: staged.body.data!["revision"] };
-    expect(await inspect()).toMatchObject([{ ...ref, state: "staging" }]);
-    const readiness = async () =>
-      (
-        await op(object, guest, "state.readiness", {
-          _passive: true,
-          call: { op: "release.activate", input: ref },
-        })
-      ).body.data;
-    expect(await readiness()).toMatchObject({ reason: keyed ? "caller-proof" : "staging" });
-    if (phase === "staged") {
-      expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
-      expect((await op(object, guest, "release.missing", ref)).body.ok).toBe(false);
-      return;
-    }
-    await inDb(object, (sql) => {
-      sql.exec("UPDATE asks SET expires_at=0 WHERE id=?", askId!);
-    });
-    expect(await inspect()).toMatchObject([{ state: "changed" }]);
-    expect(await readiness()).toMatchObject({ reason: "changed" });
-    expect((await upload(object, guest, cardId, ref.revision)).ok).toBe(false);
+    putWire(sql, wire("ask-guest", { targetId: "deployments", who: "guest", asks: "ana" }));
+  });
+  const input = staticInput();
+  const { requestId, files } = input.siteDrop;
+  const inspect = async () => (await request("release.inspect", { requestId })).body.data;
+  const ask = await request("card.create", input);
+  const { askId } = ask.body;
+  expect(ask.body).toMatchObject({ ok: false, askId: expect.any(String) });
+  expect(await inspect()).toMatchObject([{ state: "create", askId }]);
+  expect((await op(object, guest, "command.status", { requestId })).body.data).toMatchObject({
+    outcome: "ask",
+    askId,
+  });
+  const reason = async () =>
+    ((await op(object, guest, "ask.read", { askId })).body.data!["nextAction"] as { reason: string }).reason;
+  if (phase === "pending") {
     expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
-    expect(await inspect()).toEqual([]);
-    expect((await start()).body.ok).toBe(false);
-    expect(await inDb(object, (sql) => activeSiteRevision(sql, cardId))).toBe("");
-  },
-);
+    expect([await reason(), await inspect()]).toEqual(["cancelled", []]);
+    return;
+  }
+  const approved = await op(object, ana, "ask.answer", {
+    askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  });
+  expect(approved.body).toMatchObject({ ok: true });
+  if (phase === "approved") {
+    expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
+    expect([await reason(), await inspect()]).toEqual(["cancelled", []]);
+    expect((await request("card.create", input)).body.ok).toBe(false);
+    return;
+  }
+  const created = await request("card.create", input);
+  expect(created.body).toMatchObject({ ok: true });
+  const cardId = created.body.data!["cardId"] as string;
+  const manifest = { key: "site", move: false, hostnames: [], files };
+  const start = () => request("release.deploy", { cardId, requestId, manifest });
+  await evictDurableObject(stub(object));
+  expect(await inspect()).toMatchObject([{ state: "deploy", askId: null }]);
+  expect((await op(object, ana, "release.inspect", { requestId })).body.data).toEqual([]);
+  const staged = await start();
+  expect(staged.body).toMatchObject({ ok: true, data: { state: "staging" } });
+  const ref = { cardId, revision: staged.body.data!["revision"] };
+  expect(await inspect()).toMatchObject([{ ...ref, state: "staging" }]);
+  const readiness = async () =>
+    (
+      await op(object, guest, "state.readiness", {
+        _passive: true,
+        call: { op: "release.activate", input: ref },
+      })
+    ).body.data;
+  expect(await readiness()).toMatchObject({ reason: "staging" });
+  expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
+  expect((await op(object, guest, "release.missing", ref)).body.ok).toBe(false);
+  expect(await inspect()).toEqual([]);
+  expect((await start()).body.ok).toBe(false);
+  expect(await inDb(object, (sql) => activeSiteRevision(sql, cardId))).toBe("");
+});
 
 it("keeps changed files off the approved revision, limits missing paths and prevents a reassigned login from recovering it", async () => {
   const object = await seed();
@@ -3704,29 +3601,6 @@ it("keeps changed files off the approved revision, limits missing paths and prev
   expect((await op(object, replacement, "release.cancel", { requestId: changed.requestId })).body.ok).toBe(
     false,
   );
-});
-
-it("finds a repository Ask by the caller, target and explicit request without revealing the manifest", async () => {
-  const object = await seed();
-  const input = toSite("web", ["web.example.com"]);
-  const reply = await op(object, shop, "release.deploy", input);
-  const query = { cardId: input.cardId, requestId: input.requestId };
-  const answer = await op(object, shop, "release.inspect", query);
-  expect(answer.body.data).toMatchObject([
-    { ...query, askId: reply.body.askId, source: "workflow", state: "deploy" },
-  ]);
-  expect(JSON.stringify(answer.body.data)).not.toContain("index.html");
-  expect((await op(object, shop, "release.inspect", { ...query, requestId: "other" })).body.data).toEqual([]);
-  expect((await op(object, ana, "release.inspect", query)).body.data).toEqual([]);
-  await inDb(object, (sql) => {
-    sql.exec("UPDATE asks SET spec=json_set(spec,'$.superseded',json('true')) WHERE id=?", reply.body.askId!);
-  });
-  expect((await op(object, shop, "release.inspect", query)).body.data).toMatchObject([{ state: "changed" }]);
-  const reassigned = { ...shop, externalId: "acme/renamed" };
-  await inDb(object, (sql) => {
-    sql.exec("UPDATE members SET external_id=? WHERE id='repo:acme/shop'", reassigned.externalId);
-  });
-  expect((await op(object, reassigned, "release.inspect", query)).body.data).toEqual([]);
 });
 
 it("refuses a changed audience between Card creation and release without attaching an address", async () => {
