@@ -30,7 +30,7 @@ const PARTS = {
   do: {
     name: "Durable Object",
     where: "Cloudflare, one instance",
-    does: "One SQLite database holds the map, decisions, Jobs, command receipts and encrypted values. Each edge Active Site has its own database. One function, effectiveAudience, reads it for every check. One reconciler writes Cloudflare from it: DNS, tunnels, Access apps and policies, at most 40 calls a run, with retries after a failure.",
+    does: "One SQLite database holds the map, decisions, Jobs, command receipts and encrypted values. Each edge Active Site has its own database. One function, effectiveAudience, reads it for every check. One reconciler writes Cloudflare from it: DNS, tunnels, Access apps and policies, with retries after a failure.",
   },
   apps: {
     name: "App Workers",
@@ -160,7 +160,7 @@ const JOURNEYS = {
       },
       {
         t: "The reconciler updates Access",
-        d: "The card now inherits the Wires of the Friends Room. The reconciler compiles them with effectiveAudience and writes the card's people and tokens policies through the Cloudflare API, at most 40 calls a run.",
+        d: "The card now inherits the Wires of the Friends Room. The reconciler compiles them with effectiveAudience and writes the card's people and tokens policies through the Cloudflare API.",
         go: [["do", "access"]],
         say: { access: "kitshn trip people" },
       },
@@ -260,7 +260,7 @@ const JOURNEYS = {
       },
       {
         t: "The tunnel has no machine",
-        d: "The tunnel has no connection to the machine, so Cloudflare answers with an error page. kitshn already has an offline page for this case; the reconciler does not put it in front of the tunnel yet.",
+        d: "The tunnel has no connection to the machine, so Cloudflare answers with an error page.",
         go: [["access", "tunnel"]],
         off: true,
         broken: ["do", "daemon"],
