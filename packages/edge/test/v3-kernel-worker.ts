@@ -1,6 +1,6 @@
 import { forgetPublished } from "../src/v3/kernel/site-file.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
-import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
+import { jobSpecHash, CALLER_VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
@@ -40,7 +40,7 @@ export const TEST_MASTER_KEY = "test-master-key-with-at-least-32-characters";
 
 const TestIdentity = Schema.fromJsonString(
   Schema.Struct({
-    verifier: Schema.Literals(VERIFIERS),
+    verifier: Schema.Literals(CALLER_VERIFIERS),
     externalId: Schema.String,
     passkeyApp: Schema.Boolean,
     preview: Schema.optionalKey(Schema.Boolean),

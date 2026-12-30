@@ -2,12 +2,14 @@
 // it, could give. The seed is fixed. A longer run by hand, with how many maps, the seed and the first map:
 //   GIVES=2000,7,0 pnpm --filter @kitshn/edge run test test/v3-gives-what-it-holds.test.ts
 import {
+  AT_PAGE,
   EVERYONE_MEMBER_ID,
   type GraphInput,
   KERNEL_SETS,
   KITSHN_ROOM_ID,
   mapOperations,
   type MemberId,
+  normalizeWireRequirements,
   PRIVATE_ROOM_ID,
   type WireRequirement,
 } from "@kitshn/core";
@@ -146,6 +148,10 @@ function seed(sql: SqlStorage, input: GraphInput, rng: Rng, several: boolean) {
       ] as WireRequirement[];
       const { asks: _, needsPasskey: __, self: ___, ...scope } = row;
       store.insertExtendedWire(sql, { ...scope, requirements } as never, requirements);
+    } else if (row.asks === AT_PAGE) {
+      // The column holds only Members, so this one is a row of its own.
+      const { asks: _, needsPasskey: __, self: ___, ...scope } = row;
+      store.insertExtendedWire(sql, scope as never, normalizeWireRequirements(row));
     } else store.putWire(sql, row as never);
   }
   // Somebody may run commands on each machine.

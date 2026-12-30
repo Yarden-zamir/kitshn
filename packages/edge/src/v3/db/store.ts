@@ -2,6 +2,7 @@ import {
   CARD_TAGS,
   INITIAL_VERIFICATION_AGE_MS,
   ordinaryConditions,
+  firstAsked,
   parseWireRequirements,
   type WireConditions,
   type WireRequirement,
@@ -917,7 +918,7 @@ export function describedWire(wire: StoredPolicyWire): RecordedWire {
   if (!("requirements" in wire) || wire.requirements === undefined) return wire;
   return {
     ...wire,
-    asks: wire.requirements.find((each) => each.kind === "approval")?.memberId ?? null,
+    asks: firstAsked(wire.requirements),
     needsPasskey: wire.requirements.some((each) => each.kind === "verification"),
   };
 }

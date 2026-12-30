@@ -1,6 +1,7 @@
 // Activated installations review every edit against the same revision, including
 // ordinary invitations and removals. Only legacy maps send direct Wire operations.
 import {
+  sentAsks,
   mayAskThemselves,
   LEVELS,
   isAddress,
@@ -15,7 +16,7 @@ import {
   wireLimit,
   type WireId,
   type WireRequirement,
-  canUsePasskey,
+  receivesWire,
   getLeaf,
   leavesOf,
   type Graph,
@@ -107,7 +108,9 @@ export function opSuggestions(graph: Graph): string[] {
 
 /** Whether any leaf of `who` can prove a passkey (guardrail 1: only a person can). */
 export const passkeyHelps = (graph: Graph, who: MemberId) =>
-  [...leavesOf(graph, who)].some((leaf) => canUsePasskey(getLeaf(graph, leaf).verifier));
+  [...leavesOf(graph, who)].some((leaf) =>
+    receivesWire({ needsPasskey: true }, getLeaf(graph, leaf).verifier),
+  );
 
 const endsAtOf = (expiry: Expiry, current: number | null, now: number): number | null => {
   if (expiry === "keep") return current;
@@ -459,7 +462,7 @@ export function WireEditor(props: WireEditorProps) {
   const [checkedAt, setCheckedAt] = useState(now);
   const invalidEnd = end !== null && (!Number.isFinite(end) || end <= Math.max(now, checkedAt));
   const [ops, setOps] = useState<readonly string[]>(wire?.ops ?? []);
-  const [asks, setAsks] = useState<MemberId | null>(wire?.asks ?? null);
+  const [asks, setAsks] = useState<MemberId | null>(sentAsks(wire?.asks ?? null));
   const [needsPasskey, setNeedsPasskey] = useState(wire?.needsPasskey ?? false);
 
   const { identity } = props;

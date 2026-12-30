@@ -14,6 +14,7 @@ export * from "./capability-rules.ts";
 export * from "./build.ts";
 export * from "./audience.ts";
 export * from "./rule.ts";
+export * from "./view-rule.ts";
 export * from "./wire-requirements.ts";
 export * from "./wire-limit.ts";
 export * from "./refusal.ts";

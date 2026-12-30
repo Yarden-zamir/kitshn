@@ -2,6 +2,7 @@
 // engine), its account and groups or, for an account or a group, its sign-ins or members, and its revoke or delete.
 // Every change shows its matrix diff (`MatrixDiff`) and the local K-105 check before it runs.
 import {
+  isStandardVerifier,
   DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
   isGuest,
@@ -90,6 +91,7 @@ export const KIND_LABEL: Record<WhoKind, string> = {
   token: "Token",
   place: "Machine",
   repo: "Repo",
+  view: "View",
 };
 
 /** The tile of a Member kind, as the directory and the Inspector show it. */
@@ -744,8 +746,7 @@ function RenameForm(props: {
     if (!ready) return;
     const base = { memberId: member.id, name: trimmed };
     if (member.kind === "leaf") {
-      if (member.verifier === "oauth" || member.verifier === "proxy_token" || member.verifier === "everyone")
-        return;
+      if (member.verifier === "everyone" || !isStandardVerifier(member.verifier)) return;
       props.onSave({
         name: "member.set",
         input: { ...base, kind: "leaf", verifier: member.verifier, ...shown(member.externalId) },

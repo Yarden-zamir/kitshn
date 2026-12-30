@@ -1,6 +1,7 @@
 // The pure effect of an op on a snapshot. It drives the optimistic UI (`useOptimistic`) and the demo backend,
 // so both show the same result. The Worker stays the source of truth: the map reloads after each op.
 import {
+  sentAsks,
   EVERYONE_MEMBER_ID,
   GraphError,
   buildGraph,
@@ -331,9 +332,10 @@ export function wireSetInput(
   wireId: WireId | null,
   fields: Omit<Wire, "id" | "targetKind" | "targetId">,
 ): OpInput<"wire.set"> {
+  const sent = { ...fields, asks: sentAsks(fields.asks) };
   return target.targetKind === "room"
-    ? { ...fields, wireId, targetKind: "room", targetId: target.targetId }
-    : { ...fields, wireId, targetKind: "card", targetId: target.targetId };
+    ? { ...sent, wireId, targetKind: "room", targetId: target.targetId }
+    : { ...sent, wireId, targetKind: "card", targetId: target.targetId };
 }
 
 /**
