@@ -7073,7 +7073,11 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
         const scope = ["site_meta", "app"] as const;
         const entry = JSON.parse(new TextDecoder().decode(store.getPluginKv(sql, ...scope)!)) as object;
         const before = { ...entry, iconsRead: undefined };
-        store.putPluginKv(sql, ...scope, new TextEncoder().encode(JSON.stringify(before)).buffer as ArrayBuffer);
+        store.putPluginKv(
+          sql,
+          ...scope,
+          new TextEncoder().encode(JSON.stringify(before)).buffer as ArrayBuffer,
+        );
       });
     const reads = async () => {
       await web(object, (sites) => (sites.calls.length = 0));
