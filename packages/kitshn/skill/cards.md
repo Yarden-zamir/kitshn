@@ -172,7 +172,7 @@ kitshn makes a card with the name **Screen** in Private. It holds the places of 
 Another Screen shows the same Rooms and cards with places and views of its own, such as for a display in the kitchen. Open the first tab, **Map** or **List**, and choose **New Screen…**. It can start with the places of the one that is open. Your device stays on its own Screen unless you say otherwise, and the link for a display comes right after. With two or more, the first tab says which one this device shows. A phone has room for one name there: **Map** or **List** on the Screen that new devices show, and the name of the Screen on any other.
 
 - **Which one a device shows:** open the first tab and choose it under **Screen of this device**. The device remembers it. You see a Screen there if you see its card.
-- **What it shows:** open its card. Choose the **Views on this Screen**, what it **Opens with**, and whether **Devices that chose no Screen show this one**.
+- **What it shows:** open its card. Choose the **Views on this Screen**, what it **Opens with**, and whether **Devices that chose no Screen show this one**. Exactly one Screen does. Whoever chooses another one needs **Control** of both, and the one before keeps its settings.
 - **A display on the wall:** choose **Copy link for a display** on its card and open that link there. It shows nothing around the view. **Show the bars** brings them back, and **Hide the bars** takes them away again.
 
 ### Let an agent open something in front of you
