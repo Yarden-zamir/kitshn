@@ -257,7 +257,7 @@ it("opens what an agent sends on this page alone, and names who did", async () =
   send({ open: { cardId: "not-there" as CardId } });
   expect(reply).toHaveBeenLastCalledWith(expect.objectContaining({ result: "refused" }));
   send({ open: { history: "all" } });
-  expect(await screen.findByRole("dialog", { name: "History" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Activity" })).toBeTruthy();
 });
 
 it("proposes to ask first where somebody shares a Screen with an agent, and never overrides their choice", async () => {

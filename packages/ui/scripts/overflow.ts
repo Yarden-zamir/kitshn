@@ -1001,17 +1001,10 @@ const CHECKS: readonly Check[] = [
     await panel.getByText("Anyone who signs in can start").waitFor();
   }),
   map("history-diff", async (page) => {
-    const panel = await openPanel(page, "History");
-    await panel.getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }).click();
-    await panel.getByRole("region", { name: "Access diff" }).waitFor();
-  }),
-  map("history-split", async (page) => {
-    const panel = await openPanel(page, "History");
-    await panel.getByRole("button", { name: "Enlarge" }).click();
-    await panel.getByRole("list", { name: "History" }).getByRole("listitem").first().click();
-    // A narrow window shows no split view, so the entry opens inline.
-    if ((page.viewportSize()?.width ?? 0) > 1000)
-      await panel.getByRole("region", { name: "Inspector" }).waitFor();
+    const panel = await openCard(page, "trek-site");
+    await panel.getByRole("button", { name: "History", exact: true }).click();
+    await page.getByRole("button", { name: /gave Everyone view on trek-site/ }).click();
+    await page.getByRole("region", { name: "Access diff" }).waitFor();
   }),
   map("who", openWho),
   ...MEMBERS.map((member) =>
@@ -1270,7 +1263,7 @@ const CHECKS: readonly Check[] = [
 function measure(): string[] {
   const BOXES =
     ".view, .panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar, .pager, .lens-pop, .who-dock";
-  const ALLOWED_SCROLL = ".history-cats, .stream-lines, pre";
+  const ALLOWED_SCROLL = ".stream-lines, pre";
   const describe = (el: Element) => {
     const text = (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50);
     const cls =

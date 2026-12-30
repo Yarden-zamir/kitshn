@@ -1,6 +1,6 @@
 // Screenshots of the v3 UI for pull requests, from the built-in demo source (`?demo=1`, no Worker):
 //
-//   pnpm --filter @kitshn/ui capture [--out <dir>] [--port <n>] [--shots history,history-split]
+//   pnpm --filter @kitshn/ui capture [--out <dir>] [--port <n>] [--shots activity,who]
 //
 // It starts `vite dev` on 127.0.0.1 (a free port unless --port names one), takes each shot in Chromium, and stops the server. Files land in --out,
 // by default /tmp/kitshn-v3-captures, as `<view>-<shot>-<theme>.png`. Do not commit them.
@@ -24,8 +24,7 @@ interface View {
 /**
  * `ask`: the /ask page of the demo exec Ask. `why`: the "Why?" step of a move that asks dana. `actions`: the Action
  * buttons and Jobs of riffle. `logs`: its live logs over a Session. `job`: the output of a failed Job, with its exit.
- * `gated`: the output of another caller's Job on studio, which waits for your passkey. `history`: the History panel
- * with the access diff of a change open. `history-split`: History enlarged, with the failed run in the inspector.
+ * `gated`: the output of another caller's Job on studio, which waits for your passkey.
  * `who`: the Who panel on sam. `who-lens`: sam focused on the map. `who-group`: family with `you` staged in, and the
  * diff of it. `wizard`: the wizard "Add someone" on step 3, a person with a draft Wire on Games and its diff.
  * `create`: the topbar `+` menu. `new-page`: Put a page online. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
@@ -71,8 +70,6 @@ type Shot =
   | "logs"
   | "job"
   | "gated"
-  | "history"
-  | "history-split"
   | "who"
   | "who-auto"
   | "events"
@@ -204,8 +201,6 @@ const VIEWS: readonly View[] = [
       "copies",
       "returned",
       ...EXEC_SHOTS,
-      "history",
-      "history-split",
       "who",
       "who-auto",
       "who-lens",
@@ -228,7 +223,6 @@ const VIEWS: readonly View[] = [
       "copies",
       "returned",
       ...EXEC_SHOTS,
-      "history",
       "who",
       "who-auto",
       "who-lens",
@@ -329,22 +323,6 @@ async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
     const output = panel.getByRole("region", { name: /^Output of/ });
     await output.getByText("EXIT 3", { exact: true }).waitFor();
     await output.scrollIntoViewIfNeeded();
-  }
-}
-
-async function shootHistory(page: Page, split: boolean) {
-  await page.getByRole("button", { name: "Menu", exact: true }).click();
-  await page.getByRole("menuitem", { name: "History" }).click();
-  const panel = page.getByRole("dialog", { name: "History" });
-  const list = panel.getByRole("list", { name: "History" });
-  await list.getByRole("listitem").first().waitFor();
-  if (split) {
-    await panel.getByRole("button", { name: "Enlarge" }).click();
-    await list.getByRole("listitem", { name: "Ran a command on riffle" }).first().click();
-    await panel.getByRole("region", { name: "Inspector" }).getByText("Error").waitFor();
-  } else {
-    await panel.getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }).click();
-    await panel.getByRole("region", { name: "Access diff" }).waitFor();
   }
 }
 
@@ -692,10 +670,6 @@ async function shoot(page: Page, shot: Shot) {
     shot === "wizard"
   ) {
     await shootWho(page, shot);
-    return page.waitForTimeout(400);
-  }
-  if (shot === "history" || shot === "history-split") {
-    await shootHistory(page, shot === "history-split");
     return page.waitForTimeout(400);
   }
   if ((EXEC_SHOTS as readonly Shot[]).includes(shot))

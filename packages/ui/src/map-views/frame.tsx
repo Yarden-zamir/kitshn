@@ -179,8 +179,6 @@ export interface FrameFacts {
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly search: string;
-  /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
-  readonly spotlight?: CardId | null;
   /** The card of a link that opened the page. */
   readonly linkedId?: CardId | null;
   /** A Room that the page wants in view. `turn` rises each time. */
@@ -238,7 +236,7 @@ export interface FrameFacts {
   /** Opens the dialog of a new card, for this Room or for one that the dialog proposes. */
   readonly onNewCard?: (roomId: RoomId | null) => void;
   readonly onSearch?: (text: string) => void;
-  /** Opens the History on one card or Room ("View history" in their menus). */
+  /** Opens Activity on one card or Room ("View history" in their menus). */
   readonly onOpenHistory?: (init: { readonly cardId?: CardId; readonly roomId?: RoomId }) => void;
   /** Opens the Who panel on a Member. */
   readonly onInspectMember?: (memberId: MemberId | null) => void;
@@ -490,8 +488,7 @@ export function ViewFrame({
   );
   const isCard = (cardId: CardId | null | undefined) =>
     cardId != null && graph.cards.has(cardId) ? cardId : null;
-  const spotlight = isCard(facts.spotlight);
-  const pointed = spotlight ?? isCard(facts.linkedId);
+  const pointed = isCard(facts.linkedId);
   const searchText = facts.search.trim() === "" ? null : facts.search.trim();
   const found = useMemo(
     () => (searchText === null ? null : searchOf(graph, searchText)),
@@ -1172,7 +1169,7 @@ export function ViewFrame({
     tiles: layout,
     selected,
     openCard: facts.openCard ?? null,
-    spotlight,
+    spotlight: null,
     linked: isLinked,
     searchText,
     found,

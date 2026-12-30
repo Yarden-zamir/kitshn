@@ -336,7 +336,7 @@ const NO_HOLD = {
     "rooms/StartDialog.tsx",
     "rooms/drop/DropDialog.tsx",
   ],
-  filter: ["panels/HistoryPanel.tsx", "panels/LibraryPanel.tsx", "panels/WhoDirectory.tsx"],
+  filter: ["panels/LibraryPanel.tsx", "panels/WhoDirectory.tsx", "views/ActivityView.tsx"],
   // The parent keeps the value and holds the page.
   parent: [
     "primitives/Field.tsx",

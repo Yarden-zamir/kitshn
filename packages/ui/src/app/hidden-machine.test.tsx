@@ -38,8 +38,9 @@ const unseen = (graph: GraphInput): GraphInput => {
 async function open(cardId: string | null) {
   localStorage.clear();
   sessionStorage.clear();
-  // What was open before a reload: the card, or History.
-  writePlace("panel", cardId === null ? { panel: "history" } : { card: cardId, cards: [cardId] });
+  // What was open before a reload.
+  if (cardId === null) window.history.replaceState(null, "", "/#activity");
+  else writePlace("panel", { card: cardId, cards: [cardId] });
   const source = demoRoomsSource({ latencyMs: 0, live: false });
   const snapshot = await source.load();
   vi.spyOn(source, "load").mockResolvedValue({ ...snapshot, graph: unseen(snapshot.graph) });
@@ -70,9 +71,10 @@ it.each([
   expect(document.body.innerHTML).not.toContain(HIDDEN_PLACE_ID);
 });
 
-it("names no machine in the search and in History", async () => {
+it("names no machine in the search and in Activity", async () => {
   await open(null);
-  expect((await screen.findAllByText("on a machine that you can't see")).length).toBeGreaterThan(0);
+  fireEvent.click(await screen.findByRole("button", { name: /manage\.py backfill/ }));
+  expect(await screen.findByText("a machine that you can't see")).toBeTruthy();
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   const find = await screen.findByRole("combobox", { name: /^Find a Room/ });
   fireEvent.change(find, { target: { value: "riffle" } });

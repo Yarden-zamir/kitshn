@@ -120,50 +120,43 @@ it("says that older entries can follow a page without one, and looks further bac
   expect(screen.getByText(/kitshn keeps changes/)).toBeTruthy();
 });
 
-it.each(["activity", "history"])(
-  "keeps what a person looked back for while live events come, until they refresh (%s)",
-  async (view) => {
-    const { history, page, push } = await openView(view === "activity" ? "activity" : "map");
-    const [old] = page.items;
-    const empty = { ...page, items: [], next: "5:1:x", counts: { running: 0, failed: 0 } };
-    history.mockResolvedValue(empty);
-    if (view === "history") {
-      await act(async () => screen.getByRole("button", { name: "Menu" }).click());
-      await act(async () => screen.getByRole("menuitem", { name: "History" }).click());
-    }
-    // Without a second page, a live event still reads by itself.
-    await push(job("running"));
-    await advance(500);
-    const reads = history.mock.calls.length;
-    await push(job("failed"));
-    await advance(LIVE_GAP_MS);
-    expect(history).toHaveBeenCalledTimes(reads + 1);
-    expect(screen.getByText(NOTHING_NEW)).toBeTruthy();
+it("keeps what a person looked back for while live events come, until they refresh", async () => {
+  const { history, page, push } = await openView("activity");
+  const [old] = page.items;
+  const empty = { ...page, items: [], next: "5:1:x", counts: { running: 0, failed: 0 } };
+  history.mockResolvedValue(empty);
+  // Without a second page, a live event still reads by itself.
+  await push(job("running"));
+  await advance(500);
+  const reads = history.mock.calls.length;
+  await push(job("failed"));
+  await advance(LIVE_GAP_MS);
+  expect(history).toHaveBeenCalledTimes(reads + 1);
+  expect(screen.getByText(NOTHING_NEW)).toBeTruthy();
 
-    // One read already waits when the person looks back, and more events come before and after the answer.
-    const further = Promise.withResolvers<HistoryResponse>();
-    history.mockReturnValueOnce(further.promise);
-    await push(job("running", "docs"));
-    await act(async () => screen.getByRole("button", { name: LOOK_BACK }).click());
-    await advance(2 * LIVE_GAP_MS);
-    await act(async () => further.resolve({ ...page, items: [old!], next: null, counts: null }));
-    await push(job("failed", "docs"));
-    await advance(2 * LIVE_GAP_MS);
-    expect(history).toHaveBeenCalledTimes(reads + 2);
-    expect(screen.queryByText(NOTHING_NEW)).toBeNull();
-    expect(screen.queryByRole("button", { name: LOOK_BACK })).toBeNull();
+  // One read already waits when the person looks back, and more events come before and after the answer.
+  const further = Promise.withResolvers<HistoryResponse>();
+  history.mockReturnValueOnce(further.promise);
+  await push(job("running", "docs"));
+  await act(async () => screen.getByRole("button", { name: LOOK_BACK }).click());
+  await advance(2 * LIVE_GAP_MS);
+  await act(async () => further.resolve({ ...page, items: [old!], next: null, counts: null }));
+  await push(job("failed", "docs"));
+  await advance(2 * LIVE_GAP_MS);
+  expect(history).toHaveBeenCalledTimes(reads + 2);
+  expect(screen.queryByText(NOTHING_NEW)).toBeNull();
+  expect(screen.queryByRole("button", { name: LOOK_BACK })).toBeNull();
 
-    await act(async () => screen.getByRole("button", { name: "Refresh" }).click());
-    expect(history).toHaveBeenCalledTimes(reads + 3);
-    expect(history.mock.lastCall![0].before).toBeUndefined();
-    expect(screen.getByText(NOTHING_NEW)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
-    // It starts again from the top, so a live event reads again.
-    await push(job("running"));
-    await advance(2 * LIVE_GAP_MS);
-    expect(history).toHaveBeenCalledTimes(reads + 4);
-  },
-);
+  await act(async () => screen.getByRole("button", { name: "Refresh" }).click());
+  expect(history).toHaveBeenCalledTimes(reads + 3);
+  expect(history.mock.lastCall![0].before).toBeUndefined();
+  expect(screen.getByText(NOTHING_NEW)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+  // It starts again from the top, so a live event reads again.
+  await push(job("running"));
+  await advance(2 * LIVE_GAP_MS);
+  expect(history).toHaveBeenCalledTimes(reads + 4);
+});
 
 it("reads a new filter by itself although its first read hangs and somebody looked further back before", async () => {
   const { history, page, push } = await openView("activity");
