@@ -2364,8 +2364,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...offers,
               headline: (names) =>
                 said`New app ${repoRun ? said`from ${names.member(caller.memberId)}` : input.key}`.text,
-              text: (names) =>
-                `Create ${what} "${input.key}" in the Room ${said`${names.room(roomId)}`.text}`,
+              // The repository reads this too, and may not know the Room.
+              text: () => `Create ${what} "${input.key}"`,
               inputs: (names, _titled, sees) => [
                 line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
                 line.decides(said`Its Room: ${names.room(roomId)}`.text),
