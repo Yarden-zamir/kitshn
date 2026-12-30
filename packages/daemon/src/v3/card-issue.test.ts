@@ -203,6 +203,25 @@ describe("plugins.sock card-issue", () => {
     expect(await send("1", CARD, [issue("manager.quota_low")])).toMatchObject({
       ok: true,
     });
+    // An unknown field of a report is left out, so a plugin can send a newer one to an older daemon.
+    const advice = { steps: ["Sign in again."], command: "manager login" };
+    expect(
+      await send("a", CARD, [{ ...issue("manager.quota_low"), advice, newer: 1 } as CardIssue]),
+    ).toMatchObject({
+      ok: true,
+    });
+    expect(s.issues.pop()?.issues).toEqual([{ ...issue("manager.quota_low"), advice }]);
+    // Advice that breaks a limit goes alone. Its problem and the others of the same report stay.
+    const broken = { ...issue("manager.quota_low"), advice: { steps: [] } } as CardIssue;
+    expect(
+      await send("b", CARD, [broken, { ...issue("manager.quota_low"), slotId: "second" }]),
+    ).toMatchObject({
+      ok: true,
+    });
+    expect(s.issues.pop()?.issues).toEqual([
+      { ...issue("manager.quota_low"), advice: null },
+      { ...issue("manager.quota_low"), slotId: "second" },
+    ]);
     expect(await send("2", CARD, [])).toMatchObject({ ok: true });
     expect(s.issues).toEqual([
       {

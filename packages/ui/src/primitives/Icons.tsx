@@ -134,6 +134,12 @@ const ICONS = {
   ),
   warn: <path d="M8 2 1.5 13.5h13zM8 6.5v3M8 11.5v.01" />,
   check: <path d="m3 8.25 3.25 3.25L13 4.5" />,
+  copy: (
+    <>
+      <rect x="5.5" y="5.5" width="8.25" height="8.75" rx="1.25" />
+      <path d="M10.75 3V2.75A1 1 0 0 0 9.75 1.75h-6.5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.25" />
+    </>
+  ),
   commit: (
     <>
       <circle cx="8" cy="8" r="2.5" />

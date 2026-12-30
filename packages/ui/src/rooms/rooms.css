@@ -970,6 +970,19 @@
 .health-badge.warning {
   background: var(--warning);
 }
+.tile-problem {
+  position: relative;
+  padding: 0 0.45em;
+  font-family: var(--sans);
+  font-weight: 800;
+  cursor: pointer;
+}
+/* Room for a finger around the small sign. */
+.tile-problem::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
 /* `everyone` in the Wire editor, green as its chips (matrix-diff.css). */
 .btn.everyone:not([aria-pressed="true"]) {
   background: color-mix(in srgb, var(--green) 35%, var(--surface));

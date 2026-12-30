@@ -90,6 +90,13 @@ Publish the same path again to update its page. Another folder with the same nam
 
 Without a domain of your own, the address is `report.<account>.workers.dev`. See [Publish without a domain](infrastructure.md#publish-without-a-domain).
 
+To choose the address yourself, publish first and then change it. If you may not use that domain yet, the second command [asks for it](infrastructure.md#add-a-publishing-domain) and goes on after the yes:
+
+```sh
+kitshn publish report.pdf
+kitshn address report trip.example.org
+```
+
 A folder with `index.html` becomes a site. The address of a folder without it shows a list of its files. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](deploy-app.md) for more, and for headers or an Active Site.
 
 `--json` answers for a live page:
@@ -132,11 +139,10 @@ The command changes the page once, also after an approval for a longer time. If 
 
 It refuses these before anybody is asked:
 
-- **An address that another Card has,** or one outside the domains of your kitshn.
+- **An address that another card has.**
 - **An app from a recipe.** Its next deploy would set the old address again, so change the recipe. The command cannot recognize an app with the key `site` that somebody deployed from a computer, because it looks like a page.
 - **A page whose last version still connects.** Try again in a minute. If it stays like this, look at Health on the map.
 - **A page from kitshn 2 that still holds its address through the import.** That address would not stop. Open the Card on the map, remove its capability `kitshn2`, then run the command again.
-- **A domain that you have no right to.** An owner can give you `use` on the Card of the domain. A new page with `kitshn publish --name` can still ask for its address.
 
 ## Run a build on another machine: `kitshn run --sync`
 

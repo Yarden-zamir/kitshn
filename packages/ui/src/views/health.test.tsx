@@ -847,7 +847,10 @@ describe("HealthView", () => {
     await open();
     for (const region of [/^Fix now/, /^Can wait/])
       for (const item of within(screen.getByRole("region", { name: region })).getAllByRole("listitem"))
-        expect(item.querySelectorAll(".row-action :is(button, a)"), item.textContent ?? "").toHaveLength(1);
+        expect(
+          item.querySelectorAll(".row-action :is(button, a):not(.problem-mark)"),
+          item.textContent ?? "",
+        ).toHaveLength(1);
   });
 
   it("names who can fix it for somebody who cannot", async () => {

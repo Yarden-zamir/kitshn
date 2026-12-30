@@ -8,6 +8,7 @@ import { devicePlugin } from "../src/v3/kernel/devices.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
 import { identityPlugin } from "../src/v3/kernel/identity-switch.ts";
 import { oauthPlugin } from "../src/v3/oauth/plugin.ts";
+import { InfrastructureManager } from "../src/v3/kernel/infrastructure.ts";
 import { introspectionPlugins } from "../src/v3/kernel/introspect.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { cfAccessPlugin } from "../src/v3/plugins/cf-access.ts";
@@ -24,6 +25,11 @@ import { EDGE_BUILT_IN_PLUGINS } from "@kitshn/core/plugin-names";
 /** Every plugin of the Worker for its contracts only: no factory gets a binding, but a contract may read `storage`. */
 export function contracts(storage: Pick<DurableObjectStorage, "sql" | "transactionSync">) {
   const inert = { storage, sql: storage.sql } as never;
+  const infrastructure = new InfrastructureManager({
+    storage: storage as never,
+    installation: () => null,
+    changed: () => {},
+  });
   const registry = createRegistry([
     cfAccessPlugin({ teamDomain: "example.invalid", audiences: ["web"], passkeyAudiences: [] }),
     githubPlugin({ verify: { ownerIds: ["1"], audiences: ["web"] } } as never),
@@ -42,6 +48,8 @@ export function contracts(storage: Pick<DurableObjectStorage, "sql" | "transacti
     identityPlugin(inert),
     oauthPlugin(inert),
     new Copies({ sql: () => storage.sql } as never).plugin(() => null),
+    infrastructure.domains(),
+    infrastructure.siteStorage(),
   ]);
   for (const kind of EDGE_BUILT_IN_PLUGINS)
     if (!registry.plugins.has(kind)) throw new Error(`Missing edge provider ${kind}`);

@@ -37,5 +37,11 @@ Setup removes the test application before updating the passkey application and t
 Setup checks the existing test application before reusing it. An unexpected application needs review in Access.
 If Access already allows that provider, setup reports the existing selection without changing or testing it.
 
-To undo the change, open **kitshn admin** and **kitshn passkey** in Access. Remove only the added provider from each application where setup added it.
+## Your other apps
+
+An app that you add from then on offers Google too. An app from before keeps its login methods, and offers Google only if it accepts every method of the account. To add Google to one, open its application in Access (its name is **kitshn** and the address), select Google under its login methods and save. If the app has separate applications for its login path, do the same there.
+
+## Undo the change
+
+Open **kitshn admin** and **kitshn passkey** in Access. Remove only the added provider from each application where setup added it.
 Keep the email code selected. Leave the account provider in place for other applications.
