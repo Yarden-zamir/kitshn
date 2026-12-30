@@ -1,6 +1,7 @@
 // An owner whose share asks for their own passkey reads kitshn as before: the map, its Members and the pages of an owner,
 // with combined approvals and without. Each change still asks for the passkey. A share that somebody else has to approve
 // shows what it reaches, and nobody else gets more (`access/reads-without-proof`).
+import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { isOwner, type CardId, type MemberId, type WireRequirement } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -25,7 +26,7 @@ import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
 import { seenMembers, seenTargets } from "../src/v3/kernel/state.ts";
 import type { V3Env } from "../src/v3/worker.ts";
-import { type Fixture, approval, fixture } from "./two-approvals.ts";
+import { type Fixture, approval, fixture, RECIPE } from "./two-approvals.ts";
 
 /** What the pages of an owner read, beside the map. */
 const PAGES = ["plugins", "diagnostics", "usage", "installation", "machines", "changes"].map(
@@ -64,6 +65,8 @@ const inside = (on: boolean, share: (f: Fixture) => void, body: (f: Fixture) => 
     f.changed();
     await body(f);
   });
+const stored = (f: Fixture) =>
+  saveRecipe(f.storage, "777", "acme/shop", { ...RECIPE, cards: { app: "app" }, at: 1 } as never);
 const reads = (f: Fixture, who: string, path: string) =>
   f.post(who, path, null, f.flags.enabled ? { "Kitshn-Identity": "1" } : {}, "GET");
 const map = async (f: Fixture, who: string) => (await reads(f, who, "/api/state")).json<State>();
@@ -213,6 +216,116 @@ describe.each([
       );
     }),
   );
+
+  it.each(SHAPES)("and the same names for a recipe, without a passkey: %s", (shape) =>
+    inside(on, PASSKEY[shape]!, async (f) => {
+      stored(f);
+      for (const name of ["deploy.context", "deploy.recipe_list"]) {
+        const [mine, kims] = [await f.op("owner", name, {}), await f.op("kim", name, {})];
+        expect(mine, name).toEqual(kims);
+        expect(JSON.stringify(mine)).toMatch(/Garden|acme/);
+      }
+    }),
+  );
+
+  it("whoever holds one Room with a passkey is asked for it, and never reads a part as the whole", () =>
+    inside(
+      on,
+      (f) =>
+        putWire(f.sql, {
+          ...top,
+          id: "jo",
+          targetId: "garden",
+          who: "jo",
+          needsPasskey: true,
+          asks: null,
+        } as never),
+      async (f) => {
+        stored(f);
+        for (const [name, input] of [
+          ["deploy.context", {}],
+          ["deploy.recipe_list", {}],
+          ["secrets.names", { cardId: "site", _passive: true }],
+        ] as const) {
+          expect(await f.op("jo", name, input), name).toMatchObject({
+            ok: false,
+            error: { code: "passkey" },
+          });
+          const proven = await f.onPage("jo", null, `/op/${name}`, input, { passkey: true });
+          expect(proven, name).toMatchObject({ ok: true });
+        }
+      },
+    ));
+
+  it("the names of keys for a command line ask nobody and tell nobody, whoever reads them", () =>
+    inside(
+      on,
+      (f) => {
+        putMember(f.sql, {
+          kind: "leaf",
+          id: "m-box",
+          verifier: "place",
+          externalId: "box",
+          body: { name: "box" },
+        });
+        f.unshare();
+        for (const who of ["jo", "bot", "m-box"])
+          putWire(f.sql, {
+            ...top,
+            id: who,
+            targetId: "garden",
+            who,
+            needsPasskey: true,
+            asks: null,
+          } as never);
+      },
+      async (f) => {
+        const input = { cardId: "site", _passive: true };
+        const names = "secrets.names";
+        const heard: string[] = [];
+        const page = await f.connect("jo", "/ws", (message) => (heard.push(JSON.stringify(message)), null));
+        const quiet = heard.length;
+        /** Every row, but how often and by which program something was called. */
+        const rows = () =>
+          f.sql
+            .exec<{ name: string }>(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY 1",
+            )
+            .toArray()
+            .map(({ name }) => [
+              name,
+              f.sql
+                .exec(
+                  `SELECT * FROM "${name}"${name === "meta" ? " WHERE key NOT IN ('operation_usage','outdated_calls')" : ""}`,
+                )
+                .toArray(),
+            ]);
+        // The login of the command line, which is there before.
+        if (on) await f.identity("jo", "inbox", {});
+        const before = [rows(), [...f.told], await (f.storage as DurableObjectStorage).getAlarm()];
+        const calls: Record<
+          string,
+          () => Promise<{ ok: boolean; askId?: string; error?: { code: string } }>
+        > = {
+          "a person": () => f.op("jo", names, input),
+          "a person on the page": () => f.onPage("jo", null, `/op/${names}`, input),
+          ...(on && { "a person with a login of the command line": () => f.own("jo", names, input) }),
+          "an agent": () => f.op("bot", names, input),
+          "a machine": () => f.as({ verifier: "place", externalId: "box" }, names, input),
+        };
+        for (const [who, call] of Object.entries(calls)) {
+          const answer = await call();
+          // A share that needs a passkey opens nothing for an agent or a machine, so nothing is missing there.
+          const code = who.startsWith("a person") ? "passkey" : "refused";
+          expect(answer, who).toMatchObject({ ok: false, error: { code } });
+          expect(answer.askId, who).toBeUndefined();
+        }
+        expect([rows(), f.told, await (f.storage as DurableObjectStorage).getAlarm()]).toEqual(before);
+        await scheduler.wait(50);
+        expect(heard.slice(quiet)).toEqual([]);
+        page.close();
+      },
+    ));
 
   it.each(Object.keys(PASSKEY))("and changes nothing without the passkey: %s", (shape) =>
     inside(on, PASSKEY[shape]!, async (f) => {
