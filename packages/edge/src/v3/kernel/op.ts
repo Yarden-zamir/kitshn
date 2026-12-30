@@ -4063,9 +4063,11 @@ async function runPrepared(
     call.op.asksPerson && !covered && evaluateRule(graph, alone, now).verdict === "run"
       ? call.op.asksPerson(call.input, pluginCaller(caller))
       : null;
+  // Without combined approvals there is no table of them.
+  const ofRequest = (id: string) => (store.identityEnabled(sql) ? operationReference(sql, id) : null);
   if (caller.view && (unchecked || started || covered)) {
     // The people who approved the start of this deploy through the same view said yes to all of it.
-    const by = started?.approval && operationReference(sql, started.approval)?.view;
+    const by = started?.approval && ofRequest(started.approval)?.view;
     checkUngated(graph, caller, name, call.requirements, now, by === caller.view);
   }
   const gated =
@@ -4171,7 +4173,7 @@ async function runPrepared(
     const current = loadGraph(sql);
     const at = Date.now();
     if (caller.view && !started) {
-      const asked = gated.id ? operationReference(sql, gated.id)?.forView : undefined;
+      const asked = gated.id ? ofRequest(gated.id)?.forView : undefined;
       if (!viewStillMay(current, caller, { requirements: call.requirements }, at, asked)) return false;
     }
     if (started?.approval && !used) return holds(started, current, at);
