@@ -77,6 +77,10 @@
     .card.problem {
       border-color: #e03131;
     }
+    .card > i {
+      position: absolute;
+      inset: 28px 0 0;
+    }
     .room > b {
       display: block;
       padding: 6px 12px;
@@ -166,6 +170,9 @@
               const tile = box("card", spot, folder ? `▣ ${item.name}` : item.name, folder ? { roomId: item.id } : { cardId: item.id });
               tile.classList.add(item.health ?? "folder");
               tile.classList.toggle("over", over?.cardId === item.id || over?.roomId === item.id);
+              // kitshn draws the website of the card there, where the Map shows it too.
+              if (item.preview) tile.append(document.createElement("i"));
+              if (item.preview) tile.lastChild.dataset.preview = item.id;
               if (item.pending) tile.title = item.pending.label;
               element.append(tile);
             }
@@ -274,7 +281,13 @@
       }
 
       document.body.onscroll = () => drawWires(getState().facts.graph);
-      onState((state) => drag || draw(state));
+      const read = new Set();
+      onState((state) => {
+        const cardIds = state.cards.filter(({ id, main }) => main?.kind === "visit" && !read.has(id)).map(({ id }) => id);
+        for (const id of cardIds) read.add(id);
+        if (cardIds.length > 0) ask({ ask: "read-pages", cardIds });
+        if (!drag) draw(state);
+      });
     </script>
   </body>
 </html>

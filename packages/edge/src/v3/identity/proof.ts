@@ -185,7 +185,10 @@ export const hasProof = (s: Sessions, session: string) =>
  * When this login last proved itself on a page that said that it opens more than its one command (`window`), and how.
  * Any other proof, such as one of an answer, counts only where it was given.
  */
-export function provedLately(s: Sessions, session: string): { at: number; method: Method } | null {
+export function provedLately(
+  s: Sessions,
+  session: string,
+): { at: number; method: Method; device: string | null } | null {
   const rows = s.sql
     .exec<Proof>(
       `SELECT p.* FROM verification_proofs p JOIN request_operation_refs r ON r.parent=substr(p.attempt,1,36)
@@ -195,14 +198,14 @@ export function provedLately(s: Sessions, session: string): { at: number; method
       s.now(),
     )
     .toArray();
-  for (const { id, attempt, scope, method, issued: at } of rows)
+  for (const { id, attempt, scope, method, issued: at, key_id: device } of rows)
     try {
       checkProof(
         s,
         { session, attempt, scope, methods: [method], maxAgeMs: accessWindow, deadline: Infinity },
         id,
       );
-      return { at, method };
+      return { at, method, device };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
     }

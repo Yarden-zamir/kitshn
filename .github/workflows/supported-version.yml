@@ -1,0 +1,104 @@
+name: kitshn supported version
+
+# Turns a build that already works in our own kitshn into a supported version: a name, its text from CHANGELOG.md and the
+# mark of the latest release, which every other installation takes. It builds and changes no file.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: The release of the build, such as edge-0123456789ab.
+        type: string
+        required: true
+      name:
+        description: The name of the version, such as 3.0. CHANGELOG.md needs a section "## 3.0".
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: supported-version
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      attestations: read
+      actions: read
+    steps:
+      - name: Make this build the supported version
+        # With pipefail, so that no question to GitHub fails unseen.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.build }}
+          NAME: ${{ inputs.name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ] || stop "Start this workflow on $DEFAULT_BRANCH."
+          [[ "$TAG" =~ ^edge-[0-9a-f]{12}$ ]] || stop "Name a build such as edge-0123456789ab."
+          [[ "$NAME" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || stop "Name a version such as 3.0."
+          # Its text: the section with this name, up to the next one.
+          gh api "repos/$GH_REPO/contents/CHANGELOG.md?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > changelog
+          awk -v title="## $NAME" '/^## /{on = $0 == title; next} on' changelog > notes
+          grep -q '[^[:space:]]' notes || stop "CHANGELOG.md has no section for $NAME."
+          ! grep -q '<!--' notes || stop "The section for $NAME in CHANGELOG.md still has a part to write."
+          other=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.tag_name) \(.name)"' |
+            awk -v tag="$TAG" -v name="kitshn $NAME" '$1 != tag && substr($0, length($1) + 2) == name {print $1}')
+          [ -z "$other" ] || stop "$other already has the name $NAME."
+
+          # Only a build that passed its check in our own kitshn. The job `deploy` of its run on the default branch says so.
+          # A deployment that GitHub recorded does not: any workflow of a branch can write one with a good end.
+          sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          [ "edge-${sha:0:12}" = "$TAG" ] || stop "The tag $TAG names another commit."
+          worked=""
+          runs=$(gh api "repos/$GH_REPO/actions/workflows/edge.yml/runs?branch=$DEFAULT_BRANCH&head_sha=$sha" \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch").id')
+          for id in $runs; do
+            good=$(gh api --paginate "repos/$GH_REPO/actions/runs/$id/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | select(.name == "deploy" and .conclusion == "success").id')
+            if [ -n "$good" ]; then worked=1; fi
+          done
+          [ -n "$worked" ] || stop "$TAG never ran in our own kitshn."
+
+          # The files that edge.yml made and signed from this commit. SHA256SUMS stands for all of them.
+          gh release download "$TAG" --dir published -p 'kitshn*' -p release.json -p SHA256SUMS
+          cd published
+          who=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '[.author.login, .assets[].uploader.login] | unique | join(" ")')
+          [ "$who" = "github-actions[bot]" ] || stop "The release workflow did not make $TAG."
+          gh attestation verify SHA256SUMS -R "$GH_REPO" --deny-self-hosted-runners \
+            --cert-identity "https://github.com/$GH_REPO/.github/workflows/edge.yml@$GITHUB_REF" --source-digest "$sha" ||
+            stop "GitHub does not confirm that the release workflow made $TAG."
+          # Never follow paths from the checksum file with a write token.
+          assets=(kitshn* release.json)
+          sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
+          test "edge-$(tar -xOf kitshn-edge.tar.gz ./version)" = "$TAG"
+
+          # Never back to an older build. A repository without any latest release has nothing to compare with.
+          if latest=$(gh api "repos/$GH_REPO/releases/latest" --jq '"\(.tag_name) \(.name)"' 2>refused); then
+            last=${latest#* kitshn } latest=${latest%% *}
+            if [[ "$last" =~ ^[0-9.]+$ && "$(printf '%s\n' "$last" "$NAME" | sort -V | tail -n 1)" != "$NAME" ]]; then
+              stop "The last supported version is $last, so $NAME cannot follow it."
+            fi
+            order=$(gh api "repos/$GH_REPO/compare/$latest...$sha" --jq .status)
+            [[ "$order" == ahead || "$order" == identical ]] || stop "The latest release $latest is not older than $TAG, so it stays."
+          else
+            grep -q 'HTTP 404' refused
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$sha"
+          gh release edit "$TAG" --title "kitshn $NAME" --notes-file ../notes --prerelease=false --latest
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"
+
+  # The site serves the installers of the supported version.
+  site:
+    if: vars.KITSHN_SERVER != ''
+    needs: [promote]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/kitshn-deploy.yml
+    secrets: inherit

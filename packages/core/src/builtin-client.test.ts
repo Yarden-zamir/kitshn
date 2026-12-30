@@ -23,12 +23,6 @@ it("binds the input, result and raw body to the operation name", async () => {
 });
 
 function compileOnly(call: ReturnType<typeof builtinClient<Uint8Array>>) {
-  // A configured queue adds this operation to the built-in catalog.
-  void call(
-    "files.drop_offline",
-    { cardId: "machine", filename: "report", size: 1, sha256: "hash" },
-    Uint8Array.of(1),
-  );
   // @ts-expect-error an upload needs bytes
   void call("release.upload", { cardId: "site", revision: "v1", path: "photo.png" });
   // @ts-expect-error a call with JSON only takes no raw body

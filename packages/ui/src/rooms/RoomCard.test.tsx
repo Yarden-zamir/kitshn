@@ -221,16 +221,16 @@ describe("card tile site display", () => {
     await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Card icon" })).toBeNull());
     expect(tile(/^trek-site/).querySelector("img.favicon")).toBeNull();
 
-    expect(tile(/^trek-site/).querySelector("iframe")).toBeNull();
+    expect(tile(/^trek-site/).querySelector(".site-page")).toBeNull();
     await userEvent.click(
       within(display.getByRole("group", { name: "Tile size" })).getByRole("button", { name: "3 by 2" }),
     );
     expect(tile(/^trek-site/).classList.contains("s3x2")).toBe(true);
-    expect(tile(/^trek-site/).querySelector("iframe")).not.toBeNull();
+    expect(tile(/^trek-site/).querySelector(".site-page")).not.toBeNull();
     await userEvent.click(
       within(display.getByRole("group", { name: "Live preview" })).getByRole("button", { name: "Off" }),
     );
-    expect(tile(/^trek-site/).querySelector("iframe")).toBeNull();
+    expect(tile(/^trek-site/).querySelector(".site-page")).toBeNull();
     expect(tile(/^trek-site/).querySelector(".og-thumb")).not.toBeNull();
     expect(within(panel()).getByRole("region", { name: "Site of trek-site" })).toBeTruthy();
   });

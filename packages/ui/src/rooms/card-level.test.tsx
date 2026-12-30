@@ -51,6 +51,7 @@ describe("cardLevels", () => {
       words: "Its machine is offline",
       // Somebody repairs it there, so only the machine has the "!".
       advice: null,
+      down: true,
     });
   });
 
