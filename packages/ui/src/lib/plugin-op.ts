@@ -3,6 +3,7 @@
 import { ASK_RECOVERY_LIMIT, REQUEST_HEADER } from "@kitshn/core/client";
 import type { ExecOpName, ExecOpOutput, ExecOpRequest, NextStep } from "@kitshn/core/client";
 import {
+  ASKED,
   fetchWithAuthRedirect,
   isOpResult,
   isPasskeyRefusal,
@@ -203,9 +204,9 @@ export function uploadNotice(error: unknown): UploadNotice | null {
 
 const refusalText = (result: PluginOpRefusal) =>
   "askId" in result && "identityRequest" in result && result.identityRequest === true
-    ? "This waits for an approval. It happens by itself after that, while this tab stays open."
+    ? `${ASKED} After it, this happens by itself while this tab stays open.`
     : "askId" in result
-      ? "This change waits for an approval. Once somebody approved it, do the same again here." +
+      ? `${ASKED} Once somebody approved it, do the same again here.` +
         (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
       : result.error.message;
 

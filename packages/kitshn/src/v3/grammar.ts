@@ -2,15 +2,7 @@
 import { parseAccess, type AccessFlags } from "./access.ts";
 import { WAIT_MAX_TIMEOUT_MS } from "@kitshn/core";
 import { ACTION_NAME, INTENT_ARG } from "@kitshn/core/client";
-import {
-  INTENT_CONFLICT,
-  dropTtlOf,
-  PLUGIN_KIND,
-  remoteEndpoint,
-  shareTtlOf,
-  ttlSecondsOf,
-  validPort,
-} from "./syntax.ts";
+import { INTENT_CONFLICT, PLUGIN_KIND, remoteEndpoint, shareTtlOf, validPort } from "./syntax.ts";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
   APPROVAL_MAX_S,
@@ -239,8 +231,6 @@ export function validateCommand(typed: readonly string[], scope: Scope): string 
     return "--to names a page that exists. Omit --new, --name, --room and --public.";
   if (typeof v.ttl === "string") {
     try {
-      if (name === "clip") ttlSecondsOf(v.ttl);
-      if (name === "send") dropTtlOf(v.ttl);
       if (name === "share") shareTtlOf(v.ttl);
     } catch (error) {
       return error instanceof Error ? error.message : "Invalid --ttl.";
@@ -293,11 +283,6 @@ export function validateCommand(typed: readonly string[], scope: Scope): string 
     return "Pass only one of --stdin, --stdin-file and --no-stdin.";
   if (name === "ssh" && has("user") && operands[0]!.lastIndexOf("@") > 0)
     return "Give the SSH user once, with user@machine or --user.";
-  if (name === "send" && has("ttl") && !has("offline")) return "--ttl goes with send --offline.";
-  if (name === "clip" && has("clear") && (has("ttl") || has("once")))
-    return "clip --clear takes no --ttl or --once.";
-  if (has("card") && (has("from") || has("to")))
-    return "Name the machine once with --card or a machine flag.";
   if (name === "share" && has("card")) {
     if (!has("hostname")) return "A localhost card needs --hostname.";
     if (["ttl", "room", "public", "machine"].some(has))

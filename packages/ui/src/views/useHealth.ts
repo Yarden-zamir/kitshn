@@ -97,6 +97,7 @@ export function useHealth(props: HealthReadProps) {
           copies: owner ? (dataOf(installation.state)?.copies ?? null) : null,
           github: owner ? (dataOf(installation.state)?.github ?? null) : null,
           oldPrograms: owner ? (dataOf(installation.state)?.oldPrograms ?? null) : null,
+          version: owner ? (dataOf(installation.state)?.version ?? null) : null,
           approvalsWait: owner ? (dataOf(installation.state)?.approvalsWait ?? null) : null,
           passkeyLogin: owner ? (dataOf(installation.state)?.passkeyLogin ?? null) : null,
           returned: left ? dataOf(returned.state) : null,

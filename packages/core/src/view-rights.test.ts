@@ -259,14 +259,7 @@ describe("the tiles of a Screen", () => {
 });
 
 it("asks before a call that hands out something to keep, and not before what kitshn shows of a card", () => {
-  const given = [
-    "secrets.read",
-    "secrets.read.TOKEN",
-    "clipboard.read",
-    "site.export",
-    "site.upload_read",
-    "site.sql",
-  ];
+  const given = ["secrets.read", "secrets.read.TOKEN", "site.export", "site.upload_read", "site.sql"];
   expect(given.filter((op) => !asksBefore(op))).toEqual([]);
   const shown = [
     "state.read",

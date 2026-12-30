@@ -5,7 +5,7 @@ import { dailyBackupCards } from "./backup.ts";
 import { historyKept } from "../db/store.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 
-/** The manifest of the latest release. A new one appears only when the Worker, the CLI or the daemon changed. */
+/** The manifest of the latest release, which is the supported version. Our own kitshn runs newer builds. */
 const MANIFEST = "https://github.com/Yarden-zamir/kitshn/releases/latest/download/release.json";
 const REVISION_CHARS = 12;
 const ANSWER_MS = 5_000;
@@ -13,14 +13,21 @@ const KEEP_MS = 10 * 60_000;
 
 const Manifest = Schema.Struct({
   revision: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/)),
+  /** When somebody made the commit, in seconds. A release from before this has none, so it is the older one. */
+  at: Schema.optionalKey(Schema.Number),
 });
 const decodeManifest = Schema.decodeUnknownOption(Manifest);
 
-/** Reads the newest version at most every 10 minutes. null: GitHub did not answer, so nobody knows. */
+interface Published {
+  readonly version: string;
+  readonly at: number;
+}
+
+/** Reads the supported version at most every 10 minutes. null: GitHub did not answer, so nobody knows. */
 export function newestVersion(get: () => typeof fetch) {
-  let last: { readonly at: number; readonly version: string } | null = null;
-  return async (now: number): Promise<string | null> => {
-    if (last !== null && now - last.at < KEEP_MS) return last.version;
+  let last: { readonly read: number; readonly version: Published } | null = null;
+  return async (now: number): Promise<Published | null> => {
+    if (last !== null && now - last.read < KEEP_MS) return last.version;
     try {
       const response = await get()(MANIFEST, {
         headers: { "user-agent": "kitshn" },
@@ -32,7 +39,8 @@ export function newestVersion(get: () => typeof fetch) {
       }
       const manifest = decodeManifest(await response.json());
       if (Option.isNone(manifest)) return null;
-      last = { at: now, version: manifest.value.revision.slice(0, REVISION_CHARS) };
+      const { revision, at = 0 } = manifest.value;
+      last = { read: now, version: { version: revision.slice(0, REVISION_CHARS), at } };
       return last.version;
     } catch {
       return null;

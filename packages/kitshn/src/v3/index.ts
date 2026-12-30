@@ -39,5 +39,4 @@ export { machineFacts, machineText } from "./facts.ts";
 export { runSshShim } from "./ssh-shim.ts";
 export { WINDOWS_DAEMON_CLOUDFLARED, findCloudflared, machineDataDir } from "./cloudflared.ts";
 export { SSH_PROXY_FLAG, byName, noCommand } from "./remote.ts";
-export { liveToken, systemStore, type LoginStore, type LoginTokens } from "./login.ts";
-export { cacheIdentity, refreshVaultCache, type KeychainStore } from "./vault-cache.ts";
+export { configDir, liveToken, systemStore, type LoginStore, type LoginTokens } from "./login.ts";
