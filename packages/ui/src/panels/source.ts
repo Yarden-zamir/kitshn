@@ -205,8 +205,8 @@ export interface PanelsSource {
   readonly identity: {
     /** null: the viewer must confirm a passkey first. */
     readonly status: (read: IdentityRead) => Promise<IdentityStatus | null>;
-    /** `acceptOffline`: the ids of the machines that may stay offline. */
-    readonly set: (enabled: boolean, acceptOffline: readonly string[]) => Promise<void>;
+    /** `offConfirm`: what the status says to send when it is on and goes off. */
+    readonly set: (enabled: boolean, offConfirm: string | null) => Promise<void>;
   };
   /** The apps that connected with OAuth. */
   readonly apps: {
@@ -232,7 +232,6 @@ export interface IdentityStatus {
   readonly blockers: readonly {
     readonly code: string;
     readonly message: string;
-    readonly machines?: readonly string[];
   }[];
   readonly suspendedWires: number;
   /** It is off, and kitshn turns it on by itself. */
@@ -241,6 +240,8 @@ export interface IdentityStatus {
   readonly movesAt: number | null;
   /** What turning it off ends, one sentence each. */
   readonly offEnds: readonly string[];
+  /** What to send along to turn it off. null unless it is on. */
+  readonly offConfirm: string | null;
 }
 
 /**
@@ -663,22 +664,22 @@ export const httpPanelsSource: PanelsSource = {
         !num(data.suspendedWires) ||
         typeof data.moves !== "boolean" ||
         !orNull(num)(data.movesAt) ||
-        !(Array.isArray(data.offEnds) && data.offEnds.every(str))
+        !(Array.isArray(data.offEnds) && data.offEnds.every(str)) ||
+        !orNull(str)(data.offConfirm)
       )
         throw new Error("identity.status: bad answer");
       listOf(data, "blockers", "identity.status", {
         code: str,
         message: str,
-        machines: (value) => value === undefined || (Array.isArray(value) && value.every(str)),
       });
       noteServerIdentity(data.state === "on" ? "on" : "off");
       return data as unknown as IdentityStatus;
     },
-    async set(enabled, acceptOffline) {
+    async set(enabled, offConfirm) {
       pluginData(
         await callPluginOp(
           "identity.set",
-          enabled && acceptOffline.length > 0 ? { enabled, acceptOffline } : { enabled },
+          !enabled && offConfirm !== null ? { enabled, confirm: offConfirm } : { enabled },
         ),
       );
     },

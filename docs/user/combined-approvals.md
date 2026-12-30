@@ -46,18 +46,27 @@ curl -fsSL https://kitshn.com/install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --int
 
 Without a terminal, it does not ask. Set `KITSHN_APPROVALS_OFF` only for this one run: if it stays set in your shell, each update turns them off again.
 
-**kitshn does not turn them on again by itself then,** also not after you cancel a start or bring back a copy. The same holds if you did it in an earlier version. Select **Turn on…** in the same section when you want them back. It checks the same things and takes the same two minutes, and you can cancel until then. If a machine is offline, it asks before it continues.
+**kitshn does not turn them on again by itself then,** also not after you cancel a start or bring back a copy. The same holds if you did it in an earlier version. Select **Turn on…** in the same section when you want them back. It checks the same things, keeps a copy before the first start and takes the same two minutes. You can cancel until then.
 
 ## Use the CLI
 
-Reading the status needs view access to the whole kitshn, and changing it needs control. `moves` says whether kitshn still changes over by itself, and `movesAt` when it tries next. `enabled: false` also stops that. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
+Reading the status needs view access to the whole kitshn, and changing it needs control. `moves` says whether kitshn still changes over by itself, and `movesAt` when it tries next. `enabled: false` also stops that. The same rules hold for people and agents: whoever has control without an approval can do both, and a share that asks for approvals asks for them here too.
 
 ```sh
 kitshn op identity.status
 kitshn op identity.set '{"enabled":true}'
 ```
 
-To start while machines are offline, name each one: `"acceptOffline":["<machine card id>"]`. `identity.status` lists them. After a start, read `identity.status` until `state` is `on`.
+After a start, read `identity.status` until `state` is `on`. `enabled: false` cancels a start at once.
+
+**Turning it off takes two calls,** because it ends things for good. The first one changes nothing. It says what ends and gives you a code. Send that code to go on:
+
+```sh
+kitshn op identity.set '{"enabled":false}'
+kitshn op identity.set '{"enabled":false,"confirm":"<code>"}'
+```
+
+If something else would end by then, the code is out of date, and kitshn says again what ends.
 
 ## What a share can do
 

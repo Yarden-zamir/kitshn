@@ -1002,6 +1002,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       storage: this.ctx.storage,
       setup,
       passkeyPolicy,
+      copy: this.copies.keeps ? () => this.copies.beforeMove() : null,
       machine: (placeId) => this.bridge()?.speaksIdentity(placeId) ?? null,
       changed: async () => {
         this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
@@ -6349,7 +6350,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await moveByItself(
         {
           ...this.identitySwitch(),
-          copy: this.copies.keeps ? () => this.copies.beforeMove() : null,
           bookmark: async () => storage.getCurrentBookmark(),
         },
         now,

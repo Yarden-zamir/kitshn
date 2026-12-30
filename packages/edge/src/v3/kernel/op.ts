@@ -2840,6 +2840,7 @@ export function severalOf(
     hash: fingerprint(call.hash, ["pull request", caller.oidcPr ?? null]),
     lines: [
       line.power(`The code of pull request ${caller.oidcPr ?? "without a number"} gets the answer.`),
+      line.change("This counts for this pull request only."),
       ...(call.lines ?? []),
     ],
     restartsRun: true,

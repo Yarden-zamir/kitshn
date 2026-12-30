@@ -9,7 +9,6 @@ import type { IdentityRead, IdentityStatus, PanelsSource } from "./source.ts";
 
 /** How often an open panel looks for the end of a start. */
 const POLL_MS = 5000;
-const OFFLINE = "offline-machines";
 
 type Step =
   | { readonly status: "idle" | "confirm" | "sending" }
@@ -45,10 +44,10 @@ export function IdentitySwitch({
     };
   }, [starting]);
 
-  const set = async (enabled: boolean, acceptOffline: readonly string[] = []) => {
+  const set = async (enabled: boolean, offConfirm: string | null = null) => {
     setStep({ status: "sending" });
     try {
-      await source.identity.set(enabled, acceptOffline);
+      await source.identity.set(enabled, offConfirm);
       setStep({ status: "idle" });
       read.reload();
     } catch (error) {
@@ -77,7 +76,7 @@ export function IdentitySwitch({
           </div>
         </>
       );
-    const { state, blockers, readyAt, suspendedWires, offEnds, moves, movesAt } = data;
+    const { state, blockers, readyAt, suspendedWires, offEnds, offConfirm, moves, movesAt } = data;
     if (state === "starting")
       return (
         <>
@@ -108,7 +107,7 @@ export function IdentitySwitch({
                 ))}
               </ul>
               <div className="ops-row">
-                <Button size="sm" variant="danger" onClick={() => void set(false)}>
+                <Button size="sm" variant="danger" onClick={() => void set(false, offConfirm)}>
                   Yes, turn off
                 </Button>
                 <Button size="sm" onClick={idle}>
@@ -125,36 +124,55 @@ export function IdentitySwitch({
           )}
         </>
       );
-    if (moves) {
-      // An offline machine stops nothing: its rules end while kitshn waits.
-      const missing = blockers.filter(({ code }) => code !== OFFLINE);
+    const blocked = blockers.length > 0;
+    /** The last word before the one-way step, whoever starts it. */
+    const last = (
+      <>
+        <p>
+          This takes about two minutes. Afterwards you can turn it off again, but this kitshn can no longer go
+          back to a release from before it.
+        </p>
+        <p>{COMBINED_LIMIT}</p>
+        <div className="ops-row">
+          <Button size="sm" variant="primary" onClick={() => void set(true)}>
+            Yes, turn on
+          </Button>
+          <Button size="sm" onClick={idle}>
+            Cancel
+          </Button>
+        </div>
+      </>
+    );
+    if (moves)
       return (
         <>
           <p role="status">
-            {missing.length > 0
+            {blocked
               ? "kitshn turns this on by itself once this is done:"
               : movesAt === null
-                ? "kitshn turns this on by itself, about a day after an update. You have nothing to do."
-                : `kitshn turns this on by itself about ${when(movesAt)}. You have nothing to do.`}
+                ? "kitshn turns this on by itself, about a day after an update. The day gives you time to say no."
+                : `kitshn turns this on by itself about ${when(movesAt)}. The day gives you time to say no.`}
           </p>
-          {missing.map(({ message }) => (
+          {blockers.map(({ message }) => (
             <p className="panel-note" key={message}>
               {message}
             </p>
           ))}
-          {missing.length > 0 && movesAt !== null && (
-            <p className="muted">It looks again about {when(movesAt)}.</p>
+          {blocked && movesAt !== null && <p className="muted">It looks again about {when(movesAt)}.</p>}
+          {step.status === "confirm" && !blocked ? (
+            last
+          ) : (
+            <div className="ops-row">
+              <Button size="sm" disabled={sending || blocked} onClick={confirm}>
+                Turn on now…
+              </Button>
+              <Button size="sm" disabled={sending} onClick={() => void set(false)}>
+                Not now, I turn it on myself
+              </Button>
+            </div>
           )}
-          <div className="ops-row">
-            <Button size="sm" disabled={sending} onClick={() => void set(false)}>
-              Not now, I turn it on myself
-            </Button>
-          </div>
         </>
       );
-    }
-    const offline = blockers.find(({ code }) => code === OFFLINE)?.machines ?? [];
-    const blocked = blockers.some(({ code }) => code !== OFFLINE);
     return (
       <>
         {suspendedWires > 0 && (
@@ -169,21 +187,7 @@ export function IdentitySwitch({
           </p>
         ))}
         {step.status === "confirm" && !blocked ? (
-          <>
-            <p>
-              This takes about two minutes. Afterwards you can turn it off again, but this kitshn can no
-              longer go back to a release from before it.
-            </p>
-            <p>{COMBINED_LIMIT}</p>
-            <div className="ops-row">
-              <Button size="sm" variant="primary" onClick={() => void set(true, offline)}>
-                {offline.length > 0 ? "Turn on without the offline machines" : "Yes, turn on"}
-              </Button>
-              <Button size="sm" onClick={idle}>
-                Cancel
-              </Button>
-            </div>
-          </>
+          last
         ) : (
           <div className="ops-row">
             <Button size="sm" variant="primary" disabled={sending || blocked} onClick={confirm}>

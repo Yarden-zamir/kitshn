@@ -486,6 +486,7 @@ export function demoPanelsSource({
     moves: false,
     movesAt: null,
     offEnds: DEMO_OFF_ENDS,
+    offConfirm: "demo",
   };
   const source: PanelsSource = {
     async usage() {
