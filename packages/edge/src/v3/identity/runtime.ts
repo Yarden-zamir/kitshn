@@ -1,5 +1,6 @@
 import { safely } from "../plan-limit.ts";
 import type { RequestView } from "@kitshn/core";
+import type { ChangeSummary } from "@kitshn/core/history";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
@@ -153,6 +154,12 @@ function pastView(s: Sessions, member: MemberId, session: string | null) {
   };
 }
 
+/** One share reads in History as the same share does without combined approvals: who, what and which level. */
+function shareSummary(id: string, wires: ReturnType<typeof identitySnapshot>["wires"]): ChangeSummary {
+  const wire = wires.find((each) => each.id === id);
+  return wire ? `wire.set ${id} on ${wire.targetKind}:${wire.targetId}` : `wire.delete ${id}`;
+}
+
 export function runtimeRequests(
   s: Sessions,
   policy: RuntimePolicy,
@@ -185,11 +192,17 @@ export function runtimeRequests(
       // Keep public keys, request details and evidence out of ordinary history. The patch names the rows, so Undo of
       // an older change never brings back what this one took away.
       const trust = before.trust.revision !== after.trust.revision;
+      const patch = sharingPatch(before, after);
+      const [share, ...more] = patch.filter((entry) => entry.table === "wires");
       const id = addChange(s.sql, {
         at: s.now(),
         member,
-        summary: trust ? "identity.trust" : "sharing.update",
-        patch: encodePatch(sharingPatch(before, after)),
+        summary: trust
+          ? "identity.trust"
+          : share === undefined || more.length > 0
+            ? "sharing.update"
+            : shareSummary(share.id, after.wires),
+        patch: encodePatch(patch),
         undoes: null,
         undoBlocked: "Review the current access before changing it again.",
       });

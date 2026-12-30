@@ -1251,7 +1251,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         name: "data",
         only: ["init", "list"],
         value: "dir",
-        about: "with init or local list: the data folder of the daemon",
+        about:
+          "with init or local list: the data folder of the daemon. The kitshn of a joined machine knows it, kitshn.mjs needs it",
         completes: "dir",
       },
       {
