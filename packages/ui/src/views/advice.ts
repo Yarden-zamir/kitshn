@@ -10,7 +10,10 @@ import { responsibilityFor } from "./responsibility.ts";
 /** A command that kitshn has, with the card in it. It only reads or repairs: never one that deletes something. */
 export interface AdviceCommand {
   readonly text: string;
-  /** What it needs on the card, so only whoever may run it or ask for it sees it. null: control of the card. */
+  /**
+   * What it needs on the card, so only whoever may run it or ask for it sees it. null: control of the card, or of kitshn
+   * for a problem of kitshn itself.
+   */
   readonly needs: { readonly level: Level; readonly op: string } | null;
   /** It started the Job, which it may read with no share. */
   readonly caller?: MemberId;
@@ -18,11 +21,15 @@ export interface AdviceCommand {
   readonly on?: CardId;
 }
 
+/** One to three. So no kind can come without advice, and none can tell a long story. */
+export type Steps = readonly [string] | readonly [string, string] | readonly [string, string, string];
 export interface Advice {
-  /** At most three, each short. They say what to look at, and never promise a repair. */
-  readonly steps: readonly string[];
+  /** Each short. They say what to look at, and never promise a repair. */
+  readonly steps: Steps;
   readonly command: AdviceCommand | null;
 }
+/** Advice with no command that would help. */
+export const look = (...steps: Steps): Advice => ({ steps, command: null });
 
 /** Card, Job and Action names in a command. One that a shell could read as something else gives no command. */
 const PLAIN_ARG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -50,9 +57,8 @@ export const responsible = (issue: Issue, { graph, snapshot, now }: AdviceReader
   issue.target === null ? null : responsibilityFor(graph, issue.target, snapshot.viewer, now, snapshot.admin);
 
 /** The advice that this viewer can follow. Whoever may not run the command gets the name of somebody who may. */
-export function adviceFor(issue: Issue, reader: AdviceReader): Advice | null {
+export function adviceFor(issue: Issue, reader: AdviceReader): Advice {
   const { advice, cardId } = issue;
-  if (advice === null) return null;
   const { command: run } = advice;
   if (run === null) return advice;
   const { graph, snapshot, now, gateOptions } = reader;
@@ -61,7 +67,7 @@ export function adviceFor(issue: Issue, reader: AdviceReader): Advice | null {
   const may =
     run.caller === snapshot.viewer ||
     (run.needs === null
-      ? who?.viewerCan === true
+      ? (who?.viewerCan ?? snapshot.admin)
       : card !== undefined &&
         cardOpGate(graph, snapshot.viewer, card, run.needs.level, run.needs.op, now, {
           ...gateOptions,
@@ -81,6 +87,8 @@ const SHARED_FACTS: ReadonlySet<string> = new Set(["State", "Restarts", "Exit co
  */
 const comment = (text: string) =>
   `# ${text
+    // A guest has their address as a name until somebody gives them another one.
+    .replace(/[^\s@]+@[^\s@]+\.[\p{L}\p{N}-]+/gu, "an email address")
     .replace(/\s+/g, " ")
     .replace(/[^\p{L}\p{N}\p{M} .,:/_@+-]/gu, "")
     .trim()}`;
@@ -97,7 +105,7 @@ export function problemText(issue: Issue, others: readonly string[], reader: Adv
   const machine = card?.placeId == null ? card : graph.cards.get(card.placeId);
   const ran = versionOf(machine, reader);
   const advice = adviceFor(issue, reader);
-  const run = advice?.command;
+  const run = advice.command;
   const there = run?.on === undefined ? undefined : graph.cards.get(run.on);
   const at = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
   return [
@@ -110,7 +118,7 @@ export function problemText(issue: Issue, others: readonly string[], reader: Adv
       ? []
       : [`Machine: ${cardFace(machine).title}, kitshn ${ran}`]),
     ...others.map((other) => `Also: ${other}`),
-    ...(advice?.steps ?? []).map((step, index) => `${index + 1}. ${step}`),
+    ...advice.steps.map((step, index) => `${index + 1}. ${step}`),
     ...(run && there ? [`Run this on ${cardFace(there).title} itself:`] : []),
   ]
     .map(comment)

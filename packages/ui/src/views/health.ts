@@ -73,7 +73,7 @@ import { alertBadge, alertsOf, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 import { hasOutput } from "../rooms/jobs.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
-import { command, type Advice } from "./advice.ts";
+import { command, look, type Advice, type Steps } from "./advice.ts";
 import { missedFilesText } from "@kitshn/core/client";
 import { canUpdate, RESTART_TUNNEL, clock, runsFor, runsText } from "../rooms/waits.ts";
 
@@ -179,22 +179,21 @@ export interface Issue {
   /** More about the cause and the way out, in Details. */
   readonly detail: string | null;
   readonly facts: readonly Fact[];
-  /** What to do, for the note behind "!". null: nobody wrote it yet, and then there is no "!". */
-  readonly advice: Advice | null;
+  /** What to do, for the note behind "!". Each kind has to say something. */
+  readonly advice: Advice;
   readonly cardId: CardId | null;
   /** Where the responsibility is read from: the card or Room, or null for what an owner of kitshn fixes. */
   readonly target: Target | null;
   readonly fix: Fix;
 }
 
-type Draft = Pick<Issue, "id" | "kind" | "when" | "icon" | "name" | "text" | "cardId" | "fix"> &
+type Draft = Pick<Issue, "id" | "kind" | "when" | "icon" | "name" | "text" | "advice" | "cardId" | "fix"> &
   Partial<Issue>;
 
 const issue = (draft: Draft): Issue => ({
   since: null,
   detail: null,
   facts: [],
-  advice: null,
   target: draft.cardId === null ? null : cardTarget(draft.cardId),
   ...draft,
 });
@@ -321,6 +320,22 @@ function sshIssues({ graph, liveMachines }: HealthInput): Issue[] {
               [`${name}, in a terminal there`, there],
             ];
       }),
+      advice: {
+        steps: [
+          first.anywhere === null
+            ? "Run this in an administrator PowerShell on the machine."
+            : "Run this on any computer with kitshn.",
+          first.anywhere === null
+            ? "The entry goes within a minute after it."
+            : "If it asks for a password, run the second command of its details in Health, on the machine.",
+          ...(one ? ([] as const) : (["The details in Health have the command of each machine."] as const)),
+        ],
+        command: {
+          text: first.anywhere ?? first.there,
+          needs: null,
+          ...(first.anywhere === null ? { on: first.machine.id } : {}),
+        },
+      },
       cardId: one ? first.machine.id : null,
       fix: { kind: "card", cardId: first.machine.id, ...(one ? {} : { label: "Show the first" }) },
     }),
@@ -381,6 +396,13 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
         name: machine.name,
         text: "Runs an old version, so some buttons do not work on it.",
         facts: [["Version", machine.version ?? "unknown"]],
+        advice: {
+          steps: [
+            "Look on its card whether its update waits for something open there.",
+            "Run this on it to compare its version with the newest release.",
+          ],
+          command: command(["status"], null, { on: cardId }),
+        },
         cardId,
         fix: { kind: "card", cardId },
       }),
@@ -407,6 +429,13 @@ function waitIssues(input: HealthInput): Issue[] {
               text: `Its update waits for ${openText(update)}.`,
               since: update.since,
               detail: "It starts by itself once nothing is open there.",
+              advice: {
+                steps: [
+                  "Close what its card names, such as an open terminal. The update then starts by itself.",
+                  "Or use Update now. It closes them, and stops what runs in them.",
+                ],
+                command: command(["jobs", card.id], { level: "view", op: "jobs.list" }),
+              },
               fix: { kind: "update", cardId: card.id },
             }),
           ]
@@ -420,6 +449,13 @@ function waitIssues(input: HealthInput): Issue[] {
               text: "Its tunnel has 1 connection instead of 4. If that one breaks, its public pages close.",
               since: tunnel!.singleSince!,
               detail: `Run ${RESTART_TUNNEL} on it.`,
+              advice: {
+                steps: [
+                  "Check its network.",
+                  "Run this on it. Its pages and open terminals are away for a moment.",
+                ],
+                command: { text: RESTART_TUNNEL, needs: null, on: card.id },
+              },
               fix: { kind: "card", cardId: card.id },
             }),
           ]
@@ -439,6 +475,17 @@ function waitIssues(input: HealthInput): Issue[] {
                   : `Its tunnel has another protocol since ${clock(tunnel.large.changedAt, now)}.`,
               since: tunnel.large.lostSince ?? tunnel.large.changedAt ?? null,
               detail: `${largeText(tunnel.large, (at) => clock(at, now))} The usual protocol comes back when the machine starts again or changes its network.`,
+              advice: look(
+                ...(tunnel.large.lostSince === undefined
+                  ? ([
+                      "Nothing to do now. kitshn changed the protocol of the tunnel, and that helped.",
+                      "If it comes back often, look for a VPN on the machine. One can cause this.",
+                    ] as const)
+                  : ([
+                      "Turn off a VPN on the machine, if it has one. That can cause this.",
+                      "Try another network there.",
+                    ] as const)),
+              ),
               fix: { kind: "card", cardId: card.id },
             }),
           ]
@@ -457,6 +504,12 @@ function waitIssues(input: HealthInput): Issue[] {
         name: cardFace(card).title,
         text: "Closed, because the earlier data that it goes back to does not open.",
         since: wait.since,
+        advice: look(
+          "Give it some minutes. kitshn tries again every minute.",
+          wait.undo !== null
+            ? "Or press Undo under Earlier data on its card. It opens with the data from before."
+            : "Look under Earlier data on its card, which says what it does now.",
+        ),
         detail: `kitshn tries again every minute.${wait.undo !== null ? " Undo on its card opens it with the data from before." : ""}`,
         cardId: card.id,
         fix: { kind: "card", cardId: card.id },
@@ -572,6 +625,19 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
         icon: "stack",
         name: cardFace(card).title,
         text: howToReturn(card),
+        advice:
+          workloadDriver(card) === "compose"
+            ? {
+                steps: [
+                  "Check on its card that this is the machine where it should run.",
+                  "Deploy it again. If kitshn cannot do that itself, it names the command for its repository.",
+                ],
+                command: command(["redeploy", card.id], { level: "control", op: "deploy.redeploy" }),
+              }
+            : look(
+                "Check on its card that this is the machine where it should run.",
+                "Start the app there, and give the card its port again.",
+              ),
         cardId: card.id,
         fix: { kind: workloadDriver(card) === "compose" ? "redeploy" : "card", cardId: card.id },
       }),
@@ -605,6 +671,11 @@ function permissionIssues(input: HealthInput): Issue[] {
               kind: expired > 0 ? "key_expired" : "key_expiring",
               icon: "key",
               text: alertBadge({ ...alerts, failing: 0 }).text,
+              advice: look(
+                "Look on its card which key it is.",
+                "Make a new one where the key comes from, and save it on the card.",
+                "Deploy the apps that read it, so that they take the new one.",
+              ),
             }),
           ]
         : []),
@@ -647,6 +718,10 @@ function permissionIssues(input: HealthInput): Issue[] {
           ? ({ kind: "room", roomId: wire.targetId as RoomId } as const)
           : ({ kind: "card", cardId, label: "Change access" } as const),
     };
+    const access = (...steps: Steps): Advice => ({
+      steps,
+      command: cardId === null ? null : command(["access", cardId], null),
+    });
     // An owner may have made it for visitors, who could ask without a login until 27 Dec 2026.
     if (wire.who === EVERYONE_MEMBER_ID && wire.asks !== null)
       return [
@@ -657,6 +732,10 @@ function permissionIssues(input: HealthInput): Issue[] {
           when: "later",
           icon: "globe",
           text: `Everyone may ask to ${CAN[wire.level]} it. Visitors have to sign in for that.`,
+          advice: access(
+            "Decide whether strangers should be able to ask at all. Nothing is broken.",
+            "If not, remove the share of Everyone under Access.",
+          ),
         }),
       ];
     if (wire.who === EVERYONE_MEMBER_ID && (wire.level !== "view" || wire.targetId === KITSHN_ROOM_ID))
@@ -668,6 +747,12 @@ function permissionIssues(input: HealthInput): Issue[] {
           when: "now",
           icon: "globe",
           text: `Anyone on the internet can ${CAN[wire.level]} it.`,
+          advice: access(
+            "Decide whether everybody should be able to do that.",
+            wire.level === "view"
+              ? "If not, remove the share of Everyone under Access."
+              : "If not, set the share of Everyone to view under Access, or remove it.",
+          ),
         }),
       ];
     if (wire.endsAt !== null && wire.endsAt - now <= ENDS_SOON_MS)
@@ -679,6 +764,10 @@ function permissionIssues(input: HealthInput): Issue[] {
           when: "later",
           icon: "clock",
           text: `${graph.members.get(wire.who)?.name ?? wire.who} can ${CAN[wire.level]} it for ${span(wire.endsAt - now)} more.`,
+          advice: access(
+            "Nothing to do if the access may end.",
+            "Else give the share a later end under Access.",
+          ),
         }),
       ];
     return [];
@@ -705,6 +794,40 @@ function guardText(
       ? `Give the card another address. To use this one again, ${goes} after that, and then give it back to the card.`
       : `To change that, ${goes}. Nothing guards the address then until kitshn does, within an hour.`;
   return `${what} kitshn did not make that one and never changes it. ${helps}`;
+}
+
+/** Cloudflare's own words are in the details of Health. */
+function cloudflareAdvice(why: {
+  readonly guarded: boolean;
+  readonly taking: boolean;
+  readonly holder: string | null;
+  readonly offered: boolean;
+  readonly exposed: boolean;
+}): Advice {
+  if (why.guarded)
+    return look(
+      "Open Zero Trust, Access, Applications at Cloudflare and look at that application.",
+      "Then do what the text above says, in that order.",
+    );
+  if (why.taking) return look("Nothing to do. kitshn takes the address over by itself.");
+  if (why.holder !== null)
+    return look(
+      "Open Workers & Pages at Cloudflare and look what that Worker does.",
+      why.offered
+        ? "If nobody needs it at this address, take the address over."
+        : "If nobody needs it at this address, take the address off that Worker. Else give the card another one.",
+    );
+  return why.exposed
+    ? look(
+        "Put nothing private there until this is gone.",
+        "Read Cloudflare's own words in the details in Health.",
+        "If they name a permission, check the token under Settings, Infrastructure.",
+      )
+    : look(
+        "Give kitshn a moment. It tries again by itself.",
+        "If it stays, read Cloudflare's own words in the details in Health.",
+        "If they name a permission, check the token under Settings, Infrastructure.",
+      );
 }
 
 /** The failed Cloudflare objects, one issue per card with the worst effect. The Worker states each effect. */
@@ -752,6 +875,13 @@ function cloudflareIssues(input: HealthInput): Issue[] {
       text: text + (offered ? "" : again(worst.retryAt, now)),
       since: since.length === 0 ? null : Math.min(...since),
       facts: rows.map((row) => [`${row.kind} ${row.key}`, row.error ?? row.state]),
+      advice: cloudflareAdvice({
+        guarded: guard != null,
+        taking: worst.takeover === "approved",
+        holder: holder ?? null,
+        offered,
+        exposed: effect === "exposed",
+      }),
       cardId: card?.id ?? null,
       // Control of the card is not enough to take an address from a Worker outside kitshn.
       ...(offered ? { target: roomTarget(KITSHN_ROOM_ID) } : {}),
@@ -773,8 +903,26 @@ function cloudflareIssues(input: HealthInput): Issue[] {
  * GitHub are a choice, so Settings says whether they are on.
  */
 const RUNTIME_NEEDS = [
-  ["cloudflareApiConfigured", "cloud", "Cloudflare", "Not connected, so no change on the map reaches it."],
-  ["storesConfigured", "lock", "Secrets", "Not set up, so no card can keep a secret."],
+  [
+    "cloudflareApiConfigured",
+    "cloud",
+    "Cloudflare",
+    "Not connected, so no change on the map reaches it.",
+    look(
+      "Look under Settings, This installation. CLOUDFLARE_API_TOKEN is off there.",
+      "Run the kitshn installer again with a token for your Cloudflare account.",
+    ),
+  ],
+  [
+    "storesConfigured",
+    "lock",
+    "Secrets",
+    "Not set up, so no card can keep a secret.",
+    look(
+      "Look under Settings, This installation. KITSHN_STORES_KEY is off there.",
+      "Run the kitshn installer again. It makes that key.",
+    ),
+  ],
 ] as const;
 const CHOICES: ReadonlySet<string> = new Set(["backup", "github"]);
 
@@ -794,6 +942,12 @@ function integrationIssues(input: HealthInput): Issue[] {
             text: lockdown
               ? "In lockdown: public sites are closed and nothing can change."
               : "Paused: nothing can change until you resume.",
+            advice: look(
+              "Look in History who paused it, and ask why.",
+              lockdown
+                ? "Resume once that is settled. Public sites then open again."
+                : "Resume once that is settled.",
+            ),
             cardId: null,
             fix: { kind: "resume" },
           }),
@@ -802,10 +956,20 @@ function integrationIssues(input: HealthInput): Issue[] {
   const { runtime, edgePlugins } = input.diagnostics.plugins;
   return [
     ...paused,
-    ...RUNTIME_NEEDS.flatMap(([flag, icon, name, text]) =>
+    ...RUNTIME_NEEDS.flatMap(([flag, icon, name, text, advice]) =>
       runtime[flag]
         ? []
-        : [issue({ ...settings, id: `runtime:${flag}`, kind: "runtime_unconfigured", icon, name, text })],
+        : [
+            issue({
+              ...settings,
+              id: `runtime:${flag}`,
+              kind: "runtime_unconfigured",
+              icon,
+              name,
+              text,
+              advice,
+            }),
+          ],
     ),
     ...(runtime.reconcileEnabled
       ? []
@@ -817,6 +981,11 @@ function integrationIssues(input: HealthInput): Issue[] {
             icon: "cloud",
             name: "Cloudflare",
             text: "Updates are off, so changes on the map wait here.",
+            advice: look(
+              "Look under Settings, This installation. KITSHN_V3_RECONCILE is off there.",
+              "Find out why somebody turned it off before you change it.",
+              "To turn it on, set it to 1 on the Worker kitshn at Cloudflare.",
+            ),
           }),
         ]),
     ...edgePlugins.flatMap((plugin) =>
@@ -830,6 +999,10 @@ function integrationIssues(input: HealthInput): Issue[] {
               icon: "plug",
               name: plugin.name,
               text: "Off, so its cards do not work.",
+              advice: look(
+                "Read the reason in the details in Health, or in the panel Plugins.",
+                "If it names a setting, look under Settings, This installation.",
+              ),
               facts: plugin.reason === undefined ? [] : [["Reason", plugin.reason]],
             }),
           ],
@@ -920,6 +1093,10 @@ function actionIssues(input: HealthInput): Issue[] {
       icon: "branch",
       name: title(graph, run.cardId),
       text: `${run.actor} waits for you to allow “${run.title}”.`,
+      advice: look(
+        "Read the pull request first. The run gets the previews and secrets of the repository.",
+        "Allow it if you trust the change. Else leave it, and it does not run.",
+      ),
       cardId: run.cardId,
       fix: { kind: "allow-run", cardId: run.cardId, runId: run.runId },
     }),
@@ -948,7 +1125,7 @@ function containmentIssues(input: HealthInput): Issue[] {
     const cards = cardsOn(graph, place.id);
     const compose = cards.filter((card) => workloadDriver(card) === "compose");
     const tools = cards.filter(isHostTool);
-    const risk = (kind: string, text: string, detail: string, facts: readonly Fact[] = []) =>
+    const risk = (kind: string, text: string, detail: string, advice: Advice, facts: readonly Fact[] = []) =>
       issue({
         id: `${kind}:${place.id}`,
         kind,
@@ -958,6 +1135,7 @@ function containmentIssues(input: HealthInput): Issue[] {
         text,
         detail,
         facts,
+        advice,
         cardId: place.id,
         fix: { kind: "card", cardId: place.id },
       });
@@ -970,6 +1148,11 @@ function containmentIssues(input: HealthInput): Issue[] {
               "mixed_host_loopback",
               `Its apps can reach your other machines through ${names(tools)}.`,
               "Turn the loopback mesh off on the machine card, or run agents under their own OS user on Linux.",
+              look(
+                "Decide whether something on it calls other cards through kitshn.",
+                "If not, set Loopback mesh to Off on its card, under Capabilities.",
+                "If so, on Linux, run agents there as another user of the system.",
+              ),
             ),
           ]
         : live.mesh === "loopback" && live.uidCheck === "unsupported"
@@ -978,6 +1161,10 @@ function containmentIssues(input: HealthInput): Issue[] {
                 "server_mesh_unchecked",
                 "Any program on it can reach your other machines.",
                 "Turn the loopback mesh off on the machine card if nothing here needs it.",
+                look(
+                  "Decide whether something on it calls other cards through kitshn.",
+                  "If not, set Loopback mesh to Off on its card, under Capabilities.",
+                ),
               ),
             ]
           : []),
@@ -987,6 +1174,14 @@ function containmentIssues(input: HealthInput): Issue[] {
               "machine_unguarded",
               "Needs an update: it runs apps without checking what they may touch.",
               "A deploy here can mount host folders, use devices or run as root. Version 4.6 or later checks that.",
+              {
+                steps: [
+                  "Until then, deploy only apps there that you trust.",
+                  "Look on its card whether its update waits for something open there.",
+                  "Run this on it to compare its version with the newest release.",
+                ],
+                command: command(["status"], null, { on: place.id }),
+              },
               [["Version", live.version]],
             ),
           ]
@@ -1029,6 +1224,7 @@ function proxyIssues(input: HealthInput): Issue[] {
       cardId: proxy.id,
       fix: { kind: "card", cardId: proxy.id, label: "Change access" },
     } as const;
+    const access = command(["access", proxy.id], null);
     const publicWire = effectiveWires(graph, cardTarget(proxy.id)).find((wire) => spendsPublicly(wire, now));
     // A machine that reads the key of the proxy itself can hand it to its apps, which then skip the proxy's rules.
     const vault = graph.cards.get((linksOf(proxy, "uses")[0]?.toCardId ?? proxy.id) as CardId);
@@ -1067,6 +1263,14 @@ function proxyIssues(input: HealthInput): Issue[] {
               when: "now",
               text: `Anyone on the internet can spend its key${publicWire.targetKind === "room" ? ", through its Room" : ""}.`,
               detail: "Remove the Wire of everyone. Give callers a Wire of their own or a proxy token.",
+              advice: {
+                steps: [
+                  "See who can use it.",
+                  `Remove the share of Everyone${publicWire.targetKind === "room" ? " from its Room" : ""}, under Access.`,
+                  "Give each caller a share or a proxy token of their own.",
+                ],
+                command: access,
+              },
             }),
           ]),
       ...(readers.length === 0 && backends.length === 0
@@ -1083,6 +1287,16 @@ function proxyIssues(input: HealthInput): Issue[] {
                   : `Callers reach ${names(backends)} without it, so they skip its rules.`,
               detail:
                 "Keep the key on a vault that only the proxy reads. Reach the app only through the proxy.",
+              advice:
+                readers.length > 0
+                  ? look(
+                      "Move the key to a vault that only this proxy reads.",
+                      "Take the shares away that let a machine read it.",
+                    )
+                  : look(
+                      "Look who can use the app itself, under Access on its card.",
+                      "Take those shares away, and share the proxy instead.",
+                    ),
             }),
           ]),
     ];
@@ -1090,6 +1304,32 @@ function proxyIssues(input: HealthInput): Issue[] {
 }
 
 // ── Reported card issues (`card-issue`) ─────────────────────────────────────
+
+/** What a machine reports about itself, and what a plugin reports about its card. */
+function reportedAdvice(kind: string, cardId: CardId): Advice {
+  if (kind === "machine_disk")
+    return {
+      steps: [
+        "See how its disk filled up.",
+        "Look on it for what takes the most space. For Docker, docker system df says it.",
+        "Free some. This entry goes once 15 % are free.",
+      ],
+      command: command(["stats", cardId], { level: "view", op: "place.stats" }),
+    };
+  if (kind === "machine_marker")
+    return {
+      steps: [
+        "Do nothing in a hurry: an app can be paused there, or hold data from before.",
+        "Run this on it. The log has the whole text, with the file that it is about.",
+        "Look at the data of the app before you remove that file.",
+      ],
+      command: command(["service", "logs"], null, { on: cardId }),
+    };
+  return look(
+    "Look on its card what its plugin shows.",
+    "The entry goes when the plugin finds that it is solved.",
+  );
+}
 
 const reportedIssues = (input: HealthInput): Issue[] =>
   Object.entries(input.cardIssues ?? {}).flatMap(([cardId, reported]) => {
@@ -1109,6 +1349,7 @@ const reportedIssues = (input: HealthInput): Issue[] =>
           text: each.detail ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}.`,
           since: each.since,
           facts: [["Reported as", each.kind]],
+          advice: reportedAdvice(each.kind, card.id),
           cardId: card.id,
           fix: { kind: "card", cardId: card.id },
         });
@@ -1154,6 +1395,14 @@ function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): 
     kind: "usage_quota",
     when: "later",
     icon: "database",
+    advice: {
+      steps: [
+        "See in the details in Health what takes the most space.",
+        "Decide whether the price is fine. Nothing stops.",
+        "If not, look at the largest card for files that nobody needs.",
+      ],
+      command: command(["usage"], null),
+    },
     name: "Storage",
     text:
       (cost > 0
@@ -1182,11 +1431,17 @@ const SEATS: Fix = {
   href: "https://one.dash.cloudflare.com/?to=/:account/team-resources/users",
 };
 
+const SEATS_ADVICE = look(
+  "Open the users of Zero Trust at Cloudflare.",
+  "Take the seat of somebody who does not sign in any more. They get one again when they do.",
+);
+
 /** A full account lets nobody new sign in, the people of this kitshn included. */
 const seatsIssue = (quota: UsageQuotaView, used: number): Issue =>
   issue({
     id: `usage:${quota.key}`,
     kind: "usage_quota",
+    advice: SEATS_ADVICE,
     when: quota.tier === 100 ? "now" : "later",
     icon: "person",
     name: quota.label,
@@ -1206,6 +1461,7 @@ const signInIssues = (input: HealthInput): Issue[] =>
         issue({
           id: "sign-in:closed",
           kind: "usage_quota",
+          advice: SEATS_ADVICE,
           when: "now",
           icon: "person",
           name: "Sites for anyone who signs in",
@@ -1233,6 +1489,14 @@ function usageIssues(input: HealthInput): Issue[] {
       issue({
         id: `usage:${quota.key}`,
         kind: "usage_quota",
+        advice: {
+          steps: [
+            "See what used the most today.",
+            "Make that app call less often, or wait until the count starts again.",
+            "Or take the paid plan at Cloudflare.",
+          ],
+          command: command(["usage"], null),
+        },
         // Whoever reads this got an answer, so nothing is broken yet.
         when: "later",
         icon: "bolt",
@@ -1258,6 +1522,13 @@ function usageIssues(input: HealthInput): Issue[] {
     return issue({
       id: `usage-anomaly:${anomaly.id}`,
       kind: "usage_anomaly",
+      advice: {
+        steps: [
+          "See what used it today.",
+          "Look whether more people came, or whether something calls it in a loop.",
+        ],
+        command: command(["usage"], null),
+      },
       when: "later",
       icon: "bolt",
       name: cardId === null ? "Unusual usage" : title(graph, cardId),
@@ -1275,6 +1546,13 @@ function usageIssues(input: HealthInput): Issue[] {
           issue({
             id: "usage:plan",
             kind: "usage_quota",
+            advice: {
+              steps: [
+                "Look at Cloudflare which plan this account has.",
+                "If it is the free one, set it to Free here, and kitshn warns again before a limit.",
+              ],
+              command: command(["usage"], null),
+            },
             when: "now",
             icon: "bolt",
             name: "Cloudflare plan",
@@ -1302,6 +1580,10 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
       name,
       text: `Uses an old ${what}. Update kitshn there.`,
       detail: "A joined computer updates it by itself. This entry goes three days after the last such call.",
+      advice: look(
+        "Tell them, or update it if it is yours. A joined computer updates by itself.",
+        "Elsewhere, install the newest release over the old one.",
+      ),
       facts: [["Last call", new Date(at).toLocaleString()]],
       cardId: null,
       fix: {
@@ -1327,11 +1609,20 @@ const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
             ? "Everything works as before until then. kitshn tries again each day."
             : "kitshn does not wait for this. But if that passkey fails later, only the installer can turn the new approvals off.",
           facts: [],
+          advice: look(
+            "Do what the text above says.",
+            "Look under Settings, Combined approvals & trusted devices, how it stands.",
+          ),
           cardId: null,
           fix: { kind: "settings" },
         }),
       ]
     : [];
+
+const SET_UP = {
+  storage: "Connect the storage under Settings, Infrastructure.",
+  "recovery-key": "Run the kitshn installer again. It makes that key.",
+} as const;
 
 /** The way back after a loss is missing. Nobody notices that today. */
 function copyIssues({ copies, now }: HealthInput): Issue[] {
@@ -1341,7 +1632,22 @@ function copyIssues({ copies, now }: HealthInput): Issue[] {
   return [
     ...(failing === null
       ? []
-      : [issue({ ...entry, id: "copies", kind: "copies_failing", name: "Copies of kitshn", ...failing })]),
+      : [
+          issue({
+            ...entry,
+            id: "copies",
+            kind: "copies_failing",
+            name: "Copies of kitshn",
+            advice: look(
+              copies?.missing ? SET_UP[copies.missing] : "Open Settings, Copies, and press Make a copy now.",
+              copies?.missing
+                ? "Then press Make a copy now under Settings, Copies."
+                : "If it fails, it says why there.",
+              "Until then, kitshn export saves one on your computer.",
+            ),
+            ...failing,
+          }),
+        ]),
     ...(behind === null
       ? []
       : [
@@ -1351,6 +1657,10 @@ function copyIssues({ copies, now }: HealthInput): Issue[] {
             kind: "copies_machine",
             name: `Copies on ${behind.name ?? "a machine"}`,
             text: behind.text,
+            advice: look(
+              "Look on the card of that machine whether it is on and has free space.",
+              "Look under Settings, Copies, what it says about the machine.",
+            ),
             since: behind.since,
           }),
         ]),
@@ -1367,6 +1677,10 @@ const gitHubIssues = ({ github }: HealthInput): Issue[] =>
       icon: "bolt",
       name: "GitHub App",
       text: url === null ? text : `${text} GitHub.`,
+      advice: look(
+        url === null ? "Run the kitshn installer again with those two values." : "Do that on GitHub.",
+        "Open Health again after that. kitshn checks at most once a minute.",
+      ),
       cardId: null,
       fix: url === null ? { kind: "settings" } : { kind: "link", label: "Open GitHub", href: url },
     }),
@@ -1383,6 +1697,10 @@ const missedFiles = ({ graph, waits }: HealthInput): Issue[] =>
       name: title(graph, cardId),
       text: "New files start nothing, because their handler is for the whole Room.",
       detail: missedFilesText([title(graph, cardId)]),
+      advice: look(
+        "Make a handler for this Site alone: where.subject names the Site.",
+        "Let runOn of the handler name the machine of the Site.",
+      ),
       cardId,
       fix: { kind: "card", cardId },
     }),
@@ -1401,6 +1719,7 @@ function returnIssues({ returned }: HealthInput): Issue[] {
           icon: "database",
           name: "Back from a copy",
           text: `${plural(left, "thing is", "things are")} left to do.`,
+          advice: look("Open the list. It says for each thing where to do it."),
           cardId: null,
           fix: { kind: "return" },
         }),

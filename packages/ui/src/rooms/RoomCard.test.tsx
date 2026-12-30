@@ -80,7 +80,7 @@ describe("card tile drift", () => {
     await screen.findByRole("region", { name: "Room Home lab" });
     expect(tile(/^riffle/).querySelectorAll(".tile-problem")).toHaveLength(1);
     expect(within(tile(/^riffle/)).queryByText("Out of date")).toBeNull();
-    expect(tile(/^trek-site/).querySelector(".tile-problem")).toBeNull();
+    expect(tile(/^handbook/).querySelector(".tile-problem")).toBeNull();
   });
 });
 
@@ -365,7 +365,7 @@ describe("card health badges", () => {
     expect(preview.getAttribute("aria-label")).toContain("OOMKilled in web");
     expect(preview.querySelector(".tile-problem")?.classList).toContain("coral");
     // A card with no problem has no badge.
-    expect(tile(/^trek-site/).querySelector(".health-badge")).toBeNull();
+    expect(tile(/^handbook/).querySelector(".health-badge")).toBeNull();
   });
 
   it("turns the status LED of a stopped or faulted app away from online, while its plugin status still says online", async () => {
@@ -401,7 +401,7 @@ describe("card health badges", () => {
     expect(preview.querySelector(".dot:not(.offline)")).toBeNull();
   });
 
-  it("marks a card with an expired key in coral, one that only expires soon in amber, and a healthy card not at all", async () => {
+  it("marks a card with an expired key and one whose key expires soon, as Health does, and a healthy card not at all", async () => {
     const demo = demoRoomsSource({ latencyMs: 0, live: false });
     const source = {
       ...demo,
@@ -417,8 +417,9 @@ describe("card health badges", () => {
     await screen.findByRole("region", { name: "Room Sites" });
     const secrets = tile(/^secrets,/);
     expect(secrets.getAttribute("aria-label")).toContain("1 key expired, 1 key expires soon.");
-    expect(secrets.querySelector(".health-badge")?.classList).toContain("coral");
-    expect(tile(/^config,/).querySelector(".health-badge")?.classList).toContain("warning");
+    expect(secrets.querySelector(".tile-problem")?.classList).toContain("warning");
+    expect(tile(/^config,/).querySelector(".tile-problem")?.classList).toContain("warning");
+    expect(tile(/^handbook/).querySelector(".tile-problem")).toBeNull();
     expect(tile(/^riffle,/).getAttribute("aria-label")).not.toContain("check failing");
   });
 });

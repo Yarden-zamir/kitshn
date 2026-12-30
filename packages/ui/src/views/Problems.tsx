@@ -28,7 +28,7 @@ const Opener = createContext<(asked: Asked) => void>(() => {});
 
 const markOf = ({ when, text }: Issue): Mark => ({ tone: when === "now" ? "coral" : "warning", text });
 
-/** The mark of a card, or undefined when nothing that has advice is wrong with it. */
+/** The mark of a card, or undefined when nothing is wrong with it. */
 export const useProblem = (cardId: CardId) => useContext(Marks).get(cardId);
 /** Opens the note, for a place that cannot hold a button, such as a tile, which is one itself. */
 export const useOpenProblem = () => useContext(Opener);
@@ -40,7 +40,7 @@ export function ProblemMark(
   const open = useContext(Opener);
   const issue = "issue" in props ? props.issue : undefined;
   const cardId = "cardId" in props ? props.cardId : (issue?.cardId ?? null);
-  const mark = "cardId" in props ? marks.get(props.cardId) : issue?.advice ? markOf(issue) : undefined;
+  const mark = "cardId" in props ? marks.get(props.cardId) : issue ? markOf(issue) : undefined;
   if (!mark) return null;
   return (
     <button
@@ -70,13 +70,13 @@ export function Problems({
   const [asked, setAsked] = useState<Asked | null>(null);
   // The same marks keep the same map, because each tile of the map reads it. The first issue of a card is the worst.
   const key = JSON.stringify(
-    issues.flatMap((each) => (each.advice && each.cardId !== null ? [[each.cardId, markOf(each)]] : [])),
+    issues.flatMap((each) => (each.cardId !== null ? [[each.cardId, markOf(each)]] : [])),
   );
   const marks = useMemo(() => new Map((JSON.parse(key) as [CardId, Mark][]).toReversed()), [key]);
   const known = asked ? issues.filter((each) => each.cardId !== null && each.cardId === asked.cardId) : [];
   const first =
     asked?.issue === undefined
-      ? known.find((each) => each.advice)
+      ? known[0]
       : (issues.find((each) => each.id === asked.issue?.id) ?? asked.issue);
   const close = () => setAsked(null);
   const fix =
@@ -132,12 +132,12 @@ function Note({
         onClose={onClose}
         footer={<Button onClick={onClose}>Close</Button>}
       >
-        <p>Nothing that you can do something about is wrong here any more.</p>
+        <p>Nothing is wrong here any more.</p>
       </Dialog>
     );
   const reader: AdviceReader = { graph, snapshot, now, gateOptions, version: health.version };
   const advice = adviceFor(issue, reader);
-  const run = advice?.command;
+  const run = advice.command;
   const there = run?.on === undefined ? undefined : graph.cards.get(run.on);
   const text = problemText(
     issue,
@@ -170,7 +170,7 @@ function Note({
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
-          <CopyButton text={text} label={`Copy the problem of ${issue.name}`} />
+          <CopyButton text={text} label={`Copy all about ${issue.name}`} idle="Copy all" />
           <IssueAction {...left} issue={issue} onStatus={setStatus} />
         </>
       }
@@ -178,17 +178,18 @@ function Note({
       <p>
         <strong>{issue.text}</strong>
       </p>
-      {advice && advice.steps.length > 0 && (
-        <ol>
-          {advice.steps.map((step) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ol>
-      )}
+      <ol>
+        {advice.steps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
       {run && (
         <div>
           {there && <span className="label">On {cardFace(there).title} itself</span>}
-          <code className="problem-command">{run.text}</code>
+          <div className="problem-command">
+            <code>{run.text}</code>
+            <CopyButton text={run.text} label="Copy the command" icon />
+          </div>
         </div>
       )}
       {others.length > 0 && (

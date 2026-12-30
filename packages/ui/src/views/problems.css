@@ -48,12 +48,18 @@
   }
 }
 .problem-command {
-  display: block;
-  padding: 8px 10px;
-  font-family: var(--mono);
-  font-size: 0.82rem;
-  overflow-wrap: anywhere;
-  user-select: all;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 5px 5px 10px;
+  & code {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
   background: var(--raised);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);

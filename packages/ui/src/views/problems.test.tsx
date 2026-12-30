@@ -70,6 +70,18 @@ describe("the copied text", () => {
     expect(command(["logs", "-rf"], null)).toBeNull();
   });
 
+  it("holds no email address, which is the name of a guest", () => {
+    const at = reader();
+    const guest = {
+      ...unhealthy(at),
+      name: "ann.smith+x@mail.example.com",
+      text: "bob@example.org can view it.",
+    };
+    const text = problemText(guest, [], at);
+    expect(text).toContain("# Problem: an email address. an email address can view it.");
+    expect(text).not.toContain("@");
+  });
+
   it("leaves out what a Job printed", () => {
     const at = reader();
     const job = {
@@ -116,13 +128,14 @@ describe("the advice", () => {
         waitingRuns: [],
       }),
     );
-    const advised = issues.flatMap(({ kind, advice }) => (advice ? [{ kind, advice }] : []));
-    expect(new Set(advised.map(({ kind }) => kind))).toEqual(
-      new Set(["app_health", "app_drift", "machine_offline", "action_failing"]),
-    );
-    for (const { advice } of advised) {
-      expect(advice.steps.length).toBeLessThanOrEqual(3);
-      expect(advice.command?.text).toMatch(/^kitshn (logs|stats|jobs|redeploy|status)\b/);
+    expect(new Set(issues.map(({ kind }) => kind)).size).toBeGreaterThan(8);
+    for (const { kind, advice } of issues) {
+      expect(advice.steps.length, kind).toBeLessThanOrEqual(3);
+      for (const step of advice.steps) expect(step, kind).toMatch(/^[A-Z].*\.$/);
+      if (advice.command)
+        expect(advice.command.text, kind).toMatch(
+          /^kitshn (logs|stats|jobs|redeploy|status|access|usage|service (logs|restart --tunnel)|run \S+ -- sudo -n)\b/,
+        );
     }
   });
 });
@@ -146,8 +159,10 @@ describe("the sign", () => {
     expect(within(note).getByRole("button", { name: /^Restart/ })).toBeTruthy();
     expect(document.querySelector(".card-panel")).toBeNull();
     const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-    await user.click(within(note).getByRole("button", { name: "Copy the problem of riffle" }));
-    expect(write.mock.calls[0]![0]).toMatch(/\nkitshn logs riffle --tail 100$/);
+    await user.click(within(note).getByRole("button", { name: "Copy all about riffle" }));
+    expect(write.mock.calls[0]![0]).toMatch(/^# Problem: riffle[^]*\nkitshn logs riffle --tail 100$/);
+    await user.click(within(note).getByRole("button", { name: "Copy the command" }));
+    expect(write.mock.calls[1]![0]).toBe("kitshn logs riffle --tail 100");
   });
 
   it("is a button in the panel of the card, which the keyboard reaches", async () => {
