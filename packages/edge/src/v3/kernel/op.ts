@@ -1241,8 +1241,8 @@ async function runUnshown(
 }
 
 /**
- * Whether this caller can ask for a look. A proxy token has what its owner gave, and a run of a repository asks for
- * each read by itself, so that no other run reads on its approvals.
+ * Whether this caller can ask for a look. A run of a repository asks for each read by itself, so that no other run
+ * reads on its approvals.
  */
 const mayLook = (graph: Graph, id: MemberId) => {
   const leaf = graph.members.get(id);

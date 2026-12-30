@@ -638,9 +638,9 @@ describe("card menu", () => {
     const user = userEvent.setup();
     renderApp();
     await room("Games");
-    fireEvent.contextMenu(tile(/^Anthropic API/), { clientX: 40, clientY: 40 });
+    fireEvent.contextMenu(tile(/^trip\.mp4/), { clientX: 40, clientY: 40 });
     await user.click(screen.getByRole("menuitem", { name: "Copy card ID" }));
-    expect(await navigator.clipboard.readText()).toBe("anthropic-7f3a1b");
+    expect(await navigator.clipboard.readText()).toBe("trip-video");
   });
 
   it("disables Copy address for a card with no address", async () => {

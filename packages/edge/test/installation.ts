@@ -89,7 +89,7 @@ async function decisions(sql: SqlStorage) {
         },
       },
     } as Record<string, JsonObject>,
-    links: [{ relation: "uses", toCardId: "vault", config: {} }],
+    links: [{ relation: "deploys", toCardId: "vault", config: {} }],
   });
   store.putCard(sql, card("vault", { roomId: "team", capabilities: { values_meta: {} } }));
   store.putCard(sql, { ...shop, tags: ["archived"] });
