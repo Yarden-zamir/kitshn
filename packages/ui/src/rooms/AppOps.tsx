@@ -12,6 +12,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import type { ActionSchedulesSource, RunAction } from "./actions.ts";
 import { appKindOf, problemsOf, type AppKind, type AppOpsSource, type CfObject } from "./app-ops.ts";
+import type { IssueMutesSource } from "../views/health.ts";
 import { CardActions, CardJobs } from "./CardJobs.tsx";
 import { CardDeployments } from "./CardDeployments.tsx";
 import { isDeployJob } from "./deployments.ts";
@@ -60,6 +61,7 @@ export interface CardOpsProps {
   readonly runAction: RunAction;
   /** `actions.schedules`: the next and last run of each scheduled Action. */
   readonly actionSchedules: ActionSchedulesSource;
+  readonly mutes: Pick<IssueMutesSource, "mute">;
   /** The map and the viewer, for the gate of each Action, Attach and Stop. */
   readonly graph: Graph;
   readonly viewer: MemberId;

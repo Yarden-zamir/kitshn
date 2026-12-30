@@ -238,7 +238,9 @@ const HTTP_FIELDS = ["url", "method", "headers", "body", "expectStatus", "expect
  * - `concurrency`: `forbid` (the default) skips a scheduled or triggered run while the last one runs; `replace` stops
  *   the last one first.
  * - `timeoutMs`: the job-shim stops the program after this long (TERM, then KILL); an `http` call ends after it.
- * - `notify`: when a run pushes its caller; a scheduled run pushes `grantedBy`.
+ * - `notify`: when a run tells people: `on-fail`, `always` or `never`. A run by hand tells its caller, and says `never`
+ *   by default. One that starts by itself tells whoever controls the card of a failure, and says `on-fail` by default;
+ *   `always` also tells `grantedBy` when it passed.
  * - `grantedBy`: the Member who defined the Actions. Only kitshn writes it; a scheduled run checks that Member's Wires.
  * - `approval`: the request of the people who approved what `grantedBy` lacks. Only kitshn writes it; the Action runs by
  *   itself while they still stand by it.

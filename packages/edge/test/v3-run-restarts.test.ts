@@ -47,6 +47,9 @@ const restartOf = (object: string, askId: string) =>
       ) as Record<string, unknown>,
   );
 const alarmAt = (object: string) => runInDurableObject(stub(object), (_, { storage }) => storage.getAlarm());
+/** While an alarm runs, none is set for a moment. So one read answers both: that there is one, and when. */
+const alarmWithinAMinute = (object: string) =>
+  expect.poll(async () => ((await alarmAt(object)) ?? Infinity) - Date.now()).toBeLessThanOrEqual(MINUTE);
 
 describe("the run that waits for an approval", () => {
   it("starts again at once when it ended", async () => {
@@ -87,8 +90,7 @@ describe("the run that waits for an approval", () => {
     expect(await reruns(object)).toEqual([]);
     expect(await page()).toEqual({ state: "waits", why: null, url: URL_OF_RUN });
     // kitshn plans it in the background, after it answered.
-    await expect.poll(() => alarmAt(object)).not.toBeNull();
-    expect(await alarmAt(object)).toBeLessThanOrEqual(Date.now() + MINUTE);
+    await alarmWithinAMinute(object);
     await later(object, MINUTE);
     expect(await reruns(object)).toEqual([]);
     await onGitHub(object, (github) => github.running.clear());
@@ -164,8 +166,7 @@ describe("the run that waits for an approval", () => {
     const { object, page } = await approved((github) => github.running.add("1"));
     await evictDurableObject(stub(object));
     expect(await page()).toMatchObject({ state: "waits" });
-    await expect.poll(() => alarmAt(object)).not.toBeNull();
-    expect(await alarmAt(object)).toBeLessThanOrEqual(Date.now() + MINUTE);
+    await alarmWithinAMinute(object);
     // The new object knows no running run.
     await later(object, MINUTE);
     expect(await reruns(object)).toEqual(["777 1"]);
