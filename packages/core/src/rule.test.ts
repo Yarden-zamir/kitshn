@@ -719,11 +719,11 @@ describe("kernelRequirements", () => {
 });
 
 describe("movedBy", () => {
-  const graph = buildGraph(world([], { cards: [card("app", "lab")] }));
+  const graph = buildGraph(world());
   it.each<[KernelCall, string, string]>([
     [{ op: "card.move", input: { cardId: C("app"), toRoomId: R("work") } }, "app", "work"],
     [{ op: "card.move", input: { cardId: C("app"), toRoomId: PRIVATE_ROOM_ID } }, "app", PRIVATE_ROOM_ID],
-    [{ op: "room.move", input: { roomId: R("lab"), toParentRoomId: R("work") } }, "lab", "work"],
+    [{ op: "room.move", input: { roomId: R("proj"), toParentRoomId: R("home") } }, "proj", "home"],
   ])("reads what moves and where from what %j needs", (call, what, to) => {
     const moved = movedBy(call.op, kernelRequirements(graph, call));
     expect([moved?.what.targetId, moved?.toRoomId]).toEqual([what, to]);
