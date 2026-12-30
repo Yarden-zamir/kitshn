@@ -614,3 +614,13 @@
 .who-section > [role="status"] {
   margin: 0;
 }
+
+/* Whether kitshn asks before a view changes something (ViewQuestions). */
+.who-question {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 8px;
+}

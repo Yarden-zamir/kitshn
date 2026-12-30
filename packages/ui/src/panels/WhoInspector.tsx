@@ -21,10 +21,16 @@ import {
   type SetMember,
   type Target,
   type Wire,
+  type Asks,
+  AT_PAGE,
+  askedMember,
+  isView,
+  isActive,
 } from "@kitshn/core/client";
-import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type PointerEvent, type ReactNode, useSyncExternalStore } from "react";
 import { wants, type AskView } from "../ask/model.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
+import { isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -382,6 +388,16 @@ export function WhoInspector(props: WhoInspectorProps) {
 
       <Noes key={member.id} {...props} />
 
+      {isView(member) && (
+        <ViewQuestions
+          graph={graph}
+          member={member}
+          now={now}
+          sending={sending}
+          onSet={(call) => void send([call])}
+        />
+      )}
+
       <section className="who-section" aria-label="What they can reach">
         <div className="who-sec-head">
           <span className="label">What they can reach</span>
@@ -627,6 +643,78 @@ function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
   );
 }
 
+/**
+ * Whether kitshn asks its person before a view changes something. "Do not ask again" on a question ends that, and it comes
+ * back here. Each share of the view has its own answer.
+ */
+function ViewQuestions(props: {
+  readonly graph: Graph;
+  readonly member: Member;
+  readonly now: number;
+  readonly sending: boolean;
+  readonly onSet: (call: Call) => void;
+}) {
+  const { graph, member, now } = props;
+  const wires = [...graph.wires.values()].filter((wire) => wire.who === member.id && isActive(wire, now));
+  const pausedNow = useSyncExternalStore(watchQuestions, () => isPausedView(member.id));
+  if (wires.length === 0 && !pausedNow) return null;
+  return (
+    <section className="who-section" aria-label="Questions">
+      <div className="who-sec-head">
+        <span className="label">Questions</span>
+      </div>
+      <p className="muted">kitshn can ask you before this view changes something, and shows what changes.</p>
+      {pausedNow && (
+        <div className="who-question">
+          <span>You paused this view in this tab.</span>
+          <Button size="sm" onClick={() => pauseView(member.id, false)}>
+            Let it go on
+          </Button>
+        </div>
+      )}
+      {wires.map((wire) => {
+        const { who, level, ops, needsPasskey, endsAt } = wire;
+        const set = (asks: Asks) =>
+          props.onSet({
+            name: "wire.set",
+            input: wireSetInput(wire, wire.id, { who, level, ops, needsPasskey, asks, endsAt }),
+          });
+        const on = `${targetLabel(graph, wire)}${ops === null ? "" : `: ${ops.join(", ")}`}`;
+        const approver = askedMember(wire.asks);
+        return (
+          <div key={wire.id} className="who-question">
+            <span>
+              {LEVEL_MARK[level]} on {on}
+            </span>
+            {approver === null ? (
+              <div className="pick" role="group" aria-label={`Questions for ${on}`}>
+                <Button
+                  size="sm"
+                  disabled={props.sending}
+                  pressed={wire.asks === AT_PAGE}
+                  onClick={() => set(AT_PAGE)}
+                >
+                  Ask me first
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={props.sending}
+                  pressed={wire.asks === null}
+                  onClick={() => set(null)}
+                >
+                  Do not ask
+                </Button>
+              </div>
+            ) : (
+              <Tag>asks {graph.members.get(approver)?.name ?? "somebody whom you do not see"}</Tag>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 /** The Wire chips of a reach block: solid for the Member's own Wire (it opens an editor), dashed when inherited. */
 function WireChips(props: {
   readonly graph: Graph;
@@ -845,7 +933,7 @@ function GrantComposer(props: {
   const [level, setLevel] = useState<Level>("view");
   const [expiry, setExpiry] = useState<(typeof EXPIRY_PRESETS)[number]["value"]>("permanent");
   const [ops, setOps] = useState<readonly string[]>([]);
-  const [asks, setAsks] = useState<MemberId | null>(null);
+  const [asks, setAsks] = useState<Asks>(null);
   const [needsPasskey, setNeedsPasskey] = useState(false);
   useDraftHold([target, level, expiry, ops, asks, needsPasskey]);
   const passkeyOk = passkeyHelps(graph, member.id);

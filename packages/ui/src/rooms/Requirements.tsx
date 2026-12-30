@@ -12,6 +12,10 @@ import { Checkbox } from "../primitives/Toggle.tsx";
 import { ageLabel, methodLabel, methodLimit, type IdentitySharing } from "../ask/identity-sharing.ts";
 import "./requirements.css";
 
+/** What the condition means, for whoever chooses it. */
+export const AT_PAGE_SAYS =
+  "kitshn shows each change on its own page first, and runs it after a yes there. A call without a page of kitshn is refused.";
+
 export function Duration({
   age,
   inherit,
@@ -161,7 +165,11 @@ export function Requirements({
         if (row.kind === "approval") return null;
         const replace = (next: WireRequirement) => change(rows.map((r, i) => (i === index ? next : r)));
         const age = row.kind === "verification" ? (row.maxAgeMs ?? defaultAgeMs) : 0;
-        const title = row.kind === "verification" ? "Verify caller" : "Signed check";
+        const title = {
+          verification: "Verify caller",
+          "signed-check": "Signed check",
+          page: "Ask the person at the page",
+        }[row.kind];
         return (
           <div
             key={index + "-" + row.kind}
@@ -179,6 +187,7 @@ export function Requirements({
                 <Icon name="x" />
               </Button>
             </div>
+            {row.kind === "page" && <p className="muted">{AT_PAGE_SAYS}</p>}
             {row.kind === "verification" && (
               <>
                 <Duration
@@ -319,6 +328,16 @@ export function Requirements({
       )}
       {adding && (
         <div className="identity-stack identity-row">
+          {!rows.some((row) => row.kind === "page") && (
+            <Button size="sm" disabled={asked.length > 0} onClick={() => add({ kind: "page" })}>
+              Ask the person at the page
+            </Button>
+          )}
+          {asked.length > 0 && (
+            <p className="muted">
+              A share asks the person at the page or a Member. Remove the approver above to choose the page.
+            </p>
+          )}
           <Button
             size="sm"
             onClick={() =>

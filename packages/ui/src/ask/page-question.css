@@ -1,0 +1,75 @@
+/* The question to the person at the page (PageQuestions.tsx). */
+.page-question {
+  max-width: min(30rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  flex-direction: column;
+  overflow: hidden;
+}
+.page-question[open] {
+  display: flex;
+}
+.page-question-count {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-bottom: var(--bw) solid var(--border);
+}
+.page-question-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.page-quiet {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.page-quiet h3,
+.page-quiet p,
+.page-quiet ul {
+  margin: 0;
+}
+.page-quiet h3:focus {
+  outline: none;
+}
+.page-quiet > .btn {
+  justify-self: start;
+}
+.page-quiet-way {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding: 10px 12px;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.page-quiet-way ul {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  list-style: none;
+}
+/* The view asks for nothing until its person lets it go on (map-views/frame.tsx). */
+.view-paused {
+  position: absolute;
+  z-index: 40;
+  bottom: 14px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  font-weight: 700;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+  transform: translateX(-50%);
+}

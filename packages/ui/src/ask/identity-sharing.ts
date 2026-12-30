@@ -7,6 +7,7 @@ import {
   type WireRequirement,
   type PolicyWire,
   type Wire,
+  refusalSentence,
 } from "@kitshn/core/client";
 
 export { ageLabel, methodLabel, methodLimit } from "@kitshn/core/client";
@@ -80,6 +81,8 @@ export function requirementError(rows: readonly WireRequirement[], identity: Ide
   } catch {
     return "Complete each requirement. Select at least one method or issuer per row.";
   }
+  if (rows.some(({ kind }) => kind === "page") && rows.some(({ kind }) => kind === "approval"))
+    return refusalSentence({ reason: "page-and-member" });
   for (const row of rows) {
     if (
       row.kind === "verification" &&

@@ -193,6 +193,7 @@ import {
 } from "./views.ts";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 import { ASK_HOLD_MS, holdWhile, useHold } from "../lib/reload.ts";
+import { PageQuestions } from "../ask/PageQuestions.tsx";
 import { OpenPrompt } from "../primitives/OpenPrompt.tsx";
 import { ChangedOver } from "./ChangedOver.tsx";
 import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
@@ -1540,6 +1541,7 @@ export function App({
         )}
         <ReloadPrompt reload={reloadPage} />
         <OpenPrompt show={showInPlace} />
+        <PageQuestions />
         {snapshot?.pageStop && (
           <PageStop
             key={snapshot.pageStop.id}

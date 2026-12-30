@@ -205,8 +205,8 @@ export interface PageQuestion {
   readonly text: string;
   /** What it does, and who gets or loses access, as on the page of an approval. */
   readonly decision: AskDecision;
-  /** What it is about, as this person sees it. */
-  readonly target: string;
+  /** What it is about, by the name that this person sees. */
+  readonly target: { readonly kind: "card" | "room"; readonly name: string };
   /** A command, with all that it runs with. */
   readonly command?: NonNullable<RequestView["command"]>;
   /** Ways to stop this question, the smallest first. Empty: they may not change that share. */

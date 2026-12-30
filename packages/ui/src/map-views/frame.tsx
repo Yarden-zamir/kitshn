@@ -45,6 +45,7 @@ import {
   type Ref,
 } from "react";
 import { createPortal } from "react-dom";
+import { endQuestions, isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
 import type { PluginOpName } from "../lib/op.ts";
 import type { AskAnswer, AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
@@ -392,6 +393,9 @@ export function ViewFrame({
   /** What the view asks for goes out under its name, and what somebody does in a panel of kitshn does not. */
   const by = viewMemberId(id);
   const rights: Rights = { graph, snapshot, view: id };
+  const pausedHere = useSyncExternalStore(watchQuestions, () => isPausedView(by));
+  // Whoever goes to another view answers the questions of this one with no.
+  useEffect(() => () => endQuestions((question) => question.view?.id === by), [by]);
   const { askSource, onAsksChanged, onOpenHistory, onInspectMember, onChangeIcon, removedApps } = facts;
   const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
   const myAsks = facts.myAsks ?? NO_ASKS;
@@ -1009,6 +1013,7 @@ export function ViewFrame({
    */
   const serve = async (sent: ViewRequest): Promise<ViewAnswer> => {
     if (!isViewAsk(sent.ask)) return "unknown";
+    if (isPausedView(by) && !BY_ITSELF.has(sent.ask)) return "refused";
     const request = sent.ask === "read-pages" ? { ...sent, ...readablePages(sent, rights) } : sent;
     const named = request.ask === "rename-card" || request.ask === "rename-room";
     if (named && naming !== null && sameSubject(naming.of, request)) setNaming(null);
@@ -1063,6 +1068,14 @@ export function ViewFrame({
     // The panel of the drag fades, so a drop reaches what lies under it (who-panel.css).
     <div ref={frame} className={cx("view-frame", carried !== null && "who-drag")} {...outside.handlers}>
       <View state={cut} ask={ask} />
+      {pausedHere && (
+        <div className="view-paused" role="status">
+          <span>You paused “{snapshot.views?.[by]?.name ?? id}”. It changes and opens nothing.</span>
+          <Button size="sm" onClick={() => pauseView(by, false)}>
+            Let it go on
+          </Button>
+        </div>
+      )}
       {outside.pill}
       {member.pill}
       {menu && (menu.of === null || isHere(graph, menu.of)) && (

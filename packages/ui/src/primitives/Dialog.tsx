@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "./cx.ts";
 import { dialogOpens, type AskingDialog, type Wait } from "../lib/map-requests.ts";
 import { loginWaits } from "../lib/op.ts";
+import { questionWaits } from "../lib/page-questions.ts";
 import { useHold } from "../lib/reload.ts";
 import { Button } from "./Button.tsx";
 
@@ -68,8 +69,8 @@ export function Dialog(props: DialogProps) {
     if (!works) return;
     if (asking.current) asking.current.late = false;
     const look = () => {
-      // Whoever confirms a passkey takes their time.
-      if (loginWaits()) return void (timer = setTimeout(look, LATE_MS));
+      // Whoever confirms a passkey or reads a question takes their time.
+      if (loginWaits() || questionWaits()) return void (timer = setTimeout(look, LATE_MS));
       if (asking.current) asking.current.late = true;
       setLate(true);
     };

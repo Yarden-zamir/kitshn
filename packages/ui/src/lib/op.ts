@@ -8,6 +8,8 @@ import {
   NO_ASK_HEADER,
   REPEAT_HEADER,
   VIEW_HEADER,
+  PAGE_HEADER,
+  YES_HEADER,
   REQUEST_HEADER,
   answersOnce,
   hasCommandReceipt,
@@ -19,6 +21,7 @@ import {
   type OpName,
   type OpResult,
 } from "@kitshn/core/client";
+import { askPerson, PAGE_ID } from "./page-questions.ts";
 import { holdPage, holdWhile } from "./reload.ts";
 
 export interface CallOpOptions {
@@ -42,6 +45,8 @@ export interface CallOpOptions {
   readonly intent?: string | undefined;
   /** The view through which somebody does this (`access/view`). Without it, it is their own act, as in a panel. */
   readonly view?: MemberId | undefined;
+  /** The question that the person at this page said yes to (`lib/page-questions.ts`). */
+  readonly yes?: string | undefined;
   /** Let the request finish after the page closes, for a commit on `pagehide`. */
   readonly keepalive?: boolean;
   readonly signal?: AbortSignal;
@@ -483,7 +488,7 @@ const isVerified = (name: string) =>
 function headersOf(
   name: string,
   init: RequestInit,
-  { intent, noAsk, repeats, view }: CallOpOptions,
+  { intent, noAsk, repeats, view, yes }: CallOpOptions,
   requestId: string,
 ): Headers {
   const headers = new Headers(init.headers);
@@ -491,6 +496,8 @@ function headersOf(
   if (noAsk) headers.set(NO_ASK_HEADER, "1");
   if (repeats) headers.set(REPEAT_HEADER, "1");
   if (view !== undefined) headers.set(VIEW_HEADER, view);
+  headers.set(PAGE_HEADER, PAGE_ID);
+  if (yes !== undefined) headers.set(YES_HEADER, yes);
   if (
     (name === "state.read" || name === "state.access" || name === "command.status" || isVerified(name)) &&
     identityEnabled()
@@ -534,7 +541,7 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
   try {
     // A read shows its answer where somebody asked for it, so they send it again themselves.
     const watch = hasCommandReceipt(name) && identityEnabled() ? mapRequestWatcher() : undefined;
-    const result = await resultOf(name, await send(name, init, { ...opts, requestId }));
+    const result = await withYes(name, init, { ...opts, requestId });
     if (
       watch &&
       !result.ok &&
@@ -582,6 +589,23 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
     throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
   } finally {
     release();
+  }
+}
+
+/** The words after a no. Nothing ran, so there is nothing to take back. */
+const SAID_NO = "You said no, so nothing changed.";
+/**
+ * Sends the call, and once more for each yes of the person at the page. A read that nobody pressed anything for shows no
+ * question, unless a view asks: its question is how its person hears of it.
+ */
+async function withYes(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
+  for (let again = false, yes = opts.yes; ; again = true) {
+    const result = await resultOf(name, await send(name, init, yes === undefined ? opts : { ...opts, yes }));
+    const question = !result.ok && "error" in result ? result.error.question : undefined;
+    if (question === undefined || (opts.noAsk && opts.view === undefined)) return result;
+    if (!(await askPerson(question, again)))
+      return { ok: false, error: { code: "refused", message: SAID_NO } };
+    yes = question.change;
   }
 }
 

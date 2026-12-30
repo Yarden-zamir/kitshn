@@ -313,6 +313,11 @@ const WIRE_FLAGS: readonly FlagSpec[] = [
     about: "require approval from this Member",
   },
   { name: "no-approver", about: "clear the approver", not: ["approver"] },
+  {
+    name: "ask-at-page",
+    about: "ask the person at the page of kitshn before each change",
+    not: ["approver", "no-approver"],
+  },
   { name: "require-passkey", about: "require a passkey to use this Wire" },
   { name: "no-require-passkey", about: "clear the Wire’s passkey requirement", not: ["require-passkey"] },
 ];

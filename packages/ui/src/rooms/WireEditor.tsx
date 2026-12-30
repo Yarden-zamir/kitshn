@@ -28,11 +28,14 @@ import {
   SIGNED_IN_LINE,
   signedInWireProblem,
   takesSignedIn,
+  type Asks,
+  AT_PAGE,
+  askedMember,
 } from "@kitshn/core/client";
 import { Address } from "../primitives/Address.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { IllustratedHeader } from "../primitives/IllustratedHeader.tsx";
-import { Requirements } from "./Requirements.tsx";
+import { Requirements, AT_PAGE_SAYS } from "./Requirements.tsx";
 import {
   matchesSource,
   requirementError,
@@ -76,7 +79,7 @@ export interface NewShare {
   /** Empty: the full level. */
   readonly ops: readonly string[];
   readonly needsPasskey: boolean;
-  readonly asks: MemberId | null;
+  readonly asks: Asks;
   /** `custom`: it ends at `end`. */
   readonly expiry: (typeof EXPIRY_PRESETS)[number]["value"] | "custom";
   readonly end: number | null;
@@ -393,15 +396,15 @@ function ApproverChips({
   );
 }
 
-/** Who approves each call of a Wire: nobody (it runs at once) or one Member. */
+/** Who approves each call of a Wire: nobody (it runs at once), the person at the page, or one Member. */
 export function AsksPicker({
   members,
   asks,
   onChange,
 }: {
   readonly members: readonly Member[];
-  readonly asks: MemberId | null;
-  readonly onChange: (asks: MemberId | null) => void;
+  readonly asks: Asks;
+  readonly onChange: (asks: Asks) => void;
 }) {
   return (
     <>
@@ -410,8 +413,17 @@ export function AsksPicker({
         <Button size="sm" pressed={asks === null} onClick={() => onChange(null)}>
           Runs at once
         </Button>
-        <MemberChoices members={members} selected={asks} choose={onChange} label="Find an approver" />
+        <Button size="sm" pressed={asks === AT_PAGE} onClick={() => onChange(AT_PAGE)}>
+          The person at the page
+        </Button>
+        <MemberChoices
+          members={members}
+          selected={askedMember(asks)}
+          choose={onChange}
+          label="Find an approver"
+        />
       </div>
+      {asks === AT_PAGE && <p className="matrix-note">{AT_PAGE_SAYS}</p>}
     </>
   );
 }
@@ -461,7 +473,7 @@ export function WireEditor(props: WireEditorProps) {
   const [checkedAt, setCheckedAt] = useState(now);
   const invalidEnd = end !== null && (!Number.isFinite(end) || end <= Math.max(now, checkedAt));
   const [ops, setOps] = useState<readonly string[]>(wire?.ops ?? []);
-  const [asks, setAsks] = useState<MemberId | null>(wire?.asks ?? null);
+  const [asks, setAsks] = useState<Asks>(wire?.asks ?? null);
   const [needsPasskey, setNeedsPasskey] = useState(wire?.needsPasskey ?? false);
 
   const { identity } = props;

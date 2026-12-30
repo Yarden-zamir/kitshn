@@ -2106,6 +2106,7 @@ export const OPTIONS = {
   permanent: { type: "boolean" },
   unrestricted: { type: "boolean" },
   "no-approver": { type: "boolean" },
+  "ask-at-page": { type: "boolean" },
   "require-passkey": { type: "boolean" },
   "no-require-passkey": { type: "boolean" },
   preview: { type: "boolean" },

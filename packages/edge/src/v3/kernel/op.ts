@@ -3506,16 +3506,17 @@ function confirmAtPage(
     requirements,
   };
   if (saidYesTo(graph, bound, now)) return sayYes();
-  const [first] = requirements;
+  const first = requirements[0]!;
   throw new AsksAtPage({
     change: questionOf(graph, bound, now),
     view: view === null ? null : { id: view, name: publicName(graph, view) },
     op: call.op,
     text,
     decision,
-    target: first
-      ? askNames(sql, graph, [memberId], now, memberId)[first.targetKind](first.targetId as never).text
-      : "",
+    target: {
+      kind: first.targetKind,
+      name: askNames(sql, graph, [memberId], now, memberId)[first.targetKind](first.targetId as never).text,
+    },
     ...(command ? { command: command as NonNullable<PageQuestion["command"]> } : {}),
     quiet: quietWays(graph, caller, requirements, now),
   });
