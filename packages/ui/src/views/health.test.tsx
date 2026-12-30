@@ -499,6 +499,31 @@ describe("what counts as Fix now", () => {
     const issues = healthIssues(input({ failures: [failed("j1", NOW - HOUR), failed("j2", NOW - MINUTE)] }));
     expect(only("action_failing", issues).map((issue) => issue.id)).toEqual(["job:j2"]);
   });
+  it("shows an Action that fails by itself apart from the keys, also one that starts no Job any more", () => {
+    const issues = healthIssues(input({ cardAlerts: { riffle: { expiring: 0, expired: 1, failing: 2 } } }));
+    expect(only("key_expired", issues)).toMatchObject([{ text: "1 key expired." }]);
+    // Of the Jobs by themselves, only the one of an Action that is failing already says nothing new.
+    const alerts = { riffle: { expiring: 0, expired: 0, failing: 1, actions: ["check_api"] } };
+    const ran = (id: string, title: string) => {
+      const item = failed(id, NOW) as Extract<HistoryItem, { kind: "job" }>;
+      return {
+        ...item,
+        job: { ...item.job, summary: `scheduled: ${title}`, execution: { origin: "schedule" } },
+      } as HistoryItem;
+    };
+    const ids = (failures: HistoryItem[]) =>
+      only("action_failing", healthIssues(input({ cardAlerts: alerts, failures })))
+        .map(({ id }) => id)
+        .toSorted();
+    expect(ids([ran("j1", "Check feed API: HTTP 502")])).toEqual(["actions:riffle"]);
+    expect(ids([ran("j1", "Check feed API"), ran("j2", "Snapshot media")])).toEqual([
+      "actions:riffle",
+      "job:j2",
+    ]);
+    expect(only("action_failing", issues)).toMatchObject([
+      { id: "actions:riffle", cardId: "riffle", text: "2 Actions that run by themselves are failing." },
+    ]);
+  });
   it.each([
     ["one approver", false],
     ["several approvers and a passkey, as the Worker shows it", true],

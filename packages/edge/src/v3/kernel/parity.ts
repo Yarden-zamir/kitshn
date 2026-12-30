@@ -70,6 +70,7 @@ import { generateVapidJwk } from "./push.ts";
 import { Quiet, quietHours, ringing, timesSaid, type Thing, type Told } from "./quiet.ts";
 import type { LibraryItem } from "../shared/reads.ts";
 import { READ_MAP, canReadState, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
+import type { FailureTells } from "./schedules.ts";
 import { cardIssuesOf, seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
 
@@ -645,6 +646,14 @@ export interface PushDeviceTarget {
   readonly device: PushDevice;
 }
 
+/** The people who have a push device. The device row of a member that left the map, or that is no person, hears nothing. */
+const deviceOwners = (sql: SqlStorage, graph: Graph): MemberId[] =>
+  sql
+    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
+    .toArray()
+    .map((row) => row.scope_key as MemberId)
+    .filter((viewer) => canReadState(graph, viewer));
+
 /** The devices of these Members (an Active Site `notify`), with no mute check: the site names them. */
 export function devicesOf(sql: SqlStorage, viewers: readonly MemberId[]): PushDeviceTarget[] {
   return [...new Set(viewers)].flatMap((viewer) =>
@@ -716,15 +725,9 @@ function reachPushTargets(
   now: number,
   sees: (reach: ReadonlySet<string>, viewer: MemberId) => boolean,
 ): PushDeviceTarget[] {
-  const owners = sql
-    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
-    .toArray()
-    .map((row) => row.scope_key as MemberId);
-  return owners
+  return deviceOwners(sql, graph)
     .filter(
       (viewer) =>
-        // The device row of a member that left the map, or that is no person, hears nothing.
-        canReadState(graph, viewer) &&
         activeMutes(readMutes(sql, viewer), now)[kind] === undefined &&
         sees(new Set(reachableCards({ graph, viewer, now }).map((card) => card.id)), viewer),
     )
@@ -901,34 +904,56 @@ export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: n
   };
 }
 
+/** What the viewer muted of the failing Actions of a card: Jobs, or this issue as Health mutes it. */
+function failureMute(sql: SqlStorage, viewer: MemberId, cardId: CardId, now: number) {
+  const mutes = viewerMutes(sql, viewer, now);
+  if (mutes["job"] !== undefined || mutes[ACTION_FAILING] !== undefined) return "muted-everywhere";
+  return isIssueMuted(mutes, ACTION_FAILING, cardId, now) ? "muted" : null;
+}
+const ACTION_FAILING = "action_failing";
+
+/** Who would hear that an Action of the card fails (`actionFailingPush`), as `viewer` may know it. */
+export function failureTells(
+  sql: SqlStorage,
+  graph: Graph,
+  cardId: CardId,
+  viewer: MemberId,
+  now: number,
+): FailureTells {
+  const controllers = issueControllers(graph, cardId, ACTION_FAILING, now);
+  return {
+    anybody: deviceOwners(sql, graph).some((each) => controllers.has(each)),
+    you: controllers.has(viewer) ? (failureMute(sql, viewer, cardId, now) ?? "hears") : "no",
+  };
+}
+
 /**
- * The push of an Action that started failing (`recordHealth`), to the devices of the Member who defined it, unless that
- * Member muted Jobs. The tag names the Action, so a later push of it replaces this one.
- * K-1907: the message holds the titles only, never the error, the URL or any output.
+ * The push of an Action that fails by itself (`recordHealth`), to each person who controls the card and did not mute it.
+ * null: nobody hears of it, or the Action says `notify: "never"`. The tag names the Action, so a later push of it
+ * replaces this one. K-1907: the message holds the titles only, never the error, the URL or any output.
  */
 export function actionFailingPush(
   sql: SqlStorage,
   graph: Graph,
   card: Card,
-  actionTitle: string,
-  owner: MemberId,
   actionName: string,
+  action: { readonly title?: unknown; readonly notify?: unknown },
   now: number,
 ): PushBatch | null {
-  if (activeMutes(readMutes(sql, owner), now).job !== undefined) return null;
-  const targets = readDevices(sql, owner).map((device) => ({ viewer: owner, device }));
+  if (action.notify === "never" || !graph.cards.has(card.id)) return null;
+  const controllers = issueControllers(graph, card.id, ACTION_FAILING, now);
+  const targets = devicesOf(
+    sql,
+    deviceOwners(sql, graph).filter(
+      (viewer) => controllers.has(viewer) && failureMute(sql, viewer, card.id, now) === null,
+    ),
+  );
   if (targets.length === 0) return null;
-  const on = seesCard(graph, owner, card.id, now) ? ` on ${cardTitle(card)}` : "";
   const id = `action:${card.id}:${actionName}`;
+  const title = `The Action ${String(action.title)} on ${cardTitle(card)} is failing`;
   return {
     targets,
-    message: {
-      id,
-      tag: id,
-      title: clip(`The Action ${actionTitle}${on} is failing`, PUSH_TITLE_MAX),
-      body: "",
-      path: "/",
-    },
+    message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" },
   };
 }
 
@@ -1109,17 +1134,8 @@ export function cardIssuePush(
   // A disk fills over days, so Health is enough and no phone rings.
   if (card === undefined || issue.kind === "machine_disk") return null;
   const controllers = issueControllers(graph, cardId, issue.kind, now);
-  const owners = sql
-    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
-    .toArray()
-    .map((row) => row.scope_key as MemberId);
-  const targets = owners
-    .filter(
-      (viewer) =>
-        controllers.has(viewer) &&
-        canReadState(graph, viewer) &&
-        !isViewerIssueMuted(sql, viewer, issue.kind, cardId, now),
-    )
+  const targets = deviceOwners(sql, graph)
+    .filter((viewer) => controllers.has(viewer) && !isViewerIssueMuted(sql, viewer, issue.kind, cardId, now))
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
   return targets.length === 0 ? null : { targets, message: issuePushPayload(cardId, cardTitle(card), issue) };
 }
@@ -1239,19 +1255,20 @@ function stillBad(
   if (about.startsWith("action:")) {
     const card = cardOf("action:");
     const action = card && capabilityConfig(card, "actions")?.[name];
+    // A command told of its first failure already, before it counts as failing.
+    const bad = isRecord(action) && action["kind"] !== "http" ? "consecutive_failures > 0" : "FALSE";
     const failing =
       card &&
       sql
         .exec(
-          "SELECT 1 FROM action_schedules WHERE card_id = ? AND action_name = ? AND last_status = 'failing'",
+          `SELECT 1 FROM action_schedules
+           WHERE card_id = ? AND action_name = ? AND (last_status = 'failing' OR ${bad})`,
           card.id,
           name,
         )
         .toArray().length > 0;
     const batch =
-      card && failing && isRecord(action) && typeof action["title"] === "string"
-        ? actionFailingPush(sql, graph, card, action["title"], viewer, name, now)
-        : null;
+      card && failing && isRecord(action) ? actionFailingPush(sql, graph, card, name, action, now) : null;
     return batch ? [batch, batch.message.title.replace(/ is failing$/, " still fails")] : null;
   }
   return null;
@@ -1269,14 +1286,9 @@ export function ownerIssueTargets(
   now: number,
   cardId: string | null = null,
 ): PushDeviceTarget[] {
-  const owners = sql
-    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
-    .toArray()
-    .map((row) => row.scope_key as MemberId);
-  return owners
+  return deviceOwners(sql, graph)
     .filter(
       (viewer) =>
-        canReadState(graph, viewer) &&
         holdsTopRoom(graph, viewer, "diagnostics.read", now) &&
         !isViewerIssueMuted(sql, viewer, kind, cardId, now),
     )

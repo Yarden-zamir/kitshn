@@ -251,9 +251,10 @@ const kindOf = (supervised: boolean, on?: string): Kind<RecipeAction> => ({
     notify: [
       part(
         "detail",
-        ({ notify = "never" }) => notify,
+        // What runs by itself tells of a failure until it says something else.
+        ({ notify, schedule, trigger }) => notify ?? (schedule || trigger ? "on-fail" : "never"),
         (when) => said`${when}`,
-        said`Tells the person who started or defined it`,
+        said`Tells people`,
       ),
     ],
     concurrency: [

@@ -1184,28 +1184,36 @@ export function deferRetention(sql: SqlStorage, now: number) {
 
 /**
  * Run inside the alarm transaction. At most four batches per rolling day, including across restarts. `also`: another
- * clean-up at the same time, which says whether it left something.
+ * clean-up at the same time, which says whether it left something. `lost`: hears of each open Job that it gave up.
  */
-export function pruneHistory(sql: SqlStorage, now: number, also?: () => boolean) {
+export function pruneHistory(
+  sql: SqlStorage,
+  now: number,
+  also?: () => boolean,
+  lost?: (jobId: string) => void,
+) {
   if (Number(getMeta(sql, RETENTION)) > now) return;
   const more = also?.() === true;
   // A Pass lives for minutes, so a Job that did not start within a day never starts. Nobody else ends it.
   // The list of states is the condition of the index `jobs_active`, so SQLite reads only the open Jobs.
-  sql.exec(
+  const never = sql.exec<{ id: string }>(
     // It stays unknown whether one of them started after all.
     `UPDATE jobs SET state='lost', ended_at=?, progress=json_set(coalesce(progress,'{}'),'$.unconfirmed',json('true'))
-     WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='queued' AND created_at < ?`,
+     WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='queued' AND created_at < ?
+     RETURNING id`,
     now,
     now - DAY,
   );
   // A command whose machine never reported its end, a day after its caller gave up on it.
-  sql.exec(
+  const silent = sql.exec<{ id: string }>(
     `UPDATE jobs SET state='lost', ended_at=?
      WHERE state IN (${sqlList(ACTIVE_JOB_STATES)}) AND state='running'
-       AND json_extract(progress,'$.unreported') < ?`,
+       AND json_extract(progress,'$.unreported') < ?
+     RETURNING id`,
     now,
     now - DAY,
   );
+  for (const { id } of [...never.toArray(), ...silent.toArray()]) lost?.(id);
   const kept = historyKept(sql);
   const jobs = pruneJobs(sql, now, kept);
   const changes = pruneChanges(sql, now, kept);
