@@ -195,6 +195,8 @@ export async function passkeyLogin(signal: AbortSignal) {
 }
 
 type Queue = Awaited<ReturnType<Identity["inbox"]>>;
+/** The next read waits this long for the one before it. A phone that wakes up can hold a read that never ends. */
+const READ_WAIT_MS = 3_000;
 
 export class Identity {
   readonly account: Person;
@@ -312,7 +314,10 @@ export class Identity {
         this.next = undefined;
         return this.read(wanted);
       });
-      this.reading = result.catch(() => {});
+      // Whoever asks drops the answer of an older read that comes after a newer one.
+      this.reading = this.reading.then(() =>
+        Promise.race([result.catch(() => {}), new Promise((done) => setTimeout(done, READ_WAIT_MS))]),
+      );
       this.next = { opened: wanted, result };
     }
     if (opened) this.next.opened.add(opened);

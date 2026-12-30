@@ -223,7 +223,10 @@ it("sends the answer right after its passkey, once, and only for the version tha
       });
       await screen.findByText("Approve");
       // A lost reply is no reason to send it again.
-      expect(sent("/api/identity/respond")).toEqual([{ response }, { response }]);
+      expect(sent("/api/identity/respond")).toEqual([
+        { response, viewer: "sam" },
+        { response, viewer: "sam" },
+      ]);
     }
     view.unmount();
   }
@@ -438,6 +441,7 @@ it("sends a denial once and trusts only the refreshed inbox for dismissal", asyn
   expect(replies).toHaveLength(1);
   expect(jsonBody(replies[0]?.[1].body)).toEqual({
     response: { requestId: "one", rowId: "review", action: "deny", nonce: "private" },
+    viewer: "sam",
   });
 });
 
@@ -492,4 +496,23 @@ it.each([
   enabled.remove();
   expect(await keptAsRequest("r1" as AskId)).toBe(false);
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("reads on when a read hangs", async () => {
+  let calls = 0;
+  vi.stubGlobal("fetch", (_: string, { signal }: RequestInit) =>
+    ++calls === 1
+      ? new Promise((_done, fail) => signal!.addEventListener("abort", () => fail(signal!.reason)))
+      : Promise.resolve(Response.json(inbox)),
+  );
+  const client = new Identity(
+    { origin, installation: "home", member: "sam", email: person.email },
+    Date.now() + 60000,
+    () => {},
+  );
+  const hangs = client.load().catch(() => "closed");
+  await waitFor(() => expect(calls).toBe(1));
+  expect((await client.load()).requests).toHaveLength(1);
+  client.close();
+  expect(await hangs).toBe("closed");
 });

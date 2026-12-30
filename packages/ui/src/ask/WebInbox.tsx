@@ -173,6 +173,8 @@ function Connected({
   const source = useMemo<RequestSource | null>(() => {
     if (!controller) return null;
     const { signal } = controller;
+    /** Another tab of this browser can sign in as somebody else meanwhile. kitshn takes no answer of theirs from here. */
+    const viewer = client.account.member;
     let snapshot: Awaited<ReturnType<Identity["load"]>> | undefined;
     let version = 0;
     /** For each request with a proof on its way: ends it if the request changed. */
@@ -204,7 +206,8 @@ function Connected({
       // kitshn takes a proof only for the version that the person read. This only closes the window early.
       proving.set(request.id, () => {
         const latest = snapshot?.requests.find((item) => item.id === request.id);
-        if (!latest || readOf(latest) !== readOf(request)) attempt.abort();
+        // A read that failed says nothing about the request.
+        if (snapshot && (!latest || readOf(latest) !== readOf(request))) attempt.abort();
       });
       const active = AbortSignal.any([
         signal,
@@ -343,7 +346,7 @@ function Connected({
           const proved = new Set<string>();
           for (;;) {
             try {
-              check((await client.send("respond", { response }, signal)).accepted === true);
+              check((await client.send("respond", { response, viewer }, signal)).accepted === true);
               proves = proved.size > 0;
               return;
             } catch (error) {
