@@ -1,7 +1,9 @@
 // Zone cards (docs/v3/architecture.md section 2.2): one `zone` card per DNS zone of this kitshn. A hostname that a
 // card does not hold yet needs `use` on the card of its zone, through the one rule, on every path that claims one.
 import {
+  PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
+  canonicalJson,
   cardHostnames,
   cardTarget,
   isZoneCard,
@@ -71,6 +73,15 @@ export interface HostClaim {
   readonly hostnames: readonly string[];
   /** A preview card's app: a hostname in a zone where the app holds one needs no further grant. */
   readonly previewOf?: CardId | null;
+}
+
+/** What an app needs whose domain kitshn does not have, for a caller who may only ask for one (`deploy.ensure_card`). */
+export const NEW_DOMAIN: Requirement = { ...cardTarget(PLACE_EDGE_ID), level: "control", op: null };
+/** Whether this need of `op` says something about a domain that `viewer` does not see. */
+export function hidesDomain(graph: Graph, viewer: MemberId, op: string, need: Requirement, now: number) {
+  if (op === "deploy.ensure_card" && canonicalJson(need) === canonicalJson(NEW_DOMAIN)) return true;
+  const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : undefined;
+  return card !== undefined && isZoneCard(card) && !seesTarget(graph, viewer, need, now);
 }
 
 /** Who claims hostnames on a path that cannot Ask, for `zoneClaimRefusal`. */

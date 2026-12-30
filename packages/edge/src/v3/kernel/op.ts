@@ -283,6 +283,7 @@ import {
   approvalProblem,
   displayReview,
   decisionDetails,
+  durationFor,
   requestedGrant,
   reviewKey,
   grantOrigin,
@@ -383,7 +384,7 @@ import {
 import { missedIn } from "./pubsub.ts";
 import { activeSiteRevision, hasPendingRetirement, reserveSite } from "./release-store.ts";
 import { awaitRoutesAgain } from "./site-retention.ts";
-import { limitedShare, passkeyShare } from "./limited-share.ts";
+import { holdsLimited, limitedShare, passkeyShare } from "./limited-share.ts";
 import { deployCovers, recipeLine, STORES_RECIPE } from "./run-approvals.ts";
 import { executionContext, type ExecutionCause, type Broadcast } from "./events.ts";
 import { addMachineText, fittingPlaces, ownRepoId, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
@@ -481,7 +482,14 @@ import {
   withMachine,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
-import { zoneCardOf, zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
+import {
+  hidesDomain,
+  zoneCardOf,
+  zoneClaimRefusal,
+  zoneOfCard,
+  zoneRequirements,
+  type HostClaim,
+} from "./zones.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -2193,7 +2201,7 @@ async function run(
     try {
       return attempt?.() ?? null;
     } catch (error) {
-      if (error instanceof OpFailure) return null;
+      if (error instanceof OpFailure || error instanceof PluginError) return null;
       throw error;
     }
   };
@@ -4420,10 +4428,6 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
 }
 
-/** What an app needs whose domain kitshn does not have, for a caller who may only ask for one (`deploy.ensure_card`). */
-export const NEW_DOMAIN: Requirement = { ...cardTarget(PLACE_EDGE_ID), level: "control", op: null };
-const isNewDomain = (need: Requirement) => canonicalJson(need) === canonicalJson(NEW_DOMAIN);
-
 /** The caller may not use a domain that they do not see. `runOp` says it as for a domain that kitshn does not have. */
 export class HiddenDomain extends OpFailure {
   constructor(
@@ -4463,15 +4467,17 @@ export function refusal(
       `This op needs a passkey: retry on /op/passkey/${name}.`,
       verdict.missing.map(({ requirement }) => requirement),
     );
-  const hides = (need: Requirement) => {
-    if (name === "deploy.ensure_card" && isNewDomain(need)) return true;
-    const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : undefined;
-    return card !== undefined && isZoneCard(card) && !seesTarget(graph, viewer, need, now);
-  };
+  const hides = (need: Requirement) => hidesDomain(graph, viewer, name, need, now);
   const all = verdict.missing.map(({ requirement }) => requirement);
   // As for a domain that kitshn does not have: what else is missing comes first, and says nothing about the domain.
   const missing = all.filter((need) => !hides(need));
-  if (missing.length === 0 && all.length > 0) throw new HiddenDomain(all[0]!.targetId as CardId);
+  const hidden = all.find(hides);
+  // Where the people of a share give the rest, only the domain is missing.
+  if (
+    hidden &&
+    (missing.length === 0 || (identitySwitchedOn(sql) && holdsLimited(graph, viewer, missing, now)))
+  )
+    throw new HiddenDomain(hidden.targetId as CardId);
   const needs = missing.map((need) => `${need.level} on ${targetLabel(graph, viewer, need, now)}`);
   const asksPage = verdict.missing.every(({ atPage }) => atPage !== undefined)
     ? refusalSentence({
@@ -6592,7 +6598,7 @@ function readAsk(
     intent: spec.intent,
     callerName: nameOf(shown, ask.caller),
     approverName: own?.approver ?? nameOf(shown, ask.approver),
-    requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
+    requestedDuration: durationFor(graph, ask, spec, caller.memberId, now),
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
     answer:

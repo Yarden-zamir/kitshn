@@ -163,7 +163,7 @@ import {
   previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
-import { type HostClaim, type HostClaimant, seenZones } from "./zones.ts";
+import { type HostClaim, type HostClaimant, NEW_DOMAIN, seenZones } from "./zones.ts";
 import {
   cannotAdd,
   domainNeed,
@@ -250,7 +250,6 @@ import { giveTogether, lender, lends, type DeployRequests, type May } from "./op
 import {
   AskPendingSignal,
   HiddenDomain,
-  NEW_DOMAIN,
   OpFailure,
   PAUSED_MESSAGE,
   canClosedPrTearDown,
