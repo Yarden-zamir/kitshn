@@ -98,7 +98,7 @@
               <p>Press Enter for <code>workers.dev</code> or enter an active Cloudflare domain like <code>example.com</code>. Enter your email and token. Check the account and addresses before confirming.</p>
               <details><summary>What changes in my account?</summary>
                 <p>The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/edge/public/install">installer</a> sets up the Worker, Access apps and an R2 bucket if enabled. It enables email codes and passkeys for the team and expires inactive seats after a month.</p>
-                <p>With a custom domain, keep <code>kitshn</code>, <code>pages</code> and <code>files</code> free. Run setup again with the same account to update your map. If the new version breaks something that worked, the previous one comes back.</p>
+                <p>With a custom domain, keep <code>kitshn</code>, <code>pages</code> and <code>files</code> free.</p>
               </details>
               <label class="tick done"><input type="checkbox" data-step="guided" /><span>I have my map address</span></label>
             </div>
@@ -153,9 +153,17 @@
       <section class="wrap" id="machine">
         <div class="install-head"><span class="label">Optional</span><h2>Add a machine</h2></div>
         <div class="card pad">
-          <p>For machine hosting, use a domain and allow outbound traffic on port 7844. Choose <strong>Machines → Add machine</strong>, pick a Room and check who inherits access.</p>
+          <p>For machine hosting, use a domain and allow outbound traffic on port 7844. Choose <strong>New → Add a machine</strong>, pick a Room and check who inherits access.</p>
           <p>Select <strong>Make join command</strong>. Run it on the machine as the user who should run remote commands. Keep the code private. It works once for an hour.</p>
           <p>Check for <strong>Online</strong> on the map. <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md">Machine setup and troubleshooting</a></p>
+        </div>
+      </section>
+      <section class="wrap" id="update">
+        <div class="install-head"><h2>Update</h2></div>
+        <div class="card pad">
+          <p>On your map, <strong>Settings → This installation</strong> says whether you have the newest version. Read <a href="https://github.com/Yarden-zamir/kitshn/blob/main/CHANGELOG.md">what changed</a> first. It names what you have to do.</p>
+          <p>Then run the setup command above again, with the same domain and owner email. It asks for an API token, as the first time. Your map, your access and your pages stay.</p>
+          <p>If the new version breaks something that worked, the previous one comes back by itself. When that is not possible, setup says so before it installs the new version. Your machines update themselves.</p>
         </div>
       </section>
       <section class="wrap" id="more">
