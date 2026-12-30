@@ -6017,6 +6017,152 @@ describe("a look into the data of a Site", () => {
     expect(await rows(f, "open")).toMatchObject(asks);
   });
 
+  describe("a row whose rule wants more than the call itself", () => {
+    const SOME = `r${"0".repeat(32)}`;
+    const CONTROL_ALONE = { id: "plain", level: "control", ops: null } as const;
+    const change = (f: Fixture, more: object, who = "bot") =>
+      f.op(who, "site.rows_mutate", { cardId, collection: "own", action: "delete", id: "own", ...more });
+    const revision = async (f: Fixture, collection = "own") =>
+      (await rows(f, collection, "owner")).data.rows[0].revision as string;
+    const left = (f: Fixture, collection = "own") => count(f, collection, "owner");
+    const changes = {
+      delete: { action: "delete" },
+      patch: { action: "patch", patch: { text: "new" } },
+    } as const;
+
+    for (const use of ["needs the approvals too", "alone"] as const)
+      for (const [action, input] of Object.entries(changes))
+        scenario(`asks for control to ${action} it, and use ${use}`, async (f) => {
+          await withData(f);
+          if (use === "alone") f.grant("garden", "bot", { id: "plain", level: "use" });
+          f.changed();
+          const call = { ...input, ifVersion: await revision(f) };
+          const asked = await change(f, call);
+          expect(asked).toMatchObject(asks);
+          const page = JSON.stringify((await f.view("jo", asked.askId!))!.decision);
+          expect(page).toContain("own");
+          expect(page).not.toContain("of the owner");
+          await f.approve("owner", asked.askId);
+          expect(await change(f, call)).toMatchObject({ askId: asked.askId });
+          await f.approve("jo", asked.askId);
+          expect(await change(f, call)).toMatchObject({ ok: true });
+          expect(await left(f)).toBe(action === "delete" ? 0 : 1);
+          expect(f.requests()).toEqual(["consumed"]);
+        });
+
+    scenario("answers the same for a row that is not there", async (f) => {
+      await withData(f);
+      const seen = async (id: string) => {
+        const asked = await change(f, { id, ifVersion: SOME });
+        expect(asked).toMatchObject(asks);
+        const { decision, text } = (await f.view("jo", asked.askId!))!;
+        return JSON.stringify([Object.keys(asked), decision, text]).replaceAll(`"${id}"`, "ID");
+      };
+      const [there, missing] = [await seen("own"), await seen("nil")];
+      expect(there.replace(/\bown\b|\bnil\b/g, "")).toBe(missing.replace(/\bown\b|\bnil\b/g, ""));
+      const plain = [await change(f, {}), await change(f, { id: "nil" }), await change(f, { ifVersion: 1 })];
+      expect(plain.map(({ askId, error }) => [askId, error?.code])).toEqual(
+        plain.map(() => [undefined, "invalid"]),
+      );
+      expect(new Set(plain.map(({ error }) => error!.message)).size).toBe(1);
+      expect(plain[0]!.error!.message).toContain("site.rows_list");
+    });
+
+    for (const [what, meanwhile, says] of [
+      ["changed", changes.patch, "The row changed"],
+      ["went", changes.delete, "No row own"],
+    ] as const)
+      scenario(`refuses the approved deletion of a row that ${what} meanwhile`, async (f) => {
+        await withData(f);
+        const call = { ifVersion: await revision(f) };
+        const asked = await change(f, call);
+        await both(f, asked.askId);
+        expect(await change(f, meanwhile, "owner")).toMatchObject({ ok: true });
+        const kept = await left(f);
+        const done = await change(f, call);
+        expect(done.askId).toBeUndefined();
+        expect(done.error?.message).toContain(says);
+        expect(await left(f)).toBe(kept);
+        expect(f.requests()).toHaveLength(1);
+      });
+
+    scenario("refuses use alone, and the author asks nobody", async (f) => {
+      await withData(f);
+      f.unshare();
+      f.grant("garden", "bot", { id: "plain", level: "use" });
+      f.changed();
+      const mine = { cardId, collection: "own", action: "create", id: "bots", data: { text: "by bot" } };
+      expect(await f.op("bot", "site.rows_mutate", mine)).toMatchObject({ ok: true });
+      for (const id of ["own", "nil"]) {
+        const { error, askId } = await change(f, { id, ifVersion: SOME });
+        expect([askId, error?.code]).toEqual([undefined, "refused"]);
+        expect(error!.message).toContain("does not let you delete this row");
+      }
+      f.share(TWO);
+      f.changed();
+      expect(await change(f, { ...changes.patch, id: "bots" })).toMatchObject({ ok: true });
+      expect(await change(f, { id: "bots" })).toMatchObject({ ok: true });
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario("asks nobody for what no approval can give", async (f) => {
+      await withData(f);
+      const closed = { rules: { read: "view", update: "none", delete: "author" } };
+      const active = { collections: { closed } };
+      expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+      for (const input of Object.values(changes)) {
+        const { error, askId } = await change(f, { ...input, collection: "closed", ifVersion: SOME });
+        expect([askId, error?.code]).toEqual([undefined, "refused"]);
+      }
+      // No share at all: only what the gate says.
+      expect((await change(f, { collection: "closed" }, "kim")).error?.message).not.toContain("rule of");
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario("runs for control alone as before, without a version", async (f) => {
+      await withData(f);
+      f.unshare();
+      f.grant("garden", "bot", CONTROL_ALONE);
+      f.changed();
+      expect(await change(f, {})).toMatchObject({ ok: true });
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario("wants control to add a row where the rule says so", async (f) => {
+      await withData(f);
+      const active = { collections: { own: { rules: { create: "control" } } } };
+      expect(await f.op("owner", "site.configure", { cardId, active })).toMatchObject({ ok: true });
+      f.grant("garden", "bot", { id: "plain", level: "use" });
+      f.changed();
+      const add = { action: "create", id: "added", data: { text: "by bot" } };
+      const asked = await change(f, add);
+      await both(f, asked.askId);
+      expect(await change(f, add)).toMatchObject({ ok: true });
+    });
+
+    scenario("holds for a Site on a machine", async (f) => {
+      await withData(f);
+      f.grant("garden", "bot", { id: "plain", level: "use" });
+      const own = { rules: { read: "author | control" } };
+      const capabilities = { workload: { driver: "site" }, data: { collections: { own } } };
+      putCard(f.sql, card("lan", { roomId: "garden", placeId: "box", capabilities }));
+      cardId = "lan";
+      f.changed();
+      const call = { ifVersion: SOME };
+      const asked = await change(f, call);
+      expect(asked).toMatchObject(asks);
+      expect(f.sites.inputs).toEqual([expect.objectContaining({ call: "getRow", args: ["own", "own"] })]);
+      await both(f, asked.askId);
+      expect(await change(f, call)).toMatchObject({ ok: true });
+      const { call: last, args } = f.sites.inputs.at(-1) as { call: string; args: unknown[] };
+      expect(last).toBe("writeRow");
+      expect(args[0]).toMatchObject({
+        guard: { caller: { level: "control" } },
+        ifMatch: { kind: "revision", revision: SOME },
+      });
+    });
+  });
+
   scenario("opens every entry for an hour, on one request, and says so", async (f) => {
     await withData(f);
     const asked = await rows(f, "secret");
