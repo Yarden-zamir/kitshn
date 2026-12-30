@@ -49,6 +49,17 @@ export const EXECUTION_ORIGINS = [
 ] as const;
 export type ExecutionOrigin = (typeof EXECUTION_ORIGINS)[number];
 
+/** The commit that a run builds, and what named it. */
+export interface Builds {
+  readonly sha: string;
+  readonly branch?: string;
+  readonly tag?: string;
+  readonly pr?: number;
+}
+/** `#1254 · 1ed3078`: the pull request, the tag or the branch, and the short commit. */
+export const buildsText = ({ sha, branch, tag, pr }: Builds): string =>
+  [pr === undefined ? (tag ?? branch) : `#${pr}`, sha.slice(0, 7)].filter(Boolean).join(" · ");
+
 /** Job ids are single-use. A new dispatch gets a new id, so a late report never owns a newer attempt. */
 export function jobExecution(job: {
   readonly id: string;

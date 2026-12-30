@@ -45,7 +45,7 @@ it("says why a build failed after exit 0, and shows no green end", async () => {
       onChanged={() => {}}
     />,
   );
-  const row = screen.getByRole("listitem", { name: "exec.run failed" });
+  const row = screen.getByRole("listitem", { name: /command failed$/ });
   expect(within(row).getByText("exit 0").className).toContain("coral");
   expect(within(row).getByText(why)).toBeTruthy();
   // The output ends with the reason too, not with a green EXIT 0.

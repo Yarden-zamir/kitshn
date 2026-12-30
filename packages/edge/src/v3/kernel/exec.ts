@@ -44,6 +44,7 @@ import {
   type ExecOpInput,
   type Graph,
   type JobId,
+  type Builds,
   type JobView,
   type Level,
   type MemberId,
@@ -93,6 +94,7 @@ import { RequirementSchema, requirementsText, type AskSpec } from "./asks.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf, connectedAgain } from "./same-computer.ts";
 import { checkView } from "./commit-checks.ts";
+import { jobBuilds } from "./job-builds.ts";
 import { checkUngated } from "./through-view.ts";
 import { decodeOr } from "./decode.ts";
 import { executionContext, neverStarted, runOfJob, type Broadcast } from "./events.ts";
@@ -306,7 +308,7 @@ const need = (cardId: CardId, level: Level, op: string): Requirement => ({
 });
 
 /** One `jobs` row as `jobs.list` and `jobs.get` answer it. Never the argv, the environment or the output. */
-export const jobView = (graph: Graph, job: store.Job): JobView & { execution: Execution } =>
+export const jobView = (graph: Graph, job: store.Job, builds?: Builds): JobView & { execution: Execution } =>
   ({
     jobId: job.id,
     execution: jobExecution(job),
@@ -322,6 +324,7 @@ export const jobView = (graph: Graph, job: store.Job): JobView & { execution: Ex
     createdAt: job.createdAt,
     endedAt: job.endedAt ?? null,
     deploy: deployOf(job.progress),
+    ...(builds && { builds }),
   }) as JobView & { execution: Execution };
 
 /** The release record that a deploy, rollback or restart Job keeps in `progress.deploy`, or null. */
@@ -1138,7 +1141,10 @@ function planOf(
         check: () => {},
         write: () => {},
         finish: async () => {
-          const shown = shownGraph(loadGraph(sql), caller.memberId, Date.now());
+          const map = loadGraph(sql);
+          const at = Date.now();
+          const shown = shownGraph(map, caller.memberId, at);
+          const buildsOf = jobBuilds(map, caller.memberId, at);
           if (jobId === null) {
             const ids = sql
               .exec<{ id: string }>(
@@ -1150,14 +1156,14 @@ function planOf(
             return {
               jobs: ids.flatMap(({ id }) => {
                 const job = store.getJob(sql, id);
-                return job === null ? [] : [jobView(shown, job)];
+                return job === null ? [] : [jobView(shown, job, buildsOf(job).builds)];
               }),
             };
           }
           const job = store.getJob(sql, jobId);
           if (job === null || job.cardId !== card.id)
             throw new OpFailure("not-found", `Card ${card.id} has no Job ${jobId}.`);
-          return jobView(shown, job);
+          return jobView(shown, job, buildsOf(job).builds);
         },
       };
     }

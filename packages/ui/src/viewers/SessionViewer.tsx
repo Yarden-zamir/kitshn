@@ -1,7 +1,15 @@
 // The viewer of a stream: the live logs of a card and the output of a Job, over a Session (docs/v3/architecture.md
 // section 3). stdout and stderr keep their order and show apart, by a channel mark and a filter. The end shows as
 // text: the exit code of the Job, or why its Session closed. No spinner, no pulse.
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type ReactNode,
+} from "react";
 import { useHold } from "../lib/reload.ts";
 import {
   endWhenHidden,
@@ -11,6 +19,7 @@ import {
   type StreamSource,
 } from "../lib/stream.ts";
 import { Button } from "../primitives/Button.tsx";
+import { CopyButton } from "../primitives/CopyButton.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
@@ -81,6 +90,17 @@ export const MAX_LINES = 5000;
 const BOTTOM_SLACK = 24;
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour12: false });
+
+/** A copy of several lines holds only what the program wrote, one line for each, so it fits into a chat or a terminal. */
+function copyLines(event: ClipboardEvent) {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return;
+  const lines = selection.getRangeAt(0).cloneContents().querySelectorAll(".stream-line:not(.note)");
+  if (lines.length === 0) return;
+  const text = [...lines].map((line) => line.querySelector(".stream-text")?.textContent ?? "");
+  event.clipboardData.setData("text/plain", text.join("\n"));
+  event.preventDefault();
+}
 
 function marked(text: string, needle: string): ReactNode {
   if (needle === "") return text;
@@ -186,6 +206,8 @@ export function SessionViewer({
       (filter === "all" || line.channel === filter) &&
       (needle === "" || line.text.toLowerCase().includes(needle)),
   );
+  /** What the program wrote, without the notes of kitshn. */
+  const written = shown.flatMap((line) => (line.channel === "note" ? [] : [line.text]));
   const errors = lines.filter((line) => line.channel === "stderr").length;
   const tag = stateTag(state);
   const again =
@@ -219,6 +241,13 @@ export function SessionViewer({
           {shown.length === lines.length ? lines.length : `${shown.length} of ${lines.length}`} lines
           {errors > 0 && ` · ${errors} err`}
         </span>
+        {written.length > 0 && (
+          <CopyButton
+            text={written.join("\n")}
+            label={`Copy ${shown.length === lines.length ? "all" : "these"} lines of ${label}`}
+            idle={shown.length === lines.length ? "Copy all" : "Copy these"}
+          />
+        )}
         {again !== null && (
           <Button size="sm" onClick={() => setRun((each) => each + 1)}>
             {again}
@@ -260,6 +289,7 @@ export function SessionViewer({
         className="stream-lines mono"
         role="log"
         tabIndex={0}
+        onCopy={copyLines}
         onScroll={(event) => {
           const element = event.currentTarget;
           const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_SLACK;
@@ -273,9 +303,9 @@ export function SessionViewer({
         ) : (
           shown.map((line, index) => (
             <div key={`${line.at}-${index}`} className={cx("stream-line", line.channel)}>
-              <span className="stream-at">{clock(line.at)}</span>
+              {line.at !== null && <span className="stream-at">{clock(line.at)}</span>}
               <span className="stream-mark">{MARK[line.channel]}</span>
-              <span>{marked(line.text, needle)}</span>
+              <span className="stream-text">{marked(line.text, needle)}</span>
             </div>
           ))
         )}

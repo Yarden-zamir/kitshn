@@ -200,6 +200,15 @@ const JobView = Schema.Struct({
   endedAt: Schema.NullOr(Time),
   /** A deploy, rollback or restart of a Compose app: the release that it left running. */
   deploy: Schema.optionalKey(Schema.NullOr(DeployMetaSchema)),
+  /** The run of an event that builds a commit. Missing for a viewer who may not see the commits of the app. */
+  builds: Schema.optionalKey(
+    Schema.Struct({
+      sha: Schema.String,
+      branch: Schema.optionalKey(Schema.String),
+      tag: Schema.optionalKey(Schema.String),
+      pr: Schema.optionalKey(Schema.Int),
+    }),
+  ),
 });
 
 const Offset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));

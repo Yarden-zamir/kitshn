@@ -45,6 +45,7 @@ describe("the log of a run of an event", () => {
   type Page = readonly [out: string, at: number, done: boolean] | { code: string; message: string } | Error;
   function follow(pages: Page[], states: (JobView | { code: string; message: string })[]) {
     const seen: string[] = [];
+    const times: (number | null)[] = [];
     const waits: (number | undefined)[] = [];
     const get = vi.fn(async () => {
       const state = states.shift() ?? job({ state: "succeeded", exitCode: 0 });
@@ -67,7 +68,10 @@ describe("the log of a run of an event", () => {
       async (ms) => void waits.push(ms),
     )({
       onLive: () => seen.push("live"),
-      onLine: ({ text }) => seen.push(text),
+      onLine: ({ at, text }) => {
+        seen.push(text);
+        times.push(at);
+      },
       onEnd: (end) => {
         seen.push(end.kind === "exit" ? `exit ${end.code}` : `${end.kind} ${"text" in end ? end.text : ""}`);
         resolve();
@@ -75,6 +79,7 @@ describe("the log of a run of an event", () => {
     });
     return promise.then(() => ({
       seen: seen.filter((each, at) => each !== "live" || at === 0),
+      times,
       get,
       output,
       waits,
@@ -97,6 +102,11 @@ describe("the log of a run of an event", () => {
       [job(), job({ state: "failed", exitCode: 3 })],
     );
     expect(seen).toEqual(["live", "one", "two", "exit 3"]);
+  });
+
+  it("gives no line a time, because the machine keeps none", async () => {
+    const { times } = await follow([["one\ntwo\n", 8, true]], [job({ state: "succeeded", exitCode: 0 })]);
+    expect(times).toEqual([null, null]);
   });
 
   it("ends when the machine lost the run and never says that the log is complete", async () => {

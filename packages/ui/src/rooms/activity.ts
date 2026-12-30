@@ -1,7 +1,8 @@
 // What runs on a card right now: kernel jobs from `job.updated` (deploy, backup, exec) and the uploads of this tab.
 // A card shows it as a text badge with a status color, never as an animation.
-import { ACTIVE_JOB_STATES, type CardId, type ViewActivity } from "@kitshn/core/client";
+import { ACTIVE_JOB_STATES, type CardId, type JobKind, type ViewActivity } from "@kitshn/core/client";
 import type { TagTone } from "../primitives/Tag.tsx";
+import { jobWord } from "./jobs.ts";
 import type { LiveEvent } from "./source.ts";
 
 /** The job states that still run. An upload of this tab uses `running` too. */
@@ -37,7 +38,9 @@ export function activityTone(activity: Pick<Activity, "state">): TagTone {
 
 /** `DEPLOY · RUNNING`: the badge text. */
 export const activityLabel = (activity: Activity) =>
-  [activity.kind, activity.state].filter((part) => part !== null).join(" · ");
+  [activity.kind && jobWord({ kind: activity.kind as JobKind }), activity.state]
+    .filter((part) => part !== null)
+    .join(" · ");
 
 /** The newest activity of each card. */
 export function byCard(activities: Iterable<Activity>): ReadonlyMap<CardId, Activity> {

@@ -15,7 +15,7 @@ import {
   scriptLines,
   secretValuesOf,
 } from "@kitshn/core";
-import type { OpError, SessionGrant } from "@kitshn/core/client";
+import { buildsText, type Builds, type OpError, type SessionGrant } from "@kitshn/core/client";
 import {
   EVERYONE_MEMBER_ID,
   PLACE_EDGE_ID,
@@ -1981,6 +1981,7 @@ export async function jobs(
         io.out(
           [
             safeText(text(job["summary"])),
+            isRecord(job["builds"]) ? safeText(buildsText(job["builds"] as unknown as Builds)) : "",
             text(job["kind"]),
             `${text(job["state"])}${end}`,
             machine === undefined ? "" : `on ${safeText(machine.name || machine.placeId)}`,

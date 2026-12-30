@@ -27,7 +27,7 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
 ## What runs
 
 - **A command** runs in the daemon user’s home folder, or for a GitHub event [in a checkout of its commit](commit-builds.md). On Unix, `sh -c` expands `~`. Windows uses `cmd.exe`. The event is in `$KITSHN_EVENT_JSON`, with `$KITSHN_DELIVERY_ID`, `$KITSHN_ATTEMPT` and `$KITSHN_CHECKPOINT`.
-  - **Each run is a Job** of the card that the event is about, with the name of the subscription. Read its log on the map or with `kitshn jobs logs`. The keys of `secrets` show as `[secret]`. **Stop** ends the run, and no other machine starts it again.
+  - **Each run is a Job** of the card that the event is about, with the name of the subscription. The run of a commit also names the pull request, the tag or the branch, and the short commit, if you may see the commits of the app: its card has a link to the repository, or you control it or see a card of the repository. Read its log on the map or with `kitshn jobs logs`. The map shows no times for these lines, because the machine keeps none. **Copy all** copies only what the program wrote. The keys of `secrets` show as `[secret]`. **Stop** ends the run, and no other machine starts it again.
   - Exit 0 is done. **Exit 75 means "not on this machine"**, for example on battery: the next machine of `runOn` gets it. After any other exit, kitshn runs it again later.
   - A Mac does not fall asleep by itself during a run, and an update of kitshn on the machine waits for its end.
 - **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. A GitHub event [builds the commit](commit-builds.md#write-the-build-as-a-function) instead.

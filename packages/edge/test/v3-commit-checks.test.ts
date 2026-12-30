@@ -1,12 +1,14 @@
 // What a commit shows on GitHub for a run of kitshn, and the run on GitHub Actions that takes its place
 // (events/commit-check, events/fallback). The real calls of `github-app.ts` go to a stand-in for GitHub.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import type { CardId, Printed } from "@kitshn/core";
+import type { CardId, MemberId, Printed } from "@kitshn/core";
 import { decodeJwt, exportPKCS8, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMeta, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { NEWER_CHECK } from "../src/v3/kernel/commit-checks.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { history } from "../src/v3/kernel/history.ts";
 import { BUSY_MACHINES } from "../src/v3/kernel/run-waits.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import type { UsageMeter } from "../src/v3/kernel/usage.ts";
@@ -427,6 +429,61 @@ describe("the check of a commit", () => {
     await tag(object);
     await complete(object, (await claim(object))!, end);
     expect(github.said.at(-1)).toBe(says);
+  });
+
+  it("names its commit in the Job, but only to somebody who may see the commits of the app", async () => {
+    const object = await seed();
+    await push(object, "main");
+    await tag(object);
+    await claim(object);
+    const viewer = (targetId: string, who = "bob") =>
+      inDb(object, (sql) =>
+        putWire(sql, wire(`see-${targetId}`, { who, targetKind: "card", targetId, level: "view" })),
+      );
+    await viewer("shop");
+    const seen = async (who: object) => {
+      const { data } = await op(object, who, "jobs.list", { cardId: "shop" });
+      const [job] = data!["jobs"] as { jobId: string; summary: string; builds?: object }[];
+      const one = await op(object, who, "jobs.get", { cardId: "shop", jobId: job!.jobId });
+      expect(one.data).toEqual(job);
+      expect(job!.summary).toBe("release");
+      const past = await inDb(object, (sql) => {
+        const graph = loadGraph(sql);
+        const viewer = (who === ana ? "ana" : "bob") as MemberId;
+        const reader = { viewer, all: who === ana, cards: new Set(["shop"]) } as never;
+        const page = history(new Request("https://kit.example.com/api/history"), {
+          sql,
+          graph,
+          viewer,
+          now: Date.now(),
+          includeChanges: false,
+          reader,
+          shown: graph,
+        });
+        return page.json() as Promise<{ items: { kind: string; job: { builds?: object } }[] }>;
+      });
+      const [item] = past.items.filter(({ kind }) => kind === "job");
+      expect(item!.job.builds).toEqual(job!.builds);
+      // Only `builds` says it, so nobody finds the commit in another part.
+      expect(JSON.stringify(past).includes(SHA)).toBe(job!.builds !== undefined);
+      expect(JSON.stringify(past)).not.toContain("777");
+      return job!.builds;
+    };
+    const builds = { sha: SHA, tag: "v1" };
+    // The card has a link to the repository, so its viewers see the commits.
+    expect([await seen(ana), await seen(bob)]).toEqual([builds, builds]);
+    await inDb(object, (sql) => putCard(sql, card("shop", { roomId: "team" })));
+    expect([await seen(ana), await seen(bob)]).toEqual([builds, undefined]);
+    // Whoever sees a card of the repository sees them there anyway.
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("code", { roomId: "team", capabilities: { repo: { repo: "acme/shop", repoId: "777" } } }),
+      ),
+    );
+    expect(await seen(bob)).toBeUndefined();
+    await viewer("code");
+    expect(await seen(bob)).toEqual(builds);
   });
 
   it("says that the machine still gets the code, and why it gave the run back, also in the Job", async () => {
