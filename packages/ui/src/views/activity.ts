@@ -73,7 +73,7 @@ export const plainText = (parts: readonly Part[]) =>
   parts.map((part) => (typeof part === "string" ? part : "name" in part ? part.name : part.code)).join("");
 
 /** Changes whose summary already reads as a sentence with names (`parseChangeSummary`). */
-const SAID_BY_SUMMARY: ReadonlySet<string> = new Set([
+const SAID_BY_SUMMARY: ReadonlySet<string> = new Set<string>([
   "card.create",
   "card.delete",
   "card.move",

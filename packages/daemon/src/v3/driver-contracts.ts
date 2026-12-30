@@ -537,7 +537,7 @@ export function onHostOf(name: string, input: unknown): OnHost | "anything" | nu
 }
 
 /** Only the release coordinator can dispatch these calls. Keep them outside the public machine ops. */
-export const RELEASE_CALLS: ReadonlySet<string> = new Set([
+export const RELEASE_CALLS: ReadonlySet<string> = new Set<string>([
   "site.release_ready",
   "site.check_shapes",
   "site.data",
@@ -548,7 +548,7 @@ export const RELEASE_CALLS: ReadonlySet<string> = new Set([
 ]);
 
 /** Calls that change nothing on the machine, so kitshn may send one again when nobody answered it. */
-export const READ_CALLS: ReadonlySet<string> = new Set([
+export const READ_CALLS: ReadonlySet<string> = new Set<string>([
   ...Object.entries(machineOps).flatMap(([name, { after }]) => (after === READS ? [name] : [])),
   "site.release_ready",
   "compose.release_identity",

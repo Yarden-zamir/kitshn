@@ -39,6 +39,7 @@ import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/s
 import { decodeAsk, getJson } from "../lib/kernel.ts";
 import { decodeState, graphOf, isCardIssueList, type KernelState, type ScreenInfo } from "../lib/state.ts";
 import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
+// oxlint-disable-next-line no-restricted-imports -- This is the way of the store, which asks for the passkey.
 import { callOp, fetchWithAuthRedirect, opPath, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
@@ -99,7 +100,7 @@ export interface RoomsSnapshot {
   readonly admin: boolean;
   /** The Screens that this viewer can show, the one that a device starts with first (`lib/screens.ts`). */
   readonly screens?: readonly ScreenShown[];
-  /** The Screen that this page shows. Missing: none is there, so the tiles stay in this tab. */
+  /** The Screen that this page shows. Missing: none is there, so nothing keeps the tiles. */
   readonly screen?: ScreenShown | undefined;
   /** What each view may do (`access/view`), by its Member. */
   readonly views?: KernelState["views"] | undefined;
@@ -386,6 +387,7 @@ async function myAskViews(): Promise<readonly AskView[]> {
 }
 
 export const httpRoomsSource: RoomsSource = {
+  // oxlint-disable-next-line no-restricted-globals -- It only looks whether the way to a machine is open.
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
   release: callPluginOp,
   operate: callPluginOp,
@@ -413,7 +415,8 @@ export const httpRoomsSource: RoomsSource = {
       // As an operation: where a share needs the passkey, the same write goes once more behind its login.
       const response = passkey
         ? await fetchWithAuthRedirect(opPath("layout", true), init, true, true)
-        : await fetch("/api/layout", { ...init, credentials: "same-origin" });
+        : // oxlint-disable-next-line no-restricted-globals -- The map saves the places by itself, without a dialog.
+          await fetch("/api/layout", { ...init, credentials: "same-origin" });
       if (response.ok) return null;
       const answer: unknown = await response.json().catch(() => null);
       return {

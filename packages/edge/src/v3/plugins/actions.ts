@@ -189,9 +189,14 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
           find: () => Promise.resolve({}),
           runsLater(input, memberId) {
             try {
-              const graph = config.graph();
-              const card = graph.cards.get(input.cardId)!;
-              return laterNeeds(graph, card, changedActions(graph, card, input, memberId), memberId);
+              const card = config.graph().cards.get(input.cardId);
+              if (card === undefined) return [];
+              return laterNeeds(
+                config.graph(),
+                card,
+                changedActions(config.graph(), card, input, memberId),
+                memberId,
+              );
             } catch {
               // The call itself says why it cannot work, to whoever may know.
               return [];

@@ -1,5 +1,6 @@
 // The unified History feed (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`): the answer types and
 // the category rules. Pure and free of `effect`, so the Worker filters with the same rules that the UI shows.
+import type { BuiltinName } from "./builtin-client.ts";
 import type {
   AskDuration,
   OpOutput,
@@ -31,7 +32,7 @@ export const DEPLOY_CHANGE_OP = "release.deploy";
  * Ask ops that ship or remove an app; every other Ask op is an execution unless it is a kernel op of the map. Known
  * limit: a new deploy op of a plugin lands in executions until it joins this list.
  */
-const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
+const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set<BuiltinName | "compose.deploy">([
   DEPLOY_CHANGE_OP,
   "deploy.start",
   "compose.deploy",
@@ -46,7 +47,7 @@ const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
  * Change ops that change who reaches what. Every other change (cards, Rooms, Undo) is a change of the map, so
  * a new kernel op lands in `map` until it joins this list.
  */
-const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
+const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set<string>([
   "wire.set",
   "wire.share",
   "wire.delete",
