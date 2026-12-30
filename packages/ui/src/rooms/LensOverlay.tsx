@@ -1,8 +1,9 @@
 // The world-space layer of a lens (lenses.ts): its edges, the pills of the focused edges, and the env tags of app
 // tiles. It sits inside `.world`, so pan and zoom move it on the compositor with no render. It never takes a pointer.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useState } from "react";
 import { cx } from "../primitives/cx.ts";
+import { CardLevels, type CardLevel } from "./card-level.ts";
 import { cardFace } from "./face.ts";
 import type { Box } from "./grid.ts";
 import {
@@ -87,13 +88,22 @@ interface EnvTag {
   readonly titles: readonly string[];
 }
 
-/** One env tag per anchor: the apps of one closed Folder share its tile, so their keys add up on one tag there. */
-function envTagsOf(resolved: ResolvedLens, anchors: ReadonlyMap<EdgeEnd, Anchor>, graph: Graph): EnvTag[] {
+/**
+ * One env tag per anchor: the apps of one closed Folder share its tile, so their keys add up on one tag there. A card with a
+ * "!" gets none, because the "!" says it already.
+ */
+function envTagsOf(
+  resolved: ResolvedLens,
+  anchors: ReadonlyMap<EdgeEnd, Anchor>,
+  graph: Graph,
+  levels: ReadonlyMap<CardId, CardLevel>,
+): EnvTag[] {
   const tags = new Map<string, EnvTag>();
   for (const [appId, count] of resolved.envTags) {
     const anchor = anchors.get(cardEnd(appId));
     const card = graph.cards.get(appId);
     if (anchor === undefined || card === undefined) continue;
+    if (!onFolder(anchor) && levels.get(appId)?.advice) continue;
     const seen = tags.get(anchor.key);
     tags.set(anchor.key, {
       key: anchor.key,
@@ -105,6 +115,7 @@ function envTagsOf(resolved: ResolvedLens, anchors: ReadonlyMap<EdgeEnd, Anchor>
   return [...tags.values()];
 }
 
+const onFolder = ({ key }: Pick<Anchor, "key">) => key.startsWith("folder:");
 const envLabel = ({ titles, count }: EnvTag) =>
   titles.length === 1
     ? `${titles[0]}: ${count} env ${count === 1 ? "key blocks" : "keys block"} the next deploy`
@@ -138,7 +149,7 @@ export function LensOverlay({ prepared, resolved, anchors, graph }: LensOverlayP
   }, [baseGeometry, resolved.edges, anchors]);
   const clipId = useId();
   const face = useMemo(() => offFaces(anchors), [anchors]);
-  const tags = envTagsOf(resolved, anchors, graph);
+  const tags = envTagsOf(resolved, anchors, graph, useContext(CardLevels));
   return (
     <>
       {drawn.length > 0 && (
@@ -177,7 +188,7 @@ export function LensOverlay({ prepared, resolved, anchors, graph }: LensOverlayP
       {tags.map((tag) => (
         <span
           key={`env ${tag.key}`}
-          className={cx("lens-env-tag tag warning", tag.key.startsWith("folder:") && "on-folder")}
+          className={cx("lens-env-tag tag warning", onFolder(tag) && "on-folder")}
           style={{ left: tag.box.x + tag.box.width - 8, top: tag.box.y - 8 }}
           role="note"
           aria-label={envLabel(tag)}
