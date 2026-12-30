@@ -297,7 +297,13 @@ describe("all dialogs", () => {
 
   it("send every change through a place that tells them", () => {
     // Who asks the network by itself. A new file here has to tell the dialog of its changes (`dialogSends`).
-    const reads = ["lib/kernel.ts", "lib/plugin-op.ts", "lib/reload.ts", "lib/ws.ts"];
+    const reads = [
+      "lib/kernel.ts",
+      "lib/plugin-op.ts",
+      "lib/reload.ts",
+      "lib/ws.ts",
+      "map-views/view-images.ts",
+    ];
     const noDialog = [
       // The approval page and the Inbox, which show their own steps.
       "ask/identity.ts",

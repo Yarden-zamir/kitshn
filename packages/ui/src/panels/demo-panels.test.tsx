@@ -452,6 +452,8 @@ describe("Settings", () => {
     );
     const stored = {
       roomsView: null,
+      cardViews: [],
+      wantedViews: [],
       knowsViews: false,
       favicons: false,
       livePreviews: true,
