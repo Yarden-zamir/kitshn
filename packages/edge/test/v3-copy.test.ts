@@ -23,6 +23,7 @@ import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
 import { fillInstallation, LEAK, OLD, rights, SECRET, tablesOf } from "./installation.ts";
 import { writeLater } from "./later.ts";
+import installer from "../public/install?raw";
 import type { V3Db } from "./v3-db-worker.ts";
 
 /** A copy of the whole installation (kernel/copy.ts), in real SQLite Durable Objects. */
@@ -443,6 +444,10 @@ declare global {
 const stored = import.meta.glob<string>("./copies/*.txt", { query: "?raw", import: "default", eager: true });
 
 describe("a stored copy", () => {
+  it("has a form that the installer takes too, and no later one", () => {
+    expect(installer).toContain(`.form <= ${COPY_FORM}'`);
+  });
+
   it.each(Object.keys(stored))("still comes back: %s", (file) =>
     inEmpty(async (storage) => {
       const bytes = new TextEncoder().encode(stored[file]);

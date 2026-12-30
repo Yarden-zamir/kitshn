@@ -253,7 +253,7 @@ if [ "${KITSHN_IMPORT:-none}" != none ]; then
   copy=$(jq -ce 'select(type == "object" and (.form | type == "number") and (.schema | type == "number") and
     (.account | type == "string") and (.at | type == "string")) | {form, schema, account, at, address, seal}' "$KITSHN_IMPORT" 2>/dev/null) ||
     die "$KITSHN_IMPORT is no whole copy of a kitshn. Use the file as kitshn wrote it."
-  printf '%s' "$copy" | jq -e '.form <= 1' >/dev/null ||
+  printf '%s' "$copy" | jq -e '.form <= 2' >/dev/null ||
     die "$KITSHN_IMPORT comes from a newer kitshn. Get the newest installer and run it again."
   printf '%s' "$copy" | jq -e '.schema >= 19' >/dev/null ||
     too_old "$KITSHN_IMPORT is a copy from before 18 December 2026" " without KITSHN_IMPORT" "$@"
