@@ -9,6 +9,7 @@ import {
   STORED_OPS,
   USAGE_TICK_MS,
   UsageMeter,
+  type RowsLine,
   addSample,
   alertMessage,
   alertUrgency,
@@ -151,6 +152,42 @@ describe("UsageMeter", () => {
     expect(Math.abs(row("deploy").rowsWritten / 45_000 - 1)).toBeLessThan(0.4);
     // Less than two rows for each of the 96 ticks of a day, on a day that reaches both limits.
     expect(writes).toBeLessThan(190);
+  });
+
+  it("tells the logs which cause and which statements read the rows, and the lines add up to all of them", () => {
+    let turn = 0;
+    // Each tenth of the chance once.
+    const random = vi.spyOn(Math, "random").mockImplementation(() => (turn++ % 10) / 10 + 0.05);
+    const lines: RowsLine[] = [];
+    const request = (op: string, ...reads: [string, number][]) => {
+      const meter = new UsageMeter();
+      meter.log = (line) => lines.push(line);
+      meter.run(op, null, () => {
+        for (const [sql, rows] of reads) {
+          sqlScope.getStore()!.cursors.push(fakeCursor(rows, 0));
+          sqlScope.getStore()!.statements!.push(sql);
+        }
+      });
+    };
+    for (let i = 0; i < 100; i++)
+      request("ask.read", ["SELECT a", 60], ["SELECT  b\n FROM c WHERE d=?", 30], ["SELECT a", 60]);
+    request("alarm", ["SELECT e", 4000]);
+    request("content");
+    random.mockRestore();
+    const total = (cause: string) =>
+      lines
+        .filter((line) => line.cause === cause)
+        .reduce((sum, line) => sum + line.rowsRead * line.stands, 0);
+    expect(total("visitor:ask.read") / 15_000).toBeCloseTo(1, 1);
+    expect(total("alarm:alarm")).toBe(4000);
+    expect(lines).toHaveLength(31);
+    expect(lines[0]).toMatchObject({
+      statements: 3,
+      most: [
+        { rowsRead: 120, times: 2, sql: "SELECT a" },
+        { rowsRead: 30, times: 1, sql: "SELECT b FROM c WHERE d=?" },
+      ],
+    });
   });
 
   it("counts a run that throws, and marks nothing for a quiet alarm", () => {

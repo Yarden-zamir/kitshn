@@ -562,7 +562,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
               : "/"
           }
         >
-          Map ↗
+          Open the map
         </a>
       </header>
       {ask.deploy !== null && deployOf
