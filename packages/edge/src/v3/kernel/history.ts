@@ -67,7 +67,7 @@ import {
   type StoredChange,
 } from "./changes.ts";
 import { cardTitle, nameOf, reviewGraph, toCard, toMember, toRoom, toWire } from "./graph.ts";
-import { jobBuilds } from "./job-builds.ts";
+import { jobsFor } from "./job-builds.ts";
 import { SHOWN_JOB, shownJobArgs, type JobReader } from "./job-view.ts";
 import { shownGraph, shownMembers, shownText } from "./shown-members.ts";
 import { error } from "./router.ts";
@@ -580,7 +580,7 @@ function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, 
       : "";
   const sees = (cardId: string) => reader.cards === null || reader.cards.has(cardId);
   // A machine also has the Jobs that ran on it, and those are many of all Jobs. Any other card has only its own.
-  const buildsOf = jobBuilds(context.graph, context.viewer, context.now);
+  const shownJob = jobsFor(context.graph, context.viewer, context.now);
   const { cardId } = scope;
   const card = cardId === null ? undefined : graph.cards.get(cardId as CardId);
   const own = card !== undefined && !isPlaceCard(card);
@@ -604,7 +604,7 @@ function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, 
         .toArray();
     },
     (row): HistoryJobItem | null => {
-      const job = store.job(row);
+      const job = shownJob(store.job(row));
       const callerName = context.named(job.caller);
       const exit =
         job.exitCode != null ? `exit ${job.exitCode}` : job.signal != null ? `signal ${job.signal}` : "";
@@ -618,7 +618,6 @@ function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, 
       if (!inScope(scope, job.caller, touches, `${job.kind} ${job.summary ?? ""} ${callerName}`)) return null;
       const card =
         job.cardId === null || !sees(job.cardId) ? undefined : graph.cards.get(job.cardId as CardId);
-      const { builds, progress } = buildsOf(job);
       return {
         kind: "job",
         key: `job:${job.id}`,
@@ -641,8 +640,8 @@ function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, 
           signal: job.signal ?? null,
           createdAt: job.createdAt,
           endedAt: job.endedAt ?? null,
-          progress,
-          ...(builds && { builds }),
+          progress: job.progress,
+          ...(job.builds && { builds: job.builds }),
         },
       };
     },

@@ -21,6 +21,7 @@ import { migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card as fixture } from "../src/v3/db/testkit.ts";
 import { checkView } from "../src/v3/kernel/commit-checks.ts";
+import { jobsFor } from "../src/v3/kernel/job-builds.ts";
 import { jobView } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import {
@@ -1798,7 +1799,9 @@ describe("a command as a Job", () => {
       const id = `${run.row.id}_1`;
       const job = { id, card_id: "app", place_id: MAC };
       expect(jobs(world)).toEqual([{ ...job, state: "running", exit_code: null, summary: "notify" }]);
-      expect(jobView(loadGraph(world.sql), store.getJob(world.sql, id)!)).toMatchObject({
+      const graph = loadGraph(world.sql);
+      const shown = jobsFor(graph, "ana" as MemberId, NOW)(store.getJob(world.sql, id)!);
+      expect(jobView(graph, shown)).toMatchObject({
         kind: "exec.run",
         caller: ANA,
         execution: { origin: "event", state: "running", log: "jobs.output" },

@@ -839,9 +839,14 @@ export function JobOutput({
   const place = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // Only the panel: `scrollIntoView` would move the whole map under it.
-    const panel = linked ? place.current?.closest(".panel-body") : null;
-    if (panel)
-      panel.scrollTop += place.current!.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+    const panel = place.current?.closest(".panel-body");
+    if (!panel) return;
+    const [box, view] = [place.current!, panel].map((each) => each.getBoundingClientRect()) as [
+      DOMRect,
+      DOMRect,
+    ];
+    // Whoever opens it wants to read it. On a phone, only its head would show below the Jobs.
+    if (linked || box.top < view.top || box.bottom > view.bottom) panel.scrollTop += box.top - view.top;
   }, [linked]);
   const [streams] = useState(() => {
     const streamOf = (opts: Parameters<JobsSource["attach"]>[3]): StreamSource =>

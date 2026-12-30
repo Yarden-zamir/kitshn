@@ -1,14 +1,12 @@
 // What a commit shows on GitHub for a run of kitshn, and the run on GitHub Actions that takes its place
 // (events/commit-check, events/fallback). The real calls of `github-app.ts` go to a stand-in for GitHub.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import type { CardId, MemberId, Printed } from "@kitshn/core";
+import type { CardId, Printed } from "@kitshn/core";
 import { decodeJwt, exportPKCS8, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMeta, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { NEWER_CHECK } from "../src/v3/kernel/commit-checks.ts";
-import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { history } from "../src/v3/kernel/history.ts";
 import { BUSY_MACHINES } from "../src/v3/kernel/run-waits.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import type { UsageMeter } from "../src/v3/kernel/usage.ts";
@@ -441,32 +439,38 @@ describe("the check of a commit", () => {
         putWire(sql, wire(`see-${targetId}`, { who, targetKind: "card", targetId, level: "view" })),
       );
     await viewer("shop");
+    /** Every read that gives a person a Job. */
     const seen = async (who: object) => {
-      const { data } = await op(object, who, "jobs.list", { cardId: "shop" });
-      const [job] = data!["jobs"] as { jobId: string; summary: string; builds?: object }[];
+      const list = await op(object, who, "jobs.list", { cardId: "shop" });
+      const [job] = list.data!["jobs"] as { jobId: string; summary: string; builds?: object }[];
+      expect(job!.summary).toBe("release");
       const one = await op(object, who, "jobs.get", { cardId: "shop", jobId: job!.jobId });
       expect(one.data).toEqual(job);
-      expect(job!.summary).toBe("release");
-      const past = await inDb(object, (sql) => {
-        const graph = loadGraph(sql);
-        const viewer = (who === ana ? "ana" : "bob") as MemberId;
-        const reader = { viewer, all: who === ana, cards: new Set(["shop"]) } as never;
-        const page = history(new Request("https://kit.example.com/api/history"), {
-          sql,
-          graph,
-          viewer,
-          now: Date.now(),
-          includeChanges: false,
-          reader,
-          shown: graph,
-        });
-        return page.json() as Promise<{ items: { kind: string; job: { builds?: object } }[] }>;
-      });
-      const [item] = past.items.filter(({ kind }) => kind === "job");
-      expect(item!.job.builds).toEqual(job!.builds);
-      // Only `builds` says it, so nobody finds the commit in another part.
-      expect(JSON.stringify(past).includes(SHA)).toBe(job!.builds !== undefined);
-      expect(JSON.stringify(past)).not.toContain("777");
+      const get = async (path: string) => {
+        const answer = await send(object, who, path);
+        expect(answer.status, path).toBe(200);
+        return (await answer.json()) as Record<string, unknown>;
+      };
+      const history = await get("/api/history");
+      const all = await get("/api/jobs");
+      const ofCard = await get("/api/jobs?cardId=shop");
+      const run = await get(`/api/jobs/run/${job!.jobId.replace(/_\d+$/, "")}`);
+      const health = await op(object, who, "diagnostics.read", { cardId: "shop", changes: false });
+      const jobsIn = (history["items"] as { kind: string; job: { builds?: object } }[]).filter(
+        ({ kind }) => kind === "job",
+      );
+      const rows = [all, ofCard].flatMap((each) => each["jobs"] as { builds?: object }[]);
+      expect([jobsIn.length, rows.length]).toEqual([1, 2]);
+      for (const each of [...jobsIn.map((item) => item.job), ...rows])
+        expect(each.builds).toEqual(job!.builds);
+      expect((health.data!["jobs"] as object[]).length).toBe(1);
+      const reads = { list, one, jobsIn, all, ofCard, run, jobs: health.data!["jobs"] };
+      for (const [name, read] of Object.entries(reads)) {
+        const text = JSON.stringify(read);
+        // Only `builds` says it, and nobody reads the ID of the repository in a Job.
+        if (job!.builds === undefined) expect(text, name).not.toMatch(new RegExp(`${SHA}|"v1"|builds`));
+        expect(text, name).not.toMatch(/repoId|"777"/);
+      }
       return job!.builds;
     };
     const builds = { sha: SHA, tag: "v1" };
