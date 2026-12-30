@@ -483,14 +483,18 @@ export const isPasskeyRefusal = (result: PluginOpResult) =>
 /** The small changes that verify in place, as a request in the Inbox. Any other opens the passkey page at the click. */
 const isVerified = (name: string) =>
   ["room.rename", "card.set_tags", "card.set_data", "card.stage_icon"].includes(name);
+/**
+ * Whether a call goes the way of combined approvals. That way does not look at a view, so the kernel refuses the call of
+ * one there. A view goes the ordinary way with everything, and opens the passkey page where its person needs one.
+ */
+const isIdentity = (name: string, { view }: CallOpOptions) =>
+  view === undefined &&
+  (["state.read", "state.access", "command.status"].includes(name) || isVerified(name)) &&
+  identityEnabled();
 
 /** The headers of a call: those of `init`, plus the intent when there is one. */
-function headersOf(
-  name: string,
-  init: RequestInit,
-  { intent, noAsk, repeats, view, yes }: CallOpOptions,
-  requestId: string,
-): Headers {
+function headersOf(name: string, init: RequestInit, opts: CallOpOptions, requestId: string): Headers {
+  const { intent, noAsk, repeats, view, yes } = opts;
   const headers = new Headers(init.headers);
   headers.set(REQUEST_HEADER, requestId);
   if (noAsk) headers.set(NO_ASK_HEADER, "1");
@@ -498,11 +502,7 @@ function headersOf(
   if (view !== undefined) headers.set(VIEW_HEADER, view);
   headers.set(PAGE_HEADER, PAGE_ID);
   if (yes !== undefined) headers.set(YES_HEADER, yes);
-  if (
-    (name === "state.read" || name === "state.access" || name === "command.status" || isVerified(name)) &&
-    identityEnabled()
-  )
-    headers.set("Kitshn-Identity", "1");
+  if (isIdentity(name, opts)) headers.set("Kitshn-Identity", "1");
   const text = intent?.trim() ?? "";
   if (text !== "") headers.set(INTENT_HEADER, encodeURIComponent(text));
   return headers;
@@ -552,7 +552,7 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
     ) {
       const headers = new Headers(init.headers);
       // The other changes find the request that they waited for by themselves.
-      if (isVerified(name)) headers.set("x-kitshn-request-parent", result.askId);
+      if (isVerified(name) && opts.view === undefined) headers.set("x-kitshn-request-parent", result.askId);
       const original = { ...init, headers };
       watch(result.askId, {
         op: name,
