@@ -112,9 +112,22 @@ A machine updates itself, but only while nothing is open there. Until then its c
 - A call from one machine to an app on another ends with `504` after about 20 seconds when that machine gives no answer through Cloudflare at all. An app that only takes its time is not cut.
 
 - **A backup or a restore stopped in the middle**, and the machine cannot read its note any more. kitshn does not guess: Health and your phone say what to look at and which file in the data folder of kitshn to delete then.
-- **The disk is nearly full** when less than 10 % is free. Health says so before a deploy fails for it, and takes it back once 15 % are free again. kitshn removes old build cache itself, but only where Docker runs without root in the account of kitshn. Elsewhere, look at `docker system df` on the machine.
+- **The disk is nearly full** when less than 10 % is free. Health says so before a deploy fails for it, and takes it back once 15 % are free again. `docker system df` on the machine says what Docker holds, and [Build cache](#limit-the-build-cache-of-docker) limits a part of it. Apps whose card is gone take space too: see [what a deleted card leaves](cards.md#delete-a-card).
 
 A short wait is no news. Health names an update after 24 hours and the one connection after an hour.
+
+## Limit the build cache of Docker
+
+Docker keeps the steps of each build, so the next one is faster. This cache grows with every build of an app. **Build cache** on the card of the machine says how many GB may stay. After each build, kitshn removes what was used longest ago and least often until the rest fits. What an image uses too stays and does not count.
+
+- **Default** means 10 GB where Docker runs without root in the account of kitshn. Everywhere else it means off, because others may build with the same Docker, and their cache would go too. The card says which one it is now. Choose a size to turn it on there.
+- **Cache that you make by hand goes too** if you build with the account of kitshn or with the same Docker.
+- **The card says** when the last clean-up was and how much went, or why there was none. The log of kitshn on the machine says why one failed.
+- **It is only a cache.** An app whose cache is gone builds slower once. If the apps that you build need more than the limit together, choose a larger one.
+- **It needs Buildx 0.18 and BuildKit 0.17 or later,** which come with Docker. With older ones, kitshn removes nothing, and the card says so.
+- **It covers the builder of Docker itself.** The cache of another builder that you made with `docker buildx create` stays.
+- **A change stops a clean-up that runs.** What it removed until then does not come back.
+- An agent calls `place.set_build_cache` with a number of GB, `off` or `default`. You need `control` of the machine.
 
 ## If setup stops
 

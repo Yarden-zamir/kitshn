@@ -265,6 +265,10 @@ export function nextSitePurge(sql: SqlStorage): number | null {
   return next === Infinity ? null : next;
 }
 
+/** The deleted Sites whose Undo window ended. */
+export const sitesToPurge = (sql: SqlStorage, now: number) =>
+  deletedSites(sql).filter((site) => purgeAt(sql, site) <= now);
+
 /** Claim before the first external delete. Partial deletion or a lost response can never reopen Undo. */
 export function claimSitePurge(sql: SqlStorage, cardId: string, now: number): boolean {
   const site = marker(sql, cardId);
