@@ -131,10 +131,11 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
 
   it("removes build cache until the size fits that the card says, and nothing that an image uses", async () => {
     // 63 MB each. Much more would keep the disk busy, and the tests that run beside this one wait for it.
+    // A layer right on an image can count as used by that image for good (moby/buildkit#7352), so one lies between.
     const names = ["one", "two", "three"].map((name) => `kitshn-test-cache:${name}`);
     for (const name of names)
       await sh(
-        `printf 'FROM ${IMAGE}\\nRUN ["/busybox", "dd", "if=/dev/zero", "of=/${name}", "bs=1M", "count=60"]\\n' | ` +
+        `printf 'FROM ${IMAGE}\\nRUN ["/busybox", "touch", "/between"]\\nRUN ["/busybox", "dd", "if=/dev/zero", "of=/${name}", "bs=1M", "count=60"]\\n' | ` +
           `docker build -q -t ${name} -`,
       );
     // Less than a card can say, on the same way to Docker.
