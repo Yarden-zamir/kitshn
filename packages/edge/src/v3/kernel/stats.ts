@@ -7,6 +7,7 @@
 import {
   CARD_ISSUE_MAX_PER_CARD,
   CardHealthSchema,
+  CARD_ISSUE_ADVICE_BYTES,
   CardIssueSchema,
   EVERYONE_MEMBER_ID,
   ISSUE_KIND_PATTERN,
@@ -334,7 +335,8 @@ const severityRank = (issue: CardIssue) => (issue.severity === "critical" ? 0 : 
 /**
  * The issues of a report in the form that the Worker stores: each one decodes, fits the card (`issueKindProblem`),
  * and `since` is never in the future; one per kind and slot; critical first;
- * at most `CARD_ISSUE_MAX_PER_CARD`. Fields that carry nothing are left out, so equal issues store equal bytes.
+ * at most `CARD_ISSUE_MAX_PER_CARD`. Advice above `CARD_ISSUE_ADVICE_BYTES` goes, that of the last issues first, and
+ * the issue stays. Fields that carry nothing are left out, so equal issues store equal bytes.
  */
 export function normalizeCardIssues(card: Card, raw: readonly unknown[], now: number): CardIssue[] {
   const seen = new Set<string>();
@@ -357,6 +359,15 @@ export function normalizeCardIssues(card: Card, raw: readonly unknown[], now: nu
       ...(issue.detail === undefined || issue.detail === null || issue.detail === ""
         ? {}
         : { detail: issue.detail }),
+      // What a machine reports about itself has the advice of kitshn.
+      ...(issue.advice && issue.kind.includes(".")
+        ? {
+            advice: {
+              steps: issue.advice.steps,
+              ...(issue.advice.command ? { command: issue.advice.command } : {}),
+            },
+          }
+        : {}),
     });
   }
   issues.sort(
@@ -365,8 +376,18 @@ export function normalizeCardIssues(card: Card, raw: readonly unknown[], now: nu
       a.kind.localeCompare(b.kind) ||
       (a.slotId ?? "").localeCompare(b.slotId ?? ""),
   );
-  return issues.slice(0, CARD_ISSUE_MAX_PER_CARD);
+  let left = CARD_ISSUE_ADVICE_BYTES;
+  return issues.slice(0, CARD_ISSUE_MAX_PER_CARD).map((issue) => {
+    if (!issue.advice) return issue;
+    const bytes = new TextEncoder().encode(JSON.stringify(issue.advice)).length;
+    if (bytes > left) return withoutAdvice(issue);
+    left -= bytes;
+    return issue;
+  });
 }
+
+/** The problem alone, for somebody who does not control the card. */
+export const withoutAdvice = ({ advice: _advice, ...issue }: CardIssue): CardIssue => issue;
 
 /** The cards of a place with an active issue, as stored. A broken row reads as none. */
 export function storedIssues(sql: SqlStorage, placeId: CardId): IssueMap {
@@ -474,12 +495,14 @@ export function syncCardIssues(
 
 /**
  * The active issues of the cards that a viewer sees, for `/api/state`. A row of a card that left its place, or went,
- * is skipped, and so is an issue that no longer fits the card: the next report of the place drops them.
+ * is skipped, and so is an issue that no longer fits the card: the next report of the place drops them. Only whoever
+ * `controls` a card gets the advice of a plugin for it.
  */
 export function cardIssuesOf(
   sql: SqlStorage,
   graph: Graph,
   cards: readonly Card[],
+  controls: (cardId: CardId) => boolean,
 ): Readonly<Record<string, readonly CardIssue[]>> {
   const result: Record<string, readonly CardIssue[]> = {};
   const byPlace = new Map<CardId, IssueMap>();
@@ -495,7 +518,9 @@ export function cardIssuesOf(
     const live = graph.cards.get(card.id);
     if (live === undefined || machinePlace(live) !== placeId) continue;
     const issues = stored[card.id]!.filter((issue) => issueKindProblem(live, issue.kind) === null);
-    if (issues.length > 0) result[card.id] = issues;
+    if (issues.length === 0) continue;
+    const advised = issues.some((issue) => issue.advice);
+    result[card.id] = advised && !controls(card.id) ? issues.map(withoutAdvice) : issues;
   }
   return result;
 }

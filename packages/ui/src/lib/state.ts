@@ -99,6 +99,12 @@ const records = (value: unknown, what: string): Record<string, unknown>[] => {
   return value;
 };
 
+const isIssueAdvice = (value: unknown) =>
+  isRecord(value) &&
+  Array.isArray(value.steps) &&
+  value.steps.every((step) => typeof step === "string") &&
+  (value.command === undefined || value.command === null || typeof value.command === "string");
+
 /** One `card-issue` row as the Worker sends it: a kind, a severity and a start. The Worker sanitized the detail. */
 const isCardIssue = (value: unknown) =>
   isRecord(value) &&
@@ -107,7 +113,8 @@ const isCardIssue = (value: unknown) =>
   typeof value.since === "number" &&
   (value.slotId === undefined || value.slotId === null || typeof value.slotId === "string") &&
   (value.expiresAt === undefined || value.expiresAt === null || typeof value.expiresAt === "number") &&
-  (value.detail === undefined || value.detail === null || typeof value.detail === "string");
+  (value.detail === undefined || value.detail === null || typeof value.detail === "string") &&
+  (value.advice === undefined || value.advice === null || isIssueAdvice(value.advice));
 
 /** The active issues of one card, as `/api/state` and a `card.issue` event carry them. */
 export const isCardIssueList = (value: unknown): boolean => Array.isArray(value) && value.every(isCardIssue);

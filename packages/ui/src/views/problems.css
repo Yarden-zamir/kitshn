@@ -47,6 +47,12 @@
     gap: 12px;
   }
 }
+.problem-text bdi {
+  font-weight: 700;
+}
+.problem-stranger {
+  color: var(--muted);
+}
 .problem-command {
   display: flex;
   gap: 8px;
@@ -58,6 +64,8 @@
     font-family: var(--mono);
     font-size: 0.82rem;
     overflow-wrap: anywhere;
+    /* Each space shows, because each one is copied. */
+    white-space: pre-wrap;
     user-select: all;
   }
   background: var(--raised);
