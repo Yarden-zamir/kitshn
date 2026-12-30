@@ -761,7 +761,9 @@ const FIRST_SCREEN: readonly Addition[] = [
   ...MADE_VIEWS.map(({ id, externalId, name }): Addition => {
     const { targetKind, targetId, level } = firstViewWire(id);
     return {
-      when: `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM members WHERE id='${id}')`,
+      // Two Members cannot stand for one view, and an update that fails here would stop kitshn.
+      when: `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM members
+        WHERE id='${id}' OR (verifier='view' AND external_id='${externalId}'))`,
       run: [
         `INSERT INTO members (id, kind, verifier, external_id, body)
           VALUES ('${id}', 'leaf', 'view', '${externalId}', '${JSON.stringify({ name })}')`,
