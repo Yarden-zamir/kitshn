@@ -35,7 +35,9 @@ export function looseRegistry(storage: DurableObjectStorage): Registry {
     prepare(name, input) {
       const { op } = ops.get(name) ?? registry.prepare(name, input);
       // The Worker takes the target of a machine operation from its level, like `onCard`.
-      const needs: readonly Need[] = (op.requires ?? onCard(op.level).requires)(input as never);
+      const needs: readonly Need[] = op.requires
+        ? op.requires(input as never)
+        : onCard(op.level).requires(input as never);
       return {
         name,
         op,
