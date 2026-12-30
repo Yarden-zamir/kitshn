@@ -26,6 +26,8 @@ export const LOCAL_ENV_FILE = ".env.local";
 
 /** As long as the daemon waits for the socket of a deploy (K-815). */
 const ANSWER_WAIT_MS = 180_000;
+/** npx downloads wrangler on the first run. If that fails, npx ends and so does the wait. */
+const WRANGLER_WAIT_MS = 15 * 60_000;
 /** How long a stopped program has after SIGTERM before SIGKILL. A second Ctrl-C skips the wait. */
 const STOP_WAIT_MS = 10_000;
 
@@ -383,7 +385,10 @@ async function workerModule(run: Run, io: TryIo, cf: CfApp): Promise<string> {
 }
 
 /** A site or a cf-app in `wrangler dev`, with local storage in the temporary folder and optional `.dev.vars`. */
-function startWrangler(run: Run, config: object, port: number, varsText = "") {
+function startWrangler(run: Run, io: TryIo, config: object, port: number, varsText = "") {
+  io.err(
+    "kitshn: starting wrangler. The first run downloads it, which can take some minutes. Pages wait for it.",
+  );
   const configFile = join(run.root, "wrangler.json");
   writeFileSync(configFile, JSON.stringify(config, null, 2));
   // wrangler reads `.dev.vars` next to its config.
@@ -411,13 +416,13 @@ function startWrangler(run: Run, config: object, port: number, varsText = "") {
   );
 }
 
-/** The first answer of the address, or null after ANSWER_WAIT_MS or once `gaveUp` settles. */
-async function firstAnswer(deps: TryDeps, address: string, gaveUp: Promise<unknown>) {
+/** The first answer of the address, or null after `waitMs` or once `gaveUp` settles. */
+async function firstAnswer(deps: TryDeps, address: string, gaveUp: Promise<unknown>, waitMs: number) {
   let over = false;
   void gaveUp.then(() => {
     over = true;
   });
-  const until = Date.now() + ANSWER_WAIT_MS;
+  const until = Date.now() + waitMs;
   while (!over && Date.now() < until) {
     try {
       const response = await deps.fetch(address, { redirect: "manual", signal: AbortSignal.timeout(5000) });
@@ -428,7 +433,7 @@ async function firstAnswer(deps: TryDeps, address: string, gaveUp: Promise<unkno
         contentType: response.headers.get("content-type") ?? "no content type",
       };
     } catch {
-      // Not up yet: the door closes the connection until the app opens its socket.
+      // Not up yet: the door of a Compose app closes the connection, and the front of a Site holds it.
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([gaveUp, new Promise((done) => (timer = setTimeout(done, 1000)))]);
       clearTimeout(timer);
@@ -576,6 +581,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
       const proc = cf
         ? startWrangler(
             child,
+            io,
             workerConfig(
               cf,
               main!,
@@ -587,7 +593,12 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
         : await startCompose(child, name, backend, port, env);
       track(name, proc);
       const origin = `http://127.0.0.1:${port}`;
-      const ready = await firstAnswer(deps, origin + "/", Promise.race([...exits, stopped]));
+      const ready = await firstAnswer(
+        deps,
+        origin + "/",
+        Promise.race([...exits, stopped]),
+        cf ? WRANGLER_WAIT_MS : ANSWER_WAIT_MS,
+      );
       if (interrupted()) return false;
       if (!ready) fail(`Local hook target ${name} did not start.`);
       for (const [hook, backendName] of siblings) {
@@ -658,11 +669,13 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
         : cf === undefined
           ? startWrangler(
               run,
+              io,
               siteConfig(insideRepo(options.dir, app.site!.output, "the site folder")),
               wranglerPort,
             )
           : startWrangler(
               run,
+              io,
               workerConfig(
                 cf,
                 await workerModule(run, io, cf),
@@ -676,7 +689,12 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     const address = `http://127.0.0.1:${port}/`;
     if (proc) track(key, proc);
     const exited = Promise.race(exits);
-    const answer = await firstAnswer(deps, address, Promise.race([exited, stopped]));
+    const answer = await firstAnswer(
+      deps,
+      address,
+      Promise.race([exited, stopped]),
+      upstream || field === "compose" ? ANSWER_WAIT_MS : WRANGLER_WAIT_MS,
+    );
     if (interrupted()) return false;
     if (answer === null) {
       if (!stopping.signal.aborted)
