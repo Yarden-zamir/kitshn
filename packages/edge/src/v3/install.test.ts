@@ -1720,7 +1720,6 @@ describe("the settings of the account that every application shares", { timeout:
   });
   it.each([
     ["required_aaguids", "2fc0579f-8113-47ea-b116-bb5a8db9202a"],
-    ["required_aaguids", null],
     ["amr_matching_session_duration", "12h"],
     ["amr_matching_enabled", false],
     ["a_field_of_tomorrow", { some: ["thing"] }],
@@ -1729,6 +1728,15 @@ describe("the settings of the account that every application shares", { timeout:
     expect(run({ ...settled, mfa_config }).puts).toEqual([]);
     const { puts } = run({ ...team, mfa_config: { [field]: value } });
     expect(puts).toEqual([{ ...settled, mfa_config }]);
+  });
+  it("writes nothing for an empty field or another order", () => {
+    const allowed_authenticators = ["totp", "security_key", "biometrics"];
+    const mfa_config = { ...own, allowed_authenticators, required_aaguids: null, amr_session_duration: "" };
+    expect(run({ ...settled, mfa_config }).puts).toEqual([]);
+  });
+  it("sends no empty field back, and fills an empty duration", () => {
+    const mfa_config = { required_aaguids: null, amr_session_duration: "", session_duration: "" };
+    expect(run({ ...team, mfa_config }).puts).toEqual([settled]);
   });
   it("keeps what an owner chose, and adds only what is missing", () => {
     const { puts, out } = run({
@@ -1745,7 +1753,7 @@ describe("the settings of the account that every application shares", { timeout:
         mfa_required_for_all_apps: true,
         user_seat_expiration_inactive_time: "1460h",
         mfa_config: {
-          allowed_authenticators: ["biometrics", "security_key", "totp"],
+          allowed_authenticators: ["totp", "biometrics", "security_key"],
           session_duration: "1h",
         },
       },

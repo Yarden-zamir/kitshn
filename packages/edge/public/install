@@ -1219,17 +1219,19 @@ LOGIN_IDS=$(printf '%s' "$IDPS" | jq -ce 'select(any(.[]; .type == "onetimepin")
 
 say "4. Passkeys (K-103) and seat expiration (K-111)"
 # The API refuses its own empty service_token_inactivity block in a PUT, so the script drops it. This block counts for the
-# whole account, and a PUT replaces it. So everything that is there stays, also a field that this script does not know.
-wanted=$(printf '%s' "$ORG" | jq -c --argjson mfa "$MFA" '
+# whole account, and a PUT replaces it. So everything that is there stays, also a field that this script does not know. An
+# empty field of the MFA block goes, because Cloudflare may refuse to take it back.
+filled='.mfa_config = ((.mfa_config // {}) | with_entries(select(.value != null and .value != "")))'
+wanted=$(printf '%s' "$ORG" | jq -c --argjson mfa "$MFA" "$filled"' |
   (if .service_token_inactivity.inactivity_threshold_days == null then del(.service_token_inactivity) else . end) + {
     user_seat_expiration_inactive_time: (.user_seat_expiration_inactive_time | if . == null or . == "" then "730h" else . end),
-    mfa_config: ((.mfa_config // {}) + {
-      allowed_authenticators: (((.mfa_config.allowed_authenticators // []) + $mfa.allowed_authenticators) | unique),
+    mfa_config: (.mfa_config + {
+      allowed_authenticators: ((.mfa_config.allowed_authenticators // []) as $have | $have + ($mfa.allowed_authenticators - $have)),
       session_duration: (.mfa_config.session_duration // $mfa.session_duration)
     })
   }')
 seats=$(printf '%s' "$ORG" | jq -r '.user_seat_expiration_inactive_time | if . == null or . == "" or . == "730h" then "1 month" else . + " (your own value stays)" end')
-if [ "$(printf '%s' "$ORG" | jq -S '{a: .user_seat_expiration_inactive_time, b: .mfa_config}')" = \
+if [ "$(printf '%s' "$ORG" | jq -S "$filled"' | {a: .user_seat_expiration_inactive_time, b: .mfa_config}')" = \
   "$(printf '%s' "$wanted" | jq -S '{a: .user_seat_expiration_inactive_time, b: .mfa_config}')" ]; then
   kept "passkeys and security keys allowed, seats without a login expire after $seats"
 else
