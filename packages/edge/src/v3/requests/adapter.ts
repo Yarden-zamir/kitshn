@@ -365,7 +365,10 @@ class Authority implements RequestAuthority {
   }
   commit(review: Review) {
     const valid = review.rows.map((row) => row.answer && this.valid(review, row, row.answer));
-    allow(!valid.includes("waits"), { reason: "provider-unreachable" });
+    const waits = review.rows.filter((_, at) => valid[at] === "waits");
+    // The verification of whoever asked is their own.
+    const own = waits.every(({ kind }) => kind === "verification");
+    allow(waits.length === 0, { reason: own ? "provider-unreachable" : "approval-waits" });
     steady(valid.every((each) => each === true));
     const ref = review.origin.reference;
     // Another path must never dispatch a command already reserved by this parent.
@@ -612,7 +615,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     answers.set(rule.memberId, actor.leaf as MemberId);
     const result = plan.evaluate(answers, proofs.verified);
     // The yes of somebody else waits for Cloudflare, so this one cannot be the last.
-    allow(!waits, { reason: "provider-unreachable" });
+    allow(!waits, { reason: "approval-waits" });
     return { proofs, ready: result.verdict !== "refuse" };
   }
   function binding(response: RequestResponse, requirement?: string) {

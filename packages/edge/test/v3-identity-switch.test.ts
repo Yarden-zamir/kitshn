@@ -1540,7 +1540,10 @@ describe("a yes that rests on a passkey, while Cloudflare does not answer", () =
   scenario("another approver can say yes once it answers", async (f) => {
     const { call, answer, state, back } = await approved(f, ["sam", "owner"]);
     expect(await state()).toBe("pending");
-    expect(await f.op("ask.answer", answer, { passkey: false })).toMatchObject({ ok: false });
+    const [row] = (await f.view("owner", answer.askId))!.rows.filter(({ nonce }) => nonce !== null);
+    const response = { requestId: answer.askId, rowId: row!.id, nonce: row!.nonce, action: "approve" };
+    const said = await (await f.identity("owner", "/api/identity/respond", { response })).text();
+    expect(said).toContain("An earlier approval waits, because kitshn can't reach Cloudflare");
     expect(await state()).toBe("pending");
     back();
     expect(await f.op("ask.answer", answer, { passkey: false })).toMatchObject({ ok: true });
