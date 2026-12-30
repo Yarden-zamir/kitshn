@@ -118,7 +118,7 @@ A short wait is no news. Health names an update after 24 hours and the one conne
 
 ## Limit the build cache of Docker
 
-Docker keeps the steps of each build, so the next one is faster. This cache grows with every build of an app. **Build cache** on the card of the machine says how many GB may stay. After each build, kitshn removes what was used longest ago until the rest fits.
+Docker keeps the steps of each build, so the next one is faster. This cache grows with every build of an app. **Build cache** on the card of the machine says how many GB may stay. After each build, kitshn removes what was used longest ago and least often until the rest fits. What an image uses too stays and does not count.
 
 - **The default is 10 GB** where Docker runs without root in the account of kitshn. Everywhere else it is **Off**, because the clean-up also removes the cache of other programs that build with this Docker. Choose a size to turn it on there.
 - **The card says** when the last clean-up was and how much went, or why there was none. The log of kitshn on the machine says why one failed.

@@ -57,7 +57,7 @@ export function buildCacheStatus(
           : "kitshn removes no build cache here."
         : said.old
           ? "This Docker is too old: a limit needs Buildx 0.18 and BuildKit 0.17 or later. Until then kitshn removes nothing."
-          : `After a build, what was used longest ago goes first.${shared ? " Cache of others who use this Docker goes too." : ""}`;
+          : `After a build, what was used longest ago and least often goes first.${shared ? " Cache of others who use this Docker goes too." : ""}`;
   return { value, note, last: lastText };
 }
 

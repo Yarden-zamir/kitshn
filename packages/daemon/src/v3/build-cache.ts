@@ -110,7 +110,7 @@ export class BuildCacheKeeper {
     }
   }
 
-  /** After a build: removes what was used longest ago until the rest fits. Builds that end meanwhile share one more run. */
+  /** After a build: removes what was used longest ago and least often until the rest fits. Builds that end meanwhile share one more run. */
   clean(): Promise<void> {
     this.#again = true;
     this.#cleaning ??= (async () => {

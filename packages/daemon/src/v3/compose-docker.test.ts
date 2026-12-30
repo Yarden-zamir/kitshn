@@ -129,18 +129,15 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     );
   }, 120_000);
 
-  it("removes the build cache that was used longest ago until the rest fits, and nothing before somebody says so", async () => {
-    // 600 MB each. The image goes at once, as an old release does: what an image uses stays and does not count.
-    const build = async (name: string) => {
-      const said = await sh(
+  it("removes build cache until the size fits that the card says, and nothing that an image uses", async () => {
+    // 629 MB each.
+    const names = ["one", "two", "three"].map((name) => `kitshn-test-cache:${name}`);
+    for (const name of names)
+      await sh(
         `printf 'FROM ${IMAGE}\\nRUN ["/busybox", "dd", "if=/dev/zero", "of=/${name}", "bs=1M", "count=600"]\\n' | ` +
-          `docker build --progress plain -t kitshn-test-cache:${name} - 2>&1`,
+          `docker build -q -t ${name} -`,
       );
-      await sh(`docker image rm kitshn-test-cache:${name}`);
-      return said;
-    };
-    for (const name of ["one", "two", "three"]) await build(name);
-    const keep = async (set: 1 | null) => {
+    const clean = async (set: 1 | null) => {
       const keeper = new BuildCacheKeeper({
         data: tempFolder(),
         runner: bunRunner,
@@ -152,14 +149,15 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
       return keeper.report();
     };
     // The Docker of the runner is one of the whole computer.
-    expect(await keep(null)).toEqual({ docker: "shared" });
-    expect(await build("one")).toContain("CACHED");
-    const report = await keep(1);
+    expect(await clean(null)).toEqual({ docker: "shared" });
+    expect((await clean(1))!.last!.freed).toBeLessThan(600_000_000);
+    await sh(`docker image rm ${names.join(" ")}`);
+    const report = await clean(1);
     expect(report).toEqual({ docker: "shared", last: { at: expect.any(Number), freed: expect.any(Number) } });
-    expect(report!.last!.freed).toBeGreaterThan(1_100_000_000);
-    // The first one was used last.
-    expect(await build("one")).toContain("CACHED");
-    expect(await build("two")).not.toContain("CACHED");
+    // Two went, and the third fits.
+    expect(report!.last!.freed).toBeGreaterThan(1_200_000_000);
+    expect(report!.last!.freed).toBeLessThan(1_800_000_000);
+    expect((await clean(1))!.last!.freed).toBe(0);
   }, 120_000);
 
   it("a paused app that a lost marker of a backup leaves is found and woken as Health says", async () => {

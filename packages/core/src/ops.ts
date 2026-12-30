@@ -990,7 +990,7 @@ export const kernelOps = {
     }),
     output: Changed,
     description:
-      "Set how many GB of Docker build cache a machine keeps at most, or off. After each build of an app, kitshn removes what was used longest ago until the rest fits, also cache of other programs that build with this Docker. Until somebody sets it, a machine keeps 10 GB where Docker is only for kitshn, and it is off where others may use the same Docker. state.read shows the last clean-up in liveMachines.",
+      "Set how many GB of Docker build cache a machine keeps at most, or off. After each build of an app, kitshn removes what was used longest ago and least often until the rest fits, also cache of other programs that build with this Docker. Until somebody sets it, a machine keeps 10 GB where Docker is only for kitshn, and it is off where others may use the same Docker. state.read shows the last clean-up in liveMachines.",
     ask: { text: "set the build cache of the machine {placeId} to {buildCache}" },
     shows: {
       placeId: TARGET,
