@@ -128,6 +128,11 @@ it("turns the questions of a view on and off, for each of its shares", async () 
   expect(store.runBatch.mock.calls[0]![0]).toMatchObject([
     { name: "wire.set", input: { wireId: wire!.id, who: view.id, level, ops, targetId, asks: AT_PAGE } },
   ]);
+  expect(questions().getByText("Everything in kitshn")).toBeTruthy();
+  // kitshn refuses each of these for a view that it brings, so none is there.
+  for (const never of [/Add to group/, /Delete member/, /^Rename$/])
+    expect(within(inspector).queryByRole("button", { name: never })).toBeNull();
+  expect(inspector.textContent).toContain("kitshn brings this view, so it stays.");
   // A view that somebody paused goes on from here too.
   act(() => pauseView(view.id));
   fireEvent.click(questions().getByRole("button", { name: "Let it go on" }));
