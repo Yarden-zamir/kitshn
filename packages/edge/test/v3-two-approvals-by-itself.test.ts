@@ -385,6 +385,28 @@ describe("an event that runs something by itself on the approvals of several peo
     expect(f.requests()).toEqual([]);
   });
 
+  scenario("a claim that looks at approvals plans the whole alarm, also with one in time", async (f) => {
+    ready(f);
+    await approved(f);
+    const plans = async (work: () => Promise<unknown>) => {
+      const kitshn = f.kernel() as unknown as {
+        alarmBy: number;
+        scheduleAlarm(due: number | null): Promise<void>;
+      };
+      // An alarm comes before a lease of now could end.
+      kitshn.alarmBy = Date.now() + 60_000;
+      await f.storage.setAlarm(kitshn.alarmBy);
+      const spy = vi.spyOn(kitshn, "scheduleAlarm");
+      await work();
+      const { length } = spy.mock.calls;
+      spy.mockRestore();
+      return length;
+    };
+    tag(f);
+    expect(await plans(async () => expect(await claim(f)).not.toBeNull())).toBeGreaterThan(0);
+    expect(await plans(async () => expect(await claim(f)).toBeNull())).toBe(0);
+  });
+
   scenario("a machine that comes later is not covered", async (f) => {
     ready(f);
     putMember(f.sql, { kind: "set", id: "farm", body: { name: "Farm" } } as never);

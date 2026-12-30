@@ -11,7 +11,7 @@ import { BUSY_MACHINES } from "../src/v3/kernel/run-waits.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import type { UsageMeter } from "../src/v3/kernel/usage.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
-import { FALLBACK_AFTER_MS } from "../src/v3/kernel/pubsub.ts";
+import { EVENT_ROWS_PER_DAY, FALLBACK_AFTER_MS } from "../src/v3/kernel/pubsub.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { webhookSecret } from "../src/v3/plugins/github-webhook.ts";
 import { githubWebhook } from "../src/v3/worker.ts";
@@ -229,7 +229,23 @@ async function restart(object: string, online = true) {
   await evictDurableObject(stub(object));
   await setUp(object, online);
 }
-const settle = (object: string) => runInDurableObject(stub(object), (instance) => instance.backgroundDone());
+/** Whatever plans the alarm only if needed: it never comes later than a whole plan says (`planBy`). */
+const alarmIsInTime = async (object: string) => {
+  const { alarm, plan } = await runInDurableObject(stub(object), async (instance, { storage }) => {
+    const kitshn = instance as unknown as {
+      nextAlarm(sql: SqlStorage, now: number, due: null): number | null;
+    };
+    return {
+      alarm: instance.alarmsByHand ? 0 : ((await storage.getAlarm()) ?? Infinity),
+      plan: kitshn.nextAlarm(storage.sql, Date.now(), null) ?? Infinity,
+    };
+  });
+  if (alarm > plan) throw new Error(`The alarm comes ${alarm - plan} ms after what is due`);
+};
+const settle = async (object: string) => {
+  await runInDurableObject(stub(object), (instance) => instance.backgroundDone());
+  await alarmIsInTime(object);
+};
 /** Time passes, and the alarm runs until nothing of a check is due. */
 async function passes(object: string, ms: number) {
   clock.passes(ms);
@@ -533,6 +549,163 @@ describe("the check of a commit", () => {
     const { output } = github.checks.find((check) => check.head_sha === "b".repeat(40))!;
     expect(output.title).toBe("Waits for a machine: none is there");
     expect(JSON.stringify(output)).not.toMatch(/\bmac\b/);
+  });
+
+  it("plans after a turn of GitHub only what the next alarm does not cover", async () => {
+    type Alarm = { alarmBy: number; scheduleAlarm(due: number | null): Promise<void> };
+    /** The next alarm comes after `ms`. Answers how often the work made a whole plan, and when the alarm comes now. */
+    const plansOf = async (object: string, ms: number, work: () => Promise<unknown>) => {
+      const spy = await runInDurableObject(stub(object), async (instance, { storage }) => {
+        const alarm = instance as unknown as Alarm;
+        instance.alarmsByHand = true;
+        await instance.backgroundDone();
+        alarm.alarmBy = Date.now() + ms;
+        await storage.setAlarm(alarm.alarmBy);
+        return vi.spyOn(alarm, "scheduleAlarm");
+      });
+      await work();
+      const plans = spy.mock.calls.length;
+      spy.mockRestore();
+      const at = await runInDurableObject(stub(object), (_, { storage }) => storage.getAlarm());
+      return { plans, at: at! };
+    };
+    const object = await seed({ on: "github.pushed", recipe: undefined });
+    await push(object);
+    // GitHub hears of the start, and nothing else is due before the end of the lease.
+    expect(await plansOf(object, MINUTE, () => claim(object))).toMatchObject({ plans: 0 });
+    expect(github.said.at(-1)).toBe("in_progress: Runs on our own machine");
+    expect(await checksDue(object)).toEqual([null]);
+
+    const down = await seed({ on: "github.pushed", recipe: undefined });
+    await push(down);
+    github.down = true;
+    // It hears nothing, and the next try comes before the end of the lease.
+    const { plans, at } = await plansOf(down, 1.8 * MINUTE, () => claim(down));
+    const [next] = await checksDue(down);
+    expect(next! - Date.now()).toBeLessThan(MINUTE);
+    expect(plans).toBe(1);
+    expect(at).toBeLessThanOrEqual(next!);
+    github.down = false;
+
+    // A turn that ends the run of GitHub Actions can make more due than its own next look.
+    const away = await seed({ fallback: "build.yml" }, false);
+    await tag(away);
+    await passes(away, MINUTE);
+    expect(await deliveries(away)).toMatchObject([{ state: "leased" }]);
+    github.end("success");
+    await inDb(away, (sql) => sql.exec("UPDATE commit_checks SET due = 0"));
+    expect((await plansOf(away, MINUTE, () => claim(away))).plans).toBe(1);
+    expect(await deliveries(away)).toMatchObject([{ state: "succeeded" }]);
+  });
+
+  it("wakes at midnight for what waits where a turn of GitHub writes the last rows of the day", async () => {
+    const object = await seed({ on: "github.pushed", recipe: undefined, concurrency: { mode: "queue" } });
+    await push(object);
+    const first = (await claim(object))!;
+    await sends(object, "push", { ref: "refs/heads/main", after: "c".repeat(40), pusher: { name: "ann" } });
+    await complete(object, first, 0);
+    // The one that waits has no check, as a run of any other event.
+    await inDb(object, (sql) => sql.exec("DELETE FROM commit_checks WHERE run <> ?", first.deliveryId));
+    const midnight = Math.ceil(Date.now() / (24 * 60 * MINUTE)) * 24 * 60 * MINUTE;
+    clock.passes(midnight - Date.now() - 30 * MINUTE);
+    const alarm = await runInDurableObject(stub(object), async (instance, { storage }) => {
+      const kitshn = instance as unknown as { alarmBy: number; notifyEnded(): void };
+      instance.alarmsByHand = true;
+      kitshn.alarmBy = midnight + 30 * MINUTE;
+      await storage.setAlarm(kitshn.alarmBy);
+      storage.sql.exec("UPDATE commit_checks SET due = 0, record = json_remove(record, '$.said')");
+      const day = new Date(Date.now()).toISOString().slice(0, 10);
+      storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+        `event_rows:${day}`,
+        String(EVENT_ROWS_PER_DAY - 2),
+      );
+      kitshn.notifyEnded();
+      await instance.backgroundDone();
+      return storage.getAlarm();
+    });
+    expect(alarm).toBeLessThanOrEqual(midnight);
+  });
+
+  it("ends a lease on time however the alarm stood before the claim, also when kitshn stops right after it", async () => {
+    type Alarm = { alarmBy: number; scheduleAlarm(due: number | null): Promise<void> };
+    const before: Record<string, (alarm: Alarm, storage: DurableObjectStorage) => Promise<void>> = {
+      "no alarm": async (alarm, storage) => {
+        alarm.alarmBy = Infinity;
+        await storage.deleteAlarm();
+      },
+      "a later one": async (alarm, storage) => {
+        alarm.alarmBy = Date.now() + 60 * MINUTE;
+        await storage.setAlarm(alarm.alarmBy);
+      },
+      "one before the end of the lease": async (alarm, storage) => {
+        alarm.alarmBy = Date.now() + MINUTE;
+        await storage.setAlarm(alarm.alarmBy);
+      },
+      "one that got lost": async (alarm, storage) => {
+        alarm.alarmBy = Date.now() + MINUTE;
+        await storage.deleteAlarm();
+      },
+      "one that is later than kitshn thinks": async (alarm, storage) => {
+        alarm.alarmBy = Date.now() + MINUTE;
+        await storage.setAlarm(Date.now() + 60 * MINUTE);
+      },
+      "one that runs now": async (alarm, storage) => {
+        alarm.alarmBy = Date.now();
+        await storage.deleteAlarm();
+      },
+    };
+    for (const [name, set] of Object.entries(before)) {
+      const object = await seed({ on: "github.pushed", recipe: undefined });
+      await push(object);
+      const spy = await runInDurableObject(stub(object), async (instance, { storage }) => {
+        const alarm = instance as unknown as Alarm;
+        instance.alarmsByHand = true;
+        await set(alarm, storage);
+        // Only the call itself counts, and not what GitHub's turn plans after it.
+        instance.app = null as never;
+        return { plans: vi.spyOn(alarm, "scheduleAlarm"), looks: vi.spyOn(storage, "getAlarm") };
+      });
+      expect((await claim(object))?.attempt, name).toBe(1);
+      expect(spy.plans.mock.calls.length, name).toBe(name === "one before the end of the lease" ? 0 : 1);
+      // Where kitshn knows no alarm in time, it plans before it waits for anything, so a stop in between loses nothing.
+      const knows = [
+        "one before the end of the lease",
+        "one that got lost",
+        "one that is later than kitshn thinks",
+      ];
+      expect(spy.plans.mock.calls.length + (knows.includes(name) ? 1 : 0), name).toBe(
+        spy.looks.mock.calls.length,
+      );
+      spy.plans.mockRestore();
+      spy.looks.mockRestore();
+      const lease = () =>
+        runInDurableObject(stub(object), async (_, { storage }) => ({
+          ...storage.sql
+            .exec<{ state: string; end: number }>("SELECT state, lease_until AS end FROM deliveries")
+            .one(),
+          alarm: await storage.getAlarm(),
+        }));
+      const { state, end, alarm } = await lease();
+      expect(state, name).toBe("leased");
+      expect(alarm, name).not.toBeNull();
+      expect(alarm!, name).toBeLessThanOrEqual(end);
+      // kitshn stops. Only its alarms go on, each when it is due, until the lease has ended.
+      await restart(object, false);
+      await runInDurableObject(stub(object), (instance) => void (instance.alarmsByHand = true));
+      for (let turn = 0; turn < 6 && (await lease()).state === "leased"; turn++) {
+        const next = (await lease()).alarm;
+        expect(next, name).not.toBeNull();
+        clock.passes(Math.max(0, next! - Date.now()) + 1);
+        await runInDurableObject(stub(object), async (instance, { storage }) => {
+          await storage.deleteAlarm();
+          await instance.ring();
+        });
+        await settle(object);
+      }
+      expect((await lease()).state, name).not.toBe("leased");
+      expect(Date.now() - end, name).toBeLessThan(2 * MINUTE);
+    }
   });
 
   it("reads none of the runs that ended for the builds that wait", async () => {
