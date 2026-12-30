@@ -256,6 +256,7 @@ import {
   type AskNames,
   machinePlace,
   type Said,
+  withPlaceSetting,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -7521,15 +7522,18 @@ function execute(
       return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
     case "place.set_mesh":
-    case "place.set_local_network": {
+    case "place.set_local_network":
+    case "place.set_build_cache": {
       const { placeId, ...setting } = call.input;
       if (placeId === PLACE_EDGE_ID)
-        throw invalid("place-edge is the Cloudflare edge: it has no loopback mesh and no local network.");
+        throw invalid(
+          "place-edge is the Cloudflare edge: it has no loopback mesh, no local network and no build cache.",
+        );
       const card = found(store.getCard(sql, placeId), "card", placeId);
       const place = card.capabilities.place;
       if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
       writer.capability(placeId, "place", {
-        config: { ...place.config, ...setting },
+        config: withPlaceSetting(place.config, setting),
         grantedBy: place.grantedBy,
       });
       return { changeId: done(`${call.op} ${placeId} ${Object.values(setting)[0]}`) };

@@ -1,7 +1,7 @@
 // The health of a Compose card and the shapes of machine metrics (docs/v3/architecture.md section 4). Pure, so the
 // daemon, the Worker and the UI share one list of states and one ranking.
 
-import type { PlaceMeshMode } from "./card.ts";
+import type { MachineDocker, PlaceMeshMode } from "./card.ts";
 
 /** Every health of a Compose card, worst first. The daemon reports the worst state of any of its containers. */
 export const CARD_HEALTH_STATES = [
@@ -178,6 +178,15 @@ export const STATS_DEFAULT_POINTS = 120;
 export const PREVIEW_LIMIT_MODES = ["systemd", "cgroupfs", "compose-divided"] as const;
 export type PreviewLimitMode = (typeof PREVIEW_LIMIT_MODES)[number];
 
+/** What a machine says about the build cache of its Docker. */
+export interface BuildCacheReport {
+  readonly docker: MachineDocker;
+  /** Its Docker has no option for a size, so kitshn removes nothing. */
+  readonly old?: boolean;
+  /** The last clean-up: when, and how many bytes went. Null: it failed, and the log of the daemon says why. */
+  readonly last?: { readonly at: number; readonly freed: number | null };
+}
+
 /**
  * The live state of a joined machine that a map tab reads from `/api/state` (`liveMachines`) and hears through
  * `place.status` while its daemon is connected: the daemon version and OS, the plugins it runs, whether the installed
@@ -197,4 +206,6 @@ export interface PlaceLive {
   readonly mesh?: PlaceMeshMode;
   readonly uidCheck?: UidCheckMode;
   readonly composeGuard?: boolean;
+  /** Missing: an older daemon, or one that did not look yet. */
+  readonly buildCache?: BuildCacheReport;
 }

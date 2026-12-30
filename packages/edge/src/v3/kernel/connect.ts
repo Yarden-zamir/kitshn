@@ -92,6 +92,7 @@ import {
   linksOf,
   cardHostnames,
   workloadDriver,
+  buildCacheOf,
   localNetworkOf,
   placeMesh,
   type LocalRoute,
@@ -102,6 +103,7 @@ import {
   type DaemonGrants,
   type PauseMode,
   type PlaceLive,
+  type BuildCacheReport,
   type PlaceMeshMode,
   type UidCheckMode,
   type SshAgain,
@@ -632,6 +634,7 @@ interface Attachment {
   readonly local?: LocalDoorAt | null;
   readonly uidCheck?: UidCheckMode;
   readonly composeGuard?: boolean;
+  readonly buildCache?: BuildCacheReport;
   readonly plugins: readonly PluginReport[];
   readonly revision?: number;
   readonly expiresAt?: number;
@@ -1195,6 +1198,7 @@ export class ConnectBridge {
       ...(attachment.mesh === undefined ? {} : { mesh: attachment.mesh }),
       ...(attachment.uidCheck === undefined ? {} : { uidCheck: attachment.uidCheck }),
       ...(attachment.composeGuard === undefined ? {} : { composeGuard: attachment.composeGuard }),
+      ...(attachment.buildCache === undefined ? {} : { buildCache: attachment.buildCache }),
     };
   }
 
@@ -1671,6 +1675,7 @@ export class ConnectBridge {
           ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
           ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
           ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
+          ...(message.buildCache === undefined ? {} : { buildCache: message.buildCache }),
         };
         keep(socket, { ...nextBase, plugins: fitAttachment(message.plugins) });
         const moved = this.booted(attachment.placeId, message.bootId, message.installation);
@@ -1710,6 +1715,7 @@ export class ConnectBridge {
                 ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
                 ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
                 ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
+                ...(message.buildCache === undefined ? {} : { buildCache: message.buildCache }),
               },
             },
             to: { card: attachment.placeId },
@@ -2631,9 +2637,15 @@ export class ConnectBridge {
           deadline = Math.min(deadline, this.machineAccess.expiresAt);
       }
     const placeCard = graph.cards.get(placeId);
-    // The desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
+    // What the card of the machine says; its local KITSHN_MESH_PORT=off still wins.
     const mesh =
-      placeCard !== undefined ? { mesh: placeMesh(placeCard), localNetwork: localNetworkOf(placeCard) } : {};
+      placeCard !== undefined
+        ? {
+            mesh: placeMesh(placeCard),
+            localNetwork: localNetworkOf(placeCard),
+            buildCache: buildCacheOf(placeCard) ?? ("default" as const),
+          }
+        : {};
     const bindings = readRoutes(sql, placeId);
     /** The cards with a local port that several people approved, and its end. */
     const approvedPorts = new Map<CardId, number>();
