@@ -69,7 +69,13 @@ function needLine(graph: Graph, need: ViewNeed, screen: CardId | null, sees: (ta
   const does =
     wire.ops === null
       ? `do anything with ${name} that ${wire.level === "control" ? "the person at the page may do" : `the level "${wire.level}" allows`}`
-      : wire.ops.map((op) => mayDo(op, { kind, name, whole: on.targetId === KITSHN_ROOM_ID })).join(", ");
+      : wire.ops
+          .map((op) =>
+            op === "screen.open"
+              ? "open cards and panels on your page"
+              : mayDo(op, { kind, name, whole: on.targetId === KITSHN_ROOM_ID }),
+          )
+          .join(", ");
   const changes = wire.ops === null || wire.ops.some((op) => !readOperations.has(op) && !isOwnPage({ op }));
   return need.asks
     ? line.decides(`It may ${does}, but only after a yes of the person at the page each time.`)

@@ -144,9 +144,9 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
           </>
         ) : (
           <>
-            {others > 0 && (
+            {(others > 0 || asked.length > 0) && (
               <Button size="sm" className="inbox-back" onClick={back}>
-                ‹ All requests ({others} more)
+                ‹ All requests{others > 0 && ` (${others} more)`}
               </Button>
             )}
             {account ? (

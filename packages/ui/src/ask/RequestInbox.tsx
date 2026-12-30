@@ -315,6 +315,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
                     }
               }
               onClose={onClose ?? (() => select(undefined))}
+              inPanel={only === "request"}
               onRespond={(response) => answer(review, response)}
               onDisown={() => disown(review)}
               onTakeBack={

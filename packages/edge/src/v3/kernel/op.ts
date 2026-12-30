@@ -2015,7 +2015,10 @@ async function run(
           : null;
       throw new OpFailure(
         "refused",
-        limit === null ? "Check your Room and publishing domain access." : `Refused: ${limit}`,
+        limit !== null
+          ? `Refused: ${limit}`
+          : (pageRoomHint(graph, caller, draft.roomId, verdict, now) ??
+              "Check your Room and publishing domain access."),
       );
     }
     // The one whom they may ask has to hold what the view gets. Else nobody could ever say yes.
@@ -2116,7 +2119,7 @@ async function run(
   const viewSays: Inputs = (_names, _titled, sees) =>
     viewAsked ? viewLines(reviewGraph(graph), viewAsked, sees, now) : [];
   const inputs: Inputs | undefined = pageDraft
-    ? (...reads) => [...pageFiles(pageDraft.files), ...viewSays(...reads)]
+    ? (...reads) => [...pageFiles(pageDraft.files, viewAsked !== undefined), ...viewSays(...reads)]
     : call.op === "machine.join"
       ? // Its title says the inputs.
         (names, _titled, sees) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, sees, now)
@@ -2201,6 +2204,7 @@ async function run(
                 roomId: draft.roomId,
                 addresses: pageAddresses(address),
                 files: pageDraft!.files,
+                view: viewAsked?.view.name,
               },
               now,
             ),
@@ -7418,6 +7422,37 @@ function changesTopRoom(call: AnyCall): boolean {
     default:
       return false;
   }
+}
+
+/** Which Rooms take a new page of this caller, when the chosen one is all that stands in the way. Else null. */
+function pageRoomHint(
+  graph: Graph,
+  { memberId, passkey }: Pick<Caller, "memberId" | "passkey">,
+  chosen: RoomId,
+  verdict: ReturnType<typeof askableVerdict>,
+  now: number,
+): string | null {
+  const key = targetKey(roomTarget(chosen));
+  if (
+    verdict.verdict !== "refuse" ||
+    verdict.reason !== "missing" ||
+    !verdict.missing.every(({ requirement }) => targetKey(requirement) === key)
+  )
+    return null;
+  const takes = (id: RoomId) => {
+    const requirements = [{ ...roomTarget(id), level: "control", op: "card.create" } as const];
+    return evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse";
+  };
+  const others = [...graph.rooms.values()]
+    .filter(({ id }) => id !== chosen && id !== KITSHN_ROOM_ID)
+    .filter(({ id }) => seesTarget(graph, memberId, roomTarget(id), now) && takes(id))
+    .map(({ name }) => showValue(name));
+  const room = seesTarget(graph, memberId, roomTarget(chosen), now)
+    ? `the Room ${showValue(graph.rooms.get(chosen)?.name ?? chosen)}`
+    : "that Room";
+  return others.length === 0
+    ? `You may not put a page into ${room}. Ask an owner for control of a Room.`
+    : `You may not put a page into ${room}. Choose one that takes it: ${others.slice(0, 5).join(", ")}.`;
 }
 
 function knownMachine(graph: Graph, placeId: CardId) {

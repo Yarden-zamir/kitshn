@@ -57,6 +57,8 @@ export interface RequestPromptProps {
   /** The authenticated host revalidates the review and handles challenges. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   readonly onClose: () => void;
+  /** It stands in a panel that has a way out of its own. */
+  readonly inPanel?: boolean | undefined;
   /** The person did not start it: close it if it is open, and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
   /** Only for whoever asked. */
@@ -295,6 +297,7 @@ function Review(props: RequestPromptProps) {
   const stands = hasRows(decision)
     ? decision.things!.some(({ group }) => group === "runs")
     : differsOf(decision).lines.length > 0;
+  const first = stands || request.command?.service || decision.view;
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
@@ -345,7 +348,7 @@ function Review(props: RequestPromptProps) {
         }),
         ...(request.app && { about: <AppOrigin app={request.app} /> }),
       }}
-      onClose={text ? undefined : onClose}
+      onClose={text || props.inPanel ? undefined : onClose}
       title={
         request.command && !request.command.query && !request.command.service ? (
           <CommandTitle command={request.command} on={namesOf(request).target} />
@@ -411,7 +414,8 @@ function Review(props: RequestPromptProps) {
             ]
           : [
               // What a service can reach decides more than its command. What runs comes before how its runs can differ.
-              ...(request.command?.service || stands ? [inputsOf(decision)] : []),
+              // And what a view of kitshn does comes before who else can change that.
+              ...(first ? [inputsOf(decision)] : []),
               differsOf(decision),
               ...warningsOf(decision),
               ...(request.command
@@ -420,7 +424,7 @@ function Review(props: RequestPromptProps) {
                   ? [exactly(request.op, plain(request.text), decision)]
                   : []),
               // The command above says these already.
-              ...(request.command || stands ? [] : [inputsOf(decision)]),
+              ...(request.command || first ? [] : [inputsOf(decision)]),
             ]),
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}

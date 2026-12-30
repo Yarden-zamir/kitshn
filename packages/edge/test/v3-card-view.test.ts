@@ -181,6 +181,10 @@ describe("one request for the page and its shares", () => {
     const needs = seen.decision!.lines.filter(({ text }) => /^It (?:sees|may) /.test(text));
     expect(needs.map(({ kind }) => kind)).toEqual(["decides", "decides", "decides", "decides"]);
     expect(seen.text).toContain("as the view Machines");
+    expect(seen.decision!.headline).toBe("New view: Machines");
+    // What it opens stands in the words of the page, and a number of files decides nothing.
+    expect(lines).toContain("It may open cards and panels on your page.");
+    expect(lines.filter((text) => /^Publishes|^New page/.test(text))).toEqual([]);
     // Whoever says yes can add it to their views from there. The page has no card yet.
     expect(seen.decision!.view).toEqual({ name: "Machines", roomId: "garden" });
     expect(lines).toEqual(
@@ -206,6 +210,14 @@ describe("one request for the page and its shares", () => {
       "view on garden",
       "view on shed",
     ]);
+  });
+
+  scenario("names the Rooms that take the page where the chosen one does not", async (f) => {
+    agent(f);
+    const input = { ...(await page([sees("garden")])), roomId: "shed" };
+    const { error } = await f.op("bot", "card.create", input);
+    // The Shed is nothing that this agent sees.
+    expect(error!.message).toBe("You may not put a page into that Room. Choose one that takes it: Garden.");
   });
 
   scenario("asks for what a new version needs besides, also where its author has nothing", async (f) => {
