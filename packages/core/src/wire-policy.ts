@@ -40,6 +40,8 @@ export interface VerificationSettings {
   readonly defaultAgeMs: number;
   /** Enabled, enrolled and trusted for this leaf on the current route. */
   readonly methods: (leaf: MemberId) => readonly VerificationMethod[];
+  /** The proof of the person at the page counts for a view. No request waits for one, so only the rule for a call says so. */
+  readonly views?: true;
 }
 export interface PolicyCall {
   readonly caller: MemberId;
@@ -134,7 +136,7 @@ export function policyOn(
     .map((member) => member.id)
     .sort();
   const capable = (leaf: MemberId, row: VerificationRow) =>
-    canUsePasskey(getLeaf(graph, leaf).verifier) || isView(getLeaf(graph, leaf))
+    canUsePasskey(getLeaf(graph, leaf).verifier) || (settings.views === true && isView(getLeaf(graph, leaf)))
       ? settings.methods(leaf).filter((method) => supportsVerification(row, method, settings.defaultAgeMs))
       : [];
   const verifiedBy = (leaf: MemberId, row: VerificationRow, proof: PolicyCall["verified"]) =>

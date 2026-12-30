@@ -219,6 +219,7 @@ function policyOf(graph: Graph) {
   const made = policyOn(graph, rows, {
     defaultAgeMs: kept?.defaultAgeMs ?? INITIAL_VERIFICATION_AGE_MS,
     methods: () => methods,
+    views: true,
   });
   policies.set(graph, made);
   return made;
@@ -348,7 +349,10 @@ export const keepRequirements = (
   graph: Graph,
   requirements: Requirements,
   defaultAgeMs = INITIAL_VERIFICATION_AGE_MS,
-) => void requirementsOf.set(graph, { requirements, defaultAgeMs });
+) => {
+  requirementsOf.set(graph, { requirements, defaultAgeMs });
+  policies.delete(graph);
+};
 
 /**
  * Whether `holder` holds at least what `grant` gives, on the target of `grant`, so nobody passes on more than they
