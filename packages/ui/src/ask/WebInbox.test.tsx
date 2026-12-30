@@ -292,7 +292,7 @@ it("fetches the challenge of a key as the request comes on screen, and none for 
     }
   }
   vi.stubGlobal("PublicKeyCredential", Key);
-  const get = vi.fn(async (_: { publicKey: { challenge: Uint8Array } }) => new Key());
+  const get = vi.fn(async () => new Key());
   vi.stubGlobal("navigator", { credentials: { get } });
   const text = new TextEncoder().encode(JSON.stringify(["browser", "key"]));
   const id = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", text)));
