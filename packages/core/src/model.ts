@@ -355,7 +355,8 @@ export class MissingError extends Error {
   readonly noun: Noun;
   readonly id: string;
   constructor(noun: Noun, id: string) {
-    super(`No ${noun} ${id}`);
+    const hint = noun === "member" && id.startsWith("repo:");
+    super(`No ${noun} ${id}${hint ? ". The first deploy of a repository registers it" : ""}`);
     this.noun = noun;
     this.id = id;
   }
