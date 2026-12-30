@@ -3865,7 +3865,7 @@ async function runPrepared(
     const of = await copy.of();
     if (of !== null && copy.ticket === `${id}.${await ticketOf(id, of)}`) copied = id;
   } else if (combined)
-    await combined.find(call.input, parts).then(
+    await combined.find(call.input, parts, caller.memberId).then(
       (found) => (facts = found),
       (error: unknown) => (unready ??= { error }),
     );
@@ -4100,13 +4100,13 @@ async function runPrepared(
       plugins.command?.dispatch(gated.id ?? started?.approval ?? undefined);
     });
   const start = started && startHandle(sql, started, deploy?.live ?? null, says);
-  const authorized = () => {
+  const authorized = (later?: number) => {
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
-    const at = Date.now();
+    const at = later ?? Date.now();
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
-      return plugins.combined?.()?.holds(allOf(gated.id), undefined, call.op.lowersAccess === true) === true;
+      return plugins.combined?.()?.holds(allOf(gated.id), later, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
@@ -4120,7 +4120,7 @@ async function runPrepared(
     return (
       stored?.state === "approved" &&
       !decodeSpec(stored.spec).revoked &&
-      reusable(current, used, call.requirements, at, { accepted: true })
+      reusable(current, used, call.requirements, at, { accepted: true, started: later !== undefined })
     );
   };
   const request = combined && parts && !gated.approval ? gated.id : null;

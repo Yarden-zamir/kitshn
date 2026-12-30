@@ -1,15 +1,15 @@
 // A domain that kitshn does not have yet, with combined approvals and without: asked for alone, and as a part of a new app.
-import type { NextStep } from "@kitshn/core";
+import { type NextStep, utcTime } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { getCard, putWire } from "../src/v3/db/store.ts";
+import { deleteWire, getCard, putWire } from "../src/v3/db/store.ts";
 import { makeDefaultShares } from "../src/v3/kernel/default-shares.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { DOMAIN_USE_MS, runtimeZones } from "../src/v3/kernel/infrastructure.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { ACCOUNT, GARDEN, fakeAccount } from "./cloudflare-account.ts";
-import { type Answer, type Fixture, fixture, settings } from "./two-approvals.ts";
+import { type Answer, type Fixture, TWO, fixture, settings } from "./two-approvals.ts";
 
 Object.assign(settings, {
   CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
@@ -19,6 +19,7 @@ Object.assign(settings, {
 });
 const HOST = "shop.garden.example";
 const ZONE_CARD = "zone-garden_example";
+const HOUR = 3_600_000;
 
 /** `combined`: whether combined approvals are on. */
 const inside = (
@@ -50,13 +51,13 @@ const wiresOf = (f: Fixture) =>
   [...loadGraph(f.sql).wires.values()].filter(({ targetId }) => targetId === ZONE_CARD);
 const app = { key: "shop", driver: "cf-worker", hostnames: [HOST] };
 /** The lines that the owner reads. */
-const lines = async (f: Fixture, combined: boolean, id: string): Promise<string> =>
-  combined ? JSON.stringify((await f.view("owner", id))!.decision) : await (await f.page("owner", id)).text();
-const yes = async (f: Fixture, combined: boolean, id: string) => {
-  if (combined) return expect(await f.approve("owner", id)).toEqual({ accepted: true });
-  const { review } = JSON.parse(await (await f.page("owner", id)).text()) as { review?: string };
+const lines = async (f: Fixture, combined: boolean, id: string, who = "owner"): Promise<string> =>
+  combined ? JSON.stringify((await f.view(who, id))!.decision) : await (await f.page(who, id)).text();
+const yes = async (f: Fixture, combined: boolean, id: string, who = "owner") => {
+  if (combined) return expect(await f.approve(who, id)).toEqual({ accepted: true });
+  const { review } = JSON.parse(await (await f.page(who, id)).text()) as { review?: string };
   const answer = { askId: id, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(await f.op("owner", "ask.answer", { ...answer, ...(review ? { review } : {}) })).toMatchObject({
+  expect(await f.op(who, "ask.answer", { ...answer, ...(review ? { review } : {}) })).toMatchObject({
     ok: true,
   });
 };
@@ -129,6 +130,53 @@ describe.each([
       expect((await deploy()).data).toMatchObject({ created: true });
     }));
 
+  it.each([
+    ["an hour", HOUR, HOUR],
+    ["no end", null, DOMAIN_USE_MS],
+  ])(
+    "a yes of somebody whose right has %s gives no more than that, and the page says it",
+    (_right, has, gives) =>
+      inside(combined, async (f) => {
+        const now = Date.now();
+        for (const { id, who } of loadGraph(f.sql).wires.values())
+          if (who === "all:members") deleteWire(f.sql, id);
+        const edge = { targetKind: "card", targetId: "place-edge", ops: ["domains.add"] } as const;
+        const endsAt = has && now + has;
+        room(f, { ...edge, id: "jo-adds", who: "jo", endsAt });
+        room(f, { ...edge, id: "bot-asks", asks: "jo" });
+        // The end of a share that has nothing to do with it changes nothing.
+        room(f, { id: "kim-room", who: "kim", endsAt: now + HOUR / 2 });
+        room(f, { ...edge, id: "kim-edge", who: "kim", endsAt: now + HOUR / 2 });
+        f.changed();
+        const add = () => f.op("bot", "domains.add", { hostname: HOST });
+        const { askId } = await add();
+        const text = await lines(f, combined, askId!, "jo");
+        expect(text).toContain("until the right of whoever approves it ends");
+        if (endsAt)
+          expect(text).toContain(`ends on ${utcTime(endsAt)}. With their yes, the use ends then too.`);
+        else expect(text).not.toContain("With their yes");
+        await yes(f, combined, askId!, "jo");
+        const until = (has ? now : Date.now()) + gives;
+        expect((await add()).data).toMatchObject({ state: "added", until });
+        expect(wiresOf(f)).toMatchObject([{ who: "bot", endsAt: until }]);
+      }),
+  );
+
+  it("a use ends with the share that asked for it", () =>
+    inside(combined, async (f) => {
+      const endsAt = Date.now() + HOUR;
+      for (const wire of loadGraph(f.sql).wires.values())
+        if (wire.who === "all:members") putWire(f.sql, { ...wire, endsAt });
+      f.changed();
+      const add = () => f.op("bot", "domains.add", { hostname: HOST });
+      const { askId } = await add();
+      expect(await lines(f, combined, askId!)).toContain(
+        `ends on ${utcTime(endsAt)}, and the use ends then too`,
+      );
+      await yes(f, combined, askId!);
+      expect((await add()).data).toMatchObject({ until: endsAt });
+    }));
+
   it("a yes for the bucket counts that came after the owner turned R2 on, and only the owner read about it", () =>
     inside(combined, async (f) => {
       Object.assign(f.cloudflare, { error: 400, bound: true });
@@ -170,6 +218,30 @@ describe.each([
       await yes(f, combined, askId!);
       expect((await f.op("bot", call!.op, call!.input)).ok).toBe(true);
       expect((await deploy()).data).toMatchObject({ created: true });
+    }));
+
+  it("reads the same for a domain that kitshn has and one that it does not, where somebody else approves the app", () =>
+    inside(combined, async (f) => {
+      const hidden = { ...GARDEN, name: "hidden.example", id: "d".repeat(32) };
+      f.cloudflare.zones = [GARDEN, hidden];
+      expect((await f.op("owner", "domains.add", { name: hidden.name })).ok).toBe(true);
+      room(f, { asks: "jo" });
+      const deploy = (host: string) =>
+        f.op("bot", "deploy.ensure_card", {
+          ...app,
+          hostnames: [host],
+          cardId: "shop",
+          suggest: { room: "Garden" },
+        });
+      const told = [];
+      for (const name of [hidden.name, GARDEN.name, "nothing.example"])
+        told.push(JSON.stringify(await deploy("shop." + name)).replaceAll(name, "NAME"));
+      expect(new Set(told).size).toBe(1);
+      const { op, input } = needs(await deploy(HOST))!.call!;
+      const { askId } = await f.op("bot", op, input);
+      await yes(f, combined, askId!);
+      expect((await f.op("bot", op, input)).ok).toBe(true);
+      expect(await deploy(HOST)).toMatchObject({ ok: false, askId: expect.any(String) });
     }));
 
   it("an owner deploys to a new domain without any question, and the answer names the domain", () =>
@@ -252,3 +324,20 @@ it("whoever asks for the storage reads the same in every state of it, also on th
     });
   expect([...told.values()].map(({ size }) => size)).toEqual([1, 1, 1]);
 });
+
+it("with several approvers, the use ends with the right that ends first", () =>
+  inside(true, async (f) => {
+    const endsAt = Date.now() + HOUR;
+    for (const { id, who } of loadGraph(f.sql).wires.values())
+      if (who === "all:members") deleteWire(f.sql, id);
+    const edge = { targetKind: "card", targetId: "place-edge", ops: ["domains.add"] } as const;
+    room(f, { ...edge, id: "jo-adds", who: "jo", endsAt });
+    f.shareAll([{ ...edge, id: "both", requirements: TWO }]);
+    const add = () => f.op("bot", "domains.add", { hostname: HOST });
+    const { askId } = await add();
+    for (const who of ["owner", "jo"]) {
+      expect(await lines(f, true, askId!, who)).toContain(`ends on ${utcTime(endsAt)}`);
+      await f.approve(who, askId!);
+    }
+    expect((await add()).data).toMatchObject({ state: "added", until: endsAt });
+  }));

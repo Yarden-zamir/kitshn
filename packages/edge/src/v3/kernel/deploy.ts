@@ -163,7 +163,7 @@ import {
   previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
-import { type HostClaim, type HostClaimant, seenZones } from "./zones.ts";
+import { type HostClaim, type HostClaimant, seenZones, zoneCardOf } from "./zones.ts";
 import {
   cannotAdd,
   domainNeed,
@@ -1757,6 +1757,26 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             (onEdge || direct !== null)
           )
             throw config.unknownDomain!(hostnames.find((host) => adds.some((name) => within(host, name)))!);
+          // Whoever approves the app may not give the domain, so somebody else decides about that first. It says the same for a
+          // domain that kitshn has.
+          const lacksZone = zoneNeeds.some((need) => runs(graph, caller, need, now).verdict !== "run");
+          const forRoom = lacksZone ? runs(graph, caller, roomNeed, now) : null;
+          const deciders =
+            forRoom?.verdict === "ask" ? forRoom.pending.flatMap(({ approvers }) => approvers) : [];
+          const givesZone = (id: MemberId) =>
+            zoneNeeds.every(
+              (need) => runs(graph, { memberId: id, passkey: true }, need, now).verdict === "run",
+            );
+          if (
+            deciders.length > 0 &&
+            !deciders.some((approver) => loginsOf(graph, approver).some(givesZone))
+          ) {
+            const needed = new Set<string>(zoneNeeds.map(({ targetId }) => targetId));
+            const host = hostnames.find(
+              (each) => adds.some((name) => within(each, name)) || needed.has(zoneCardOf(graph, each) ?? ""),
+            );
+            if (host !== undefined) throw config.unknownDomain!(host);
+          }
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
           const ruleWith = (passkey: boolean) =>
             askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);

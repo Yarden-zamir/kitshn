@@ -1,5 +1,5 @@
 // The publishing domains and the Site storage of kitshn, as ordinary operations: a share allows them, and a caller whom
-// no share serves asks an owner (`OpBase.asksOwner`). What kitshn cannot do itself is a `NextStep` with its link.
+// no share serves is refused. What kitshn cannot do itself is a `NextStep` with its link.
 import {
   BY_CALL,
   EVERYONE_MEMBER_ID,
@@ -9,19 +9,22 @@ import {
   PRIVATE_ROOM_ID,
   READS,
   always,
-  callerLeaves,
   cardTarget,
   checkK105,
-  covers,
+  coversScope,
   decides,
-  effectiveAudience,
+  effectiveWires,
   evaluateRule,
+  isActive,
   isIncluded,
   isZoneCard,
+  leavesOf,
   leftOut,
   line,
   machinePlace,
+  normalizeWireRequirements,
   said,
+  utcTime,
   workloadDriver,
   zoneCardId,
   type AskLine,
@@ -44,8 +47,9 @@ import { DomainList, StorageCheck, type StorageState } from "../shared/reads.ts"
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import { claimedHostnames, type Zone } from "./hosts.ts";
-import { loadGraph } from "./graph.ts";
+import { combinedRequirements, loadGraph, reviewGraph } from "./graph.ts";
 import { limitedShare } from "./limited-share.ts";
+import { endOf } from "./looks.ts";
 import {
   ADD_DOMAIN,
   CONNECT_BUCKET,
@@ -398,16 +402,40 @@ export class InfrastructureManager {
     return evaluateRule(graph, { caller: memberId, passkey, requirements: [need] }, now).verdict === "run";
   }
 
-  /** A share that ends lends the domain no longer than itself. Whoever needs a yes gets the day that its page names. */
-  private lentUntil({ memberId, passkey = false }: Asker, now: number): number {
-    const graph = loadGraph(this.sql);
-    const leaves = callerLeaves(graph, memberId);
-    const ends = effectiveAudience(graph, cardTarget(PLACE_EDGE_ID), now).grants.flatMap((grant) =>
-      leaves.has(grant.leafId) && grant.asks === null && covers(grant, domainNeed, passkey)
-        ? [grant.endsAt ?? Infinity]
-        : [],
+  /** What the page says where a share of the caller, or the right of somebody who can approve it, ends within the day. */
+  private earlierEnds(memberId: MemberId): AskLine[] {
+    const [graph, now] = [loadGraph(this.sql), Date.now()];
+    const asking = effectiveWires(reviewGraph(graph), cardTarget(PLACE_EDGE_ID)).filter(
+      (wire) =>
+        isActive(wire, now) &&
+        leavesOf(graph, wire.who).has(memberId) &&
+        coversScope(wire, domainNeed.level, domainNeed.op),
     );
-    return Math.min(now + DOMAIN_USE_MS, ends.length > 0 ? Math.max(...ends) : Infinity);
+    const people = asking.flatMap((wire) =>
+      (combinedRequirements(graph, wire.id) ?? normalizeWireRequirements(wire)).flatMap((row) =>
+        row.kind === "approval" ? [...leavesOf(graph, row.memberId)] : [],
+      ),
+    );
+    const may = (id: MemberId, at: number) =>
+      evaluateRule(graph, { caller: id, passkey: true, requirements: [domainNeed] }, at).verdict === "run";
+    const day = now + DOMAIN_USE_MS;
+    const ends = [...new Set(people)].flatMap((id) => {
+      const end = may(id, now) ? endOf(graph, now, DOMAIN_USE_MS, (at) => may(id, at)) : day;
+      return end < day ? [end] : [];
+    });
+    const lent = asking.length > 0 ? Math.max(...asking.map(({ endsAt }) => endsAt ?? Infinity)) : Infinity;
+    return [
+      ...(lent < day
+        ? [line.change(`The share that lets them ask ends on ${utcTime(lent)}, and the use ends then too.`)]
+        : []),
+      ...[...new Set(ends)]
+        .sort((a, b) => a - b)
+        .map((end) =>
+          line.change(
+            `The right of somebody who can approve this ends on ${utcTime(end)}. With their yes, the use ends then too.`,
+          ),
+        ),
+    ];
   }
 
   /** `zone`: a domain that kitshn does not have yet. Without it, `name` is one that it has. */
@@ -421,7 +449,7 @@ export class InfrastructureManager {
       const writer = new Writer(sql);
       const id = zoneCardId(name)! as CardId;
       const lends = hostname !== undefined && !this.usable(loadGraph(sql), id, caller, now);
-      const endsAt = this.lentUntil(caller, now);
+      const endsAt = endOf(loadGraph(sql), now, DOMAIN_USE_MS, (at) => context.authorized?.(at) !== false);
       if (lends) {
         const wire = crypto.randomUUID();
         writer.wire(wire, {
@@ -565,20 +593,27 @@ export class InfrastructureManager {
             hostname: decides("The address that it is for"),
           },
           after: ({ hostname }) => ({ undo: "call", access: hostname ? { ms: DOMAIN_USE_MS } : "none" }),
-          oneTimeReview: (input) => [
+          oneTimeReview: (input, _binding, memberId) => [
             ...factLines(this.found.get(this.key(input)), input),
             ...(input.hostname === undefined
               ? []
               : [
                   line.power(
-                    said`Whoever asks named one address, ${input.hostname}, and gets more: they may use every address of its domain that is free, for one day from the moment they go on. That share stands on the map, where you can change or end it. An address that they took stays.`
+                    said`Whoever asks named one address, ${input.hostname}, and gets more: they may use every address of its domain that is free, for one day from the moment they go on, or less: until the right of whoever approves it ends. That share stands on the map, where you can change or end it. An address that they took stays.`
                       .text,
                   ),
+                  ...this.earlierEnds(memberId),
                 ]),
           ],
           // The owner can repair at Cloudflare what the page says, and then say yes to the same request.
           several: {
-            find: (input) => Promise.resolve({ now: factLines(this.found.get(this.key(input)), input) }),
+            find: (input, _parts, memberId) =>
+              Promise.resolve({
+                now: [
+                  ...factLines(this.found.get(this.key(input)), input),
+                  ...(input.hostname === undefined ? [] : this.earlierEnds(memberId)),
+                ],
+              }),
           },
           run: (context, input) =>
             this.alone(async () => {

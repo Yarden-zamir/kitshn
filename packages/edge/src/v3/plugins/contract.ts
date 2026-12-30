@@ -244,8 +244,9 @@ export interface OpContext {
   readonly authorizeSiteCommit?: (commit: () => string) => string;
   /**
    * Whether the caller, the approval of this call if it has one, and Pause still allow it. For a write after an `await`.
+   * `at`: a later time, for what the call gives only as long as that (`endOf`).
    */
-  readonly authorized?: () => boolean;
+  readonly authorized?: (at?: number) => boolean;
   /** The release that the page of an approved rollback named, as the input field that the machine takes. */
   readonly chosenRelease?: Readonly<Record<string, string>>;
   readonly caller: PluginCaller;
@@ -430,7 +431,7 @@ interface OpBase<I extends Schema.Top> {
    */
   readonly several?: {
     /** It throws why the call cannot work. `parts`: whether the share also reaches `partsBy`. */
-    find(input: I["Type"], parts: boolean): Promise<Found>;
+    find(input: I["Type"], parts: boolean, memberId: MemberId): Promise<Found>;
     /** What takes the place of the lines of an ordinary request. */
     readonly page?: import("../kernel/service-page.ts").Page;
     /** The same for a page that depends on the caller. Its `check` throws `Unchanged` for a call that does nothing. */
