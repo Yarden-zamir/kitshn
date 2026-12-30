@@ -4492,12 +4492,17 @@ function firstWithoutDomain(
   if (!isRecord(input)) return undefined;
   const claimed = claimedHostnames(sql, graph);
   const card = graph.cards.get(input["cardId"] as CardId);
-  const workload = isRecord(input["capabilities"]) ? input["capabilities"]["workload"] : input["config"];
+  // Only a field that this operation has counts. Any other one is ignored, and would tell the two apart.
+  const { capabilities } = input;
+  const workload =
+    op === "card.create"
+      ? isRecord(capabilities) && capabilities["workload"]
+      : op === "card.set_capability" && input["config"];
   // Where an outside address works, it is not what is missing.
   const outsideWorks =
-    input["ingress"] === "lan" ||
+    (op === "deploy.ensure_card" && input["ingress"] === "lan") ||
     (card !== undefined && workloadIngress(graph, card) === "lan") ||
-    (workload !== undefined && !(isRecord(workload) && workload["driver"] === "site"));
+    (isRecord(workload) && workload["driver"] !== "site");
   return namedHosts(input).find((host) => {
     if (card && claimed.get(host) === card.id) return false;
     const zone = zoneCardOf(graph, host);

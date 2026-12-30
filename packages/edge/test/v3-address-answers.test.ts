@@ -80,6 +80,21 @@ const CALLS: Readonly<Record<string, (f: Fixture, host: string) => Promise<Answe
       siteDrop,
     });
   },
+  // The files of an open page change, and its address does not.
+  "release.revise": async (f, hostname) => {
+    const files = (await manifestOf(FILES)).files;
+    const drop = { source: "folder", hostname: null, files };
+    const requestId = crypto.randomUUID();
+    await f.op("bot", "card.create", {
+      name: "x",
+      roomId: "garden",
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname: null, name: "x" } },
+      siteDrop: { ...drop, requestId },
+    });
+    const siteDrop = { ...drop, hostname, requestId: crypto.randomUUID() };
+    return f.op("bot", "release.revise", { requestId, siteDrop });
+  },
   "release.deploy": async (f, host) =>
     f.op("bot", "release.deploy", {
       cardId: "site",
@@ -219,6 +234,28 @@ describe.each([
     },
     30_000,
   );
+
+  it("a field that the operation does not have changes nothing", async () => {
+    for (const extra of [
+      { ingress: "lan" },
+      { config: { driver: "compose" } },
+      { capabilities: { workload: { driver: "compose" } } },
+    ]) {
+      const calls: Record<string, (f: Fixture, hostnames: string[]) => Promise<Answer>> = {
+        "release.deploy": async (f, hostnames) => {
+          const manifest = await manifestOf(FILES, { hostnames });
+          return f.op("bot", "release.deploy", { cardId: "site", manifest, ...extra });
+        },
+        // The machine reads the input of this one itself, so kitshn passes it on as it came.
+        "service.apply": (f, hostnames) => service(f, "service.apply", { hostnames, ...extra }),
+      };
+      for (const [name, call] of Object.entries(calls)) {
+        const all = await told(combined, "asks nobody", (f, host) => call(f, ["z.other.example", host]));
+        expect([...all].slice(1), name + "\n" + [...all][0]).toEqual([]);
+        expect([...all][0]).toContain("z.other.example here yet");
+      }
+    }
+  });
 
   it("a page with files names the call that asks for its domain, and whoever sees the domain asks once", () =>
     inside(combined, async (f) => {
