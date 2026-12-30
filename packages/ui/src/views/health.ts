@@ -1609,6 +1609,10 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] =>
           text: passkeyLogin,
           detail: "Shares without a passkey work as before. kitshn looks again within a minute.",
           facts: [],
+          advice: look(
+            "Do what the text above says, in Cloudflare.",
+            "kitshn takes passkeys again within a minute, and this entry goes.",
+          ),
           cardId: null,
           fix: { kind: "link", label: "Open Cloudflare", href: "https://one.dash.cloudflare.com" },
         }),

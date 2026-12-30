@@ -149,7 +149,7 @@ If you delete a Room, a Card or a person that has access through combined approv
 
 ## If passkey confirmation stops working
 
-After the first start, kitshn takes a passkey login only from the last ten minutes, and only if the passkey app in Cloudflare Access has the settings that kitshn gave it. This holds even while the feature is off.
+After the first start, kitshn takes a passkey login only from the last ten minutes, and only if the passkey app in Cloudflare Access has the settings that kitshn gave it. This holds even while the feature is off. It also reads one setting of your whole Cloudflare account. While **Use identity provider MFA** is on, Cloudflare can take the second step of a sign-in provider in place of the passkey. kitshn then takes no passkey, **Health** says so, and an open request that needs one ends. It notices the change within a minute after the last passkey that it took. Turn the setting off in Cloudflare Zero Trust, or run the installer again.
 
 - If someone changed or deleted that app, run the kitshn installer again. It makes the app again, or says what to set back in Cloudflare.
 - If kitshn cannot reach Cloudflare, try again in a minute.

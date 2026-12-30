@@ -3257,3 +3257,85 @@ describe("a share whose approver is no person", () => {
     expect(identitySwitchState(f.sql)).toBe("off");
   });
 });
+
+describe("a Cloudflare account that takes the second step of a sign-in provider for the passkey", () => {
+  const ON = { session_duration: "24h", amr_matching_enabled: true };
+  type Kitshn = Awaited<ReturnType<typeof fixture>>;
+  const garden = async (f: Kitshn) => {
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "lee",
+      verifier: "person",
+      externalId: "lee@example.com",
+      body: {},
+    });
+    await f.turnOn();
+    f.share(
+      combined([], { id: "sams", who: "sam", level: "control" }, true),
+      combined([], { id: "lees", who: "lee", level: "control" }),
+      combined(["sam", "lee"], { id: "bots", level: "control" }),
+    );
+  };
+  const rename = (f: Kitshn) =>
+    f.op("room.rename", { roomId: "garden", name: "Yard" }, { person: "bot", passkey: false });
+  const health = async (f: Kitshn) => {
+    const response = await f.fetchAs("owner", "/api/installation");
+    return (await response.json<{ passkeyLogin: string | null }>()).passkeyLogin;
+  };
+
+  scenario("holds the start back, and names the switch at Cloudflare", async (f) => {
+    f.live.mfa = ON;
+    expect(codes(await f.status())).toEqual(["passkey-account"]);
+    expect((await f.set(true)).ok).toBe(false);
+    f.live.mfa = { session_duration: "24h" };
+    f.advance(MINUTE);
+    expect(codes(await f.status())).toEqual([]);
+    expect(await f.set(true)).toMatchObject({ ok: true });
+  });
+  scenario("later: a request with a yes in it ends, and a new one works once it is off", async (f) => {
+    await garden(f);
+    const asked = approve(await rename(f));
+    expect(await f.op("ask.answer", asked, { person: "sam" })).toMatchObject({ ok: true });
+    expect(await health(f)).toBeNull();
+    f.live.mfa = ON;
+    f.advance(MINUTE);
+    expect(await health(f)).toContain("Use identity provider MFA");
+    // The request ends with the yes in it, and nobody is asked for what nobody can give.
+    expect((await f.op("ask.answer", asked, { person: "lee", passkey: false })).ok).toBe(false);
+    expect((await f.view("sam", asked.askId))?.state).toBe("stale");
+    expect(await rename(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+    const own = f.op("room.rename", { roomId: "garden", name: "Mine" }, { person: "sam" });
+    expect(await own).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(getRoom(f.sql, "garden")!.name).toBe("Garden");
+    f.live.mfa = undefined;
+    f.advance(MINUTE);
+    expect(await health(f)).toBeNull();
+    const again = approve(await rename(f));
+    expect(again.askId).not.toBe(asked.askId);
+    expect(await f.op("ask.answer", again, { person: "sam" })).toMatchObject({ ok: true });
+    expect(await f.op("ask.answer", again, { person: "lee", passkey: false })).toMatchObject({ ok: true });
+    expect(await rename(f)).toMatchObject({ ok: true });
+    expect(getRoom(f.sql, "garden")!.name).toBe("Yard");
+  });
+  scenario("a token that may not read the account: Health says which right it needs", async (f) => {
+    await garden(f);
+    f.live.mfa = "refused";
+    f.advance(MINUTE);
+    expect(await health(f)).toContain("Organizations, Identity Providers, and Groups > Read");
+    const own = f.op("room.rename", { roomId: "garden", name: "Mine" }, { person: "sam" });
+    expect(await own).toMatchObject({ ok: false, error: { code: "refused" } });
+  });
+  scenario("an outage of Cloudflare is no entry in Health", async (f) => {
+    await garden(f);
+    f.live.down = true;
+    f.advance(MINUTE);
+    expect(await health(f)).toBeNull();
+  });
+  scenario("turning combined approvals off and a Pause need no passkey of Cloudflare", async (f) => {
+    await garden(f);
+    f.live.mfa = ON;
+    f.advance(MINUTE);
+    expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+  });
+});
