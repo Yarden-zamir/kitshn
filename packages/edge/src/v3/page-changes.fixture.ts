@@ -25,6 +25,8 @@ export interface Things {
 }
 interface Change {
   readonly press: (page: Page, things: Things) => Promise<unknown>;
+  /** What the person still does after the others said yes. Most changes then go on by themselves. */
+  readonly afterYes?: (page: Page) => Promise<unknown>;
   /** Whether the page shows it: no before, yes after, and yes after a reload. */
   readonly there: (page: Page, things: Things) => Promise<boolean>;
   /** The share of one Room is not enough for it. */
@@ -124,6 +126,14 @@ export const CHANGES: Readonly<Record<string, Change>> = {
       await page.getByRole("button", { name: /Review access/ }).click();
       await page.getByRole("button", { name: "Confirm changes" }).click();
     },
+    // A share with several approvers goes by a way of its own, whose last step stands in the Inbox.
+    async afterYes(page) {
+      await page.getByRole("button", { name: "Continue in Inbox" }).click();
+      const changes = page.getByRole("region", { name: "Sharing changes" });
+      await changes.getByRole("button", { name: "Check result" }).click();
+      await changes.getByRole("button", { name: "Retry reviewed change" }).click();
+      await changes.waitFor({ state: "detached" });
+    },
     async there(page, { tile, guest }) {
       await open(page, tile);
       return (await texts(page, ".tier button")).some(
@@ -180,7 +190,9 @@ export const CHANGES: Readonly<Record<string, Change>> = {
     async there(page, { machine }) {
       await open(page, machine);
       const jobs = page.getByRole("region", { name: "Deploys / Jobs" });
-      return (await jobs.getByRole("listitem", { name: new RegExp(`^${ACTION}`) }).count()) > 0;
+      // A run by a press has the name of the Action in it, and one by itself has the title.
+      const name = new RegExp(ACTION.replaceAll(" ", "."), "i");
+      return (await jobs.getByRole("listitem", { name }).count()) > 0;
     },
   },
   "change a setting of a machine": {
@@ -237,27 +249,35 @@ export async function lost(
     await page.goto(url);
     await gridOf(page, things).waitFor();
   };
-  for (const [name, { press, there, owner }] of Object.entries(CHANGES)) {
+  for (const [name, { press, afterYes, there, owner }] of Object.entries(CHANGES)) {
     if ((approve && owner) || (only && !name.includes(only))) continue;
     const shows = async () => {
       for (const end = Date.now() + 10_000; Date.now() < end; await page.waitForTimeout(100))
         if (await there(page, things)) return true;
       return false;
     };
+    const says = () => page.locator("[role=status]:visible, [role=alert]:visible").allInnerTexts();
+    let said: string[] = [];
     const at = Date.now();
     try {
       await load();
       await page.waitForTimeout(300);
       if (await there(page, things)) throw new Error("it is there before anybody did it");
       await press(page, things);
-      await approve?.();
+      if (approve) {
+        // A no goes away again before the others give up looking for a request.
+        await page.waitForTimeout(500);
+        said = await says();
+        await approve();
+        await afterYes?.(page);
+      }
       if (!(await shows())) throw new Error("the page does not show it");
       await page.waitForTimeout(700);
       await load();
       if (!(await shows())) throw new Error("it is gone after a reload");
       console.log(`${name}: ${Date.now() - at} ms`);
     } catch (error) {
-      const said = await page.locator("[role=status]:visible, [role=alert]:visible").allInnerTexts();
+      said = [...new Set([...said, ...(await says())])];
       problems.push(
         `${name}: ${String(error).split("\n").slice(0, 4).join(" ")} The page says: ${said.join(" / ")}`,
       );

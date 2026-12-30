@@ -682,9 +682,12 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       let id = "";
       for (const email of [ANA, KIM]) {
         const { request, row } = await until("the request", async () => {
-          const [request] = (await send(email, "inbox", {})).requests;
-          const row = request?.rows.find(({ actions }: any) => actions.includes("approve"));
-          return row ? { request, row } : null;
+          // One that waits for something else can stand there too.
+          for (const request of (await send(email, "inbox", {})).requests) {
+            const row = request.rows.find(({ actions }: any) => actions.includes("approve"));
+            if (row) return { request, row };
+          }
+          return null;
         });
         id = request.id;
         const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "approve" };
@@ -1113,8 +1116,19 @@ export default defineApps({
         return { room, card: first, tile, machine: box, page: `${name.toLowerCase()}-menu`, ...more };
       };
       const garden = await things("Garden", { guest: "Kim", approvers: [] });
-      const names = [members[people.ana]?.name ?? ANA, "Kim"];
+      // Bob sees no address of the others.
+      const names = [(members[people.ana]?.name ?? ANA).split("@")[0], "Kim"];
       const shed = await things("Shed", { guest: "Bob", approvers: names });
+      // Only somebody who may do it can approve it.
+      const { wireId: kims } = await op("wire.set", {
+        ...wire,
+        targetId: shed.room.id,
+        who: people.kim,
+        ops: null,
+        asks: null,
+        needsPasskey: false,
+        endsAt: null,
+      });
       const pages = await openPages(cloudflare);
       const problems: string[] = [];
       try {
@@ -1130,7 +1144,7 @@ export default defineApps({
         await pages.close();
       }
       expect(problems, log.slice(-3000)).toEqual([]);
-      await op("wire.delete", { wireId });
+      for (const each of [wireId, kims]) await op("wire.delete", { wireId: each });
       await op("actions.configure", { cardId: placeId, actions: null });
     });
 
