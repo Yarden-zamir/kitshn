@@ -1,4 +1,5 @@
 import type { Approvers } from "./gives.ts";
+import { operationSet } from "@kitshn/core/client";
 import type { AskedApp } from "./first-deploy.ts";
 import { PREVIEW_OP } from "./preview-access.ts";
 import type { PastPage } from "../requests/past.ts";
@@ -1807,7 +1808,7 @@ export const requestAsAsk = ({ askId, answer, state, ...request }: Status) => ({
   expiresAt: request.expiresAt,
 });
 /** The operations that give a code, which rests on its approval until somebody uses it. */
-export const GIVES_CODE: ReadonlySet<string> = new Set(["machine.join", "device.invite"]);
+export const GIVES_CODE = operationSet("machine.join", "device.invite");
 /** What became of the code that a request gave. */
 export function codeText(op: string, code: NonNullable<RequestView["code"]>): string {
   const [what, who] = op === "device.invite" ? ["device", "device"] : ["machine", "computer"];

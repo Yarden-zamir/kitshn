@@ -9,6 +9,7 @@ import {
   said,
   type CardId,
 } from "@kitshn/core";
+import { operationSet } from "@kitshn/core/client";
 import { putWire } from "../db/store.ts";
 import { isHttpAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { actionsOf } from "./exec.ts";
@@ -21,7 +22,7 @@ import { clientOf } from "./machine-client.ts";
 import { AskPendingSignal, OpFailure, type Caller, type PluginRun } from "./op.ts";
 import { computerOf } from "./same-computer.ts";
 
-const STARTS: ReadonlySet<string> = new Set(["service.publish", "service.apply"]);
+const STARTS = operationSet("service.publish", "service.apply");
 const DAY = 24 * 60 * 60_000;
 
 /** Runs before the call is checked. It throws while somebody has to answer, and after a yes the call goes on. */

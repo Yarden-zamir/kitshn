@@ -118,13 +118,13 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const [list, setList] = useState<readonly RequestView[]>(standing ? [standing] : []);
   const [notice, setNotice] = useState("");
   /** What the person just did. The request itself says it, together with what happens now. */
-  const [did, setDid] = useState("");
+  const [did, setDid] = useState({ words: "", version: "" });
   const select = (id: string | undefined) => {
     setSelected(id);
     see(null);
     setMoved(true);
     setNotice("");
-    setDid("");
+    setDid({ words: "", version: "" });
   };
   /** null: the controls of the account show by themselves when no request waits. */
   const [account, setAccount] = useState<boolean | null>(null);
@@ -142,7 +142,6 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const height = useRef<number | null>(null);
   const looked = useLooked(frame, standing === undefined);
 
-  /** undefined: a newer read took its place. null: there is no list. */
   async function read(token: number, reconnect = false) {
     try {
       if (reconnect) await source.reconnect();
@@ -158,15 +157,13 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
       ) {
         setList([]);
         setStatus("mismatch");
-        return null;
+        return;
       }
       setList(data.requests);
       setStatus("read");
       setQuiet(!data.requests.some((item) => item.state === "pending"));
-      return data.requests;
     } catch {
       if (token === generation.current) setStatus("offline");
-      return null;
     }
   }
 
@@ -236,30 +233,22 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
     if (!(await send(request, response))) throw new Error("The answer did not go out.");
   }
   async function send(request: RequestView, response: RequestResponse): Promise<boolean> {
+    if (!(Date.now() < validThrough(request))) {
+      refresh();
+      return false;
+    }
     const session = connection.current;
     setSending(true);
-    let attempted = false;
     setNotice("");
     try {
-      // A message of kitshn at that moment starts another read, and then the press reads once more.
-      let latest = await read(++generation.current);
-      for (let again = 0; latest === undefined && again < 3 && session === connection.current; again++)
-        latest = await read(++generation.current);
-      if (!latest) {
-        setNotice(new NotSent().message);
-        return false;
-      }
-      const current = latest.find((item) => item.id === request.id);
-      // The screen shows what is new and takes no answer until they look again.
-      if (!current || readOf(current) !== readOf(request) || !(Date.now() < validThrough(request)))
-        return false;
-      attempted = true;
       await (response.action === "verify" ? source.verify(response) : source.respond(response));
-      setDid(
-        { approve: YOU_APPROVED, deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
-          response.action
-        ],
-      );
+      const words = {
+        approve: YOU_APPROVED,
+        deny: "You denied it.",
+        verify: "Verified.",
+        attest: "Check sent.",
+      }[response.action];
+      setDid({ words, version: readOf(request) });
       // Our own answer changed it, and the notice says so.
       see(null);
       setMoved(true);
@@ -273,7 +262,8 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
       setNotice(reasonFor(reason, otherwise));
       return false;
     } finally {
-      if (attempted && session === connection.current) refresh();
+      // What is on screen stays until the new list is there.
+      if (session === connection.current) void read(++generation.current);
       setSending(false);
     }
   }
@@ -300,7 +290,10 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
       <span className="mono">{source.origin}</span>
     </span>
   );
-  const answered = sending || status === "loading" || !review?.rows.some(({ actions }) => actions.length > 0);
+  // The answer is in, and the list that says so is still on its way.
+  const waits = did.version !== "" && did.version === text;
+  const answered =
+    sending || waits || status === "loading" || !review?.rows.some(({ actions }) => actions.length > 0);
   useLayoutEffect(() => {
     if (standing && !answered) height.current = frame.current!.offsetHeight;
   });
@@ -343,8 +336,8 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
             <Button onClick={() => refresh(true)}>Reconnect</Button>
           </div>
         </>
-      ) : (status === "loading" || sending) && !(standing && review) ? (
-        <div role="status">{sending ? "Checking your response…" : "Refreshing requests…"}</div>
+      ) : status === "loading" && !review ? (
+        <div role="status">Refreshing requests…</div>
       ) : selected ? (
         <>
           {again.page ? (
@@ -356,7 +349,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
               below={again.note}
               onMap
               request={review}
-              {...(did && { notice: did })}
+              {...(did.words && { notice: did.words })}
               arriving={moved || (seen !== null && seen !== text)}
               next={standing ? null : (next ?? null)}
               onLookAgain={

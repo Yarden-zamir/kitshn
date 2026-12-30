@@ -2,6 +2,7 @@
 // schemas. The UI imports only the types, through `@kitshn/core/client`.
 import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
+import { operationSet } from "./builtin-client.ts";
 import { REQUEST_ID } from "./commands.ts";
 import { addressChange, configHostnames } from "./card-look.ts";
 import { Schema } from "effect";
@@ -129,7 +130,7 @@ const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 const Level = Schema.Literals(LEVELS);
 const Time = Schema.Int.check(Schema.isGreaterThan(0));
 /** The reads of a card's keys need a key in a Wire (`secrets.read.<KEY>`, `secrets.read.*`): the bare op covers none. */
-const KEYED_OPS: ReadonlySet<string> = new Set(["secrets.read", "values.read"]);
+const KEYED_OPS = operationSet("secrets.read", "values.read");
 const OpPattern = Schema.String.check(
   Schema.isPattern(OP_PATTERN),
   Schema.makeFilter((op: string) => (KEYED_OPS.has(op) ? `name a key: ${op}.<KEY> or ${op}.*` : undefined)),

@@ -99,7 +99,7 @@ export interface RoomsSnapshot {
   readonly admin: boolean;
   /** The Screens that this viewer can show, the one that a device starts with first (`lib/screens.ts`). */
   readonly screens?: readonly ScreenShown[];
-  /** The Screen that this page shows. Missing: none is there, so the tiles stay in this tab. */
+  /** The Screen that this page shows. Missing: none is there, so nothing keeps the tiles. */
   readonly screen?: ScreenShown | undefined;
   /** What each view may do (`access/view`), by its Member. */
   readonly views?: KernelState["views"] | undefined;
