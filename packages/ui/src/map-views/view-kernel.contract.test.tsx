@@ -156,8 +156,6 @@ async function pageOf({ owner }: RealKernel, id: string) {
         onOpenHistory={() => {}}
         onInspectMember={() => {}}
         onNewCard={() => {}}
-        removedApps={new Set()}
-        onAppRemoved={() => {}}
         apps={{} as never}
         onDrop={() => {}}
         layout={snapshot.layout}

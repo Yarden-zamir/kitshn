@@ -490,9 +490,6 @@ export function App({
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
   /** The card that a panel points at on the map. */
   const [spotlight, setSpotlight] = useState<CardId | null>(null);
-  /** The app cards whose app this tab removed or tore down, so their delete needs no warning. */
-  const [removedApps, setRemovedApps] = useState<ReadonlySet<CardId>>(NO_CARDS);
-  const appRemoved = (cardId: CardId) => setRemovedApps((before) => new Set(before).add(cardId));
   const panelButton = useRef<HTMLButtonElement>(null);
   /** The topbar slot where the map renders its lens menu. */
   const [lensHost, setLensHost] = useState<HTMLSpanElement | null>(null);
@@ -1854,8 +1851,6 @@ export function App({
                 onRunAction={(card, action, view) =>
                   setActionSelection(selectAction(card, snapshot.viewer as MemberId, action, undefined, view))
                 }
-                removedApps={removedApps}
-                onAppRemoved={appRemoved}
                 apps={source.apps}
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
                 asksToAnswer={asks}
@@ -2093,7 +2088,6 @@ export function App({
                 onLayout={setLayout}
                 nav={entityNav}
                 onHistory={() => openHistory({ cardId: card.id })}
-                onAppRemoved={appRemoved}
                 onConnectAgain={isMachineCard(card) ? connectAgain(card.id) : undefined}
                 onNewMember={newMemberFor}
                 onIntegrate={(target) => {
@@ -2707,7 +2701,6 @@ interface CardPanelProps {
   readonly nav?: EntityNav;
   /** Opens the History on this card. */
   readonly onHistory: () => void;
-  readonly onAppRemoved: (cardId: CardId) => void;
   readonly onConnectAgain: (() => void) | undefined;
   /** Opens the New Member wizard from the Wire editor of the card's Access Matrix. */
   readonly onNewMember: (share: NewShare) => void;
@@ -2737,7 +2730,6 @@ function CardPanel({
   onLayout,
   nav,
   onHistory,
-  onAppRemoved,
   onConnectAgain,
   onIntegrate,
   onNewMember,
@@ -3104,7 +3096,6 @@ function CardPanel({
           now={now}
           gateOptions={gateOpts}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
-          onRemoved={onAppRemoved}
         />
         <CardEvents
           card={card}
