@@ -529,21 +529,21 @@ export function readState(
     recipes.inputs,
   );
   // Recipes and store rows are outside the graph. Include only the checkable apps and the viewer's
-  // passive grants on their sources. Never fingerprint a value, even a plain one.
+  // passive grants on their sources, with the last write of each source. Never fingerprint a value, even a plain one.
   const sourceIds = new Set(apps.flatMap((app) => [...envStoreIds(app)]));
   const leaves = callerLeaves(graph, viewer);
+  const written = store.storeRevisions(sql);
   const sources = shownCards
     .filter((card) => sourceIds.has(card.id))
     .map((card) => [
       card.id,
       card.capabilities.values_meta?.config,
+      Object.hasOwn(written, card.id) ? written[card.id] : null,
       effectiveAudience(graph, cardTarget(card.id), now)
         .grants.filter((g) => leaves.has(g.leafId) && !g.needsPasskey && g.asks === null)
         .map((g) => [g.level, g.ops]),
     ]);
-  const storesRevision = digest(
-    JSON.stringify([viewer, apps, sources, store.getMeta(sql, store.STORES_REVISION_KEY)]),
-  );
+  const storesRevision = digest(JSON.stringify([viewer, apps, sources]));
   const heads = siteHeads(sql);
   const views = viewsFor(
     { ordinary: loadGraph(sql), ...(map ? { graph: map.display, authority: map.authority } : { graph }) },

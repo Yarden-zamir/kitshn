@@ -1,0 +1,89 @@
+// How a card is, for every view: the level and the words. It comes from the list of Health, so the Map, the List and
+// Health never say different things. Health says each problem once, on the card where somebody fixes it.
+import {
+  PLACE_EDGE_ID,
+  isMachineCard,
+  workloadDriver,
+  type Card,
+  type CardId,
+  type Graph,
+  type ViewHealth,
+} from "@kitshn/core/client";
+import { createContext, useContext } from "react";
+import type { DotState } from "../primitives/Dot.tsx";
+import { issueLine, type Issue } from "../views/health.ts";
+import { cardFace } from "./face.ts";
+import { effectiveStatus, healthOf } from "./health.ts";
+import { HIDDEN_PLACE, placementWarning } from "./placement.ts";
+import type { RoomsSnapshot } from "./source.ts";
+
+export interface CardLevel {
+  readonly level: ViewHealth;
+  /** What is wrong, in a few words. It never names another card or a person. null: nothing to say. */
+  readonly words: string | null;
+}
+export const NO_LEVEL: CardLevel = { level: "unknown", words: null };
+/** The levels for the tiles of the Map. */
+export const CardLevels = createContext<ReadonlyMap<CardId, CardLevel>>(new Map());
+export const useCardLevel = (cardId: CardId): CardLevel => useContext(CardLevels).get(cardId) ?? NO_LEVEL;
+
+export type CardIssue = Pick<Issue, "kind" | "when" | "text" | "cardId">;
+/** How the machines of the page are connected now: the dot and the words that their tiles show. */
+export type MachineBadges = ReadonlyMap<CardId, { readonly dot: DotState; readonly label: string }>;
+
+const LEVEL: Readonly<Record<DotState, ViewHealth>> = {
+  online: "ok",
+  // Health does not name it, so nobody has to run.
+  offline: "attention",
+  stopped: "off",
+  unknown: "unknown",
+};
+/** The status dot of a level. null: nothing watches the card, so a dot would say nothing. */
+export const LEVEL_DOT: Readonly<Record<ViewHealth, DotState | null>> = {
+  ok: "online",
+  attention: "unknown",
+  problem: "offline",
+  off: "stopped",
+  unknown: null,
+};
+
+/** Nothing watches these, so "well" would say nothing: files and pages that Cloudflare serves, and Cloudflare itself. */
+export const cannotBeIll = (card: Card) => card.id === PLACE_EDGE_ID || workloadDriver(card) === "site";
+
+export function cardLevels({
+  graph,
+  snapshot,
+  machines,
+  issues,
+}: {
+  readonly graph: Graph;
+  readonly snapshot: Pick<RoomsSnapshot, "cardHealth" | "emptySites" | "placements">;
+  readonly machines: MachineBadges;
+  /** What Health says now, "Fix now" first. */
+  readonly issues: readonly CardIssue[];
+}): ReadonlyMap<CardId, CardLevel> {
+  /** The first of each card is the worst one. */
+  const ill = new Map<CardId, CardIssue>();
+  for (const issue of issues)
+    if (issue.cardId !== null && !ill.has(issue.cardId)) ill.set(issue.cardId, issue);
+  const levelOf = (card: Card): CardLevel => {
+    const issue = ill.get(card.id);
+    if (issue?.when === "now") return { level: "problem", words: issueLine(issue) };
+    const host = card.placeId === null ? undefined : ill.get(card.placeId);
+    if (host?.kind === "machine_offline" && workloadDriver(card) !== null)
+      return { level: "attention", words: "Its machine is offline" };
+    if (issue) return { level: "attention", words: issueLine(issue) };
+    if (snapshot.emptySites?.includes(card.id)) return { level: "attention", words: "No file yet" };
+    const misplaced = placementWarning(card, snapshot.placements);
+    // Another person looks after that machine, and nobody here can say how the app is.
+    if (misplaced !== null)
+      return { level: misplaced === HIDDEN_PLACE ? "unknown" : "attention", words: misplaced };
+    const status = isMachineCard(card)
+      ? (machines.get(card.id)?.dot ?? "unknown")
+      : effectiveStatus(cardFace(card).status, healthOf(snapshot.cardHealth, card.id));
+    if (status === "offline") return { level: "attention", words: "Offline" };
+    if (status === "stopped") return { level: "off", words: "Stopped" };
+    return { level: cannotBeIll(card) ? "unknown" : LEVEL[status], words: null };
+  };
+  return new Map([...graph.cards.values()].map((card) => [card.id, levelOf(card)]));
+}

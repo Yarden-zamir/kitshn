@@ -362,6 +362,52 @@ describe("the keyboard", () => {
     },
   );
 
+  const list = () => document.querySelector<HTMLElement>(".list-rooms")!;
+  const inTabOrder = () =>
+    [...list().querySelectorAll<HTMLElement>("button")].filter((b) => b.tabIndex === 0);
+
+  it("goes through the List as one Tab stop, with the buttons of the line where it stands", async () => {
+    await renderApp({ moves: true });
+    const lines = new Set(inTabOrder().map((each) => each.closest(".list-card, .list-head, .list-all")));
+    expect(lines.size).toBe(1);
+    row("riffle").focus();
+    const visit = screen.getByRole("button", { name: "Visit riffle" });
+    expect(inTabOrder()).toEqual([row("riffle"), visit]);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(visit);
+    await userEvent.keyboard("{ArrowDown}");
+    const next = document.activeElement as HTMLElement;
+    expect(next.dataset["stop"]).toBeDefined();
+    expect(next).not.toBe(row("riffle"));
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(row("riffle"));
+    await userEvent.tab();
+    await userEvent.tab();
+    expect(list().contains(document.activeElement)).toBe(false);
+    await userEvent.tab({ shift: true });
+    expect(document.activeElement).toBe(visit);
+  });
+
+  it("reaches the sticker of a move that waits", async () => {
+    await renderApp({ moves: true });
+    const sticker = list().querySelector<HTMLElement>(".list-card:not(.coming) .list-waits")!;
+    const card = sticker.closest("li")!.querySelector<HTMLElement>("[data-card]")!;
+    card.focus();
+    await userEvent.tab();
+    expect(document.activeElement).toBe(sticker);
+  });
+
+  it("stands on a line that shows after a fold, and every card stays a button in a list", async () => {
+    await renderApp();
+    row("minecraft").focus();
+    fireEvent.click(document.querySelector('[data-head="games"]')!);
+    expect(inTabOrder().length).toBeGreaterThan(0);
+    for (const card of list().querySelectorAll("[data-card]")) {
+      expect(card.tagName).toBe("BUTTON");
+      expect(card.closest("ul > li")).not.toBeNull();
+    }
+  });
+
   it("opens a card with Enter", async () => {
     await renderApp();
     row("minecraft").focus();

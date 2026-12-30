@@ -2165,7 +2165,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     readonly cause: store.JobCause | null;
   }): void {
     const sql = this.ctx.storage.sql;
-    store.putMeta(sql, store.STORES_REVISION_KEY, crypto.randomUUID());
+    store.valueWritten(sql, change.storeId);
     this.publish([
       {
         event: { type: "card.alerts", cardId: change.storeId },

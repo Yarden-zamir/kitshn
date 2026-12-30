@@ -67,7 +67,7 @@ it("reaches what its Wires, its groups and Everyone give, like every Member", ()
       overlays: { pendingMoves: false, envAlerts: false },
       override: null,
       recipeNeeds: {},
-      cardHealth: {},
+      levels: new Map(),
       checks: new Map(),
       activity: new Map(),
     },

@@ -16,6 +16,7 @@ import {
 import type { AppEnvCheck } from "@kitshn/edge/store-env";
 import { describe, expect, it } from "vitest";
 import { DEMO_VIEWER } from "../ask/demo.ts";
+import { cardLevels } from "./card-level.ts";
 import { canCheckEnv } from "../viewers/stores.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import { demoRecipeNeeds } from "./demo-env.ts";
@@ -151,7 +152,7 @@ function input(lens: BaseLens, patch: Partial<LensInput> = {}, graph = demo()): 
     overlays: { pendingMoves: true, envAlerts: true },
     override: null,
     recipeNeeds: demoRecipeNeeds(demoGraph(NOW)),
-    cardHealth: {},
+    levels: cardLevels({ graph, snapshot: { cardHealth: {} }, machines: new Map(), issues: [] }),
     checks: new Map(),
     activity: new Map(),
     ...patch,
@@ -439,11 +440,11 @@ describe("canvas lenses", () => {
     const all = resolveLens(input(baseLens("placement")), E("pi"));
     expect(edgeKeys(all.edges)).toEqual(["tether pi>photos"]);
     const problems = resolveLens(input({ id: "placement", placeFilter: "all", problemsOnly: true }), null);
-    expect(problems.tiles.get(C("photos"))).toMatchObject({ tone: "hit", outline: "problem" });
+    expect(problems.tiles.get(C("photos"))).toMatchObject({ tone: "hit", outline: "warn" });
     expect(problems.tiles.get(C("pr-415"))).toMatchObject({ tone: "hit", outline: "warn" });
     expect(problems.tiles.get(C("jellyfin"))?.tone).toBe("dim");
     // The Placement legend names the outlines, so they show without the problems-only filter too.
-    expect(all.tiles.get(C("photos"))?.outline).toBe("problem");
+    expect(all.tiles.get(C("photos"))?.outline).toBe("warn");
     expect(all.tiles.get(C("pr-415"))?.outline).toBe("warn");
     expect(studio.tiles.get(C("jellyfin"))?.outline).toBeNull();
   });
@@ -451,27 +452,34 @@ describe("canvas lenses", () => {
   it.each(["pi", null])(
     "shows placement problems without a running host for a last place of %s",
     (lastDeploy) => {
+      const placements = { jellyfin: { deployed: true, busy: false, lastDeploy } };
       const lens = input(
         { id: "placement", placeFilter: C("studio"), problemsOnly: true },
-        { placements: { jellyfin: { deployed: true, busy: false, lastDeploy } } },
+        {
+          placements,
+          levels: cardLevels({
+            graph: demo(),
+            snapshot: { cardHealth: {}, placements },
+            machines: new Map(),
+            issues: [],
+          }),
+        },
       );
       const result = resolveLens(lens, null);
       expect(result.tiles.get(C("jellyfin"))).toMatchObject({ tone: "hit", outline: "warn", host: null });
       expect(edgeKeys(result.edges)).not.toContain("tether studio>jellyfin");
     },
   );
-  it("outlines Placement problems from card health and config drift", () => {
+  it("outlines Placement problems by the level of each card, as Health says it", () => {
     const problemsOnly: BaseLens = { id: "placement", placeFilter: "all", problemsOnly: true };
-    // riffle has a config that is out of date in the demo (deployments.ts), so it needs a look even when healthy.
     const healthy = resolveLens(input(problemsOnly), null);
-    expect(healthy.tiles.get(C("riffle"))).toMatchObject({ tone: "hit", outline: "warn" });
     expect(healthy.tiles.get(C("pr-88"))?.tone).toBe("dim");
     const sick = resolveLens(
       input(problemsOnly, {
-        cardHealth: {
-          "pr-88": { state: "oom-killed", since: NOW, service: "web", restarts: 2, exitCode: 137 },
-          jellyfin: { state: "unhealthy", since: NOW, service: null, restarts: 0, exitCode: null },
-        },
+        levels: new Map([
+          [C("pr-88"), { level: "problem", words: "Ran out of memory and stopped" }],
+          [C("jellyfin"), { level: "attention", words: "Runs with old settings" }],
+        ]),
       }),
       null,
     );
@@ -479,9 +487,8 @@ describe("canvas lenses", () => {
     expect(sick.tiles.get(C("jellyfin"))).toMatchObject({ tone: "hit", outline: "warn" });
   });
 
-  it("gives no Placement outline to a card that reports no status: a store, a repo or a zone", () => {
+  it("gives no Placement outline to a card that nothing watches: a store, a repo, a zone or Cloudflare", () => {
     const base = demoGraph(NOW);
-    // A card id that names an Object.prototype key reads no health from the plain `cardHealth` record.
     const graph = buildGraph({
       ...base,
       cards: [
@@ -493,7 +500,7 @@ describe("canvas lenses", () => {
       input({ id: "placement", placeFilter: "all", problemsOnly: true }, {}, graph),
       null,
     );
-    for (const id of ["flags", "notes-secrets", "riffle-gh", "zone-example_com", "constructor"])
+    for (const id of ["place-edge", "flags", "notes-secrets", "riffle-gh", "zone-example_com", "constructor"])
       expect(problems.tiles.get(C(id)), id).toMatchObject({ tone: "dim", outline: null });
     // An app with no status still needs a look.
     expect(problems.tiles.get(C("pr-415"))).toMatchObject({ tone: "hit", outline: "warn" });

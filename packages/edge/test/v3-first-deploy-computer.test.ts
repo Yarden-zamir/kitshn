@@ -65,6 +65,22 @@ describe("from a computer", () => {
     expect(kim.data.cardId).not.toBe(cardId);
   });
 
+  scenario("names the app once where its key is the name of the folder or repository", async (f) => {
+    start(f);
+    const names = async (claim: object, key: string) => {
+      const input = { ...app({ claim }), key };
+      const { cardId } = (await f.op("owner", "deploy.ensure_card", input)).data;
+      expect((await f.op("owner", "deploy.ensure_card", input)).data).toMatchObject({
+        cardId,
+        created: false,
+      });
+      return getCard(f.sql, cardId as CardId)!.name;
+    };
+    expect(await names({ folder: "a".repeat(64), name: "deploy-try" }, "deploy-try")).toBe("deploy-try");
+    expect(await names(SHOP, "shop")).toBe("Shop");
+    expect(await names(SHOP, "admin")).toBe("Shop admin");
+  });
+
   scenario("an agent asks once, and the page says what is not checked", async (f) => {
     f.unshare();
     f.grant("garden", "bot", { asks: "owner" });

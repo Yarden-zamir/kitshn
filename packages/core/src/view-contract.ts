@@ -68,10 +68,12 @@ export interface ViewCard {
   readonly kind: string;
   /** Whether it is well. The words for it are in `line`, so color is never the only sign. */
   readonly health: ViewHealth;
+  /** What is wrong, in a few words, or null. It never names another card or a person. */
+  readonly wrong: string | null;
   /** The machine that runs it, or null: none does, or this viewer may not see it. */
   readonly on: { readonly cardId: CardId; readonly name: string } | null;
   /**
-   * One short line: what is wrong, else its address, else what it is. Empty when that would repeat the name. It never
+   * One short line: `wrong`, else its address, else what it is. Empty when that would repeat the name. It never
    * names another card or a person.
    */
   readonly line: string;
@@ -299,8 +301,6 @@ export type ViewAsk =
   // --- what kitshn has to read first
   /** Reads the page behind the address of these cards, once each (`facts.pages`). */
   | { readonly ask: "read-pages"; readonly cardIds: readonly CardId[] }
-  /** Says whether the view shows the env of apps now. kitshn then checks it, once for each change (`facts.env`). */
-  | { readonly ask: "check-env"; readonly wanted: boolean }
 
   // --- the Rooms, cards and Wires
   /** Starts the Action that is the `main` of a card. One that needs a passkey, a yes or values opens its question first. */
@@ -408,7 +408,6 @@ export const VIEW_REQUESTS = {
   search: ["screen.search"],
   "place-tiles": ["screen.arrange"],
   "read-pages": ["state.read"],
-  "check-env": ["stores.check"],
   "run-action": ["action.*"],
   "move-cards": ["card.move"],
   "move-room": ["room.move"],

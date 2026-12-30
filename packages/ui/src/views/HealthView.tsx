@@ -72,7 +72,8 @@ export function HealthView(props: HealthViewProps) {
   const [showIgnored, setShowIgnored] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const partial = health.gaps.length > 0 || !snapshot.admin;
+  const { envMissesSince } = health;
+  const partial = health.gaps.length > 0 || envMissesSince !== null || !snapshot.admin;
   const list = {
     ...props,
     onOpen: setOpened,
@@ -120,6 +121,16 @@ export function HealthView(props: HealthViewProps) {
           <div className="panel-note" role="alert">
             <p>Some checks did not run: {health.gaps.join(" · ")}</p>
             <Button size="sm" onClick={health.retry}>
+              Retry
+            </Button>
+          </div>
+        )}
+        {envMissesSince !== null && (
+          <div className="row-buttons" role="status">
+            <span className="muted view-note">
+              Changes to the env of the apps since {when(envMissesSince)} are not read yet.
+            </span>
+            <Button size="sm" onClick={health.readEnv}>
               Retry
             </Button>
           </div>

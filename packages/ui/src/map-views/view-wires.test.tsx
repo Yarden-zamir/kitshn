@@ -73,7 +73,6 @@ const REQUESTS: { readonly [Request in ViewAsk["ask"]]: Extract<ViewAsk, { ask: 
   search: { ask: "search", text: "x" },
   "place-tiles": { ask: "place-tiles", tiles: { rooms: { games: { x: 1, y: 2, cols: 3 } } } },
   "read-pages": { ask: "read-pages", cardIds: [DOCS] },
-  "check-env": { ask: "check-env", wanted: true },
   "run-action": { ask: "run-action", cardId: RIFFLE },
   "move-cards": { ask: "move-cards", cardIds: [NOTES], roomId: SITES },
   "move-room": { ask: "move-room", roomId: PREVIEWS, toRoomId: GAMES },
@@ -89,8 +88,8 @@ const REQUESTS: { readonly [Request in ViewAsk["ask"]]: Extract<ViewAsk, { ask: 
   call: { ask: "call", op: "place.stats", input: { cardId: "homelab" } },
 };
 const ALL = Object.values(REQUESTS);
-/** The kernel alone knows what an operation needs, and `check-env` reads what the page holds. */
-const WORKED_OUT = ALL.filter(({ ask }) => ask !== "call" && ask !== "check-env");
+/** The kernel alone knows what an operation needs. */
+const WORKED_OUT = ALL.filter(({ ask }) => ask !== "call");
 
 const base = await demoRoomsSource({ latencyMs: 0, live: false }).load();
 const withRights = (snapshot: RoomsSnapshot, may: readonly ViewRight[]): RoomsSnapshot => ({
@@ -256,7 +255,7 @@ describe("a view that asks its person", () => {
     const { tell, seen, names } = await page();
     act(() => pauseView(MAP));
     expect(screen.getByText(/^You paused “View: Map”/)).toBeTruthy();
-    for (const request of WORKED_OUT.filter(({ ask }) => !["knows", "read-pages", "check-env"].includes(ask)))
+    for (const request of WORKED_OUT.filter(({ ask }) => !["knows", "read-pages"].includes(ask)))
       expect(await tell(request), request.ask).toBe("refused");
     expect([names(), seen.opened]).toEqual([[], []]);
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Let it go on" })));

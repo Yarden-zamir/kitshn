@@ -230,7 +230,7 @@ Every card has a **Secrets & values** section. On a vault (a card with `values_m
 - To name an Action as the test or rotate Action of a key, you need that Action on the card and the right to run it.
 - When you save a new value of a key that has a test, kitshn runs the test at once.
 - A Compose deploy writes all the Actions of its card from the recipe and removes the others, one-click tests too. On a Compose card, keep the test Actions in `kitshn.recipe.ts`.
-- The tile of the card shows a coral badge when a key expired or a test fails, an amber one when a key expires soon, and nothing when all is well.
+- The tile of the card shows an amber badge when a key expired or expires soon or a test fails, and nothing when all is well. The card still runs, so Health lists it under “Can wait”.
 - kitshn publishes `value.expiring` when a key enters its warning time and again at 24 hours, and `value.expired` when it expires, once each. It pushes the people who may list the keys of the card or read that key, unless they muted Jobs; the push names the card, never the key. A new `expiresAt` later than the old one starts over, so the next expiry warns again.
 
 Only people who may list the keys, or read that key, see its details. If you read only some keys, saving details changes only those, and the details of the other keys stay. From a terminal:

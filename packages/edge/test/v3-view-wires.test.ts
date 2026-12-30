@@ -65,7 +65,6 @@ const CALLS: { readonly [Request in keyof typeof VIEW_REQUESTS]: "page" | ((f: F
     input: { screen: screenOf(f), tiles: { rooms: { garden: { x: 1, y: 2, cols: 4 } } } },
   }),
   "read-pages": () => ({ to: "/api/cards/site/meta", method: "GET" }),
-  "check-env": () => ({ to: "stores.check", input: { cardId: "app", env: {} } }),
   "run-action": () => ({ to: "action.ring", input: { cardId: "bell", params: {} } }),
   "move-cards": () => ({ to: "card.move", input: { cardId: "site", toRoomId: "shed" } }),
   "move-room": () => ({ to: "room.move", input: { roomId: "folder", toParentRoomId: "shed" } }),

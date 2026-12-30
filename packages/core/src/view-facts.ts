@@ -37,7 +37,10 @@ export interface ViewFacts {
   readonly machines: ReadonlyMap<CardId, ViewMachine>;
   /** The last job or upload of each card. */
   readonly activity: ReadonlyMap<CardId, ViewActivity>;
-  /** The env of each app, once kitshn checked it (`check-env`). It names keys, never a value. */
+  /**
+   * The env of each app that this viewer may check. The page reads it once for Health and every view, so no view asks for
+   * it. It names keys, never a value. Its name is `stores.check`.
+   */
   readonly env: ReadonlyMap<CardId, ViewEnv>;
   /** The page behind the address of a card, once somebody asked for it (`read-pages`). */
   readonly pages: Readonly<Record<string, ViewPage>>;

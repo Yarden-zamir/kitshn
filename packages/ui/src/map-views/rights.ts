@@ -120,8 +120,6 @@ export function needsOf(request: ViewAsk, rights: Rights): readonly Requirement[
   switch (request.ask) {
     case "read-pages":
       return request.cardIds.map((cardId) => onCard(cardId, "view", "state.read"));
-    case "check-env":
-      return [];
     case "run-action": {
       const card = graph.cards.get(request.cardId);
       const { viewer } = rights.snapshot;
@@ -311,7 +309,6 @@ function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
     case "search":
     case "place-tiles":
     case "read-pages":
-    case "check-env":
     // The kernel looks at what it names.
     case "call":
       return null;
