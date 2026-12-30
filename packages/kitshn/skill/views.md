@@ -141,6 +141,8 @@ A view that works today works with the next versions of kitshn. No field, value 
 - **`settings`**, which belong to the Map.
 - **In `facts`**, the `capabilities` of a card and whatever this page does not name. Use `kind`, `health`, `wrong`, `running`, `main` and `pending` of the card in their place.
 
+**A kitshn that is older than your page** answers `unknown` to a request that it does not have, while a missing share answers `refused`. A field that it does not have is `undefined`.
+
 ### What it can ask for
 
 `ask` answers `done`, `waits` (somebody has to approve it), `refused` or `unknown`, and `menu` answers `{ picked }` for an entry of your own. kitshn tells the person why, so the page needs no words for it. If something has to happen first, such as a domain that is missing, that message has the button for it.
