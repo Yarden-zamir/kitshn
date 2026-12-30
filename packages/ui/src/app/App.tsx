@@ -2411,7 +2411,7 @@ export function App({
           />
         )}
 
-        {identity && !askToast && !inboxOpen && <RequestArrived identity={identity} onOpen={openInbox} />}
+        {identity && !askToast && !inboxOpen && <RequestArrived identity={identity} />}
         {askToast && !inboxOpen && (
           <AskToast
             ask={askToast}

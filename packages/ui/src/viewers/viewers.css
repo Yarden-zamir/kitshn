@@ -244,37 +244,34 @@
 .ask-arrived .decision {
   max-height: 62dvh;
 }
-.ask-arrived > .btn {
+.ask-arrived-end {
   position: absolute;
   top: 8px;
   right: 8px;
   z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
 }
 
-/* In the corner where the screen has room for it beside the other toasts, which stand in the middle. On a narrower one it
-   stands with them in one stack, so it covers none. */
-@media (min-width: 1472px) {
-  .ask-toasts {
-    position: fixed;
-    right: 16px;
-    bottom: 16px;
+/* In the corner of a wide screen, with the other toasts above it in one stack, so none covers another. */
+@media (min-width: 721px) {
+  body:has(.ask-toasts) .toasts {
+    inset-inline: auto 16px;
+    margin-inline: 0;
     width: 24rem;
+  }
+  /* An open panel stands there, with its newest lines at the bottom. So they go to the other side. */
+  body:has(.ask-toasts):has(.overlay:not(.enlarged)) .toasts {
+    inset-inline: 16px auto;
   }
   body:has(.reload-prompt) .ask-toasts {
     margin-bottom: 46px;
   }
   body:has(.reload-prompt > span) .ask-toasts {
     margin-bottom: 104px;
-  }
-}
-/* An open panel stands on the right, and its newest lines at the bottom. So a request goes to the other side. */
-@media (min-width: 721px) {
-  body:has(.overlay:not(.enlarged)) .ask-toasts {
-    position: fixed;
-    right: auto;
-    bottom: 16px;
-    left: 16px;
-    width: 24rem;
   }
 }
 /* An open menu comes first: a new request waits until it closes, so no press meant for the menu lands on it. */

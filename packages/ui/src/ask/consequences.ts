@@ -284,25 +284,41 @@ export function shortCommand({ argv, script, http, query, service }: Command): s
   const short = !script && !http && !query && !service && more.length === 0 && text.length <= SHORT_COMMAND;
   return short ? text : null;
 }
+/** What the sentence on top names, and the operation. */
+export interface CommandAt {
+  readonly target: string;
+  readonly op: string;
+}
+/** What holds for almost every command, in the words of the Worker. Another word shows again on the page. */
+const USUAL: Readonly<Record<string, string>> = {
+  Folder: "the home folder",
+  Input: "none",
+  "What it runs": "programs and scripts as they are at that moment",
+  Output: "goes to the one who asked",
+};
 /** What the sentence says already, or what holds for almost every command. Details keep it. */
-const usualFact = (target: string | undefined, { label, value }: Command["facts"][number]) =>
-  (label === "Machine" && value === target) || (label === "Folder" && value === "the home folder");
-export const usualFacts = ({ facts }: Command, target: string) =>
-  facts.filter((fact) => usualFact(target, fact)).map(({ label, value }) => `${label} · ${value}`);
+const usualFact = (at: CommandAt | undefined, { label, value }: Command["facts"][number]) =>
+  at !== undefined &&
+  (USUAL[label] === value ||
+    (label === "Machine" && value === at.target) ||
+    // kitshn runs both as the account of its own program on that machine. Whoever is root there can do everything.
+    (label === "As the user" && value !== "root" && ["exec.run", "action.run"].includes(at.op)));
+export const usualFacts = ({ facts }: Command, at: CommandAt) =>
+  facts.filter((fact) => usualFact(at, fact)).map(({ label, value }) => `${label} · ${value}`);
 
 /**
- * The boxes of a command: what somebody can type into it, the command itself, and where it runs. `target`: what the
- * sentence on top names.
+ * The boxes of a command: what somebody can type into it, the command itself, and where it runs. With `at`, it leaves
+ * out what the sentence on top says and what is usual.
  */
 export function commandMusts(
   command: Command,
   caller: string,
   now = Date.now(),
-  target?: string,
+  at?: CommandAt,
 ): readonly Must[] {
   const { query, schedule } = command;
   const page = commandPage(
-    { ...command, facts: command.facts.filter((fact) => !usualFact(target, fact)) },
+    { ...command, facts: command.facts.filter((fact) => !usualFact(at, fact)) },
     caller,
   );
   return [
@@ -313,7 +329,7 @@ export function commandMusts(
       tone: "warning",
       lines: [page.program.join("\n")],
       mono: true,
-      inTitle: target !== undefined && shortCommand(command) !== null,
+      inTitle: at !== undefined && shortCommand(command) !== null,
     },
     {
       title: "How the script starts",

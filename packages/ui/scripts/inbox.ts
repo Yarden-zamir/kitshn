@@ -389,9 +389,14 @@ for (const [screen, options] of args.shots
       await page.getByRole("region", { name: "New request" }).waitFor();
       row("it comes while the map is open")[`${screen}: map`] = await presses(page, world);
       if (screen === "desktop") {
+        // The next one takes the same place, with buttons that rest first.
+        world.arrive(requestOf("command", "newer"));
+        await page.getByText("2 of 2").waitFor({ timeout: 4_000 });
+        const deny = page.getByRole("button", { name: "Deny" });
+        assert.ok(await deny.isDisabled(), "New buttons rest first");
+        if (args.out) await page.screenshot({ path: resolve(args.out, "arrived-second.png") });
         // It never covers an open panel, whose newest lines stand at the bottom.
         await page.getByRole("button", { name: /^Riffle, / }).click();
-        world.arrive(requestOf("command", "newer"));
         const boxOf = async (name: string) => (await page.locator(name).first().boundingBox())!;
         await page.locator(".overlay").first().waitFor();
         await page.waitForTimeout(700);
