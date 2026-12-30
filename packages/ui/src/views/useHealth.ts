@@ -108,6 +108,8 @@ export function useHealth(props: HealthReadProps) {
     mutes: viewerMutes,
     rules: activeRules(viewerMutes, now),
     usage: admin ? dataOf(usage.state) : null,
+    /** The version of the Worker, for an owner. */
+    version: (admin ? dataOf(diagnostics.state)?.plugins.runtime.version : null) ?? null,
     /** Reads it again after somebody named the plan. */
     readUsage: usage.reload,
     loading: checks.some(
