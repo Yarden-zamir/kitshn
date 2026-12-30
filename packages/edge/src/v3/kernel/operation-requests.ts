@@ -584,7 +584,16 @@ type Asking = Asker &
   Partial<
     Pick<
       Caller,
-      "ask" | "lately" | "login" | "onlyOn" | "passkey" | "passkeyAt" | "pressed" | "siteButton" | "view"
+      | "ask"
+      | "device"
+      | "lately"
+      | "login"
+      | "onlyOn"
+      | "passkey"
+      | "passkeyAt"
+      | "pressed"
+      | "siteButton"
+      | "view"
     >
   > & {
     asItself?: true;
@@ -933,6 +942,7 @@ export function gateSeveral(
       proved: {
         ...(caller.passkeyAt !== undefined && { passkeyAt: caller.passkeyAt }),
         ...(caller.lately && { lately: caller.lately }),
+        ...(caller.device && { device: caller.device }),
       },
     }),
     ...(call.recipe ? { recipe: call.recipe } : {}),

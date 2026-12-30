@@ -42,7 +42,7 @@ export interface Described {
   /** It changes the time of a Site: `timeRests` as the page was written. Each approver verifies for it. */
   time?: { readonly change: TimeChange; readonly rests: string };
 }
-export type Proved = Pick<Caller, "passkeyAt" | "lately">;
+export type Proved = Pick<Caller, "device" | "lately" | "passkeyAt">;
 /** `run`: the workflow run that asks, which kitshn starts again after the approvals. */
 export type Projection = {
   identity: Identity;

@@ -2,7 +2,8 @@
 // with a passkey. What they proved when they asked counts for that one call, and only while their login goes on.
 import { KITSHN_ROOM_ID, requestEnd, VIEW_HEADER } from "@kitshn/core";
 import { describe, expect } from "vitest";
-import { deleteWire } from "../src/v3/db/store.ts";
+import { PASSKEY_TRUST_KEY } from "../src/v3/identity/passkey-trust.ts";
+import { deleteWire, putMeta } from "../src/v3/db/store.ts";
 import { accessToken } from "./access.ts";
 import {
   type Answer,
@@ -59,6 +60,9 @@ const asked = async (send: Send) => {
   return answer.askId!;
 };
 
+const remove = (f: Fixture, device: string) =>
+  f.sql.exec("UPDATE verification_keys SET revoked=1 WHERE id=?", device);
+
 for (const [who, login] of Object.entries(CALLERS))
   describe(who, () => {
     for (const wait of [0, 3 * HOUR])
@@ -101,6 +105,37 @@ for (const [who, login] of Object.entries(CALLERS))
         await f.approve("owner", id).catch(() => undefined);
         await f.settle();
         expect(guests(f)).toEqual([]);
+      });
+
+    // As for a call by hand. None of it changes the map, so the request stays open and says it after the yes.
+    const PROOFS: Record<string, readonly [device: string | null, made: number, (f: Fixture) => void]> = {
+      "a device gave it, and another one was removed": ["phone", 1, (f) => remove(f, "tablet")],
+      "the device that gave it was removed": ["phone", 0, (f) => remove(f, "phone")],
+      "no passkey login of Cloudflare counts now": [null, 0, (f) => putMeta(f.sql, PASSKEY_TRUST_KEY, "now")],
+    };
+    for (const [what, [device, made, change]] of Object.entries(PROOFS))
+      scenario(`makes ${made === 0 ? "nothing" : "it"} if ${what}`, async (f) => {
+        setUp(f);
+        const send = await login(f);
+        for (const id of ["phone", "tablet"])
+          f.sql.exec(
+            "INSERT INTO verification_keys SELECT DISTINCT ?,member,authority,'native','{}',0,0 FROM auth_sessions WHERE member='kim'",
+            id,
+          );
+        const id = await asked(send);
+        if (device !== null)
+          f.sql.exec(
+            "UPDATE request_operation_refs SET projection=json_set(projection,'$.proved.device',?) WHERE parent=?",
+            device,
+            id,
+          );
+        change(f);
+        await f.approve("owner", id);
+        await f.settle();
+        expect(guests(f)).toHaveLength(made);
+        const says = made === 0 ? "does not count any more. Somebody has to ask again." : "it went ahead.";
+        for (const reader of ["owner", "kim"])
+          expect(requestEnd((await f.view(reader, id))!, Date.now())).toContain(says);
       });
 
     scenario("it opens no other call", async (f) => {
