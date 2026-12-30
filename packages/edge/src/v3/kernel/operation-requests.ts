@@ -30,6 +30,7 @@ import {
   type OpOutput,
   type RequestView,
   type Refusal,
+  movedBy,
   type Target,
   DEPLOY_SET_ID,
   PLACE_EDGE_ID,
@@ -1550,9 +1551,12 @@ export function requestCommand(
 
 /** The Room that the card or Folder of this request goes to, or null. What moves is its first target. */
 export function movesTo(sql: SqlStorage, { id, op }: Pick<RequestView, "id" | "op">): string | null {
+  // Few requests move something, so the other ones read nothing.
   if (op !== "card.move" && op !== "room.move") return null;
-  const to = operationReference(sql, id)?.review.spec.requirements[1];
-  return to?.targetKind === "room" ? to.targetId : null;
+  return (
+    movedBy(op, (operationReference(sql, id)?.review.spec.requirements ?? []) as readonly Target[])
+      ?.toRoomId ?? null
+  );
 }
 
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */

@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess } from "./compile.ts";
 import { buildGraph } from "./build.ts";
-import { KITSHN_ROOM_ID, type Level, type MemberId, type Target, type Wire } from "./model.ts";
+import {
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  type Level,
+  type MemberId,
+  type Target,
+  type Wire,
+} from "./model.ts";
 import {
   evaluateAnswer,
   evaluateProxyTokenRule,
   evaluateRule,
   evaluateWireSet,
   kernelRequirements,
+  movedBy,
   type AnswerRequest,
   type KernelCall,
   type Requirement,
@@ -707,5 +715,21 @@ describe("kernelRequirements", () => {
         }),
       ),
     ).toEqual(["card:running:control:card.set_capability"]);
+  });
+});
+
+describe("movedBy", () => {
+  const graph = buildGraph(world([], { cards: [card("app", "lab")] }));
+  it.each<[KernelCall, string, string]>([
+    [{ op: "card.move", input: { cardId: C("app"), toRoomId: R("work") } }, "app", "work"],
+    [{ op: "card.move", input: { cardId: C("app"), toRoomId: PRIVATE_ROOM_ID } }, "app", PRIVATE_ROOM_ID],
+    [{ op: "room.move", input: { roomId: R("lab"), toParentRoomId: R("work") } }, "lab", "work"],
+  ])("reads what moves and where from what %j needs", (call, what, to) => {
+    const moved = movedBy(call.op, kernelRequirements(graph, call));
+    expect([moved?.what.targetId, moved?.toRoomId]).toEqual([what, to]);
+  });
+  it("is null for a call that moves nothing", () => {
+    const call: KernelCall = { op: "card.delete", input: { cardId: C("app") } };
+    expect(movedBy(call.op, kernelRequirements(graph, call))).toBeNull();
   });
 });

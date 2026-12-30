@@ -541,3 +541,20 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       return [call.input.roomId === undefined ? admin() : room(call.input.roomId)];
   }
 }
+
+/** What moves, and the Room that it goes to. */
+export interface MoveTargets {
+  readonly what: Target;
+  readonly toRoomId: RoomId;
+}
+/**
+ * The move that a request asks for, read from what the call needs (`requirementsOf`) and never from the words of the
+ * request, which are for people. null: it moves nothing.
+ */
+export function movedBy(op: string, requirements: readonly Target[]): MoveTargets | null {
+  const [what, to] = requirements;
+  if (what === undefined || (op !== "card.move" && op !== "room.move")) return null;
+  // A move into Private needs only the card.
+  if (to === undefined) return op === "card.move" ? { what, toRoomId: PRIVATE_ROOM_ID } : null;
+  return to.targetKind === "room" ? { what, toRoomId: to.targetId as RoomId } : null;
+}

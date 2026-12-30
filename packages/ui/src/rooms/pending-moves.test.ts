@@ -1,13 +1,14 @@
-import { buildGraph, type AskId, type CardId, type RoomId } from "@kitshn/core/client";
+import { buildGraph, cardTarget, type AskId, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it, vi } from "vitest";
 import { OpTransportError } from "../lib/op.ts";
-import type { AskSource } from "../ask/source.ts";
+import { decodeAsk } from "../lib/kernel.ts";
+import { toAskView, type AskSource } from "../ask/source.ts";
 import type { AskView } from "../ask/model.ts";
 import { demoMoveAsks } from "../ask/demo.ts";
 import { demoGraph } from "./demo.ts";
 import { layoutRoomsFrom } from "./model.ts";
 import { answerMove, connectorPath, itemBox, placeMoves } from "./PendingMoves.tsx";
-import { flightMoves, ghostCounts, moveInput, pendingMoves, requestedMoves } from "./pending-moves.ts";
+import { flightMoves, ghostCounts, pendingMoves, requestedMoves } from "./pending-moves.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const graph = buildGraph(demoGraph(NOW));
@@ -16,22 +17,9 @@ const [docs] = toAnswer;
 const [minecraft] = mine;
 if (!docs || !minecraft) throw new Error("the demo has no pending moves");
 
-const withCommand = (ask: AskView, op: string, command: string): AskView => ({ ...ask, op, command });
-
-describe("moveInput", () => {
-  it("reads the card or Folder and the destination from the exact Ask text", () => {
-    expect(moveInput(docs)).toEqual({ kind: "card", id: "docs", to: "home-lab" });
-    expect(
-      moveInput(withCommand(docs, "room.move", 'room.move {"roomId":"media","toParentRoomId":"games"}')),
-    ).toEqual({ kind: "folder", id: "media", to: "games" });
-  });
-
-  it("is null for another op, a text that does not parse, or missing fields", () => {
-    expect(moveInput({ op: "deploy.start", command: "deploy.start riffle" })).toBeNull();
-    expect(moveInput({ op: "card.move", command: "card.move {not json" })).toBeNull();
-    expect(moveInput({ op: "card.move", command: 'card.move {"cardId":"docs"}' })).toBeNull();
-    expect(moveInput({ op: "card.move", command: 'room.move {"cardId":"docs","toRoomId":"x"}' })).toBeNull();
-  });
+const goes = (ask: AskView, cardId: string, toRoomId: string): AskView => ({
+  ...ask,
+  moves: { what: cardTarget(cardId as CardId), toRoomId: toRoomId as RoomId },
 });
 
 describe("pendingMoves", () => {
@@ -44,21 +32,62 @@ describe("pendingMoves", () => {
     expect(pendingMoves(graph, [], [minecraft], NOW)[0]?.mine).toBe(true);
   });
 
+  it("draws a request of the kernel, whose words are for people only", () => {
+    // As `/api/asks/pending` sends it.
+    const sent = decodeAsk({
+      id: "ask-cli",
+      caller: "claude-laptop",
+      callerName: "claude-laptop",
+      callerVerifier: "token",
+      approver: "you",
+      approverName: "you",
+      op: "card.move",
+      text: "move the card docs to the Room home-lab",
+      requirements: [
+        { targetKind: "card", targetId: "docs", level: "control", op: null },
+        { targetKind: "room", targetId: "home-lab", level: "control", op: null },
+      ],
+      pending: [
+        {
+          requirement: { targetKind: "room", targetId: "home-lab", level: "control", op: null },
+          needsPasskey: false,
+        },
+      ],
+      state: "pending",
+      cardId: null,
+      cardName: null,
+      roomId: "home-lab",
+      roomName: "Home lab",
+      intent: null,
+      answeredBy: null,
+      answeredByName: null,
+      requestedDuration: "once",
+      chosenDuration: null,
+      needsPasskey: false,
+      createdAt: NOW,
+      expiresAt: NOW + 1000,
+      usedAt: null,
+      answeredAt: null,
+      choices: null,
+      chosenPlaceId: null,
+      deploy: null,
+      placeRunsOn: null,
+    });
+    const [move] = pendingMoves(graph, [toAskView(sent)], [], NOW);
+    expect([move?.subject.kind, move?.from.id, move?.to.id]).toEqual(["card", "sites", "home-lab"]);
+  });
+
   it("drops an expired or answered Ask, a gone card or Room, and a move that already landed", () => {
     const expired = { ...docs, expiresAt: NOW - 1 };
     const denied: AskView = { ...docs, state: { status: "denied", by: "you", byYou: true } };
-    const goneCard = withCommand(docs, "card.move", 'card.move {"cardId":"nope","toRoomId":"home-lab"}');
-    const goneRoom = withCommand(docs, "card.move", 'card.move {"cardId":"docs","toRoomId":"nope"}');
-    const landed = withCommand(docs, "card.move", 'card.move {"cardId":"docs","toRoomId":"sites"}');
+    const goneCard = goes(docs, "nope", "home-lab");
+    const goneRoom = goes(docs, "docs", "nope");
+    const landed = goes(docs, "docs", "sites");
     expect(pendingMoves(graph, [expired, denied, goneCard, goneRoom, landed], [], NOW)).toEqual([]);
   });
 
   it("counts the ghosts of a move into a Folder in the Folder's Room", () => {
-    const intoMedia = withCommand(
-      { ...docs, id: "ask-into-media" as AskId },
-      "card.move",
-      'card.move {"cardId":"docs","toRoomId":"media"}',
-    );
+    const intoMedia = goes({ ...docs, id: "ask-into-media" as AskId }, "docs", "media");
     const moves = pendingMoves(graph, [docs, intoMedia], [], NOW);
     expect([...ghostCounts(moves)]).toEqual([["home-lab" as RoomId, { count: 2, bottom: 0 }]]);
   });
