@@ -3,6 +3,7 @@
 import { noteOutside, TAIL_MS } from "../src/v3/kernel/openers.ts";
 import {
   CLIENT_HEADER,
+  VIEW_HEADER,
   CLIENT_VERSION,
   type JsonObject,
   KITSHN_ROOM_ID,
@@ -390,14 +391,20 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   }
   let map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
-  const post = async (who: string, path: string, body: BodyInit, headers: Record<string, string> = {}) =>
+  const post = async (
+    who: string,
+    path: string,
+    body: BodyInit | null,
+    headers: Record<string, string> = {},
+    method = "POST",
+  ) =>
     unmarked(
       sql,
       who,
       path,
       await worker.fetch(
         new Request(origin + path, {
-          method: "POST",
+          method,
           body,
           headers: {
             "content-type": "application/json",
@@ -709,9 +716,30 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     );
     return response.json<Answer>();
   };
+  /** A call of the page of kitshn. `view`: the view through which somebody acts there. */
+  const onPage = async (
+    who: string,
+    view: string | null,
+    path: string,
+    body: unknown,
+    { method = "POST", passkey = false } = {},
+  ): Promise<{ status: number } & Answer> => {
+    const at = passkey ? path.replace("/op/", "/op/passkey/") : path;
+    const headers = {
+      origin,
+      ...(view === null ? {} : { [VIEW_HEADER]: view }),
+      ...(passkey
+        ? { "cf-access-jwt-assertion": await accessToken("step", { email: who + "@example.com" }) }
+        : {}),
+    };
+    const text = body === undefined ? null : JSON.stringify(body);
+    const response = await post(who, at, text, headers, method);
+    return { status: response.status, ...(await response.json<Answer>()) };
+  };
   return {
     as,
     sql,
+    onPage,
     told,
     flags,
     workers,

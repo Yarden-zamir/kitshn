@@ -4,7 +4,7 @@ import {
   callerLeaves,
   cardTarget,
   covers,
-  effectiveAudience,
+  grantsOn,
   FIRST_TILES,
   screenTiles,
   type CardId,
@@ -19,7 +19,7 @@ export const ARRANGE = "screen.arrange" satisfies RouteOpName;
 export function arranges(graph: Graph, viewer: MemberId, screen: CardId, now: number): boolean {
   const need = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
   const leaves = callerLeaves(graph, viewer);
-  return effectiveAudience(graph, cardTarget(screen), now).grants.some(
+  return grantsOn(graph, cardTarget(screen), now).some(
     (grant) => leaves.has(grant.leafId) && grant.asks === null && covers(grant, need, true),
   );
 }

@@ -14,7 +14,7 @@ import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { addMemberEdge, getMember, putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
-import { readState } from "../src/v3/kernel/state.ts";
+import { readState, type ViewReads } from "../src/v3/kernel/state.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
 import { decodeState, graphOf } from "../../ui/src/lib/state.ts";
 import { writeLater } from "./later.ts";
@@ -35,7 +35,7 @@ const stateOf = ({ sql }: Fixture, who: string) =>
   );
 /** The cards that a view may read, as the page takes them. */
 const readBy = (state: ReturnType<typeof stateOf>, id: string) => {
-  const reads = state.views![id]!;
+  const { reads } = state.views![id]!;
   return reads === "all" ? state.cards.map((each) => each.id) : [...reads.cards];
 };
 const top = { targetId: KITSHN_ROOM_ID, level: "view" };
@@ -244,7 +244,7 @@ describe("what a view may read", () => {
     expect(guest.rooms.map(({ id }) => id)).toEqual(["garden"]);
     expect(guest.members.map(({ id }) => id)).toEqual(["guest"]);
     expect(guest.wires.map(({ id }) => id)).toEqual(["g"]);
-    expect(guest.views).toMatchObject({ map: { rooms: ["garden"], cards: ["site"] } });
+    expect(guest.views).toMatchObject({ map: { reads: { rooms: ["garden"], cards: ["site"] } } });
     const owner = stateOf(f, "owner");
     expect(readBy(owner, "map").toSorted()).toEqual(owner.cards.map(({ id }) => id).toSorted());
   });
@@ -256,9 +256,11 @@ describe("what a view may read", () => {
       { id: "open", ...site, targetId: "app", who: EVERYONE_MEMBER_ID, requirements: [] },
       { id: "v", ...site, who: "map", requirements: [] },
     ]);
-    expect(stateOf(f, "owner").views).toMatchObject({ map: { rooms: ["garden"], cards: ["site"] } });
+    expect(stateOf(f, "owner").views).toMatchObject({
+      map: { reads: { rooms: ["garden"], cards: ["site"] } },
+    });
     f.shareAll([{ id: "v", delete: true } as never]);
-    expect(stateOf(f, "owner").views).toMatchObject({ map: { rooms: [], cards: [] } });
+    expect(stateOf(f, "owner").views).toMatchObject({ map: { reads: { rooms: [], cards: [] } } });
     // Kim sees what everybody sees, and a view with more rights shows no more than that.
     f.shareAll([{ id: "all", ...top, level: "control", who: "map", requirements: [] }]);
     expect(readBy(stateOf(f, "kim"), "map")).toEqual(["app"]);
@@ -277,7 +279,7 @@ describe("what a view may read", () => {
       const { cards, rooms, views } = stateOf(f, "kim");
       return {
         person: { rooms: rooms.map(({ id }) => id), cards: cards.map(({ id }) => id) },
-        view: views!["map"],
+        view: (({ rooms, cards }) => ({ rooms, cards }))(views!["map"]!.reads as ViewReads),
       };
     };
     const before = seen();
@@ -306,7 +308,7 @@ describe("what a view may read", () => {
       putWire(f.sql, { ...locked, targetKind: "room", id, who } as never);
     const { cards, views } = stateOf(f, "kim");
     expect(cards.length).toBeGreaterThan(0);
-    expect(views!["map"]).toMatchObject({ cards: cards.map(({ id }) => id) });
+    expect(views!["map"]!.reads).toMatchObject({ cards: cards.map(({ id }) => id) });
     const call = {
       caller: "jo" as MemberId,
       requirements: [{ targetKind: "room", targetId: "garden", level: "view", op: "card.read" } as never],

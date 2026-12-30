@@ -32,7 +32,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { isMapOperation, isSharing } from "./operation-references.ts";
+import { isMapOperation, isSharing, operationReference } from "./operation-references.ts";
 import {
   pressed,
   requestedAt,
@@ -87,6 +87,11 @@ import {
   type KeyRef,
   KITSHN_ROOM_ID,
   screenTiles,
+  decodeTiles,
+  patchSeen,
+  targetKey,
+  patchTiles,
+  type ViewTilesPatch,
   ASK_DURATIONS,
   INTENT_HEADER,
   INTENT_MAX_CHARS,
@@ -116,6 +121,7 @@ import {
   type Outcome,
   type Requirement,
   REPEAT_HEADER,
+  VIEW_HEADER,
   CLIENT_HEADER,
   MEMBER_HEADER,
   REQUEST_HEADER,
@@ -672,8 +678,10 @@ import {
   readState,
   topRoomGrants,
   seenMembers,
+  seenTargets,
 } from "./state.ts";
-import { arranges } from "./screens.ts";
+import { ARRANGE, arranges } from "./screens.ts";
+import { viewRefuses } from "./through-view.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
@@ -3730,6 +3738,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const why = requestEnds(sessions.sql, loadGraph(sessions.sql), request);
       if (why !== null) throw end(why);
       const until = restartOf(sessions.sql, request)?.until ?? 0;
+      const view = operationReference(sessions.sql, request)?.view;
       const as: Caller = {
         ...caller,
         passkey: false,
@@ -3738,6 +3747,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // Each check before the start takes time, and the hour can end meanwhile.
         current: () => Date.now() < until && proven(),
         onlyOn: request,
+        ...(view ? { view } : {}),
         ...(session ? { login: sessions.starter(session.id) } : {}),
       };
       // It finds the one open request of exactly this caller and call. If something changed, it ends that one and asks anew.
@@ -6535,6 +6545,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         "x-kitshn-request-parent",
         INTENT_HEADER,
         ASK_DURATION_HEADER,
+        VIEW_HEADER,
       ].some((h) => request.headers.has(h))
         ? await readText(request)
         : undefined;
@@ -6958,6 +6969,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (typeof hint === "string") return error(400, "invalid", hint);
     const { verifier, externalId } = forwardedCaller;
     const leaf = findLeaf(graph, verifier, externalId);
+    const view = request.headers.get(VIEW_HEADER) as MemberId | null;
     let caller: Caller = {
       memberId,
       current: () =>
@@ -6967,6 +6979,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
       passkey: forwardedCaller.passkey,
       ...(request.headers.has("origin") ? { from: "browser" as const } : {}),
+      ...(view === null ? {} : { view }),
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,
@@ -7145,7 +7158,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return this.mapResponse(sql, graph, memberId, now);
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
-      return this.putLayout(request, graph, memberId, now);
+      return this.putLayout(request, graph, caller, now);
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
@@ -7249,7 +7262,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const site = siteRoute(path);
     if (site !== null) tag.card = site.cardId;
-    if (site !== null) return this.site(request, graph, memberId, site, now);
+    if (site !== null) return this.site(request, graph, caller, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
         checkSiteFiles: this.checkSiteFiles,
@@ -7583,10 +7596,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async site(
     request: Request,
     graph: Graph,
-    viewer: MemberId,
+    caller: Caller,
     route: SiteRoute,
     now: number,
   ): Promise<Response> {
+    const viewer = caller.memberId;
     if (request.method !== "GET") return error(405, "invalid", "Read site metadata with GET.");
     const card = graph.cards.get(route.cardId as CardId);
     const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
@@ -7594,6 +7608,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mine = audience?.grants.filter((grant) => callerLeaves(graph, viewer).has(grant.leafId)) ?? [];
     if (card === undefined || audience === null || !(admin || everyoneViews(audience) || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);
+    const unread = viewRefuses(
+      graph,
+      caller,
+      { ...cardTarget(card.id), level: "view", op: "state.read" },
+      now,
+    );
+    if (unread) return error(403, unread.code, unread.message);
     if (route.what === "icon") {
       const version = new URL(request.url).searchParams.get("v");
       const image =
@@ -7731,30 +7752,42 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** `ui_layout` only: it never changes access, so it makes no Cloudflare call and no History entry. */
-  private async putLayout(
-    request: Request,
-    graph: Graph,
-    memberId: MemberId,
-    now: number,
-  ): Promise<Response> {
+  private async putLayout(request: Request, graph: Graph, caller: Caller, now: number): Promise<Response> {
+    const { sql } = this.ctx.storage;
     const body = await readJson(request);
     const write = Option.flatMap(body, Schema.decodeUnknownOption(LayoutWrite));
-    if (Option.isNone(write)) return error(400, "invalid", "Send { screen, body } as JSON.");
-    const { screen } = write.value;
-    const card = graph.cards.get(screen as CardId);
+    if (Option.isNone(write)) return error(400, "invalid", "Send { screen, tiles } as JSON.");
+    const { memberId, view } = caller;
+    const screen = write.value.screen as CardId;
+    const tiles = write.value.tiles as ViewTilesPatch;
+    const card = graph.cards.get(screen);
     const scope = card && screenTiles(card);
     // The same answer for a card that is no Screen, so it tells nobody what is there.
-    if (!scope || !arranges(graph, memberId, screen as CardId, now))
+    if (!scope || !arranges(graph, memberId, screen, now))
       return error(
         403,
         "refused",
         `Only a Member with control on the Screen places its tiles for everybody.`,
       );
-    // It came from `request.json()`, so it is JSON.
-    const layout = write.value.body as store.Json;
-    if (JSON.stringify(layout).length > LAYOUT_MAX_CHARS)
+    const place = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
+    const refusal = viewRefuses(graph, caller, place, now);
+    if (refusal) return error(403, refusal.code, refusal.message);
+    const seenBy = (id: MemberId) => {
+      const { rooms, cards } = seenTargets(sql, id, now);
+      return new Set([...rooms.map((each) => `room:${each.id}`), ...cards.map((each) => `card:${each.id}`)]);
+    };
+    // Whoever sees a part of the map changes only the places of that part, and so does a view.
+    const seen = [memberId, ...(view ? [view] : [])].map(seenBy);
+    if (!patchSeen(tiles, (target) => seen.every((keys) => keys.has(targetKey(target)))))
+      return error(403, "refused", "One of these is not here any more, so nothing moved. Try again.");
+    const before = store.getLayout(sql, scope);
+    const layout = patchTiles(decodeTiles(before), tiles) as unknown as store.Json;
+    const text = JSON.stringify(layout);
+    if (text.length > LAYOUT_MAX_CHARS)
       return error(400, "invalid", `A layout holds at most ${LAYOUT_MAX_CHARS} characters.`);
-    store.putLayout(this.ctx.storage.sql, scope, layout);
+    // The same places again, such as from a second window, write nothing and wake nobody.
+    if (text === JSON.stringify(before)) return Response.json({ ok: true, data: { scope } });
+    store.putLayout(sql, scope, layout);
     this.publish([{ event: { type: "layout.changed", scope }, to: "all" }]);
     return Response.json({ ok: true, data: { scope } });
   }

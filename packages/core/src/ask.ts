@@ -177,6 +177,11 @@ export const NO_ASK_HEADER = "x-kitshn-no-ask";
  * approvals can be gone by then, as after another window used them. An older kitshn does not know it.
  */
 export const REPEAT_HEADER = "x-kitshn-repeat";
+/**
+ * The view through which somebody acts on the page of kitshn, by its Member (`access/view`). kitshn's page says it, never the
+ * view. Without it the call is the act of the person.
+ */
+export const VIEW_HEADER = "x-kitshn-view";
 /** The longest intent, on every route. */
 export const INTENT_MAX_CHARS = 500;
 

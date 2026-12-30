@@ -51,6 +51,10 @@ export type Projection = {
   values?: string;
   /** Why the caller asks, in its own words. */
   intent?: string;
+  /** The view through which the caller asked (`through-view.ts`). */
+  view?: MemberId;
+  /** The share of that view asks this Member first. The caller alone would need no approval. */
+  forView?: MemberId;
   /** The command that the last approval starts. Without it, the caller sends its call again. */
   start?: {
     op: string;

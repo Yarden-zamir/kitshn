@@ -415,6 +415,12 @@ export const VIEW_REQUESTS = {
   "give-access": ["wire.set"],
 } as const satisfies Readonly<Record<ViewAsk["ask"], readonly [ViewName, ...ViewName[]]>>;
 
+/** What a call with the name of a view can be. kitshn refuses every other one, so none runs without a look at the view. */
+export const VIEW_OPERATIONS: readonly string[] = [
+  ...new Set(Object.values(VIEW_REQUESTS).flat()),
+  "organize.createRoomAndMove",
+].filter((name) => !Object.hasOwn(SCREEN_LEVELS, name));
+
 /**
  * What the frame leaves out of a request when the view may not do that part. The cards still move, the Folder that they
  * leave empty stays, and the tiles find a place of their own.

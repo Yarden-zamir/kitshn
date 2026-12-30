@@ -325,6 +325,10 @@ const REASONS = {
     next: "Sign in with your passkey, then try again.",
   })),
   "view-gone": says("This view is not here any more, so nothing changed.", "Reload the page."),
+  "view-asks-too": own<{ readonly view: string }>(({ view }) => ({
+    message: `Both you and "${view}" need an approval for this, and kitshn cannot ask for two at once.`,
+    next: "Do it in a panel of kitshn. Then only your own is needed.",
+  })),
   "view-cannot-ask": says("No view can ask for this.", "Do it in a panel of kitshn."),
   "view-takes-less": says(
     "A view can ask for one approval and for a passkey login at Cloudflare, and kitshn cannot check more for it yet.",

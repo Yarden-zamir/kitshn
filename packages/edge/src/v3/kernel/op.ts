@@ -370,6 +370,7 @@ import {
   standingBy,
   type Approved,
 } from "./standing.ts";
+import { checkView, checkViewAsks, viewGivesNoMore, viewStillMay } from "./through-view.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -575,6 +576,8 @@ export interface Caller {
   readonly ownRepoId?: string;
   /** What this call gives beyond what its caller holds, so an owner decides. `dispatch` found it at the first try. */
   readonly over?: readonly Gift[];
+  /** The view of kitshn through which the person at the page acts (`through-view.ts`). */
+  readonly view?: MemberId;
 }
 
 /** What says that the call may do less than its Member, or that something else sends it. A new field has to decide it. */
@@ -612,6 +615,8 @@ const NARROWER = {
   ownRepoId: true,
   from: false,
   over: false,
+  // An approval gives the person a share. Each call through the view still looks at the shares of the view.
+  view: false,
 } as const satisfies Record<keyof Caller, boolean>;
 /** Whether the Member itself calls, with all that its shares give. Only then can a share take the place of a request. */
 const asItself = (caller: Caller): { readonly asItself?: true } =>
@@ -1024,12 +1029,13 @@ async function runUnshown(
   plugins: PluginRun | PassiveRun,
 ): Promise<OpOutcome> {
   try {
+    checkViewAsks(caller, name);
     if ("identityRequest" in plugins && plugins.identityRequest && requestsPassive(rawInput, name))
       throw new OpFailure("refused", "Identity requests do not support passive discovery.");
     // Before receipts, gates, Jobs and even dynamic machine resolution. A readOnlyHint alone promises none of this.
     if ("passive" in plugins || requestsPassive(rawInput, name)) {
       if (!isRecord(rawInput) || rawInput["_passive"] !== true) throw invalid("_passive must be true.");
-      if (caller.plugin || caller.siteButton || !plugins.registry.ops.get(name)?.op.passive)
+      if (caller.plugin || caller.siteButton || caller.view || !plugins.registry.ops.get(name)?.op.passive)
         throw new OpFailure("refused", "This call does not support passive discovery.");
       const call = plugins.registry.prepare(name, rawInput);
       const { memberId, preview, passkey } = caller;
@@ -1730,6 +1736,12 @@ async function run(
         throw invalid("Access changed. Review the affected Cards and Members again.");
     }
   }
+  // A view passes on no more than it holds either, also by a share that its person may give.
+  if (call.op === "wire.set" || call.op === "organize.createRoomAndMove") {
+    const requirements = kernelRequirements(graph, call);
+    for (const grant of call.op === "wire.set" ? [call.input] : organizeGrants(call.input))
+      checkView(graph, caller, { requirements, grant }, now);
+  }
   if (call.op === "organize.createRoomAndMove") {
     if (canonicalJson(binding) !== canonicalJson(planOrganization(sql, call.input, now)))
       throw invalid("Access changed. Check the map again.");
@@ -2326,6 +2338,7 @@ async function run(
     return storage.transactionSync(() => {
       gated.use(now);
       const outcome = write(used, gated.id);
+      if (caller.view && isLocalCall(call)) viewGivesNoMore(graph, loadGraph(sql), caller, now);
       if (gated.page && attempt && COMPARES_MAP.has(call.op)) {
         const { spec, readers } = gated.page;
         const page = describeAsk(sql, graph, caller, asked, readers, hash, now, loadGraph(sql));
@@ -3112,6 +3125,13 @@ function decideCall(
     throw refused({ reason: "request-closed", state: "stale" });
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
+  // Before anybody is asked, and again for each call that goes on after an approval.
+  const viewAsks = checkView(
+    graph,
+    caller,
+    { requirements: call.requirements, grant: requestedGrant(call) },
+    now,
+  );
   const { pressed: by, siteButton } = caller;
   if (siteButton) {
     // Only its button may start it: the rules of the Site count again then (`pressRun`).
@@ -3209,6 +3229,7 @@ function decideCall(
       ? standingAsk(storage.sql, graph, caller, call, bare, now)
       : null;
   const next = makes && !caller.over && !open && bare.verdict !== "run" ? makes.map() : null;
+  if (next) viewGivesNoMore(graph, next, caller, now);
   const approvers = next && approversOfGifts(graph, next, giver, back, now);
   // One person gives all of it. Several people can hold it together, which `gateSeveral` looks at.
   const less = approvers && bare.verdict === "ask" ? approvers.tooLittle : [];
@@ -3234,7 +3255,11 @@ function decideCall(
     rule.verdict === "run" &&
     !isPerson(graph, caller.memberId);
   const person = personAsks ? askPerson(graph, call.requirements, now, call.asksPerson) : null;
-  const asked = owner ?? person ?? rule;
+  /** The share of the view names somebody who says yes first, where the person may do it alone. */
+  const forView = viewAsks && pickApprover(viewAsks);
+  if (viewAsks && (forView === null || bare.verdict !== "run" || owner || person))
+    throw refused({ reason: "view-asks-too", view: publicName(graph, caller.view!) });
+  const asked = viewAsks ? { verdict: "ask" as const, pending: viewAsks } : (owner ?? person ?? rule);
   const nearest = person && call.asksPerson ? pickApprover(person.pending) : null;
   const gated =
     asked.verdict === "run" || verifies
@@ -3248,12 +3273,15 @@ function decideCall(
             ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
             ...(personAsks || owner ? { asksOwner: true as const } : {}),
             ...(nearest ? { nearest } : {}),
+            ...(forView ? { asksOwner: true as const, forView } : {}),
             ...(owner ? { owner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
           asked,
         ) ?? null);
   if (gated) return gated;
+  // One person answers for a view only where combined approvals are on.
+  if (viewAsks) throw refused({ reason: "view-asks-too", view: publicName(graph, caller.view!) });
   if (!owner && rule.verdict === "refuse" && bare.verdict === "ask")
     throw new OpFailure("refused", ONLY_GAINERS);
   const noOne = verifies || rule.verdict === "run" ? null : asksNoOne(storage.sql, graph, caller, call, now);
@@ -5007,6 +5035,7 @@ export function createAsk(
   const logins = leavesOf(graph, approver);
   const spec: AskSpec = {
     ...base,
+    ...(caller.view ? { view: caller.view } : {}),
     ...(page === undefined ? {} : { page }),
     // A sign-in of anybody has no such list.
     ...(logins.has(EVERYONE_MEMBER_ID)
@@ -5592,6 +5621,9 @@ function askNewApp(
 /** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
 export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
   if (connectedAgain(full, spec) !== null) return false;
+  const through = { memberId: ask.caller as MemberId, view: spec.view as MemberId | undefined };
+  if (!viewStillMay(full, through, { requirements: spec.requirements, grant: requestedGrant(spec) }, now))
+    return false;
   if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
   const graph = askerGraph(full, spec, now, provedAt);
   const rule = askableVerdict(

@@ -200,7 +200,7 @@ describe("the own page of somebody", () => {
     for (const op of ["screen.read", "screen.select", "screen.open", "screen.search"] as const) {
       expect(through(op, [may]), op).toEqual({ verdict: "run" });
       expect(through(op, []), op).toMatchObject({ verdict: "refuse", lacks: "view", person: null });
-      const asks = { ...may, asks: AT_PAGE };
+      const asks = wire("v", onRoom("work"), "map", { level: "control", asks: AT_PAGE });
       expect(through(op, [asks]).verdict, op).not.toBe("run");
     }
     expect(through("screen.arrange", [may])).toMatchObject({ verdict: "refuse", lacks: "person" });

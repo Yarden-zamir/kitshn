@@ -303,8 +303,8 @@ describe("the views that kitshn brings", () => {
     expect(stateOf(f, "owner").wires.find(({ id }) => id === "view:map")).toMatchObject({ level: "view" });
     expect(await f.op("owner", "wire.delete", { wireId: "view:map" })).toMatchObject({ ok: true });
     expect(stateOf(f, "owner").views).toMatchObject({
-      "view:map": { rooms: [], cards: [] },
-      "view:list": "all",
+      "view:map": { reads: { rooms: [], cards: [] }, may: [] },
+      "view:list": { reads: "all" },
     });
   });
 
