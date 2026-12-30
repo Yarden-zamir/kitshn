@@ -129,6 +129,34 @@ describe.each([
       expect((await deploy()).data).toMatchObject({ created: true });
     }));
 
+  it("a first deploy from a computer asks once for the app and its domain", () =>
+    inside(combined, async (f) => {
+      room(f, { asks: "owner" });
+      const input = { ...app, claim: { repo: "acme/shop" }, suggest: { room: "Garden" } };
+      const deploy = () => f.op("bot", "deploy.ensure_card", input);
+      const { askId } = await deploy();
+      const text = await lines(f, combined, askId!);
+      for (const part of [GARDEN.name, "kitshn did not check that"]) expect(text).toContain(part);
+      await yes(f, combined, askId!);
+      const { data } = await deploy();
+      expect(data).toMatchObject({ created: true, domains: [GARDEN.name] });
+      expect(runtimeZones(f.sql).map(({ name }) => name)).toContain(GARDEN.name);
+      expect(getCard(f.sql, data.cardId)).toMatchObject({ roomId: "garden" });
+    }));
+
+  it("and where its share needs no yes for the app, it gets the call that asks for the domain", () =>
+    inside(combined, async (f) => {
+      room(f);
+      const input = { ...app, claim: { repo: "acme/shop" }, suggest: { room: "Garden" } };
+      const deploy = () => f.op("bot", "deploy.ensure_card", input);
+      const call = needs(await deploy())?.call;
+      expect(call).toEqual({ op: "domains.add", input: { hostname: HOST } });
+      const { askId } = await f.op("bot", call!.op, call!.input);
+      await yes(f, combined, askId!);
+      expect((await f.op("bot", call!.op, call!.input)).ok).toBe(true);
+      expect((await deploy()).data).toMatchObject({ created: true });
+    }));
+
   it("an owner deploys to a new domain without any question, and the answer names the domain", () =>
     inside(combined, async (f) => {
       expect((await f.op("owner", "deploy.ensure_card", { ...app, cardId: "shop" })).data).toMatchObject({

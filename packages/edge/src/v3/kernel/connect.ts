@@ -34,7 +34,7 @@ import {
   stoppedActions,
   type Actions,
 } from "./schedules.ts";
-import { SERVICE_WORKS, type StartRow } from "./starts.ts";
+import { SERVICE_WORKS, startOnce, type StartRow } from "./starts.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import {
@@ -105,6 +105,7 @@ import {
   type UidCheckMode,
   type SshAgain,
   sshAgainOf,
+  sshFirstOf,
   UNSTATED,
   afterOf,
   isRecord,
@@ -604,6 +605,8 @@ interface Attachment {
   readonly sshReady?: boolean | null;
   /** What its SSH server needs before kitshn can log in again. Before 28 Dec 2026 only whether it needs it. */
   readonly sshAgain?: SshAgain | boolean | null;
+  /** What it needs before the first login. */
+  readonly sshFirst?: SshAgain | null;
   readonly mesh?: PlaceMeshMode;
   /** Where the machine takes direct Sessions. Only `invite` tells it, together with a Pass. */
   readonly local?: LocalDoorAt | null;
@@ -1155,6 +1158,7 @@ export class ConnectBridge {
       plugins: attachment.plugins.map((plugin) => plugin.plugin),
       sshReady: attachment.sshReady ?? null,
       ...sshAgainView(attachment.sshAgain),
+      ...(attachment.sshFirst ? { sshFirst: attachment.sshFirst } : {}),
       ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
       ...(attachment.mesh === undefined ? {} : { mesh: attachment.mesh }),
       ...(attachment.uidCheck === undefined ? {} : { uidCheck: attachment.uidCheck }),
@@ -1594,6 +1598,7 @@ export class ConnectBridge {
         const sshReady = message.sshProblem === undefined ? null : message.sshProblem === null;
         // The daemon (ssh.ts) says "changed" only on a machine that trusted kitshn before.
         const sshAgain = sshAgainOf(message.sshProblem);
+        const sshFirst = sshFirstOf(message.sshProblem);
         const nextBase = {
           ...attachment,
           lastSeen: Date.now(),
@@ -1604,6 +1609,7 @@ export class ConnectBridge {
           user: message.user ?? null,
           sshReady,
           sshAgain,
+          sshFirst,
           ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
           ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
           ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
@@ -1634,6 +1640,7 @@ export class ConnectBridge {
                 plugins: message.plugins.map((plugin) => plugin.plugin),
                 sshReady,
                 ...sshAgainView(sshAgain),
+                ...(sshFirst === null ? {} : { sshFirst }),
                 // The effective containment states, as the daemon reports them (never the desired ones).
                 ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
                 ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
@@ -2987,6 +2994,15 @@ export class ConnectBridge {
       this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, sets, events);
       return { actions: sets !== null, functions: events.length > 0 };
     };
+    /** Whether this start rests on a yes for one deploy. Then it throws while another one works. */
+    const startsOnce = (memberId: MemberId): boolean => {
+      const { sql } = this.ctx.storage;
+      const now = Date.now();
+      if (plugin.external || !withoutButtons(loadGraph(sql), memberId, cardId, now)) return false;
+      if (this.applying.has(cardId)) throw new PluginError("refused", SERVICE_WORKS);
+      startOnce(sql, cardId, memberId, now);
+      return true;
+    };
     /** Tells the caller that `actions.configure` has nothing left to do. */
     const says = (answer: unknown, brings: ReturnType<typeof bring>) => {
       if (!isRecord(answer)) return answer;
@@ -3201,8 +3217,9 @@ export class ConnectBridge {
                 return { ...(opened as object), endsAt: approved.until };
               }
               const start = crypto.randomUUID();
+              const once = name === SERVICE_APPLY_OP && startsOnce(memberId);
               const brings = bring(context.caller, start);
-              if (brings) this.applying.add(cardId);
+              if (brings || once) this.applying.add(cardId);
               const done = await this.call(placeId, {
                 ...message(memberId),
                 // An ordinary share opens a local port with no end.
@@ -3224,7 +3241,7 @@ export class ConnectBridge {
                     error.message += ` Its ${[...(brings.actions ? ["Actions"] : []), ...(brings.functions ? ["functions"] : [])].join(" and ")} are not set up. Deploy it again for that.`;
                   throw error;
                 })
-                .finally(() => void (brings && this.applying.delete(cardId)));
+                .finally(() => void ((brings || once) && this.applying.delete(cardId)));
               if (brings) {
                 this.config.brings!.land(start);
                 return says(done, brings);
@@ -3278,6 +3295,7 @@ export class ConnectBridge {
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
                     // As `deploy.start` does: the bundle carries no addresses, so the card takes them with the Pass.
                     withPass: (job) => {
+                      if (name === SERVICE_PUBLISH_OP) startsOnce(context.caller.memberId);
                       takeAddresses(context.caller.memberId);
                       brings = bring(context.caller, job);
                     },

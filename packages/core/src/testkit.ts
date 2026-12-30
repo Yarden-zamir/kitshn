@@ -6,8 +6,9 @@ import {
   PRIVATE_ROOM_ID,
   VERIFIERS,
   cardTarget,
-  isRestrictedVerifier,
+  AT_PAGE,
   isStandardVerifier,
+  joinsNoSet,
   roomTarget,
   type Card,
   type CardId,
@@ -87,6 +88,7 @@ export const identity = (id: string, ...leafIds: string[]): IdentityMember => ({
 });
 
 export type WireOptions = Partial<Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt" | "self">> & {
+  /** A Member, or `AT_PAGE`. */
   asks?: string;
 };
 
@@ -97,7 +99,7 @@ export const wire = (id: string, target: Target, who: string, options: WireOptio
   level: options.level ?? "view",
   ops: options.ops ?? null,
   needsPasskey: options.needsPasskey ?? false,
-  asks: options.asks === undefined ? null : M(options.asks),
+  asks: options.asks === undefined ? null : options.asks === AT_PAGE ? AT_PAGE : M(options.asks),
   ...(options.self === false ? { self: false as const } : {}),
   endsAt: options.endsAt ?? null,
 });
@@ -164,7 +166,7 @@ export const RANDOM_OPS = ["a.x", "a.y", "b.z"] as const;
 const RANDOM_OP_PATTERNS = [...RANDOM_OPS, "a.*", "*"] as const;
 export const RANDOM_NOW = 1_000_000;
 
-/** A valid random graph: Folders, sometimes the top Room, identities, nested acyclic sets, `everyone`, timed, scoped, passkey and ask Wires. */
+/** A valid random graph: Folders, sometimes the top Room, identities, nested acyclic sets, `everyone`, views, timed, scoped, passkey and ask Wires, some of the person at the page. */
 export function randomGraph(seed: number): GraphInput {
   const rng = random(seed);
   const rooms: Room[] = [];
@@ -184,8 +186,8 @@ export function randomGraph(seed: number): GraphInput {
     const machine = verifier === "place" && placeCount > 0 && rng.chance(0.5);
     members.push(leaf(`l${i}`, verifier, machine ? `p${rng.int(0, placeCount - 1)}` : undefined));
   }
-  // An identity takes some leaves that no other identity holds; never `everyone`, an app or a restricted verifier.
-  const joinable = (member: Member) => member.kind !== "leaf" || !isRestrictedVerifier(member.verifier);
+  // An identity takes some leaves that no other identity holds; never `everyone`, an app, a view or a restricted verifier.
+  const joinable = (member: Member) => member.kind !== "leaf" || !joinsNoSet(member.verifier);
   const free = members.filter(
     (member) =>
       member.kind === "leaf" && isStandardVerifier(member.verifier) && member.id !== EVERYONE_MEMBER_ID,
@@ -237,7 +239,10 @@ export function randomGraph(seed: number): GraphInput {
           : [...new Set([rng.pick(RANDOM_OP_PATTERNS), rng.pick(RANDOM_OP_PATTERNS)])],
         needsPasskey: rng.chance(0.3),
         ...(rng.chance(0.3)
-          ? { asks: rng.pick(memberIds), ...(rng.chance(0.3) ? { self: false as const } : {}) }
+          ? {
+              asks: rng.chance(0.3) ? AT_PAGE : rng.pick(memberIds),
+              ...(rng.chance(0.3) ? { self: false as const } : {}),
+            }
           : {}),
         endsAt: rng.chance(0.6) ? null : RANDOM_NOW + rng.int(-500, 500),
       }),

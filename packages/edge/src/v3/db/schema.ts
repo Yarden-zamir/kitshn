@@ -21,7 +21,7 @@ import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   ACCOUNTS_GONE,
   AUTO_SETS,
-  BUILT_IN_CAPABILITIES,
+  WRITTEN_CAPABILITIES,
   CARD_TAGS,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
@@ -78,7 +78,7 @@ const json = (column: string) => `${column} TEXT NOT NULL CHECK (json_valid(${co
 const cardCapabilitiesTable = (name: string) =>
   `CREATE TABLE IF NOT EXISTS ${name} (
     card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
-    capability TEXT NOT NULL CHECK (capability IN (${sqlList(BUILT_IN_CAPABILITIES)})
+    capability TEXT NOT NULL CHECK (capability IN (${sqlList(WRITTEN_CAPABILITIES)})
       OR (capability LIKE '${EXTERNAL_PREFIX}_%')),
     version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     ${json("config")} CHECK (json_type(config) = 'object'),
@@ -776,8 +776,14 @@ if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
  * What an update compares before it uploads (`public/install`): the newest data that this code reads, and the oldest
  * reader that still reads the data after this code started. Raise the second when an older Worker can no longer read
  * what this one writes: in this database, in the object of a Site or in R2. Then no update to it can go back.
+ *
+ * 22 is no version of the schema: since then kitshn reads a map with a view, or with a Wire that asks the person at the
+ * page (`access/view`). An older one refuses such a whole map. The first version that writes one needs a reader of 22.
  */
-export const READS_DATA = IDENTITY_SCHEMA_VERSION;
+const VIEWS_DATA: number = 22;
+export const READS_DATA = Math.max(VIEWS_DATA, IDENTITY_SCHEMA_VERSION);
+if (IDENTITY_SCHEMA_VERSION === VIEWS_DATA)
+  throw new Error("22 names the data with views, so the next schema version is 23");
 export const NEEDS_READER = V3_BASE_SCHEMA_VERSION;
 export const V3_VERSION_KEY = "v3_schema_version";
 
@@ -1019,6 +1025,14 @@ export const ADDITIONS: readonly Addition[] = [
     WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
+  // A view is nobody (`access/view`): it joins no set and no account, and nothing turns into one or back.
+  `CREATE TRIGGER IF NOT EXISTS member_edges_no_view BEFORE INSERT ON member_edges
+    WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'view'
+    BEGIN ${fail("a view joins no set or identity")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS members_no_view_conversion BEFORE UPDATE OF verifier, external_id ON members
+    WHEN (OLD.verifier = 'view' OR NEW.verifier = 'view')
+      AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
+    BEGIN ${fail("a view cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
   // Accounts left kitshn (#909). The table no longer takes the capability, as in a new kitshn, and its rows go. An older
   // kitshn that comes back widens the table again by itself.

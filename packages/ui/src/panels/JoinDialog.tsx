@@ -474,7 +474,7 @@ function JoinCommand({
  * CA file matches.
  */
 function MachineOnline({ live, children }: { readonly live: PlaceLive; readonly children: ReactNode }) {
-  const ssh = sshInstallCommand(live.os);
+  const ssh = sshInstallCommand(live);
   return (
     <>
       <div className="join-online">
@@ -506,10 +506,12 @@ function MachineOnline({ live, children }: { readonly live: PlaceLive; readonly 
           <p className="ops-meta">
             SSH uses the daemon’s OS account. This command makes the SSH server trust kitshn. {ssh.where}
           </p>
-          <p className="ops-meta">
-            If a different administrator runs setup, use a trusted kitshn binary and add <code>--data</code>{" "}
-            with the full path to the daemon user’s data folder.
-          </p>
+          {ssh.own && (
+            <p className="ops-meta">
+              If a different administrator runs setup, use a trusted kitshn binary and add <code>--data</code>{" "}
+              with the full path to the daemon user’s data folder.
+            </p>
+          )}
           <pre className="mono ops-secret" aria-label="SSH install command">
             {ssh.command}
           </pre>

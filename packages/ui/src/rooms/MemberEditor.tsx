@@ -3,6 +3,7 @@
 // leaves that no other account holds, and every save passes the local K-105 check first. A token
 // leaf goes through `device.revoke`, so kitshn also deletes the Access service token that a device invite made.
 import {
+  isStandardVerifier,
   STANDARD_VERIFIERS,
   childrenOf,
   type Graph,
@@ -44,7 +45,7 @@ const KIND_OPTIONS = [
 
 function kindOf(member: Member): Kind {
   if (member.kind !== "leaf") return member.kind;
-  if (member.verifier === "everyone" || member.verifier === "oauth" || member.verifier === "proxy_token")
+  if (member.verifier === "everyone" || !isStandardVerifier(member.verifier))
     throw new Error("Managed Members have no editor");
   return member.verifier;
 }

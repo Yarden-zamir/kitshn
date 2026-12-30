@@ -1,7 +1,14 @@
 // What an owner sees after kitshn came back from a copy. Until the first Resume it says what is gone, who can control
 // everything and what waits, with Resume always on the screen. After it, the same dialog lists what is left to do, and
 // Health opens it. An owner reads this once in years, so every line says what it means for them.
-import type { CardId, OpInput, ReturnedCopy, ReturnedMember, ReturnedState } from "@kitshn/core/client";
+import type {
+  CardId,
+  OpInput,
+  PlaceLive,
+  ReturnedCopy,
+  ReturnedMember,
+  ReturnedState,
+} from "@kitshn/core/client";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { plural } from "../lib/format.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -66,8 +73,8 @@ export interface ReturnDialogProps {
   readonly takeOut: (member: ReturnedMember, whole: boolean) => TakeOut;
   /** Runs it, reloads the map and says why it did not work. */
   readonly onTakeOut: (calls: readonly TakeOutCall[]) => Promise<void>;
-  /** The OS of a machine that is connected. */
-  readonly osOf: (cardId: CardId) => string | undefined;
+  /** What a machine that is connected says. */
+  readonly liveOf: (cardId: CardId) => PlaceLive | undefined;
   readonly onConnectAgain: (cardId: CardId) => (() => void) | undefined;
   readonly onOpenCard: (cardId: CardId) => void;
   readonly onOpenSettings: () => void;
@@ -434,7 +441,7 @@ function Work({
   readonly made: readonly MadeToken[];
   readonly onMade: (token: MadeToken) => void;
 }) {
-  const { returned, source, osOf, onReload } = props;
+  const { returned, source, liveOf, onReload } = props;
   const after = returned !== "waits";
   const { machines = [], webhooks = [], secrets = [], sites = [] } = copy ?? {};
   const again = machines.filter((machine) => machine.state === "connect-again");
@@ -507,7 +514,7 @@ function Work({
           >
             {ssh.map(({ cardId, name }) => (
               <Item key={cardId} name={name}>
-                {after && <SshCommand os={osOf(cardId)} name={name} />}
+                {after && <SshCommand live={liveOf(cardId)} name={name} />}
               </Item>
             ))}
           </Group>
@@ -712,9 +719,9 @@ function Item({
   );
 }
 
-function SshCommand({ os, name }: { readonly os: string | undefined; readonly name: string }) {
-  if (os === undefined) return <span className="muted">Connect it first.</span>;
-  const { command, where } = sshInstallCommand(os);
+function SshCommand({ live, name }: { readonly live: PlaceLive | undefined; readonly name: string }) {
+  if (live === undefined) return <span className="muted">Connect it first.</span>;
+  const { command, where } = sshInstallCommand(live);
   return (
     <>
       <CopyButton text={command} label={`Copy the command for ${name}`} idle="Copy command" />

@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as remote from "./remote.ts";
@@ -208,6 +208,10 @@ const CONTEXT_INPUTS = {
  * Runs the CLI against a fake kitshn that answers `deploy.context` unless `answer` does. The repo is `o/kitshn-v3`,
  * so default hostnames start with `kitshn-v3`. With `serverFlag`, the argument `SERVER` becomes the fake's address.
  */
+const ROOMS = [
+  { id: "private", name: "Private" },
+  { id: "garden", name: "Garden" },
+];
 async function cli(
   argv: string[],
   answer: (call: Recorded) => Reply,
@@ -233,14 +237,22 @@ async function cli(
       !JSON.stringify(reply.json).includes("running")
     )
       return GRANT;
-    const data = (reply.json as { data?: { zones?: unknown } })?.data;
+    const data = (reply.json as { data?: { zones?: unknown; rooms?: unknown } })?.data;
+    if (call.path === "/op/state.read" && (reply.json as { ok?: boolean })?.ok && !data?.rooms)
+      return run({ places: [], cards: [], myAsks: [], asksToAnswer: [], ...data, rooms: ROOMS });
     if (call.path === "/op/subscriptions.list" && !Object.hasOwn(data ?? {}, "subscriptions"))
       return run({ subscriptions: [] });
     return call.path === "/op/deploy.context" && data?.zones === undefined ? run(CONTEXT) : reply;
   });
   const args = serverFlag ? argv.map((arg) => (arg === "SERVER" ? server.url : arg)) : argv;
   return runCli(args, {
-    env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", GITHUB_REPOSITORY: "o/kitshn-v3", ...env },
+    env: {
+      KITSHN_SERVER: server.url,
+      KITSHN_TOKEN: "id:secret",
+      GITHUB_REPOSITORY: "o/kitshn-v3",
+      XDG_STATE_HOME: join(dir, ".state"),
+      ...env,
+    },
     cwd: dir,
     out: (line) => out.push(line),
     err: (line) => err.push(line),
@@ -871,7 +883,7 @@ describe("kitshn deploy", () => {
     const stateWith = (ingress: string, placeId = "box", workload?: string) =>
       run({
         places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
-        rooms: [],
+        rooms: ROOMS,
         cards: [
           { id: "placed", name: "web", placeId, ingress: workload, capabilities: {} },
           { id: "box", name: "box", placeId: "box", capabilities: { place: { config: { ingress } } } },
@@ -909,7 +921,6 @@ describe("kitshn deploy", () => {
         hostnames: ["tools.corp.internal"],
         ingress: "lan",
       });
-      expect(op("state.read")).toBeUndefined();
       expect(op("service.apply")?.input).toMatchObject({ cardId: "placed", secretKeys: ["TOKEN"] });
     });
 
@@ -1002,7 +1013,6 @@ describe("kitshn deploy", () => {
       ).toBe(EXIT.failed);
       expect(op("deploy.ensure_card")?.input).toMatchObject({ ingress: "lan" });
       expect(op("routes.configure")?.input).toEqual({ cardId: "placed", ...gateway });
-      expect(op("state.read")).toBeUndefined();
       expect(op("service.apply")).toBeUndefined();
     });
 
@@ -1775,7 +1785,103 @@ export default defineApps({
     expect(op("release.upload")).toBeUndefined();
   });
 
-  it("names the local and CI choices when a local deploy of a Site without card has no card to use", async () => {
+  describe("from a computer", () => {
+    const page = () =>
+      files({ "kitshn.recipe.ts": recipe(`{ page: site({ output: "dist" }) }`), "dist/index.html": "hi" });
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: dir,
+        stdio: "ignore",
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      });
+    const remote = (url: string) => {
+      git("init", "-q");
+      git("remote", "add", "origin", url);
+    };
+    const sent = () =>
+      op("deploy.ensure_card")?.input as { claim?: Record<string, string>; suggest?: unknown };
+    const stateWith = (more: object) => (call: Recorded) =>
+      call.path === "/op/state.read"
+        ? run({ places: [], rooms: ROOMS, cards: [], myAsks: [], asksToAnswer: [], ...more })
+        : answer(call);
+    it.each([
+      ["git@github.com:Acme/Shop.git", "Acme/Shop"],
+      ["https://someone:s3cret@github.com/acme/shop", "acme/shop"],
+      ["ssh://git@ssh.github.com:443/acme/shop.git", "acme/shop"],
+    ])("names the repository of %s, and never its login", async (url, repo) => {
+      page();
+      remote(url);
+      expect(await cli(["deploy"], answer), err.join("\n")).toBe(EXIT.ok);
+      expect(sent()).toMatchObject({ claim: { repo }, suggest: { room: "private" } });
+      expect(err.join("\n")).toContain(
+        "a new card for page goes to the Room Private. --room chooses another one.",
+      );
+      expect(JSON.stringify(server.calls)).not.toContain("s3cret");
+    });
+    it.each(["https://gitlab.com/acme/shop.git", "https://github.com.example.org/acme/shop", "../acme/shop"])(
+      "names the folder where the remote is %s",
+      async (url) => {
+        page();
+        remote(url);
+        await cli(["deploy"], answer);
+        expect(sent().claim).toEqual({
+          folder: expect.stringMatching(/^[0-9a-f]{64}$/),
+          name: basename(dir),
+        });
+        expect(JSON.stringify(server.calls)).not.toContain(dir);
+      },
+    );
+    it("names the same folder in the same way each time, and another computer in another one", async () => {
+      page();
+      const name = async (state: string) => {
+        await cli(["deploy"], answer, { XDG_STATE_HOME: join(dir, state) });
+        return sent().claim!["folder"];
+      };
+      const first = await name(".one");
+      expect(await name(".one")).toBe(first);
+      expect(await name(".two")).not.toBe(first);
+    });
+    it("puts a new card into the Room of --room, and says so", async () => {
+      page();
+      expect(await cli(["deploy", "--room", "Garden"], answer), err.join("\n")).toBe(EXIT.ok);
+      expect(sent().suggest).toEqual({ room: "garden" });
+      expect(err.join("\n")).toContain("goes to the Room Garden.");
+    });
+    it("stops where everyone can open the Room Private", async () => {
+      page();
+      const open = { rooms: [{ id: "private", name: "Private", publicView: true }] };
+      expect(await cli(["deploy"], stateWith(open))).not.toBe(EXIT.ok);
+      expect(op("deploy.ensure_card")).toBeUndefined();
+    });
+    it("deploys to the card of --to with no question about a card", async () => {
+      page();
+      const cards = [{ id: "live", name: "Shop", roomId: "garden", capabilities: {} }];
+      expect(await cli(["deploy", "--to", "Shop"], stateWith({ cards })), err.join("\n")).toBe(EXIT.ok);
+      expect(op("deploy.ensure_card")).toBeUndefined();
+      expect(op("release.deploy")?.input).toMatchObject({ cardId: "live" });
+    });
+    it("asks for one app where --to names a card and the recipe has several", async () => {
+      files(repo);
+      expect(await cli(["deploy", "--to", "x"], answer)).toBe(EXIT.usage);
+      expect(err.join("\n")).toContain("Choose the app with --app.");
+    });
+    it("takes neither flag in a workflow run, and says nothing of a computer there", async () => {
+      page();
+      const actions = { GITHUB_ACTIONS: "true" };
+      for (const flag of ["--to", "--room"])
+        expect(await cli(["deploy", flag, "x"], answer, actions)).toBe(EXIT.usage);
+      expect(await cli(["deploy"], answer, actions)).toBe(EXIT.ok);
+      expect(sent()).not.toHaveProperty("claim");
+    });
+    it("makes no card for a folder on a build machine", async () => {
+      page();
+      expect(await cli(["deploy"], answer, { CI: "true" })).not.toBe(EXIT.ok);
+      expect(err.join("\n")).toContain("Name the card with --to.");
+      expect(op("deploy.ensure_card")).toBeUndefined();
+    });
+  });
+
+  it("says what to do where the server makes no card for a computer yet", async () => {
     files({ "kitshn.recipe.ts": recipe(`{ page: site({ output: "dist" }) }`), "dist/index.html": "hi" });
     const code = await cli(["deploy"], (call) =>
       call.path === "/op/deploy.ensure_card"
@@ -1784,10 +1890,8 @@ export default defineApps({
     );
     expect(code).toBe(EXIT.failed);
     const message = err.join("\n");
-    expect(message).toContain("This deploy runs outside GitHub Actions");
-    expect(message).toContain("set card in kitshn.recipe.ts to a Site card that you control");
-    expect(message).toContain("kitshn deploy --app page");
-    expect(message).toContain("run kitshn deploy in a GitHub Actions run of the repo");
+    expect(message).toContain("This kitshn server is older than this command");
+    expect(message).toContain("kitshn deploy --app page --to <card>");
     expect(op("release.deploy")).toBeUndefined();
   });
 
@@ -2001,7 +2105,7 @@ export default defineApps({
     expect(op("nix.deploy")).toBeDefined();
   });
 
-  it("names card as the way out of a deploy outside GitHub Actions", async () => {
+  it("sends the machines that an app may run on with its first deploy, and shows a refusal as it is", async () => {
     files({
       "kitshn.recipe.ts": recipe(`{ app: compose({ runsOn: { allOf: ["Docker", "arm64"] } }) }`),
       "compose.yml": "services: { app: { image: nginx } }\n",
@@ -2015,9 +2119,9 @@ export default defineApps({
     expect(op("deploy.ensure_card")?.input).toMatchObject({
       hostnames: ["kitshn-v3.example.com"],
       runsOn: { allOf: ["Docker", "arm64"] },
-      suggest: null,
+      suggest: { room: "private" },
     });
-    expect(err.join("\n")).toContain("set card in kitshn.recipe.ts");
+    expect(err.join("\n")).toContain("No GitHub repository in the token.");
   });
 
   it("deletes the params file before the recipe runs, and refuses a recipe that holds a params secret", async () => {

@@ -445,7 +445,7 @@ export function machinePolicy<T>(
 
 export const CONTENT_MFA_MS = 24 * 60 * 60_000;
 
-type Limitation = "approval" | "signed-check" | "access-excluded" | "freshness" | "operation-scope";
+type Limitation = "approval" | "page" | "signed-check" | "access-excluded" | "freshness" | "operation-scope";
 
 // Only complete paths leave the kernel. The private graph indexes external grants only.
 // Never return it to a caller, even when every Wire happens to be representable.

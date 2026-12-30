@@ -199,8 +199,8 @@ interface Saved {
   readonly live: boolean;
 }
 
-/** One file per server, caller and path. */
-function memory(io: CliIo, server: string, viewer: string, path: string) {
+/** The folder of what kitshn remembers on this machine. */
+function stateFolder(io: CliIo): string {
   const home = io.env["HOME"] || homedir();
   const xdg = io.env["XDG_STATE_HOME"] ?? "";
   const base = isAbsolute(xdg)
@@ -208,10 +208,36 @@ function memory(io: CliIo, server: string, viewer: string, path: string) {
     : process.platform === "win32"
       ? io.env["LOCALAPPDATA"] || join(home, "AppData", "Local")
       : join(home, ".local", "state");
+  return join(base, "kitshn");
+}
+
+/**
+ * What names a folder of this machine to kitshn: a digest of its path and of a random number that stays here. So the
+ * server learns no path, and two computers with the same path never mean the same folder.
+ */
+export function folderDigest(io: CliIo, path: string): string {
+  const file = join(stateFolder(io), "computer");
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    if (!existsSync(file)) writeFileSync(file, randomUUID(), { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    // Another run wrote it in the same moment.
+    if (!(isRecord(error) && error["code"] === "EEXIST"))
+      return fail(`kitshn cannot remember this computer in ${file}, so it sent nothing. ${errorText(error)}`);
+  }
+  const own = readFileSync(file, "utf8").trim();
+  if (own === "") return fail(`${file} is empty. Delete it, then run the same command again.`);
+  return createHash("sha256")
+    .update(canonicalJson([own, realpathSync(path)]))
+    .digest("hex");
+}
+
+/** One file per server, caller and path. */
+function memory(io: CliIo, server: string, viewer: string, path: string) {
   const key = createHash("sha256")
     .update(canonicalJson([new URL(server).origin, viewer, path]))
     .digest("hex");
-  const file = join(base, "kitshn", "pages", key + ".json");
+  const file = join(stateFolder(io), "pages", key + ".json");
   const read = () => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Saved) : null);
   return {
     read,
@@ -291,7 +317,7 @@ const pageOf = (all: readonly CardRef[], wanted: string): CardRef =>
   findPage(all, wanted) ?? usage(noPage(wanted));
 
 /** The Room of a new page. `--public` only chooses among Rooms that everyone can open already. */
-function chooseRoom(state: State, options: PublishOptions): string {
+export function chooseRoom(state: State, options: Pick<PublishOptions, "room" | "public">): string {
   const rooms = state.rooms.toSorted((a, b) => (a.name < b.name ? -1 : 1));
   if (options.room !== undefined) {
     const id = roomOf(rooms, options.room);

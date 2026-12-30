@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { sshAgainOf, sshAgainSteps } from "./ssh-install.ts";
+import { sshAgainOf, sshAgainSteps, sshFirstOf } from "./ssh-install.ts";
 
 const says = (command: string) => `the SSH CA of kitshn changed: run ${command} again`;
 
@@ -20,6 +20,17 @@ it("gives the command with the program and the data folder that the machine name
   expect(sshAgainSteps("studio", windows!)).toEqual({
     anywhere: null,
     there: '& "$env:LOCALAPPDATA\\Programs\\kitshn\\kitshn.exe" ssh install',
+  });
+});
+
+it("keeps the first setup apart from a key that changed", () => {
+  const command = "sudo /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn";
+  const once = `sshd does not trust kitshn yet: run ${command} once`;
+  expect(sshFirstOf(once)).toEqual({ command });
+  expect(sshAgainOf(once)).toBeNull();
+  expect(sshFirstOf(says(command))).toBeNull();
+  expect(sshFirstOf("sshd does not trust kitshn yet: run sh -c true once")).toEqual({
+    command: "sudo kitshn ssh install",
   });
 });
 

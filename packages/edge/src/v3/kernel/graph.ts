@@ -1,6 +1,8 @@
 // The bridge from the v3 store (plain string ids) to a validated `@kitshn/core` Graph (branded ids).
 import {
   isRecord,
+  AT_PAGE,
+  AT_PAGE_NAME,
   EVERYONE_MEMBER_ID,
   principalOf,
   VERIFIERS,
@@ -10,6 +12,7 @@ import {
   hasCapability,
   showValue,
   linksOf,
+  type Asks,
   type Card,
   type CardId,
   type Graph,
@@ -49,7 +52,7 @@ export const toWire = (row: store.Wire): Wire => {
     level: row.level,
     ops: row.ops,
     needsPasskey: row.needsPasskey,
-    asks: row.asks as MemberId | null,
+    asks: row.asks as Asks,
     ...(row.self === false ? { self: false as const } : {}),
     endsAt: row.endsAt,
   };
@@ -78,7 +81,8 @@ export const memberName = (body: store.Json, id: string): string => {
 };
 
 /** The name of a Member in the graph, or its id when it is gone. */
-export const nameOf = (graph: Graph, id: string): string => graph.members.get(id as MemberId)?.name ?? id;
+export const nameOf = (graph: Graph, id: string): string =>
+  id === AT_PAGE ? AT_PAGE_NAME : (graph.members.get(id as MemberId)?.name ?? id);
 
 /** The title that a card shows: its name, else its id. */
 export const cardTitle = (card: { readonly id: string; readonly name: string }): string =>
@@ -392,8 +396,11 @@ export function findLeaf(graph: Graph, verifier: Verifier, externalId: string): 
 /** Ordinary daemon calls require an identity the machine protocol can represent. */
 export function daemonCaller(graph: Graph, memberId: MemberId) {
   const leaf = getLeaf(graph, memberId);
-  if (leaf.verifier === "oauth" || leaf.verifier === "proxy_token")
-    throw new PluginError("refused", "An app connection or proxy token cannot act as a machine caller.");
+  if (leaf.verifier === "oauth" || leaf.verifier === "proxy_token" || leaf.verifier === "view")
+    throw new PluginError(
+      "refused",
+      "An app connection, proxy token or view cannot act as a machine caller.",
+    );
   return { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId };
 }
 

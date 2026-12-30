@@ -1,6 +1,8 @@
 // The view model of the Rooms map: the core graph laid out on the logical grid. Permissions come only from
 // `card.roomId`, `room.parentRoomId` and Wires; the layout places things and nothing else.
 import {
+  isView,
+  sentAsks,
   EVERYONE_MEMBER_ID,
   EVERY_OP,
   KITSHN_ROOM_ID,
@@ -523,9 +525,9 @@ export const isConnectedApp = (member: Member | undefined) =>
 export const canAssignMember = (member: Member) =>
   !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)) && !isSelfReportedSet(member);
 
-/** Whom a group may hold: a guest and `Anyone who signs in` join none. */
+/** Whom a group may hold: a guest, a view and `Anyone who signs in` join none. */
 export const canJoin = (member: Member) =>
-  canAssignMember(member) && !isGuest(member) && member.id !== KERNEL_SETS.signedIn.id;
+  canAssignMember(member) && !isGuest(member) && !isView(member) && member.id !== KERNEL_SETS.signedIn.id;
 
 /** Who may approve: whoever may join a group, but no app. */
 export const canApprove = (member: Member) => canJoin(member) && !isConnectedApp(member);
@@ -607,7 +609,7 @@ export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireF
   for (const wire of [...wiresBelowTop(graph, roomTarget(a)), ...wiresBelowTop(graph, roomTarget(b))]) {
     if (!isActive(wire, now)) continue;
     const { who, level, ops, needsPasskey, asks, endsAt } = wire;
-    const fields = { who, level, ops, needsPasskey, asks, endsAt };
+    const fields = { who, level, ops, needsPasskey, asks: sentAsks(asks), endsAt };
     out.set(JSON.stringify(fields), fields);
   }
   return [...out.values()];

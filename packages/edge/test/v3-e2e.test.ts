@@ -8924,14 +8924,21 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       version: "3.1.0",
       os: "linux x64",
       plugins: [],
-      sshProblem: null,
+      sshProblem: "sshd does not trust kitshn yet: run sudo kitshn ssh install --data /srv/kitshn once",
       mesh: "off",
       uidCheck: "enforced",
       composeGuard: true,
     });
     await until(() => statuses(owner.events).length === 2, "a second place.status event");
     expect(statuses(owner.events)[1]).toMatchObject({
-      status: { protocol: V3_PROTOCOL, mesh: "off", uidCheck: "enforced", composeGuard: true },
+      status: {
+        protocol: V3_PROTOCOL,
+        mesh: "off",
+        uidCheck: "enforced",
+        composeGuard: true,
+        sshReady: false,
+        sshFirst: { command: "sudo kitshn ssh install --data /srv/kitshn" },
+      },
     });
     daemon.socket.close();
     await until(() => statuses(owner.events).length === 3, "the offline place.status");

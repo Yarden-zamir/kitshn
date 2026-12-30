@@ -44,7 +44,7 @@ Run `kitshn publish <path> --json` and give the person the `address`. The same p
 
 ## Deploy an app
 
-Inspect the existing recipe and workflow first. Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. For one local app with a target Card use `kitshn deploy --app <key>`. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user.
+Inspect the existing recipe and workflow first. Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. The first deploy of a new app makes its Card, from GitHub Actions and from a laptop. For one local app use `kitshn deploy --app <key>`, with `--room` for the Room of a new Card (else Private). A Card that GitHub Actions deploys changes from here only with `--to <card>`: use that only if the person asked for it. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user.
 
 **What only a person can do,** such as to buy a domain, comes as `needs`. Show its `what`, `where` and `next` to the person, then go on. `needs.call` is a call that makes yours possible. `deploy`, `address` and `share` ask for a domain themselves. See `infrastructure`.
 
@@ -72,7 +72,7 @@ pbpaste | kitshn vault set shop STRIPE_KEY
 # In the recipe: env: { STRIPE_KEY: secret.string() }
 ```
 
-When a key is missing, the deploy stops and prints the link and the command for it. Add the key and deploy again. A Compose app also names the key under `environment` in its Compose file. A Site takes no keys. From a laptop, `kitshn deploy` needs a Card that exists: name it with `card` in the recipe. Name a Card with `secret.string({ from: "<card>" })` only for a key that several apps share, or that pull request previews get too. More is in `deploy-app`.
+When a key is missing, the deploy stops and prints the link and the command for it. Add the key and deploy again. A Compose app also names the key under `environment` in its Compose file. A Site takes no keys. Name a Card with `secret.string({ from: "<card>" })` only for a key that several apps share, or that pull request previews get too. More is in `deploy-app`.
 
 `kitshn vault list <store>` names the keys. Pipe `kitshn vault get <store> <key>` directly to a consumer that accepts stdin. Keep values out of chat, arguments, files and logs. Terminal output can be unmasked.
 

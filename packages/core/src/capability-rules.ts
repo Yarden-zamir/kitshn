@@ -90,6 +90,9 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   hooks: rules({ ops: [], externalSync: false }),
   // Not undoable until its writer exists and checks the zone and hostnames of what Undo would bring back.
   expose: rules({ ops: [], externalSync: true }),
+  // Nothing here writes them (`LATER_CAPABILITIES`).
+  screen: rules({ ops: [], externalSync: false }),
+  view: rules({ ops: [], externalSync: false }),
 };
 
 /** The rules of an `external:<plugin>` capability: its plugin and the owners of the card write it. */
