@@ -795,7 +795,10 @@ export interface SuggestedWire {
  * Ask of the first deploy; after that the map owns placement and access.
  */
 export interface Suggest {
-  /** A Room that does not exist yet becomes the Owner's default choice to create. */
+  /**
+   * The name of a Room. An approval makes none: if it does not exist, the app goes to Deployments, and the page and the
+   * answer say so. Make the Room, then move the app.
+   */
   readonly room?: RoomName;
   readonly wires?: readonly SuggestedWire[];
 }
