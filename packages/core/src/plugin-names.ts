@@ -25,6 +25,7 @@ export const EDGE_BUILT_IN_PLUGINS: readonly string[] = [
   "proxy",
   "actions",
   "clipboard",
+  "screen",
   "github",
   "cf-access",
   "deploy",

@@ -12,6 +12,7 @@ import { introspectionPlugins } from "../src/v3/kernel/introspect.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { cfAccessPlugin } from "../src/v3/plugins/cf-access.ts";
 import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
+import { screenPlugin } from "../src/v3/plugins/screen.ts";
 import { clipboardPlugin } from "../src/v3/plugins/clipboard.ts";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
 import { githubPlugin } from "../src/v3/plugins/github.ts";
@@ -33,6 +34,7 @@ export function contracts(storage: Pick<DurableObjectStorage, "sql" | "transacti
     sitePlugin(inert),
     proxyPlugin(inert),
     clipboardPlugin(inert),
+    screenPlugin(inert),
     actionsPlugin(inert),
     backups(inert).plugin,
     deployPlugin(inert),

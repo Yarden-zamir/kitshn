@@ -336,6 +336,26 @@ const REASONS = {
       next: "Somebody with control can share the Screen with the view without it.",
     }),
   ),
+  "caller-has-no-page": says(
+    "This caller belongs to nobody, so there is no page of its person.",
+    "Call screen.open_any and name the person. That needs a share with control on the Screen.",
+  ),
+  "no-page-open": says(
+    "Your person has no page of kitshn open now, so nothing opened, and nothing waits for later.",
+    "Ask them to open kitshn, then try again.",
+  ),
+  "page-on-other-screen": says(
+    "Your person has kitshn open, but no page shows this Screen now.",
+    "Ask them to choose this Screen, or name the one that they show.",
+  ),
+  "nobody-has-screen-open": says(
+    "No page shows this Screen now, so nothing opened, and nothing waits for later.",
+    "Open the Screen on a device, then try again.",
+  ),
+  "view-asks-its-page": own<{ readonly op: string }>(({ op }) => ({
+    message: `A view does not call ${op}.`,
+    next: "It asks its own page, with a request such as `open-card`.",
+  })),
   "view-gone": says("This view is not here any more, so nothing changed.", "Reload the page."),
   "view-asks-too": own<{ readonly view: string }>(({ view }) => ({
     message: `Both you and "${view}" need an approval for this, and kitshn cannot ask for two at once.`,

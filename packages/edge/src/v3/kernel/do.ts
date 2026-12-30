@@ -87,6 +87,8 @@ import {
   type KeyRef,
   KITSHN_ROOM_ID,
   screenTiles,
+  startScreen,
+  SCREEN_PAGE_PARAM,
   decodeTiles,
   patchSeen,
   targetKey,
@@ -514,7 +516,13 @@ import { askingApp } from "../oauth/asking.ts";
 import { AppAddresses } from "../oauth/addresses.ts";
 import type { mcpInventory } from "../reconcile/mcp-inventory.ts";
 import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";
-import { AppConnections, appsOn, nextConnectionEnd, sweepConnections } from "../oauth/connections.ts";
+import {
+  AppConnections,
+  appsOn,
+  nextConnectionEnd,
+  sweepConnections,
+  loginsOfPerson,
+} from "../oauth/connections.ts";
 import type { TokenAnswer } from "../oauth/connections.ts";
 import type { AppReply, AppsKernel, AppsState } from "../oauth/http.ts";
 import { readAuthorization } from "../oauth/authorization.ts";
@@ -684,9 +692,13 @@ import {
   topRoomGrants,
   seenMembers,
   seenTargets,
+  seesTarget,
 } from "./state.ts";
 import { ARRANGE, arranges, movesTiles } from "./screens.ts";
 import { checkView, viewReadRefusal } from "./through-view.ts";
+import { quietWays } from "./quiet-ways.ts";
+import { SCREEN_TAG, ScreenPages } from "./screen-pages.ts";
+import { screenPlugin } from "../plugins/screen.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
@@ -1130,9 +1142,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     try {
       const tabs = this.ctx.getWebSockets(TAB_TAG);
-      const members = new Set(
-        tabs.flatMap((socket) => this.ctx.getTags(socket).filter((tag) => tag !== TAB_TAG)),
-      ) as Set<MemberId>;
+      const members = new Set(tabs.flatMap((socket) => this.personOfTab(socket) ?? [])) as Set<MemberId>;
       const graph = members.size === 0 ? null : loadGraph(sql);
       const to = [...members].filter((member) => {
         const audiences = graph === null ? [] : audiencesFor(sql, graph, member);
@@ -1320,6 +1330,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
   private readonly clipboard = new ClipboardStore();
+  /** The pages that show a Screen, for a call from outside. It asks them when it comes. */
+  private readonly screenPages = new ScreenPages(this.ctx, (socket) => this.personOfTab(socket));
+  private readonly personOfTab = (socket: WebSocket) =>
+    this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG && tag !== SCREEN_TAG) as MemberId | undefined;
   /** Site button claims this isolate still runs (`SiteAction`). A restart drops them, so their `checking` reads unknown. */
   private readonly siteActions = new Set<string>();
   /** Events, subscriptions and deliveries (pubsub.ts), with the subscriptions cached in RAM. */
@@ -4142,6 +4156,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       principalOf: (memberId) => principalOf(loadGraph(sql), memberId).id,
       nameOf: this.publicName,
     });
+    const screen = screenPlugin({
+      graph: () => loadGraph(sql),
+      pages: this.screenPages,
+      personOf: (caller) => loginsOfPerson(sql, loadGraph(sql), caller),
+      nameOf: this.publicName,
+      seesTarget: (viewer, target) => seesTarget(loadGraph(sql), viewer, target, Date.now()),
+      seesMember: (viewer, memberId) => {
+        const graph = loadGraph(sql);
+        return (
+          graph.members.has(memberId) &&
+          (viewer === memberId || seenMembers(sql, viewer, Date.now()).has(memberId))
+        );
+      },
+      quiet: (person, caller, need) =>
+        quietWays(loadGraph(sql), { memberId: person, view: caller }, [need], Date.now()),
+    });
     const actions = actionsPlugin({
       sql,
       userOf: (placeId) => this.bridge()?.osUser(placeId) ?? null,
@@ -4179,6 +4209,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       device,
       endpoint,
       clipboard,
+      screen,
       actions,
       this.copies.plugin(() => reviewReturn(this.reviewSource())),
     ];
@@ -7168,7 +7199,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
         return error(426, "invalid", "Expected a WebSocket.");
       const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-      this.ctx.acceptWebSocket(server, [TAB_TAG, memberId]);
+      const shows = url.searchParams.has(SCREEN_PAGE_PARAM);
+      this.ctx.acceptWebSocket(server, [TAB_TAG, memberId, ...(shows ? [SCREEN_TAG] : [])]);
       const release = this.deployment()?.version;
       if (release) server.serializeAttachment({ release } satisfies TabAttachment);
       return new Response(null, { status: 101, webSocket: client });
@@ -7814,8 +7846,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return error(400, "invalid", `A layout holds at most ${LAYOUT_MAX_CHARS} characters.`);
     // The same places again, such as from a second window, write nothing and wake nobody.
     if (text === JSON.stringify(before)) return Response.json({ ok: true, data: { scope } });
+    if (before === null)
+      store.dropLayouts(
+        sql,
+        [...graph.cards.values()].flatMap((each) => screenTiles(each) ?? []),
+      );
     store.putLayout(sql, scope, layout);
-    this.publish([{ event: { type: "layout.changed", scope }, to: "all" }]);
+    // Whoever does not see a Screen hears nothing of it, except of the one that everybody starts with.
+    const to = startScreen(graph.cards.values())?.id === screen ? "all" : { card: screen };
+    this.publish([{ event: { type: "layout.changed", scope }, to }]);
     return Response.json({ ok: true, data: { scope } });
   }
 
@@ -8140,8 +8179,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private broadcast(broadcasts: readonly Broadcast[]) {
     const audience = liveAudience(this.ctx.storage.sql);
-    const viewerOf = (socket: WebSocket) =>
-      this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as MemberId | undefined;
+    const viewerOf = this.personOfTab;
     for (const { event, to } of broadcasts) {
       const now = Date.now();
       const sockets =
@@ -9145,8 +9183,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private async socketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
-    // Tabs only listen; the auto response answers their pings.
-    if (!this.isDaemon(socket)) return;
+    // A tab only says what kitshn asked it for a call from outside; the auto response answers its pings.
+    if (!this.isDaemon(socket)) return this.screenPages.heard(socket, data);
     try {
       const bridge = this.bridge();
       if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");

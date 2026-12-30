@@ -664,6 +664,7 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "stores.",
   // A page must never read or overwrite a visitor's clipboard.
   "clipboard.",
+  "screen.",
 ] as const;
 const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
   // A page must never decide who else opens it, nor learn who is blocked.

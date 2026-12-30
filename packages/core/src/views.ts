@@ -41,9 +41,39 @@ export const isHiddenView = (member: Member, sees: (cardId: CardId) => boolean):
 /** What stands for a view of a card that the reader does not see. */
 export const HIDDEN_VIEW = "A view that you do not see";
 
-/** Where the tiles of a Screen are kept. The first Screen took over the place from before there was one. */
+/** Where the Screen that kitshn makes keeps its tiles: the place from before there was a Screen. */
 export const FIRST_TILES = "map";
-export const screenTiles = (card: Card): string | null => {
-  const tiles = capabilityConfig(card, "screen")?.["tiles"];
-  return typeof tiles === "string" && tiles !== "" ? tiles : null;
+
+/** What somebody set on a Screen (`ScreenConfig`). */
+export interface ScreenSettings {
+  /** The `ui_layout` scope of its tiles. Only kitshn writes another one than its card. */
+  readonly tiles: string;
+  /** The views that it offers, by the `id` of their entry: `map`, `list` or a card. null: all that are there. */
+  readonly views: readonly string[] | null;
+  /** The view that opens first. null: each device has its own first one. */
+  readonly first: string | null;
+  /** A device that chose no Screen shows this one. */
+  readonly start: boolean;
+}
+/** The settings of a Screen, or null for any other card. */
+export const screenOf = (card: Pick<Card, "id" | "capabilities">): ScreenSettings | null => {
+  const config = capabilityConfig(card, "screen");
+  if (config === null) return null;
+  const { tiles, views, first, start } = config;
+  return {
+    tiles: typeof tiles === "string" && tiles !== "" ? tiles : card.id,
+    views: Array.isArray(views) ? views.filter((each) => typeof each === "string") : null,
+    first: typeof first === "string" ? first : null,
+    start: start === true,
+  };
 };
+export const screenTiles = (card: Pick<Card, "id" | "capabilities">): string | null =>
+  screenOf(card)?.tiles ?? null;
+
+/** The Screen of a device that chose none: one that says so, or else any. Of several, always the same one. */
+export function startScreen<T extends Pick<Card, "id" | "capabilities">>(cards: Iterable<T>): T | undefined {
+  const [first] = [...cards]
+    .filter((card) => screenOf(card) !== null)
+    .sort((a, b) => Number(screenOf(b)!.start) - Number(screenOf(a)!.start) || (a.id < b.id ? -1 : 1));
+  return first;
+}

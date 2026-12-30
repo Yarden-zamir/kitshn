@@ -2159,6 +2159,8 @@ async function run(
       zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
       lastScreenStays(graph, call.input.cardId);
     }
+    if (call.op === "card.remove_capability" && call.input.capability === "screen")
+      lastScreenStays(graph, call.input.cardId);
     // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
     const claim = writtenClaim(call);
     // Other capabilities may point to an external address. Only managed Sites need their zone checked here.
@@ -3138,6 +3140,8 @@ function decideCall(
     inputs?: Inputs;
     /** Where `text` says the card or the Room by its id (`askText`). */
     spots?: readonly AskSpot[];
+    /** The call reaches a page, which asks its person. The gate says here that a share wants that. */
+    asksThere?: () => void;
     named?: (names: AskNames) => string;
     oneTimeReview?: () => Reviewed;
     /** The map as this call would leave it, or why it cannot work. Only a new request runs it. */
@@ -3279,6 +3283,11 @@ function decideCall(
   }
   const other = previewOnly(graph, caller, call);
   if (other) throw other;
+  if (call.asksThere && asksReachedPage(graph, caller, call.requirements, now)) {
+    call.asksThere();
+    // The page asks its person before it does anything. Nothing here ran for them yet, and nothing is kept.
+    sayYes();
+  }
   if (atPage(graph, caller, call.requirements, viewAsks, now)) {
     confirmAtPage(storage, graph, caller, call, now, several);
     viewAsks = checkView(graph, caller, viewNeeds, now);
@@ -3449,6 +3458,19 @@ function decideCall(
     now,
     command,
   );
+}
+
+/** Whether a share of a caller without a page asks the person at the page that this call reaches (`OpBase.reachesPage`). */
+function asksReachedPage(
+  graph: Graph,
+  { memberId, passkey, page }: Caller,
+  requirements: readonly Requirement[],
+  now: number,
+): boolean {
+  if (page || saidYesNow()) return false;
+  const at = { ...NO_YES, person: memberId, passkey };
+  const own = evaluateRule(graph, { caller: memberId, passkey, requirements, page: at }, now);
+  return own.verdict === "ask" && own.atPage !== undefined;
 }
 
 /** Whether a share of the view, or one of the person themselves, asks the person at the page for this. */
@@ -3797,6 +3819,10 @@ async function runPlugin(
   if (repoId !== null) {
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
+  }
+  if (op.ownPage && isPerson(loadGraph(storage.sql), caller.memberId)) {
+    if (caller.view) throw refused({ reason: "view-asks-its-page", op: name });
+    call = { ...call, requirements: [] };
   }
   /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
   const ruled = async () => {
@@ -4207,6 +4233,7 @@ async function runPrepared(
     const by = started?.approval && ofRequest(started.approval)?.view;
     checkUngated(graph, caller, name, call.requirements, now, by === caller.view);
   }
+  let asksAtPage = false;
   const gated =
     unchecked || started || covered
       ? allowed(sql, graph)
@@ -4246,6 +4273,7 @@ async function runPrepared(
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(call.op.reachesPage ? { asksThere: () => void (asksAtPage = true) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
             ...(call.op.query ? { command: queryPage(sql, call.op.query(call.input)) } : {}),
@@ -4384,6 +4412,7 @@ async function runPrepared(
         }
       : {}),
     chosenRelease: chosen,
+    ...(asksAtPage ? { asksAtPage } : {}),
     caller: pluginCaller(
       caller,
       used
@@ -7503,6 +7532,7 @@ function execute(
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
+      if (capabilities["screen"] !== undefined) withTiles(undefined, capabilities["screen"]);
       const cardId = crypto.randomUUID() as CardId;
       writer.card(cardId, {
         id: cardId,
@@ -7563,9 +7593,11 @@ function execute(
       if (version !== undefined && version !== (card?.capabilities[capability]?.version ?? 0))
         throw refused({ reason: "settings-changed" });
       const config =
-        capability === "values_meta" && card !== undefined
-          ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
-          : call.input.config;
+        capability === "screen"
+          ? withTiles(card, call.input.config)
+          : capability === "values_meta" && card !== undefined
+            ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
+            : call.input.config;
       if (capability === "values_meta" && card !== undefined) validateValuesMetaActions(card, config);
       // K-818: hostAccess is approved only through deploy with full machine control, never through card.set_capability.
       if (capability === "workload") {
@@ -7898,6 +7930,14 @@ function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
         `${publicName(graph, leafId)} is in the identity ${publicName(graph, other)}. Take it out there first.`,
       );
   }
+}
+
+/** Each Screen has tiles of its own, so nobody says that it shows those of another one. */
+function withTiles(card: Card | undefined, config: JsonObject): JsonObject {
+  const now = card && capabilityConfig(card, "screen")?.["tiles"];
+  if (config["tiles"] !== undefined && config["tiles"] !== now)
+    throw invalid("kitshn says where a Screen keeps its tiles. Send its settings without them.");
+  return now === undefined ? config : { ...config, tiles: now };
 }
 
 /** The tiles of the Map and the List are on a Screen, so without any they would have no place to stay. */

@@ -37,6 +37,10 @@ const DEVICE: OpWords = ["remove a device from", "removed a device from"];
 export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   deploy: DEPLOY,
   "screen.arrange": ["place the tiles of", "placed the tiles of"],
+  "screen.open": ["open something in front of you on", "opened something on"],
+  "screen.open_any": ["open something in front of anybody on", "opened something in front of somebody on"],
+  "screen.select": ["select cards on", "selected cards on"],
+  "screen.search": ["search on", "searched on"],
   "compose.deploy": DEPLOY,
   "cf-app.deploy": DEPLOY,
   "cf-app.assets_upload": DEPLOY,
