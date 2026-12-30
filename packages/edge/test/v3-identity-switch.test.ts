@@ -2112,12 +2112,19 @@ scenario("a verified Pause gives an answer while Cloudflare hangs, and the map s
   await verify(await terminal("pause.set", { paused: true }));
   f.advance(2 * MINUTE);
   f.live.hangs = true;
-  // kitshn cannot count the verification now, so it says what is left to do, and never that it paused.
+  // kitshn cannot count the verification now, so it says why, and never that it paused.
   expect(await within(8000, terminal("pause.set", { paused: true }))).toMatchObject({
     ok: false,
-    askId: expect.any(String),
+    error: { code: "offline", message: expect.stringMatching(/^kitshn can't reach Cloudflare/) },
   });
   expect(pauseModeOf(f.sql)).toBe("off");
+  // The verification stays, so nobody has to do it again.
+  f.live.hangs = false;
+  f.advance(6000);
+  expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
+  f.live.hangs = true;
+  f.advance(MINUTE);
   expect(await within(3000, f.op("pause.set", { paused: true }))).toMatchObject({ ok: true });
 });
 scenario("nobody else resumes through the command line or MCP during a Pause", async (f) => {
