@@ -1,4 +1,11 @@
-import { builtinClient, leftOnMachine, workloadDriver, type Card, isRecord } from "@kitshn/core/client";
+import {
+  builtinClient,
+  leftOnMachine,
+  readinessResult,
+  workloadDriver,
+  type Card,
+  isRecord,
+} from "@kitshn/core/client";
 // The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
 // that remove the app but keep the card (`compose.remove`, `service.remove` and `site.remove` on its machine,
 // `cf-app.teardown` on Cloudflare).
@@ -6,7 +13,7 @@ import type { CardId, BuiltinOutput, Graph, MemberId } from "@kitshn/core/client
 import { cardOpGate, kernelGate, type GateOptions } from "./impact.ts";
 import type { Diagnostics } from "@kitshn/edge/reads";
 import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
-import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
+import { BACKGROUND, UNLOCK, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 export type CardDiagnostics = Extract<Diagnostics, { readonly scope: "card" }>;
 export type CfObject = CardDiagnostics["cloudflare"][number];
@@ -17,6 +24,11 @@ export interface AppOpsSource {
   readonly diagnostics: (cardId: CardId, call?: ReadCall) => Promise<CardDiagnostics>;
   /** `compose.remove`: `docker compose down` on the machine; `volumes` also deletes the volumes and data folder. */
   readonly remove: (cardId: CardId, volumes: boolean) => Promise<PluginOpResult>;
+  /**
+   * Why kitshn would not delete the card now, or null. `state.readiness` asks with the check of `card.delete` itself,
+   * and nothing happens and nobody is asked.
+   */
+  readonly cardStays: (cardId: CardId) => Promise<string | null>;
   /** `service.remove`: stops the process; its data and logs stay. */
   readonly removeService: (cardId: CardId) => Promise<PluginOpResult>;
   /** `site.remove`: deletes the files, the versions and the data of a Site on a machine. */
@@ -98,6 +110,15 @@ export const httpAppOps: AppOpsSource = {
   diagnostics: async (cardId, call = BACKGROUND) =>
     cardDiagnostics(pluginData(await appClient(call)("diagnostics.read", { cardId, changes: false }))),
   remove: (cardId, volumes) => appClient()("compose.remove", { cardId, volumes }),
+  cardStays: async (cardId) => {
+    const input = { _passive: true, call: { op: "card.delete", input: { cardId } } } as const;
+    const check = async (opts?: ReadCall) =>
+      readinessResult(pluginData(await appClient(opts)("state.readiness", input)));
+    let answer = await check();
+    // Only a passkey shows what keeps the card, and its deletion needs the same one.
+    if (answer.decision === "passkey") answer = await check(UNLOCK);
+    return answer.decision === "ready" || answer.decision === "approval" ? null : answer.message;
+  },
   removeService: (cardId) => appClient()("service.remove", { cardId }),
   removeSite: (cardId) => appClient()("site.remove", { cardId }),
   teardown: (cardId) => appClient()("cf-app.teardown", { cardId }),

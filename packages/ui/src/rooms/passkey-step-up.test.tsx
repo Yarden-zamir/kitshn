@@ -117,6 +117,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("asks for the passkey before it says what keeps a card, and removes nothing", async () => {
+  const answer = (decision: string, message: string) => ({
+    decision,
+    reason: decision,
+    message,
+    action: "stop",
+    requirements: [],
+    checkedAt: 1,
+    observedAt: null,
+    unconfirmed: [],
+  });
+  const calls: string[] = [];
+  const answersWith = (last: object) =>
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      const passkey = url.startsWith("/op/passkey/");
+      if (passkey && !signedIn) return new Response(null, { status: 302 });
+      return Response.json({ ok: true, data: passkey ? last : answer("passkey", "Use a passkey.") });
+    });
+  answersWith(answer("refused", "Card riffle holds values. Delete them first."));
+  expect(await httpAppOps.cardStays(RIFFLE)).toBe("Card riffle holds values. Delete them first.");
+  expect(popups).toBe(1);
+  answersWith(answer("ready", "Nothing keeps it."));
+  expect(await httpAppOps.cardStays(RIFFLE)).toBeNull();
+  answersWith(answer("approval", "Request approval."));
+  expect(await httpAppOps.cardStays(RIFFLE)).toBeNull();
+  expect(new Set(calls)).toEqual(new Set(["/op/state.readiness", "/op/passkey/state.readiness"]));
+});
+
 describe("a call that a person starts", () => {
   const action = actionsOf(card)[0]!;
   const calls: Record<string, () => Promise<{ readonly ok: boolean }>> = {

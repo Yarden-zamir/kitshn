@@ -372,6 +372,7 @@ export function AppDeleteDialog({
   const left = leftOnMachine(card);
   const [data, setData] = useState(false);
   const [outcome, setOutcome] = useState<(Outcome & { readonly waits: boolean }) | null>(null);
+  const [checking, setChecking] = useState(false);
   /** Whoever closes the dialog before the answer keeps the card, whatever the answer is. */
   const closed = useRef(false);
   useEffect(() => {
@@ -382,6 +383,18 @@ export function AppDeleteDialog({
 
   const removeBoth = async (kind: RemovalKind) => {
     setOutcome(null);
+    // Nobody may lose the app when it is certain already that the card stays.
+    setChecking(true);
+    let stays: string | null;
+    try {
+      stays = await source.cardStays(card.id);
+    } catch (error) {
+      stays = `kitshn could not check whether the card may go. ${messageOf(error)}`;
+    }
+    setChecking(false);
+    if (closed.current) return;
+    if (stays !== null)
+      return setOutcome({ text: `Nothing was removed. ${stays}`, askId: null, waits: false });
     try {
       const result = await removeApp(source, card.id, kind, data);
       if (closed.current) return;
@@ -410,6 +423,7 @@ export function AppDeleteDialog({
       open
       // The card goes after the app, so this dialog says by itself how that goes on.
       goesOn
+      busy={checking}
       lateLoss="If you close this, the card stays."
       onClose={onClose}
       heading={`Delete ${cardFace(card).title}?`}

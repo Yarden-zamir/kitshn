@@ -18,6 +18,7 @@ const release = { op: "release.activate", input: { cardId: "menu", revision: "re
 const { id, ...grant } = wire("read", onCard("menu"), "bob");
 const set = { op: "wire.set", input: { wireId: null, ...grant } };
 const revoke = { op: "wire.delete", input: { wireId: id } };
+const remove = { op: "card.delete", input: { cardId: "menu" } };
 const forward = { op: "exec.forward", input: { cardId: "box", port: 3000 } };
 
 afterEach(() => vi.restoreAllMocks());
@@ -30,7 +31,9 @@ function fixture(wires: Wire[] = [], pause = "off") {
   const sql = {
     exec(query: string) {
       if (query.startsWith("SELECT value FROM meta")) return { toArray: () => [{ value: pause }] };
-      throw new Error("Unexpected query");
+      if (/FROM (card_links|value_keys|"values"|values|site_releases|plugin_kv)/.test(query))
+        return { toArray: () => [] };
+      throw new Error(`Unexpected query ${query}`);
     },
   } as unknown as SqlStorage;
   const machine = vi.fn<() => { connection?: import("@kitshn/core").MachineConnection }>(() => ({
@@ -92,6 +95,7 @@ describe("state.readiness", () => {
       [release, "routing"],
       [set, "direct"],
       [revoke, "direct"],
+      [remove, "deletable"],
     ] as const;
     expect(cases.map(([call]) => call.op).sort()).toEqual([...readinessOperations].sort());
     for (const [call, reason] of cases)

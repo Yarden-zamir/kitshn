@@ -574,6 +574,10 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
         ? refuse("not-found", "No op compose.remove.")
         : { ok: true, data: null };
     },
+    async cardStays() {
+      await wait();
+      return null;
+    },
     async removeService() {
       await wait();
       return { ok: true, data: {} };

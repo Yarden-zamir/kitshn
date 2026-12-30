@@ -64,6 +64,7 @@ function fakeSource(read: AppOpsSource["diagnostics"] = async () => diagnostics(
   return {
     diagnostics: vi.fn(read),
     remove: vi.fn<AppOpsSource["remove"]>(async () => ({ ok: true, data: null })),
+    cardStays: vi.fn<AppOpsSource["cardStays"]>(async () => null),
     removeService: vi.fn<AppOpsSource["removeService"]>(async () => ({ ok: true, data: {} })),
     removeSite: vi.fn<AppOpsSource["removeSite"]>(async () => ({ ok: true, data: {} })),
     teardown: vi.fn<AppOpsSource["teardown"]>(async () => ({ ok: true, data: {} })),
@@ -911,6 +912,33 @@ describe("card.delete of an app card", () => {
     // A second press would only find the same request.
     const again = warn.queryByRole("button", { name: "Remove app and delete card" });
     expect(again === null).toBe("identityRequest" in answer);
+  });
+
+  it.each([
+    [
+      "has to stay",
+      async () => "Card app holds values. Delete them first.",
+      /^Nothing was removed\. Card app holds values/,
+    ],
+    [
+      "cannot be checked",
+      async () => Promise.reject(new Error("fetch failed")),
+      /^Nothing was removed\. kitshn could not check.*fetch failed/,
+    ],
+  ])("removes nothing when the card %s", async (_name, answer, says) => {
+    const source = fakeSource();
+    source.cardStays.mockImplementationOnce(answer);
+    const onDelete = vi.fn();
+    render(<AppDeleteDialog {...ofApp("compose", source)} onDelete={onDelete} />);
+    const press = () => userEvent.click(screen.getByRole("button", { name: "Remove app and delete card" }));
+    await press();
+    expect((await screen.findByRole("status")).textContent).toMatch(says);
+    expect(source.remove).not.toHaveBeenCalled();
+    expect(onDelete).not.toHaveBeenCalled();
+    // Once nothing keeps the card, the same button goes on.
+    await press();
+    expect(source.remove).toHaveBeenCalledWith("app", false);
+    expect(onDelete).toHaveBeenCalledWith(true);
   });
 
   it("keeps the card when somebody closes the dialog before the answer", async () => {

@@ -81,6 +81,7 @@ function source() {
   return {
     diagnostics: vi.fn(),
     remove: vi.fn(),
+    cardStays: vi.fn(),
     removeService: vi.fn(),
     removeSite: vi.fn(),
     teardown: vi.fn(),
