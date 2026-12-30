@@ -455,6 +455,7 @@ export function App({
   const [spotlight, setSpotlight] = useState<CardId | null>(null);
   /** The app cards whose app this tab removed or tore down, so their delete needs no warning. */
   const [removedApps, setRemovedApps] = useState<ReadonlySet<CardId>>(NO_CARDS);
+  const appRemoved = (cardId: CardId) => setRemovedApps((before) => new Set(before).add(cardId));
   const panelButton = useRef<HTMLButtonElement>(null);
   /** The topbar slot where the map renders its lens menu. */
   const [lensHost, setLensHost] = useState<HTMLSpanElement | null>(null);
@@ -1578,6 +1579,8 @@ export function App({
                 onChangeIcon={setIconTarget}
                 checkMany={source.stores.checkMany}
                 removedApps={removedApps}
+                onAppRemoved={appRemoved}
+                apps={source.apps}
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
                 asksToAnswer={asks}
                 myAsks={myAsks}
@@ -1801,7 +1804,7 @@ export function App({
                 onLayout={setLayout}
                 nav={entityNav}
                 onHistory={() => openHistory({ cardId: card.id })}
-                onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
+                onAppRemoved={appRemoved}
                 onConnectAgain={isMachineCard(card) ? connectAgain(card.id) : undefined}
                 onNewMember={newMemberFor}
                 onIntegrate={(target) => {
