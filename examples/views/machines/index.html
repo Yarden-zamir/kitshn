@@ -68,6 +68,7 @@
     }
     /* The sign of kitshn for something that is wrong. */
     .sign {
+      position: relative;
       width: 22px;
       height: 22px;
       margin-left: 8px;
@@ -78,6 +79,17 @@
       color: #19191b;
       font-weight: 800;
       line-height: 1;
+    }
+    /* The sign stays small, and a finger finds it. */
+    .sign::after {
+      content: "";
+      position: absolute;
+      inset: -11px;
+    }
+    .link,
+    .again {
+      position: relative;
+      z-index: 1;
     }
     .sign.problem {
       background: #ff7a6b;

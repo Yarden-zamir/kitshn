@@ -358,6 +358,18 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
           .locator("button.sign")
           .first()
           .evaluate((button: HTMLElement) => button.click());
+        // Small, and still easy to hit: a press 20 pixels above its middle, or beside the text, counts for it.
+        const room = await frame.locator("button.sign").evaluateAll((signs) =>
+          signs.map((sign) => {
+            const { left, top, width, height } = sign.getBoundingClientRect();
+            const [x, y] = [left + width / 2, top + height / 2];
+            return [
+              width,
+              document.elementFromPoint(x, y - 20) === sign || document.elementFromPoint(x, y + 20) === sign,
+            ];
+          }),
+        );
+        assert.deepEqual([...new Set(room.map(String))], ["22,true"], `${name}: room for a finger`);
         const note = page.locator("dialog.problem-note");
         await note.locator("li").first().waitFor();
         await page.waitForTimeout(700);
