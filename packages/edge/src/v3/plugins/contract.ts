@@ -195,7 +195,7 @@ export interface PluginCaller {
   /** When that login was made. */
   readonly passkeyAt?: number;
   /** `Caller.lately` */
-  readonly lately?: "native" | "browser" | "access";
+  readonly lately?: true;
   /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): a `gate: "handler"` op must refuse instead of making or spending an Ask. */
   readonly noAsk?: boolean;
   /** `REPEAT_HEADER`: use the approvals that are there, and ask nobody anew. */

@@ -2,7 +2,7 @@ import { pending, take, type Attempt } from "./challenge.ts";
 import { ceremony, verifyNative, type BrowserVerifier, type NativeKey } from "./enrollment.ts";
 import { Refused, accessWindow, randomId, type Sessions, allow, steady } from "./session.ts";
 
-export type Method = "native" | "browser" | "access";
+type Method = "native" | "browser" | "access";
 export type Verification = Attempt & {
   readonly methods: readonly Method[];
   readonly maxAgeMs: number; // Zero requires one fresh assertion for this attempt.

@@ -87,15 +87,6 @@ for (const [who, login] of Object.entries(CALLERS))
       "their share gives less": (f) => f.grant("garden", "kim", { needsPasskey: true, level: "use" }),
       "their share asks somebody besides": (f) =>
         f.grant("garden", "kim", { needsPasskey: true, asks: "jo" }),
-      "they proved it with a device that their share does not take any more": (f, id) => {
-        f.sql.exec(
-          "UPDATE request_operation_refs SET projection=json_set(projection,'$.proved.lately','native') WHERE parent=?",
-          id,
-        );
-        deleteWire(f.sql, "garden-kim");
-        const access = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
-        f.share([access], { who: "kim" });
-      },
       "their share wants a newer passkey": (f) => {
         deleteWire(f.sql, "garden-kim");
         f.share([{ kind: "verification", methods: ["access-passkey"], maxAgeMs: 60_000 }], { who: "kim" });

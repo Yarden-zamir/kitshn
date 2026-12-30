@@ -33,7 +33,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { isMapOperation, isSharing, operationReference, type Proved } from "./operation-references.ts";
+import { isMapOperation, isSharing, operationReference } from "./operation-references.ts";
 import {
   pressed,
   requestedAt,
@@ -619,7 +619,6 @@ import {
   ownRepoOf,
   noAsk,
   isRemovedAgent,
-  takesProof,
 } from "./op.ts";
 import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
@@ -3984,13 +3983,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const why = requestEnds(sessions.sql, loadGraph(sessions.sql), request);
       if (why !== null) throw end(why);
       const until = restartOf(sessions.sql, request)?.until ?? 0;
-      const takes = ({ lately }: Proved) =>
-        !lately || takesProof(loadGraph(sessions.sql), caller.memberId, lately);
       const { view, proved } = operationReference(sessions.sql, request) ?? {};
       const as: Caller = {
         ...caller,
         // `proven` has checked that the login which verified goes on. Without a login, nobody could say so.
-        ...(proved && session && takes(proved) ? { ...proved, passkey: true } : { passkey: false }),
+        ...(proved && session ? { ...proved, passkey: true } : { passkey: false }),
         plugin: null,
         ask: NO_ASK_HINT,
         // Each check before the start takes time, and the hour can end meanwhile.
