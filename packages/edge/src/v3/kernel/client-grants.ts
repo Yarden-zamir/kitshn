@@ -162,7 +162,7 @@ function proposal(sql: SqlStorage, graph: Graph, caller: Caller, request: Reques
   sql.exec("DELETE FROM client_connections WHERE expires_at < ?", now - 86400000);
   const count = sql
     .exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM client_connections WHERE initiator=? AND entry=? AND state IN ('pending','waiting') AND expires_at>?",
+      "SELECT COUNT(*) AS n FROM client_connections WHERE initiator=? AND entry=? AND state IN ('pending','waiting') AND expires_at>? AND NOT EXISTS (SELECT 1 FROM request_parents p WHERE p.id=json_extract(body,'$.askId') AND p.closed IS NOT NULL)",
       request.initiatorId,
       request.cardId,
       now,
@@ -379,10 +379,23 @@ function proposalProblem(sql: SqlStorage, graph: Graph, c: Connection, now: numb
     : null;
 }
 
+/** The names of what somebody chose, as they are now. */
+const namedNow = (graph: Graph, c: Connection) =>
+  consentLabels(
+    graph,
+    c,
+    (c.selection?.targets ?? []).map((t) => t.cardId),
+  );
+
 /** Whether an approval of this request could still connect the client. */
 export function clientStands(sql: SqlStorage, graph: Graph, id: string, now: number): boolean {
   const c = read(sql, id);
-  return c !== null && proposalProblem(sql, graph, c, now) === null;
+  return (
+    c !== null &&
+    proposalProblem(sql, graph, c, now) === null &&
+    // The page names these cards and machines, and the connection is refused under another name.
+    namedNow(graph, c) === c.selection!.labels
+  );
 }
 
 function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now: number) {
@@ -473,12 +486,7 @@ export function approveClient(
     c.askId !== askId ||
     c.state !== "waiting" ||
     !c.selection ||
-    c.selection.labels !==
-      consentLabels(
-        graph,
-        c,
-        c.selection.targets.map((t) => t.cardId),
-      ) ||
+    c.selection.labels !== namedNow(graph, c) ||
     canonicalJson(wires(c)) !== canonicalJson(bound.wires)
   )
     throw refused("This connection no longer matches the request.");
