@@ -1355,6 +1355,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     super(ctx, env);
     // Each statement counts for the request that runs it (usage.ts); in memory only.
     meterStorageSql(ctx.storage, this.usage.outside);
+    this.usage.log = (line) => console.log(line);
     this.usage.sample = (cause, counts) => {
       const { sql } = ctx.storage;
       const now = Date.now();
