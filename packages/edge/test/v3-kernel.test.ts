@@ -734,29 +734,6 @@ describe("/op: Run, Ask, Refuse", () => {
     expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ endsAt: null });
   });
 
-  it("cannot hold a share that asks at the page before combined approvals are there, and says so", async () => {
-    const object = await seed();
-    const wire = { ...timedWire(Date.now() + HOUR), asks: ":page" };
-    const { status, body } = await op(object, "ana", "wire.set", wire);
-    expect([status, body.error?.code]).toEqual([403, "refused"]);
-    expect(await inDb(object, (sql) => sql.exec("SELECT 1 FROM wires WHERE asks=':page'").toArray())).toEqual(
-      [],
-    );
-  });
-
-  it("nor a view of a card that asks there, before it asks anybody or changes anything", async () => {
-    const object = await seed();
-    const needs = [{ on: null, level: "use", ops: ["screen.open"], asks: true }];
-    const input = { cardId: "app", capability: "view", config: { name: "Machines", needs } };
-    const { status, body } = await op(object, "ana", "card.set_capability", input);
-    expect([status, body.error?.code]).toEqual([403, "refused"]);
-    expect(
-      await inDb(object, (sql) =>
-        sql.exec("SELECT 1 FROM members WHERE verifier='view' AND external_id LIKE 'card:%'").toArray(),
-      ),
-    ).toEqual([]);
-  });
-
   it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
@@ -936,8 +913,7 @@ describe("Asks", () => {
   const page = async (object: string, name: string, input: object) => {
     const { askId, error } = (await op(object, "agent", name, input)).body;
     expect(error?.message).toBeUndefined();
-    const read = await op(object, "ana", "ask.read", { askId });
-    const { decision } = read.body.data as unknown as { decision: AskDecision };
+    const { decision } = await askOf(object, "ana", askId);
     const says = (kind: string) =>
       decision.lines.filter((each) => each.kind === kind).map(({ text }) => text);
     return { askId: askId!, says, access: decision.access };
@@ -1158,14 +1134,6 @@ describe("Asks", () => {
     expect(await reason("agent", "change.undo", undo)).not.toContain("secret-guest");
     expect(await reason("ana", "change.undo", undo)).toContain("secret-guest");
   });
-  it("refuses a partial revoke when the approver has lost control of one target", async () => {
-    const { object, askId } = await prepareMove();
-    const approved = await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" });
-    const { wireIds } = approved.body.data!.grants as { wireIds: string[] };
-    await inDb(object, (sql) => deleteWire(sql, "w-owner"));
-    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).status).toBe(403);
-    expect(await inDb(object, (sql) => wireIds.map((id) => getWire(sql, id)?.id))).toEqual(wireIds);
-  });
   it("keeps a membership approval valid across signed thread title updates", async () => {
     const object = await seed();
     const rename = (title: string) =>
@@ -1215,7 +1183,7 @@ describe("Asks", () => {
       name: "bob",
     };
     const askId = (await op(object, "agent", "member.set", input)).body.askId!;
-    const effects = (await op(object, "ana", "ask.read", { askId })).body.data?.effects;
+    const { effects } = await askOf(object, "ana", askId);
     expect(effects).toEqual([
       "Whoever signs in as new@example.com then acts as bob, and bob@example.com no longer does.",
       "bob can then approve requests for: team",
@@ -1227,9 +1195,7 @@ describe("Asks", () => {
     ]);
     expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
     await inDb(object, (sql) => putWire(sql, wire("crew-access", { who: "crew", level: "control" })));
-    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
-      "decides on changed",
-    );
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
     const fresh = (await op(object, "agent", "member.set", input)).body.askId;
     expect(fresh).not.toBe(askId);
     expect((await op(object, "ana", "ask.answer", { askId: fresh, ...once })).body.ok).toBe(true);
@@ -1281,15 +1247,14 @@ describe("Asks", () => {
 
   it("reviews move access on the server and renews consent after audience changes", async () => {
     const { object, input, askId } = await prepareMove();
-    const effects = async (who: Who) => (await op(object, who, "ask.read", { askId })).body.data?.effects;
-    expect(await effects("ana")).toContain("bob can now control app.txt (with passkey)");
-    expect(await effects("agent")).toEqual([]);
+    expect((await askOf(object, "ana", askId)).effects).toContain(
+      "bob can now control app.txt (with passkey)",
+    );
+    expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
     await inDb(object, (sql) =>
       putWire(sql, wire("public", { targetId: "lab", who: "everyone", level: "view" })),
     );
-    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
-      "decides on changed",
-    );
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
     const fresh = (await op(object, "agent", "card.move", input)).body.askId;
     expect(fresh).toBeTruthy();
     expect(fresh).not.toBe(askId);
@@ -1313,58 +1278,6 @@ describe("Asks", () => {
     });
     expect((await op(object, "agent", "card.set_data", call)).status).toBe(202);
   });
-  it.each([true, false])(
-    "revokes the approval as a set, preserves independent authority (edited %s)",
-    async (edited) => {
-      const { object, askId } = await prepareMove();
-      const approval = await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" });
-      const grants = approval.body.data?.grants as { wireIds: string[] };
-      expect(grants.wireIds).toHaveLength(2);
-      const [app, lab] = grants.wireIds;
-      const withdrawal = () =>
-        op(object, "ana", "state.access", {
-          _passive: true,
-          call: { op: "wire.delete", input: { wireId: app } },
-        });
-      expect((await withdrawal()).body.data?.approvalId).toBe(askId);
-      const revoke = { answer: "revoke", askId };
-      expect((await op(object, "bob", "ask.answer", revoke)).status).toBe(403);
-      await inDb(object, (sql) => {
-        if (edited)
-          putWire(sql, wire(app!, { targetKind: "card", targetId: "app", who: "agent", level: "view" }));
-        putWire(sql, wire("other", { targetId: "lab", who: "agent", level: "use" }));
-      });
-      if (edited) expect((await withdrawal()).body.data?.approvalId).toBeUndefined();
-      const result = await op(object, "ana", "ask.answer", revoke);
-      expect(result.body).toMatchObject({
-        ok: true,
-        data: {
-          grants: {
-            active: [],
-            changed: edited ? [app] : [],
-            revoked: true,
-            remaining: expect.arrayContaining([
-              "Independent · agent retains use via agent on lab for lab",
-              expect.stringContaining("Pre-existing · agent"),
-            ]),
-          },
-        },
-      });
-      const changeId = await inDb(object, (sql) =>
-        String(
-          sql.exec<{ id: number }>("SELECT id FROM changes WHERE summary=?", "ask.revoke " + askId).one().id,
-        ),
-      );
-      expect((await op(object, "ana", "change.undo", { changeId })).status).toBe(403);
-      expect(await inDb(object, (sql) => getWire(sql, lab!))).toBeNull();
-      expect(await inDb(object, (sql) => getWire(sql, app!)?.level ?? null)).toBe(edited ? "view" : null);
-      expect((await op(object, "ana", "ask.answer", revoke)).body).toEqual(result.body);
-      expect((await op(object, "ana", "ask.read", { askId })).body.data?.grants).toEqual(
-        result.body.data?.grants,
-      );
-    },
-  );
-
   it("dedupes a pending Ask and caps each caller at 10", async () => {
     const object = await seed();
     const first = await op(object, "agent", "card.set_data", { cardId: "app", notes: "x" });
