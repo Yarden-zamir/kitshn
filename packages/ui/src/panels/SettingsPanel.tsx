@@ -1,6 +1,5 @@
 import { IdentitySettings } from "../rooms/IdentitySettings.tsx";
 import { useSharingSurface } from "../rooms/MapSharing.tsx";
-import { IdentitySwitch } from "./IdentitySwitch.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
 import { ConnectedApps } from "./ConnectedApps.tsx";
 import { CopiesSection } from "./CopiesSection.tsx";
@@ -102,8 +101,6 @@ export interface SettingsPanelProps {
   readonly owner: boolean;
   /** Health led to this section. */
   readonly section?: "copies" | null;
-  /** The viewer may turn combined approvals on or off. An owner whose share needs a passkey is not an `admin` here. */
-  readonly canSwitchIdentity: boolean;
   readonly now: number;
   /** The theme of the app; `⌘K` Toggle theme changes it too. */
   readonly theme: Theme;
@@ -156,7 +153,6 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <InstallSection />
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
-        {props.canSwitchIdentity && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
         <ConnectedApps source={source.apps} openMember={props.openMember} />
         <section className="ops-group" aria-label="Security and sessions">
           <h3>Security & sessions</h3>

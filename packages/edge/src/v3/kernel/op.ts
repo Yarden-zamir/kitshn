@@ -23,8 +23,7 @@ import {
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
-import { switchedOnAt } from "./identity-switch.ts";
-import { nameOldRequest } from "./old-requests.ts";
+import { identitySwitchState, switchedOnAt } from "./identity-switch.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
 import {
@@ -3221,8 +3220,8 @@ const pageOfSeveral = (
     : several;
 
 /**
- * Why kitshn asks nobody for this, where one approver would do: nothing asks in the old way any more, except what
- * `old-requests.ts` names. A request from before is still answered there.
+ * Why kitshn asks nobody for this, where one approver would do: nothing asks in the old way any more. A request from
+ * before is still answered there.
  */
 function asksNoOne(
   sql: SqlStorage,
@@ -5564,6 +5563,8 @@ function settingsBack(before: Graph, after: Graph, names: AskNames): readonly As
   ];
 }
 
+/** Only for tests: a request as a kitshn from before the update left it. What somebody approved there still counts. */
+export const olderKitshn = { asks: false };
 export function createAsk(
   storage: Storage,
   graph: Graph,
@@ -5581,6 +5582,10 @@ export function createAsk(
   // A deploy and a connected app come here without `gate`.
   const noOne = asksNoOne(storage.sql, graph, caller, ask, now);
   if (noOne) throw noOne;
+  // Nothing asks in the way from before any more.
+  const state = identitySwitchState(storage.sql);
+  if (state !== "on" && !olderKitshn.asks)
+    throw refused({ reason: "not-changed-over", starting: state === "starting" });
   const op = ask.op;
   const argsHash = ask.hash;
   const openRequest = () =>
@@ -5742,7 +5747,7 @@ export function createAsk(
       // Also a call that comes again with the ID of a request that ended.
       if (older.length > 0 || command?.legacyAsk()) return new AsksAnew(asks, [...new Set(audience)]);
       // Combined approvals ask for everything else, so what comes here has nobody who can say yes.
-      if (op !== "identity.set") throw refused({ reason: "approvals-missing" });
+      throw refused({ reason: "approvals-missing" });
     }
     const id = same ?? crypto.randomUUID();
     if (spec.computer) keepAskReasons(storage.sql, graph, { caller: caller.memberId, op, argsHash }, now);
@@ -5792,7 +5797,6 @@ export function createAsk(
       endOver();
       result = store.createAsk(storage.sql, row, now);
     }
-    if (result.kind === "created" && identitySwitchedOn(storage.sql)) nameOldRequest(ask, caller);
     // Inside the transaction, so that no older request ends without a newer one.
     if (result.kind === "capped")
       throw new OpFailure(

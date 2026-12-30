@@ -599,6 +599,8 @@ it("says what kitshn waits for before it changes over, and nothing else", () => 
   expect(found({ text: "Give one person control.", stops: false })).toMatchObject([
     { when: "later", text: "kitshn changes over soon. Give one person control." },
   ]);
+  const [installer] = found({ text: "Run the kitshn installer again.", command: "curl x | sh" });
+  expect(installer!.advice.command).toMatchObject({ text: "curl x | sh" });
   expect(found(null)).toEqual([]);
 });
 

@@ -734,10 +734,10 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
 
 /**
  * Ends each open request that asks one person in the way from before combined approvals. Its end reads as one whose call
- * changed, so whoever asked is told to send the call again. The switch itself still asks that way.
+ * changed, so whoever asked is told to send the call again.
  */
 export const END_OLDER_REQUESTS = `UPDATE asks SET state='expired', spec=json_set(spec,'$.changed',json('true'))
-  WHERE state='pending' AND json_extract(spec,'$.op') IS NOT 'identity.set'`;
+  WHERE state='pending'`;
 
 const NO_SCREEN = "NOT EXISTS (SELECT 1 FROM card_capabilities WHERE capability='screen')";
 /** `layout.set` was the right to place the tiles. Its name stays beside the new one, so that an update can go back. */

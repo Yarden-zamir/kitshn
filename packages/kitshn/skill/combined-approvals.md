@@ -6,9 +6,7 @@ This guide is for everybody who asks or approves. [What each approval covers](ap
 
 ## How kitshn changes over
 
-You have nothing to do. A new kitshn starts with combined approvals. An older one changes over by itself, about a day after the update. **Settings → Combined approvals & trusted devices** says when.
-
-**If you do not want it yet,** select **Not now, I turn it on myself** there, or **Cancel** during the two minutes of the start. Then it stays off until a person turns it on. After [a copy came back](infrastructure.md#bring-kitshn-back-from-a-copy), the day begins when an owner presses Resume. If the copy brought shares that need several approvals, they give nothing, and kitshn does not start them by itself. **Health** says how many there are. Look at them, then select **Turn on…** in the same section.
+You have nothing to do. A new kitshn starts with combined approvals. An older one changes over by itself right after the update, and nobody turns them off. After [a copy came back](infrastructure.md#bring-kitshn-back-from-a-copy), it changes over when an owner presses Resume.
 
 This is what kitshn does:
 
@@ -16,57 +14,31 @@ This is what kitshn does:
 2. It keeps a copy of itself, if it has a storage for [copies](infrastructure.md#keep-a-copy-of-kitshn).
 3. It starts. About two minutes later the machines use the new rules, and a line on the map says so to everybody who was here before.
 
-If something is missing, **Health** says what to do, and kitshn tries again the next day. It says nothing during a Pause, and moves on within an hour after it. When Cloudflare does not answer, it tries each hour and tells you after two days.
+**If something is missing, nobody can be asked for an approval until it is done.** Whatever needs one is refused and says so. Everything else goes on: shares that ask nobody, your own work, and what runs already. **Health** says what kitshn waits for, with the command where there is one. kitshn tries again each hour.
 
-**Only a person can approve then.** An agent that a share names as approver, alone or in a group, cannot answer requests any more. If a share asks only agents, nobody could answer its requests, so kitshn waits, and **Health** and Settings name the share. Name a person as its approver, or change the share.
+| What Health says | What to do |
+| --- | --- |
+| A machine to update first | A machine that is connected updates by itself. Wait for it, or [update it](machines.md). A machine that is offline stops nothing. |
+| The passkey login in Cloudflare is not as it should be | Run the [installer](https://kitshn.com/install/) again. It makes that login again, or says what to set back in Cloudflare. |
+| No person can approve what a share asks for | Name a person as the approver of that share, or change the share. |
+| No person controls all of kitshn without an approval | Give one person that control, for good. |
+| No copy | Look at **Settings → Copies**. |
 
-kitshn does not wait for a machine that is offline. Its old rules end while kitshn waits, unless its daemon is from before 4.4: then they stay until it connects again. After that, an old daemon gets the update and gives nobody access until it has it. Before you turn it on by hand, Settings names an offline machine that may be that old.
+**Only a person can approve.** An agent that a share names as approver, alone or in a group, cannot answer requests.
 
-**What stays:** every share, with the people it asks. A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. For a new app and for the preview of a pull request, whoever approves can also choose one that lasts. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start.
+kitshn does not wait for a machine that is offline. Its old rules end while kitshn changes over, unless its daemon is from before 4.4: then they stay until it connects again. After that, an old daemon gets the update and gives nobody access until it has it.
 
-**What changes for good:** this kitshn cannot go back to a release from before combined approvals, even after you turn them off.
+**What stays:** every share, with the people it asks. What somebody approved before the change still counts, except for a new app that was not made yet: it asks once more. An approval counts once, and one with a passkey for ten minutes. For a new app and for the preview of a pull request, whoever approves can also choose one that lasts. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start.
+
+**What ends:** each request that was open. Whoever asked sends the same call again.
+
+**What changes for good:** this kitshn cannot go back to a release from before combined approvals.
 
 An open tab shows **Access rules changed** at the bottom. One that nobody uses for two minutes reloads by itself. One with unfinished work waits for you.
 
-## Turn it off
+**If your own share asks for a passkey,** and the passkey login in Cloudflare breaks, run the [installer](https://kitshn.com/install/) again. It repairs that login. Another owner can also give you access, or you [bring back a copy](infrastructure.md#bring-kitshn-back-from-a-copy). **Health** says so before it happens, while every full control of kitshn asks for a passkey.
 
-Open **Settings → Combined approvals & trusted devices** on the map as an owner and select **Turn off…**. It takes effect at once and also works while kitshn is paused. Before you confirm, the section names what ends, and `identity.status` lists the same as `offEnds`:
-
-- Shares that only combined approvals can enforce give no access until you turn it on again. Other shares keep working.
-- Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.
-- What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, later pushes to a preview, and the Actions and events that run by themselves on approvals. It does not come back when you turn combined approvals on again.
-- A deploy that runs on several approvals stops. It goes on if you turn combined approvals on again within a day.
-- A new app that somebody approved stays with whoever deploys it. So do its buttons, its builds, and what its service runs by itself.
-
-If the map does not open, or your own share needs a passkey and yours does not work, turn it off with the installer. It says what ends and asks you to type `off`. Then it asks what the setup asks: your Cloudflare domain, the email of an owner from the setup, an [account API token](https://kitshn.com/install/) and a yes to the account. It installs the supported version, or stops and names the command for the newer build that you run, and kitshn turns combined approvals off when that starts:
-
-```sh
-curl -fsSL https://kitshn.com/install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --interactive
-```
-
-Without a terminal, it does not ask. Set `KITSHN_APPROVALS_OFF` only for this one run: if it stays set in your shell, each update turns them off again.
-
-**kitshn does not turn them on again by itself then,** also not after you cancel a start or bring back a copy. The same holds if you did it in an earlier version. Select **Turn on…** in the same section when you want them back. It checks the same things, keeps a copy before the first start, stops if that fails, and takes the same two minutes. You can cancel until then.
-
-## Use the CLI
-
-Reading the status needs view access to the whole kitshn, and changing it needs control. `moves` says whether kitshn still changes over by itself, and `movesAt` when it tries next. `enabled: false` also stops that. The same rules hold for people and agents: whoever has control without an approval can do both, and a share that asks for approvals asks for them here too.
-
-```sh
-kitshn op identity.status
-kitshn op identity.set '{"enabled":true}'
-```
-
-After a start, read `identity.status` until `state` is `on`. `enabled: false` cancels a start at once.
-
-**Turning it off takes two calls,** because it ends things for good. The first one changes nothing. It says what ends and gives you a code. Send that code to go on:
-
-```sh
-kitshn op identity.set '{"enabled":false}'
-kitshn op identity.set '{"enabled":false,"confirm":"<code>"}'
-```
-
-If other shares would end by then, the code is out of date, and kitshn says again what ends. So a script reads the code each time. The code only shows that you got the current list. It is not a secret and gives no right.
+A script reads how it stands with `kitshn op identity.status`. `state` is `on` once kitshn has changed over. Before that, `blockers` says what it waits for, and `movesAt` when it tries next.
 
 ## What a share can do
 
@@ -173,4 +145,4 @@ A Site or an app behind a passkey is not covered: there Cloudflare decides alone
 - If Health says that Cloudflare does not let the token of kitshn read this, open your [API tokens](https://dash.cloudflare.com/?to=/:account/api-tokens) and give it the rights that Health names. Or make a new one with the [setup](https://kitshn.com/install/), and run the installer with `KITSHN_SET_TOKEN=1`.
 - If kitshn cannot reach Cloudflare, try again in a minute.
 
-You can still pause kitshn, lock it down and turn combined approvals off meanwhile. Resuming needs a confirmed passkey if your access asks for one. Do that in the map.
+You can still pause kitshn and lock it down meanwhile. Resuming needs a confirmed passkey if your access asks for one. Do that in the map.

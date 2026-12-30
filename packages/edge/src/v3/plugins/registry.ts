@@ -37,6 +37,10 @@ const RETIRED = new Map([
   ["cf-app.storage", `cf-app.storage is gone. ${WORKER}`],
   ["cf-app.assets_session", `cf-app.assets_session is gone. ${WORKER}`],
   ["state.file_destination", `state.file_destination is gone. ${PUBLISH}`],
+  [
+    "identity.set",
+    "identity.set is gone. kitshn turns combined approvals on by itself. Health on the map says what it waits for.",
+  ],
   ...["configure", "login", "logout"].map(
     (op) => [`accounts.${op}`, `accounts.${op} is gone. ${ACCOUNTS}`] as const,
   ),

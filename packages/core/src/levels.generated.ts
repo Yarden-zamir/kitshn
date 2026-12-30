@@ -92,7 +92,6 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "github.rerun_on_allow": "control",
   "github.resolve_repo": "use",
   "github.set_check_run": "control",
-  "identity.set": "control",
   "identity.status": "view",
   "jobs.attach": "control",
   "jobs.get": "view",

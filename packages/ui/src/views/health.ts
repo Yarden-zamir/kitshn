@@ -1722,25 +1722,24 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
     }),
   ];
 };
-/** What to do before kitshn changes over by itself. */
+/** What keeps kitshn from changing over to combined approvals. */
 const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
   approvalsWait
     ? [
         issue({
           id: "approvals:wait",
           kind: "approvals_wait",
-          when: "later",
+          when: "now",
           icon: "key",
           name: "New approvals",
-          text: `${approvalsWait.stops ? "kitshn waits with a change." : "kitshn changes over soon."} ${approvalsWait.text}`,
-          detail: approvalsWait.stops
-            ? "Everything works as before until then. kitshn tries again each day."
-            : "kitshn does not wait for this. But if that passkey fails later, only the installer can turn the new approvals off.",
+          text: `kitshn cannot ask anybody for an approval until this is done. ${approvalsWait.text}`,
+          detail:
+            "Whatever needs no approval works as before. kitshn tries again each hour, and changes over by itself then.",
           facts: [],
-          advice: look(
-            "Do what the text above says.",
-            "Look under Settings, Combined approvals & trusted devices, how it stands.",
-          ),
+          advice: {
+            steps: ["Do what the text above says.", "Within an hour this entry goes away by itself."],
+            command: approvalsWait.command ? { text: approvalsWait.command, needs: null } : null,
+          },
           cardId: null,
           fix: { kind: "settings" },
         }),

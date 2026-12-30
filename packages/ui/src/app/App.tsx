@@ -2046,7 +2046,6 @@ export function App({
                 admin={snapshot.admin}
                 owner={ownsKitshn(ready, snapshot.viewer, now)}
                 section={settingsAt}
-                canSwitchIdentity={snapshot.canSwitchIdentity === true}
                 now={now}
                 theme={theme}
                 onTheme={changeTheme}
@@ -2275,7 +2274,6 @@ export function App({
               return again && leaving(again);
             }}
             onOpenCard={(cardId) => leaving(() => entityNav.onOpenCard?.(cardId))()}
-            onOpenSettings={leaving(() => openPanel("settings"))}
             onOpenCopies={leaving(openCopies)}
             onClose={() => setReturnOpen(false)}
           />

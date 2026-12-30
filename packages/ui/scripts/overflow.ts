@@ -132,7 +132,6 @@ const ASKS = [
   "ask-client",
   "ask-job",
   "ask-member",
-  "ask-identity",
   "ask-delete-secret",
   "ask-move-many",
   "ask-go-back",

@@ -204,7 +204,7 @@ Everybody who sees that Member in Who sees that there is a no. The button is for
 
 Deleting the Member does not end a no: the next run of the repository brings the Member back, and the no with it.
 
-A share of the repository can name a person who decides instead of an owner. With combined approvals, their no to builds, or to a machine that was connected again, holds in the same way. After their no to a new app, the next run asks them again.
+A share of the repository can name a person who decides instead of an owner. Their no to builds, or to a machine that was connected again, holds in the same way. After their no to a new app, the next run asks them again.
 
 ### Choose which branches and tags deploy
 
