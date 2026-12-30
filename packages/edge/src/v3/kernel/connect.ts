@@ -131,7 +131,7 @@ import {
   EnvNames,
   speaksBundleFiles,
   doorOp,
-  renewsProjections,
+  speaksProjectionLease,
   speaksDoors,
   speaksApprovedPorts,
   speaksExactInput,
@@ -2695,7 +2695,8 @@ export class ConnectBridge {
     const extended = {
       ...base,
       // The triggers of the drain, the switch and the schema renew it, so no lease outlives the kind of its policy.
-      policyEpoch: projection && !renewsProjections(attachment.protocol ?? "") ? undefined : policyEpoch(sql),
+      policyEpoch:
+        projection && !speaksProjectionLease(attachment.protocol ?? "") ? undefined : policyEpoch(sql),
       policyConfig: this.policyConfig(),
       observeAccess: !!this.machineAccess?.observing && !!teamDomain,
       accessEvidence,

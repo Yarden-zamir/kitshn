@@ -99,7 +99,7 @@ import { Schema } from "effect";
  * pre-release without a word, so a run waits for a daemon that can do this too (`speaksEventJobs`).
  *
  * Minor 4.26 renews an identity projection with `policy-lease`, as it does any other policy. An older daemon refuses that
- * and asks for the whole policy, so it gets the whole one each time (`renewsProjections`).
+ * and asks for the whole policy, so it gets the whole one each time (`speaksProjectionLease`).
  */
 export const V3_PROTOCOL = "4.26.0";
 
@@ -133,8 +133,8 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
 /** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files. */
 export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 25);
 
-/** Whether a daemon that named `protocol` takes a lease for an identity projection that did not change (4.26 or later). */
-export const renewsProjections = (protocol: string) => atLeast(protocol, 4, 26);
+/** Whether a daemon that named `protocol` takes a lease for an identity projection that did not change. */
+export const speaksProjectionLease = (protocol: string) => atLeast(protocol, 4, 26);
 
 /** Whether a daemon that named `protocol` can take a Session on its local network. */
 export const speaksLocalNetwork = (protocol: string) => atLeast(protocol, 4, 20);
