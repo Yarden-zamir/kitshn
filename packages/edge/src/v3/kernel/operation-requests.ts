@@ -427,7 +427,9 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const { instead } = projection.review;
       if (!started && instead?.only && (op === MAKES_APP || op === MAKES_BUILDS || ofApp(spec))) {
         // A share of the repository names somebody now, so an owner is not in the place of anybody any more.
-        if (spec.requirements.some((need) => scope.readers(caller, [need], s.now()) !== null)) return null;
+        const open = spec.requirements.filter((need) => !runs(graph, caller, false, need, s.now()));
+        if (open.length === 0 || open.some((need) => scope.readers(caller, [need], s.now()) !== null))
+          return null;
       } else if (!started && instead && op === MAKES_APP) {
         const { who, needs: gaps } = instead.passes ?? instead;
         const theirs = spec.requirements.filter((need) => !gaps?.some((each) => sameNeed(each, need)));

@@ -2028,7 +2028,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
             if ("refused" in verdict || !verdict.owner) return null;
             // Several people decide about a part of it, and an owner is not in their place.
-            if (requirements.some((need) => requests.readers(memberId, [need]) !== null)) return null;
+            const open = requirements.filter(
+              (need) => runs(graph, { memberId }, need, now).verdict !== "run",
+            );
+            if (open.length === 0 || open.some((need) => requests.readers(memberId, [need]) !== null))
+              return null;
             const held = ownerSaidNo(sql, app);
             if (held !== null) throw new PluginError("refused", held);
             const kept = requests.askedPlace(memberId, cardId);
