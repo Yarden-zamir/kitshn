@@ -85,14 +85,14 @@ describe.each(WHEN)("an answer that gets lost %s the work", (when) => {
     const asking = cli(at, agent, "cf-app.deploy", when);
     const asked = (await asking.call("cf-app.deploy", plan)) as { askId: string };
     expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect(await count(at, "asks")).toBe(1);
+    expect(await count(at, "request_parents")).toBe(1);
     expect(await approve(at, asked.askId)).toMatchObject({ ok: true });
     const going = cli(at, agent, "cf-app.deploy", when);
     expect(await going.call("cf-app.deploy", plan)).toMatchObject({
       ok: true,
       data: { script: "api", observedVersion: expect.any(String) },
     });
-    expect([asking.lost(), going.lost(), await count(at, "asks")]).toEqual([true, true, 1]);
+    expect([asking.lost(), going.lost(), await count(at, "request_parents")]).toEqual([true, true, 1]);
     const { calls } = await runInDurableObject(stub(at.object), (kernel) => ({
       calls: [...kernel.workers.calls],
     }));
@@ -110,13 +110,13 @@ describe.each(WHEN)("an answer that gets lost %s the work", (when) => {
     const asking = cli(at, shop, "deploy.ensure_card", when);
     const asked = (await asking.call("deploy.ensure_card", app)) as { askId: string };
     expect(asked.askId).toEqual(expect.any(String));
-    expect([asking.lost(), await count(at, "asks")]).toEqual([true, 1]);
+    expect([asking.lost(), await count(at, "request_parents")]).toEqual([true, 1]);
     const yes = {
       askId: asked.askId,
       answer: "approve",
-      duration: "forever",
-      targetScope: "room",
-      opScope: "level",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
     };
     expect(await op(at.object, ana, "ask.answer", yes)).toMatchObject({ ok: true });
     const making = cli(at, shop, "deploy.ensure_card", when);
@@ -127,7 +127,7 @@ describe.each(WHEN)("an answer that gets lost %s the work", (when) => {
       data: { cardId: "app-shop-777-prod", created: when === "before" },
     });
     expect(making.lost()).toBe(true);
-    expect(await count(at, "asks")).toBe(1);
+    expect(await count(at, "request_parents")).toBe(1);
   });
 });
 

@@ -379,7 +379,7 @@ test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
   expect(count("request_receipts")).toBe(0);
 });
 
-test("a verification cannot be discharged by caller.passkey, and people read the new notes and not the intent", async ({
+test("a verification cannot be discharged by caller.passkey, and people read the new notes, with the intent apart", async ({
   run,
   allow,
   hooks,
@@ -397,7 +397,8 @@ test("a verification cannot be discharged by caller.passkey, and people read the
       { cardId: "apple", notes: "private note" },
     ),
   );
-  for (const table of ["request_operation_refs", "request_parents", "prompts"])
+  // The words of the caller stand beside what kitshn says, and a phone gets none of them.
+  for (const table of ["request_parents", "prompts"])
     expect(JSON.stringify(sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain("sensitive");
   const frozen = sql.exec<{ frozen: string }>("SELECT frozen FROM request_parents WHERE id=?", id).one();
   expect(JSON.parse(frozen.frozen).text).toBe('change the card Apple: notes "private note"');

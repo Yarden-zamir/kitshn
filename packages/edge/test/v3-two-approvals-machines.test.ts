@@ -1291,7 +1291,7 @@ describe("a new app under a share that needs two approvals", () => {
     f.share(TWO, { targetKind: "card", targetId: "box" });
     const asked = await ensure(f, "compose", { suggest: { room: "den" } });
     const app = JSON.stringify(await f.view("jo", asked.askId!));
-    expect(app).toContain('in the Room den"');
+    expect(app).toContain("Its Room: den");
     expect(app).not.toContain("Secret");
 
     f.shareWith("jo", { targetId: "zone-example_com" });
@@ -1304,7 +1304,7 @@ describe("a new app under a share that needs two approvals", () => {
     f.grant("den", "jo", { level: "view" });
     f.share(TWO, { targetKind: "card", targetId: "box" });
     const named = await ensure(f, "compose", { suggest: { room: "den" } });
-    expect((await f.view("jo", named.askId!))!.text).toContain('in the Room "Secret Plans"');
+    expect((await f.view("jo", named.askId!))!.effects.join()).toContain('Its Room: "Secret Plans"');
   });
 
   describe("beside a share that asks one person", () => {
