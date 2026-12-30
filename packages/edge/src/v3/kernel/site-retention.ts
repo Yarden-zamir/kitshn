@@ -4,14 +4,14 @@
 // deletes with the card. The kernel alarm purges after that.
 import { activeConfigOf, hasSiteSockets } from "@kitshn/core/active-site";
 import { machinePlace, workloadDriver, type CardId } from "@kitshn/core/client";
+import { DELETED_SITES, DELETED_SITES_KIND, SITE_GOES_AT, SITE_RETENTION_MS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { VIEW_MS, activeSiteRevision, pruneAt, routeEvidence, type ReleaseRow } from "./release-store.ts";
 
-export const DELETED_SITES_KIND = "deleted-sites";
+export { DELETED_SITES_KIND, SITE_RETENTION_MS };
 // The edge purge cannot erase site.db or the release directory on a machine.
 const MACHINE_SITE_IDS = "machine-site-ids";
-export const SITE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 const MOVED_SITES = "moved-sites";
 /** What Cloudflare keeps of a Site that moved to a machine. Nothing writes there any more. */
@@ -224,22 +224,36 @@ function decode(cardId: string, blob: ArrayBuffer): DeletedSite {
   return { cardId, deletedAt, hadLive: hadLive === true, retryAt: retryAt ?? null };
 }
 
-export function deletedSites(sql: SqlStorage): DeletedSite[] {
-  return sql
-    .exec<{ scope_key: string; blob: ArrayBuffer }>(
-      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-      DELETED_SITES_KIND,
-    )
-    .toArray()
-    .flatMap((row) => {
-      try {
-        return [decode(row.scope_key, row.blob)];
-      } catch {
-        // Quarantine this marker. Neither a purge nor Undo can assume that deletion has not started.
-        console.error("Invalid site deletion marker", row.scope_key);
-        return [];
-      }
-    });
+/**
+ * In the order in which they go, a few at a time, because most callers need only the first ones. Each question is read
+ * to its end: one that stops half way stays open, and then SQLite drops no table and its log only grows.
+ */
+function* markers(sql: SqlStorage) {
+  for (let from = 0, many = 2; ; from += many, many *= 2) {
+    const rows = sql
+      .exec<{ scope_key: string; blob: ArrayBuffer }>(
+        `SELECT scope_key, blob FROM plugin_kv INDEXED BY site_goes WHERE ${DELETED_SITES} ORDER BY ${SITE_GOES_AT} LIMIT ? OFFSET ?`,
+        many,
+        from,
+      )
+      .toArray();
+    yield* rows;
+    if (rows.length < many) return;
+  }
+}
+
+export function* deletedSites(sql: SqlStorage): Generator<DeletedSite> {
+  for (const row of markers(sql)) {
+    let site: DeletedSite;
+    try {
+      site = decode(row.scope_key, row.blob);
+    } catch {
+      // Quarantine this marker. Neither a purge nor Undo can assume that deletion has not started.
+      console.error("Invalid site deletion marker", row.scope_key);
+      continue;
+    }
+    yield site;
+  }
 }
 
 function marker(sql: SqlStorage, cardId: string) {
@@ -255,19 +269,32 @@ export function canRestoreSite(sql: SqlStorage, cardId: string): boolean {
   }
 }
 
+/** `SITE_GOES_AT` of a marker. */
+const goesAt = ({ retryAt, deletedAt }: DeletedSite) => retryAt ?? deletedAt + SITE_RETENTION_MS;
 /** A purge that began goes on, because its files are gone in part. */
 const purgeAt = (sql: SqlStorage, site: DeletedSite) =>
-  site.retryAt ?? (keptOf(sql, site.cardId).length > 0 ? Infinity : site.deletedAt + SITE_RETENTION_MS);
+  site.retryAt === null && keptOf(sql, site.cardId).length > 0 ? Infinity : goesAt(site);
 
 export function nextSitePurge(sql: SqlStorage): number | null {
   const moved = movedCopies(sql).map(({ until }) => until);
-  const next = Math.min(Infinity, ...deletedSites(sql).map((site) => purgeAt(sql, site)), ...moved);
+  let next = Math.min(Infinity, ...moved);
+  for (const site of deletedSites(sql)) {
+    if (purgeAt(sql, site) === Infinity) continue;
+    next = Math.min(next, goesAt(site));
+    break;
+  }
   return next === Infinity ? null : next;
 }
 
 /** The deleted Sites whose Undo window ended. */
-export const sitesToPurge = (sql: SqlStorage, now: number) =>
-  deletedSites(sql).filter((site) => purgeAt(sql, site) <= now);
+export function sitesToPurge(sql: SqlStorage, now: number): DeletedSite[] {
+  const due: DeletedSite[] = [];
+  for (const site of deletedSites(sql)) {
+    if (goesAt(site) > now) break;
+    if (purgeAt(sql, site) <= now) due.push(site);
+  }
+  return due;
+}
 
 /** Claim before the first external delete. Partial deletion or a lost response can never reopen Undo. */
 export function claimSitePurge(sql: SqlStorage, cardId: string, now: number): boolean {

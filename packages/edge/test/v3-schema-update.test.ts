@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "@kitshn/core";
 import { trackSql } from "../src/v3/db/cost.ts";
 import {
   ADDITIONS,
@@ -100,6 +101,12 @@ const databases: Record<string, (storage: Storage) => void | Promise<void>> = {
       file,
       ({ sql }: Storage) => {
         sql.exec(text);
+        // Every kitshn has these since its first start, so a step of the list can count on them.
+        sql.exec(
+          "INSERT INTO rooms (id, name) VALUES (?, 'Private'), (?, 'kitshn')",
+          PRIVATE_ROOM_ID,
+          KITSHN_ROOM_ID,
+        );
         putMeta(sql, "v3_schema_version", String(V3_BASE_SCHEMA_VERSION));
       },
     ]),
