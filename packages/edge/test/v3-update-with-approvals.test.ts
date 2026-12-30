@@ -4,7 +4,7 @@
 import { type CardId, KITSHN_ROOM_ID, MADE_VIEWS, screenOf } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { deleteMember, putMember, putWire } from "../src/v3/db/store.ts";
+import { deleteMember } from "../src/v3/db/store.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
 import { scenarioOn, settings } from "./two-approvals.ts";
@@ -38,10 +38,10 @@ const olderKitshn = (order: string) => async (storage: DurableObjectStorage) => 
   sql.exec("PRAGMA foreign_keys = ON");
   expect(sql.exec("PRAGMA foreign_keys").one()).toEqual({ foreign_keys: 1 });
 };
-/** What a person would miss: the shares with what they ask, and the open request with its answer. */
+/** What a person would miss, without the first share of All Members, which an update makes too: the shares with what they ask, and the open request with its answer. */
 const kept = (sql: SqlStorage) =>
   [
-    "SELECT w.id, w.who, w.level, r.scoped_ops, r.conditions FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.requirements_id WHERE w.who NOT GLOB 'view:*' ORDER BY w.id",
+    "SELECT w.id, w.who, w.level, r.scoped_ops, r.conditions FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.requirements_id WHERE w.who NOT GLOB 'view:*' AND w.who<>'all:members' ORDER BY w.id",
     "SELECT id, caller, frozen, closed FROM request_parents",
     "SELECT * FROM request_answers",
     "SELECT * FROM ui_layout",
@@ -89,26 +89,25 @@ describe.each(["the order of a new kitshn", "the bad order"])("the triggers of m
   scenarioOn(olderKitshn(order))(
     "deletes a card with a view, and the Members whose shares ask",
     async (f) => {
-      const view = { id: "view:app", kind: "leaf", verifier: "view", externalId: "card:app" } as const;
-      putMember(f.sql, { ...view, body: { name: "View: App" } });
-      f.shareAll([
-        { id: "of-app", targetId: KITSHN_ROOM_ID, who: view.id, requirements: [{ kind: "page" }] },
-      ]);
-      putWire(f.sql, {
-        id: "on-app",
-        targetKind: "card",
-        targetId: "app",
-        who: view.id,
-        level: "view",
-        ops: null,
-        asks: null,
-        needsPasskey: false,
-        endsAt: null,
-      });
+      const on = { targetKind: "room", targetId: KITSHN_ROOM_ID };
+      const needs = [
+        { on, level: "view", ops: null, asks: false },
+        { on, level: "control", ops: ["card.move"], asks: true },
+      ];
+      const config = { name: "App", needs };
+      const set = { cardId: "app", capability: "view", config };
+      expect(await f.op("owner", "card.set_capability", set)).toMatchObject({ ok: true });
+      const ofView = () =>
+        [...loadGraph(f.sql).members.values()].filter(
+          (member) => member.kind === "leaf" && member.externalId === "card:app",
+        );
+      expect(ofView()).toHaveLength(1);
       expect(await f.op("owner", "card.delete", { cardId: "app" })).toMatchObject({ ok: true });
+      // The view goes with its card, and its shares with it.
+      expect(ofView()).toEqual([]);
       // jo approves the shares of the others, so those go first.
       f.sql.exec("DELETE FROM wires WHERE who='bot'");
-      const all = [view.id, "team", "jo"];
+      const all = ["team", "jo"];
       for (const memberId of all) {
         const gone = await f.op("owner", "member.delete", { memberId });
         expect(
