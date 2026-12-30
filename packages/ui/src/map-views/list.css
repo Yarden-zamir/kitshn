@@ -537,6 +537,11 @@
   margin-inline-end: 8px;
   box-shadow: none;
 }
+.stacked .list-card > .problem-mark {
+  width: 44px;
+  height: 44px;
+  margin-inline-end: 4px;
+}
 .stacked .btn.list-main {
   width: 44px;
   height: 44px;
