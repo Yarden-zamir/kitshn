@@ -3038,7 +3038,9 @@ export class EventEngine {
            RETURNING id`,
         now - DELIVERIES_KEPT_MS,
       ).rows.length;
-      exec(`DELETE FROM event_subscriptions WHERE id IN (SELECT id FROM event_subscriptions s WHERE retired_at IS NOT NULL
+      // An ended subscription goes with its last run.
+      if (pruned > 0)
+        exec(`DELETE FROM event_subscriptions WHERE id IN (SELECT id FROM event_subscriptions s WHERE retired_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM deliveries WHERE subscription_id=s.id) LIMIT ${PRUNE_BATCH})`);
     };
     this.#atomic(() => this.#write(now, settle, sql));
