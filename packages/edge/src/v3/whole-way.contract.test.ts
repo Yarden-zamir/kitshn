@@ -727,6 +727,10 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       const bun = execFileSync("which", ["bun"], { encoding: "utf8" }).trim();
       root("systemctl", "start", "ssh");
       root(bun, DAEMON, "ssh", "install", "--data", data);
+      // Root itself runs the same command, where the user of kitshn has no sudo. A second run changes nothing.
+      const path = `PATH=${process.env["PATH"]}`;
+      root("env", "-i", path, "HOME=/root", "sudo", bun, DAEMON, "ssh", "install", "--data", data);
+      root("env", "-i", path, "HOME=/root", bun, DAEMON, "ssh", "install", "--data", data);
       const kim = { memberId: null, kind: "leaf", verifier: "person", externalId: KIM, name: "Kim" };
       people.kim = (await op("member.set", kim)).memberId;
       const { viewer, members } = await get("/api/state");

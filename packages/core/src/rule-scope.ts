@@ -1,6 +1,7 @@
 import { effectiveAudience, type Audience, type Grant } from "./audience.ts";
 import { mayHoldDuty } from "./guest.ts";
 import {
+  AT_PAGE,
   EVERYONE_MEMBER_ID,
   asTarget,
   atLeast,
@@ -8,6 +9,7 @@ import {
   getLeaf,
   leavesOf,
   opPatternCovers,
+  isView,
   targetKey,
   type Graph,
   type LeafMember,
@@ -56,24 +58,33 @@ export function ruleScope(
   };
 }
 
+/** Whom a call can ask for one of its requirements. */
+export interface Askable {
+  /** The Members, and whether one of the shares that name them lets the caller approve it themselves. */
+  readonly approvers: ReadonlyMap<MemberId, boolean>;
+  /** One of the shares asks the person at the page. */
+  readonly atPage: boolean;
+}
 /**
- * Whom this call can ask, for each of its requirements: the approvers of the shares that let this caller ask with the
- * proof that they have, and whether one of those shares lets them approve it themselves. null: they need no approval.
+ * Whom this call can ask, for each of its requirements, through the shares that let this caller ask with the proof that
+ * they have. null: they need no approval.
  */
 export const askable = (
   graph: Graph,
   { caller, passkey, requirements }: CallRequest,
   now: number,
-): readonly (ReadonlyMap<MemberId, boolean> | null)[] =>
+): readonly (Askable | null)[] =>
   ruleScope(graph, requirements, now, passkey)
     .candidates(caller)
     .map((mine) => {
       const approvers = new Map<MemberId, boolean>();
+      let atPage = false;
       for (const { asks, self } of mine) {
         if (asks === null) return null;
-        approvers.set(asks, approvers.get(asks) === true || self !== false);
+        if (asks === AT_PAGE) atPage = true;
+        else approvers.set(asks, approvers.get(asks) === true || self !== false);
       }
-      return approvers;
+      return { approvers, atPage };
     });
 
 /** In `gains`: this login alone does not count, and another login of the same person still does. */
@@ -104,10 +115,10 @@ export function isApprover(
 
 /** Whether the choice `self` of this approver can matter for the people who get the share. */
 export function mayAskThemselves(graph: Graph, who: MemberId, approver: MemberId) {
-  // `everyone` stands for each login.
+  // `everyone` stands for each login, and so does a view: whoever uses it is the one who asks.
   const loginsOf = (id: MemberId) => {
     const leaves = leavesOf(graph, id);
-    return leaves.has(EVERYONE_MEMBER_ID)
+    return leaves.has(EVERYONE_MEMBER_ID) || isView(graph.members.get(id))
       ? [...graph.members.values()].filter(isLeaf)
       : [...leaves].map((leaf) => getLeaf(graph, leaf));
   };

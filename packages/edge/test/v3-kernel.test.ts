@@ -10366,7 +10366,8 @@ describe("zone cards", () => {
     expect((await setConfig(object, "ci", "app", { hostname: "app.example.com" })).status).toBe(200);
     const fresh = await setConfig(object, "ci", "app", { hostname: "new.example.com" });
     expect(fresh.status).toBe(403);
-    expect(fresh.body.error?.message).toContain(ZONE);
+    // The refusal does not name the card, whose ID is the name of the domain.
+    expect(fresh.body.error?.message).toBe("Refused: needs use on a domain that you do not see.");
     // Hostnames outside every zone card stay as they were.
     expect((await setConfig(object, "ci", "app", { address: "app.elsewhere.net" })).status).toBe(200);
     // An owner holds control on every zone card through kitshn.
@@ -10414,7 +10415,7 @@ describe("zone cards", () => {
         );
       });
     // ci controls no card in lab, so site's zone gives it nothing; it controls app, which holds app.example.com.
-    expect(await claim("site")).toContain(ZONE);
+    expect(await claim("site")).toContain("needs the right to use its domain");
     expect(await claim("app")).toBeNull();
   });
 
@@ -10456,7 +10457,7 @@ describe("zone cards", () => {
         },
       });
     });
-    expect(await refusal()).toContain(ZONE);
+    expect(await refusal()).toContain("needs the right to use its domain");
     const leaf = await inDb(object, (sql) => findLeaf(loadGraph(sql), "place", place.id));
     await inDb(object, (sql) =>
       putWire(sql, wire("w-machine-zone", { targetKind: "card", targetId: ZONE, who: leaf!, level: "use" })),
@@ -10513,7 +10514,7 @@ describe("zone cards", () => {
           Date.now(),
         );
       });
-    expect(await refusal(noPasskeyPlace.id)).toContain(ZONE);
+    expect(await refusal(noPasskeyPlace.id)).toContain("needs the right to use its domain");
     expect(await refusal(passkeyPlace.id)).toBeNull();
   });
 
@@ -10541,7 +10542,9 @@ describe("zone cards", () => {
           Date.now(),
         );
       });
-    expect(await refusal(byBob.id, byBob.id, "t3.example.com")).toContain(ZONE);
+    expect(await refusal(byBob.id, byBob.id, "t3.example.com")).toContain(
+      "needs the right to use its domain",
+    );
     expect(await refusal(byAna.id, byAna.id, "t3.example.com")).toBeNull();
     // A hostname that the card holds stays free.
     expect(await refusal(byBob.id, "app", "app.example.com")).toBeNull();

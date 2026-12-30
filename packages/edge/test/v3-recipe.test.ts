@@ -1329,6 +1329,23 @@ describe("deploy.context", () => {
     const viewer = await data(object, bob, "deploy.context", {});
     expect(viewer["stores"]).toEqual({});
     expect(viewer["members"]).toEqual([{ id: "everyone", name: "everyone" }]);
+    // Another domain is named only to whoever sees its card, or a card with an address in it.
+    await runInDurableObject(stub(object), (instance, state) => {
+      instance.zoneNames = ["example.com", "other.org"];
+      syncZoneCards(state.storage.sql, ["example.com", "other.org"]);
+    });
+    const zonesOf = async (who: Parameters<typeof data>[1]) =>
+      (await data(object, who, "deploy.context", {}))["zones"];
+    expect(await zonesOf(ana)).toEqual(["example.com", "other.org"]);
+    expect(await zonesOf(bob)).toEqual(["example.com"]);
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        card("blog", { capabilities: { workload: { driver: "site", hostname: "blog.other.org" } } }),
+      );
+      putWire(sql, wire("bob-blog", { targetKind: "card", targetId: "blog", who: "bob", level: "view" }));
+    });
+    expect(await zonesOf(bob)).toEqual(["example.com", "other.org"]);
     // The trusted owners and zones are not for a visitor with no login.
     expect((await publicOp(object, "deploy.context", {})).body.error?.code).toBe("refused");
   });
@@ -1838,7 +1855,9 @@ describe("zone cards on deploys", () => {
       hostname: "shop-pr-5.other.org",
     });
     expect(elsewhere.status).toBe(403);
-    expect(elsewhere.body.error?.message).toContain("zone-other_org");
+    expect(elsewhere.body.error?.message).toBe(
+      "Refused: shop-pr-5.other.org needs the right to use its domain, which an owner can share.",
+    );
   });
 
   it("refuses a first-deploy Ask approval when the approver lacks use on the zone card", async () => {

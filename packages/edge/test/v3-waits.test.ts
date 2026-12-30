@@ -315,6 +315,150 @@ describe("why the update of a machine waits", () => {
   });
 });
 
+/** Whose turn it is: the update of a machine, or the next run of an event (`machines/update-turn`). */
+describe("an update and the runs of events", () => {
+  const LINE = "It waits until its machine has its update. That starts when the runs there end.";
+  type Box = Awaited<ReturnType<typeof connected>>;
+  let events = 0;
+  /** A subscription for an event of its own. `publish` makes one more run. */
+  async function builds(on: Box, runOn: readonly string[], more: object = {}) {
+    const handler = { kind: "command", run: "make" };
+    const spec = { on: "place.boot", where: { subject: on.id }, runOn, handler, ...more };
+    const subscriptionId = await made("subscriptions.create", spec, "subscriptionId");
+    // Its runs that wait would show on the map of a later test.
+    onTestFinished(async () => void (await op("subscriptions.delete", { subscriptionId })));
+    return {
+      publish: async () => {
+        const bootId = `${on.id}-${++events}`;
+        const data = { placeId: on.id, bootId };
+        await on.op("events.publish", { type: "place.boot", subject: on.id, id: bootId, data });
+      },
+      list: async () =>
+        (await op("deliveries.list", { subscriptionId })).data!["deliveries"] as {
+          state: string;
+          error: string | null;
+        }[],
+    };
+  }
+  const claim = async (box: Box) =>
+    (await box.op("deliveries.claim", { pinnedRecipes: true })).data!["delivery"] as {
+      deliveryId: string;
+      attempt: number;
+    } | null;
+  const done = (box: Box, { deliveryId, attempt }: { deliveryId: string; attempt: number }) =>
+    box.op("deliveries.complete", {
+      deliveryId,
+      attempt,
+      outcome: { _tag: "exited", code: 0, signal: null },
+    });
+  /** Waits for a `deliveries.wake` that comes after this line. */
+  const woken = ({ daemon }: Box) => {
+    const before = daemon.messages.filter(({ type }) => type === "deliveries.wake").length;
+    return () => daemon.until("deliveries.wake", before + 1);
+  };
+  const jobOf = ({ deliveryId, attempt }: { deliveryId: string; attempt: number }) =>
+    `${deliveryId}_${attempt}`;
+
+  it("starts no new run while only runs hold the update, and says so", async () => {
+    const box = await connected("turn-a", OLD, V3_PROTOCOL);
+    const { publish, list } = await builds(box, ["turn-a"]);
+    await publish();
+    await publish();
+    const first = (await claim(box))!;
+    await box.report(waiting([jobOf(first)]));
+    expect((await shown("turn-a")).update).toMatchObject({
+      why: "open",
+      takesRuns: false,
+      open: [{ jobId: jobOf(first), what: "command", run: true }],
+    });
+    expect(await claim(box)).toBeNull();
+    // The build ends, and its machine asks at once, before its next report.
+    await done(box, first);
+    expect(await claim(box)).toBeNull();
+    expect(await list()).toMatchObject([{ state: "pending", error: LINE }, { state: "succeeded" }]);
+    // Then the update goes on, and the machine comes back.
+    box.daemon.socket.close();
+    const back = await connected("turn-a", NEW, V3_PROTOCOL);
+    await back.report({ update: null });
+    expect(await claim(back)).not.toBeNull();
+    back.daemon.socket.close();
+  });
+
+  it("leaves the run to another machine of the set", async () => {
+    const box = await connected("turn-b", OLD, V3_PROTOCOL);
+    const other = await connected("turn-c", NEW, V3_PROTOCOL);
+    const { publish, list } = await builds(box, ["turn-b", "turn-c"]);
+    await publish();
+    const first = (await claim(box))!;
+    await box.report(waiting([jobOf(first)]));
+    await publish();
+    expect(await claim(box)).toBeNull();
+    expect(await list()).toMatchObject([{ state: "pending", error: null }, { state: "leased" }]);
+    const second = (await claim(other))!;
+    expect(second.attempt).toBe(1);
+    // Both wait for an update now, so the next one stays in line.
+    await other.report(waiting([jobOf(second)]));
+    await publish();
+    expect([await claim(box), await claim(other)]).toEqual([null, null]);
+    expect((await list())[0]).toMatchObject({ state: "pending", error: LINE });
+    box.daemon.socket.close();
+    other.daemon.socket.close();
+  });
+
+  it("starts runs as usual while a terminal holds the update, and stops once it closed", async () => {
+    const box = await connected("turn-d", OLD, V3_PROTOCOL);
+    const { publish } = await builds(box, ["turn-d"]);
+    await job("turn-d-ssh", "turn-d", "owner");
+    await publish();
+    await box.report(waiting(["turn-d-ssh"]));
+    expect((await shown("turn-d")).update).toMatchObject({ why: "open", takesRuns: true });
+    const first = (await claim(box))!;
+    await publish();
+    await box.report(waiting([jobOf(first)]));
+    expect(await claim(box)).toBeNull();
+    // Somebody opens a terminal in the meantime, so the machine hears that it can go on.
+    const heard = woken(box);
+    await box.report(waiting([jobOf(first), "turn-d-ssh"]));
+    expect(await heard()).toBeDefined();
+    expect(await claim(box)).not.toBeNull();
+    box.daemon.socket.close();
+  });
+
+  it("counts a deploy as work that ends, and nothing that it does not know", async () => {
+    const box = await connected("turn-e", OLD, V3_PROTOCOL);
+    const { publish } = await builds(box, ["turn-e"]);
+    await publish();
+    await job("turn-e-deploy", "turn-e", "owner", { kind: "deploy" });
+    await box.report(waiting(["turn-e-deploy"]));
+    expect(await claim(box)).toBeNull();
+    // Something without a name, and no run of an event that it could be.
+    await box.report(waiting(["turn-e-deploy"], { count: 2 }));
+    const first = (await claim(box))!;
+    expect(first).not.toBeNull();
+    // Now it can be that run: the function of a recipe has no Job.
+    await box.report(waiting(["turn-e-deploy"], { count: 2 }));
+    expect((await shown("turn-e")).update).toMatchObject({ takesRuns: false });
+    box.daemon.socket.close();
+  });
+
+  it("keeps the next run back from the moment that the machine has its update", async () => {
+    const box = await connected("turn-f", OLD, V3_PROTOCOL);
+    const { publish } = await builds(box, ["turn-f"]);
+    await publish();
+    const { id } = (await box.daemon.until("job")) as unknown as { id: number };
+    box.daemon.socket.send(JSON.stringify({ type: "jobProgress", id, chunk: "", updateVersion: NEW }));
+    await vi.waitFor(() => inSql((sql) => expect(store.getMeta(sql, "daemon-update:turn-f")).not.toBeNull()));
+    expect(await claim(box)).toBeNull();
+    // The update did not work, so the machine goes on with its version.
+    const heard = woken(box);
+    const result = { ok: false, output: "no download" };
+    box.daemon.socket.send(JSON.stringify({ type: "jobResult", id, updateVersion: NEW, result }));
+    expect(await heard()).toBeDefined();
+    expect(await claim(box)).not.toBeNull();
+    box.daemon.socket.close();
+  });
+});
+
 describe("Update now", () => {
   it("closes exactly what the caller read about, and a command that it ends counts as stopped", async () => {
     const { report, daemon } = await connected("now-a");

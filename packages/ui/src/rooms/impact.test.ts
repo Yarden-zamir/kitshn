@@ -342,7 +342,9 @@ describe("matrix diffs", () => {
     // The kernel runs only the ops that lower access while paused (K-1504).
     const sam = g.wires.get("w-mc-sam" as WireId)!;
     const gate = (call: Parameters<typeof kernelGate>[2]) => kernelGate(g, you, call, NOW, paused);
-    expect(gate({ op: "wire.set", input: { ...sam, wireId: null } })).toMatchObject({ label: "Paused" });
+    expect(gate({ op: "wire.set", input: { ...sam, asks: null, wireId: null } })).toMatchObject({
+      label: "Paused",
+    });
     expect(gate({ op: "room.create", input: { name: "Lab", parentRoomId: null } })).toMatchObject({
       label: "Paused",
     });

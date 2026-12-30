@@ -1,7 +1,7 @@
 // Guests (docs/internals/access.md `access/guest`): people whom sharing creates. A guest holds only the Wires that name
 // it, and leaves with the last one. Pure and free of `effect`: the UI, the CLI and the kernel show the same words.
 import { isStandardVerifier } from "./levels.ts";
-import { EMAIL_PATTERN, type Member, type LeafMember, type MemberId } from "./model.ts";
+import { EMAIL_PATTERN, isView, type Member, type LeafMember, type MemberId } from "./model.ts";
 
 export type Guest = LeafMember & { readonly guest: true };
 export const isGuest = (member: Member | undefined): member is Guest =>
@@ -10,7 +10,7 @@ export const isGuest = (member: Member | undefined): member is Guest =>
 /**
  * Whether this Member can have a duty on the map: approve the requests of others, or count as an owner (K-105). A guest
  * holds what somebody shared with them and no duty, whatever level that is. Neither does an app, which ends with its
- * connection. A set can, through its members.
+ * connection, nor a view, which is nobody. A set can, through its members.
  */
 export const mayHoldDuty = (member: Member | undefined) =>
   !isGuest(member) && !(member?.kind === "leaf" && !isStandardVerifier(member.verifier));
@@ -25,7 +25,9 @@ export const approverProblem = (member: Member | undefined): string | null =>
     ? null
     : isGuest(member)
       ? `The approver ${GUEST_MESSAGE}, so that they can approve.`
-      : "A connected app or a proxy token cannot approve requests.";
+      : isView(member)
+        ? "A view cannot approve requests."
+        : "A connected app or a proxy token cannot approve requests.";
 
 /** How many people one change shares with. */
 export const SHARE_MAX = 20;

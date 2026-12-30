@@ -49,6 +49,7 @@ const WHO_KIND: Record<Verifier, IconName> = {
   place: "machine",
   repo: "branch",
   token: "key",
+  view: "eye",
 };
 
 export interface DecisionAction {

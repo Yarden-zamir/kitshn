@@ -2,6 +2,10 @@
 // panel, `Move to…`, the drag bar, the group panel and a pending move all show this component, so a move reads the
 // same wherever it shows. The model comes from `tierDiff` (impact.ts).
 import {
+  AT_PAGE,
+  AT_PAGE_NAME,
+  askedMember,
+  askedName,
   approverList,
   type Card,
   type Graph,
@@ -41,6 +45,7 @@ export const memberIcon = (member: Member): IconName =>
             everyone: "globe",
             oauth: "plug",
             proxy_token: "token",
+            view: "eye",
           } as const
         )[member.verifier];
 
@@ -71,9 +76,10 @@ export function WireTags({
 }) {
   const asked = requirements?.length
     ? requirements.flatMap((row) => (row.kind === "approval" ? [row.memberId] : []))
-    : wire.asks !== null
-      ? [wire.asks]
-      : [];
+    : [askedMember(wire.asks) ?? []].flat();
+  const atPage = requirements?.length
+    ? requirements.some((row) => row.kind === "page")
+    : wire.asks === AT_PAGE;
   return (
     <>
       {wire.ops !== null && <span className="chip-tag">{opsLabel(wire.ops)}</span>}
@@ -89,6 +95,12 @@ export function WireTags({
         <span className="chip-tag">
           <Icon name="bell" />
           {`asks ${approverList(asked, (id) => memberName(graph, id))}`}
+        </span>
+      )}
+      {atPage && (
+        <span className="chip-tag">
+          <Icon name="bell" />
+          {`asks ${AT_PAGE_NAME}`}
         </span>
       )}
       {requirements?.some((row) => row.kind === "signed-check") && (
@@ -119,7 +131,8 @@ const TONE: Record<DiffTone, { readonly mark: string; readonly spoken: string }>
  * these name what it was before.
  */
 export function grantChanges(graph: Graph, was: Wire, is: Wire): string[] {
-  const name = (id: Wire["who"]) => graph.members.get(id)?.name ?? id;
+  const name = (asks: Exclude<Wire["asks"], null>) =>
+    askedName(asks, (id) => graph.members.get(id)?.name ?? id);
   const changes: string[] = [];
   if (was.asks !== is.asks)
     changes.push(

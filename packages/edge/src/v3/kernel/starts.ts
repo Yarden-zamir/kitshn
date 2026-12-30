@@ -129,6 +129,33 @@ export function beginStart(
     .one();
 }
 
+function requireNoneWorks(sql: SqlStorage, cardId: CardId): void {
+  // It ends when the machine says so, starts again or is another computer. A Job whose end nobody heard needs a stop.
+  const works = openedDeploy(sql, cardId, SERVICE_PUBLISH_OP);
+  if (works)
+    throw new OpFailure(
+      "refused",
+      `${SERVICE_WORKS} If it hangs, stop it first: kitshn jobs stop ${cardId} ${works.job}`,
+    );
+}
+
+/**
+ * A service starts on a yes for one deploy. As for a Compose app, it waits for the one that works, and takes the place of
+ * one of the same caller that did not open its Session yet, so only one of them goes live.
+ */
+export function startOnce(sql: SqlStorage, cardId: CardId, caller: MemberId, now: number): void {
+  requireNoneWorks(sql, cardId);
+  const older = sql
+    .exec<{ job: string }>(
+      "SELECT id AS job FROM jobs WHERE card_id=? AND caller=? AND summary=? AND state='queued'",
+      cardId,
+      caller,
+      SERVICE_PUBLISH_OP,
+    )
+    .toArray();
+  endJobs(sql, older, "A newer deploy of this app took its place.", now);
+}
+
 /**
  * The start of a service that brings Actions. The next start of the same app takes its place, but not while this one
  * works: the machine refuses a second one then, and the first would go live without its Actions.
@@ -139,13 +166,7 @@ export function beginBringing(
   landing: Landing,
   now: number,
 ): void {
-  // It ends when the machine says so, starts again or is another computer. A Job whose end nobody heard needs a stop.
-  const works = openedDeploy(sql, start.card_id, SERVICE_PUBLISH_OP);
-  if (works)
-    throw new OpFailure(
-      "refused",
-      `${SERVICE_WORKS} If it hangs, stop it first: kitshn jobs stop ${start.card_id} ${works.job}`,
-    );
+  requireNoneWorks(sql, start.card_id);
   const [older] = sql
     .exec<StartRow>("DELETE FROM deploy_starts WHERE card_id=? RETURNING *", start.card_id)
     .toArray();

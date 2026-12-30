@@ -2,6 +2,8 @@
 // `effectiveAudience` and `effectiveWires` of the core), its groups, and the matrix diff of a group edit, a grant or a
 // delete before it runs. No React, no I/O.
 import {
+  askedMember,
+  isStandardVerifier,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   LEVELS,
@@ -41,7 +43,7 @@ import type { Call, RoomsSnapshot } from "./source.ts";
  * sign-ins); a token covers paired devices too.
  */
 export type WhoKind =
-  "everyone" | "identity" | "set" | "person" | "token" | "place" | "repo" | "oauth" | "proxy_token";
+  "everyone" | "identity" | "set" | "person" | "token" | "place" | "repo" | "oauth" | "proxy_token" | "view";
 
 export const whoKindOf = (member: Member): WhoKind =>
   member.kind === "leaf" ? member.verifier : member.kind;
@@ -63,6 +65,7 @@ export const WHO_KINDS: readonly {
   { kind: "place", label: "Machines", section: "Machines" },
   { kind: "oauth", label: "Apps", section: "Connected apps" },
   { kind: "proxy_token", label: "Proxy tokens", section: "Proxy tokens" },
+  { kind: "view", label: "Views", section: "Views" },
   { kind: "repo", label: "Repos", section: "Repos" },
 ];
 
@@ -152,6 +155,8 @@ function subOf(graph: Graph, member: Member): string {
   switch (member.verifier) {
     case "oauth":
       return "Connected app";
+    case "view":
+      return "A view of kitshn. It gives nobody access";
     case "everyone":
       return "Anyone, signed in or not";
     case "token":
@@ -346,7 +351,7 @@ export function signInCandidates(graph: Graph, identityId: MemberId | null): Sig
     .filter(
       (member) =>
         member.kind === "leaf" &&
-        member.verifier !== "oauth" &&
+        isStandardVerifier(member.verifier) &&
         member.id !== EVERYONE_MEMBER_ID &&
         !isGuest(member),
     )
@@ -474,12 +479,14 @@ export function memberDeleteImpact(
   const orphans =
     block !== null || token || after === null
       ? []
-      : [...after.wires.values()].filter(
-          (wire) =>
-            wire.asks !== null &&
-            after.members.has(wire.asks) &&
-            (graph.leavesOf.get(wire.asks)?.size ?? 0) > 0 &&
-            leavesOf(after, wire.asks).size === 0,
-        );
+      : [...after.wires.values()].filter((wire) => {
+          const asks = askedMember(wire.asks);
+          return (
+            asks !== null &&
+            after.members.has(asks) &&
+            (graph.leavesOf.get(asks)?.size ?? 0) > 0 &&
+            leavesOf(after, asks).size === 0
+          );
+        });
   return { ...impact, block: orphans.length > 0 ? { kind: "orphans", wires: orphans } : block };
 }

@@ -1,5 +1,5 @@
 import { canonicalJson } from "./ask.ts";
-import type { MemberId } from "./model.ts";
+import { AT_PAGE, type Asks, type MemberId } from "./model.ts";
 
 export const ACCESS_WINDOW_MS = 600_000;
 export const INITIAL_VERIFICATION_AGE_MS = ACCESS_WINDOW_MS;
@@ -13,6 +13,8 @@ export type ApprovalRow = {
   /** The person behind the request may give this approval, from a login of their own. */
   readonly self: boolean;
 };
+/** The person at the page has to confirm the change (`AT_PAGE`). It names nobody, so it takes the place of no approval. */
+export type PageRow = { readonly kind: "page" };
 export type VerificationRow = {
   readonly kind: "verification";
   readonly methods: readonly string[];
@@ -26,10 +28,12 @@ export type SignedCheckRow = {
   readonly parameters: Readonly<Record<string, string>>;
   readonly issuers: readonly string[];
 };
-export type WireRequirement = ApprovalRow | VerificationRow | SignedCheckRow;
+export type WireRequirement = ApprovalRow | PageRow | VerificationRow | SignedCheckRow;
+/** What a request can wait for. It waits for people, and no page waits with it. */
+export type RequestRow = Exclude<WireRequirement, PageRow>;
 export type WireConditions =
   | {
-      readonly asks: MemberId | null;
+      readonly asks: Asks;
       readonly needsPasskey: boolean;
       /** `self` of the approval. Without it, true. */
       readonly self?: false;
@@ -70,6 +74,10 @@ function parseRow(value: unknown): WireRequirement {
     requireValid(Object.keys(value).length === ("self" in value ? 3 : 2) && typeof self === "boolean");
     return { kind, memberId: name(value.memberId) as MemberId, self };
   }
+  if (kind === "page") {
+    requireValid(Object.keys(value).length === 1);
+    return { kind };
+  }
   if (kind === "verification") {
     requireValid(Object.keys(value).length === 3);
     return {
@@ -101,7 +109,7 @@ function parseRow(value: unknown): WireRequirement {
 /** Canonical keys are scoped to one exact operation and effect digest by the request owner. */
 export const requirementKey = (row: WireRequirement) => canonicalJson(parseRow(row));
 
-export function unionRequirements(rows: readonly WireRequirement[]): WireRequirement[] {
+export function unionRequirements<R extends WireRequirement>(rows: readonly R[]): R[] {
   const parsed = Array.from(rows, parseRow);
   // One approver gives one approval, so where two rows differ the stricter one counts.
   const strict = new Set(
@@ -110,12 +118,13 @@ export function unionRequirements(rows: readonly WireRequirement[]): WireRequire
   const merged = parsed.map((row) =>
     row.kind === "approval" && strict.has(row.memberId) ? { ...row, self: false } : row,
   );
-  const unique = new Map(merged.map((row) => [canonicalJson(row), row]));
+  // Only `self` changed, so each row keeps its kind.
+  const unique = new Map(merged.map((row) => [canonicalJson(row), row as R]));
   return [...unique.keys()].sort().map((key) => unique.get(key)!);
 }
 export function parseWireRequirements(input: unknown): WireRequirement[] {
   requireValid(Array.isArray(input) && input.length <= 32);
-  return unionRequirements(input);
+  return unionRequirements(input as WireRequirement[]);
 }
 
 export function normalizeWireRequirements(wire: WireConditions): WireRequirement[] {
@@ -125,13 +134,20 @@ export function normalizeWireRequirements(wire: WireConditions): WireRequirement
   }
   requireValid(typeof wire.needsPasskey === "boolean");
   const rows: WireRequirement[] = [];
-  if (wire.asks !== null)
+  if (wire.asks === AT_PAGE) rows.push({ kind: "page" });
+  else if (wire.asks !== null)
     rows.push({ kind: "approval", memberId: name(wire.asks) as MemberId, self: wire.self !== false });
   if (wire.needsPasskey)
     rows.push({ kind: "verification", methods: [...DEFAULT_VERIFICATION_METHODS], maxAgeMs: null });
   return rows;
 }
 
+/** Whom these rows ask, for a reader that shows one: the first Member, else the person at the page. */
+export const firstAsked = (rows: readonly WireRequirement[]): Asks =>
+  rows.find((row) => row.kind === "approval")?.memberId ??
+  (rows.some((row) => row.kind === "page") ? AT_PAGE : null);
+
+/** The conditions that the columns of a plain Wire can hold. The person at the page is no Member, so not that one. */
 export function legacyConditions(wire: WireConditions) {
   const rows = normalizeWireRequirements(wire);
   const legacy = {
@@ -178,17 +194,18 @@ export function supportsVerification(row: VerificationRow, method: VerificationM
 }
 
 /**
- * The conditions that the ordinary kernel can enforce in full: one approver and a login of the passkey app. Null means
+ * The conditions that the ordinary kernel can enforce in full: one approver, who can be the person at the page, and a login of the passkey app. Null means
  * that it cannot (a second approver, a signed check, another method or a shorter window), so the Wire must grant it
  * nothing. The result is never weaker than the Wire.
  */
 export function ordinaryConditions(wire: WireConditions, defaultAgeMs: number) {
   const access = { id: "access-passkey", assurance: "access-session", boundsConfirmed: true } as const;
-  let asks: MemberId | null = null;
+  let asks: Asks = null;
   let self = true;
   let needsPasskey = false;
   for (const row of normalizeWireRequirements(wire)) {
     if (row.kind === "approval" && asks === null) ({ memberId: asks, self } = row);
+    else if (row.kind === "page" && asks === null) asks = AT_PAGE;
     else if (row.kind === "verification" && supportsVerification(row, access, defaultAgeMs))
       needsPasskey = true;
     else return null;
@@ -218,6 +235,8 @@ function preserves(held: WireRequirement, next: WireRequirement) {
   switch (held.kind) {
     case "approval":
       return next.kind === held.kind && held.memberId === next.memberId && (held.self || !next.self);
+    case "page":
+      return next.kind === held.kind;
     case "signed-check":
       return (
         next.kind === held.kind &&

@@ -16,6 +16,8 @@ import {
   type Wire,
   type Target,
   type AskId,
+  AT_PAGE,
+  AT_PAGE_NAME,
 } from "@kitshn/core/client";
 import { cardFace } from "./face.ts";
 import { gateOf, type DiffChip } from "./impact.ts";
@@ -67,7 +69,9 @@ export function limits(graph: Graph, wire: Limits) {
     wire.ops?.join(", "),
     all.length > 1
       ? "Approval by " + approverList(all as MemberId[], (id) => nameOf(graph, id))
-      : wire.asks && "Approval by " + approverText(nameOf(graph, wire.asks), wire.self),
+      : wire.asks === AT_PAGE
+        ? "Asks " + AT_PAGE_NAME
+        : wire.asks && "Approval by " + approverText(nameOf(graph, wire.asks), wire.self),
     wire.needsPasskey && "Passkey",
   ]
     .filter(Boolean)

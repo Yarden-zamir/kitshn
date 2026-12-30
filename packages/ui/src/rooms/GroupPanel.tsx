@@ -1,7 +1,7 @@
 // The Group Detail panel of 2 or more selected cards (in the slot of the card panel): the list, their Rooms with the
 // Move picker and its merged matrix diff, the direct Wires they share, Hoist, a new Room from them (Extract, or Promote
 // Wires → Room), a Folder, and Public. One card has Hoist and New Room in its Access Matrix instead.
-import { cardTarget, getMember, type Card, type CardId, type Graph } from "@kitshn/core/client";
+import { askedName, cardTarget, getMember, type Card, type CardId, type Graph } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -58,7 +58,7 @@ function WireChip({
       <span className="chip-tag">{LEVEL_MARK[fields.level]}</span>
       {fields.ops !== null && <span className="chip-tag">{opsLabel(fields.ops)}</span>}
       {fields.endsAt !== null && <span className="chip-tag">{timeLeft(fields.endsAt, now)}</span>}
-      {fields.asks !== null && <span className="chip-tag">{`asks ${name(fields.asks)}`}</span>}
+      {fields.asks !== null && <span className="chip-tag">{`asks ${askedName(fields.asks, name)}`}</span>}
     </span>
   );
 }
