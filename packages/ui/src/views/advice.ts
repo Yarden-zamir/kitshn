@@ -91,8 +91,11 @@ const comment = (text: string) =>
   `# ${text
     // A guest has their address as a name until somebody gives them another one.
     .replace(/[^\s@]+@[^\s@]+\.[\p{L}\p{N}-]+/gu, "an email address")
+    // A sign that goes must not change what the line says.
+    .replace(/\$(?=\d)/g, "USD ")
+    .replaceAll("&", " and ")
+    .replace(/[^\p{L}\p{N}\p{M}\s.,:/_@%+-]/gu, "")
     .replace(/\s+/g, " ")
-    .replace(/[^\p{L}\p{N}\p{M} .,:/_@+-]/gu, "")
     .trim()}`;
 
 const versionOf = (card: Card | undefined, { snapshot }: AdviceReader) =>
