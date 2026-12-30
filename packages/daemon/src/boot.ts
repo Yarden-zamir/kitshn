@@ -94,6 +94,21 @@ export function exitLog(os: Platform, data: string, version: string, log: (text:
   });
 }
 
+/**
+ * For work that lasts as long as the daemon. Its end ends the process too, whatever the reason, so the service manager
+ * starts it again. Work that a timer starts does not need it, because its next turn starts anew.
+ */
+export function endsDaemon(name: string, work: Promise<void>, stopping: AbortSignal) {
+  const ended = (error: unknown) => {
+    if (stopping.aborted) return;
+    // Thrown outside of the promise, it is an `uncaughtException`.
+    queueMicrotask(() => {
+      throw error ?? new Error(`${name} ended.`);
+    });
+  };
+  work.then(ended, ended);
+}
+
 /** K-629: returns false when the previous daemon comes back, so this start ends here. */
 export async function updateGate(
   os: Platform,

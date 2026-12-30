@@ -49,3 +49,24 @@ it.each([
   expect([status, stdout.trim()]).toEqual([code, said]);
   expect(readFileSync(join(folder, "daemon.log"), "utf8")).toContain("one request failed");
 });
+
+it.each([
+  ["ends when the loop of its connection ends, so the service manager starts it again", "", 1, ""],
+  ["stops without an error", "stop.abort();", 0, "still here"],
+])("%s", (_, first, code, said) => {
+  const folder = mkdtempSync(join(tmpdir(), "kitshn-boot-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const from = (file: string) => JSON.stringify(join(import.meta.dirname, file));
+  // Nobody listens there, and the callback that hears of it fails.
+  const daemon = `import { endsDaemon, exitLog } from ${from("boot.ts")};
+    import { connectLoop } from ${from("v3/connect.ts")};
+    exitLog("win32", ${JSON.stringify(folder)}, "v2", () => {});
+    const stop = new AbortController();
+    const deps = { identity: { server: "http://127.0.0.1:1" }, log: () => {} };
+    ${first}
+    endsDaemon("The connection", connectLoop(deps, stop.signal, () => { throw new Error("a callback failed"); }), stop.signal);
+    setTimeout(() => (console.log("still here"), process.exit(0)), 2000);`;
+  const { status, stdout } = spawnSync(process.execPath, ["-e", daemon], { encoding: "utf8" });
+  expect([status, stdout.trim()]).toEqual([code, said]);
+  if (code === 1) expect(readFileSync(join(folder, "daemon.log"), "utf8")).toContain("a callback failed");
+});
