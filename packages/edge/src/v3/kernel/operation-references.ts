@@ -50,6 +50,8 @@ export type Projection = {
   asItself?: true;
   review: Described;
   run?: Omit<Run, "attempt">;
+  /** The new app whose page names shares (`noteShares`). */
+  shares?: string;
   /** A repository that no share serves asks an owner for this app (first-deploy.ts). */
   newApp?: AskedApp;
   /** The key of the new app that it makes for a repository (`appOf`), whoever is asked. Its request ends with the app. */
