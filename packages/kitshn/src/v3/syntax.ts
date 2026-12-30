@@ -1,5 +1,4 @@
 // Shared argument formats. Reading these rules does not load a recipe or a credential store.
-import { DROP_MAX_TTL_SECONDS, DROP_MIN_TTL_SECONDS } from "../beam.ts";
 import { usage } from "../cli-error.ts";
 
 export const INTENT_CONFLICT = "Give the approval reason once, with --intent or _intent in the tool input.";
@@ -14,42 +13,6 @@ export function expiresInMs(text: string): number {
   if (match === null) throw new Error("Use a duration such as 15m, 1h or 7d.");
   const unit = { m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "m" | "h" | "d"];
   return Number(match[1]) * unit;
-}
-
-const MIN_TTL_SECONDS = 5;
-const MAX_TTL_SECONDS = 900;
-/** `--ttl` in seconds: `30s`, `2m` or `15m`. */
-export function ttlSecondsOf(text: string): number {
-  const notDuration = () => usage("--ttl takes a duration such as 30s, 2m or 15m.");
-  let seconds: number;
-  if (text.endsWith("s")) {
-    const digits = text.slice(0, -1);
-    if (digits === "" || ![...digits].every((char) => char >= "0" && char <= "9")) return notDuration();
-    seconds = Number(digits);
-  } else {
-    try {
-      seconds = expiresInMs(text) / 1000;
-    } catch {
-      return notDuration();
-    }
-  }
-  if (!Number.isInteger(seconds) || seconds < MIN_TTL_SECONDS || seconds > MAX_TTL_SECONDS)
-    return usage(`--ttl takes whole seconds from ${MIN_TTL_SECONDS}s to ${MAX_TTL_SECONDS / 60}m.`);
-  return seconds;
-}
-
-/** `--ttl` of an offline drop in seconds: `1h` to `14d`. */
-export function dropTtlOf(text: string): number {
-  let ms: number;
-  try {
-    ms = expiresInMs(text);
-  } catch {
-    return usage("--ttl takes a duration such as 1h, 2d or 7d.");
-  }
-  const seconds = ms / 1000;
-  if (seconds < DROP_MIN_TTL_SECONDS || seconds > DROP_MAX_TTL_SECONDS)
-    return usage("--ttl of send --offline takes 1h to 14d.");
-  return seconds;
 }
 
 /** The longest --ttl: a timer cannot wait longer than about 24 days, and a share is meant to be short. */
