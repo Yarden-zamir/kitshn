@@ -30,8 +30,7 @@
   overflow-wrap: anywhere;
 }
 .page-quiet h3,
-.page-quiet p,
-.page-quiet ul {
+.page-quiet p {
   margin: 0;
 }
 .page-quiet h3:focus {
@@ -40,20 +39,17 @@
 .page-quiet > .btn {
   justify-self: start;
 }
-.page-quiet-way {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
-  padding: 10px 12px;
-  background: var(--raised);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-card);
+.page-quiet > .btn {
+  height: auto;
+  min-height: 44px;
+  white-space: normal;
+  text-align: start;
 }
-.page-quiet-way ul {
-  display: grid;
-  gap: 4px;
-  padding: 0;
-  list-style: none;
+.page-question-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 /* The view asks for nothing until its person lets it go on (map-views/frame.tsx). */
 .view-paused {

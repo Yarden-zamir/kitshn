@@ -604,7 +604,8 @@ async function withYes(name: string, init: RequestInit, opts: CallOpOptions): Pr
         !result.ok && "error" in result && !(opts.noAsk && opts.view === undefined)
           ? result.error.question
           : undefined,
-      opts.yes,
+      // Nobody pressed for it, so it waits for a press as a line, and takes no focus.
+      { first: opts.yes, quiet: opts.noAsk === true },
     );
   } catch (cause) {
     if (cause instanceof SaidNo) return { ok: false, error: { code: "refused", message: cause.message } };
