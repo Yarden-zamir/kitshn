@@ -54,6 +54,11 @@ export interface DropDialogProps {
   readonly onClose: () => void;
 }
 
+/** On a phone the end of the form is below the fold. A block body, because some browsers answer a promise. */
+const intoView = (element: HTMLElement | null) => {
+  element?.scrollIntoView({ block: "nearest" });
+};
+
 const shows = (choice: DropCandidate, field: DropField) =>
   choice.needsInput.includes(field) || (choice.optionalInput ?? []).includes(field);
 
@@ -510,7 +515,11 @@ export function DropDialog({
             {progress}
           </p>
         )}
-        {step && <NextStepNote needs={step} />}
+        {step && (
+          <div ref={intoView}>
+            <NextStepNote needs={step} />
+          </div>
+        )}
         {alert !== null && (
           <p className={approval ? "drop-note" : "matrix-alert"} role={approval ? "status" : "alert"}>
             <UploadMessage notice={alert} />
