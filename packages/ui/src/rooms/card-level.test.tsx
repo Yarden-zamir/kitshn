@@ -102,4 +102,35 @@ describe("useEnvChecks", () => {
     expect(result.current.failed).toBe(false);
     expect(read).toHaveBeenCalledTimes(2);
   });
+
+  it("shows a few changes at once, then waits, and still reads the last one", async () => {
+    vi.useFakeTimers();
+    try {
+      const source = demoRoomsSource({ latencyMs: 0, live: false });
+      const loading = source.load();
+      await vi.advanceTimersByTimeAsync(10);
+      const snapshot = await loading;
+      const graph = buildGraph(snapshot.graph);
+      const read = vi.fn(async () => []);
+      const now = Date.now();
+      const page = renderHook(
+        ({ revision }) => useEnvChecks(graph, { ...snapshot, storesRevision: revision }, now, read),
+        { initialProps: { revision: "0" } },
+      );
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      for (let n = 1; n <= 60; n += 1) {
+        await pass(1000);
+        page.rerender({ revision: String(n) });
+      }
+      expect(read).toHaveBeenCalledTimes(5);
+      // The same inputs again start nothing, and what changed last is read once, without another change.
+      page.rerender({ revision: "60" });
+      await pass(15 * 60_000);
+      expect(read).toHaveBeenCalledTimes(6);
+      await pass(3 * 3_600_000);
+      expect(read).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

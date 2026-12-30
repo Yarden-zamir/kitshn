@@ -138,6 +138,7 @@ export const META_FATES = {
   graph_snapshot: "again",
   policy_epoch: "again",
   stores_revision: "again",
+  store_revisions: "again",
   alarm_settings: "again",
   history_retention_due: "again",
   asks_pruned_to: "again",
