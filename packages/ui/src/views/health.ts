@@ -359,32 +359,34 @@ function sshIssues({ graph, liveMachines }: HealthInput): Issue[] {
       icon: "machine",
       name: names(waiting.map(({ machine }) => machine)),
       text: `SSH waits for one command${one ? "" : " on each of them"}.`,
-      detail:
-        "Each machine trusts an SSH key of its own. Run its first command on any computer with kitshn. If that asks for a password, run the second one in a terminal of the machine, as root or as a user with sudo. This entry goes within a minute after it.",
-      facts: waiting.flatMap(({ machine, anywhere, there }): Fact[] => {
-        const { title: name } = cardFace(machine);
-        return anywhere === null
-          ? [[`${name}, in an administrator PowerShell there`, there]]
-          : [
-              [name, anywhere],
-              [`${name}, in a terminal there`, there],
-            ];
-      }),
+      detail: "Each machine trusts an SSH key of its own.",
       advice: {
-        steps: [
-          first.anywhere === null
-            ? "Run this in an administrator PowerShell on the machine."
-            : "Run this on any computer with kitshn.",
-          first.anywhere === null
-            ? "The entry goes within a minute after it."
-            : "If it asks for a password, run the second command of its details in Health, on the machine.",
-          ...(one ? ([] as const) : (["The details in Health have the command of each machine."] as const)),
-        ],
+        steps: waiting.every(({ anywhere }) => anywhere === null)
+          ? [
+              `Run this in an administrator PowerShell on ${one ? "the machine" : "each machine"}.`,
+              "The entry goes within a minute after it.",
+            ]
+          : [
+              `Run the first command${one ? "" : " of each machine"} on any computer with kitshn.`,
+              "If it says that a password is required, run the second one in a terminal of the machine, as root or as a user with sudo.",
+              waiting.some(({ anywhere }) => anywhere === null)
+                ? "Windows has one command only, for an administrator PowerShell on that machine. The entry goes within a minute after the last one."
+                : "The entry goes within a minute after it.",
+            ],
         command: {
           text: first.anywhere ?? first.there,
           needs: null,
           ...(first.anywhere === null ? { on: first.machine.id } : {}),
         },
+        commands: waiting.flatMap(({ machine, anywhere, there }): Fact[] => {
+          const { title: name } = cardFace(machine);
+          return anywhere === null
+            ? [[`${name}, in an administrator PowerShell there`, there]]
+            : [
+                [name, anywhere],
+                [`${name}, in a terminal there`, there],
+              ];
+        }),
       },
       cardId: one ? first.machine.id : null,
       fix: { kind: "card", cardId: first.machine.id, ...(one ? {} : { label: "Show the first" }) },

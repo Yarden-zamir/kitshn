@@ -227,7 +227,7 @@ it("keeps Inbox and access changes immediate while Health batches job events", a
   await push({ type: "ask.used", askId: "ask-deploy" });
   expect(inbox).toHaveBeenCalledTimes(3);
   expect(load).not.toHaveBeenCalled();
-  load.mockResolvedValue({ ...snapshot, admin: false });
+  load.mockResolvedValue({ ...snapshot, viewer: "dana" as never, admin: false });
   await push({ type: "graph.changed", changeId: null });
   expect(screen.getByText("Only owners see all machines and Cloudflare.")).toBeTruthy();
   await advance(500);
