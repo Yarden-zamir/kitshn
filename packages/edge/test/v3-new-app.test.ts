@@ -533,19 +533,42 @@ describe("one open request for each app", () => {
     });
   });
 
-  it("takes no answer for an app that came in another way", async () => {
+  it.each(["an owner", "whom a share names"])(
+    "takes no answer of %s for an app that came in another way",
+    async (whom) => {
+      const object = await seed();
+      const named = whom !== "an owner";
+      if (named) {
+        await wireRepo(object, "w-shop", { targetId: "deployments", asks: "bob" });
+        await inDb(object, (sql) => putWire(sql, wire("w-bob", { who: "bob", targetId: "deployments" })));
+      }
+      const askId = await asked(object);
+      await inDb(object, (sql) =>
+        putCard(
+          sql,
+          card("by-hand", {
+            roomId: "team",
+            capabilities: { workload: { driver: "cf-worker", repoId: "777", appKey: "app" } },
+          }),
+        ),
+      );
+      expect(await respond(object, askId, {}, named ? bob : ana)).toMatchObject({ ok: false });
+    },
+  );
+
+  it("uses a yes for each branch and tag that its page names, and for no other run", async () => {
     const object = await seed();
-    const askId = await asked(object);
-    await inDb(object, (sql) =>
-      putCard(
-        sql,
-        card("by-hand", {
-          roomId: "team",
-          capabilities: { workload: { driver: "cf-worker", repoId: "777", appKey: "app" } },
-        }),
-      ),
-    );
-    expect(await respond(object, askId)).toMatchObject({ ok: false });
+    const trustedRefs = ["refs/heads/main", "refs/tags/v*"];
+    const repo = { repo: "acme/shop", repoId: "777", trustedRefs };
+    await inDb(object, (sql) => putCard(sql, card("repo", { roomId: "team", capabilities: { repo } })));
+    await onGitHub(object, (github) => github.running.add("1"));
+    const askId = await asked(object, run(1), release("a"));
+    expect(shown((await view(object, askId))!).join()).toContain('push to "main, tag v*"');
+    expect(await respond(object, askId)).toMatchObject({ ok: true });
+    const other = { ...run(2), oidcRef: "refs/heads/other" };
+    expect(await deploy(object, other, release("b"))).toMatchObject({ ok: false });
+    const tag = { ...run(3), oidcRef: "refs/tags/v1" };
+    expect(await deploy(object, tag, release("b"))).toMatchObject({ ok: true, data: { created: true } });
   });
 
   it("holds more than ten pushes, also for an approver that a Wire names", async () => {

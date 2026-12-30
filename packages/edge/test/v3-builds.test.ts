@@ -131,6 +131,16 @@ describe("one request", () => {
     expect(await wiresOfRepo(object)).toEqual([APP, RUN_A, RUN_B, KEYS]);
   });
 
+  it("keeps the request for a newer push, and a yes starts the newest run", async () => {
+    const askId = await asks(object, run(2));
+    expect(await asks(object, run(3))).toBe(askId);
+    expect(await yes(object, askId)).toMatchObject({ ok: true });
+    await settled(object);
+    const again = await reruns(object);
+    expect(again).toContain("777 3");
+    expect(again).not.toContain("777 2");
+  });
+
   it("names every start, a filter and the workflow of the fallback", async () => {
     const askId = await asks(object, run(2), [
       build({ secrets: undefined, where: { subject: CARD, match: { tag: "v1" } } }),

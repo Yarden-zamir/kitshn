@@ -418,7 +418,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const may = lender(graph, caller, readers);
       if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;
       // Somebody made the app meanwhile, as another card.
-      const [repoId, ...key] = projection.newApp?.key.split(":") ?? [];
+      const [repoId, ...key] = projection.makes?.split(":") ?? [];
       if (!started && op === MAKES_APP && repoId && findCardByRepoKey(graph, repoId, key.join(":")))
         return null;
       // The page names the machine, and new apps may not go there any more.
@@ -592,6 +592,8 @@ export type SeveralCall = Describing & {
     | (Pick<Described, "lent" | "place" | "instead"> & {
         readonly cardId: CardId;
         readonly newApp?: AskedApp | undefined;
+        /** `Projection.makes` */
+        readonly makes?: string | undefined;
         readonly gives?: CardId | undefined;
         /** A line that may change after the yes, such as how many apps the repository has here by now. */
         readonly passing?: string | undefined;
@@ -853,7 +855,7 @@ export function gateSeveral(
       ? olderOf(
           sql,
           caller.memberId,
-          { op, hash, app: (deploys?.newApp ?? call.asked)?.key, on: call.requirements[0]! },
+          { op, hash, app: deploys?.makes ?? call.asked?.key, on: call.requirements[0]! },
           s.now(),
         )
       : [];
@@ -930,6 +932,7 @@ export function gateSeveral(
     },
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(newApp ? { newApp } : {}),
+    ...(deploys?.makes ? { makes: deploys.makes } : {}),
     ...(starts
       ? {
           start: {

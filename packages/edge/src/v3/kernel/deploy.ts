@@ -117,10 +117,8 @@ import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import {
   askableVerdict,
   commit,
-  ordinaryWaits,
   pickApprover,
   askedBefore,
-  waitsForApp,
   spendApproval,
   recordApprovalGrants,
 } from "./op.ts";
@@ -1806,15 +1804,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ruleWith(caller.passkey ?? false).verdict !== "run" &&
               alone.verdict === "ask" &&
               // Two shares that ask two different people for the app itself: no new right to ask somebody for both.
-              pickApprover(alone.pending) !== null &&
-              // Another push of the app names another recipe, and its older request would stay open beside this one.
-              // Only the request of a repository names its app. Anybody else finds it by the exact call.
-              !(app
-                ? waitsForApp(sql, caller.memberId, ENSURE_OP, app.key)
-                : ordinaryWaits(sql, caller, {
-                    op: ENSURE_OP,
-                    hash: await askBinding(await config.askKey(), text, bind),
-                  }))
+              pickApprover(alone.pending) !== null
             );
           };
           /** What each deploy of a service needs on its machine. Nobody can lend that, so kitshn asks for no app without it. */
@@ -2028,8 +2018,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const byOwner = async (requests: DeployRequests, given?: Card) => {
             if (!app) return null;
             const { memberId } = caller;
-            // An approval from before gives a service no right on its machine, so its first deploy could ask nobody.
-            if (input.driver !== "service" && waitsForApp(sql, memberId, ENSURE_OP, app.key)) return null;
             const picks = onEdge || direct !== null || askedPlace !== null;
             const verdict = newAppVerdict(graph, memberId, requirements, picks ? undefined : machines, now);
             if ("refused" in verdict || !verdict.owner) return null;
@@ -2368,7 +2356,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               hash,
               requirements,
-              deploys: { cardId, lent, place: placeId, instead, newApp, passing: known?.text },
+              deploys: {
+                cardId,
+                lent,
+                place: placeId,
+                instead,
+                newApp,
+                makes: app?.key,
+                passing: known?.text,
+              },
               ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [
