@@ -560,6 +560,63 @@ describe("the Screen that devices start with", () => {
     expect(starting(f)).toEqual([wall.id]);
   });
 
+  scenario("stays where it is when an Undo brings back another one that said so too", async (f) => {
+    const old = first(f);
+    const wall = await make(f, "Wall");
+    f.sql.exec(
+      "UPDATE card_capabilities SET config=json_set(config, '$.start', json('true')) WHERE card_id=?",
+      wall.id,
+    );
+    f.changed();
+    f.shareAll([{ id: "jo", targetId: "garden", who: "jo", level: "control", requirements: [] }]);
+    const gone = await f.op("jo", "card.delete", { cardId: wall.id });
+    expect(starting(f)).toEqual([old]);
+    const undo = { changeId: gone.data.changeId };
+    expect(await f.op("jo", "change.undo", undo)).toMatchObject({
+      error: { message: expect.stringContaining("control on a Screen that you do not see") },
+    });
+    expect(starting(f)).toEqual([old]);
+    expect(await f.op("owner", "change.undo", undo)).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+  });
+
+  scenario("says to whoever approves the change which one loses it", async (f) => {
+    const old = first(f);
+    const wall = await make(f, "Wall");
+    const requirements = [{ kind: "approval", memberId: "owner", self: true }];
+    f.shareAll([
+      { id: "share", targetId: "garden", level: "control", requirements },
+      { id: "o", targetKind: "card", targetId: old, level: "control", requirements },
+    ]);
+    const { askId } = await set(f, wall.id, { start: true }, {}, "bot");
+    expect((await f.view("owner", askId!))!.effects).toContain(
+      "Needs the right to change the settings of Screen. Devices that chose no Screen show it no longer.",
+    );
+    await f.approve("owner", askId);
+    expect(await set(f, wall.id, { start: true }, {}, "bot")).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+  });
+
+  scenario("is chosen by an owner whose share needs a passkey, who proves it once", async (f) => {
+    const old = first(f);
+    const wall = await make(f, "Wall");
+    const passkey = [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: null }];
+    f.shareAll([
+      { id: "admin", targetId: KITSHN_ROOM_ID, who: "owner", level: "control", requirements: passkey },
+    ]);
+    const input = { cardId: wall.id, capability: "screen", config: { start: true } };
+    expect(await set(f, wall.id, { start: true })).toMatchObject({ error: { code: "passkey" } });
+    expect(starting(f)).toEqual([old]);
+    const chosen = await f.onPage("owner", null, "/op/card.set_capability", input, { passkey: true });
+    expect(chosen).toMatchObject({ ok: true });
+    expect(starting(f)).toEqual([wall.id]);
+    const undo = { changeId: chosen.data.changeId };
+    expect(await f.onPage("owner", null, "/op/change.undo", undo, { passkey: true })).toMatchObject({
+      ok: true,
+    });
+    expect(starting(f)).toEqual([old]);
+  });
+
   scenario("refuses an old page that would write over what somebody set since", async (f) => {
     const old = first(f);
     const version = getCard(f.sql, old)!.capabilities.screen!.version;

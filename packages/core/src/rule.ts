@@ -46,6 +46,8 @@ export type Requirement = Target & {
   readonly op: string | null;
   /** The caller did not name this target. So whoever does not see it hears these words, and never its ID. */
   readonly unnamed?: string;
+  /** What happens to this target besides, for whoever approves the call. */
+  readonly why?: string;
 };
 
 export interface CallRequest {
@@ -292,7 +294,11 @@ function conferringWires(graph: Graph, requirement: Requirement, now: number): W
 }
 
 /** Another Screen becomes the start, so the one of now loses that, and it needs control of both. */
-function startRequires(graph: Graph, cardId: CardId | null, config: JsonObject | undefined): Requirement[] {
+export function startRequires(
+  graph: Graph,
+  cardId: CardId | null,
+  config: JsonObject | undefined,
+): Requirement[] {
   const now = config?.["start"] === true ? startScreenId(graph.cards.values()) : null;
   return now === null || now === cardId
     ? []
@@ -302,6 +308,7 @@ function startRequires(graph: Graph, cardId: CardId | null, config: JsonObject |
           level: "control",
           op: "card.set_capability",
           unnamed: "a Screen that you do not see",
+          why: "Devices that chose no Screen show it no longer.",
         },
       ];
 }

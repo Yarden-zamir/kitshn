@@ -191,6 +191,7 @@ import {
   kernelRequirements,
   portOf,
   portRequires,
+  startRequires,
   lookOps,
   lookLevel,
   isLook,
@@ -7278,6 +7279,9 @@ function undoRequirements(
       }
       case "card_capabilities":
         add(cardTarget(entry.cardId as CardId));
+        // A Screen that comes back as the start takes that from the one of now, as a call does.
+        if (entry.capability === "screen")
+          again.push(...startRequires(graph, entry.cardId as CardId, entry.before?.config));
         // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.
         if (rulesFor(entry.capability as CapabilityKey).undoable && graph.cards.has(entry.cardId as CardId)) {
           const card = graph.cards.get(entry.cardId as CardId)!;
