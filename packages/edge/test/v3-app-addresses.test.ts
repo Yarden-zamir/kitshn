@@ -104,9 +104,17 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
   const cloudflare = account();
   // Noon in UTC. Else the nightly run at 03:00 can fall into a test and give the reconciler more tries.
   const day = 24 * 60 * 60_000;
-  let offset = (day * 1.5 - (Date.now() % day)) % day;
   const clock = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  let last = clock();
+  let time = last + ((day * 1.5 - (last % day)) % day);
+  // Only what passed counts. A computer can set its clock back by some milliseconds, and an alarm that is due then comes
+  // too early: it runs in vain and once more, and `settle` ends before its last run.
+  vi.spyOn(Date, "now").mockImplementation(() => {
+    const at = clock();
+    time += Math.max(0, at - last);
+    last = at;
+    return time;
+  });
   const { sql } = state.storage;
   let map = new ProductionKitshnV3(state, { ...settings, ...more });
   for (const id of ["owner", "dana"])
@@ -143,7 +151,7 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
       await map.alarm();
       const at = await state.storage.getAlarm();
       if (at === null || at > Date.now() + 2 * 60_000) break;
-      offset += Math.max(0, at - Date.now());
+      time += Math.max(0, at - Date.now());
     }
   };
   const set = async (enabled: boolean) => {
@@ -163,7 +171,7 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
     /** The same data in a kitshn with other settings, as after an update. */
     restart: (changes: Partial<V3Env> = {}) =>
       void (map = new ProductionKitshnV3(state, { ...settings, ...more, ...changes })),
-    advance: (ms: number) => void (offset += ms),
+    advance: (ms: number) => void (time += ms),
   };
 }
 const scenario = (
