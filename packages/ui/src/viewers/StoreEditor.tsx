@@ -28,6 +28,7 @@ import {
 } from "../rooms/actions.ts";
 import { KeyDetails, KeyHealth } from "./KeyHealth.tsx";
 import {
+  holdsAction,
   newTestActionName,
   ownTestAction,
   presetAction,
@@ -42,7 +43,7 @@ import {
   STORE_KEY,
   allowsPreview,
   storeData,
-  withKeyMeta,
+  keyMetaChange,
   type MissingKey,
   type StoreList,
   type StoresSource,
@@ -250,9 +251,8 @@ export function StoreEditor({
     setNotice(notice);
     return notice === null;
   };
-  const setAllowInPreviews = (allowInPreviews: boolean) =>
-    void writeMeta({ ...data.config, allowInPreviews } as JsonObject);
-  const setKeyMeta = (key: string, meta: KeyMeta) => writeMeta(withKeyMeta(data, key, meta));
+  const setAllowInPreviews = (allowInPreviews: boolean) => void writeMeta({ allowInPreviews });
+  const setKeyMeta = (key: string, meta: KeyMeta) => writeMeta(keyMetaChange(key, data.keys[key], meta));
 
   /** Test now or Rotate now: runs an Action of the card by name, then reads the health again. */
   const runKeyAction = async (name: string) => {
@@ -292,14 +292,13 @@ export function StoreEditor({
   const saveTest = (key: string, draft: PresetDraft) =>
     void change(async () => {
       const name = testNameOf(key);
-      const written = withAction(
-        card,
-        name,
-        presetAction(draft, key, isSecret(key)),
-        ownTestAction(card, data.keys[key]),
-      );
-      if ("error" in written) throw new Error(written.error);
-      await stores.configureActions(card.id, written.actions);
+      const action = presetAction(draft, key, isSecret(key));
+      const own = ownTestAction(card, data.keys[key]);
+      if (own === name || !holdsAction(card, name, action)) {
+        const written = withAction(card, name, action, own);
+        if ("error" in written) throw new Error(written.error);
+        await stores.configureActions(card.id, written.actions);
+      }
       if (await setKeyMeta(key, { ...data.keys[key], testAction: name })) {
         setDetails(null);
         setNotice(`Saved the test of ${key}. It runs every 8 hours and after each new value.`);

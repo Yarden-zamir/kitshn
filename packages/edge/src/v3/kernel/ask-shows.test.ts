@@ -9,6 +9,7 @@ import {
   type AskNames,
   type AskTemplate,
 } from "@kitshn/core";
+import { OP_WORDS } from "@kitshn/core/client";
 import { Schema, SchemaAST } from "effect";
 import { describe, expect, it } from "vitest";
 import { pauseHeadline, pauseLines } from "./pause-page.ts";
@@ -23,7 +24,7 @@ interface Contract {
   readonly gate?: string;
 }
 const all = contracts({} as never).all as unknown as Readonly<Record<string, Contract>>;
-/** Each operation that can raise a request, as in `op-words.test.ts`. The gate of a stats op says that it only reads. */
+/** Each operation that can raise a request. The gate of a stats op says that it only reads. */
 const asking = Object.entries(all).filter(
   ([name, op]) => op.after !== undefined || op.gate === "handler" || Object.hasOwn(statsOps, name),
 );
@@ -130,6 +131,10 @@ describe("the page of a request", () => {
           ];
     });
     expect(wrong).toEqual([]);
+  });
+
+  it("says what each operation that can ask wants", () => {
+    expect(asking.map(([name]) => name).filter((op) => !Object.hasOwn(OP_WORDS, op))).toEqual([]);
   });
 
   it("leaves an input out, or a whole operation, only with a reason", () => {

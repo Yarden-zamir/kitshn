@@ -14,7 +14,6 @@ import {
   answersOnce,
   hasCommandReceipt,
   isRecord,
-  operationSet,
   requestIdOf,
   recoverCommand,
   type MemberId,
@@ -481,10 +480,6 @@ export type PluginOpResult =
 export const isPasskeyRefusal = (result: PluginOpResult) =>
   !result.ok && "error" in result && result.error.code === "passkey";
 
-/** The small changes that verify in place, as a request in the Inbox. Any other opens the passkey page at the click. */
-const VERIFIED = operationSet("room.rename", "card.set_tags", "card.set_data", "card.stage_icon");
-const isVerified = (name: string) => VERIFIED.has(name);
-
 /** The headers of a call: those of `init`, plus the intent when there is one. */
 function headersOf(
   name: string,
@@ -499,10 +494,7 @@ function headersOf(
   if (view !== undefined) headers.set(VIEW_HEADER, view);
   headers.set(PAGE_HEADER, PAGE_ID);
   if (yes !== undefined) headers.set(YES_HEADER, yes);
-  if (
-    (name === "state.read" || name === "state.access" || name === "command.status" || isVerified(name)) &&
-    identityEnabled()
-  )
+  if ((name === "state.read" || name === "state.access" || name === "command.status") && identityEnabled())
     headers.set("Kitshn-Identity", "1");
   const text = intent?.trim() ?? "";
   if (text !== "") headers.set(INTENT_HEADER, encodeURIComponent(text));
@@ -551,10 +543,6 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
       result.identityRequest === true &&
       typeof init.body === "string"
     ) {
-      const headers = new Headers(init.headers);
-      // The other changes find the request that they waited for by themselves.
-      if (isVerified(name)) headers.set("x-kitshn-request-parent", result.askId);
-      const original = { ...init, headers };
       watch(result.askId, {
         op: name,
         retry: answersOnce(name)
@@ -562,7 +550,7 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
           : async () =>
               resultOf(
                 name,
-                await send(name, original, {
+                await send(name, init, {
                   ...opts,
                   requestId,
                   interactive: false,

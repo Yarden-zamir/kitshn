@@ -357,6 +357,17 @@ it("bounds open requests, takes one back only for who asked and sweeps a bounded
   expect(f.view(caller, 101).state).toBe("expired");
 });
 
+it("ends each request in time, also beside one that cannot be read", () => {
+  const f = fixture();
+  for (const id of ["bad", "good"])
+    f.requests.create({ ...ask, id, origin: { ...origin, argsHash: id } }, [approval], null, 0);
+  f.exec("DELETE FROM request_rows WHERE parent='bad'");
+  f.requests.sweep(100);
+  expect(f.count("request_parents WHERE closed='expired'")).toBe(2);
+  // Both go with the next clean-up, so no alarm comes again and again for one of them.
+  expect(f.requests.nextDue()).toBe(100 + RECEIPT_TTL);
+});
+
 it("rejects an alias denying its own request and never consumes a partially restored review", () => {
   const f = fixture();
   f.requests.create(ask, [approval, verification], login, 0);

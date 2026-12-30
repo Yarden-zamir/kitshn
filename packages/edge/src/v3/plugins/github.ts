@@ -555,7 +555,7 @@ export interface GithubConfig {
   /** The verifier of a leaf Member (null for no leaf), so an op can refuse a `repo` caller. */
   readonly verifierOf: (memberId: MemberId) => Verifier | null;
   /** Records an op that writes no row as a History change of `memberId` (an empty patch). Returns the change id. */
-  readonly recordChange: (memberId: MemberId, summary: string) => string;
+  readonly recordChange: (memberId: MemberId, summary: `github.delete_run_logs ${string}`) => string;
   /** The map of this kitshn (`https://<host>/`), the default `details_url` of a Check Run; null when unknown. */
   readonly mapUrl?: string | null;
 }

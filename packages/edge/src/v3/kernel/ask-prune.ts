@@ -3,7 +3,8 @@
 import { NEWEST_FIRST } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { answersThatCount } from "./first-deploy.ts";
-import { answeredByChange, safely } from "./history.ts";
+import { safely } from "../plan-limit.ts";
+import { answeredByChange } from "./history.ts";
 import { isEmptySite } from "./release-store.ts";
 import { keptRequests } from "./standing.ts";
 

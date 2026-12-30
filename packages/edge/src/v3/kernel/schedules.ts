@@ -493,6 +493,17 @@ export function checkSize(card: CardRef, actions: Actions, memberId: MemberId): 
     );
 }
 
+/** What these Actions need for each run that nobody starts, as `memberId` would define them. */
+export const laterNeeds = (
+  graph: Graph,
+  card: CardRef,
+  changed: Actions,
+  memberId: MemberId,
+): Requirement[] =>
+  Object.entries(changed).flatMap(([name, action]) =>
+    runsAlone(action) ? definerNeeds(graph, card, name, { ...action, grantedBy: memberId }) : [],
+  );
+
 /** The Actions that a deploy changes, and what they need: what the caller lacks (`lacks`), and to set them up. */
 export function actionsOfDeploy(
   graph: Graph,
@@ -690,10 +701,15 @@ export function nextScheduleAt(sql: SqlStorage): number | null {
 export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => FailureTells): ScheduleView[] {
   const card = getCard(sql, cardId);
   const actions = card === null ? {} : actionsOf(card);
+  const holds = card && definerHolds(unattendedGraph(sql), card, Date.now());
   // Another Member can set it up again with an ordinary share, and then it carries no request.
   const approvalOf = (name: string) => {
     const request = Object.hasOwn(actions, name) ? actions[name]!.approval : undefined;
-    return request === undefined ? null : approvalView(sql, request, name);
+    if (request !== undefined) return approvalView(sql, request, name);
+    // It needs one: whoever set it up does not hold alone what its runs need.
+    return !Object.hasOwn(actions, name) || holds!(name, actions[name]!)
+      ? null
+      : { request: "", at: 0, by: [], people: 0, ended: { at: 0, why: "share" } as const };
   };
   const rows = sql
     .exec<{
@@ -730,6 +746,9 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId, tells: () => Fail
     approval: approvalOf(row.action_name),
   }));
 }
+
+const LOST =
+  "It does not run by itself: whoever set it up lost a right for it, or has it only with a passkey. Press Ask again on its card.";
 
 /** How one run of an Action ended, for its health. */
 export interface ActionRunEnd {
@@ -1121,7 +1140,7 @@ async function runOne(
     deps.onHealth?.(card, actionName, action, step, authError);
   };
   const unauthorized = (): { readonly outcome: ScheduleOutcome } => {
-    fails("The Member who defined this Action lost access.", true);
+    fails(LOST, true);
     return { outcome: "skipped:unauthorized" };
   };
   let requirements: Requirement[];

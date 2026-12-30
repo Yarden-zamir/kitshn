@@ -1438,7 +1438,7 @@ describe("pruning", () => {
   it("goes by the numbers that an owner set, for changes and for Jobs", () =>
     withDb((sql) => {
       const add = (at: number) =>
-        addChange(sql, { at, member: "ana", summary: "s", patch: [], undoes: null });
+        addChange(sql, { at, member: "ana", summary: "card.move", patch: [], undoes: null });
       const finished = (id: string, at: number) =>
         putJob(sql, {
           id,
@@ -1470,15 +1470,15 @@ describe("pruning", () => {
   it("keeps changes of the last 90 days and the newest 5,000 (K-1503)", () =>
     withDb((sql) => {
       const add = (at: number) =>
-        addChange(sql, { at, member: "ana", summary: "s", patch: [], undoes: null });
+        addChange(sql, { at, member: "ana", summary: "card.move", patch: [], undoes: null });
       add(NOW - 91 * DAY);
       for (let index = 0; index < HISTORY_KEPT.changes + 2; index++) add(NOW - 8 * DAY);
       expect(pruneChanges(sql, NOW)).toBe(3);
       expect(sql.exec<{ n: number }>("SELECT count(*) AS n FROM changes").one().n).toBe(HISTORY_KEPT.changes);
       const newest = add(NOW);
-      expect(addChange(sql, { at: NOW, member: "ana", summary: "undo", patch: [], undoes: newest })).toBe(
-        newest + 1,
-      );
+      expect(
+        addChange(sql, { at: NOW, member: "ana", summary: "change.undo", patch: [], undoes: newest }),
+      ).toBe(newest + 1);
       expect(recentChanges(sql, 1)[0]?.undoes).toBe(newest);
     }));
 

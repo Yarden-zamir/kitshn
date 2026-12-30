@@ -36,6 +36,7 @@ import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { bindMetricsPort, isTunnelRemoved } from "../tunnel.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
+import { endsDaemon } from "../boot.ts";
 import { skillUpdates } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
 import { CloudflaredRenewal } from "./cloudflared.ts";
@@ -1256,7 +1257,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
 
   const updates = new UpdateHub(recovery, log, sessions, options.updateConfirmed);
   metrics.start(options.metricsMs ?? METRICS_INTERVAL_MS);
-  void connectLoop(
+  const connected = connectLoop(
     {
       identity,
       version: options.version,
@@ -1327,6 +1328,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     },
     options.fastRetryUntil,
   );
+  endsDaemon("The connection to kitshn", connected, stopping.signal);
   return async () => {
     stopping.abort();
     gateway?.stop();

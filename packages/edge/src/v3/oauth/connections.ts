@@ -1,5 +1,6 @@
 // The life of a connected app: the request that a person looks at, one code, tokens that renew, and the end. OAuth
 // says here which Member calls. What this Member may do stands in its Wires, and `runOp` asks the one rule.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { Buffer } from "node:buffer";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { canonicalJson, type ChangeId, type Graph, leavesOf, type MemberId, principalOf } from "@kitshn/core";
@@ -218,7 +219,7 @@ export function disconnectApp(storage: Storage, memberId: MemberId, by: MemberId
   return storage.transactionSync(() => {
     const { sql } = storage;
     const writer = new Writer(sql);
-    const done = (summary: string) => commit(sql, writer, by, summary, now, null);
+    const done = (summary: ChangeSummary) => commit(sql, writer, by, summary, now, null);
     return deleteMemberRows(sql, writer, loadGraph(sql), memberId, now, done).changeId;
   });
 }
@@ -465,7 +466,7 @@ export class AppConnections {
         if (!same) writer.wire(id, { id, ...wire, ops: wire.ops && [...wire.ops], who: memberId });
       }
       keepName(sql, memberId, row.client_name, now);
-      const summary = `oauth.connect ${memberId} ${choice.cardIds.length} ${row.client_name}`;
+      const summary: ChangeSummary = `oauth.connect ${memberId} ${choice.cardIds.length} ${row.client_name}`;
       if (writer.patch.length > 0)
         changes.push(
           commit(

@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import { noesFor } from "./noes.ts";
 import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
@@ -123,7 +124,7 @@ export interface IntrospectSource {
   readonly repos?: () => RepoDefaults;
   /** A push to every owner. */
   readonly tellOwners?: (memberId: MemberId, did: string) => void;
-  readonly settingChanged?: (memberId: MemberId, summary: string) => void;
+  readonly settingChanged?: (memberId: MemberId, summary: ChangeSummary) => void;
   readonly planChanged?: (memberId: MemberId, plan: CloudflarePlan) => void;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */

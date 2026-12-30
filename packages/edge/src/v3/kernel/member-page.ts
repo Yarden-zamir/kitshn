@@ -992,7 +992,7 @@ export function saysInRed(map: Graph, finished: Graph, now: number): (grant: Gra
 const allBy = (ids: readonly MemberId[], name: (id: string) => Said): Said =>
   ids.length < 2 ? said`${ids.map(name)}` : said`${ids.slice(0, -1).map(name)} and ${name(ids.at(-1)!)}`;
 
-const TIMES = { full: utcTime, clock: utcTime };
+export const TIMES = { full: utcTime, clock: utcTime };
 /** What a change did, for the title of its Undo: in the words for people, or else in the ones of History. */
 export function changeWords(map: Graph, finished: Graph, summary: string): Said {
   // Before the Undo is after the change.

@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
 import { operationSet } from "@kitshn/core/client";
@@ -147,6 +148,7 @@ import {
   organizeGrants,
   type OrganizeEffects,
   keyMetas,
+  writeValuesMeta,
   PAUSE_MODES,
   EVERY_OP,
   askedMember,
@@ -1403,7 +1405,7 @@ async function lookFirst(
 const recordLook = (
   sql: SqlStorage,
   by: MemberId,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   stays = "Nothing takes back what somebody read.",
 ) => recordChange(sql, new Writer(sql), by, summary, now, null, stays);
@@ -1422,7 +1424,7 @@ function recordPause(
     // Several people have no ordinary request.
     const one = used && decodeSpec(used.spec).answer?.by;
     const approvers = one ? [one] : request ? whoApproved(sql, request) : [];
-    const summary = ["pause.set", mode, ...approvers].join(" ");
+    const summary: ChangeSummary = `pause.set ${[mode, ...approvers].join(" ")}`;
     recordChange(sql, new Writer(sql), by, summary, now, null, "Pause and Resume are no change of the map.");
   } catch (error) {
     console.error("v3 Pause not written to History", error);
@@ -2371,7 +2373,7 @@ async function run(
       // Only the try-out before somebody is asked has no request. `checkLook` lets nobody else come here.
       if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
       const endsAt = plugins.combined!()!.openLook(request);
-      const summary = `card.look ${call.input.cardId} ${endsAt}`;
+      const summary: ChangeSummary = `card.look ${call.input.cardId} ${endsAt}`;
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
     const mode = pauseModeOf(sql);
@@ -2730,37 +2732,34 @@ function requireSeesChangedMetaKeys(
   const after = entries(afterConfig?.["keys"]);
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const key of keys)
-    if (
-      canonicalJson(before[key]) !== canonicalJson(after[key]) &&
-      !seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false)
-    )
-      throw new OpFailure(
-        "refused",
-        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
-      );
+    if (canonicalJson(before[key]) !== canonicalJson(after[key]))
+      requireSeesKey(graph, caller, card, key, now);
+}
+
+/** Refuses somebody who may not name `key`. Whom their passkey lets name it reads that, so a page asks for it. */
+function requireSeesKey(graph: Graph, caller: Caller, card: Card, key: string, now: number): void {
+  const sees = (passkey: boolean) => seesKey(graph, caller.memberId, card.id, key, now, passkey);
+  if (sees(caller.passkey ?? false)) return;
+  const member = graph.members.get(caller.memberId);
+  if (member?.kind === "leaf" && canUsePasskey(member.verifier) && sees(true))
+    throw new OpFailure("passkey", "Confirm with your passkey.");
+  throw new OpFailure(
+    "refused",
+    `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
+  );
 }
 
 /**
- * The `values_meta` config that a write keeps. A caller who may not list the keys of the card sees only the metadata of
- * the keys that it reads (`shownCard`), so its write changes only those: the entry of a key that it may not name stays
- * as it was, and a change to one is refused.
+ * The `values_meta` config that a write keeps (`writeValuesMeta`). A caller who may not list the keys of the card sees
+ * only the metadata of the keys that it reads (`shownCard`), so its write changes only those. Any other key in the write
+ * is refused, even one equal to the stored entry: else a caller could guess the metadata of a key that it may not name
+ * and learn from the answer whether the guess was right.
  */
 function keyMetaWrite(graph: Graph, caller: Caller, card: Card, config: JsonObject, now: number): JsonObject {
-  const entries = (value: unknown) => (isJsonObject(value) ? value : {});
-  const before = entries(capabilityConfig(card, "values_meta")?.["keys"]);
-  const after = entries(config["keys"]);
-  const sees = (key: string) => seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false);
-  const hidden = Object.keys(before).filter((key) => !sees(key));
-  // Any hidden key in the write is refused, even one equal to the stored entry: else a caller could guess the
-  // metadata of a key that it may not name and learn from the answer whether the guess was right.
-  for (const key of Object.keys(after))
-    if (!sees(key))
-      throw new OpFailure(
-        "refused",
-        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
-      );
-  if (hidden.length === 0) return config;
-  return { ...config, keys: { ...after, ...Object.fromEntries(hidden.map((key) => [key, before[key]!])) } };
+  const keys = config["keys"];
+  for (const key of isJsonObject(keys) ? Object.keys(keys) : [])
+    requireSeesKey(graph, caller, card, key, now);
+  return writeValuesMeta(capabilityConfig(card, "values_meta") ?? {}, config) as JsonObject;
 }
 
 /** The card of a configured zone stays: installed and attached zones both use `syncZoneCards`. */
@@ -3218,6 +3217,19 @@ function asksNoOne(
   return call.op === "cf-app.logs_live" ? refused({ reason: "no-live-logs" }) : null;
 }
 
+/**
+ * Whether the caller holds what they set up only with their passkey. Each run comes without one, so their verification
+ * goes into a request that the runs rest on, as the approvals of several people do (standing.ts).
+ */
+const restsOnPasskey = (sql: SqlStorage, { memberId }: Caller, { op, input }: PreparedCall, now: number) => {
+  const requirements = op.several?.runsLater?.(input, memberId) ?? [];
+  if (requirements.length === 0) return false;
+  const graph = loadGraph(sql);
+  const runs = (passkey: boolean) =>
+    evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict === "run";
+  return !runs(false) && runs(true);
+};
+
 /** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
 const passkeyRuns = (
   graph: Graph,
@@ -3401,6 +3413,8 @@ function decideCall(
     computer?: AskSpec["computer"];
     command?: Describing["command"];
     found?: Found | undefined;
+    /** The verification of the caller goes into a request, because something runs by itself on it (`restsOnPasskey`). */
+    keepsPasskey?: boolean;
   },
   paused: boolean,
   now: number,
@@ -3546,7 +3560,7 @@ function decideCall(
       ? askOwner(graph, call.requirements, now)
       : null;
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
-  const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
+  const verifies = !owner && !call.keepsPasskey && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
     (call.personPasskey === "asks" || call.asksPerson !== undefined) &&
     rule.verdict === "run" &&
@@ -4057,13 +4071,21 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
+  const keepsPasskey = restsOnPasskey(storage.sql, caller, call, now);
+  if (keepsPasskey) {
+    if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
+    if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
+    const { passkeyAt: _at, lately: _lately, ...rest } = caller;
+    caller = { ...rest, passkey: false };
+  }
   // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
   if (op.reachesPage && caller.view) throw refused({ reason: "view-asks-its-page", op: name });
   /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
   const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const rule = evaluateRule(loadGraph(storage.sql), asker, now);
-    const left = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+    const left =
+      rule.verdict === "refuse" && rule.reason === "missing" && (keepsPasskey || !rule.passkeyHelps);
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
     // Until this ran, a share that needs a verification counts as not there.
@@ -4253,6 +4275,7 @@ async function runPrepared(
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
   const { several: more } = call.op;
+  const keepsPasskey = restsOnPasskey(storage.sql, caller, call, now);
   const reached = (requirements: readonly Requirement[]) =>
     !!requirements.length &&
     requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&
@@ -4267,7 +4290,7 @@ async function runPrepared(
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: call.requirements }, now);
     // One approver reads the same page as several.
     return rule.verdict === "refuse"
-      ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
+      ? rule.reason === "missing" && (keepsPasskey || !rule.passkeyHelps) && reached(call.requirements)
       : rule.verdict === "ask" && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;
@@ -4511,6 +4534,7 @@ async function runPrepared(
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(keepsPasskey ? { keepsPasskey } : {}),
             ...(call.op.reachesPage ? { asksThere: () => void (asksAtPage = true) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
@@ -5213,7 +5237,7 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
       : share.who.flatMap((each) => ("memberId" in each ? [each.memberId] : []));
   const { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } = share;
   const grant = { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } as Omit<Wire, "id" | "who">;
-  if (!(targetKind === "card" ? graph.cards : graph.rooms).has(targetId as never)) return undefined;
+  if (!(targetKind === "card" ? graph.cards.has(targetId) : graph.rooms.has(targetId))) return undefined;
   const added = who
     .filter((id) => graph.members.has(id as MemberId))
     .map((id, at) => ({ ...grant, id: `new:${at}`, who: id }) as Wire);
@@ -7417,7 +7441,7 @@ export function commit(
   writer: Writer,
   /** A Member alone stands behind it with what they hold and no passkey. Only what `OWN_RULES` names has another rule. */
   by: MemberId | ChangedBy,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   undoes: number | null,
   undoBlocked: string | null = null,
@@ -7457,7 +7481,7 @@ function endAppsOfMovedLogins(sql: SqlStorage, writer: Writer, caller: MemberId,
     endRequestsOf(sql, entry.id);
     for (const app of appsOf(sql, entry.id as MemberId)) {
       const rows = new Writer(sql);
-      const done = (summary: string) => commit(sql, rows, caller, summary, now, null);
+      const done = (summary: ChangeSummary) => commit(sql, rows, caller, summary, now, null);
       deleteMemberRows(sql, rows, loadGraph(sql), app as MemberId, now, done);
     }
   }
@@ -7467,7 +7491,7 @@ function recordChange(
   sql: SqlStorage,
   writer: Writer,
   caller: MemberId,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   undoes: number | null,
   undoBlocked: string | null,
@@ -7777,7 +7801,7 @@ function writeMetadata(
   sql: SqlStorage,
   writer: Writer,
   call: Extract<LocalCall, { op: "card.set_data" | "card.set_tags" | "room.rename" }>,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
 ) {
   checkMetadata(sql, call);
   switch (call.op) {
@@ -7826,7 +7850,7 @@ function execute(
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
-  const done = (summary: string) => {
+  const done = (summary: ChangeSummary) => {
     if (!writer.patch.length) return NO_CHANGE;
     if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
     const gives = call.op === "wire.set" || call.op === "wire.share" ? call.op : givers;
@@ -8211,7 +8235,7 @@ function memberSet(
   graph: Graph,
   input: OpInput<"member.set">,
   now: number,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
   /** The caller may read that somebody has this address. */
   tellsTaken: boolean,
 ): OpOutput<"member.set"> {
@@ -8372,7 +8396,7 @@ export function deleteMemberRows(
   graph: Graph,
   memberId: MemberId,
   now: number,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
 ): OpOutput<"member.delete"> {
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);
