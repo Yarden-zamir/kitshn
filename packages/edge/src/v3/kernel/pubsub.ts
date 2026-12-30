@@ -471,6 +471,7 @@ export function waitsForMachine(
   isOnline: IsOnline,
   takesRuns: IsOnline,
   approved: ReadonlySet<string>,
+  updatesFirst: IsOnline = () => false,
 ): string | null {
   if (delivery.state !== "pending" || delivery.target !== "machine") return null;
   if (delivery.nextAt !== null && delivery.nextAt > now) return null;
@@ -486,8 +487,9 @@ export function waitsForMachine(
       ? "It waits because every machine is offline. It starts when one is back."
       : "It waits because its machine is offline. It starts when that machine is back.";
   }
-  return online.some(takesRuns)
-    ? null
+  if (online.some(takesRuns)) return null;
+  return online.some(updatesFirst)
+    ? "It waits until its machine has its update. That starts when the runs there end."
     : "It waits for an update: the version of kitshn on each online machine is too old. A machine updates itself.";
 }
 
@@ -1943,7 +1945,7 @@ export class EventEngine {
    * `concurrency` must have room. A subscriber that lost the event, or every
    * machine, makes the delivery dead. Each lease counts a new attempt, which is its fencing token. `place-edge` (the
    * Worker) claims the deliveries of `op` handlers this way, and no machine claims one. A machine that does not
-   * `takesRuns` waits for its update. The lease of a command writes its Job in the same transaction.
+   * `takesRuns` waits for its update or is about to get it. The lease of a command writes its Job in the same transaction.
    */
   claim(
     graph: Graph,

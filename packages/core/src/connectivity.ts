@@ -64,11 +64,15 @@ export interface UpdateWait {
   readonly since: number | null;
   /** All that is open. `open` holds what a daemon names one by one, so it can be shorter. */
   readonly count: number;
+  /** Only with `open`. false: all that is open ends by itself, so events start nothing here until the update is done. */
+  readonly takesRuns?: boolean;
   /** `what` and `who` are null for work that the viewer may not see. */
   readonly open: readonly {
     readonly jobId: string;
     readonly what: OpenWork | null;
     readonly who: string | null;
+    /** An event started this command. */
+    readonly run?: true;
     /** The app of a deploy, which "Update now" leaves alone. null: the viewer may not see it. */
     readonly stays?: string | null;
   }[];
@@ -124,11 +128,14 @@ const counted = (count: number, name: string) => `${count} ${name}${count === 1 
 /** `1 open terminal of Alex and 2 running commands`. Work that the viewer may not see only counts. */
 export function openText({ count, open }: Pick<UpdateWait, "count" | "open">): string {
   const seen = open.filter((each) => each.what !== null);
-  const groups = [...Map.groupBy(seen, ({ what, who }) => `${what} ${who}`).values()].map((group) => {
-    const { what, who } = group[0]!;
-    const [state, name] = WORK_WORDS[what!];
-    return `${counted(group.length, name).replace(" ", ` ${state} `)}${who === null ? "" : ` of ${who}`}`;
-  });
+  const groups = [...Map.groupBy(seen, ({ what, who, run }) => `${what} ${run} ${who}`).values()].map(
+    (group) => {
+      const { what, who, run } = group[0]!;
+      if (run) return `${counted(group.length, "run")}${who === null ? "" : ` of ${who}`}`;
+      const [state, name] = WORK_WORDS[what!];
+      return `${counted(group.length, name).replace(" ", ` ${state} `)}${who === null ? "" : ` of ${who}`}`;
+    },
+  );
   const hidden = count - seen.length;
   if (hidden <= 0) return andList(groups);
   if (groups.length > 0) return andList([...groups, `${hidden} more that you can't see`]);
@@ -150,7 +157,7 @@ export function staysText({ open }: Pick<UpdateWait, "open">): string {
 /** What "Update now" closes: `the terminal`, `2 commands`, `1 terminal and 1 command`. It closes only what has a name. */
 export function closesText({ count, open }: Pick<UpdateWait, "count" | "open">): string {
   if (open.length < count) return `${open.length} of the ${count} things that are open there`;
-  const names = open.flatMap(({ what }) => (what === null ? [] : [WORK_WORDS[what][1]]));
+  const names = open.flatMap(({ what, run }) => (what === null ? [] : [run ? "run" : WORK_WORDS[what][1]]));
   if (names.length < count)
     return count === 1 ? "what is open there" : `the ${count} things that are open there`;
   if (count === 1) return `the ${names[0]}`;
