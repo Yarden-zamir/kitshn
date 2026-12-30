@@ -195,6 +195,7 @@ const SKILL_GUIDES = [
   "places",
   "proxies",
   "remote",
+  "screens",
   "site-examples",
 ];
 
