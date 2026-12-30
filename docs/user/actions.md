@@ -204,7 +204,7 @@ The route sits below the public Access path `/join`: the token, not an Access lo
 kitshn op actions.schedules '{"cardId":"nas"}'
 ```
 
-Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:ended` (its [approvals](approval-details.md#actions-that-run-by-themselves) ended, which counts as no failure), `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
+Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:ended` (its [approvals](approval-details.md#actions-that-run-by-themselves) ended, which counts as no failure), `skipped:offline`, `skipped:running` or `skipped:unanswered` (the machine did not say whether the run before it started). A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
 
 On the map, a scheduled Action shows its cron, its next run, its last run, when it notifies, the method and host of an `http` call, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
 
@@ -225,13 +225,21 @@ Each person who controls the card gets a push on their devices when an Action th
 - **When:** a command rings at its first failure, also when its machine lost the run. An `http` Action rings when it becomes `failing`. A run that is skipped because the Member who defined the Action lost access, or that kitshn cannot start, counts as a failure too.
 - **How often:** once for each person, and once more after their quiet time if it still fails (6 hours unless they change it in **Settings → Notifications**). Then nothing until a run passed, or somebody changed the Action. Whoever chose **Each time** there hears of each failing run.
 - **Who could not hear the first failure** hears at the next one: whoever ended a mute, turned on notifications or got `control` since.
-- **A machine that never confirms a start:** kitshn does not know whether the run started, so it waits for the machine. The next runs are skipped as `skipped:running` meanwhile. After one or two days the run counts as lost.
+- **A run that its machine never confirmed:** see [below](#when-a-machine-does-not-confirm-a-start).
 - **Before anything fails,** the card says who hears. It also says when nobody would, because nobody who controls it has notifications on a device.
 - **For yourself:** press **Mute for me** on the card. To mute it for every card, ignore "Action failing" in Health, or mute Jobs in **Settings → Notifications**.
 - **For everybody:** set `notify: "never"` on the Action. The card and Health still show that it fails.
 - **Somebody else, or another way:** subscribe to `action.failed`.
 
 Whoever only sees the card gets no push. A failed Job still shows in their bell. A run that somebody starts by hand tells people as any other Job does.
+
+### When a machine does not confirm a start
+
+The connection to a machine can end while a run starts. When the machine is back, it says whether it got that run:
+
+- **It did not:** the run ends as `lost`, because it never ran. That is no failure of the Action, and the next run starts.
+- **It did:** the run goes on, and the machine reports its end.
+- **It cannot say,** because its kitshn is older: no other run starts beside one that may still run. After a minute the next runs say `skipped:unanswered`. They count as failures, so the card and Health show them and people hear of it. You can stop that Job, and the next run starts. It also starts after a change of the Action, or when the `timeoutMs` of the Action is over. Without any of these, the run counts as lost after one or two days.
 
 ### When the one who set it up is gone
 

@@ -97,8 +97,11 @@ import { Schema } from "effect";
  *
  * Minor 4.25 makes a release normal once all its files are there (`prerelease` of a run). An older daemon would leave a
  * pre-release without a word, so a run waits for a daemon that can do this too (`speaksEventJobs`).
+ *
+ * Minor 4.26 says which Jobs it knows (`jobs-known`), so a start that never arrived ends. An older daemon would close the
+ * connection at the question, so nobody asks it (`speaksKnownJobs`).
  */
-export const V3_PROTOCOL = "4.25.0";
+export const V3_PROTOCOL = "4.26.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -153,6 +156,9 @@ export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
 
 /** Whether a daemon runs a script that comes with its Job (4.24 or later). */
 export const speaksScripts = (protocol: string) => atLeast(protocol, 4, 24);
+
+/** Whether a daemon says which Jobs it knows (4.26 or later). */
+export const speaksKnownJobs = (protocol: string) => atLeast(protocol, 4, 26);
 
 /** Whether a daemon opens a port for one IP address until its approvals end (4.22 or later). */
 export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
@@ -872,6 +878,11 @@ export const WorkerMessage = Schema.Union([
     spec: JobSpec,
     wait: Schema.NullOr(Wait),
   }),
+  /**
+   * Protocol 4.26: which of these Jobs came to this machine. The daemon answers `result` with those that it knows. Any
+   * other one never started here, and never will, because its start went out on an earlier connection.
+   */
+  Schema.Struct({ type: Schema.Literal("jobs-known"), id: Text, jobIds: Schema.Array(JobId) }),
   /** `jobs.stop`: the daemon signals the process group of the Job and answers `result` `{}`. */
   Schema.Struct({
     type: Schema.Literal("job-stop"),

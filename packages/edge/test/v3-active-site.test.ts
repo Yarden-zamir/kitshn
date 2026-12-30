@@ -1211,9 +1211,9 @@ describe("an Active Site hook", () => {
       } as never,
     });
     const site = v3Env.SITE_DO!.getByName(cardId);
-    const { socket, messages } = await openLive(host, emails.ana);
+    let live = await openLive(host, emails.ana);
     const statusOf = (id: string) =>
-      messages
+      live.messages
         .filter((message) => message["type"] === "hook")
         .map((message) => message["delivery"] as { id: string; status: string })
         .filter((delivery) => delivery.id === id)
@@ -1299,6 +1299,8 @@ describe("an Active Site hook", () => {
       machine.addEventListener("message", (event) => {
         const message = JSON.parse(String(event.data)) as { type: string; challenge?: string };
         if (message.type === "challenge") resolve(String(message.challenge));
+        if (message.type === "accepted")
+          machine.send(JSON.stringify({ type: "status", version: "dev", os: "linux x64", plugins: [] }));
       }),
     );
     const signature = await signText(key, connectText("kit.example.com", "vps-1", await challenge));
@@ -1309,6 +1311,9 @@ describe("an Active Site hook", () => {
       flushed = Number((await listed(first))["nextRetryAt"]);
     }
     expect(flushed).toBeLessThan(Date.now() + 10_000);
+    // The first report of a machine changes the map, and that ends each open page.
+    live.socket.close();
+    live = await openLive(host, emails.ana);
     // FLUSH_DELAY_MS lets the tunnel come up; the test does not wait it out.
     await dueNow(first);
     await runAlarm(site);
@@ -1370,7 +1375,7 @@ describe("an Active Site hook", () => {
     expect(queries[0]).not.toContain("*");
     expect(queries[0]).not.toContain("payload_json");
     machine.close();
-    socket.close();
+    live.socket.close();
   });
 
   it("keeps explicit receiver confirmation after the delivery log rotates", async () => {

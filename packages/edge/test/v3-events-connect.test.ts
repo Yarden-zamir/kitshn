@@ -349,7 +349,10 @@ describe("a machine that falls silent with its connection open", () => {
     expect(calls.runs).not.toHaveBeenCalled();
     expect(calls.left).not.toHaveBeenCalled();
     const again = await box.daemon(V3_PROTOCOL);
-    expect(calls.came.mock.calls.at(-1)).toEqual([box.id, true]);
+    // It counts once it reported itself.
+    expect(calls.came).toHaveBeenCalledTimes(1);
+    status(again);
+    await expect.poll(() => calls.came.mock.calls.at(-1)).toEqual([box.id, true]);
     expect(calls.runs).toHaveBeenCalled();
     for (const { socket } of [daemon, again]) socket.close(1000);
   });

@@ -177,6 +177,8 @@ export interface ExecPort {
     wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
   ): Promise<unknown>;
   stop(jobId: JobId, signal: SignalName): Promise<void>;
+  /** `jobs-known`: those of these Jobs that came to this machine. */
+  known(jobIds: readonly JobId[]): JobId[];
   output(jobId: JobId, from: { readonly out: number; readonly err: number }, maxBytes: number): JobOutput;
   closeSessions(jobIds: readonly JobId[] | null, reason: string): void;
   /** kitshn accepted a connection: the ends of Jobs that it has not heard go out now. */
@@ -704,6 +706,8 @@ export class Connection {
         return void this.#respond(message.id, () =>
           this.#exec().start(message.jobId, message.spec, message.wait),
         );
+      case "jobs-known":
+        return void this.#respond(message.id, async () => this.#exec().known(message.jobIds));
       case "job-stop":
         return void this.#respond(message.id, async () => {
           await this.#exec().stop(message.jobId, message.signal);

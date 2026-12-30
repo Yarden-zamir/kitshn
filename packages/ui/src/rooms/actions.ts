@@ -240,7 +240,8 @@ export type ScheduleOutcome =
   | "skipped:unauthorized"
   | "skipped:ended"
   | "skipped:offline"
-  | "skipped:running";
+  | "skipped:running"
+  | "skipped:unanswered";
 
 /**
  * One row of `actions.schedules`: an Action of the card that starts on its own (a cron, a trigger or both), its next
@@ -370,6 +371,7 @@ const OUTCOME_TEXT: Readonly<Record<ScheduleOutcome, string>> = {
   "skipped:ended": "skipped, its approvals ended",
   "skipped:offline": "skipped, the machine was offline",
   "skipped:running": "skipped, previous run still active",
+  "skipped:unanswered": "skipped, the machine did not say whether the previous run started",
 };
 
 /** The last scheduled run of an Action in words, such as `started` or `skipped, the machine was offline`. */

@@ -15,6 +15,7 @@ import {
   jobExecution,
   capabilityConfig,
   canonicalJson,
+  withoutStamps,
   isPlaceCard,
   workloadDriver,
   WAIT_OUTPUT_MAX_BYTES,
@@ -89,6 +90,7 @@ import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { Found } from "../plugins/contract.ts";
 import { RequirementSchema, requirementsText, type AskSpec } from "./asks.ts";
+import { digest } from "../identity/session.ts";
 import { computerOf, connectedAgain } from "./same-computer.ts";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
@@ -369,6 +371,45 @@ export function requestJobStop(sql: SqlStorage, jobId: string): boolean {
     return false;
   store.putJob(sql, { ...job, progress: { ...(isRecord(job.progress) ? job.progress : {}), stopped: true } });
   return true;
+}
+
+/** A start that has no answer after this time gets none by itself: the machine starts a program within 15 seconds. */
+export const START_SETTLED_MS = 60_000;
+/** Whether the start of a Job has no answer, so nobody knows whether it runs. */
+export const isUnanswered = (job: store.Job, now: number) =>
+  job.state === "queued" && now - job.createdAt > START_SETTLED_MS;
+
+/**
+ * Ends a Job that never told whether it started. `why` says what kitshn knows. It counts as no failure of its Action,
+ * whose next run says more.
+ */
+export function endUnheard(sql: SqlStorage, jobId: string, why: string, now: number): store.Job | null {
+  const job = store.getJob(sql, jobId);
+  if (job?.state !== "queued") return null;
+  const progress = { ...(isRecord(job.progress) ? job.progress : {}), health: true };
+  const summary = `${job.summary === null ? "" : `${job.summary}: `}${why}`.slice(0, 2000);
+  const ended: store.Job = {
+    ...job,
+    state: isStopping(job) ? "canceled" : "lost",
+    endedAt: now,
+    progress,
+    summary,
+  };
+  store.putJob(sql, ended);
+  waitingForExit.get(sql)?.get(job.id)?.();
+  return ended;
+}
+export const NEVER_CAME = "The machine never got it, so it did not run.";
+
+/** Ends a Job that its machine does not run, as the machine answered to its stop. Null: it said something else. */
+export function endUnknown(sql: SqlStorage, jobId: string, error: unknown, now: number): store.Job | null {
+  if (!(error instanceof Error) || !error.message.includes(noSuchJob(jobId))) return null;
+  const job = store.getJob(sql, jobId);
+  if (job?.state === "running") return endJob(sql, jobId, "lost", now);
+  // It can still be about to start.
+  return job !== null && isUnanswered(job, now)
+    ? endUnheard(sql, jobId, "The machine does not run it, and never said that it started.", now)
+    : null;
 }
 
 /** The stops that wait for the answer of a machine. A restart of kitshn ends those calls too. */
@@ -1251,11 +1292,10 @@ function planOf(
             } catch (error) {
               // The machine also learns it at its next heartbeat.
               if (run !== null) return {};
-              // Its end was never reported, and the machine does not know it any more.
-              const gone = error instanceof Error && error.message.includes(noSuchJob(jobId));
-              if (gone && store.getJob(sql, jobId)?.state === "running") {
-                const ended = endJob(sql, jobId, "lost", Date.now());
-                if (ended !== null) publish([jobEvent(ended)]);
+              // Its start or its end was never reported, and the machine does not know it.
+              const ended = endUnknown(sql, jobId, error, Date.now());
+              if (ended !== null) {
+                publish([jobEvent(ended)]);
                 return {};
               }
               if (first && !(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
@@ -1640,6 +1680,7 @@ export async function startScheduledAction(input: {
     bound: null,
     summary: `${input.origin === "schedule" ? "scheduled" : input.origin}: ${action.title}`,
     actionName: input.name,
+    definition: definitionOf(action),
     now: input.now,
     runtime: input.runtime,
     publish: input.publish,
@@ -1667,6 +1708,8 @@ const newJob = (input: {
   readonly notify: ActionNotify;
   /** The Action of an `action` Job: its end writes the health of the Action (`recordHealth`). */
   readonly actionName?: string;
+  /** A hash of that Action (`definitionOf`), for a run that nobody asked for. */
+  readonly definition?: string;
   readonly now: number;
 }): store.Job => ({
   id: crypto.randomUUID(),
@@ -1680,11 +1723,15 @@ const newJob = (input: {
     requirements: input.requirements as unknown as store.Json,
     ...(input.notify === "on-fail" ? { notify: "on-fail" } : {}),
     ...(input.actionName === undefined ? {} : { action: input.actionName }),
+    ...(input.definition === undefined ? {} : { definition: input.definition }),
   },
   summary: input.summary,
   createdAt: input.now,
   notify: input.notify === "always",
 });
+
+/** A hash of an Action as somebody wrote it, without what kitshn stamped on it. */
+export const definitionOf = (action: RecipeAction) => digest(canonicalJson(withoutStamps(action)));
 
 /** What the answer of a run with `notify` says: whether the push at its end reaches a device as things are now. */
 const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | undefined) =>
@@ -1794,6 +1841,7 @@ interface LaunchInput {
   readonly command?: Plan["command"] | undefined;
   /** The Action of an `action` Job. */
   readonly actionName?: string;
+  readonly definition?: string;
   readonly now: number;
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
@@ -1895,6 +1943,7 @@ function launchPlan(input: LaunchInput): Plan {
     summary: input.summary,
     notify,
     ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
+    ...(input.definition === undefined ? {} : { definition: input.definition }),
     now,
   });
   const jobId = job.id as JobId;
