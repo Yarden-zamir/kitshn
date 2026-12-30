@@ -215,6 +215,7 @@ import { SiteGoBacks, lastChange, noEarlierTimes, timeout, type GoBackRecord } f
 import {
   claimSitePurge,
   deletedSites,
+  sitesToPurge,
   dueMovedCopies,
   forgetMovedCopy,
   forgetPurgedSite,
@@ -8289,7 +8290,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         () => forgetMovedCopy(sql, cardId),
         (error: unknown) => console.error(`v3 old copy of ${cardId} not purged; it runs again`, error),
       );
-    for (const { cardId } of deletedSites(sql)) {
+    for (const { cardId } of sitesToPurge(sql, now)) {
       if (this.releaseBucket() && pagesPending(sql, cardId, now)) continue;
       if (!claimSitePurge(sql, cardId, now)) continue;
       try {

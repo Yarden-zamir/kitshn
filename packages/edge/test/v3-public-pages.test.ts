@@ -13,6 +13,8 @@ import { cardPrefix } from "../src/v3/plugins/files.ts";
 import { dropKey } from "../src/v3/plugins/drops.ts";
 import { siteFilePrefix } from "../src/v3/kernel/site-file.ts";
 import { revisionPrefix, pruneAt } from "../src/v3/kernel/release-store.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
+import { DELETED_SITES_KIND, SITE_RETENTION_MS, canRestoreSite } from "../src/v3/kernel/site-retention.ts";
 import { seedOwners } from "../src/v3/kernel/owners.ts";
 import { PageWriter, pagesPending, pageStatus, nextPage } from "../src/v3/kernel/public-pages.ts";
 import { pageKey, PUBLIC_ROOT, type Publication } from "../src/v3/public-page.ts";
@@ -551,4 +553,44 @@ it("allows kernel reads while the startup writer waits for R2", async () => {
     get.mockRestore();
     release.resolve();
   }
+});
+
+it("asks the public pages only for a deleted Site whose Undo window ended, and never purges one that a page names", async () => {
+  await runInDurableObject(stub(), async (instance, { storage }) => {
+    const { sql } = storage;
+    const now = Date.now();
+    store.putMeta(sql, "pages_known", "1");
+    store.deleteMeta(sql, "pages_dirty");
+    const page = (at: number, cardId: string, state: string) =>
+      sql.exec(
+        "INSERT OR REPLACE INTO public_pages(host,card,id,until_ms,state) VALUES(?,?,'x',?,?)",
+        `h${at}.example.com`,
+        cardId,
+        now + 30 * DAY,
+        state,
+      );
+    for (let i = 0; i < 60; i++) page(i, `app${i}`, "live");
+    const deleted = (cardId: string, deletedAt: number) =>
+      store.putPluginKv(
+        sql,
+        DELETED_SITES_KIND,
+        cardId,
+        new TextEncoder().encode(JSON.stringify({ deletedAt, hadLive: false })).buffer,
+      );
+    for (let i = 0; i < 15; i++) deleted(`gone${i}`, now);
+    const meter = trackSql(sql);
+    Object.defineProperty(storage, "sql", { value: meter.sql, configurable: true });
+    expect(await instance.purgeDeletedSites(now + DAY)).toEqual([]);
+    Object.defineProperty(storage, "sql", { value: sql, configurable: true });
+    // It was 900 more: each of the 15 read all 60 pages.
+    expect(meter.cost().rowsRead).toBeLessThan(40);
+
+    deleted("old", now - SITE_RETENTION_MS);
+    page(60, "old", "closing");
+    expect(await instance.purgeDeletedSites(now)).toEqual([]);
+    // Nothing began, so Undo still brings it back.
+    expect(canRestoreSite(sql, "old")).toBe(true);
+    page(60, "old", "closed");
+    expect(await instance.purgeDeletedSites(now)).toEqual(["old"]);
+  });
 });
