@@ -1,12 +1,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { dropKey } from "../src/v3/kernel/drops.ts";
 import { beforeEach, describe, expect, it } from "vitest";
-import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
-import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
-import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { putCard, putMember } from "../src/v3/db/store.ts";
+import { fingerprintOf, newMachineKey } from "@kitshn/core/machine";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -19,54 +16,8 @@ const HOST = "kit.example.com";
 
 beforeEach(() => stubAccessCerts());
 
-type OpBody = {
-  ok: boolean;
-  data?: Record<string, unknown>;
-  askId?: string;
-  error?: { code: string; message: string };
-};
-
 const dev = (path: string, init: RequestInit = {}) =>
   worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV);
-
-async function op(name: string, input: unknown): Promise<OpBody> {
-  const response = await dev(`/op/${name}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  return (await response.json()) as OpBody;
-}
-
-async function made(name: string, input: unknown, field: string): Promise<string> {
-  const answer = await op(name, input);
-  expect(answer.ok, JSON.stringify(answer)).toBe(true);
-  return String(answer.data?.[field]);
-}
-
-const person = (email: string) =>
-  made(
-    "member.set",
-    { memberId: null, name: email.split("@")[0], kind: "leaf", verifier: "person", externalId: email },
-    "memberId",
-  );
-
-const wire = (cardId: string, who: string, ops: string[] | null = null) =>
-  made(
-    "wire.set",
-    {
-      wireId: null,
-      targetKind: "card",
-      targetId: cardId,
-      who,
-      level: "use",
-      ops,
-      needsPasskey: false,
-      asks: null,
-      endsAt: null,
-    },
-    "wireId",
-  );
 
 const kernel = () => v3Env.KITSHN.getByName("kitshn");
 const inDb = <R>(body: (sql: SqlStorage) => R) =>

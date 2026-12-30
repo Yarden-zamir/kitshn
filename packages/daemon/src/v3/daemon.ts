@@ -1478,7 +1478,7 @@ export async function startMachine(
   if (ownsTunnel) {
     void dropPin(config.os, paths, ownUid(), bunRunner, log);
     void import("kitshn/v3").then(({ configDir }) =>
-      deleteVaultCopies(join(configDir(process.env), "vault-cache"), bunRunner.run, log),
+      deleteVaultCopies(join(configDir(process.env), "vault-cache"), bunRunner, log),
     );
   }
   let stopAll = async () => {};

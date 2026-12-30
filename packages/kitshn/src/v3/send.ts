@@ -24,7 +24,7 @@ import {
 } from "../beam.ts";
 import { storageText } from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
-import { EXIT, callData, dataOf, isRecord, safeText, usage, type CliIo } from "./common.ts";
+import { EXIT, dataOf, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { grantOf, machineOf, openSession, sessionRoute, stderrOf, type Remote } from "./remote.ts";
 import { pumpJob, sessionKey } from "./session.ts";
 

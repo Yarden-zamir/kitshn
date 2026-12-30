@@ -267,7 +267,7 @@ it.each([
     line,
     kind: line.includes("--secrets")
       ? ("store" as const)
-      : /place$/.test(line)
+      : line.endsWith("place")
         ? ("machine" as const)
         : ("card" as const),
   })),

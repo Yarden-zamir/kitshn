@@ -6,13 +6,10 @@ import {
   utimesSync,
   readdirSync,
   readFileSync,
-  closeSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   rmSync,
   writeFileSync,
-  ftruncateSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

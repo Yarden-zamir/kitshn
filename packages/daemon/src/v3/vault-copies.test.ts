@@ -17,9 +17,11 @@ function copies() {
   const clean = (platform: NodeJS.Platform) =>
     deleteVaultCopies(
       folder,
-      async (argv) => {
-        commands.push(argv.join(" "));
-        return { code: 0, stdout: "", stderr: "", ...answer.ran };
+      {
+        async run(argv) {
+          commands.push(argv.join(" "));
+          return { code: 0, stdout: "", stderr: "", ...answer.ran };
+        },
       },
       () => {},
       platform,

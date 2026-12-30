@@ -1,7 +1,5 @@
 import { identityClient } from "./identity.ts";
-import { withApprovals } from "./approval.ts";
 import { opClient } from "./client.ts";
-import type { Remote } from "./remote.ts";
 import { describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "./cli.ts";
 import type { LoginTokens } from "./login.ts";

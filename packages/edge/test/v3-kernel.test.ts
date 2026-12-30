@@ -7810,7 +7810,7 @@ describe("deploy previews and OIDC isolation", () => {
     const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
     expect((await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null })).body).toEqual({
       ok: true,
-      data: { values: { TOKEN: "pr-value" }, secretKeys: ["TOKEN"], offlineCacheTtlMs: null },
+      data: { values: { TOKEN: "pr-value" }, secretKeys: ["TOKEN"] },
     });
     // The read gives no control: a pull request run still controls only its own preview card,
     // and cannot bind a vault secret via proxy.configure either.

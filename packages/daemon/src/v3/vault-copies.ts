@@ -21,7 +21,7 @@ const forget = (platform: NodeJS.Platform, account: string): Argv | null =>
  */
 export async function deleteVaultCopies(
   folder: string,
-  run: Runner["run"],
+  runner: Pick<Runner, "run">,
   log: (text: string) => void,
   platform = process.platform,
 ): Promise<void> {
@@ -36,7 +36,7 @@ export async function deleteVaultCopies(
         continue;
       }
       writeFileSync(file, "");
-      const { code, stderr } = await run(argv, { timeoutMs: TIMEOUT_MS });
+      const { code, stderr } = await runner.run(argv, { timeoutMs: TIMEOUT_MS });
       // `security` exits with 44 when it holds no such entry.
       if (code === 0 || code === 44) rmSync(file, { force: true });
       else log(`the key of an old vault copy is still in the keychain: ${stderr.trim() || `exit ${code}`}`);

@@ -114,7 +114,6 @@ import {
   type EventOpOutput,
   type OpOutput,
   eventOps,
-  principalOf,
   proxySetupProblem,
   secretReadOp,
   type AskId,
@@ -2887,7 +2886,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** The R2 bucket of offline drops (`files.drop_offline`). null: no files plugin, so no drop to delete. */
+  /** The R2 bucket of the files that still wait for a machine (drops.ts). null: no files plugin, so no drop to delete. */
   protected dropBucket(): Pick<Bucket, "delete"> | null {
     return null;
   }
