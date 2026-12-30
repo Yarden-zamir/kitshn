@@ -1,19 +1,25 @@
-import { mkdirSync, symlinkSync, utimesSync } from "node:fs";
+import type { BuildCache, BuildCacheReport } from "@kitshn/core/client";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { cacheCleaner } from "./build-cache.ts";
+import { BuildCacheKeeper } from "./build-cache.ts";
 import type { Ran, Runner } from "./run.ts";
 import { tempFolder } from "./testkit.ts";
 
-const PRUNE = "docker builder prune --force --filter until=168h";
+const prune = (gb: number) =>
+  `docker buildx prune --builder rootless --force --max-used-space ${gb}000000000`;
 
-/** A machine whose `docker info` answers this, with a stand-in for the command. */
-function machine(answer: {
-  options?: string[] | null;
-  root?: (home: string) => string;
-  info?: Partial<Ran>;
-  prune?: Partial<Ran>;
-}) {
+/** A machine whose Docker answers this, with a stand-in for the command. */
+function machine(
+  answer: {
+    options?: string[] | null;
+    root?: (home: string) => string;
+    info?: Partial<Ran>;
+    help?: Partial<Ran>;
+    context?: Partial<Ran>;
+    prune?: () => Partial<Ran> | Promise<Partial<Ran>>;
+  } = {},
+) {
   const home = join(tempFolder(), "home", "kitshn");
   const own = join(home, ".local/share/docker");
   mkdirSync(own, { recursive: true });
@@ -21,77 +27,200 @@ function machine(answer: {
   mkdirSync(data);
   const commands: string[] = [];
   const logs: string[] = [];
+  const told: (BuildCacheReport | null)[] = [];
   const run: Runner["run"] = async (argv) => {
-    commands.push(argv.join(" "));
+    const command = argv.join(" ");
     const ok = { code: 0, stdout: "", stderr: "" };
-    if (argv[1] === "builder") return { ...ok, stdout: "ID\nabc\nTotal:\t26.4GB\n", ...answer.prune };
+    if (command.endsWith("--help"))
+      return { ...ok, stdout: "      --max-used-space bytes   Maximum", ...answer.help };
+    if (argv[1] === "context") return { ...ok, stdout: "rootless\n", ...answer.context };
     const { options = ["name=seccomp,profile=builtin", "name=rootless"], root = (): string => own } = answer;
     return { ...ok, stdout: JSON.stringify({ options, root: root(home) }), ...answer.info };
   };
-  const runner = { run } as Runner;
-  const cleaner = (as = home) => cacheCleaner({ data, runner, log: (line) => logs.push(line) }, as);
-  return {
-    home,
-    data,
-    cleaner,
-    logs,
-    prunes: () => commands.filter((command) => command === PRUNE).length,
-    commands,
+  const stream: Runner["stream"] = async (argv, onChunk, signal) => {
+    commands.push(argv.join(" "));
+    const stopped = new Promise<Partial<Ran>>((done) =>
+      signal.addEventListener("abort", () => done({ code: null, stdout: "" })),
+    );
+    const ran = { code: 0, stdout: "ID\nabc\nTotal:\t14.25GB\n", stderr: "" };
+    Object.assign(ran, await Promise.race([Promise.resolve(answer.prune?.() ?? {}), stopped]));
+    for (const output of ["stdout", "stderr"] as const)
+      await onChunk(new TextEncoder().encode(ran[output]), output);
+    return ran.code;
   };
+  const keeper = (set?: BuildCache | null | (() => BuildCache | null), as = home) => {
+    const made: BuildCacheKeeper = new BuildCacheKeeper({
+      data,
+      runner: { run, stream },
+      log: (line) => logs.push(line),
+      set: () => (typeof set === "function" ? set() : set),
+      onChanged: () => told.push(made.report()),
+      home: as,
+    });
+    return made;
+  };
+  return { home, data, keeper, logs, commands, told };
 }
+const shared = { options: ["name=seccomp"], root: () => "/var/lib/docker" };
 
-describe("old build cache", () => {
-  it("goes on a rootless Docker in the home of the daemon's user, and the log says how much", async () => {
-    const box = machine({});
-    await box.cleaner()();
-    expect(box.commands.at(-1)).toBe(PRUNE);
-    expect(box.logs).toEqual(["old build cache: Total:\t26.4GB"]);
+describe("the build cache of a machine", () => {
+  it("keeps 10 GB on a Docker of kitshn alone, and says when and how much went, also after a restart", async () => {
+    const box = machine();
+    const keeper = box.keeper(null);
+    expect(keeper.report()).toBeNull();
+    await keeper.look();
+    expect(box.told).toEqual([{ docker: "own" }]);
+    await keeper.clean();
+    expect(box.commands).toEqual([prune(10)]);
+    const report = { docker: "own", last: { at: expect.any(Number), freed: 14_250_000_000 } };
+    expect(box.told.at(-1)).toEqual(report);
+    expect(box.logs).toEqual(["build cache: 14.3 GB removed, at most 10 GB stay"]);
+    const again = box.keeper(null);
+    await again.look();
+    expect(again.report()).toEqual(keeper.report());
   });
 
   it.each<[string, Parameters<typeof machine>[0]]>([
-    [
-      "Docker Desktop, or one of the whole computer",
-      { options: ["name=seccomp"], root: () => "/var/lib/docker" },
-    ],
+    ["Docker Desktop, or one of the whole computer", shared],
     ["one of the whole computer with its data in this home", { options: ["name=seccomp"] }],
     ["one without security options", { options: null }],
     ["a rootless one of another user", { root: () => "/usr" }],
     ["a rootless one on another computer", { root: () => "/home/nobody-here/.local/share/docker" }],
-    ["no Docker", { info: { code: 1, stderr: "Cannot connect to the Docker daemon" } }],
     ["an answer that is no JSON", { info: { stdout: "WARNING" } }],
-  ])("stays on %s", async (_what, answer) => {
+  ])("starts as off on %s, until somebody sets a size", async (_what, answer) => {
     const box = machine(answer);
-    await box.cleaner()();
-    expect(box.prunes()).toBe(0);
+    const keeper = box.keeper(null);
+    await keeper.clean();
+    expect(box.commands).toEqual([]);
+    expect(keeper.report()).toEqual({ docker: "shared" });
+    await box.keeper(25).clean();
+    expect(box.commands).toEqual([prune(25)]);
+  });
+
+  it.each<[string, BuildCache | null | undefined, Parameters<typeof machine>[0], BuildCacheReport]>([
+    ["the card says off", "off", {}, { docker: "own" }],
+    ["kitshn did not say anything yet", undefined, {}, { docker: "own" }],
+    ["no Docker answers", 10, { info: { code: 1 } }, { docker: "none" }],
+    [
+      "Docker has no option for a size",
+      10,
+      { help: { stdout: "      --keep-storage bytes" } },
+      { docker: "own", old: true },
+    ],
+  ])("removes nothing while %s", async (_what, set, answer, report) => {
+    const box = machine(answer);
+    const keeper = box.keeper(set);
+    await keeper.clean();
+    expect(box.commands).toEqual([]);
+    expect(keeper.report()).toEqual(report);
   });
 
   it("follows a link to the home, and takes no folder that only starts with its name", async () => {
-    const box = machine({});
+    const box = machine();
     const link = join(tempFolder(), "link");
     symlinkSync(box.home, link);
-    await box.cleaner(link)();
-    expect(box.prunes()).toBe(1);
+    const linked = box.keeper(null, link);
+    await linked.look();
+    expect(linked.report()).toEqual({ docker: "own" });
     const beside = machine({
       root: (home: string): string => {
         mkdirSync(`${home}-2/docker`, { recursive: true });
         return `${home}-2/docker`;
       },
-    });
-    await beside.cleaner()();
-    expect(beside.prunes()).toBe(0);
+    }).keeper(null);
+    await beside.look();
+    expect(beside.report()).toEqual({ docker: "shared" });
   });
 
-  it("goes at most once a day, also after a restart and after a failure", async () => {
-    const box = machine({ prune: { code: 1, stderr: "no space left on device" } });
-    // Two builds end at the same moment, and then the daemon starts again.
-    const clean = box.cleaner();
-    await Promise.all([clean(), clean()]);
-    await box.cleaner()();
-    expect(box.prunes()).toBe(1);
-    expect(box.logs).toEqual(["old build cache stays: no space left on device"]);
-    const yesterday = new Date(Date.now() - 25 * 60 * 60_000);
-    utimesSync(join(box.data, "build-cache-cleaned"), yesterday, yesterday);
-    await box.cleaner()();
-    expect(box.prunes()).toBe(2);
+  it("says that a clean-up failed, and why only in the log", async () => {
+    const box = machine({ prune: () => ({ code: 1, stdout: "", stderr: "no space left on device" }) });
+    const keeper = box.keeper(5);
+    await keeper.clean();
+    expect(keeper.report()).toEqual({ docker: "own", last: { at: expect.any(Number), freed: null } });
+    expect(box.logs).toEqual(["the clean-up of the build cache failed: no space left on device"]);
+  });
+
+  it("says that Docker is too old when BuildKit refuses the size, and tries again after the next build", async () => {
+    const refused = {
+      code: 1,
+      stderr: "ERROR: buildkit v0.17.0+ is required for max-used-space and min-free-space filters",
+    };
+    const answers = [refused, {}];
+    const box = machine({ prune: () => answers.shift()! });
+    const keeper = box.keeper(5);
+    await keeper.clean();
+    expect(keeper.report()).toEqual({ docker: "own", old: true });
+    await keeper.look();
+    expect(keeper.report()).toEqual({ docker: "own", old: true });
+    await keeper.clean();
+    expect(keeper.report()).toEqual({
+      docker: "own",
+      last: { at: expect.any(Number), freed: 14_250_000_000 },
+    });
+  });
+
+  it("keeps the last answer of a Docker that is slow now", async () => {
+    const answer: Parameters<typeof machine>[0] = {};
+    const box = machine(answer);
+    const keeper = box.keeper(5);
+    const slow = { code: null, stdout: "", timedOut: true } as const;
+    Object.assign(answer, { info: slow, help: slow, context: slow });
+    await keeper.clean();
+    expect(keeper.report()).toBeNull();
+    Object.assign(answer, { info: undefined, help: undefined, context: undefined });
+    await keeper.look();
+    Object.assign(answer, { info: slow, help: slow, context: slow });
+    await keeper.clean();
+    expect(keeper.report()).toMatchObject({ docker: "own", last: { freed: 14_250_000_000 } });
+    expect(keeper.report()).not.toHaveProperty("old");
+    expect(box.commands).toEqual([prune(5)]);
+  });
+
+  it.each(["{}", "[]", "{", '{"at":-1,"freed":5}', '{"at":5,"freed":-1}', '{"at":5,"freed":"5"}', "7"])(
+    "names no clean-up when its file says %s",
+    async (text) => {
+      const box = machine();
+      writeFileSync(join(box.data, "build-cache.json"), text);
+      const keeper = box.keeper(null);
+      await keeper.look();
+      expect(keeper.report()).toEqual({ docker: "own" });
+    },
+  );
+
+  it.each<[BuildCache, number[]]>([
+    ["off", [5]],
+    [50, [5, 50]],
+    [5, [5]],
+  ])("stops a clean-up for 5 GB when the card says %s, and starts again for a size", async (next, sizes) => {
+    let set: BuildCache = 5;
+    let end = () => {};
+    const first = new Promise<void>((done) => (end = done));
+    const box = machine({ prune: () => first.then(() => ({})) });
+    const keeper = box.keeper(() => set);
+    const cleaned = keeper.clean();
+    while (box.commands.length === 0) await new Promise((done) => setTimeout(done, 1));
+    set = next;
+    keeper.settingChanged();
+    if (next !== "off") end();
+    await cleaned;
+    expect(box.commands).toEqual(sizes.map(prune));
+    expect(box.logs.some((line) => line.includes("stopped, because the setting changed"))).toBe(next !== 5);
+    expect(keeper.report()).toHaveProperty("docker", "own");
+    expect(keeper.report()?.last === undefined).toBe(next === "off");
+  });
+
+  it("runs once at a time, and once more for all builds that end meanwhile", async () => {
+    let end = () => {};
+    const first = new Promise<void>((done) => (end = done));
+    const box = machine({ prune: () => first.then(() => ({})) });
+    const keeper = box.keeper(5);
+    const cleaned = keeper.clean();
+    while (box.commands.length === 0) await new Promise((done) => setTimeout(done, 1));
+    const more = [keeper.clean(), keeper.clean()];
+    end();
+    await Promise.all([cleaned, ...more]);
+    expect(box.commands).toHaveLength(2);
+    await keeper.clean();
+    expect(box.commands).toHaveLength(3);
   });
 });

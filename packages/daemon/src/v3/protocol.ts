@@ -16,7 +16,9 @@ import {
   ISSUE_KIND_PATTERN,
   ISSUE_SEVERITIES,
   LEVELS,
+  BUILD_CACHE_GB,
   LOCAL_NETWORK_MODES,
+  MACHINE_DOCKERS,
   PLACE_MESH_MODES,
   RELEASE_TAG,
   STANDARD_VERIFIERS,
@@ -100,8 +102,11 @@ import { Schema } from "effect";
  *
  * Minor 4.26 renews an identity projection with `policy-lease`, as it does any other policy. An older daemon refuses that
  * and asks for the whole policy, so it gets the whole one each time (`speaksProjectionLease`).
+ *
+ * Minor 4.27 says which Jobs it knows (`jobs-known`), so a start that never arrived ends. An older daemon would close the
+ * connection at the question, so nobody asks it (`speaksKnownJobs`).
  */
-export const V3_PROTOCOL = "4.26.0";
+export const V3_PROTOCOL = "4.27.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -159,6 +164,9 @@ export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
 
 /** Whether a daemon runs a script that comes with its Job (4.24 or later). */
 export const speaksScripts = (protocol: string) => atLeast(protocol, 4, 24);
+
+/** Whether a daemon says which Jobs it knows (4.27 or later). */
+export const speaksKnownJobs = (protocol: string) => atLeast(protocol, 4, 27);
 
 /** Whether a daemon opens a port for one IP address until its approvals end (4.22 or later). */
 export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
@@ -782,6 +790,14 @@ const LocalDoorAt = Schema.Struct({
 });
 export type LocalDoorAt = typeof LocalDoorAt.Type;
 
+const Whole = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** How many GB of build cache the machine keeps (`place.set_build_cache`). `default`: nobody set it. */
+const BuildCacheSetting = Schema.Union([
+  Schema.Literals(["off", "default"]),
+  Schema.Int.check(Schema.isBetween({ minimum: BUILD_CACHE_GB.min, maximum: BUILD_CACHE_GB.max })),
+]);
+
 /** Messages from the Worker to the daemon. */
 const PolicyView = Schema.Struct({
   tables: Schema.Array(CardGrants),
@@ -790,6 +806,7 @@ const PolicyView = Schema.Struct({
   revoked: Schema.NullOr(Schema.Array(JobId)),
   mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
   localNetwork: Schema.optionalKey(Schema.Literals(LOCAL_NETWORK_MODES)),
+  buildCache: Schema.optionalKey(BuildCacheSetting),
 });
 export type PolicyView = typeof PolicyView.Type;
 
@@ -804,6 +821,7 @@ const Policy = Schema.Struct({
   revoked: Schema.NullOr(Schema.Array(JobId)),
   mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
   localNetwork: Schema.optionalKey(Schema.Literals(LOCAL_NETWORK_MODES)),
+  buildCache: Schema.optionalKey(BuildCacheSetting),
   transitions: Schema.Array(Schema.Struct({ at: Schema.Int, value: PolicyView })),
 });
 export type Policy = typeof Policy.Type;
@@ -878,6 +896,11 @@ export const WorkerMessage = Schema.Union([
     spec: JobSpec,
     wait: Schema.NullOr(Wait),
   }),
+  /**
+   * Protocol 4.27: which of these Jobs came to this machine. The daemon answers `result` with those that it knows. Any
+   * other one never started here, and never will, because its start went out on an earlier connection.
+   */
+  Schema.Struct({ type: Schema.Literal("jobs-known"), id: Text, jobIds: Schema.Array(JobId) }),
   /** `jobs.stop`: the daemon signals the process group of the Job and answers `result` `{}`. */
   Schema.Struct({
     type: Schema.Literal("job-stop"),
@@ -1181,6 +1204,14 @@ export const DaemonV3Message = Schema.Union([
     uidCheck: Schema.optionalKey(Schema.Literals(UID_CHECK_MODES)),
     /** Whether this daemon enforces the Compose containment guard (`K-818`). */
     composeGuard: Schema.optionalKey(Schema.Boolean),
+    /** The build cache of its Docker (build-cache.ts). */
+    buildCache: Schema.optionalKey(
+      Schema.Struct({
+        docker: Schema.Literals(MACHINE_DOCKERS),
+        old: Schema.optionalKey(Schema.Boolean),
+        last: Schema.optionalKey(Schema.Struct({ at: Whole, freed: Schema.NullOr(Whole) })),
+      }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),

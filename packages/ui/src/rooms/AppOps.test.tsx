@@ -12,14 +12,15 @@ import {
   type MemberId,
   type WireId,
 } from "@kitshn/core/client";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { App } from "../app/App.tsx";
 import { BACKGROUND, PluginOpRefused } from "../lib/plugin-op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
 import type { SessionTransport } from "../lib/stream.ts";
 import type { ActionSchedule, ActionSchedulesSource, RunAction } from "./actions.ts";
-import type { AppOpsSource, CardDiagnostics } from "./app-ops.ts";
+import { mayRemoveWithCard, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
 import { AppDeleteDialog, CardOps, type CardOpsProps } from "./AppOps.tsx";
 import { demoJob, RIFFLE_ACTIONS } from "./demo-exec.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
@@ -63,6 +64,9 @@ function fakeSource(read: AppOpsSource["diagnostics"] = async () => diagnostics(
   return {
     diagnostics: vi.fn(read),
     remove: vi.fn<AppOpsSource["remove"]>(async () => ({ ok: true, data: null })),
+    cardStays: vi.fn<AppOpsSource["cardStays"]>(async () => null),
+    removeService: vi.fn<AppOpsSource["removeService"]>(async () => ({ ok: true, data: {} })),
+    removeSite: vi.fn<AppOpsSource["removeSite"]>(async () => ({ ok: true, data: {} })),
     teardown: vi.fn<AppOpsSource["teardown"]>(async () => ({ ok: true, data: {} })),
     restart: vi.fn<AppOpsSource["restart"]>(async () => ({ ok: true, data: { restarted: true } })),
     rollback: vi.fn<AppOpsSource["rollback"]>(async () => ({ ok: true, data: {} })),
@@ -502,6 +506,37 @@ describe("CardOps", () => {
     expect(onRemoved).toHaveBeenCalledWith("riffle");
   });
 
+  it("removes a service from its card, and a Site only with the tick for its data", async () => {
+    const at = (id: string, driver: string) => ({
+      ...card(id, { workload: { driver } }),
+      placeId: "studio" as CardId,
+    });
+    const source = fakeSource();
+    const first = renderOps({ card: at("bot", "service"), source });
+    await userEvent.click(screen.getByRole("button", { name: "Remove app…" }));
+    let confirm = within(await screen.findByRole("dialog", { name: "Remove bot?" }));
+    expect(confirm.queryByRole("checkbox")).toBeNull();
+    await userEvent.click(confirm.getByRole("button", { name: "Remove app" }));
+    expect(source.removeService).toHaveBeenCalledWith("bot");
+    expect(await screen.findByText(/Its data and its logs stay on the machine/)).toBeTruthy();
+    first.unmount();
+
+    renderOps({ card: at("pages", "site"), source });
+    await userEvent.click(screen.getByRole("button", { name: "Remove app…" }));
+    confirm = within(await screen.findByRole("dialog", { name: "Remove pages?" }));
+    expect(confirm.getByRole<HTMLButtonElement>("button", { name: "Remove app" }).disabled).toBe(true);
+    await userEvent.click(confirm.getByRole("checkbox"));
+    await userEvent.click(confirm.getByRole("button", { name: "Remove app and data" }));
+    expect(source.removeSite).toHaveBeenCalledWith("pages");
+  });
+
+  it("offers no removal for a Site at Cloudflare", () => {
+    renderOps({
+      card: { ...card("web", { workload: { driver: "site" } }), placeId: "place-edge" as CardId },
+    });
+    expect(screen.queryByRole("button", { name: "Remove app…" })).toBeNull();
+  });
+
   it("tears down a Worker, and links the Ask when the teardown waits on one", async () => {
     const source = fakeSource();
     source.teardown.mockResolvedValueOnce({ ok: false, askId: "ask-3" as AskId });
@@ -807,62 +842,214 @@ describe("card.delete of an app card", () => {
   }
   const tile = (name: RegExp) => screen.getByRole("button", { name });
 
-  it("warns that the app keeps running, and offers the card", async () => {
-    const { call } = renderApp();
+  const open = async (name: string) => {
     await screen.findByRole("region", { name: "Room Home lab" });
-    fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
+    fireEvent.contextMenu(tile(new RegExp(`^${name}`)), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
-    const warn = await screen.findByRole("dialog", { name: "Delete riffle?" });
-    expect(within(warn).getByRole("alert").textContent).toMatch(
+    return within(await screen.findByRole("dialog", { name: `Delete ${name}?` }));
+  };
+  const deletes = (call: { mock: { calls: readonly (readonly unknown[])[] } }) =>
+    call.mock.calls.filter(([name]) => name === "card.delete");
+
+  it("says what stays, and can delete only the card", async () => {
+    const { call, remove } = renderApp();
+    const warn = await open("riffle");
+    expect(warn.getByRole("alert").textContent).toMatch(
       /removes nothing on studio\. Its containers stay as they are, running or stopped.*apps\/riffle/,
     );
-    expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
-
-    await userEvent.click(within(warn).getByRole("button", { name: "Open card" }));
-    const panel = await screen.findByRole("dialog", { name: "riffle" });
-    expect(within(panel).getByRole("button", { name: "Remove app…" })).toBeTruthy();
-    expect(within(panel).getByRole("region", { name: "Logs of riffle" })).toBeTruthy();
-
-    fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
-    await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
-    await userEvent.click(
-      within(await screen.findByRole("dialog", { name: "Delete riffle?" })).getByRole("button", {
-        name: "Delete card anyway",
-      }),
-    );
-    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" });
+    expect(deletes(call)).toEqual([]);
+    await userEvent.click(warn.getByRole("button", { name: "Delete only the card" }));
+    expect(deletes(call)).toEqual([["card.delete", { cardId: "riffle" }]]);
+    expect(remove).not.toHaveBeenCalled();
   });
 
-  it("asks first for a Site on a machine, and gives the command that removes it", async () => {
-    const { call } = renderApp();
-    await screen.findByRole("region", { name: "Room Home lab" });
-    fireEvent.contextMenu(tile(/^handbook/), { clientX: 40, clientY: 40 });
-    await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
-    const warn = await screen.findByRole("dialog", { name: "Delete handbook?" });
-    const text = within(warn).getByRole("alert").textContent;
-    expect(text).toMatch(/removes nothing on attic\..*its data stay.*sites\/handbook/);
-    expect(text).toContain(`kitshn op site.remove '{"cardId":"handbook"}'`);
-    expect(within(warn).queryByRole("button", { name: "Open card" })).toBeNull();
-    expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
+  it("removes the app first and then the card, and keeps the data without a tick", async () => {
+    const { call, remove } = renderApp();
+    let answer!: (result: PluginOpResult) => void;
+    remove.mockReturnValueOnce(new Promise((done) => (answer = done)));
+    const warn = await open("riffle");
+    expect(warn.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
+    await userEvent.click(warn.getByRole("button", { name: "Remove app and delete card" }));
+    expect(remove).toHaveBeenCalledWith("riffle", false);
+    expect(deletes(call)).toEqual([]);
+    await act(async () => answer({ ok: true, data: null }));
+    expect(
+      await screen.findByText(/Removed the app and deleted riffle\. Undo brings back only the card/),
+    ).toBeTruthy();
+    expect(deletes(call)).toHaveLength(1);
+  });
+
+  it("deletes the data of a Compose app only with the tick", async () => {
+    const { remove } = renderApp();
+    const warn = await open("riffle");
+    await userEvent.click(warn.getByRole("checkbox", { name: /volumes and data folder/ }));
+    await userEvent.click(warn.getByRole("button", { name: "Remove app and data, delete card" }));
+    expect(remove).toHaveBeenCalledWith("riffle", true);
   });
 
   it.each([
-    ["service", "box", /service\.remove.*logs stay even then/],
-    ["compose", "box", /use Remove app in the card first/],
-    ["cf-worker", "place-edge", /Worker script keeps running on Cloudflare/],
-  ])("says what stays of a %s", (driver, placeId, says) => {
+    [
+      "is refused",
+      { ok: false, error: { code: "offline", message: "studio is not connected." } },
+      /studio is not connected/,
+    ],
+    [
+      "waits for an approval",
+      { ok: false, askId: "ask-7", identityRequest: true },
+      /waits for an approval.*Delete the card once the app is gone/,
+    ],
+    ["gets no answer", new Error("fetch failed"), /the app can be gone or not.*fetch failed/],
+  ])("keeps the card when the removal %s", async (_name, answer, says) => {
+    const { call, remove } = renderApp();
+    if (answer instanceof Error) remove.mockRejectedValueOnce(answer);
+    else remove.mockResolvedValueOnce(answer as PluginOpResult);
+    const warn = await open("riffle");
+    await userEvent.click(warn.getByRole("button", { name: "Remove app and delete card" }));
+    const said = (await warn.findByRole("status")).textContent;
+    expect(said).toMatch(/^The card stays\./);
+    expect(said).toMatch(says);
+    expect(deletes(call)).toEqual([]);
+    // A second press would only find the same request.
+    const again = warn.queryByRole("button", { name: "Remove app and delete card" });
+    expect(again === null).toBe("identityRequest" in answer);
+  });
+
+  it.each([
+    [
+      "has to stay",
+      async () => "Card app holds values. Delete them first.",
+      /^Nothing was removed\. Card app holds values/,
+    ],
+    [
+      "cannot be checked",
+      async () => Promise.reject(new Error("fetch failed")),
+      /^Nothing was removed\. kitshn could not check.*fetch failed/,
+    ],
+  ])("removes nothing when the card %s", async (_name, answer, says) => {
+    const source = fakeSource();
+    source.cardStays.mockImplementationOnce(answer);
+    const onDelete = vi.fn();
+    render(<AppDeleteDialog {...ofApp("compose", source)} onDelete={onDelete} />);
+    const press = () => userEvent.click(screen.getByRole("button", { name: "Remove app and delete card" }));
+    await press();
+    expect((await screen.findByRole("status")).textContent).toMatch(says);
+    expect(source.remove).not.toHaveBeenCalled();
+    expect(onDelete).not.toHaveBeenCalled();
+    // Once nothing keeps the card, the same button goes on.
+    await press();
+    expect(source.remove).toHaveBeenCalledWith("app", false);
+    expect(onDelete).toHaveBeenCalledWith(true);
+  });
+
+  it("keeps the card when somebody closes the dialog before the answer", async () => {
+    const source = fakeSource();
+    let answer!: (result: PluginOpResult) => void;
+    source.remove.mockReturnValueOnce(new Promise((done) => (answer = done)));
+    const onDelete = vi.fn();
+    const { unmount } = render(<AppDeleteDialog {...ofApp("compose", source)} onDelete={onDelete} />);
+    await userEvent.click(screen.getByRole("button", { name: "Remove app and delete card" }));
+    unmount();
+    await act(async () => answer({ ok: true, data: null }));
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("says that the app is gone when kitshn then keeps the card", async () => {
+    const { call } = renderApp();
+    const warn = await open("riffle");
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation((async (...args: Parameters<typeof answer>) =>
+      args[0] === "card.delete"
+        ? { ok: false, error: { code: "invalid", message: "Card riffle holds values. Delete them first." } }
+        : await answer(...args)) as never);
+    await userEvent.click(warn.getByRole("button", { name: "Remove app and delete card" }));
+    expect(await screen.findByText(/Removed the app of riffle\. The card is still there:/)).toBeTruthy();
+  });
+
+  it.each([
+    ["everything", null, true],
+    ["only the deletion of the card", ["card.delete"], false],
+    ["only the removal of the app", ["compose.remove"], false],
+    ["both", ["card.delete", "compose.remove"], true],
+  ])("offers to remove both to somebody who may do %s", (_name, ops, may) => {
+    const now = Date.UTC(2026, 11, 1, 12);
+    const input = demoGraph(now);
+    const sam = "sam" as MemberId;
+    const wire = {
+      ...input.wires[0]!,
+      id: "w-sam-riffle" as WireId,
+      targetKind: "card" as const,
+      targetId: "riffle" as CardId,
+      who: sam,
+      level: "control" as const,
+      ops,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    };
+    const map = buildGraph({ ...input, wires: [wire] as never });
+    const allowed = (pauseMode: "off" | "pause") =>
+      mayRemoveWithCard(map, sam, map.cards.get("riffle" as CardId)!, now, { complete: true, pauseMode });
+    expect(allowed("off")).toBe(may);
+    // A Pause still removes apps, and deletes no card.
+    expect(allowed("pause")).toBe(false);
+  });
+
+  const ofApp = (driver: string, source: AppOpsSource) => {
     const nothing = () => {};
-    render(
-      <AppDeleteDialog
-        card={{ ...card("app", { workload: { driver } }), placeId: placeId as CardId }}
-        app={driver === "compose" ? "compose" : driver === "cf-worker" ? "worker" : null}
-        machine="box"
-        onOpenCard={nothing}
-        onDelete={nothing}
-        onClose={nothing}
-      />,
+    return {
+      card: {
+        ...card("app", { workload: { driver } }),
+        placeId: (driver === "cf-worker" ? "place-edge" : "box") as CardId,
+      },
+      app: driver === "compose" ? "compose" : driver === "cf-worker" ? "worker" : null,
+      machine: "box",
+      source,
+      mayRemove: true,
+      onOpenCard: nothing,
+      onDelete: nothing,
+      onClose: nothing,
+    } as const;
+  };
+
+  it("removes a Site only with the tick for its data", async () => {
+    const source = fakeSource();
+    const onDelete = vi.fn();
+    render(<AppDeleteDialog {...ofApp("site", source)} onDelete={onDelete} />);
+    const button = () => screen.getByRole<HTMLButtonElement>("button", { name: /^Remove app/ });
+    expect(button().disabled).toBe(true);
+    await userEvent.click(screen.getByRole("checkbox", { name: /goes only together with its data/ }));
+    await userEvent.click(button());
+    expect(source.removeSite).toHaveBeenCalledWith("app");
+    expect(onDelete).toHaveBeenCalledWith(true);
+  });
+
+  it("removes a service and says that its data stays", async () => {
+    const source = fakeSource();
+    render(<AppDeleteDialog {...ofApp("service", source)} />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Its data and its logs stay in that folder even then.",
     );
-    expect(screen.getByRole("alert").textContent).toMatch(says);
+    await userEvent.click(screen.getByRole("button", { name: "Remove app and delete card" }));
+    expect(source.removeService).toHaveBeenCalledWith("app");
+  });
+
+  it.each(["compose", "service", "site"])(
+    "offers only the deletion of the card to somebody who may not remove the %s app",
+    (driver) => {
+      render(<AppDeleteDialog {...ofApp(driver, fakeSource())} mayRemove={false} />);
+      expect(screen.getAllByRole("button").map(({ textContent }) => textContent)).toEqual([
+        "Cancel",
+        "Delete only the card",
+      ]);
+      expect(screen.queryByRole("checkbox")).toBeNull();
+    },
+  );
+
+  it("offers the card of a Worker, whose removal is there", () => {
+    render(<AppDeleteDialog {...ofApp("cf-worker", fakeSource())} mayRemove={false} />);
+    expect(screen.getByRole("alert").textContent).toMatch(/Worker script keeps running on Cloudflare/);
+    expect(screen.getByRole("button", { name: "Open card" })).toBeTruthy();
   });
 
   it("says that it cannot stop what it does not know", () => {
@@ -873,6 +1060,8 @@ describe("card.delete of an app card", () => {
         card={card as never}
         app={null}
         machine="box"
+        source={fakeSource()}
+        mayRemove={false}
         onOpenCard={nothing}
         onDelete={nothing}
         onClose={nothing}

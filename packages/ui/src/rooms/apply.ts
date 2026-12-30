@@ -25,6 +25,7 @@ import {
   type Wire,
   type WireId,
   type Card,
+  withPlaceSetting,
   type JsonObject,
   signedInWireProblem,
 } from "@kitshn/core/client";
@@ -271,13 +272,14 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
       });
     }
     case "place.set_mesh":
-    case "place.set_local_network": {
+    case "place.set_local_network":
+    case "place.set_build_cache": {
       const { placeId, ...setting } = call.input;
       return withGraph({
         cards: graph.cards.map((card) => {
           const place = card.capabilities.place;
           if (card.id !== placeId || place === undefined) return card;
-          const config: JsonObject = { ...place.config, ...setting };
+          const config = withPlaceSetting(place.config, setting);
           return {
             ...card,
             capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },

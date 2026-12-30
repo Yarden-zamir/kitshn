@@ -52,7 +52,8 @@ import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { kernelCall, newWireCall } from "./apply.ts";
-import { appKindOf } from "./app-ops.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
+import { appKindOf, mayRemoveWithCard, type AppOpsSource } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import type { AppEnvCheck } from "@kitshn/edge/store-env";
 import { bindingsOf, canCheckEnv, type StoresSource } from "../viewers/stores.ts";
@@ -608,6 +609,9 @@ export interface RoomsMapProps {
   readonly onChangeIcon?: (cardId: CardId) => void;
   /** The app cards whose app this tab removed: their delete needs no warning. */
   readonly removedApps: ReadonlySet<CardId>;
+  readonly onAppRemoved: (cardId: CardId) => void;
+  /** Removes the app of a card before the card goes. */
+  readonly apps: AppOpsSource;
   /**
    * Files, a folder, links or text from outside the page. An explicit drop picks its Room or Folder.
    * The open canvas only takes drops for Private. Pause and the card creation gate apply to both.
@@ -3068,10 +3072,23 @@ export function RoomsMap(props: RoomsMapProps) {
     const deleted = await store.run("room.delete", { roomId: room.id });
     if (deleted.ok) store.setNotice(undoable(`Deleted ${room.name}.`, [deleted]));
   };
-  const deleteCard = async (card: Card) => {
+  /** `removed`: its app went just before, so nobody may think that nothing happened when the card stays. */
+  const deleteCard = async (card: Card, removed = false) => {
     setDeleting(null);
+    if (removed) props.onAppRemoved(card.id);
     const deleted = await store.run("card.delete", { cardId: card.id });
-    if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
+    const { title } = cardFace(card);
+    if (deleted.ok)
+      store.setNotice(
+        undoable(
+          removed
+            ? `Removed the app and deleted ${title}. Undo brings back only the card.`
+            : `Deleted ${title}.`,
+          [deleted],
+        ),
+      );
+    else if (removed)
+      store.setNotice(`Removed the app of ${title}. The card is still there: ${resultNotice(deleted)}`);
   };
 
   const commitRename = () => {
@@ -4220,7 +4237,9 @@ export function RoomsMap(props: RoomsMapProps) {
               setDeleting(null);
               onOpenCard(deletingCard.id);
             }}
-            onDelete={() => void deleteCard(deletingCard)}
+            source={props.apps}
+            mayRemove={mayRemoveWithCard(graph, snapshot.viewer, deletingCard, now, gateOpts)}
+            onDelete={(removed) => void deleteCard(deletingCard, removed)}
             onClose={() => setDeleting(null)}
           />
         )}

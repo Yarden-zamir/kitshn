@@ -47,6 +47,7 @@ import {
   EXTERNAL_PREFIX,
   OP_PATTERN,
   PLACE_INGRESSES,
+  BUILD_CACHE_GB,
   LOCAL_NETWORK_MODES,
   PLACE_MESH_MODES,
   isCapabilityKey,
@@ -978,6 +979,35 @@ export const kernelOps = {
       "Set whether a Session with the machine goes straight over the local network when caller and machine share one (direct), or always through the tunnel (off). With off, the machine tells kitshn no local address and opens no port.",
     ask: { text: "set the direct route on the local network of the machine {placeId} to {localNetwork}" },
     shows: { placeId: TARGET, localNetwork: decides("Local network") },
+    after: BY_CALL,
+  }),
+  "place.set_build_cache": defineOp({
+    input: Schema.Struct({
+      placeId: CardId,
+      buildCache: Schema.Union([
+        Schema.Int.check(Schema.isBetween({ minimum: BUILD_CACHE_GB.min, maximum: BUILD_CACHE_GB.max })),
+        Schema.Literals(["off", "default"]),
+      ]),
+    }),
+    output: Changed,
+    description:
+      "Set how many GB of Docker build cache a machine keeps at most, or off, or default. After each build of an app, kitshn removes what was used longest ago and least often until the rest fits. That is also cache of others who build with the same Docker, or by hand with the account of kitshn. default: 10 GB where Docker runs without root in the account of kitshn, and off everywhere else, because others may use that Docker. state.read shows the last clean-up in liveMachines.",
+    ask: { text: "set the build cache of the machine {placeId} to {buildCache}" },
+    shows: {
+      placeId: TARGET,
+      buildCache: always(
+        decides.line((value: number | "off" | "default") =>
+          value === "off"
+            ? said`Build cache: kitshn removes none on this machine`
+            : [
+                value === "default"
+                  ? said`Build cache: at most ${BUILD_CACHE_GB.default} GB, or off where others may use the same Docker`
+                  : said`Build cache: at most ${value} GB`,
+                said`Cache of everybody who builds with this Docker can go. It does not come back, and their next build is slower`,
+              ],
+        ),
+      ),
+    },
     after: BY_CALL,
   }),
   "machine.join": defineOp({
