@@ -154,9 +154,9 @@ The panel starts with the name and notes of the card. With `control` on the card
 
 ## The Screen and the views
 
-kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it and sees the whole map places them for everybody. Everybody else moves them only in their own tab. You can rename the card or move it to another Room, but the only Screen stays.
+kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it places what they see for everybody. Everybody else moves tiles only in their own tab. You can rename the card or move it to another Room, but the only Screen stays.
 
-The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. **Who has access** lists the views below the people. If you remove the share of a view, that view shows a message in the place of your Rooms, with a button to share everything with it again. kitshn never brings the share back by itself.
+The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, give the Map **View** on a Room, and nobody can move or delete its cards from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only. **Who has access** lists the views below the people. If you remove the share of a view, that view shows a message in the place of your Rooms, with a button to share everything with it again. kitshn never brings the share back by itself.
 
 ## Change a card icon
 

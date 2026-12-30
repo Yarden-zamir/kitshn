@@ -10,6 +10,7 @@ import {
   VIEW_REQUESTS,
   viewMemberId,
   type CardId,
+  type Graph,
   type MemberId,
   type RoomId,
   type ViewAsk,
@@ -20,6 +21,7 @@ import {
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
+import { configDriftOf } from "../rooms/deployments.ts";
 import { CLEAN } from "../rooms/lenses.ts";
 import type { LiveEvent, RoomsSnapshot } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
@@ -362,11 +364,26 @@ describe("what a view reads", () => {
     );
     expect([...cut.rooms.values()]).toEqual([room]);
     expect(cut.cards.size).toBe(cards.length);
-    const text = JSON.stringify([...cut.cards.values(), ...cut.wires.values(), ...cut.members.values()]);
+    // The settings of a card belong to the card. Whoever sees it reads them, and so does its view.
+    const text = JSON.stringify([
+      ...[...cut.cards.values()].map(({ capabilities: _, ...card }) => card),
+      ...cut.wires.values(),
+      ...cut.members.values(),
+    ]);
     // The built-in edge is in every kitshn.
     const hidden = [...graph.cards.values()].filter(
       ({ id, roomId }) => roomId !== SITES && id !== PLACE_EDGE_ID,
     );
-    for (const { id } of hidden) expect(text).not.toContain(`"${id}"`);
+    for (const { id } of hidden) expect(text).not.toMatch(new RegExp(`"${id}"(?!:)`));
+  });
+
+  it("leaves out the hidden store behind Out of date", () => {
+    const graph = buildGraph(base.graph);
+    const drifts = (of: Graph) => [...of.cards.values()].flatMap((card) => configDriftOf(card)?.stores ?? []);
+    const stores = drifts(graph);
+    expect(stores.length).toBeGreaterThan(0);
+    const cards = [...graph.cards.keys()].filter((id) => !stores.includes(id));
+    const reads = { rooms: [...graph.rooms.keys()], cards, members: [], wires: [] };
+    expect(drifts(cutGraph(graph, reads, base.viewer))).toEqual([]);
   });
 });

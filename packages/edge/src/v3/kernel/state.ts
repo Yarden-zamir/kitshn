@@ -20,6 +20,7 @@ import {
   HIDDEN_KEY,
   hasFullControl,
   isJsonObject,
+  withoutHiddenStores,
   isMachineCard,
   isOwnView,
   isView,
@@ -349,16 +350,6 @@ export function seesKey(
 ): boolean {
   const runs = controlRunner(graph, viewer, cardId, now, passkey);
   return runs("secrets.list") || runs(secretReadOp(key)) || runs(valueReadOp(key));
-}
-
-function withoutHiddenStores(card: Card, cards: ReadonlySet<string>): Card {
-  const workload = card.capabilities.workload;
-  const drift = workload?.config["configDrift"];
-  if (!workload || !isJsonObject(drift) || !Array.isArray(drift["stores"])) return card;
-  const stores = drift["stores"].filter((id) => typeof id === "string" && cards.has(id));
-  if (stores.length === drift["stores"].length) return card;
-  const config = { ...workload.config, configDrift: { ...drift, stores } };
-  return { ...card, capabilities: { ...card.capabilities, workload: { ...workload, config } } };
 }
 
 /**
