@@ -355,12 +355,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       ? null
       : {
           name: "member.set",
-          input: {
-            memberId: joinSet.id,
-            name: joinSet.name,
-            kind: "set",
-            memberIds: [...joinSet.memberIds, who],
-          },
+          input: { memberId: joinSet.id, kind: "set", add: [who] },
         };
   /** A join that still has to run, for the made Member. */
   const joinPendingFor = () => createdId !== null && joinCall(createdId) !== null;

@@ -80,7 +80,7 @@ const CASES: Record<string, readonly [string, object]> = {
   "another address": ["member.set", leaf({ memberId: "sam", name: "Sam", externalId: "new@example.com" })],
   "a new name": ["member.set", leaf({ memberId: "sam", name: "Samuel", externalId: "sam@example.com" })],
   "a group in a group": ["member.set", set({ memberId: "owners", name: "Owners", memberIds: ["family"] })],
-  "leaves a group": ["member.set", set({ memberId: "family", name: "Family", memberIds: [] })],
+  "leaves a group": ["member.set", { kind: "set", memberId: "family", remove: ["ada"] }],
   "two of one name": ["member.set", set({ memberIds: ["ann-one", "ann-two"] })],
   "delete a person": ["member.delete", { memberId: "sam" }],
   "delete a group": ["member.delete", { memberId: "family" }],

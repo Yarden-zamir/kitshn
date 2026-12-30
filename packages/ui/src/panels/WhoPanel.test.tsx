@@ -374,7 +374,7 @@ describe("WhoPanel", () => {
     expect(store.runBatch).toHaveBeenCalledWith([
       {
         name: "member.set",
-        input: { memberId: "family", name: "family", kind: "set", memberIds: ["dana", "sam", "you"] },
+        input: { memberId: "family", kind: "set", add: ["you"] },
       },
     ]);
   });
@@ -408,9 +408,8 @@ describe("WhoPanel", () => {
         name: "member.set",
         input: {
           memberId: "dana-account",
-          name: "Dana",
           kind: "identity",
-          leafIds: ["dana", "dana-phone", "you"],
+          add: ["you"],
         },
       },
     ]);
@@ -428,7 +427,7 @@ describe("WhoPanel", () => {
     expect(store.runBatch).toHaveBeenCalledWith([
       {
         name: "member.set",
-        input: { memberId: "dana-account", name: "Dana", kind: "identity", leafIds: ["dana-phone"] },
+        input: { memberId: "dana-account", kind: "identity", remove: ["dana"] },
       },
     ]);
   });
@@ -670,6 +669,20 @@ describe("WhoPanel", () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(list, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("renames a group and an account without a list, because the page can miss some of them", async () => {
+    const { inspector, open, store } = setup();
+    for (const [name, call] of [
+      ["family", { memberId: "family", name: "Clan", kind: "set" }],
+      ["Dana", { memberId: "dana-account", name: "Clan", kind: "identity" }],
+    ] as const) {
+      await open(name);
+      await userEvent.click(within(inspector).getByRole("button", { name: "Rename" }));
+      await userEvent.clear(within(inspector).getByLabelText("Name"));
+      await userEvent.type(within(inspector).getByLabelText("Name"), "Clan{Enter}");
+      expect(store.runBatch).toHaveBeenLastCalledWith([{ name: "member.set", input: call }]);
+    }
   });
 
   it("marks a guest, keeps them out of groups and approvals, and makes them a full Member", async () => {

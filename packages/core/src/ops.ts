@@ -225,6 +225,17 @@ export const ApprovedRoomSchema = Schema.Union([
 export type ApprovedRoom = typeof ApprovedRoomSchema.Type;
 
 const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
+export const MAX_LEAVES = 100;
+export const MAX_IN_SET = 500;
+const memberList = (max: number) =>
+  Schema.optionalKey(Schema.Array(MemberId).check(Schema.isMaxLength(max), Schema.isUnique()));
+/** What a change of a group or an account leaves out stays: its name, and everybody whom it does not remove. */
+const holderFields = (max: number) => ({
+  memberId: Schema.NullOr(MemberId),
+  name: Schema.optionalKey(Name),
+  add: memberList(max),
+  remove: memberList(max),
+});
 
 /** A Member of `RunOnTarget` (model.ts): its id, or its name (any case). No control character. */
 const RunOnRef = Schema.String.check(Schema.isPattern(/^[^\p{Cc}]{1,120}$/u));
@@ -928,20 +939,27 @@ export const kernelOps = {
         guest: Schema.optionalKey(Schema.Literal(false)),
       }),
       Schema.Struct({
-        ...memberFields,
+        ...holderFields(MAX_LEAVES),
         kind: Schema.Literal("identity"),
-        leafIds: Schema.Array(MemberId).check(Schema.isMaxLength(100), Schema.isUnique()),
+        /** The whole list. Whoever the caller does not see in it stays. */
+        leafIds: memberList(MAX_LEAVES),
       }),
       Schema.Struct({
-        ...memberFields,
+        ...holderFields(MAX_IN_SET),
         kind: Schema.Literal("set"),
-        memberIds: Schema.Array(MemberId).check(Schema.isMaxLength(500), Schema.isUnique()),
+        /** The whole list. Whoever the caller does not see in it stays. */
+        memberIds: memberList(MAX_IN_SET),
       }),
     ]),
-    output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
+    output: Schema.Struct({
+      memberId: MemberId,
+      changeId: ChangeId,
+      /** Says that somebody stayed whom the list of the caller left out, because the caller does not see them. */
+      stayed: Schema.optionalKey(Schema.String),
+    }),
     description:
-      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
-    ask: { text: "{change}[ {memberId}] named {name}" },
+      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one, with its name. To edit an identity or a set, send only what changes: name, add and remove. What you leave out stays. leafIds or memberIds send the whole list instead, and Members of it whom you do not see stay. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
+    ask: { text: "{change}[ {memberId}][ named {name}]" },
     shows: {
       memberId: leftOut(IN_EFFECTS),
       name: decides("Name"),
@@ -950,6 +968,8 @@ export const kernelOps = {
       externalId: leftOut(IN_EFFECTS),
       leafIds: leftOut(IN_EFFECTS),
       memberIds: leftOut(IN_EFFECTS),
+      add: leftOut(IN_EFFECTS),
+      remove: leftOut(IN_EFFECTS),
       guest: leftOut(IN_EFFECTS),
       serviceTokenId: details("Access service token"),
     },

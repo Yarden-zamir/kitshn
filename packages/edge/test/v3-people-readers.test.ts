@@ -205,7 +205,7 @@ describe("who gets power", () => {
       { id: "bots", targetId: "garden", who: "bot", requirements: [approval("judges"), approval("crew")] },
     ]);
     f.changed();
-    const input = { kind: "identity", memberId: "max", name: "Max", leafIds: ["max-a"] };
+    const input = { kind: "identity", memberId: "max", remove: ["max-b"] };
     const { lines } = await page(f, "member.set", input);
     expect(power(lines), lines.join("\n")).not.toBe("");
   });

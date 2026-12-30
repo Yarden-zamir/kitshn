@@ -176,7 +176,10 @@ import {
   getRoom,
   isOpName,
   leavesOf,
+  childrenAfter,
   childrenOf,
+  MAX_IN_SET,
+  MAX_LEAVES,
   kernelOps,
   kernelAskContext,
   getWire,
@@ -448,7 +451,7 @@ import {
   wholeGraph,
 } from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
-import { READ_MAP, holdsTopRoom, seesKey, seesTarget, visibleGraph } from "./state.ts";
+import { READ_MAP, holdsTopRoom, seesKey, seesTarget, unseenIn, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
@@ -1677,8 +1680,14 @@ async function run(
   // Before the text and the binding of an Ask, so an approval is for this machine and not for whatever has its card later.
   const machine = (cardId: CardId) =>
     machineMember(storage.sql, loadGraph(storage.sql), caller.memberId, cardId, now);
+  const members =
+    decoded.op === "member.set" ? peopleChange(storage.sql, caller.memberId, decoded.input, now) : null;
   const call =
-    decoded.op === "wire.share" ? { ...decoded, input: normalShare(decoded.input, machine) } : decoded;
+    decoded.op === "wire.share"
+      ? { ...decoded, input: normalShare(decoded.input, machine) }
+      : decoded.op === "member.set"
+        ? { ...decoded, input: members!.input }
+        : decoded;
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KB that matches contentType.");
@@ -1787,6 +1796,7 @@ async function run(
       route
         ? { input: call.input, generations: route.generations }
         : (reviewed ??
+            members?.bound ??
             // The request ID in the input of a new Room belongs to the command, so another one is the same change.
             (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding })),
     ),
@@ -2367,7 +2377,8 @@ async function run(
         event: { type: "ask.used", askId: used.id as AskId },
         to: askAudience(graph, used, now),
       });
-    return { result: { ok: true, data }, events };
+    const stayed = members !== null && members.stay.length > 0 ? { stayed: STAYED } : {};
+    return { result: { ok: true, data: { ...data, ...stayed } }, events };
   };
   // Undo that brings a share back is sharing, as a new Room with shares is. Both ask one person, and never several.
   const oneOnly =
@@ -3562,7 +3573,7 @@ function decideCall(
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
   if (input && "kind" in input) {
-    const logins = input.kind === "identity" ? input.leafIds : [];
+    const logins = input.kind === "identity" ? childrenAfter(undefined, input) : [];
     if ([input.memberId, ...logins].some((id) => oauthMember(graph, id))) throw invalid(oauthRefusal);
     if (input.kind === "leaf") loginGiven(input, graph.members.get(input.memberId as MemberId));
   }
@@ -8171,6 +8182,54 @@ function loginGiven(
   throw invalid("A new Member needs externalId, such as an email address.");
 }
 
+const STAYED =
+  "Some of its Members stayed, because you do not see them. To take somebody out, name their ID in remove.";
+
+/**
+ * A `member.set` as what it changes. Somebody can see only a part of a group, so a whole list takes nobody out whom its
+ * caller does not see: they are in `stay`. It reads the group once, so whoever joins it meanwhile stays too.
+ */
+function peopleChange(
+  sql: SqlStorage,
+  caller: MemberId,
+  input: OpInput<"member.set">,
+  now: number,
+): {
+  readonly input: OpInput<"member.set">;
+  readonly stay: readonly MemberId[];
+  /** What an approval is for. The same list means another change once its caller sees more of the group. */
+  readonly bound: unknown;
+} {
+  if (input.kind === "leaf") return { input, stay: [], bound: input };
+  const list = input.kind === "identity" ? input.leafIds : input.memberIds;
+  const { add = [], remove = [] } = input;
+  if (input.memberId === null) {
+    if (input.name === undefined) throw invalid("A new Member needs a name.");
+    if (remove.length > 0) throw invalid("Nobody is in it yet, so remove has nobody to take out.");
+  }
+  if (list && (input.add || input.remove))
+    throw invalid("Send add and remove, or the whole list. Both together can mean two things.");
+  const both = add.find((id) => remove.includes(id));
+  if (both !== undefined) throw invalid(`${both} is in add and in remove.`);
+  if (list === undefined) return { input, stay: [], bound: input };
+  const holder = input.memberId === null ? undefined : wholeGraph(sql).members.get(input.memberId);
+  const inside = holder ? childrenOf(holder) : [];
+  const left = inside.filter((id) => !list.includes(id));
+  const unseen = holder && left.length > 0 ? unseenIn(sql, caller, holder, now) : [];
+  const change = {
+    memberId: input.memberId,
+    ...(input.name === undefined ? {} : { name: input.name }),
+    add: list.filter((id) => !inside.includes(id)),
+    remove: left.filter((id) => !unseen.includes(id)),
+  };
+  const stay = left.filter((id) => unseen.includes(id)).toSorted();
+  return {
+    input: input.kind === "identity" ? { ...change, kind: "identity" } : { ...change, kind: "set" },
+    stay,
+    bound: stay.length > 0 ? { input, stay } : input,
+  };
+}
+
 function memberSet(
   sql: SqlStorage,
   writer: Writer,
@@ -8200,19 +8259,23 @@ function memberSet(
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const guest = input.kind === "leaf" && isGuest(existing) && input.guest !== false;
   if (guest && input.verifier !== "person") throw invalid(`${publicName(graph, memberId)} ${GUEST_MESSAGE}.`);
+  const name = input.name ?? existing?.name ?? "";
+  const children = input.kind === "leaf" ? [] : childrenAfter(existing, input);
+  const most = input.kind === "identity" ? MAX_LEAVES : MAX_IN_SET;
+  if (children.length > most) throw invalid(`At most ${most} Members fit in it.`);
   const next: Member =
     input.kind === "leaf"
       ? {
           kind: "leaf",
           id: memberId,
-          name: input.name,
+          name,
           verifier: input.verifier,
           externalId: loginGiven(input, existing),
           ...(guest ? { guest } : {}),
         }
       : input.kind === "identity"
-        ? { kind: "identity", id: memberId, name: input.name, leafIds: input.leafIds }
-        : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
+        ? { kind: "identity", id: memberId, name, leafIds: children }
+        : { kind: "set", id: memberId, name, memberIds: children };
   const view = childrenOf(next).find((id) => isView(graph.members.get(id)));
   if (view !== undefined) throw invalid(`${publicName(graph, view)} is a view, so it joins no group.`);
   if (next.kind === "identity") checkIdentityLeaves(graph, next);
@@ -8239,7 +8302,7 @@ function memberSet(
     members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
   });
   if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
-  const body = { name: input.name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
+  const body = { name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
   writer.member(memberId, {
     member:
       next.kind === "leaf"
