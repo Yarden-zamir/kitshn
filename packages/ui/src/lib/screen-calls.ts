@@ -42,8 +42,7 @@ export interface ScreenLine {
   readonly open: (() => void) | null;
 }
 
-/** How long a line says that something opened, and how long one waits. */
-export const SAID_MS = 8_000;
+/** How long a line waits for a press. One that only says what opened leaves by itself (`Toast`). */
 export const WAITS_MS = 10 * 60_000;
 /** More would only wear somebody down. An older one goes. */
 const MOST = 3;
@@ -62,13 +61,13 @@ export function watchScreenLines(listener: () => void): () => void {
 }
 export const dropLine = (id: string) => set(lines.filter((each) => each.id !== id));
 export const dropLinesOf = (from: MemberId) => set(lines.filter((each) => each.from.id !== from));
-function addLine(line: ScreenLine, ms: number) {
+function addLine(line: ScreenLine) {
   // The same again, or what it opened before, takes the place of its line.
   const rest = lines.filter(
     (each) => each.from.id !== line.from.id || (each.open !== null && each.what.want !== line.what.want),
   );
   set([...rest, line].slice(-MOST));
-  setTimeout(() => dropLine(line.id), ms);
+  if (line.open !== null) setTimeout(() => dropLine(line.id), WAITS_MS);
 }
 
 /** The app takes calls from here on. Returns how it stops. */
@@ -100,7 +99,7 @@ function questionOf({ call, screen, from, asks }: ScreenCall, { want }: ScreenWo
     decision: {
       headline: what,
       lines: [{ kind: "detail", text: "It opens on this page alone, and only what you may see yourself." }],
-      undo: null,
+      undo: "nothing",
       access: "none",
     },
     target: { kind: "card", name: screen },
@@ -117,10 +116,10 @@ function act(call: ScreenCall): ScreenOutcome {
   if (what === null) return { result: "refused", why: "This is not there for the person at the page." };
   const run = () => {
     host?.run(does);
-    addLine({ id: call.call, from, what, open: null }, SAID_MS);
+    addLine({ id: call.call, from, what, open: null });
   };
   const wait = (why: string): ScreenOutcome => {
-    addLine({ id: call.call, from, what, open: run }, WAITS_MS);
+    addLine({ id: call.call, from, what, open: run });
     return { result: "waits", why };
   };
   if (isBusy() || host.takesSearch(does))

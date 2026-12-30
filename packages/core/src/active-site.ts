@@ -664,6 +664,7 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "stores.",
   // A page must never read or overwrite a visitor's clipboard.
   "clipboard.",
+  // Nor open something on the page of kitshn that somebody uses.
   "screen.",
 ] as const;
 const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
@@ -688,6 +689,10 @@ export function opButtonOpProblem(op: string): string | null {
     return `An op button may not run ${op}.`;
   return null;
 }
+
+/** The same for the op of an event, which runs as its subscriber. That can open something in front of them. */
+export const opHandlerProblem = (op: string): string | null =>
+  op.startsWith("screen.") ? null : opButtonOpProblem(op);
 
 /** Why an op button config is not valid, or null: the browser may never set `cardId` or a fixed key. */
 export function opButtonProblem(button: {

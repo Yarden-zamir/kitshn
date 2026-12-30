@@ -164,6 +164,7 @@ import {
   isOwnView,
   isView,
   screenTiles,
+  screenOf,
   getCard,
   getRoom,
   isOpName,
@@ -7532,7 +7533,7 @@ function execute(
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
-      if (capabilities["screen"] !== undefined) withTiles(undefined, capabilities["screen"]);
+      if (capabilities["screen"] !== undefined) withTiles(graph, undefined, capabilities["screen"]);
       const cardId = crypto.randomUUID() as CardId;
       writer.card(cardId, {
         id: cardId,
@@ -7594,7 +7595,7 @@ function execute(
         throw refused({ reason: "settings-changed" });
       const config =
         capability === "screen"
-          ? withTiles(card, call.input.config)
+          ? withTiles(graph, card, call.input.config)
           : capability === "values_meta" && card !== undefined
             ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
             : call.input.config;
@@ -7933,19 +7934,29 @@ function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
 }
 
 /** Each Screen has tiles of its own, so nobody says that it shows those of another one. */
-function withTiles(card: Card | undefined, config: JsonObject): JsonObject {
+function withTiles(graph: Graph, card: Card | undefined, config: JsonObject): JsonObject {
+  if (card && config["start"] !== true) startStays(graph, card.id);
   const now = card && capabilityConfig(card, "screen")?.["tiles"];
   if (config["tiles"] !== undefined && config["tiles"] !== now)
     throw invalid("kitshn says where a Screen keeps its tiles. Send its settings without them.");
   return now === undefined ? config : { ...config, tiles: now };
 }
 
-/** The tiles of the Map and the List are on a Screen, so without any they would have no place to stay. */
+/**
+ * The tiles of the Map and the List are on a Screen, so without any they would have no place to stay. And a device that chose
+ * none starts with one that somebody named, so no other one takes that over by itself.
+ */
 function lastScreenStays(graph: Graph, cardId: CardId): void {
   const isScreen = (card: Card | undefined) => card !== undefined && screenTiles(card) !== null;
   if (!isScreen(graph.cards.get(cardId))) return;
   if (![...graph.cards.values()].some((card) => card.id !== cardId && isScreen(card)))
     throw invalid("This is the only Screen. It holds the places of the Rooms and cards, so it stays.");
+  startStays(graph, cardId);
+}
+function startStays(graph: Graph, cardId: CardId): void {
+  const starts = [...graph.cards.values()].filter((card) => screenOf(card)?.start);
+  if (starts.length === 1 && starts[0]!.id === cardId)
+    throw invalid("Devices that chose no Screen show this one. Let them show another one first.");
 }
 
 /** Refuses a Wire for, or asked of, a `place` set: what a daemon reports of itself grants nothing (`isSelfReportedSet`). */

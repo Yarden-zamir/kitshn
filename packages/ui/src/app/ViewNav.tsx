@@ -127,7 +127,7 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
                       id: `screen:${each.id}`,
                       label: (
                         <span className="create-item">
-                          <Icon name="machine" />
+                          <Icon name="fit" />
                           {screenName(each)}
                           {each.id === rooms.screen?.id && <Icon name="check" />}
                         </span>

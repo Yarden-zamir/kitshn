@@ -4,7 +4,7 @@
 import { canonicalJson } from "./ask.ts";
 import type { Handler, MachineHandler, SubscriptionSpec, SubscriptionView } from "./event-ops.ts";
 import type { ExecutionTarget } from "./jobs.ts";
-import { opButtonOpProblem } from "./active-site.ts";
+import { opHandlerProblem } from "./active-site.ts";
 import { EVENT_TYPES, EventRegistry, eventFields, namesCommit, type EventType } from "./events.ts";
 
 /**
@@ -220,9 +220,9 @@ export function subscriptionShapeProblems(
         path: "concurrency.perMachine",
         message: "An op handler runs in kitshn itself, with no machine: it takes no concurrency.perMachine.",
       });
-    // The same ops as an Active Site button: nothing that grants access, edits the map, writes values or runs an event
+    // Nearly the same ops as an Active Site button: nothing that grants access, edits the map, writes values or runs an event
     // op. The subscriber's Wires still decide each run.
-    if (opButtonOpProblem(handler.op) !== null)
+    if (opHandlerProblem(handler.op) !== null)
       problems.push({ path: "handler.op", message: `An op handler may not run ${handler.op}.` });
   } else if (spec.runOn === undefined)
     problems.push({

@@ -118,7 +118,7 @@ export function NewScreenDialog({
             <span className="label">Room of its card</span>
             <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} disabled={busy} />
             <p className="matrix-note">
-              Whoever sees this card can choose the Screen. In Private that is only you and the owners.
+              Whoever sees this card can choose the Screen. In Private, only the owners see it.
             </p>
           </div>
         )}

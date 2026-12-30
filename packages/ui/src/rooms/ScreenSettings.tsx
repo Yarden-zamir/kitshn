@@ -100,7 +100,7 @@ export function ScreenSettings({
           onChange={(id) => save({ first: id === "" ? null : id })}
         />
       </div>
-      <p className="muted">
+      <p className="matrix-note">
         {first === null
           ? "Automatic: the List on a phone, the Map on a computer."
           : "A device that chose another view here keeps that one."}

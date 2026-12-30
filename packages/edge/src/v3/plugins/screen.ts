@@ -45,8 +45,10 @@ const Thing = Schema.Union([
   Schema.Struct({ address: CardIdSchema }),
 ]);
 const Answer = Schema.Struct({
-  device: Schema.Literals(SCREEN_DEVICES),
-  inFront: Schema.Boolean,
+  /** Missing: no page was there. */
+  device: Schema.optionalKey(Schema.Literals(SCREEN_DEVICES)),
+  /** false: another window or tab covers the page. */
+  inFront: Schema.optionalKey(Schema.Boolean),
   result: Schema.Literals(SCREEN_RESULTS),
   why: Schema.optionalKey(Schema.String),
 });
@@ -114,7 +116,8 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
     does: ScreenDoes,
     need: Need & { readonly op: string },
   ): Promise<Answer> {
-    const from = { id: caller.memberId, name: config.nameOf(caller.memberId) };
+    // An event runs as its subscriber, who would read their own name.
+    const from = { id: caller.memberId, name: caller.cause ? "An event" : config.nameOf(caller.memberId) };
     const asks = asksAtPage ? { quiet: config.quiet(person, caller.memberId, need) } : null;
     const outcome = (await config.pages.do(
       { person, device, inFront, ...page },
@@ -143,11 +146,12 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
     checkOwn(memberId, screen, does);
     const pages = await config.pages.open(personOf(memberId));
     const page = pages.find((each) => each.screen === screen);
-    if (!page)
-      throw new PluginError(
-        "refused",
-        refusalSentence({ reason: pages.length === 0 ? "no-page-open" : "page-on-other-screen" }),
-      );
+    if (!page) {
+      const why = refusalSentence({ reason: pages.length === 0 ? "no-page-open" : "page-on-other-screen" });
+      // An event comes at any time, so it is no failure of its subscription that nobody looks.
+      if (context.caller.cause) return { result: "refused", why };
+      throw new PluginError("refused", why);
+    }
     return show(context, page, screen, does, { ...cardTarget(screen), level: "use", op });
   }
 
@@ -230,7 +234,7 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
           screen: TARGET,
           cardIds: decides(
             "Selects",
-            (ids: readonly string[], _input: unknown, names) => said`${ids.map(names.card)}`,
+            (ids: readonly string[], _input: unknown, names) => said`${ids.map((id) => names.card(id))}`,
           ),
         },
         beforeAsk: ({ screen, cardIds }, memberId) => checkOwn(memberId, screen, { select: cardIds }),

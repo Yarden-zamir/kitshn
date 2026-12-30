@@ -200,6 +200,16 @@ describe("a call from outside", () => {
     expect(await call(f, "screen.open_any", { ...open, on: "all" }, "jo")).toMatchObject({ ok: false });
   });
 
+  scenario("opens something for an event, and no page is no failure of the event", async (f) => {
+    agent(f, null);
+    const cause = { deliveryId: "d1", attempt: 1, depth: 0, parentExecutionId: null, commandId: null };
+    const run = () => f.as({ memberId: "owner", cause }, "screen.open", open) as unknown as Promise<Opened>;
+    expect(await run()).toMatchObject({ ok: true, data: { result: "refused" } });
+    const got = await pageOf(f, "owner");
+    expect(await run()).toMatchObject({ ok: true, data: { result: "opened" } });
+    expect(got).toMatchObject([{ from: { id: "owner", name: "An event" } }]);
+  });
+
   scenario("reaches somebody else, or every page of the Screen, only with control", async (f) => {
     agent(f);
     const mine = await pageOf(f, "owner");

@@ -508,6 +508,8 @@ export function WireEditor(props: WireEditorProps) {
     setProposed(wanted);
     setAsks(wanted ? AT_PAGE : null);
     setRows(wanted ? [{ kind: "page" }] : []);
+    // View lets nobody open anything there.
+    if (wanted && level === "view") setLevel("use");
   };
   const draft = [selected, personId, guest, level, expiry, deadline, ops, asks, needsPasskey, rows];
   useDraftHold(draft, props.sent ? draft : undefined);

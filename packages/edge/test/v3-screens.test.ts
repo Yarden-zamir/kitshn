@@ -298,8 +298,13 @@ describe("a Screen", () => {
       // Another one becomes the start, and its settings never lose where its tiles are.
       const set = (cardId: string, config: object) =>
         f.op("owner", "card.set_capability", { cardId, capability: "screen", config });
-      expect(await set(id, { views: ["map"] })).toMatchObject({ ok: true });
+      const refused = {
+        error: { code: "invalid", message: expect.stringContaining("Let them show another one first") },
+      };
+      expect(await set(id, { views: ["map"] })).toMatchObject(refused);
+      expect(await f.op("owner", "card.delete", { cardId: id })).toMatchObject(refused);
       expect(await set(kitchen, { ...settings, start: true })).toMatchObject({ ok: true });
+      expect(await set(id, { views: ["map"] })).toMatchObject({ ok: true });
       expect(stateOf(f, "owner").screens).toMatchObject([
         { id: kitchen, start: true },
         { id, tiles: FIRST_TILES, views: ["map"], start: false },
@@ -359,6 +364,8 @@ describe("a Screen", () => {
         capabilities: { screen: { tiles: "display" } },
       } as never),
     );
+    const start = { cardId: "display", capability: "screen", config: { start: true } };
+    expect(await f.op("owner", "card.set_capability", start)).toMatchObject({ ok: true });
     const gone = await f.op("owner", "card.delete", { cardId: id });
     expect(gone).toMatchObject({ ok: true });
     expect(screens(f.sql).map((each) => each.id)).toEqual(["display"]);

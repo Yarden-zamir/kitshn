@@ -1,40 +1,22 @@
-/* What an agent opened on this page, or wants to open (ScreenCalls.tsx). It lies under dialogs and above the views. */
-.screen-calls {
-  position: fixed;
-  z-index: 45;
-  top: 84px;
-  left: 50%;
-  display: grid;
-  gap: 8px;
-  width: max-content;
-  max-width: calc(100vw - 24px);
-  transform: translateX(-50%);
-}
+/* What an agent opened on this page, or wants to open (ScreenCalls.tsx). */
 .screen-call {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  background: var(--tint);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow-sm);
+  gap: 6px 10px;
 }
 .screen-call > span {
-  flex: 1 1 12rem;
+  flex: 1 1 9rem;
   overflow-wrap: anywhere;
 }
 /* The bars of kitshn stay away on a display (`?bars=off`). Only the way back is there. */
 .shell.no-bars > .topbar {
   display: none;
 }
-.shell.no-bars .screen-calls {
-  top: 12px;
-}
 .bars-back {
   position: fixed;
-  z-index: 46;
-  right: 12px;
+  /* Over a panel, because it is the only way out. */
+  z-index: 94;
+  left: 12px;
   bottom: 12px;
 }

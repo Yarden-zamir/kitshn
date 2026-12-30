@@ -2236,8 +2236,8 @@ export type AdapterOperations = {
         | { readonly address: string };
     };
     readonly output: {
-      readonly device: "phone" | "tablet" | "computer" | "display";
-      readonly inFront: boolean;
+      readonly device?: "phone" | "tablet" | "computer" | "display";
+      readonly inFront?: boolean;
       readonly result: "opened" | "waits" | "refused";
       readonly why?: string;
     };
@@ -2255,8 +2255,8 @@ export type AdapterOperations = {
     };
     readonly output: {
       readonly pages: globalThis.ReadonlyArray<{
-        readonly device: "phone" | "tablet" | "computer" | "display";
-        readonly inFront: boolean;
+        readonly device?: "phone" | "tablet" | "computer" | "display";
+        readonly inFront?: boolean;
         readonly result: "opened" | "waits" | "refused";
         readonly why?: string;
         readonly person: string;
@@ -2266,8 +2266,8 @@ export type AdapterOperations = {
   readonly "screen.search": {
     readonly input: { readonly screen: string; readonly text: string };
     readonly output: {
-      readonly device: "phone" | "tablet" | "computer" | "display";
-      readonly inFront: boolean;
+      readonly device?: "phone" | "tablet" | "computer" | "display";
+      readonly inFront?: boolean;
       readonly result: "opened" | "waits" | "refused";
       readonly why?: string;
     };
@@ -2275,8 +2275,8 @@ export type AdapterOperations = {
   readonly "screen.select": {
     readonly input: { readonly screen: string; readonly cardIds: globalThis.ReadonlyArray<string> };
     readonly output: {
-      readonly device: "phone" | "tablet" | "computer" | "display";
-      readonly inFront: boolean;
+      readonly device?: "phone" | "tablet" | "computer" | "display";
+      readonly inFront?: boolean;
       readonly result: "opened" | "waits" | "refused";
       readonly why?: string;
     };
