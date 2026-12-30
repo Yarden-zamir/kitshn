@@ -29,8 +29,10 @@ import {
   unseenPlace,
   hasCapability,
   isMachineCard,
+  LAN_NO_ADDRESS,
   siteFile,
   workloadDriver,
+  workloadIngress,
   isOwner,
 } from "@kitshn/core/client";
 import {
@@ -2793,6 +2795,8 @@ function CardPanel({
     ? !release.page
     : empty && Object.hasOwn(card.capabilities.workload?.config ?? {}, "appKey");
   const routing = site && checksAddress(release);
+  // Its settings can still name one that nothing serves.
+  const noAddress = workloadIngress(graph, card) === "lan";
   const vault = hasCapability(card, "values_meta");
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
@@ -2999,8 +3003,11 @@ function CardPanel({
             }}
           />
         )}
-        {!routing && face.address !== null && <AddressPill address={face.address} status={status} />}
-        {!routing && !empty && face.address !== null && (
+        {noAddress && <p className="muted">{LAN_NO_ADDRESS}</p>}
+        {!noAddress && !routing && face.address !== null && (
+          <AddressPill address={face.address} status={status} />
+        )}
+        {!noAddress && !routing && !empty && face.address !== null && (
           <CardSitePreview
             card={card}
             address={face.address}

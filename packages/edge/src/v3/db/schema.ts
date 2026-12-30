@@ -684,6 +684,8 @@ const guestsOfGone = (gone: string, asked = "") =>
 const isIdentityTable = (table: string) => IDENTITY_TABLES.some((each) => each === table);
 const COMBINED = `SELECT 1 WHERE ${there("wire_requirements")}`;
 
+/** The additions of the last start that knows `lanCards`. Another value than `v3_additions`: an older kitshn ran since. */
+const LAN_MARKED = "lan-marked";
 /** What a card says that was a proxy. It keeps the rest of its notes. */
 const WAS_PROXY =
   "This card was a proxy. kitshn has no proxies any more, so it does nothing now. You can delete it.";
@@ -1195,11 +1197,19 @@ export const ADDITIONS: readonly Addition[] = [
   // The output that `deploy.job_status` read. A machine keeps the output of its Jobs.
   "DELETE FROM plugin_kv WHERE plugin_kind='job-output'",
   // A machine could be only on its local network. Its cards from then stay without an address, and new ones are ordinary
-  // (`lanCardsOfMachine`). `ingress` stays for the Worker from before, if the update goes back.
-  `UPDATE card_capabilities SET config=json_set(config,'$.lanCards',json((SELECT json_group_array(c.id) FROM cards c
-      WHERE c.place_id=card_capabilities.card_id OR (c.id=card_capabilities.card_id AND EXISTS (SELECT 1
-        FROM card_capabilities a WHERE a.card_id=c.id AND (a.capability='workload' OR a.capability LIKE '${EXTERNAL_PREFIX}%'))))))
-    WHERE capability='place' AND json_extract(config,'$.ingress')='lan' AND json_extract(config,'$.lanCards') IS NULL`,
+  // (`lanCardsOfMachine`). `ingress` stays for the Worker from before, if the update goes back. That one can add cards there,
+  // so its machine is read again when the last start was not one of these (`LAN_MARKED`). An Undo can bring a card back
+  // from before, so the cards of History count too.
+  `UPDATE card_capabilities SET config=json_set(config,'$.lanCards',json((SELECT json_group_array(id) FROM (
+      SELECT c.id FROM cards c
+        WHERE c.place_id=card_capabilities.card_id OR (c.id=card_capabilities.card_id AND EXISTS (SELECT 1
+          FROM card_capabilities a WHERE a.card_id=c.id AND (a.capability='workload' OR a.capability LIKE '${EXTERNAL_PREFIX}%')))
+      UNION SELECT json_extract(e.value,'$.id') FROM changes, json_each(changes.patch) e
+        WHERE json_extract(e.value,'$.table')='cards'
+          AND json_extract(e.value,'$.before.placeId')=card_capabilities.card_id))))
+    WHERE capability='place' AND json_extract(config,'$.ingress')='lan' AND (json_extract(config,'$.lanCards') IS NULL
+      OR EXISTS (SELECT 1 FROM meta WHERE key='v3_additions'
+        AND value IS NOT (SELECT value FROM meta WHERE key='${LAN_MARKED}')))`,
   // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
   ...["INSERT", "UPDATE OF config"].map(
     (
@@ -1414,7 +1424,10 @@ export function migrateV3(
       )
         installed = V3_BASE_SCHEMA_VERSION;
       runAdditions(sql, ADDITIONS);
-      sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS_STAMP);
+      sql.exec(
+        `INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?1),('${LAN_MARKED}',?1)`,
+        ADDITIONS_STAMP,
+      );
       // Only now, because an addition can bring what the check looks for. If it fails, nothing of this update stays.
       if (active) checkIdentitySchema(sql);
     }

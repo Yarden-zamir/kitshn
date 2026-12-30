@@ -396,7 +396,6 @@ describe("card capabilities", () => {
         },
       },
     );
-    expect(section.textContent).toContain("IngressLAN only");
     expect(within(section).queryByRole("button", { name: "Remove the Workload capability" })).toBeNull();
     await userEvent.click(within(section).getByRole("button", { name: "Change place" }));
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["studio", "pi"]);

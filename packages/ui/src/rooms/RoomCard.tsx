@@ -1,6 +1,6 @@
 import { useNoFile, useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
-import { cardLook, isMachineCard } from "@kitshn/core/client";
+import { cardLook, isMachineCard, LAN_NO_ADDRESS } from "@kitshn/core/client";
 import type {
   Card,
   CardAlerts,
@@ -710,7 +710,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
               {lanOnly &&
                 tip(
                   tips,
-                  "LAN only. This workload has no Cloudflare route.",
+                  LAN_NO_ADDRESS,
                   <span className="wire-pill" aria-hidden="true">
                     LAN
                   </span>,

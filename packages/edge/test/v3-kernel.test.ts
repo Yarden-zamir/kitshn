@@ -8103,7 +8103,9 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       expect(() => migrateV3(state.storage, 19)).toThrow("no step forward");
     });
     const target = { cardId: "nas", capability: "workload" };
-    expect((await op(object, "ana", "card.remove_capability", target)).body.error?.message).toContain("LAN");
+    expect((await op(object, "ana", "card.remove_capability", target)).body.error?.message).toContain(
+      "only on the local network",
+    );
     expect(
       (await op(object, "ana", "card.set_capability", { ...target, config: { driver: "compose" } })).body.ok,
     ).toBe(false);
@@ -8181,7 +8183,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const site = { ...lanInput, cardId: "lan-site", driver: "site" };
     await lanCard(object, site);
     const move = await op(object, "ana", "card.set_place", { cardId: "lan-site", placeId: "place-edge" });
-    expect(move.body.error?.message).toContain("LAN workload runs only on a machine");
+    expect(move.body.error?.message).toContain("only on the local network");
     expect(await inDb(object, (sql) => getCard(sql, "lan-site")?.placeId)).toBe("m-a");
   });
 

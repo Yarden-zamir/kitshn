@@ -131,6 +131,8 @@ import {
   addressChange,
   hostnamesElsewhere,
   capabilityConfig,
+  LAN_STAYS_ON_MACHINE,
+  lanCardsOfMachine,
   ownWorkloadIngress,
   workloadIngress,
   canonicalJson,
@@ -7469,6 +7471,27 @@ function screenStays(sql: SqlStorage, writer: Writer): void {
 }
 
 /**
+ * A card that was only on the local network before 3.0 stays without an address wherever it moves, because the move does
+ * not say that it would open it. Its machine holds the mark (`lanCardsOfMachine`), so the next one gets it.
+ */
+function lanStays(sql: SqlStorage, writer: Writer): void {
+  for (const entry of writer.patch) {
+    if (entry.table !== "cards" || entry.before === null) continue;
+    const from = entry.before.placeId;
+    const to = store.getCard(sql, entry.id)?.placeId;
+    if (from === null || to === undefined || to === from) continue;
+    const id = entry.id as CardId;
+    if (!lanCardsOfMachine(store.getCard(sql, from) ?? undefined).includes(id)) continue;
+    const place =
+      to === null || to === PLACE_EDGE_ID ? undefined : store.getCard(sql, to)?.capabilities.place;
+    if (place === undefined) throw invalid(LAN_STAYS_ON_MACHINE);
+    // No part of the change, because an Undo does not take it back: the machine from before still has it.
+    const lanCards = [...new Set([...lanCardsOfMachine({ capabilities: { place } }), id])];
+    store.patchCapabilityConfig(sql, to!, "place", (config) => ({ ...config, lanCards }));
+  }
+}
+
+/**
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
  */
@@ -7488,6 +7511,7 @@ export function commit(
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
   screenStays(sql, writer);
+  lanStays(sql, writer);
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
   for (const each of new Set([graph, loadGraph(sql)])) {
@@ -8044,7 +8068,7 @@ function execute(
       if (capability === "workload" && card && ownWorkloadIngress(card) === "lan")
         throw new OpFailure(
           "refused",
-          "Removing this workload would discard LAN protection. Delete the Card to retire it.",
+          "This app was only on the local network, and without its workload the card would forget that. Delete the card instead.",
         );
       if (capability === "workload" && hasPendingRetirement(sql, cardId))
         throw invalid("Finish Site cleanup before removing the workload.");

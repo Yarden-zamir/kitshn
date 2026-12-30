@@ -1,5 +1,7 @@
 import {
   PLACE_EDGE_ID,
+  LAN_STAYS_ON_MACHINE,
+  lanCardsOfMachine,
   ownWorkloadIngress,
   placementProblem,
   siteFile,
@@ -273,6 +275,9 @@ export async function checkSiteMoves(
       : "Changing place cannot transfer published Site files. Verify that the edge folder is empty before changing place.";
 }
 
+const onLanMachine = (sql: SqlStorage, { id, placeId }: WorkloadCard) =>
+  placeId !== null && lanCardsOfMachine(store.getCard(sql, placeId) ?? undefined).includes(id);
+
 export function moveProblem(sql: SqlStorage, card: WorkloadCard, target: string | null) {
   if (card.placeId === target) return null;
   if (card.capabilities.workload?.config["driver"] === "service")
@@ -285,8 +290,7 @@ export function moveProblem(sql: SqlStorage, card: WorkloadCard, target: string 
       const refusal = includedRefusal(host.toLowerCase(), edge && workloadDriver(card) === "site");
       if (refusal !== null) return refusal;
     }
-  if (ownWorkloadIngress(card) === "lan" && (target === null || target === PLACE_EDGE_ID))
-    return "A LAN workload runs only on a machine. Choose a machine.";
+  if (edge && (ownWorkloadIngress(card) === "lan" || onLanMachine(sql, card))) return LAN_STAYS_ON_MACHINE;
   if (card.capabilities.data)
     return "An Active Site cannot change or restore place. Back up its data with site.export on the edge or a machine backup.";
   const placement = placements(sql, [card]).get(card.id);

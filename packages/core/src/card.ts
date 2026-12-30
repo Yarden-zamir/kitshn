@@ -190,6 +190,12 @@ export const lanCardsOfMachine = (place: HasCapabilities | undefined): readonly 
   return Array.isArray(cards) ? cards.filter((id) => typeof id === "string") : [];
 };
 
+const LAN_BEFORE = "This app was only on the local network.";
+const LAN_WAY_OUT = "deploy it to a new card.";
+/** What a card from then says, and why it cannot move to the edge. Both name the only way to an address. */
+export const LAN_NO_ADDRESS = `No address. ${LAN_BEFORE} To give it one, ${LAN_WAY_OUT}`;
+export const LAN_STAYS_ON_MACHINE = `${LAN_BEFORE} It cannot move to Cloudflare. To give it an address, ${LAN_WAY_OUT}`;
+
 /**
  * The own ingress of a workload (`workload.ingress`). Only `lan` exists, on cards from before 3.0: a LAN workload gets no
  * Cloudflare object. `workloadIngress` (compile.ts) combines it with `lanCardsOfMachine`.

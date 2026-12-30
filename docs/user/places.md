@@ -180,11 +180,11 @@ This sets the workload on the same Card. It does not transfer files or change Wi
 
 ## A card that only its local network reaches
 
-Before 3.0, a recipe could keep an app away from Cloudflare (`ingress: "lan"`), and so could a machine for all of its cards. Nothing sets this any more. An app that had it keeps it, also each one that was on such a machine, so an update never puts it on the internet. The machine itself is an ordinary one after the update, and a new app there gets an address like anywhere else. The map shows **LAN** on such a card, and its panel **Ingress · LAN only**. It has no DNS record, Tunnel route or Access application, and the port that kitshn opened for it on the local network is closed. You reach it:
+Before 3.0, a recipe could keep an app away from Cloudflare (`ingress: "lan"`), and so could a machine for all of its cards. Nothing sets this any more. An app that had it keeps it, also each one that was on such a machine, so an update never puts it on the internet. The machine itself is an ordinary one after the update, and a new app there gets an address like anywhere else. The map shows **LAN** on such a card, and its panel says that it has no address. It has no DNS record, Tunnel route or Access application, and the port that kitshn opened for it on the local network is closed. You reach it:
 
 - on the same machine, through the loopback mesh (`http://<card>.kitshn.localhost:4783`, see [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh)),
 - from another machine, with `kitshn forward` or a Session.
 
-To give such an app an address, deploy it to a new card, on the same machine or another one. Check who can open it, and then retire the old card. Another deploy of the old card changes nothing about this, so a push to its repository never puts it on the internet.
+To give such an app an address, deploy it to a new card, on the same machine or another one. Check who can open it, and then retire the old card. Another deploy of the old card, or a move to another machine, changes nothing about this, so a push to its repository never puts it on the internet. The panel of the card says so.
 
 For an app that people on the local network open by the address of the machine, publish a port in its Compose file, such as `"0.0.0.0:8080:8080"`, and name it in the recipe with `hostAccess: ["ports"]`. A person who controls the machine approves that. kitshn does not check who opens such a port.

@@ -137,6 +137,7 @@ export const META_FATES = {
 
   v3_schema_version: "again",
   v3_additions: "again",
+  "lan-marked": "never",
   graph_revision: "again",
   graph_snapshot: "again",
   policy_epoch: "again",

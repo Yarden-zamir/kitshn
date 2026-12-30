@@ -812,7 +812,7 @@ describe("migrateV3", () => {
       expect(writes.length).toBeGreaterThan(50);
       // A statement here runs in `migrateV3` beside `ADDITIONS`, so no stamp would tell older stores to run it.
       expect(writes.filter((statement) => !listed.has(statement))).toEqual([
-        "INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)",
+        "INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?1),('lan-marked',?1)",
       ]);
     }));
 

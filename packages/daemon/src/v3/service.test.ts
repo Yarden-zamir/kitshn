@@ -1,6 +1,6 @@
 // An app of `service()` from a version before 3.0 that still runs. Here a small daemon has only this plugin. Its first
 // version stands for the one from before, which started the app.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -103,7 +103,14 @@ describe.skipIf(process.platform === "win32")("an app without Docker over an upd
     spawnSync("sh", ["-c", lineOf(first.issue)]);
     await Bun.sleep(200);
     expect(runs(pid)).toBe(true);
-    spawnSync("sh", ["-c", lineOf(first.issue).replace(/"\w+\$"/, '"sleep$"')]);
+    // Also one of the same name that got its number, because this daemon did not start it.
+    const other = spawn("sleep", ["30"], { stdio: "ignore" });
+    onTestFinished(() => void other.kill("SIGKILL"));
+    const line = lineOf(first.issue).replace(/\w+\$"/, `sleep$"`);
+    spawnSync("sh", ["-c", line.replaceAll(new RegExp(`(-p|kill) ${pid}\\b`, "g"), `$1 ${other.pid}`)]);
+    await Bun.sleep(200);
+    expect(runs(other.pid!)).toBe(true);
+    spawnSync("sh", ["-c", line]);
     expect(await said<Look>("4 ended")).toEqual({
       issue: "It ran without Docker, and kitshn does not start it any more.",
       addresses: [],

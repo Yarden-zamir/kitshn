@@ -39,13 +39,15 @@ async function drain(files: readonly number[], ended: Promise<unknown>) {
 
 /**
  * What ends the program `pid`, for a person to run. The number can belong to another program by the time that somebody
- * runs it, so it looks at the name first. `ps` shows no arguments here, because they can hold a secret.
+ * runs it, also to one of the same name, such as `node`. So it looks at the name and at who started it: this daemon,
+ * whose own number stays over an update. `ps` shows no arguments here, because they can hold a secret.
  */
 export function stopCommand(machine: string, pid: number): string {
   const { stdout } = Bun.spawnSync(["ps", "-p", String(pid), "-o", "comm="], { stderr: "ignore" });
   const name = /[\w.-]+$/.exec(stdout.toString().trim())?.[0] ?? "";
-  const ps = `ps -p ${pid} -o comm=`;
-  return `kitshn run ${machine} --sh '${name === "" ? ps : `${ps} | grep -q "${name}$" && kill ${pid}`}'`;
+  const ps = `ps -p ${pid} -o ppid=,comm=`;
+  const own = `^ *${process.pid} .*${name}$`;
+  return `kitshn run ${machine} --sh '${name === "" ? ps : `${ps} | grep -q "${own}" && kill ${pid}`}'`;
 }
 
 /** A detail that is too long would not arrive, so then the person puts in the name of the machine. */

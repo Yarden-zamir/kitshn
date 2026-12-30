@@ -31,7 +31,7 @@ import {
   externalCapability,
   jobSpecHash,
   machinePlace,
-  ownWorkloadIngress,
+  LAN_STAYS_ON_MACHINE,
   workloadIngress,
   previewLink,
   previewOf,
@@ -1101,8 +1101,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & {
         changed();
     }
     const placeId = target(config, graph, card, caller, manifest);
-    if (placeId === PLACE_EDGE_ID && ownWorkloadIngress(card) === "lan")
-      throw new PluginError("refused", "A LAN workload runs only on a machine. Add runsOn to its recipe.");
+    if (placeId === PLACE_EDGE_ID && workloadIngress(graph, card) === "lan")
+      throw new PluginError("refused", LAN_STAYS_ON_MACHINE);
     const body = capabilityConfig(card, "workload");
     const present = configHostnames(
       Array.isArray(body?.["hostnames"]) ? { hostnames: body["hostnames"] } : body,
