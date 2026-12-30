@@ -11,6 +11,7 @@ import {
   READS,
   checkK105,
   COMBINED_LIMIT,
+  type Graph,
   isActive,
   isMachineCard,
   KITSHN_ROOM_ID,
@@ -33,6 +34,7 @@ import { migrateV3 } from "../db/schema.ts";
 import { addChange, deleteMeta, getMeta, identityEnabled, putMeta } from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
 import { sharesWithoutPerson } from "./approver-people.ts";
+import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
@@ -280,6 +282,15 @@ export const moveBlockers = (
   ...(policy === null ? [] : [policy]),
   ...machineBlockers(source, acceptOffline),
 ];
+/** Whoever may only ask for the start may not see the shares that stop it. */
+function notStarted(graph: Graph, reader: MemberId, blockers: readonly Blocker[]): PluginError {
+  const reads = holdsTopRoom(graph, reader, READ_MAP, Date.now());
+  const why = ({ code, message }: Blocker) =>
+    code === "approvers" && !reads
+      ? "No person can approve what some shares ask for. An owner reads which ones in Settings."
+      : message;
+  return new PluginError("refused", blockers.map(why).join(" "));
+}
 /** Starts it, in the transaction of the caller. */
 export function startNow(
   source: IdentitySwitchSource,
@@ -293,7 +304,7 @@ export function startNow(
   // The leases end after the commit, so the time of the request would end the wait too early.
   const now = Date.now();
   const blockers = moveBlockers(source, now, policy, acceptOffline);
-  if (blockers.length > 0) throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
+  if (blockers.length > 0) throw notStarted(loadGraph(sql), member, blockers);
   // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
   const alone = fresh && ![...loadGraph(sql).cards.values()].some(isMachineCard);
   const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
@@ -558,8 +569,9 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         // The start proves that the passkey login works for a person, before anything depends on it.
         personPasskey: ({ enabled }) => enabled,
         ready: async ({ enabled }, caller) => offOnPage(source.storage.sql, enabled, caller),
-        beforeAsk({ enabled, acceptOffline = [] }) {
-          const { cards } = loadGraph(source.storage.sql);
+        beforeAsk({ enabled, acceptOffline = [] }, memberId) {
+          const graph = loadGraph(source.storage.sql);
+          const { cards } = graph;
           const unknown = acceptOffline.filter((id) => {
             const card = cards.get(id as CardId);
             return card === undefined || !isMachineCard(card);
@@ -567,8 +579,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
           if (unknown.length > 0)
             throw new PluginError("invalid", said`There is no machine with this ID: ${unknown}`.text);
           const blockers = enabled ? localBlockers(source, Date.now()) : [];
-          if (blockers.length > 0)
-            throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
+          if (blockers.length > 0) throw notStarted(graph, memberId, blockers);
         },
         async run(context, { enabled, acceptOffline = [] }) {
           const { caller, now } = context;

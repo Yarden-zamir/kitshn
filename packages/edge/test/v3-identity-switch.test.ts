@@ -3150,6 +3150,48 @@ describe("a share whose approver is no person", () => {
       expect(await held(f)).toBe(stops);
       expect((await f.set(true)).ok).toBe(!stops);
     });
+  for (const [what, right, stops] of [
+    ["who holds nothing there", null, true],
+    ["who needs a yes for it themselves", { asks: "owner" }, true],
+    ["who holds only a part of it", { ops: ["room.rename"] }, true],
+    ["who holds it with a passkey", { needsPasskey: true }, false],
+    ["who holds it", {}, false],
+  ] as [string, object | null, boolean][])
+    scenario(
+      `an agent that can answer, and a person ${what}: ${stops ? "holds it back" : "goes on"}`,
+      async (f) => {
+        garden(f);
+        group(f, "crew", "helper", "lee");
+        asks(f, "crew");
+        const gives = { ...admin, targetId: "garden" };
+        putWire(f.sql, { ...gives, id: "helpers", who: "helper" as MemberId });
+        if (right) putWire(f.sql, { ...gives, id: "lees", who: "lee" as MemberId, ...right });
+        expect(await held(f)).toBe(stops);
+      },
+    );
+  scenario("an agent that may only ask to turn it on reads no name of a share", async (f) => {
+    garden(f);
+    asks(f, "helper", { who: "lee" });
+    putWire(f.sql, { ...admin, id: "bots", who: "bot" as MemberId, asks: "owner" as MemberId });
+    changed(f);
+    const refused = await f.op("identity.set", { enabled: true }, { person: "bot", passkey: false });
+    expect(JSON.stringify(refused)).toContain("No person can approve what some shares ask for.");
+    expect(JSON.stringify(refused)).not.toContain("Garden");
+    expect(JSON.stringify(await f.set(true))).toContain("lee in Garden");
+  });
+  scenario("nor when such a share comes after the yes to its request", async (f) => {
+    garden(f);
+    putWire(f.sql, { ...admin, id: "bots", who: "bot" as MemberId, asks: "owner" as MemberId });
+    changed(f);
+    const turn = () => f.op("identity.set", { enabled: true }, { person: "bot", passkey: false });
+    expect(await f.op("ask.answer", approve(await turn()))).toMatchObject({ ok: true });
+    asks(f, "helper", { who: "lee" });
+    changed(f);
+    const refused = JSON.stringify(await turn());
+    expect(refused).toContain("No person can approve what some shares ask for.");
+    expect(refused).not.toContain("Garden");
+    expect(identitySwitchState(f.sql)).toBe("off");
+  });
   scenario(
     "an approver whose Member somebody removes: kitshn refuses that while the share needs them",
     async (f) => {
