@@ -59,6 +59,30 @@ describe("the hint of the switch", () => {
   });
 });
 
+describe("a refusal that names the next step", () => {
+  it("offers it as a button to whoever tried, and names no operation", async () => {
+    const { call } = await renderApp();
+    const needs = {
+      what: "kitshn does not have example.org yet.",
+      where: "https://dash.cloudflare.com",
+      next: "Add it.",
+      call: { op: "domains.add", input: { name: "example.org" } },
+    };
+    call.mockResolvedValue({ ok: false, error: { code: "refused", message: "Use domains.add.", needs } });
+    const machines = await room("Machines");
+    document.elementsFromPoint = () => [machines];
+    document.elementFromPoint = () => machines;
+    const mouse = { pointerId: 1, pointerType: "mouse", button: 0, buttons: 1, clientX: 10, clientY: 10 };
+    const there = { ...mouse, clientX: 200, clientY: 200 };
+    fireEvent.pointerDown(row("minecraft"), mouse);
+    fireEvent.pointerMove(window, there);
+    fireEvent.pointerUp(window, there);
+    expect(await screen.findByRole("button", { name: "Fix this" })).toBeTruthy();
+    expect(screen.getByText(needs.what)).toBeTruthy();
+    expect(screen.queryByText(/domains\.add/)).toBeNull();
+  });
+});
+
 describe("the sign beside a problem", () => {
   it("opens the note of kitshn, and stands beside nothing that is well", async () => {
     await renderApp();

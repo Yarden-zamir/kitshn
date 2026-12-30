@@ -1032,7 +1032,8 @@ export function ViewFrame({
         const pressed = navigator.userActivation?.isActive !== false;
         const result = await store.operate(op, input, by, pressed);
         if (result.ok) return { result: result.data };
-        return "askId" in result ? "waits" : { why: result.error.message };
+        // kitshn shows the button for the next step itself. The view hears what is wrong.
+        return "askId" in result ? "waits" : { why: result.error.needs?.what ?? result.error.message };
       }
     }
   };

@@ -11,6 +11,7 @@ import {
   type ChangeId,
   type Graph,
   type OpInput,
+  type NextStep,
   type OpName,
   type OpResult,
   type PlaceLive,
@@ -23,7 +24,13 @@ import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, use
 import { KernelReadError } from "../lib/kernel.ts";
 import { machineConnected } from "../lib/machine-back.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
-import { isPasskeyRefusal, OpTransportError, PlanLimitError, type PluginOpName } from "../lib/op.ts";
+import {
+  isPasskeyRefusal,
+  OpTransportError,
+  PlanLimitError,
+  type PluginOpName,
+  type PluginOpResult,
+} from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
@@ -248,6 +255,15 @@ export interface UndoNotice {
   readonly undo: readonly ChangeId[];
 }
 
+/** A refusal that says what has to happen first. The message has the button for it, whoever sent the call. */
+export interface StepNotice {
+  readonly needs: NextStep;
+}
+const noticeOf = (result: PluginOpResult): string | StepNotice | null =>
+  !result.ok && "error" in result && result.error.needs
+    ? { needs: result.error.needs }
+    : resultNotice(result);
+
 /** `message` with the Undo of all that `results` changed. */
 export const undoable = (message: string, results: readonly OpResult<OpName>[]): UndoNotice => ({
   message,
@@ -274,7 +290,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
-  const [notice, rawSetNotice] = useState<string | UploadNotice | UndoNotice | null>(null);
+  const [notice, rawSetNotice] = useState<string | UploadNotice | UndoNotice | StepNotice | null>(null);
   const [live, rawSetLive] = useState<LiveStatus>("connecting");
   /**
    * Whether the hook is still mounted. A batch (`runBatch`), a load (`refresh`) or a socket event (`handle`) that
@@ -636,8 +652,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
               lastResult && "identityRequest" in lastResult && mapRequestWatcher() !== undefined;
             if (reloaded.failure !== null || !followed)
               setNotice(
-                reloaded.failure ??
-                  (options.quiet || lastResult === undefined ? null : resultNotice(lastResult)),
+                reloaded.failure ?? (options.quiet || lastResult === undefined ? null : noticeOf(lastResult)),
               );
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
@@ -797,7 +812,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       (sent ?? Promise.reject(new Error("Nothing runs it here."))).catch(unreached),
     );
     const followed = "identityRequest" in result && mapRequestWatcher() !== undefined;
-    if (pressed && !result.ok && !followed) setNotice(resultNotice(result));
+    if (pressed && !result.ok && !followed) setNotice(noticeOf(result));
     if (result.ok) setUndo((stack) => undoAfter(stack, { name, input } as Call, result as OpResult<OpName>));
     return result;
   };

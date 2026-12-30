@@ -237,6 +237,26 @@ describe("a view that asks its person", () => {
     expect(await tell(REQUESTS["rename-room"])).toBe("done");
   });
 
+  it("hears what is wrong where a refusal names the next step, and kitshn gets the button for it", async () => {
+    const { tell, operate, seen } = await page();
+    const needs = {
+      what: "kitshn does not have example.org yet.",
+      where: "https://dash.cloudflare.com",
+      next: "Add it.",
+      call: { op: "domains.add", input: { name: "example.org" } },
+    };
+    operate.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "refused",
+        message: "kitshn does not have example.org yet. Ask with domains.add.",
+        needs,
+      },
+    });
+    expect(await tell(REQUESTS.call)).toEqual({ why: needs.what });
+    expect(seen.notice).toEqual({ needs });
+  });
+
   it("gets a no for each open question when its person goes to another view", async () => {
     await page();
     const stop = hostQuestions();

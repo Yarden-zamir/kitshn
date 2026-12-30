@@ -126,7 +126,7 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 
 ### What it can ask for
 
-`ask` answers `done`, `waits` (somebody has to approve it), `refused` or `unknown`. kitshn tells the person why, so the page needs no words for it.
+`ask` answers `done`, `waits` (somebody has to approve it), `refused` or `unknown`. kitshn tells the person why, so the page needs no words for it. If something has to happen first, such as a domain that is missing, that message has the button for it.
 
 | Ask for | It needs |
 | --- | --- |

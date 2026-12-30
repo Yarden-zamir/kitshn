@@ -76,6 +76,7 @@ import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { uploadNotice } from "../lib/plugin-op.ts";
+import { NextStepNote } from "../panels/NextStep.tsx";
 import { UploadMessage } from "../rooms/UploadMessage.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
@@ -2423,7 +2424,9 @@ export function App({
               fades={typeof notice !== "string" && "undo" in notice}
               held={loginPrompt !== null || topPending.undo !== null}
             >
-              {typeof notice === "string" || "undo" in notice ? (
+              {typeof notice !== "string" && "needs" in notice ? (
+                <NextStepNote key={JSON.stringify(notice.needs)} needs={notice.needs} />
+              ) : typeof notice === "string" || "undo" in notice ? (
                 <EntityText
                   text={typeof notice === "string" ? notice : notice.message}
                   graph={ready}
