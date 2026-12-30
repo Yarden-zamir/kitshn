@@ -18,13 +18,13 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import { getLayout, pruneHistory, putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { arranges } from "../src/v3/kernel/screens.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
-import { type Fixture, scenario, settings, TWO } from "./two-approvals.ts";
+import { DAY, type Fixture, scenario, settings, TWO } from "./two-approvals.ts";
 
 const withEmpty = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) =>
   runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), (_, { storage }) =>
@@ -333,7 +333,7 @@ describe("a Screen", () => {
     expect(hall("jo")).toMatchObject({ views: ["map"], first: null });
   });
 
-  scenario("forgets the tiles of one that is gone only when another one comes", async (f) => {
+  scenario("a deleted one comes back with its places, until History forgets it", async (f) => {
     const make = async () => {
       const made = await f.op("owner", "card.create", {
         name: "S",
@@ -341,25 +341,37 @@ describe("a Screen", () => {
         placeId: null,
         capabilities: { screen: {} },
       });
-      const screen = made.data.cardId as string;
-      const tiles = { rooms: { garden: { x: 1, y: 0, cols: 4 } } };
-      await f.onPage("owner", null, "/api/layout", { screen, tiles }, { method: "PUT" });
-      return screen;
+      return made.data.cardId as string;
     };
-    const kept = () =>
-      f.sql
-        .exec<{ scope: string }>("SELECT scope FROM ui_layout")
-        .toArray()
-        .map((row) => row.scope);
-    const one = await make();
+    const save = (screen: string, x: number) =>
+      f.onPage(
+        "owner",
+        null,
+        "/api/layout",
+        { screen, tiles: { rooms: { garden: { x, y: 0, cols: 4 } } } },
+        { method: "PUT" },
+      );
+    const home = first(f);
+    const [one, two] = [await make(), await make()];
+    expect(await save(home, 5)).toMatchObject({ ok: true });
+    await save(one, 17);
+    const before = getLayout(f.sql, one);
+    expect(before).toMatchObject({ rooms: { garden: { x: 17 } } });
     const gone = await f.op("owner", "card.delete", { cardId: one });
-    expect(kept()).toContain(one);
+    // The first save of another Screen takes nothing away.
+    await save(two, 32);
     expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
-    const two = await make();
-    expect(kept()).toEqual(expect.arrayContaining([one, two]));
+    expect(getLayout(f.sql, one)).toEqual(before);
     await f.op("owner", "card.delete", { cardId: one });
-    await make();
-    expect(kept()).not.toContain(one);
+    const clean = (at: number) => {
+      f.sql.exec("DELETE FROM meta WHERE key='history_retention_due'");
+      pruneHistory(f.sql, at);
+    };
+    clean(Date.now() + DAY);
+    expect(getLayout(f.sql, one)).toEqual(before);
+    clean(Date.now() + 91 * DAY);
+    expect(getLayout(f.sql, one)).toBeNull();
+    for (const kept of [FIRST_TILES, two]) expect(getLayout(f.sql, kept), kept).not.toBeNull();
   });
 
   scenario("stays while it is the only one, and another one goes and comes back", async (f) => {
@@ -391,6 +403,32 @@ describe("a Screen", () => {
     expect(screens(f.sql).map((each) => each.id)).toEqual(["display"]);
     expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({ ok: true });
     expect(screens(f.sql)).toHaveLength(2);
+  });
+
+  scenario("a new one comes when an Undo takes the last one away", async (f) => {
+    const old = first(f);
+    const fresh = await f.op("owner", "card.create", {
+      name: "Kitchen",
+      roomId: "garden",
+      placeId: null,
+      capabilities: { screen: { start: true } },
+    });
+    expect(await f.op("owner", "card.delete", { cardId: old })).toMatchObject({ ok: true });
+    const undo = await f.op("owner", "change.undo", { changeId: fresh.data.changeId });
+    expect(undo).toMatchObject({ ok: true });
+    const [made, ...more] = screens(f.sql);
+    expect(more).toEqual([]);
+    expect(made).toMatchObject({ name: "Screen", capabilities: { screen: { config: { start: true } } } });
+    // Everybody can place tiles on it, and it holds the places from the first start.
+    expect(screenTiles(made!)).toBe(FIRST_TILES);
+    const tiles = { rooms: { garden: { x: 3, y: 0, cols: 4 } } };
+    const put = { screen: made!.id, tiles };
+    expect(await f.onPage("owner", null, "/api/layout", put, { method: "PUT" })).toMatchObject({ ok: true });
+    // History names it, and an Undo of the Undo brings the other one back.
+    const change = await f.onPage("owner", null, `/api/changes/${undo.data.changeId}`, undefined, {
+      method: "GET",
+    });
+    expect(JSON.stringify(change)).toContain(made!.id);
   });
 });
 
