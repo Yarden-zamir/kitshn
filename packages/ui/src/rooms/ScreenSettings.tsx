@@ -101,9 +101,11 @@ export function ScreenSettings({
         />
       </div>
       <p className="matrix-note">
-        {first === null
-          ? "Automatic: the List on a phone, the Map on a computer."
-          : "A device that chose another view here keeps that one."}
+        {offered.length === 1
+          ? "It has one view, so that one opens."
+          : first === null
+            ? "Automatic: the List on a phone, the Map on a computer."
+            : "A device that chose another view here keeps that one."}
       </p>
       <Switch
         label="Devices that chose no Screen show this one"

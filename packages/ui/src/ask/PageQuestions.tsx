@@ -156,7 +156,8 @@ function Question({ open, more }: { readonly open: OpenQuestion; readonly more: 
       who={{
         id: asker?.id ?? "you",
         name,
-        verifier: view ? "view" : caller ? "token" : "person",
+        // The face of a program, whatever it signs in with.
+        verifier: view ? "view" : caller ? "oauth" : "person",
         from: view
           ? "wants to do this for you"
           : caller
