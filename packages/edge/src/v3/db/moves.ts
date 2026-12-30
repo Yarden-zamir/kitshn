@@ -55,6 +55,8 @@ export const TABLE_FATES = {
   asks: "never",
   run_restarts: "never",
   deploy_starts: "never",
+  /** As the requests. Another kitshn makes other hashes of what a recipe asks for, so no question would match. */
+  app_noes: "never",
   passes: "never",
   secrets: "never",
   offline_drops: "never",

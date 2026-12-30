@@ -1,3 +1,4 @@
+import { isNo, noesFor } from "./noes.ts";
 import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
@@ -306,7 +307,7 @@ import {
   type AddressWait,
 } from "@kitshn/core";
 import { openJobs, updateWait } from "./waits.ts";
-import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
+import { caPublicLine, machineCa, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
   resolveActiveSite,
@@ -1088,6 +1089,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.changedRequests.clear();
     invalidate(this.ctx, runtime, { requests, members });
     this.tellHistory(runtime, requests);
+    // Who shows it on the Member of the repository.
+    if (requests.some((id) => isNo(this.ctx.storage.sql, id)))
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
   private announceRequests(runtime: ReturnType<typeof transport>): void {
     this.tellWindows(runtime);
@@ -2657,6 +2661,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
       jobOutput: (placeId, jobId, from, maxBytes) => bridge.jobOutput(placeId, jobId, from, maxBytes),
       osUser: (placeId) => bridge.osUser(placeId),
+      sshAgain: (placeId) => bridge.sshAgain(placeId),
       checksInput: (placeId) => bridge.checksInput(placeId),
       scriptProblem: (placeId) => bridge.scriptProblem(placeId),
       update: (placeId) => bridge.update(placeId, Date.now()),
@@ -2673,7 +2678,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           : async (request) => {
               const ca = await this.sshCa();
               if (ca === null) throw new PluginError("refused", "This kitshn has no SSH CA.");
-              return signUserCertificate(ca, request);
+              return signUserCertificate(await machineCa(ca, request.placeId), request);
             },
     };
   }
@@ -4387,9 +4392,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
                   return until;
                 },
-                sshCaPublicKey: async () => {
+                sshCaPublicKey: async (placeId) => {
                   const ca = await this.sshCa();
-                  return ca === null ? null : caPublicLine(ca);
+                  return ca === null ? null : caPublicLine(await machineCa(ca, placeId));
                 },
               },
               (job) => void this.jobDone(job),
@@ -6352,6 +6357,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
         canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
+        ...((noes) => (noes.length > 0 ? { noes } : {}))(noesFor(sql, graph, memberId, state.members, now)),
         ...((changedOver) => (changedOver === null ? {} : { changedOver }))(movedFor(sql, memberId, now)),
         ...((returned) => (returned === undefined ? {} : { returned }))(this.returnedFor(memberId, now)),
         ...(this.pageStop

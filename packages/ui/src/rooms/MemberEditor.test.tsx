@@ -35,7 +35,7 @@ function open(input: GraphInput, member: Member) {
       }}
       member={member}
       runCall={runCall as unknown as MemberEditorProps["runCall"]}
-      devices={{ invite: vi.fn(), revoke: vi.fn() }}
+      devices={{ invite: vi.fn(), revoke: vi.fn(), askAgain: vi.fn() }}
       onNotice={vi.fn()}
       onClose={vi.fn()}
     />,

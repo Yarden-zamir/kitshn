@@ -738,7 +738,7 @@ function linkShows({ previewTrust: fallback = "same-repo", repositories = [] }: 
             said`Removes the repository. Its workflows can no longer deploy the app.`,
             ...(settings !== null && others.length === 0
               ? [
-                  said`No other card has this repository, so its settings go too. Then only ${refNames(DEFAULT_DEPLOY_REFS)} deploys, and previews deploy without a question for ${everyone(fallback)}.`,
+                  said`No other card has this repository, so its settings go too. Then only ${refNames(DEFAULT_DEPLOY_REFS)} deploys, and ${everyone(fallback)} may start previews and builds of its pull requests.`,
                 ]
               : []),
           ]
@@ -746,7 +746,7 @@ function linkShows({ previewTrust: fallback = "same-repo", repositories = [] }: 
             said`Workflows of this repository can deploy the app: ${repo.trim()}`,
             ...(leaves !== null && own.settings !== null && own.also.length + own.hidden === 0
               ? [
-                  said`No other card has ${leaves}, so the settings of that repository go. Then only ${refNames(DEFAULT_DEPLOY_REFS)} of it deploys, and its previews deploy without a question for ${everyone(fallback)}.`,
+                  said`No other card has ${leaves}, so the settings of that repository go. Then only ${refNames(DEFAULT_DEPLOY_REFS)} of it deploys, and ${everyone(fallback)} may start previews and builds of its pull requests.`,
                 ]
               : []),
             ...(settings === null
@@ -760,11 +760,11 @@ function linkShows({ previewTrust: fallback = "same-repo", repositories = [] }: 
           ];
     }),
     previewTrust: decides(
-      "Previews deploy without a question for",
+      "May start previews of pull requests, and their builds on your machines",
       setting("previewTrust", (mode) => everyone(mode ?? fallback)),
     ),
-    trustedActors: decides("Previews also deploy without a question for", setting("trustedActors", list)),
-    blockedActors: decides("Accounts whose previews always need a question", setting("blockedActors", list)),
+    trustedActors: decides("May also start previews and builds", setting("trustedActors", list)),
+    blockedActors: decides("May never start previews or builds", setting("blockedActors", list)),
     trustedRefs: decides(
       DEPLOY_REFS,
       setting("trustedRefs", (refs, repo) =>

@@ -387,6 +387,18 @@ export const StateSummary = Schema.Struct({
   cards: Schema.Array(CardView),
   places: Schema.Array(MachineInfo),
   members: Schema.Array(MemberView),
+  /** What owners said no to, for the Members of repositories (`OwnerNo`). Missing: nothing. */
+  noes: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        request: Schema.String,
+        memberId: Schema.String,
+        by: Schema.NullOr(Schema.String),
+        at: Schema.Number,
+        text: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
   /** The pending Asks that the caller can answer. */
   asksToAnswer: Schema.Array(AskSummary),
   /** The caller's own pending Asks. */

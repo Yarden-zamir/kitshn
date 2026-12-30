@@ -2,7 +2,8 @@
 // A deleted request does not come back, so a new reader of an old request belongs in there first.
 import { NEWEST_FIRST } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { answeredByChange } from "./history.ts";
+import { answersThatCount } from "./first-deploy.ts";
+import { answeredByChange, safely } from "./history.ts";
 import { isEmptySite } from "./release-store.ts";
 import { keptRequests } from "./standing.ts";
 
@@ -21,7 +22,7 @@ type Old = {
   created_at: number;
   shape: string;
   ends: number;
-  /** Somebody answered the first deploy of an app. */
+  /** Somebody approved the first deploy of an app. */
   first: number;
   page: string | null;
   grants: string | null;
@@ -62,12 +63,13 @@ function stillNeeded(sql: SqlStorage, cutoff: number): (ask: Old) => boolean {
        WHERE json_extract(e.value,'$.table')='wires' AND json_type(e.value,'$.before')='object'`,
     ),
   );
+  const counts = answersThatCount(sql);
   return (ask) => {
     // It ended after that, or its approval of new versions of a page did. One that nobody answered can still
     // say `pending`: only the next new request writes down that the time of the others is over (`createAsk`).
     if (ask.ends >= cutoff) return true;
-    // The next first deploy of the app goes by what its approver changed or refused (first-deploy.ts).
-    if (ask.first === 1) return true;
+    // The next first deploy of the app goes by what its approver changed. A no has a row of its own (noes.ts).
+    if (ask.first === 1 && safely(() => counts(ask.id), true, `the request ${ask.id}`)) return true;
     // Whoever approved a share that still stands takes all of it back on the page of the request.
     const shares = ask.grants === null ? [] : (JSON.parse(ask.grants) as { readonly id: string }[]);
     if (shares.some(({ id }) => store.getWire(sql, id) !== null || undoable().has(id))) return true;
@@ -112,8 +114,7 @@ export function pruneAsks(sql: SqlStorage, now: number): boolean {
   const old = sql
     .exec<Old>(
       `SELECT id, created_at, shape, max(expires_at, coalesce(json_extract(spec,'$.answer.until'), 0)) AS ends,
-         coalesce(json_type(spec,'$.answer')='object', 0)
-           AND (json_type(spec,'$.app') IS NOT NULL OR json_type(spec,'$.deploy') IS NOT NULL) AS first,
+         coalesce(json_type(spec,'$.answer')='object', 0) AND json_type(spec,'$.deploy') IS NOT NULL AS first,
          json_extract(spec,'$.publish.cardId') AS page, json_extract(spec,'$.answer.grants') AS grants
        FROM asks WHERE ${NEWEST_FIRST} AND created_at < ? AND (created_at, id) > (?, ?)
        ORDER BY created_at, id LIMIT ?`,

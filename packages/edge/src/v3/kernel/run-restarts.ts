@@ -62,7 +62,7 @@ export interface Restart {
   readonly until: number;
   /** The next try. Missing: kitshn is done with it. */
   readonly due?: number;
-  /** The attempt that kitshn started or tries to start, so it is no start by hand (first-deploy.ts). */
+  /** The attempt that kitshn started or tries to start. */
   readonly attempt?: number;
   readonly started?: boolean;
   /** The Job that a press started, or that it ran and failed. */
@@ -295,7 +295,7 @@ async function tryRestart(
     if (!ended) return { ...withoutAttempt(current), runs: true };
     if (lasting && succeeded) return { ...withoutDue(current), succeeded: true };
     current = { ...current, attempt: attempt + 1 };
-    // Before GitHub starts it: the new attempt may call first, and it is no start by hand (`askRefusal`).
+    // Before GitHub starts it: the new attempt may call first (`startedOnTakenBack`).
     if (!put(current)) return current;
     starting = true;
     if (await run.start()) return { ...withoutDue(current), started: true };

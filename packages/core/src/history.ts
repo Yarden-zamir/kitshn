@@ -134,6 +134,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "wire.delete": "Removed access grant Revoked",
   "member.set": "Updated Member",
   "member.delete": "Deleted Member",
+  "deploy.ask_again": "Let ask again",
   "diagnostics.set_history": "Changed how long History stays",
   "pause.set": "Paused Resumed Put kitshn in lockdown Restarted public pages Changed pause state",
   "subscriptions.create": "Subscribed to",

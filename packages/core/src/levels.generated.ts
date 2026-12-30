@@ -63,6 +63,7 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "deliveries.replay": "control",
   "deliveries.report": "control",
   "deliveries.stopped": "control",
+  "deploy.ask_again": "control",
   "deploy.context": "view",
   "deploy.ensure_card": "control",
   "deploy.preview_ensure": "control",

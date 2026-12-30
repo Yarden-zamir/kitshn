@@ -184,6 +184,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "deploy.start": { ...WORKLOAD, untilStart: true },
   "deploy.redeploy": WORKLOAD,
   "deploy.recipe_save": ITSELF,
+  "deploy.ask_again": ITSELF,
   // The app gets another way in for everybody who may open it.
   "routes.configure": withAudience("workload", "place"),
   "compose.restart": WORKLOAD,

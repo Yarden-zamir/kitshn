@@ -760,6 +760,11 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     uploadWorker,
     github,
     run,
+    /** What the next version does with this database. */
+    update: () => {
+      sql.exec("UPDATE meta SET value='older' WHERE key='v3_additions'");
+      migrateV3(state.storage);
+    },
     /** The alarm runs, and kitshn is done with each run that is due. */
     settle: async () => {
       await map.alarm();
@@ -906,6 +911,8 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
         .exec("SELECT closed FROM request_parents")
         .toArray()
         .map((row) => row["closed"]),
+    askKey: (): Promise<Uint8Array<ArrayBuffer>> =>
+      (map as unknown as { askKey(): Promise<Uint8Array<ArrayBuffer>> }).askKey(),
     /** What the alarm deletes of requests that are over. */
     sweeps: () => {
       type Requests = { nextDue(): number | null; sweep(): unknown };
