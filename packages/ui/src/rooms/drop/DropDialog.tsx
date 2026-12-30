@@ -162,6 +162,7 @@ export function DropDialog({
       >
         <Infrastructure
           focus={repair}
+          storageBound={storageBound === true}
           onStorageReady={() => setRepaired(true)}
           onReturn={() => setRepair(undefined)}
         />

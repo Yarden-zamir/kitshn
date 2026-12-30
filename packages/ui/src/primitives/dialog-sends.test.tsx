@@ -301,7 +301,7 @@ describe("all dialogs", () => {
       // Mute in the list of Health.
       "views/health.ts",
     ];
-    const tells = ["lib/op.ts", "panels/Infrastructure.tsx", "panels/source.ts"];
+    const tells = ["lib/op.ts", "panels/source.ts"];
     expect(files(/\bfetch\(|fetchWithAuthRedirect\(/)).toEqual([...reads, ...noDialog, ...tells].toSorted());
     expect(files(/\bdialogSends[<(]/)).toEqual([...tells, "lib/map-requests.ts"].toSorted());
   });
