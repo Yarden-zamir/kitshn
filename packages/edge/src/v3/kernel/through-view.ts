@@ -13,6 +13,7 @@ import {
   cardTarget,
   type Graph,
   type MemberId,
+  type Refuse,
   type Requirement,
   type WireGrant,
 } from "@kitshn/core";
@@ -74,6 +75,25 @@ function beyondPerson(
   return pending.length === 0 ? null : { ...its, pending };
 }
 
+/** It would ask this person, and their yes counts only for what they may do themselves. So the view lacks nothing. */
+const onlyPerson = (its: Refuse) =>
+  its.reason === "missing" && its.missing.every(({ atPage }) => atPage === "cannot");
+/** Whether the view would ask its person for this, and only they lack the right to it as they are here now. */
+export function waitsForPerson(
+  graph: Graph,
+  { memberId, passkey, view }: Through,
+  { requirements, grant }: ViewNeeds,
+  now: number,
+): boolean {
+  if (view === undefined) return false;
+  const its = viewHalf(
+    graph,
+    { caller: memberId, passkey, requirements, view, page: actingPage(), grant },
+    now,
+  );
+  return its?.verdict === "refuse" && onlyPerson(its);
+}
+
 /**
  * Whether the view of this call may do it. Throws why not, in words that name the view. Else whom its share asks, or null
  * where it asks nobody. A yes that the person at the page gave to this call counts (`acting.ts`).
@@ -94,8 +114,7 @@ export function checkView(
   const passkeyHelps = !passkey && viewHalf(graph, { ...call, passkey: true }, now)?.verdict !== "refuse";
   // A share with several approvals is not in this graph, so only an outright yes says that the person may.
   const { verdict } = evaluateRule(graph, { caller: memberId, passkey: true, requirements }, now);
-  // It would ask this person, and their yes counts only for what they may do themselves. So the view lacks nothing.
-  const holds = its.reason === "missing" && its.missing.every(({ atPage }) => atPage === "cannot");
+  const holds = onlyPerson(its);
   throw no(graph, view, holds ? "person" : verdict === "run" ? "view" : "both", passkeyHelps);
 }
 
