@@ -1049,6 +1049,8 @@ export type Addition =
  * (`runAdditions`).
  */
 export const ADDITIONS: readonly Addition[] = [
+  // First, because the statements below are compiled with the triggers that are there.
+  ...META_TRIGGERS,
   // The routes of an own nginx or Caddy (`routes.configure`).
   ...[
     "gateway_review_delete",
@@ -1062,8 +1064,6 @@ export const ADDITIONS: readonly Addition[] = [
     "routes_place_client",
   ].map((name) => `DROP TRIGGER IF EXISTS ${name}`),
   "DROP TABLE IF EXISTS gateway_routes",
-  // First, because the statements below are compiled with the triggers that are there.
-  ...META_TRIGGERS,
   OLD_OAUTH_TABLES,
   ...FIRST_NOES,
   ...Object.values(TABLES),
