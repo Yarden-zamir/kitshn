@@ -550,7 +550,8 @@ describe("github ops", () => {
       ).map(({ text }) => text);
     const { github, links } = await plugin();
     const card = repoCard.capabilities.repo;
-    const strict = "Previews deploy without a question for: the owner of the repository";
+    const strict =
+      "May start previews of pull requests, and their builds on your machines: the owner of the repository";
     expect(says({ repo: "Ann/Site" }, card)).toContain(strict);
     await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "Ann/Site" });
     expect(links.at(-1)?.repo).toMatchObject({ previewTrust: "strict" });

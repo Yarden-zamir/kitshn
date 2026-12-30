@@ -156,7 +156,7 @@ describe("one setting for each repository", () => {
       ok: true,
     });
     expect(await page()).toContain(
-      "No other card has this repository, so its settings go too. Then only main deploys, and previews deploy without a question for everyone who can push to the repository.",
+      "No other card has this repository, so its settings go too. Then only main deploys, and everyone who can push to the repository may start previews and builds of its pull requests.",
     );
   });
 
