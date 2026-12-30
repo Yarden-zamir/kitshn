@@ -161,8 +161,15 @@ export function pageAsk(
   };
 }
 
-export const pageText = (name: string, addresses: readonly string[], update: boolean) =>
+export const pageText = (
+  name: string,
+  addresses: readonly string[],
+  update: boolean,
+  /** The view of kitshn that the page brings. */
+  view?: string,
+) =>
   `publish ${update ? "new files to " : ""}the page ${showValue(name)}` +
+  (view === undefined ? "" : ` as the view ${showValue(view)}`) +
   (addresses.length ? " at " + addresses.join(", ") : " with no address");
 
 /** The leaves that open the page now and could not at approval. A page that was public hides nobody. */

@@ -159,7 +159,13 @@ export interface AskDecision {
   readonly shared?: SharedFacts;
   readonly undo: Undo | null;
   readonly access: Access | null;
+  /** It brings this view of kitshn (`access/card-view`), so whoever says yes can add it to their own views at once. */
+  readonly view?: ViewOffer;
 }
+/** The view of a card, or the one of a new page that gets its ID only when it is there. */
+export type ViewOffer = { readonly name: string } & (
+  { readonly cardId: string } | { readonly roomId: string }
+);
 
 /** Why the caller asks, in its own words: the `/op` header (URI-encoded), the `/mcp` argument and the CLI flag. */
 export const INTENT_HEADER = "x-kitshn-intent";

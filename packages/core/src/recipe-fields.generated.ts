@@ -20,4 +20,5 @@ export const APP_FIELDS: readonly string[] = [
   "backup",
   "actions",
   "subscriptions",
+  "view",
 ];

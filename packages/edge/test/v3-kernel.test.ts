@@ -744,6 +744,19 @@ describe("/op: Run, Ask, Refuse", () => {
     );
   });
 
+  it("nor a view of a card that asks there, before it asks anybody or changes anything", async () => {
+    const object = await seed();
+    const needs = [{ on: null, level: "use", ops: ["screen.open"], asks: true }];
+    const input = { cardId: "app", capability: "view", config: { name: "Machines", needs } };
+    const { status, body } = await op(object, "ana", "card.set_capability", input);
+    expect([status, body.error?.code]).toEqual([403, "refused"]);
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT 1 FROM members WHERE verifier='view' AND external_id LIKE 'card:%'").toArray(),
+      ),
+    ).toEqual([]);
+  });
+
   it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {
     const object = await seed();
     await inDb(object, (sql) =>

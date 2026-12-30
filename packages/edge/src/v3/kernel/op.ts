@@ -112,6 +112,11 @@ import {
   SELF_REPORTED_SET_MESSAGE,
   goneWireProblem,
   signedInGrantProblem,
+  cardView,
+  needsProblem,
+  newNeeds,
+  viewOfConfig,
+  viewRequirements,
   signedInWireProblem,
   isSelfReportedSet,
   KERNEL_NAMESPACES,
@@ -362,6 +367,7 @@ import {
   shownGraph,
   shownRefusal,
   shownText,
+  viewName,
 } from "./shown-members.ts";
 import { keyUse } from "./terminal-page.ts";
 import { SSH_SIGN_OP, sshsigNamespace } from "../../../../kitshn/src/ssh-agent.ts";
@@ -380,6 +386,7 @@ import {
 import { actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
 import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
 import { placeName, quietWays } from "./quiet-ways.ts";
+import { servesView, viewHeadline, viewLines, viewOffer, type ViewAsked } from "./card-view.ts";
 import { checkUngated, checkView, noNeeds, viewGivesNoMore, viewStillMay } from "./through-view.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
@@ -1036,7 +1043,9 @@ export async function runOp(
   const outcome = await actAs(caller, async () => {
     const said = await runUnshown(storage, caller, name, rawInput, now, plugins);
     const through = actingView();
-    return through?.lacks ? withView(said, publicName(loadGraph(storage.sql), through.view)) : said;
+    return through?.lacks
+      ? withView(said, viewName(loadGraph(storage.sql), through.view, through.memberId))
+      : said;
   });
   const { result } = outcome;
   if (result.ok || !("error" in result) || !result.error.message.includes("@")) return outcome;
@@ -1709,7 +1718,7 @@ async function run(
   const ownText = restart
     ? "Restart public pages"
     : draft
-      ? pageText(draft.name, pageAddresses(address), false)
+      ? pageText(draft.name, pageAddresses(address), false, viewOfConfig(draft.capabilities.view)?.name)
       : planned === null
         ? null
         : organizeText(planned);
@@ -1896,20 +1905,37 @@ async function run(
     return readAsk(sql, graph, caller, askId, now, plugins.host ?? null);
   }
 
-  // One approval covers the page and its first files, so it needs what both ops need.
+  // One approval covers the page, its first files and the shares of its view, so it needs what all of them need.
+  const viewAsked = viewOfCall(graph, call);
+  // As for `shares` above.
+  if (viewAsked?.needs.some(({ asks }) => asks) && !store.identityEnabled(sql))
+    throw refused({ reason: "switched-off" });
   const askable = draft
-    ? zoneRequirements(graph, claimed, { cardId: null, hostnames: address }, "release.deploy")
+    ? [
+        ...zoneRequirements(graph, claimed, { cardId: null, hostnames: address }, "release.deploy"),
+        ...viewRequirements(graph.cards, undefined, draft.capabilities.view),
+      ]
     : [];
+  /** What the call itself needs. Whoever approves the page can lend the caller what the view needs, as they lend the domain. */
+  const needed = (of: Exclude<typeof call, { op: "change.undo" }>) =>
+    kernelRequirements(
+      graph,
+      draft && of.op === "card.create"
+        ? { op: of.op, input: { ...draft, capabilities: { workload: draft.capabilities.workload! } } }
+        : of,
+    );
+  const viewProblem = viewAsked && needsProblem(viewAsked.needs, graph);
+  if (draft && viewProblem) throw invalid(viewProblem);
   const publishing: Requirement[] = draft
     ? [{ ...roomTarget(draft.roomId), level: "control", op: "release.deploy" }, ...askable]
     : [];
   /** What the people of a share say yes to, and what one of them lends besides: the address of the new page. */
   const pageShare =
     draft && call.op === "card.create"
-      ? lentToPage(graph, caller, [...kernelRequirements(graph, call), ...publishing], askable, now, plugins)
+      ? lentToPage(graph, caller, [...needed(call), ...publishing], askable, now, plugins)
       : null;
   if (draft?.siteDrop && call.op === "card.create") {
-    const requirements = [...kernelRequirements(graph, call), ...publishing];
+    const requirements = [...needed(call), ...publishing];
     const verdict = askableVerdict(
       graph,
       { caller: caller.memberId, passkey: caller.passkey },
@@ -1936,6 +1962,20 @@ async function run(
         limit === null ? "Check your Room and publishing domain access." : `Refused: ${limit}`,
       );
     }
+    // The one whom they may ask has to hold what the view gets. Else nobody could ever say yes.
+    if (verdict.verdict === "ask" && viewAsked && !pageShare?.requirements) {
+      const asked = verdict.pending.flatMap(({ approvers }) =>
+        approvers.flatMap((id) => [...leavesOf(graph, id)]),
+      );
+      const may = (memberId: MemberId, need: Requirement) =>
+        evaluateRule(graph, { caller: memberId, passkey: true, requirements: [need] }, now).verdict === "run";
+      const shares = viewRequirements(graph.cards, undefined, draft.capabilities.view);
+      if (shares.some((need) => !may(caller.memberId, need) && !asked.some((id) => may(id, need))))
+        throw new OpFailure(
+          "refused",
+          "Nobody whom you may ask for this page can share with its view all that it needs. Ask an owner to share it later, or leave that need out.",
+        );
+    }
     const own = { caller: caller.memberId, requestId: draft.siteDrop.requestId };
     for (const host of address) {
       plugins.validateCardHostname?.(host, true, false);
@@ -1952,7 +1992,7 @@ async function run(
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)
       : [
-          ...kernelRequirements(graph, call),
+          ...needed(call),
           ...publishing,
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
@@ -2015,8 +2055,10 @@ async function run(
     kernelOps[call.op];
   // `bindDrop` lets a page name nothing but its Room, address and files. Its request says the first two in its own lines.
   const pageDraft = draft?.siteDrop;
+  const viewSays: Inputs = (_names, _titled, sees) =>
+    viewAsked ? viewLines(reviewGraph(graph), viewAsked, sees, now) : [];
   const inputs: Inputs | undefined = pageDraft
-    ? () => pageFiles(pageDraft.files)
+    ? (...reads) => [...pageFiles(pageDraft.files), ...viewSays(...reads)]
     : call.op === "machine.join"
       ? // Its title says the inputs.
         (names, _titled, sees) => joinLines(reviewGraph(graph), caller.memberId, call.input, names, sees, now)
@@ -2026,8 +2068,22 @@ async function run(
         : call.op === "room.create"
           ? // Its title says the name, and where it goes.
             () => []
-          : changeInputs(call, { shows: shows ?? {}, ask });
-  const ports = portNeeds(requirements);
+          : (...reads) => [
+              ...changeInputs(call, { shows: shows ?? {}, ask })(...reads),
+              ...viewSays(...reads),
+            ];
+  // A new version of a view can need more than its author has. Whoever approves it lends that too, as for a new page.
+  const forView = new Set(
+    call.op === "card.set_capability" && viewAsked
+      ? viewRequirements(graph.cards, graph.cards.get(call.input.cardId), call.input.config).map(
+          canonicalJson,
+        )
+      : [],
+  );
+  const ports = [
+    ...portNeeds(requirements),
+    ...requirements.filter((need) => forView.has(canonicalJson(need))),
+  ];
   const request = {
     op: call.op,
     text,
@@ -2037,6 +2093,10 @@ async function run(
     after: afterOf<never>(kernelOps[call.op].after ?? UNSTATED, call.input as never),
     ...(inputs ? { inputs } : {}),
     ...(moved ? { headline: moved.headline } : {}),
+    ...(viewAsked ? { brings: viewOffer(viewAsked) } : {}),
+    ...(call.op === "card.set_capability" && viewAsked
+      ? { headline: ((names) => viewHeadline(viewAsked, names.card(call.input.cardId))) satisfies Headline }
+      : {}),
     ...(call.op === "machine.join" ? { headline: joinHeadline(call.input) } : {}),
     // The words of the operation say Room, also for a Folder.
     ...(call.op === "room.create" ? { headline: ((names) => capital(named(names))) satisfies Headline } : {}),
@@ -3168,6 +3228,7 @@ function decideCall(
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     lines?: readonly AskLine[];
     headline?: string | Headline;
+    brings?: AskSpec["brings"];
     gained?: Proposal["gained"] | null;
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
@@ -3330,7 +3391,7 @@ function decideCall(
   /** The share of the view names somebody who says yes first, where the person may do it alone. */
   const forView = viewAsks && pickApprover(viewAsks.pending);
   if (viewAsks && (forView === null || bare.verdict !== "run" || owner || person))
-    throw refused({ reason: "view-asks-too", view: publicName(graph, caller.view!) });
+    throw refused({ reason: "view-asks-too", view: viewName(graph, caller.view!, caller.memberId) });
   const asked = viewAsks ?? owner ?? person ?? rule;
   const nearest = person && call.asksPerson ? pickApprover(person.pending) : null;
   const gated =
@@ -3353,7 +3414,8 @@ function decideCall(
         ) ?? null);
   if (gated) return gated;
   // One person answers for a view only where combined approvals are on.
-  if (viewAsks) throw refused({ reason: "view-asks-too", view: publicName(graph, caller.view!) });
+  if (viewAsks)
+    throw refused({ reason: "view-asks-too", view: viewName(graph, caller.view!, caller.memberId) });
   if (!owner && rule.verdict === "refuse" && bare.verdict === "ask")
     throw new OpFailure("refused", ONLY_GAINERS);
   const noOne = verifies || rule.verdict === "run" ? null : asksNoOne(storage.sql, graph, caller, call, now);
@@ -3546,7 +3608,7 @@ export function askAtPage(
   if (saidYesTo(graph, bound, now)) return;
   throw new AsksAtPage({
     change: questionOf(graph, bound, now),
-    view: view === null ? null : { id: view, name: publicName(graph, view) },
+    view: view === null ? null : { id: view, name: viewName(graph, view, memberId) },
     op,
     text,
     decision,
@@ -4803,6 +4865,7 @@ export interface Describing {
   /** Who asks and why the request comes again. They lead, because the approval page folds a long list. */
   lead?: readonly AskLine[];
   headline?: string | Headline;
+  brings?: AskSpec["brings"];
   /** The access that the caller of this function computed. null: it cannot tell. */
   gained?: Proposal["gained"] | null;
   wire?: string;
@@ -5064,6 +5127,7 @@ export function describeAsk(
   return {
     ...base,
     ...review,
+    ...(ask.brings ? { brings: ask.brings } : {}),
     ...(asked.size
       ? { names: { asked: [...asked.keys()], heard: heardAs({ argsHash }, [...asked.values()]) } }
       : {}),
@@ -5528,6 +5592,7 @@ export async function gateDeployEnsure(
     /** The new app of a trusted repository, which may ask with no Wire at all (`deploys/new-app`). */
     readonly app?: RepoApp;
     readonly headline?: string;
+    readonly brings?: AskSpec["brings"];
     /** `AskSpec.lasting` */
     readonly lasting?: true;
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
@@ -5656,6 +5721,7 @@ export async function gateDeployEnsure(
       ...(newApp ? { newApp, oneUse: !options.lasting } : {}),
       ...(options.lasting ? { lasting: true } : {}),
       ...(options.headline ? { headline: options.headline } : {}),
+      ...(options.brings ? { brings: options.brings } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),
       ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.release ? { release: options.release } : {}),
@@ -7335,6 +7401,28 @@ function answersEveryOp(
     const passkey = canUsePasskey(leaf.verifier);
     return evaluateAnswer(graph, { approver: id, passkey, ask, grant: null }, now).verdict === "run";
   });
+}
+
+/** The view that this call gives a card, with the shares that it does not have yet. */
+function viewOfCall(graph: Graph, call: AnyCall): ViewAsked | null {
+  if (call.op === "card.create") {
+    const { capabilities, placeId, roomId } = call.input;
+    const view = viewOfConfig(capabilities["view"]);
+    const served = capabilities["workload"]?.["driver"] === "site" && placeId === null;
+    return view && { view, needs: newNeeds(null, view), on: { roomId }, served };
+  }
+  if (call.op !== "card.set_capability" || call.input.capability !== "view") return null;
+  const view = viewOfConfig(call.input.config);
+  const card = graph.cards.get(call.input.cardId);
+  if (view === null || card === undefined) return null;
+  const before = cardView(card);
+  return {
+    view,
+    needs: newNeeds(before, view),
+    on: { cardId: card.id },
+    served: servesView(card),
+    had: before !== null,
+  };
 }
 
 /** The lines of a change. They ask for its icon too, so a request ends when that icon is gone. */

@@ -277,6 +277,8 @@ const AskSpec = Schema.Struct({
   /** Missing: nobody said, so the screen must not look harmless. */
   undo: Schema.optionalKey(DecisionSchema.fields.undo),
   access: Schema.optionalKey(DecisionSchema.fields.access),
+  /** The view that it brings (`AskDecision.view`). */
+  brings: DecisionSchema.fields.view,
   // References only. Never copy a raw input or capability config to the approval.
   wire: Schema.optionalKey(Schema.String),
   // Only the validated access fields. The approver must hold this grant at answer and use.
@@ -501,7 +503,10 @@ export type Classified = ReturnType<typeof classified>;
 
 /** What the decision screen shows. A line that nobody classified, such as one of an older Ask, counts as final. */
 export const decisionOf = (
-  spec: Pick<AskSpec, "effects" | "kinds" | "things" | "shared" | "rows" | "headline" | "undo" | "access">,
+  spec: Pick<
+    AskSpec,
+    "effects" | "kinds" | "things" | "shared" | "rows" | "headline" | "undo" | "access" | "brings"
+  >,
 ) =>
   ({
     headline: spec.headline ?? null,
@@ -518,6 +523,7 @@ export const decisionOf = (
     ...(spec.shared ? { shared: spec.shared } : {}),
     undo: spec.undo ?? null,
     access: spec.access ?? null,
+    ...(spec.brings ? { view: spec.brings } : {}),
   }) satisfies AskDecision;
 
 /** How long access lasts that these Wires give: as long as the longest of them. */
@@ -2012,11 +2018,12 @@ export function decisionDetails(
   const full = decisionOf(withKnownRepo(graph, spec));
   const seen = full.lines.filter(({ kind }) => (isInputLine(kind) ? decides : privileged));
   // A row says what the call sends.
-  const { things, shared, ...plain } = full;
+  const { things, shared, view, ...plain } = full;
   const lines = decides ? seen : seen.map(({ text, kind }) => ({ text, kind }));
   const decision = {
     ...plain,
     ...(things && decides ? { things, ...(shared ? { shared } : {}) } : {}),
+    ...(view && decides ? { view } : {}),
     lines,
   };
   return {

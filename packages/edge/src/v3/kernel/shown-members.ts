@@ -78,6 +78,13 @@ const seenBy = (graph: Graph, leaves: Iterable<MemberId>, now: number) => {
   };
 };
 
+/** The name of the view through which somebody acts, for that person. They see its card, or it is not their view. */
+export const viewName = (graph: Graph, view: MemberId, reader: MemberId): string => {
+  const member = graph.members.get(view);
+  if (member && isHiddenView(member, seenBy(graph, [reader], Date.now()))) return HIDDEN_VIEW;
+  return member?.name ?? nameOf(graph, view);
+};
+
 /**
  * A Member as the others see it. The login of a repository or a machine is no address. A view says which card brings it,
  * so whoever does not see that card reads neither its name nor the ID (`access/view`).

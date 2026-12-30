@@ -403,7 +403,7 @@ describe("what only a later version writes", () => {
       });
     });
 
-  scenario("no operation and no Undo writes one", async (f) => {
+  scenario("no operation makes a Screen, and a view needs a page and a name", async (f) => {
     for (const key of ["screen", "view"] as const) {
       const card = { name: "New", roomId: "garden", placeId: null, capabilities: { [key]: {} } };
       expect(await f.op("owner", "card.create", card), key).toMatchObject({ ok: false });
@@ -412,17 +412,6 @@ describe("what only a later version writes", () => {
         ok: false,
       });
     }
-    putCard(f.sql, card("display", { roomId: "garden" }));
-    writeLater(f.sql, "display", "view", CONFIG);
-    expect(
-      await f.op("owner", "card.remove_capability", { cardId: "display", capability: "view" }),
-    ).toMatchObject({ ok: false });
-    const gone = await f.op("owner", "card.delete", { cardId: "display" });
-    expect(gone).toMatchObject({ ok: true });
-    expect(await f.op("owner", "change.undo", { changeId: gone.data.changeId })).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("which this version of kitshn only reads") },
-    });
     expect(f.sql.exec("SELECT 1 FROM card_capabilities WHERE capability='view'").toArray()).toEqual([]);
   });
 

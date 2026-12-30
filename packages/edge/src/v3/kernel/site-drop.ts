@@ -69,9 +69,12 @@ export function dropAudience(
 }
 
 /** The same page for the same caller, whatever the request ID: `publish` sends a new one with each request. */
-export const sameDrop = (key: Uint8Array, { name, roomId, siteDrop }: Draft) =>
+export const sameDrop = (key: Uint8Array, { name, roomId, siteDrop, capabilities: { view } }: Draft) =>
   createHmac("sha256", key)
-    .update("site.same\n" + canonicalJson({ name, roomId, siteDrop: { ...siteDrop, requestId: null } }))
+    .update(
+      "site.same\n" +
+        canonicalJson({ name, roomId, siteDrop: { ...siteDrop, requestId: null }, ...(view && { view }) }),
+    )
     .digest("hex");
 
 export function findDrop(sql: SqlStorage, member: MemberId, id: string) {
@@ -96,7 +99,7 @@ export function bindDrop(
   audience: string,
   now: number,
 ) {
-  const { siteDrop, name, roomId } = input;
+  const { siteDrop, name, roomId, capabilities } = input;
   const workload = { driver: "site", hostname: null, name };
   if (
     !siteDrop ||
@@ -106,7 +109,13 @@ export function bindDrop(
     caller.preview ||
     caller.oidcRepoId ||
     canonicalJson(input) !==
-      canonicalJson({ name, roomId, siteDrop, placeId: null, capabilities: { workload } })
+      canonicalJson({
+        name,
+        roomId,
+        siteDrop,
+        placeId: null,
+        capabilities: { workload, ...(capabilities.view && { view: capabilities.view }) },
+      })
   )
     throw new OpFailure("invalid", "Create an empty edge Site for this drop.");
   const problem = filesProblem(siteDrop.files);

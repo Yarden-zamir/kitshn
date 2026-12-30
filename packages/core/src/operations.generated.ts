@@ -613,6 +613,7 @@ export type AdapterOperations = {
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
       readonly existingPlace?: string;
+      readonly view?: { readonly [x: string]: Schema.Json };
     };
     readonly output: {
       readonly cardId: string;

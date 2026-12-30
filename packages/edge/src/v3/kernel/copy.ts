@@ -6,7 +6,7 @@
 // `at` comes after everything else, so two copies of the same state are equal up to there. The seal covers each byte
 // before it.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { ACCOUNTS_GONE, isLaterCapability, PLACE_EDGE_ID, rulesOf, type CapabilityKey } from "@kitshn/core";
+import { ACCOUNTS_GONE, PLACE_EDGE_ID, rulesOf, type CapabilityKey } from "@kitshn/core";
 import { base64, parseWireRequirements, unbase64 } from "@kitshn/core/client";
 import {
   fateOfKind,
@@ -518,7 +518,6 @@ function insertRows(
     if (table === "card_capabilities") {
       const capability = values[columns.indexOf("capability")];
       if (capability === ACCOUNTS_GONE) continue;
-      if (typeof capability === "string" && isLaterCapability(capability)) throw newer();
     }
     sql.exec(insert, ...values.map(decodeValue));
   }

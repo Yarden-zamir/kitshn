@@ -19,7 +19,7 @@ import {
 import { actingPage, NO_YES, SAID_YES, saidYesNow, type Through } from "./acting.ts";
 import { moreThanHeld } from "./gives.ts";
 import { OpFailure, refused } from "./op.ts";
-import { publicName } from "./shown-members.ts";
+import { viewName } from "./shown-members.ts";
 
 export interface ViewNeeds {
   readonly requirements: readonly Requirement[];
@@ -50,7 +50,7 @@ export function checkUngated(
   if (requirements.length === 0) throw noNeeds(op);
   const asks = checkView(graph, through, { requirements }, now);
   if (asks === null || approved) return;
-  const view = publicName(graph, through.view);
+  const view = viewName(graph, through.view, through.memberId);
   throw refused(
     asks.atPage ? { reason: "view-asks-on-page", view, for: "yes" } : { reason: "view-asks-too", view },
   );
@@ -96,7 +96,7 @@ export function checkView(
   const { verdict } = evaluateRule(graph, { caller: memberId, passkey: true, requirements }, now);
   // It would ask this person, and their yes counts only for what they may do themselves. So the view lacks nothing.
   const holds = its.reason === "missing" && its.missing.every(({ atPage }) => atPage === "cannot");
-  throw no(graph, view, holds ? "person" : verdict === "run" ? "view" : "both", passkeyHelps);
+  throw no(graph, { view, memberId }, holds ? "person" : verdict === "run" ? "view" : "both", passkeyHelps);
 }
 
 /**
@@ -112,24 +112,31 @@ export function viewReadRefusal(
   try {
     const need = { ...cardTarget(cardId), level: "view", op: "state.read" } as const;
     const asks = checkView(graph, through, { requirements: [need] }, now);
-    return asks && asks.pending.length > 0 ? no(graph, through.view!, "view", false) : null;
+    return asks && asks.pending.length > 0
+      ? no(graph, { view: through.view!, memberId: through.memberId }, "view", false)
+      : null;
   } catch (cause) {
     if (cause instanceof OpFailure) return cause;
     throw cause;
   }
 }
 
-const no = (graph: Graph, view: MemberId, lacks: "person" | "view" | "both", passkeyHelps: boolean) =>
+const no = (
+  graph: Graph,
+  { view, memberId: reader }: { readonly view: MemberId; readonly memberId: MemberId },
+  lacks: "person" | "view" | "both",
+  passkeyHelps: boolean,
+) =>
   new OpFailure(
     passkeyHelps ? "passkey" : "refused",
-    refusalSentence(viewRefusal({ lacks, passkeyHelps }, publicName(graph, view))),
+    refusalSentence(viewRefusal({ lacks, passkeyHelps }, viewName(graph, view, reader))),
   );
 
 /** The view gives nobody more than it holds either, whoever approved the change (`gives.ts`). */
 export function viewGivesNoMore(
   before: Graph,
   after: Graph,
-  { passkey, view }: Through,
+  { memberId, passkey, view }: Through,
   now: number,
   /** The person at the page confirms it, or is asked right after this. */
   said = saidYesNow(),
@@ -137,7 +144,7 @@ export function viewGivesNoMore(
   if (view === undefined) return;
   const gives = (proved: boolean) =>
     moreThanHeld(before, after, [{ memberId: view, passkey: proved, said }], false, now).length > 0;
-  if (gives(passkey)) throw no(before, view, "view", !passkey && !gives(true));
+  if (gives(passkey)) throw no(before, { view, memberId }, "view", !passkey && !gives(true));
 }
 
 /**

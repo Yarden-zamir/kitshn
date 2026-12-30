@@ -28,6 +28,7 @@ import {
   secretReadOp,
   valueReadOp,
   viewOfCard,
+  cardOfView,
   roomTarget,
   targetKey,
   type Card,
@@ -256,6 +257,8 @@ export interface ViewReads {
 export interface ViewSays {
   /** As Who shows it, for whoever does not see its Member. */
   readonly name: string;
+  /** The card that brings it. Missing for a view of kitshn. */
+  readonly cardId?: CardId;
   /** `all`: whatever the viewer gets. */
   readonly reads: ViewReads | "all";
   readonly may: readonly ViewRight[];
@@ -312,6 +315,7 @@ export function viewsFor(
       id,
       {
         name: graph.members.get(id)!.name,
+        ...((cardId) => (cardId === null ? {} : { cardId }))(cardOfView(graph.members.get(id))),
         reads: reads(id),
         may: viewRights(ordinary, id, visible, screens, now),
       },

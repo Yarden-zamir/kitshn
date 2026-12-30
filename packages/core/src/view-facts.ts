@@ -180,6 +180,9 @@ export type ViewShow = "auto" | "on" | "off";
 /**
  * Where everything stands on this Screen. A `slots` or `display` key is `card:<id>` or `room:<id>`. What is missing has no
  * place yet, and a view picks one. It is for the eye alone: nothing here says who has access.
+ *
+ * `x` and `y` are pixels at a zoom of 1. A cell is 112 by 88 with 10 between two, and a Room has 12 around them and 20 for
+ * its name above.
  */
 export interface ViewTiles {
   readonly version: 1;

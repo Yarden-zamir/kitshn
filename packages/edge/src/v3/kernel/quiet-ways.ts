@@ -5,6 +5,7 @@ import {
   type CardId,
   evaluateRule,
   type Graph,
+  type MemberId,
   grantsOn,
   holdsGrant,
   isActive,
@@ -23,7 +24,7 @@ import {
   canonicalJson,
 } from "@kitshn/core";
 import { cardTitle } from "./graph.ts";
-import { publicName } from "./shown-members.ts";
+import { viewName } from "./shown-members.ts";
 import { seesTarget } from "./state.ts";
 import type { Through } from "./acting.ts";
 
@@ -40,14 +41,18 @@ export const placeName = (graph: Graph, on: Target): string => {
 };
 
 /** One sentence with all that the share lets the view do. */
-function says(graph: Graph, wire: Quiet): string {
-  const target = { kind: wire.targetKind, name: placeName(graph, asTarget(wire)) };
+function says(graph: Graph, wire: Quiet, reader: MemberId): string {
+  const target = {
+    kind: wire.targetKind,
+    name: placeName(graph, asTarget(wire)),
+    whole: wire.targetId === KITSHN_ROOM_ID,
+  };
   const does =
     wire.ops === null
       ? `do anything with ${target.name} that ${wire.level === "control" ? "the person who uses it may do" : `the level "${wire.level}" allows`}`
       : wire.ops.map((op) => mayDo(op, target)).join(", ");
   const passkey = wire.needsPasskey ? ", with your passkey" : "";
-  return `"${publicName(graph, wire.who)}" may ${does}, without asking${passkey}.`;
+  return `"${viewName(graph, wire.who, reader)}" may ${does}, without asking${passkey}.`;
 }
 
 export function quietWays(
@@ -119,6 +124,6 @@ export function quietWays(
     const key = JSON.stringify(unique.map(({ wireId: _wireId, ...wire }) => wire));
     if (all.length < wires.length || seen.has(key) || !unique.every(mayShare)) return [];
     seen.add(key);
-    return [{ says: unique.map((wire) => says(graph, wire)), wires: unique }];
+    return [{ says: unique.map((wire) => says(graph, wire, memberId)), wires: unique }];
   });
 }

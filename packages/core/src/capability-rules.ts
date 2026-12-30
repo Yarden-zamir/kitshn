@@ -92,8 +92,13 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   expose: rules({ ops: [], externalSync: true }),
   // kitshn makes the first Screen, and Undo brings one back with its card.
   screen: rules({ ops: [], externalSync: false }),
-  // Nothing here writes it (`LATER_CAPABILITIES`).
-  view: rules({ ops: [], externalSync: false }),
+  // Its Member and the Wires that it needs come with it (`access/card-view`). Undo takes all of them back together.
+  view: rules({
+    requires: ["workload"],
+    undoable: true,
+    ops: ["card.create", "card.set_capability", "deploy.ensure_card"],
+    externalSync: false,
+  }),
 };
 
 /** The rules of an `external:<plugin>` capability: its plugin and the owners of the card write it. */

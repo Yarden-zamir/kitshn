@@ -35,6 +35,7 @@ import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 import type { ScreenName } from "./view-contract.ts";
+import { viewRequirements } from "./card-view.ts";
 
 export { covers, coversScope, isApprover, loginAlone, mayAskThemselves } from "./rule-scope.ts";
 
@@ -453,14 +454,16 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       return call.input.cardIds.map((id) => control(cardTarget(id)));
     case "organize.createRoomAndMove":
       return organizeRequirements(graph, call.input);
-    case "card.create":
-      return call.input.placeId === null
-        ? [room(call.input.roomId)]
-        : [
-            room(call.input.roomId),
-            control(cardTarget(call.input.placeId)),
-            ...portRequires(call.input.placeId, portOf(call.input.capabilities["workload"]), []),
-          ];
+    case "card.create": {
+      const { placeId, roomId, capabilities } = call.input;
+      return [
+        room(roomId),
+        ...(placeId === null
+          ? []
+          : [control(cardTarget(placeId)), ...portRequires(placeId, portOf(capabilities["workload"]), [])]),
+        ...viewRequirements(graph.cards, undefined, capabilities["view"]),
+      ];
+    }
     // The rights that it opens and no other, so whoever may only read the logs with approvals can ask for them.
     case "card.look":
       return lookRequires(call.input.cardId, call.input.ops, call.input.level);
@@ -476,6 +479,11 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         level: rulesOf(call.input.capability).configureLevel,
         op: call.op,
       };
+      if (call.input.capability === "view")
+        return [
+          base,
+          ...viewRequirements(graph.cards, graph.cards.get(call.input.cardId), call.input.config),
+        ];
       if (call.input.capability !== "workload") return [base];
       const card = graph.cards.get(call.input.cardId);
       const opens =

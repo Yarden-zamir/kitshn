@@ -41,6 +41,16 @@ export const isHiddenView = (member: Member, sees: (cardId: CardId) => boolean):
 /** What stands for a view of a card that the reader does not see. */
 export const HIDDEN_VIEW = "A view that you do not see";
 
+/**
+ * The Screen that a need of a view without a place is about. Known limit: with several Screens it is the first one. The
+ * setting of a Screen that says which one opens takes over here.
+ */
+export const screenOf = (cards: Iterable<Card>): CardId | null => {
+  const screens = [...cards].filter((card) => screenTiles(card) !== null);
+  const first = screens.find((card) => screenTiles(card) === FIRST_TILES);
+  return (first ?? screens.toSorted((a, b) => (a.id < b.id ? -1 : 1))[0])?.id ?? null;
+};
+
 /** Where the tiles of a Screen are kept. The first Screen took over the place from before there was one. */
 export const FIRST_TILES = "map";
 export const screenTiles = (card: Card): string | null => {

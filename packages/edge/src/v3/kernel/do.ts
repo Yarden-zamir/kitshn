@@ -3,7 +3,7 @@ import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/
 import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
 import { planOf, planView } from "./cloudflare-plan.ts";
-import { publicName } from "./shown-members.ts";
+import { publicName, viewName } from "./shown-members.ts";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
@@ -7801,7 +7801,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const asks = checkView(graph, caller, { requirements: [place] }, now);
       // No request can ask somebody else for this.
       if (asks !== null && asks.pending.length > 0)
-        throw refused({ reason: "view-asks-on-page", view: publicName(graph, view!), for: "approval" });
+        throw refused({
+          reason: "view-asks-on-page",
+          view: viewName(graph, view!, memberId),
+          for: "approval",
+        });
       if (asks !== null) askAtPage(graph, caller, movesTiles(graph, card, tiles, place), now);
     } catch (cause) {
       if (!(cause instanceof OpFailure)) throw cause;

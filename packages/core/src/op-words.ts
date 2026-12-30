@@ -36,6 +36,10 @@ const DEVICE: OpWords = ["remove a device from", "removed a device from"];
 /** By operation for a request or a change, and by kind for a Job. */
 export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   deploy: DEPLOY,
+  "screen.read": ["see what is open and selected on", "looked at"],
+  "screen.select": ["select cards on", "selected cards on"],
+  "screen.open": ["open panels, menus and addresses on", "opened something on"],
+  "screen.search": ["read and change the search on", "searched on"],
   "screen.arrange": ["place the tiles of", "placed the tiles of"],
   "compose.deploy": DEPLOY,
   "cf-app.deploy": DEPLOY,
@@ -120,6 +124,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "stores.env": READ_VALUES,
   "stores.check": ["check the values for", "checked the values for"],
   "stores.consumers": ["see which apps use the values in", "saw which apps use the values in"],
+  "state.read": ["see", "looked at"],
   "card.create": ["create a card in", "created a card in", "create a card on"],
   "card.set_data": ["edit", "edited"],
   "card.stage_icon": ["upload an icon for", "uploaded an icon for"],
@@ -278,12 +283,28 @@ export interface RequestTarget {
  * What a share for one operation lets somebody do as often as they like, with a card or with all of a Room. It says how far
  * that goes: a share on a Room covers each card in it, now and later.
  */
-export function mayDo(op: string, target: { readonly kind: "card" | "room"; readonly name: string }): string {
+export function mayDo(
+  op: string,
+  target: {
+    readonly kind: "card" | "room";
+    readonly name: string;
+    /** It is the Room of all of kitshn. */
+    readonly whole?: boolean;
+  },
+): string {
   const [want, , into] = opWords(op);
   const { can = want, also = "" } = Object.hasOwn(ANY_OF, op) ? ANY_OF[op]! : {};
   const does = op.startsWith("action.") ? `run the Action ${op.slice("action.".length)} on` : can;
   if (target.kind === "card") return `${does} ${target.name}${also}`;
-  if (ON_ROOM.test(op)) return `${want} ${target.name}, and each Folder in it`;
+  const shares = op.startsWith("wire.");
+  if (target.whole) {
+    if (op === "state.read") return "see every Room, card, person and share";
+    if (!ON_ROOM.test(op)) return `${does} every card${also}`;
+    return /create/.test(op)
+      ? `${want} ${target.name}`
+      : `${want} every Room and ${shares ? "card" : "Folder"}`;
+  }
+  if (ON_ROOM.test(op)) return `${want} ${target.name}, and each ${shares ? "card and " : ""}Folder in it`;
   return `${does} each card in ${target.name}${into === undefined ? "" : `, and ${into} it`}${also}`;
 }
 

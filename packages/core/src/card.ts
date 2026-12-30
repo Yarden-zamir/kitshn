@@ -11,8 +11,8 @@ export const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** `isRecord` for a value that came out of JSON. */
 export const isJsonObject = (value: unknown): value is JsonObject => isRecord(value);
 
-/** The capabilities of kitshn itself that something here writes. */
-export const WRITTEN_CAPABILITIES = [
+/** The capabilities that kitshn itself serves. A plugin of a machine adds `external:<plugin>`. */
+export const BUILT_IN_CAPABILITIES = [
   "workload",
   "place",
   "proxy",
@@ -24,14 +24,8 @@ export const WRITTEN_CAPABILITIES = [
   "hooks",
   "expose",
   "screen",
+  "view",
 ] as const;
-/**
- * `access/view`: a later version writes these, and an update can go back from it to this one. So this one reads a card
- * that holds one, whatever its config says. It serves nothing for it, and nothing here writes one.
- */
-export const LATER_CAPABILITIES = ["view"] as const;
-/** The capabilities that kitshn itself serves. A plugin of a machine adds `external:<plugin>`. */
-export const BUILT_IN_CAPABILITIES = [...WRITTEN_CAPABILITIES, ...LATER_CAPABILITIES] as const;
 export type BuiltInCapability = (typeof BUILT_IN_CAPABILITIES)[number];
 
 export const EXTERNAL_PREFIX = "external:";
@@ -40,9 +34,6 @@ export type CapabilityKey = BuiltInCapability | ExternalCapability;
 
 export const isBuiltInCapability = (key: string): key is BuiltInCapability =>
   (BUILT_IN_CAPABILITIES as readonly string[]).includes(key);
-
-export const isLaterCapability = (key: string): boolean =>
-  (LATER_CAPABILITIES as readonly string[]).includes(key);
 
 /** The capability of an external plugin: `external:<plugin>`. Only that plugin writes it. */
 export const externalCapability = (plugin: string): ExternalCapability => `${EXTERNAL_PREFIX}${plugin}`;

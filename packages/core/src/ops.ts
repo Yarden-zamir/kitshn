@@ -47,7 +47,6 @@ import {
 } from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
-  WRITTEN_CAPABILITIES,
   CARD_ICON_COLORS,
   CARD_ICON_TYPES,
   CARD_ICON_SYMBOLS,
@@ -236,7 +235,7 @@ export const RunOnTargetSchema = Schema.Union([RunOnRef, RunOnRefs, Schema.Struc
 
 /** A capability key: a built-in one, or `external:<plugin>`. */
 export const CapabilityKeySchema = Schema.Union([
-  Schema.Literals(WRITTEN_CAPABILITIES),
+  Schema.Literals(BUILT_IN_CAPABILITIES),
   Schema.TemplateLiteral([EXTERNAL_PREFIX, Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))]),
 ]);
 /** The capabilities of a new card: each key with its config. The kernel checks each config against its spec. */
