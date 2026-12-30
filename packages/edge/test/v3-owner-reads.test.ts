@@ -5,10 +5,10 @@ import { isOwner, type MemberId, type WireRequirement } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { deleteWire, getRoom, putMeta, putWire } from "../src/v3/db/store.ts";
+import { deleteWire, getRoom, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
-import { seenTargets } from "../src/v3/kernel/state.ts";
+import { seenMembers, seenTargets } from "../src/v3/kernel/state.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { type Fixture, approval, fixture } from "./two-approvals.ts";
 
@@ -69,6 +69,19 @@ describe.each([
       expect(seenTargets(f.sql, "owner" as MemberId, Date.now()).cards).toEqual([]);
     }),
   );
+
+  it("an owner sees every Member, also one who holds no share of their own", () =>
+    inside(
+      on,
+      (f) => putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } }),
+      async (f) => {
+        const mine = await map(f, "owner");
+        expect(mine.members.map(({ id }) => id)).toContain("crew");
+        expect([...seenMembers(f.sql, "owner" as MemberId, Date.now())].toSorted()).toEqual(
+          mine.members.map(({ id }) => id).toSorted(),
+        );
+      },
+    ));
 
   it.each(SHAPES)("an owner whose passkey share is %s reads what an owner reads", (shape) =>
     inside(on, PASSKEY[shape]!, async (f) => {

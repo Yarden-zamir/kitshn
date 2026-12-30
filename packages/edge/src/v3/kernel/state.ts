@@ -170,19 +170,26 @@ export const linkedFor = (graph: Graph, viewer: MemberId, now: number) =>
     seen: seesTarget(graph, viewer, cardTarget(each.cardId), now),
   }));
 
-const seenPart = (sql: SqlStorage, viewer: MemberId, now: number) =>
-  identitySwitchedOn(sql)
+/** What this Member, or a view, sees on the map. Whoever reads the whole map sees all of it, with combined approvals or without. */
+function seenPart(sql: SqlStorage, viewer: MemberId, now: number) {
+  const graph = readingGraph(sql, loadGraph(sql));
+  if (holdsTopRoom(graph, viewer, READ_MAP, now))
+    return {
+      rooms: [...graph.rooms.values()],
+      cards: [...graph.cards.values()],
+      members: [...graph.members.values()],
+    };
+  return identitySwitchedOn(sql)
     ? policyMap(identitySnapshot(sql), viewer, now).visible
-    : visibleGraph(loadGraph(sql), viewer, now);
+    : visibleGraph(graph, viewer, now);
+}
 /** Whom this Member sees on the map. */
 export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>
   new Set(seenPart(sql, viewer, now).members.map(({ id }) => id));
 /** The Rooms and cards on the map of this Member, or of a view. */
 export const seenTargets = (sql: SqlStorage, viewer: MemberId, now: number) => {
-  const graph = readingGraph(sql, loadGraph(sql));
-  return holdsTopRoom(graph, viewer, READ_MAP, now)
-    ? { rooms: [...graph.rooms.values()], cards: [...graph.cards.values()] }
-    : seenPart(sql, viewer, now);
+  const { rooms, cards } = seenPart(sql, viewer, now);
+  return { rooms, cards };
 };
 /**
  * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):
