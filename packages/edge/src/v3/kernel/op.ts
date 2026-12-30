@@ -7,7 +7,7 @@ import { endNo, keepNo, noHolds } from "./noes.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { lastsAnHour, noRequest } from "@kitshn/core";
+import { type NextStep, lastsAnHour, noRequest } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
@@ -481,7 +481,7 @@ import {
   withMachine,
 } from "./join.ts";
 import { placeMachines } from "./connect.ts";
-import { zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
+import { zoneCardOf, zoneClaimRefusal, zoneOfCard, zoneRequirements, type HostClaim } from "./zones.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -854,6 +854,8 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  /** What a caller reads about an address whose domain they may not use, the same whether kitshn has it or not. */
+  readonly unknownDomain?: (hostname: string) => PluginError;
   readonly restartPages?: (id: string, authorize: () => void) => Promise<void>;
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
@@ -926,6 +928,8 @@ export class OpFailure extends Error {
     code: OpError["code"],
     message: string,
     readonly verify?: Verifying,
+    /** `OpError.needs` */
+    readonly needs?: NextStep,
   ) {
     super(message);
     this.code = code;
@@ -980,7 +984,11 @@ export function toOpError(error: unknown): OpError {
   if (error instanceof UnconfirmedCall)
     return { code: error.code, message: error.message, unconfirmed: true };
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
-    return { code: error.code, message: error.message };
+    return {
+      code: error.code,
+      message: error.message,
+      ...("needs" in error && error.needs ? { needs: error.needs } : {}),
+    };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
     return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
@@ -1455,6 +1463,16 @@ async function dispatch(
       caller.memberId !== EVERYONE_MEMBER_ID
     )
       return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
+    if (error instanceof HiddenDomain && plugins.unknownDomain) {
+      const host = hostIn(loadGraph(storage.sql), rawInput, error.zone);
+      if (host) {
+        const said = toOpError(plugins.unknownDomain(host));
+        return {
+          result: { ok: false, error: { ...said, message: `${said.message}${error.hint}` } },
+          events: [],
+        };
+      }
+    }
     const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
     return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
   }
@@ -3847,7 +3865,7 @@ async function runPrepared(
     const of = await copy.of();
     if (of !== null && copy.ticket === `${id}.${await ticketOf(id, of)}`) copied = id;
   } else if (combined)
-    await combined.find(call.input, parts).then(
+    await combined.find(call.input, parts, caller.memberId).then(
       (found) => (facts = found),
       (error: unknown) => (unready ??= { error }),
     );
@@ -4082,13 +4100,13 @@ async function runPrepared(
       plugins.command?.dispatch(gated.id ?? started?.approval ?? undefined);
     });
   const start = started && startHandle(sql, started, deploy?.live ?? null, says);
-  const authorized = () => {
+  const authorized = (later?: number) => {
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
-    const at = Date.now();
+    const at = later ?? Date.now();
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
-      return plugins.combined?.()?.holds(allOf(gated.id), undefined, call.op.lowersAccess === true) === true;
+      return plugins.combined?.()?.holds(allOf(gated.id), later, call.op.lowersAccess === true) === true;
     if (!used)
       return (
         unchecked ||
@@ -4102,7 +4120,7 @@ async function runPrepared(
     return (
       stored?.state === "approved" &&
       !decodeSpec(stored.spec).revoked &&
-      reusable(current, used, call.requirements, at, { accepted: true })
+      reusable(current, used, call.requirements, at, { accepted: true, started: later !== undefined })
     );
   };
   const request = combined && parts && !gated.approval ? gated.id : null;
@@ -4402,6 +4420,30 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
   return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
 }
 
+/** What an app needs whose domain kitshn does not have, for a caller who may only ask for one (`deploy.ensure_card`). */
+export const NEW_DOMAIN: Requirement = { ...cardTarget(PLACE_EDGE_ID), level: "control", op: null };
+const isNewDomain = (need: Requirement) => canonicalJson(need) === canonicalJson(NEW_DOMAIN);
+
+/** The caller may not use a domain that they do not see. `runOp` says it as for a domain that kitshn does not have. */
+export class HiddenDomain extends OpFailure {
+  constructor(
+    readonly zone: CardId,
+    /** What the refusal adds at its end. */
+    readonly hint = "",
+  ) {
+    super("refused", `Refused: needs use on a domain that you do not see.${hint}`);
+  }
+}
+/** The first address of a call in this domain. */
+function hostIn(graph: Graph, input: unknown, zone: CardId): string | undefined {
+  // A first deploy names its addresses in a field of their own, and other fields can look like one.
+  const from = isRecord(input) && Array.isArray(input["hostnames"]) ? input["hostnames"] : input;
+  const named = JSON.stringify(from ?? null).toLowerCase();
+  return (named.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) ?? []).find(
+    (host) => (zoneCardOf(graph, host) ?? PLACE_EDGE_ID) === zone,
+  );
+}
+
 export function refusal(
   sql: SqlStorage,
   graph: Graph,
@@ -4421,10 +4463,16 @@ export function refusal(
       `This op needs a passkey: retry on /op/passkey/${name}.`,
       verdict.missing.map(({ requirement }) => requirement),
     );
-  const needs = verdict.missing.map(
-    ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
-  );
-  const missing = verdict.missing.map(({ requirement }) => requirement);
+  const hides = (need: Requirement) => {
+    if (name === "deploy.ensure_card" && isNewDomain(need)) return true;
+    const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : undefined;
+    return card !== undefined && isZoneCard(card) && !seesTarget(graph, viewer, need, now);
+  };
+  const all = verdict.missing.map(({ requirement }) => requirement);
+  // As for a domain that kitshn does not have: what else is missing comes first, and says nothing about the domain.
+  const missing = all.filter((need) => !hides(need));
+  if (missing.length === 0 && all.length > 0) throw new HiddenDomain(all[0]!.targetId as CardId);
+  const needs = missing.map((need) => `${need.level} on ${targetLabel(graph, viewer, need, now)}`);
   const asksPage = verdict.missing.every(({ atPage }) => atPage !== undefined)
     ? refusalSentence({
         reason: verdict.missing.some(({ atPage }) => atPage === "none") ? "no-page" : "page-cannot",
@@ -5299,6 +5347,8 @@ export async function gateDeployEnsure(
     readonly headline?: string;
     /** `AskSpec.lasting` */
     readonly lasting?: true;
+    /** Its yes counts for this call alone. */
+    readonly once?: true;
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
     readonly bind?: Readonly<Record<string, unknown>>;
     /**
@@ -5423,6 +5473,7 @@ export async function gateDeployEnsure(
       lead: [...(app && newApp?.owner ? [line.change(app.creates)] : []), ...(changed ? [changed.line] : [])],
       ...(app ? { app: app.key } : {}),
       ...(newApp ? { newApp, oneUse: !options.lasting } : {}),
+      ...(options.once ? { oneUse: true } : {}),
       ...(options.lasting ? { lasting: true } : {}),
       ...(options.headline ? { headline: options.headline } : {}),
       ...(verdict.verdict === "run" ? { again: true } : {}),

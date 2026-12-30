@@ -163,6 +163,6 @@ it("offers Ask in every view that reads by itself", () => {
     .map((file) => ({ file, text: readFileSync(root + file, "utf8") }))
     .filter(({ text }) => /\buseLoad[(<]/.test(text));
   expect(files.length).toBeGreaterThan(20);
-  const lacks = files.filter(({ text }) => !/<(AskLine|Blocked)\b|\bload=\{load\}/.test(text));
+  const lacks = files.filter(({ text }) => !/<(AskLine|Blocked)\b|\bload=\{\w+\}/.test(text));
   expect(lacks.map(({ file }) => file).toSorted()).toEqual(Object.keys(NO_LINE).toSorted());
 });
