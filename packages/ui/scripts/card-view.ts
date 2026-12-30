@@ -138,7 +138,7 @@ const example = (name: string) =>
 
 const server = await devServer(0);
 interface Sent {
-  readonly view: "machine-table" | "second-map";
+  readonly view: "machine-table" | "second-map" | "list";
   readonly html: string;
   readonly phone?: boolean;
   readonly dark?: boolean;
@@ -511,6 +511,21 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
       await frame.evaluate(() => (document.querySelector("#list")!.scrollTop = 600));
       await drawn.waitFor({ state: "detached" });
     }),
+
+    ...[false, true].map((phone) =>
+      withView(browser, { view: "list", html: "", phone }, async (page) => {
+        // A press on the website of a card is one on its row.
+        const preview = page.locator(".list-view .card-preview").first();
+        await preview.locator("iframe").waitFor({ state: "attached" });
+        await preview.scrollIntoViewIfNeeded();
+        const { x, y, width } = await placeOf(preview, "The preview");
+        await page.mouse.move(x + width / 2, y + 30);
+        await page.mouse.down();
+        await page.waitForTimeout(120);
+        await page.mouse.up();
+        await page.getByRole("heading", { name: "riffle" }).waitFor();
+      }),
+    ),
 
     withView(browser, { view: "second-map", html: example("map") }, async (page) => {
       await page.setViewportSize({ width: 1280, height: 1100 });

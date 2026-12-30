@@ -99,14 +99,25 @@ export interface CardPreviewProps {
 export function CardPreview({ shows, page: { address, about }, title, className }: CardPreviewProps) {
   const src = shows === "live" ? frameSrc(address, about) : null;
   const { box, on } = useTurn(src !== null);
+  const [loaded, setLoaded] = useState(false);
+  if (loaded && !on) setLoaded(false);
+  const picture = about?.ogImage ?? null;
   return (
     <div ref={box} className={cx("card-preview", className)} aria-hidden="true">
-      {on && src !== null ? (
-        <div className="site-frame tile">
-          <SitePage src={src} title={title} />
+      {!loaded &&
+        (picture === null ? (
+          <span className="card-preview-wait">Loading…</span>
+        ) : (
+          <OgImage
+            className="card-preview-image"
+            src={picture}
+            instead={<span className="card-preview-wait">The picture did not load.</span>}
+          />
+        ))}
+      {on && src !== null && (
+        <div className={cx("site-frame tile", !loaded && "waits")}>
+          <SitePage src={src} title={title} onLoad={() => setLoaded(true)} />
         </div>
-      ) : (
-        about?.ogImage != null && <OgImage className="card-preview-image" src={about.ogImage} />
       )}
     </div>
   );

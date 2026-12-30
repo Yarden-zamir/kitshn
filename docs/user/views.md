@@ -177,7 +177,9 @@ if (one.preview) {
 
 - **The person chose it once,** with the size of the tile, the display settings of the card and the setting for live previews. `live` is the website itself, and `image` its picture. An app that is off shows its picture or nothing.
 - **kitshn draws it over the page,** because the website can need the login of the person. So nothing of the page can lie over it, and it ends where the scrolling part around the element ends.
-- **A press goes through it** to the page of the view. The view cannot read the website or send it anything.
+- **A press goes through it** to the page of the view. The view cannot read the website or reach its window. The website knows its size, and it could write to the view if both work together.
+- **While your page shows a dialog or menu of its own,** take `data-preview` away, or the website lies over it.
+- **A website that takes the keyboard** by itself stops, and its place says so.
 - **Six websites run at once** at most, and only those that somebody sees.
 
 ### Files and people that somebody drags over it

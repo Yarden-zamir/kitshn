@@ -1167,6 +1167,7 @@ export function ViewFrame({
       request.screen === screen
         ? refusalOf(request, rights)
         : "This Screen is not here any more, so nothing changed.";
+    if (refused !== null && request.ask === "show-previews") setPreviews(NO_PREVIEWS);
     const given = refused === null ? await answer(request) : { refused };
     if (typeof given === "string" || !("refused" in given)) return given;
     if (given.refused !== null && !BY_ITSELF.has(request.ask))

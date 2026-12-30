@@ -1,5 +1,5 @@
 // How many websites run at once, and that nobody can do anything in one of them.
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { screenOf } from "../test-setup.ts";
 import { CardPreview, MOST_LIVE } from "./CardPreview.tsx";
@@ -57,6 +57,9 @@ it("runs only a few at once, those that somebody sees, and shows the picture of 
   await wait();
   expect(running()).toEqual([0, 1, 2, 3, 4, 5]);
   expect(MOST_LIVE).toBe(6);
+  // The picture stays until the website is there.
+  expect(document.querySelectorAll("img")).toHaveLength(20);
+  for (const frame of frames()) fireEvent.load(frame);
   expect(document.querySelectorAll("img")).toHaveLength(14);
   // The next ones take the places of those that went out of sight, and the rest stays for whoever scrolls back.
   seenOnly(4, 8);

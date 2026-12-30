@@ -378,7 +378,19 @@ const Row = memo(function Row(props: RowProps) {
         </Button>
       )}
       {page !== undefined && card.preview !== null && (
-        <CardPreview className="list-preview" shows={card.preview} page={page} title={card.name} />
+        // For a pointer it is a part of the row. The keyboard and a screen reader have the row itself.
+        <div
+          className="list-preview"
+          aria-hidden="true"
+          onPointerDown={(event) => acts.down(card, event)}
+          onPointerMove={acts.move}
+          onPointerUp={acts.end}
+          onPointerCancel={acts.end}
+          onClick={(event) => acts.click(card, event)}
+        >
+          {/* A picture says enough in a List, and runs nothing. */}
+          <CardPreview shows={page.about?.ogImage ? "image" : card.preview} page={page} title={card.name} />
+        </div>
       )}
     </li>
   );

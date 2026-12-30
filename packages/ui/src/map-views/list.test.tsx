@@ -144,6 +144,29 @@ describe("the website of a card", () => {
     expect(shown()).toEqual([]);
   });
 
+  it("is its picture where it has one, and the website itself only where it has none", async () => {
+    const slot = { col: 0, row: 0, w: 3, h: 2 };
+    // Both run as a website on the Map, and only one has a picture.
+    const display = { "card:docs": { livePreview: "on" } };
+    localStorage.setItem(
+      "kitshn-layout-demo",
+      JSON.stringify({ ...large, display, slots: { "card:riffle": slot, "card:docs": slot } }),
+    );
+    await renderApp();
+    const at = (id: string) => row(id).closest("li")!.querySelector(".card-preview");
+    await waitFor(() => expect(at("docs")?.querySelector("img")).toBeTruthy());
+    await waitFor(() => expect(at("riffle")?.querySelector(".site-page")).toBeTruthy());
+    expect(at("docs")!.querySelector(".site-page")).toBeNull();
+  });
+
+  it("opens the card with a press on its website", async () => {
+    localStorage.setItem("kitshn-layout-demo", JSON.stringify(large));
+    await renderApp();
+    await waitFor(() => expect(shown()).toEqual(["riffle"]));
+    await userEvent.click(document.querySelector(".list-preview")!);
+    expect(await screen.findByRole("heading", { name: "riffle" })).toBeTruthy();
+  });
+
   it("offers no switch where no card shows its website", async () => {
     await renderApp();
     await waitFor(() => expect(row("riffle").querySelector(".list-icon img")).not.toBeNull());
