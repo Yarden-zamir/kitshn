@@ -146,14 +146,18 @@ export class MachineSiteBackend extends DiskSiteBackend {
     this.#db = new Database(join(folder, "site.db"), { create: true, strict: false });
     this.#db.exec("PRAGMA journal_mode = WAL");
     const db = this.#db;
-    this.data = new SiteData(
-      {
-        all: (text, ...params) => db.prepare(text).all(...params) as never,
-        iterate: (text, ...params) => db.prepare(text).iterate(...params) as never,
-        transaction: (body) => db.transaction(body)(),
-      },
-      () => [...this.#sockets].map(liveSocket),
-    );
+    // One commit for all tables of a new Site. Each one waits for the disk, and the whole daemon waits with it.
+    this.data = db.transaction(() => {
+      db.exec(OUTBOX_SCHEMA);
+      return new SiteData(
+        {
+          all: (text, ...params) => db.prepare(text).all(...params) as never,
+          iterate: (text, ...params) => db.prepare(text).iterate(...params) as never,
+          transaction: (body) => db.transaction(body)(),
+        },
+        () => [...this.#sockets].map(liveSocket),
+      );
+    })();
     while (this.data.flatten());
     this.bucket = folderBucket(join(folder, "uploads"), cardId);
     this.#outbox = {
@@ -162,7 +166,6 @@ export class MachineSiteBackend extends DiskSiteBackend {
         return { toArray: () => rows };
       },
     };
-    db.exec(OUTBOX_SCHEMA);
   }
 
   /** A person can have several logins. What this login made before kitshn told this machine who is behind it is theirs. */
