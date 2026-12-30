@@ -5,7 +5,7 @@
 // stores and keys, never a value. It holds no `effect`, so the map demo runs this same resolver (`@kitshn/edge/store-env`).
 import type { CardId } from "@kitshn/core";
 import type { AppEnvCheck, KeyCheck, KeySource } from "../../../../kitshn/src/v3/context.ts";
-import type { EnvBindings, EnvSchema, EnvSpec } from "../../../../kitshn/src/v3/env.ts";
+import type { BindingsRemoved, EnvBindings, EnvSchema, EnvSpec } from "../../../../kitshn/src/v3/env.ts";
 import type { StoreConsumers } from "./reads.ts";
 import {
   blocks,
@@ -14,6 +14,24 @@ import {
   envValueProblem,
   type KeyStatus,
 } from "../../../../kitshn/src/v3/env-rules.ts";
+
+/** The bindings that a write leaves: first `remove` goes, then `added` comes in. */
+export function changeBindings(
+  before: EnvBindings,
+  added: EnvBindings = {},
+  { stores: gone = [], keys = [] }: BindingsRemoved = {},
+): EnvBindings {
+  const left = <T>(entries: Readonly<Record<string, T>> = {}) =>
+    Object.fromEntries(Object.entries(entries).filter(([key]) => !keys.includes(key)));
+  const stores = (before.stores ?? []).filter((id) => !gone.includes(id));
+  return {
+    ...before,
+    ...added,
+    stores: [...new Set([...stores, ...(added.stores ?? [])])],
+    pins: { ...left(before.pins), ...added.pins },
+    aliases: { ...left(before.aliases), ...added.aliases },
+  };
+}
 
 /**
  * What the resolver reads of the values of cards (a "store" is any card that holds values). It reads nothing of a card
@@ -691,6 +709,7 @@ export type {
   StoredRecipe,
 } from "../../../../kitshn/src/v3/context.ts";
 export type {
+  BindingsRemoved,
   EnvBindings,
   EnvSchema,
   EnvSpec,

@@ -47,11 +47,13 @@ import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
 import { givenByBag } from "../../../../kitshn/src/v3/env-rules.ts";
 import { StoreConsumers as Consumers } from "../shared/reads.ts";
 import {
+  BindingsRemoved,
   EnvBindings,
   EnvSchema,
   type EnvBindings as EnvBindingsType,
 } from "../../../../kitshn/src/v3/env.ts";
 import {
+  changeBindings,
   checkAppEnv,
   envStoreIds,
   type EnvCheckInput,
@@ -225,7 +227,7 @@ const bindingText = ((bindings: EnvBindingsType | undefined, _input, names) => {
   if (bindings === undefined) return null;
   const { stores = [], pins = {}, aliases = {}, noConvention } = bindings;
   return [
-    said`${stores.map((id) => names.card(id))}`,
+    ...(stores.length > 0 ? [said`${stores.map((id) => names.card(id))}`] : []),
     ...Object.keys(pins)
       .sort()
       .map((key) => said`${names.card(pins[key]!)} for the key ${key}`),
@@ -238,6 +240,10 @@ const bindingText = ((bindings: EnvBindingsType | undefined, _input, names) => {
     ...(noConvention === true ? [said`no card by its name alone`] : []),
   ];
 }) satisfies Named;
+const removedText = ((remove: BindingsRemoved | undefined, _input, names) => [
+  ...(remove?.stores ?? []).map((id) => names.card(id)),
+  ...(remove?.keys ?? []).map((key) => said`the chosen card for the key ${key}`),
+]) satisfies Named;
 const candidateText = ((
   candidate: { readonly storeId?: string; readonly key: string; readonly value: string | null } | undefined,
   _input,
@@ -1124,6 +1130,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           cardId: CardIdSchema,
           env: Schema.optionalKey(EnvSchema),
           bindings: Schema.optionalKey(EnvBindings),
+          remove: Schema.optionalKey(BindingsRemoved),
           candidate: Schema.optionalKey(Candidate),
           /** The `previews.stores` of the recipe that `env` comes from, as `stores.env` takes it. */
           previewStores: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
@@ -1136,6 +1143,7 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
           cardId: TARGET,
           env: details("Checks the keys", envKeys),
           bindings: details("As if the app took its keys so", bindingText),
+          remove: details("As if the app did not use", removedText),
           candidate: details("As if this key changed", candidateText),
           previewStores: details("Previews take", swapText),
           given: details("Has already", givenKeys),
@@ -1156,7 +1164,10 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
               previews: input.env !== undefined || stored?.previews !== false,
               appKey: stored?.appKey ?? null,
               env,
-              bindings: input.bindings ?? bindings,
+              bindings:
+                input.bindings || input.remove
+                  ? changeBindings(bindings, input.bindings, input.remove)
+                  : bindings,
               previewSwap: input.previewStores ?? stored?.previewStores ?? {},
               // An env of the caller is that of a deploy, which kitshn does not know. For the stored one it does.
               given: input.given ?? (input.env === undefined ? storedGiven(stored) : null),
@@ -1233,13 +1244,18 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
       /** `control` on the app card: the cards wired to it, its pins, aliases and convention opt-out. */
       set_bindings: callOp({
         description:
-          "Set the env bindings of an app card: wired cards that hold values, pins for keys that two cards give, key aliases, and whether the convention cards count.",
-        input: Schema.Struct({ cardId: CardIdSchema, bindings: EnvBindings }),
+          "Change the env bindings of an app card: wired cards that hold values, pins for keys that two cards give, key aliases, and whether the convention cards count. bindings adds or replaces what it names, remove takes out cards and the pins and aliases of keys, and all else stays.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          bindings: EnvBindings,
+          remove: Schema.optionalKey(BindingsRemoved),
+        }),
         output: Schema.Struct({}),
         ...onCard("control"),
         shows: {
           cardId: TARGET,
           bindings: decides("Takes its keys from", bindingText),
+          remove: decides("No longer uses", removedText),
         },
         after: BY_CALL,
         beforeAsk(input, memberId, asks) {
@@ -1249,10 +1265,10 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request preview cannot change the bindings of an app.");
-          if (apps.bindings(input.cardId) === null)
-            throw new PluginError("not-found", `No card ${input.cardId}.`);
+          const before = apps.bindings(input.cardId);
+          if (before === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
           checkBound(input.bindings, (id) => config.cards.get(id as CardId) !== null);
-          apps.setBindings(input.cardId, input.bindings);
+          apps.setBindings(input.cardId, changeBindings(before, input.bindings, input.remove));
           await config.onEnvChange?.({ appCardId: input.cardId });
           return {};
         },
