@@ -270,7 +270,7 @@ export function siteFileOps(config: SiteFilesConfig) {
         copy: leftOut("With it, the call runs on the approvals of the copy and asks nobody."),
         ...BEFORE_MOVE_SHOWN,
       },
-      after: READS,
+      after: lost("Whoever asks keeps the file."),
       several: {
         together: ["offset", "copy"],
         async find({ cardId, id, beforeMove }) {

@@ -18,7 +18,7 @@ import {
 import { patchSeen, patchTiles, EMPTY_TILES, tilesSeen } from "./tiles.ts";
 import { card, C, M, leaf, onCard, onRoom, RANDOM_NOW, randomGraph, wire, world } from "./testkit.ts";
 import { evaluateViewRule, viewHalf } from "./view-rule.ts";
-import { viewMay, viewRights } from "./view-rights.ts";
+import { asksBefore, viewMay, viewRights } from "./view-rights.ts";
 import { SCREEN_LEVELS, VIEW_REQUESTS } from "./view-contract.ts";
 
 const NAMES = ["card.move", "card.delete", "room.create", "screen.arrange", "action.ring"];
@@ -256,4 +256,26 @@ describe("the tiles of a Screen", () => {
         key,
       ).toBe(false);
   });
+});
+
+it("asks before a call that hands out what people put in, and not before what kitshn shows of a card", () => {
+  const given = [
+    "secrets.read",
+    "secrets.read.TOKEN",
+    "clipboard.read",
+    "site.export",
+    "site.upload_read",
+    "site.sql",
+  ];
+  expect(given.filter((op) => !asksBefore(op))).toEqual([]);
+  const shown = [
+    "state.read",
+    "secrets.names",
+    "values.read",
+    "jobs.list",
+    "jobs.output",
+    "compose.logs",
+    "cf-app.logs",
+  ];
+  expect(shown.filter(asksBefore)).toEqual([]);
 });

@@ -344,6 +344,16 @@ scenario("asks before a change and before a secret, and never before the view on
   });
   expect(await send(f, "values.read", plain)).toMatchObject({ ok: true, data: { value: "eu" } });
   expect((await send(f, "secrets.read", key)).error).toMatchObject({ code: "confirm" });
+  // What lies on the clipboard of a machine is often a password, and it can go with the first read.
+  const clipboard = { cardId: "box" };
+  expect(await f.op("owner", "clipboard.write", { ...clipboard, text: "hush", once: true })).toMatchObject({
+    ok: true,
+  });
+  expect((await send(f, "clipboard.read", clipboard)).error).toMatchObject({ code: "confirm" });
+  expect(await f.op("owner", "clipboard.read", clipboard)).toMatchObject({
+    ok: true,
+    data: { text: "hush" },
+  });
   // The share of a person is no different, and a program without a page still gets nothing from it.
   f.sql.exec("DELETE FROM wires WHERE who='kim'");
   f.shareAll([{ id: "k", targetId: "garden", who: "kim", ...page }]);
