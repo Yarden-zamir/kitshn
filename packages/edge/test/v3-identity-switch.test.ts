@@ -267,6 +267,7 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
     storage: state.storage,
     op,
     status,
+    identity,
     view,
     fetchAs,
     advance: (ms: number) => {
@@ -1497,6 +1498,75 @@ scenario("an owner whose share needs a passkey can still reach the switch once i
   expect(await f.op("identity.status", {}, { passkey: false })).toMatchObject({ error: { code: "passkey" } });
   expect(await f.op("identity.status", {})).toMatchObject({ ok: true, data: { state: "on" } });
   expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+describe("a yes that rests on a passkey, while Cloudflare does not answer", () => {
+  /** Sam says yes with a passkey, and Cloudflare goes away once the last look at it is over. */
+  const approved = async (f: Awaited<ReturnType<typeof fixture>>, approvers: string[]) => {
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putWire(f.sql, { ...admin, id: "sams", targetId: "garden", who: "sam" as MemberId, needsPasskey: true });
+    f.share(combined(approvers, { level: "control" }));
+    const call = () =>
+      f.op("room.rename", { roomId: "garden", name: "Orchard" }, { person: "bot", passkey: false });
+    const asked = await call();
+    const answer = approve(asked);
+    expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+    f.advance(MINUTE);
+    f.live.down = true;
+    const state = async () => (await f.view("sam", answer.askId))?.state;
+    const back = () => {
+      f.live.down = false;
+      f.advance(6000);
+    };
+    return { call, answer, state, back, name: () => getRoom(f.sql, "garden")!.name };
+  };
+  scenario("it waits, runs nothing, and goes on afterwards", async (f) => {
+    const { call, state, back, name } = await approved(f, ["sam"]);
+    expect(await state()).toBe("ready");
+    expect(await call()).toMatchObject({ ok: false, error: { code: "offline" } });
+    expect([await state(), name()]).toEqual(["ready", "Garden"]);
+    back();
+    expect(await call()).toMatchObject({ ok: true });
+    expect(name()).toBe("Orchard");
+  });
+  scenario("another approver can still say no", async (f) => {
+    const { answer, state } = await approved(f, ["sam", "owner"]);
+    const [row] = (await f.view("owner", answer.askId))!.rows.filter(({ nonce }) => nonce !== null);
+    const response = { requestId: answer.askId, rowId: row!.id, nonce: row!.nonce, action: "deny" };
+    expect((await f.identity("owner", "/api/identity/respond", { response })).status).toBe(200);
+    expect(await state()).toBe("denied");
+  });
+  scenario("another approver can say yes once it answers", async (f) => {
+    const { call, answer, state, back } = await approved(f, ["sam", "owner"]);
+    expect(await state()).toBe("pending");
+    expect(await f.op("ask.answer", answer, { passkey: false })).toMatchObject({ ok: false });
+    expect(await state()).toBe("pending");
+    back();
+    expect(await f.op("ask.answer", answer, { passkey: false })).toMatchObject({ ok: true });
+    expect(await call()).toMatchObject({ ok: true });
+  });
+  scenario("it still ends when its passkey login does", async (f) => {
+    const { state, back } = await approved(f, ["sam", "owner"]);
+    f.advance(10 * MINUTE);
+    expect(await state()).not.toBe("pending");
+    back();
+    expect(await state()).not.toBe("pending");
+  });
+  scenario("a login that ended takes it along", async (f) => {
+    const { state, name, call } = await approved(f, ["sam", "owner"]);
+    f.sql.exec("DELETE FROM verification_proofs");
+    expect(await state()).toBe("stale");
+    await call();
+    expect(name()).toBe("Garden");
+  });
+  scenario("a setting that Cloudflare names as changed ends it", async (f) => {
+    const { state, back } = await approved(f, ["sam", "owner"]);
+    expect(await state()).toBe("pending");
+    f.live.mfa = { amr_matching_enabled: true, amr_session_duration: "24h" };
+    back();
+    expect(await state()).toBe("stale");
+  });
 });
 
 scenario("a changed passkey policy ends the start, and an outage only delays it", async (f) => {

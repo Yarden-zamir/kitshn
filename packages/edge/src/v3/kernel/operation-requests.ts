@@ -1034,7 +1034,11 @@ function explained<T>(run: () => T): T {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Refused) throw refused(error.refusal);
+    if (error instanceof Refused)
+      // "offline": whatever waits for this request tries again.
+      throw error.refusal.reason === "provider-unreachable"
+        ? new OpFailure("offline", refusalSentence(error.refusal))
+        : refused(error.refusal);
     if (error instanceof Error && error.message === "Request unavailable")
       throw refused({ reason: "request-gone" });
     throw error;
