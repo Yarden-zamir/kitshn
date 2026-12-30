@@ -104,8 +104,8 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const [selected, setSelected] = useState(opened);
   /** The request as the person read it. Another version of it takes no answer until they look again. */
   const [seen, see] = useState<string | null>(null);
-  /** The screen follows a tap here, so its buttons rest first. */
-  const [moved, setMoved] = useState(false);
+  /** The screen follows a tap here, or came by itself, so its buttons rest first. */
+  const [moved, setMoved] = useState(standing !== undefined);
   const [status, setStatus] = useState<Status>(standing ? "read" : "loading");
   /** The last list. It stays while it loads again, so an open request that did not change stays as it is. */
   const [list, setList] = useState<readonly RequestView[]>(standing ? [standing] : []);

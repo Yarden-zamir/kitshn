@@ -443,7 +443,8 @@ export function Decision(props: DecisionProps) {
   const readRested = useSettled(showUnread ? "read" : "decide", false);
   const shown = useRef(offer);
   useEffect(() => {
-    if (arriving) heading.current?.focus({ preventScroll: true });
+    // In a list, several come at once, and nobody went there from another screen.
+    if (arriving && !listed) heading.current?.focus({ preventScroll: true });
   }, [arriving]);
   useEffect(() => {
     // The pressed button is gone, so focus follows what replaced it.
