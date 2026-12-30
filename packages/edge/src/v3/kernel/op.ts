@@ -2860,7 +2860,9 @@ export function severalOf(
   if (isLook(op) && caller.oidcRunId === undefined) {
     if (notInPerson(caller)) return null;
     return (call: SeveralCall, rule: Rule): Gated | null => {
-      const id = rule.verdict === "run" ? null : combined?.()?.look(caller, call.requirements);
+      // An open look says that the person may read. It says nothing about a view whose share asks somebody.
+      const id =
+        rule.verdict === "run" || call.forView ? null : combined?.()?.look(caller, call.requirements);
       return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
     };
   }
@@ -3079,6 +3081,13 @@ const passkeyRuns = (
     now,
     requestedGrant(call),
   ).verdict === "run";
+
+/**
+ * The call of a request that the share of a view asks for. Its person needs nobody, so the yes is for this view alone, and
+ * another view asks whom its own share names.
+ */
+const hashForView = (call: { readonly hash: string }, { view }: Pick<Caller, "view">): string =>
+  fingerprint(call.hash, ["view", view!]);
 
 /** Whether this caller pauses or resumes without anybody else. Then nothing outside of kitshn may hold the call up. */
 const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller, now: number) => {
@@ -3359,7 +3368,7 @@ function decideCall(
             ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
             ...(personAsks || owner ? { asksOwner: true as const } : {}),
             ...(nearest ? { nearest } : {}),
-            ...(forView ? { asksOwner: true as const, forView } : {}),
+            ...(forView ? { asksOwner: true as const, forView, hash: hashForView(call, caller) } : {}),
             ...(owner ? { owner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
