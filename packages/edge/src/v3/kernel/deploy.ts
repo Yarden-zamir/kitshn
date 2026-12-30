@@ -2330,7 +2330,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
             const skipped = [...unknown];
             if (suggestion.missingRoom !== null)
-              skipped.push(`the new Room "${suggestion.missingRoom}": an approval makes no Room. Make it, then move the app there`);
+              skipped.push(
+                `the new Room "${suggestion.missingRoom}": an approval makes no Room. Make it, then move the app there`,
+              );
             const wires = wiresOf(
               graph,
               (test) => test(caller.memberId, false) || may(test),
