@@ -10,6 +10,7 @@ import {
   machineProjectionMode,
   type Projection,
 } from "./external-projection.ts";
+import { awaitsResume } from "./closed.ts";
 // `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
 // 2. A daemon of protocol 4.8 or later gets `accepted`, then `grants` on accept and after each graph or reconciler
@@ -130,6 +131,7 @@ import {
   EnvNames,
   speaksBundleFiles,
   doorOp,
+  speaksProjectionLease,
   speaksDoors,
   speaksApprovedPorts,
   speaksExactInput,
@@ -222,6 +224,7 @@ import {
   type Basis,
   preparePass,
   lookEndsAt,
+  sessionOnApprovals,
   revokedJobs,
   type Holds,
   sessionUrls,
@@ -1016,9 +1019,7 @@ export class ConnectBridge {
   /** Whether Cloudflare confirmed that an address leads to this Worker (`routedScripts`). */
   private leadsHere(sql: SqlStorage): (host: string) => boolean {
     const { edgeScript } = this.config;
-    if (edgeScript === undefined) return () => false;
-    const scripts = routedScripts(sql);
-    return (host) => scripts.get(host) === edgeScript;
+    return (host) => edgeScript !== undefined && routedScript(sql, host) === edgeScript;
   }
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -2747,7 +2748,9 @@ export class ConnectBridge {
     // Retain the first boundary even if it lies beyond this lease. Pending dispatch and
     // revocation work cannot be acknowledged from RAM after hibernation. Gateway routes
     // have their own kernel deadlines and require a full application on every renewal.
-    let next = permissionChanges(graph, now, Infinity)[0] ?? Infinity;
+    let next = projection
+      ? projection.nextEnd(now)
+      : (permissionChanges(graph, now, Infinity)[0] ?? Infinity);
     for (const table of current.tables)
       for (const grant of table.clientGrants?.grants ?? [])
         if (grant.endsAt !== null) next = Math.min(next, grant.endsAt);
@@ -2764,9 +2767,20 @@ export class ConnectBridge {
     const clipped = requiresObservation && deadline < now + LEASE_MS - KEEPALIVE_MS / 2;
     if (clipped && access && !access.pending) access.refresh(now, true);
     const awaitingEvidence = access?.pending && (clipped || !access.current(now));
+    // What several people approved can end by itself: an approver loses the right, the login that asked ends, or somebody
+    // takes it back. No fingerprint shows that, so a machine with such a thing open gets the whole policy each time.
+    const onApprovals =
+      projection !== undefined &&
+      (doors.some(({ cardId }) => {
+        const card = graph.cards.get(cardId);
+        return card !== undefined && ownerPlace(card) === placeId;
+      }) ||
+        exposures.some((exposure) => exposure.approved !== undefined && exposure.placeId === placeId) ||
+        sessionOnApprovals(sql, placeId) ||
+        awaitsResume(sql) !== null);
     if (
-      projection ||
-      graph !== loadGraph(sql) ||
+      onApprovals ||
+      (!projection && graph !== loadGraph(sql)) ||
       dispatch.length ||
       current.revoked === null ||
       current.revoked.length ||
@@ -2779,8 +2793,9 @@ export class ConnectBridge {
     const base = { ...attachment, revision, expiresAt };
     const extended = {
       ...base,
-      // The drain and schema triggers invalidate every outstanding legacy lease.
-      policyEpoch: projection ? undefined : policyEpoch(sql),
+      // The triggers of the drain, the switch and the schema renew it, so no lease outlives the kind of its policy.
+      policyEpoch:
+        projection && !speaksProjectionLease(attachment.protocol ?? "") ? undefined : policyEpoch(sql),
       policyConfig: this.policyConfig(),
       observeAccess: !!this.machineAccess?.observing && !!teamDomain,
       accessEvidence,
@@ -2863,6 +2878,13 @@ export class ConnectBridge {
                 .compileOffline(compile)
                 .map((trigger) => ({ ...trigger, until: Math.min(trigger.until ?? deadline, deadline) }))
             : compile(graph);
+      // These end with the lease, so a machine that has some gets them again with its whole policy.
+      const a = projection && triggers.length > 0 ? attachmentOf(socket) : null;
+      if (a)
+        socket.serializeAttachment({
+          ...a,
+          nextTransitionAt: Math.min(a.nextTransitionAt ?? deadline, deadline),
+        });
       await this.pushOnce(
         socket,
         { subscribed, triggers },
@@ -4044,27 +4066,31 @@ const accessRows = perPolicyEpoch(readAccessRows);
  * reconciler writes a route before its record, and only a record with the proxy on, in the zone of the route, leads to
  * it. An object that Cloudflare does not have any more (`gone`) proves nothing. A page Worker needs no record.
  */
-const routedScripts = perPolicyEpoch((sql): ReadonlyMap<string, string> => {
+const scriptsKnown = perPolicyEpoch(() => new Map<string, string | null>());
+function routedScript(sql: SqlStorage, host: string): string | null {
+  const known = scriptsKnown(sql);
+  const before = known.get(host);
+  if (before !== undefined) return before;
   const rows = sql
-    .exec<{ kind: string; host: string; script: string | null; zone: string | null; proxied: number | null }>(
-      `SELECT kind, lower(key) AS host,
+    .exec<{ kind: string; script: string | null; zone: string | null; proxied: number | null }>(
+      `SELECT kind,
          json_extract(applied, CASE kind WHEN 'page_worker' THEN '$.body.service' ELSE '$.body.script' END) AS script,
          json_extract(applied, '$.body.zoneId') AS zone, json_extract(applied, '$.body.proxied') AS proxied
-       FROM cf_objects WHERE kind IN ('worker_route', 'page_worker', 'dns') AND applied IS NOT NULL
+       FROM cf_objects WHERE kind IN ('worker_route', 'page_worker', 'dns') AND key=? AND applied IS NOT NULL
          AND CASE WHEN json_valid(error) THEN json_extract(error, '$.gone') END IS NOT 1`,
+      host,
     )
     .toArray();
-  const records = new Map(
-    rows.flatMap(({ kind, host, zone, proxied }) => (kind === "dns" && proxied === 1 ? [[host, zone]] : [])),
-  );
-  return new Map(
-    rows.flatMap(({ kind, host, script, zone }) =>
-      script !== null && (kind === "page_worker" || (kind === "worker_route" && records.get(host) === zone))
-        ? [[host, script]]
-        : [],
-    ),
-  );
-});
+  const record = rows.find(({ kind, proxied }) => kind === "dns" && proxied === 1);
+  const script =
+    rows.findLast(
+      (row) =>
+        row.script !== null &&
+        (row.kind === "page_worker" || (row.kind === "worker_route" && record?.zone === row.zone)),
+    )?.script ?? null;
+  known.set(host, script);
+  return script;
+}
 
 /** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
 export function cardAccess(
@@ -4184,10 +4210,12 @@ function reachOf(
     const machineId = machinePlace(card);
     if (machineId === null) {
       if (workloadDriver(card) !== "site") continue;
-      const address = cardHostnames(card).find(
-        (host) => rules.leadsHere(host) && rules.claimed.get(host) === card.id,
-      );
-      const level = address === undefined ? null : levelOn(card);
+      // The address costs reads, so only a Site that the machine reaches asks for it.
+      const level = levelOn(card);
+      const address =
+        level === null
+          ? undefined
+          : cardHostnames(card).find((host) => rules.claimed.get(host) === card.id && rules.leadsHere(host));
       if (address !== undefined && level !== null)
         peers.push({
           cardId: card.id,

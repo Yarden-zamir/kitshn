@@ -626,6 +626,13 @@ const jobsWithSessions = (sql: SqlStorage) =>
     )
     .toArray();
 
+/** Whether an open Session of this machine rests on approvals of several people. Those can end without a change of the map. */
+export const sessionOnApprovals = (sql: SqlStorage, placeId: CardId): boolean =>
+  jobsWithSessions(sql).some(({ id }) => {
+    const job = store.getJob(sql, id);
+    return job?.placeId === placeId && sessionsOf(job.progress).some(({ request }) => request !== undefined);
+  });
+
 /** The active Jobs of which a Session no longer passes the rule, so their Sessions close (`sessions-close`). */
 export function revokedJobs(sql: SqlStorage, graph: Graph, now: number, holds: Holds): Map<CardId, JobId[]> {
   const byPlace = new Map<CardId, JobId[]>();

@@ -65,6 +65,15 @@ export function projectIdentity(
     // The alarm wakes for each of them, so it has to end each of them.
     expired: (now: number) => stored.filter((wire) => wire.endsAt !== null && wire.endsAt <= now),
     // The v2 library has separately configured login apps and no provider binding for new conditions.
+    /**
+     * The next time at which a share ends, also one that needs an approval or a passkey. Between two changes of the map
+     * nothing else in here depends on the time.
+     */
+    nextEnd: (now: number) =>
+      stored.reduce(
+        (next, { endsAt }) => (endsAt !== null && endsAt > now ? Math.min(next, endsAt) : next),
+        Infinity,
+      ),
     legacyLibraryAccess: (id: CardId, now: number) =>
       externalProjection(
         { ...input, wires: input.wires.filter((w) => !("requirements" in w)) },

@@ -33,6 +33,7 @@ import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
 import {
   identityMigration,
   IMMUTABLE_REQUIREMENTS,
+  IDENTITY_SWITCH_KEY,
   IDENTITY_TABLES,
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
@@ -904,7 +905,7 @@ function policyEpoch(): string[] {
     capability_sync: "",
     plugin_kv: "row.plugin_kind='daemon-exposures'",
     jobs: "row.state IN ('queued','running') AND row.place_id IS NOT NULL AND json_type(row.progress,'$.sessions')='array'",
-    meta: `row.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR row.key GLOB 'site-hook-client:*'`,
+    meta: `row.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','${IDENTITY_SWITCH_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR row.key GLOB 'site-hook-client:*'`,
   };
   for (const [table, filter] of Object.entries(filters)) {
     for (const action of ["INSERT", "UPDATE", "DELETE"]) {

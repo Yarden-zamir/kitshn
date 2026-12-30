@@ -98,10 +98,13 @@ import { Schema } from "effect";
  * Minor 4.25 makes a release normal once all its files are there (`prerelease` of a run). An older daemon would leave a
  * pre-release without a word, so a run waits for a daemon that can do this too (`speaksEventJobs`).
  *
- * Minor 4.26 says which Jobs it knows (`jobs-known`), so a start that never arrived ends. An older daemon would close the
+ * Minor 4.26 renews an identity projection with `policy-lease`, as it does any other policy. An older daemon refuses that
+ * and asks for the whole policy, so it gets the whole one each time (`speaksProjectionLease`).
+ *
+ * Minor 4.27 says which Jobs it knows (`jobs-known`), so a start that never arrived ends. An older daemon would close the
  * connection at the question, so nobody asks it (`speaksKnownJobs`).
  */
-export const V3_PROTOCOL = "4.26.0";
+export const V3_PROTOCOL = "4.27.0";
 
 /** What a machine answers to a stop of a Job that it does not know. kitshn reads it, so the words stay as they are. */
 export const noSuchJob = (jobId: string) => `no Job ${jobId} runs on this machine`;
@@ -133,6 +136,9 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
 /** Whether a daemon that named `protocol` runs a command or a build as a Job, and publishes its files. */
 export const speaksEventJobs = (protocol: string) => atLeast(protocol, 4, 25);
 
+/** Whether a daemon that named `protocol` takes a lease for an identity projection that did not change. */
+export const speaksProjectionLease = (protocol: string) => atLeast(protocol, 4, 26);
+
 /** Whether a daemon that named `protocol` can take a Session on its local network. */
 export const speaksLocalNetwork = (protocol: string) => atLeast(protocol, 4, 20);
 
@@ -157,8 +163,8 @@ export const speaksExactInput = (protocol: string) => atLeast(protocol, 4, 21);
 /** Whether a daemon runs a script that comes with its Job (4.24 or later). */
 export const speaksScripts = (protocol: string) => atLeast(protocol, 4, 24);
 
-/** Whether a daemon says which Jobs it knows (4.26 or later). */
-export const speaksKnownJobs = (protocol: string) => atLeast(protocol, 4, 26);
+/** Whether a daemon says which Jobs it knows (4.27 or later). */
+export const speaksKnownJobs = (protocol: string) => atLeast(protocol, 4, 27);
 
 /** Whether a daemon opens a port for one IP address until its approvals end (4.22 or later). */
 export const speaksDoors = (protocol: string) => atLeast(protocol, 4, 22);
@@ -879,7 +885,7 @@ export const WorkerMessage = Schema.Union([
     wait: Schema.NullOr(Wait),
   }),
   /**
-   * Protocol 4.26: which of these Jobs came to this machine. The daemon answers `result` with those that it knows. Any
+   * Protocol 4.27: which of these Jobs came to this machine. The daemon answers `result` with those that it knows. Any
    * other one never started here, and never will, because its start went out on an earlier connection.
    */
   Schema.Struct({ type: Schema.Literal("jobs-known"), id: Text, jobIds: Schema.Array(JobId) }),

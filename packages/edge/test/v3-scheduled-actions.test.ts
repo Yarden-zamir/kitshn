@@ -783,22 +783,26 @@ describe("scheduled Actions", () => {
       next.socket.close(1000);
     });
 
-    it("says that runs are skipped while an older machine cannot tell, and starts none", async () => {
-      const box = await lose("lost-older");
-      const next = await dial(box.id, box.key, undefined, atOnce, "4.25.0");
-      await settled();
-      expect(next.messages.some(({ type }) => type === "jobs-known")).toBe(false);
-      await ages(box.gone, 5);
-      for (const _ of [1, 2]) await tick(box.app);
-      expect(await scheduleRow(box.app)).toMatchObject({
-        lastOutcome: "skipped:unanswered",
-        lastStatus: "failing",
-        lastError: expect.stringContaining("did not say whether the last run started"),
-      });
-      expect(await jobOf(box.gone)).toMatchObject({ state: "queued" });
-      expect(jobStarts(next.messages)).toEqual([]);
-      next.socket.close(1000);
-    });
+    // A daemon closes a connection that brings a message which it does not know.
+    it.each(["4.25.0", "4.26.0"])(
+      "asks no machine of protocol %s, says that runs are skipped, and starts none",
+      async (protocol) => {
+        const box = await lose(`lost-older-${protocol.replaceAll(".", "-")}`);
+        const next = await dial(box.id, box.key, undefined, atOnce, protocol);
+        await settled();
+        expect(next.messages.some(({ type }) => type === "jobs-known")).toBe(false);
+        await ages(box.gone, 5);
+        for (const _ of [1, 2]) await tick(box.app);
+        expect(await scheduleRow(box.app)).toMatchObject({
+          lastOutcome: "skipped:unanswered",
+          lastStatus: "failing",
+          lastError: expect.stringContaining("did not say whether the last run started"),
+        });
+        expect(await jobOf(box.gone)).toMatchObject({ state: "queued" });
+        expect(jobStarts(next.messages)).toEqual([]);
+        next.socket.close(1000);
+      },
+    );
 
     it.each([
       ["the Action changed", {}, { run: ["other.sh"] }, 5, true],
