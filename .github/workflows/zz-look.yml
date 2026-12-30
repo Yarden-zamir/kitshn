@@ -1,0 +1,36 @@
+name: build cache look
+on: { push: { branches: ["fix/build-cache-test-waits"] } }
+permissions: {}
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - run: |
+          docker version --format '{{.Server.Version}}'; docker buildx version
+          sudo apt-get install -y --no-install-recommends busybox-static >/dev/null
+          tar -C "$(dirname "$(command -v busybox)")" -ch busybox | docker import - bb >/dev/null
+          cat > busy.py <<'P'
+          import os,sys,time,hashlib
+          d=f"/tmp/busy{sys.argv[1]}"; os.makedirs(d,exist_ok=True); end=time.time()+500; n=0
+          while time.time()<end:
+              n+=1; b=os.urandom(200000); hashlib.sha256(b*20).digest()
+              with open(f"{d}/{n%400}","wb") as f: f.write(b); f.flush(); (n%10==0) and os.fsync(f.fileno())
+          P
+          for w in 1 2 3; do python3 busy.py $w & done
+          # id, size, shared, in use, for each large record
+          du() { docker buildx du --verbose | awk -F': *' '/^ID/{id=$2} /^Shared/{s=$2} /^Reclaimable/{r=$2} /^Description/{d=$2} /^Size/{z=$2} /^Type/{if (z ~ /^[0-9.]+MB/ && z+0>30) print "    " substr(id,1,6), z, "shared="s, "reclaimable="r, substr(d,length(d)-32,14)}'; }
+          prune() { docker buildx prune --builder default --force --max-used-space 100000000 | tail -1 | awk '{print $2}'; }
+          bad=0; end=$(( $(date +%s) + 480 )); i=0
+          while [ $(date +%s) -lt $end ]; do i=$((i+1))
+            for n in one two three; do printf "FROM bb\nRUN [\"/busybox\", \"dd\", \"if=/dev/zero\", \"of=/$n\", \"bs=1M\", \"count=60\"]\n" | docker build -q -t t:$n - >/dev/null; done
+            [ $((i%2)) = 0 ] && prune >/dev/null
+            docker image rm t:one t:two t:three >/dev/null; t0=$(date +%s.%N)
+            du > before; freed=$(prune); du > after; n=$(wc -l < after)
+            if [ "$n" != 1 ] || [ "$(wc -l < before)" != 3 ] || grep -q shared=true before; then
+              bad=$((bad+1)); echo "== round $i: freed $freed, left $n"; echo "  before"; cat before; echo "  after"; cat after
+              for w in 0 0.5 1 2 4; do sleep $w; f=$(prune); echo "  $(echo "$(date +%s.%N)-$t0" | bc | cut -c1-5) s after the image went: freed $f, left $(du | wc -l), shared $(du | grep -c shared=true)"; done
+            fi
+            docker buildx prune --builder default --force >/dev/null
+          done
+          echo "rounds $i, odd $bad"
