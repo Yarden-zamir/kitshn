@@ -1598,8 +1598,8 @@ scenario("an owner whose share needs a passkey can still reach the switch once i
   await f.map.alarm();
   const state = async (person: string) =>
     (await f.fetchAs(person, "/api/state", { headers: { "Kitshn-Identity": "1" } })).json<object>();
-  // Whole-map reads carry no passkey, so this owner is no `admin` there.
-  expect(await state("owner")).toMatchObject({ admin: false, canSwitchIdentity: true });
+  // A read needs no passkey, as before the switch.
+  expect(await state("owner")).toMatchObject({ admin: true, canSwitchIdentity: true });
   expect(await state("sam")).toMatchObject({ admin: false, canSwitchIdentity: false });
   expect(await f.op("identity.status", {}, { passkey: false })).toMatchObject({ error: { code: "passkey" } });
   expect(await f.op("identity.status", {})).toMatchObject({ ok: true, data: { state: "on" } });

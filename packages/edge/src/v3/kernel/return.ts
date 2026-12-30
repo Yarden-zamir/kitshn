@@ -37,7 +37,7 @@ import {
   type CopyRefusal,
 } from "./copy.ts";
 import { cardTitle, combinedRequirements, omittedWires, wholeGraph } from "./graph.ts";
-import { identitySwitchedOn } from "./identity-switch.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import { retireMachine } from "./join.ts";
 import { APPS_KEY } from "../oauth/connections.ts";
 import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";

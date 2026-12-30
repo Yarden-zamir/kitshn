@@ -28,11 +28,12 @@ import {
   decides,
   leftOut,
 } from "@kitshn/core";
-import { Option, Schema } from "effect";
+import { Schema } from "effect";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../db/identity-migration.ts";
 import { migrateV3 } from "../db/schema.ts";
 import { addChange, deleteMeta, getMeta, identityEnabled, putMeta } from "../db/store.ts";
 import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/contract.ts";
+import { Stored, stored } from "./identity-on.ts";
 import { sharesWithoutPerson } from "./approver-people.ts";
 import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import { accessOf, fingerprint } from "./asks.ts";
@@ -54,27 +55,8 @@ import { publicName } from "./shown-members.ts";
 /** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
 export const COMPLETION_GRACE_MS = 15 * 60 * 1000;
 
-const Stored = Schema.fromJsonString(
-  Schema.Union([
-    Schema.Struct({ state: Schema.Literal("starting"), by: Schema.String, readyAt: Schema.Int }),
-    Schema.Struct({ state: Schema.Literals(["on", "off"]), since: Schema.optionalKey(Schema.Int) }),
-  ]),
-);
-type Stored = typeof Stored.Type;
-const decode = Schema.decodeUnknownOption(Stored);
 const encode = Schema.encodeSync(Stored);
-
-/** A missing row is off, and so is one that this code cannot read. */
-function stored(sql: SqlStorage): Stored {
-  const value = getMeta(sql, IDENTITY_SWITCH_KEY);
-  if (value === null) return { state: "off" };
-  const row = decode(value);
-  if (Option.isNone(row)) console.error("v3 identity switch not readable; it stays off");
-  return Option.getOrElse(row, () => ({ state: "off" }) as const);
-}
 const store = (sql: SqlStorage, value: Stored) => putMeta(sql, IDENTITY_SWITCH_KEY, encode(value));
-
-export const identitySwitchedOn = (sql: SqlStorage) => identityEnabled(sql) && stored(sql).state === "on";
 
 /** An ordinary request from after this time never keeps another one with the ordinary requests. */
 export function switchedOnAt(sql: SqlStorage): number {

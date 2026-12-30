@@ -29,7 +29,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { beginProjectionDrain, externalFacts } from "../src/v3/kernel/external-projection.ts";
-import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { loadGraph, readingGraph } from "../src/v3/kernel/graph.ts";
 import { linkedFor } from "../src/v3/kernel/state.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { type Holds, type RunsOn, allOf } from "../src/v3/kernel/passes.ts";
@@ -91,7 +91,7 @@ async function unmarked(sql: SqlStorage, who: string, path: string, response: Re
   const others = [...text.matchAll(/([\w-]{1,40})@marked\.example|\b(owner|jo|kim)@example\.com/g)].filter(
     ([, name, login]) => (name ?? login) !== who,
   );
-  if (others.length > 0 && !readsAddresses(loadGraph(sql), who as MemberId, Date.now()))
+  if (others.length > 0 && !readsAddresses(readingGraph(sql, loadGraph(sql)), who as MemberId, Date.now()))
     throw new Error(
       `${who} reads an address in ${path}: ${text.slice(Math.max(0, others[0]!.index - 160), others[0]!.index + 40)}`,
     );

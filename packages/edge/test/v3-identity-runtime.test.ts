@@ -1280,18 +1280,27 @@ scenario(
 );
 
 scenario(
-  "a gated owner shares after action verification without opening passive reads",
+  "an owner whose share asks for a passkey reads what an owner reads, and shares only after it",
   async ({ sql, login }) => {
     putWire(sql, { ...owner, needsPasskey: true });
     putWire(sql, { ...owner, id: "hidden", who: "jo", targetKind: "card", targetId: "app" });
     const browser = await login("owner", true);
     const read = async () => {
       const snapshot = await (await browser.post("sharing/snapshot")).json<{ revision: string }>();
-      expect(snapshot).toMatchObject({ manageTrust: true, extendedWrites: true, wires: [{ id: "admin" }] });
+      expect(snapshot).toMatchObject({
+        manageTrust: true,
+        extendedWrites: true,
+        wires: expect.arrayContaining([
+          expect.objectContaining({ id: "admin" }),
+          expect.objectContaining({ id: "hidden" }),
+        ]),
+      });
       const access = await (await browser.op("state.access", { _passive: true, cardId: "app" })).json();
-      expect(access).toMatchObject({ data: { partial: true, canInvite: true, directWiresComplete: false } });
-      for (const value of [snapshot, access, await (await browser.state()).json()])
-        expect(JSON.stringify(value)).not.toMatch(/"jo"|jo@example|"hidden"|"admin":true/);
+      expect(access).toMatchObject({ data: { partial: false, canInvite: true, directWiresComplete: true } });
+      expect(await (await browser.state()).json()).toMatchObject({
+        admin: true,
+        wires: expect.arrayContaining([expect.objectContaining({ id: "hidden" })]),
+      });
       return snapshot.revision;
     };
     const id = crypto.randomUUID();
@@ -1315,7 +1324,6 @@ scenario(
     const review = await browser.post("sharing/review", proposal);
     expect(review.status).toBe(200);
     const body = await review.json();
-    expect(JSON.stringify(body)).not.toMatch(/"jo"|"hidden"/);
     const commit = async () =>
       (await browser.post("sharing/commit", body)).json<{ state: string; parent: string }>();
     const pending = await commit();
@@ -2253,7 +2261,8 @@ scenario(
     sql.exec("UPDATE trust_settings SET providers=?", JSON.stringify([provider]));
     const snapshot = await (await browser.post("sharing/snapshot")).json<{ revision: string }>();
     const { revision } = snapshot;
-    expect(snapshot).toMatchObject({ trust: { providers: [] } });
+    // They read the providers as an owner without a passkey does. A provider that kitshn does not know is no valid one.
+    expect(snapshot).toMatchObject({ trust: { providers: [provider] } });
     expect(
       (
         await browser.post("sharing/review", {
@@ -2276,7 +2285,6 @@ scenario(
       (await browser.post("sharing/commit", body)).json<{ state: string; parent: string }>();
     const { parent } = await commit();
     const [view] = await browser.inbox(parent);
-    expect(JSON.stringify([snapshot, body, view])).not.toMatch(/hidden-ci|private.example/);
     expect(view?.op).toBe("identity.trust");
     expect(view?.rows).toMatchObject([
       { kind: "verification", label: expect.stringContaining("Cloudflare") },
@@ -2288,11 +2296,14 @@ scenario(
     };
     const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
     expect((await browser.post("/op/passkey/identity/respond", { ...challenge, nonce })).status).toBe(200);
-    expect(sql.exec("SELECT default_age_ms FROM trust_settings").one().default_age_ms).toBe(600000);
+    expect(sql.exec("SELECT default_age_ms, providers FROM trust_settings").one()).toEqual({
+      default_age_ms: 600000,
+      providers: JSON.stringify([provider]),
+    });
     expect(await commit()).toEqual({ state: "committed" });
     expect(sql.exec("SELECT default_age_ms, providers FROM trust_settings").one()).toEqual({
       default_age_ms: 3600000,
-      providers: JSON.stringify([provider]),
+      providers: "[]",
     });
   },
 );

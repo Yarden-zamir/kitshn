@@ -47,14 +47,14 @@ export function CapabilityPicker({
   setup,
   onClose,
 }: CardCapabilitiesProps & { onClose: () => void }) {
-  const { source, admin, open, reload } = setup;
+  const { source, owner, open, reload } = setup;
   const [step, select] = useState<"action" | "schedule" | "repo" | "values_meta" | WorkloadDriver | null>(
     null,
   );
   const [repo, setRepo] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const plugins = useLoad(() => (admin ? source.panels.plugins() : Promise.resolve(null)));
+  const plugins = useLoad(() => (owner ? source.panels.plugins() : Promise.resolve(null)));
   const held = capabilityKeys(card);
   const gate = (op: string) => cardOpGate(graph, viewer, card, "control", op, now);
   const edit = gate("card.set_capability");
@@ -206,7 +206,7 @@ export function CapabilityPicker({
       : "Open Machines and check T3 registration on a joined computer.",
     () => launch("machines"),
     undefined,
-    !admin ? "Ask the machine owner" : null,
+    !owner ? "Ask the machine owner" : null,
   );
   offer(
     "Integrate",
@@ -215,7 +215,7 @@ export function CapabilityPicker({
     "Inspect machine integrations and supported operations.",
     () => launch("plugins"),
     undefined,
-    !admin ? "Owner access required" : null,
+    !owner ? "Owner access required" : null,
   );
   offer(
     "Integrate",
@@ -224,7 +224,7 @@ export function CapabilityPicker({
     "Join a computer as a separate card.",
     () => launch("machine"),
     undefined,
-    !admin ? "Owner access required" : null,
+    !owner ? "Owner access required" : null,
   );
   if (step === "action" || step === "schedule")
     return (

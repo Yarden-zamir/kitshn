@@ -214,7 +214,7 @@ export interface CardCapabilitiesProps {
   readonly store: RoomsStore;
   readonly setup: {
     source: RoomsSource;
-    admin: boolean;
+    owner: boolean;
     open: (target: Setup) => void;
     reload: () => Promise<unknown>;
   };
@@ -248,7 +248,7 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
   const keys = capabilityKeys(card);
   const allowed = (op: string) => cardOpGate(graph, viewer, card, "control", op, now).kind !== "deny";
   const canAdd =
-    props.setup.admin ||
+    props.setup.owner ||
     [
       "card.set_capability",
       "actions.configure",
