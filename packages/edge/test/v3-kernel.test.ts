@@ -149,6 +149,7 @@ import worker, {
 } from "./v3-kernel-worker.ts";
 import { card as fixture, withCapability } from "../src/v3/db/testkit.ts";
 import type { WebhookFact } from "../src/v3/plugins/github-webhook.ts";
+import { until } from "./wait.ts";
 
 /** WP2.1 and WP2.4: the v3 kernel through the Worker, in a real SQLite Durable Object, with plugins on fakes. */
 
@@ -385,13 +386,6 @@ const share = (cardId: string) => ({
   asks: null,
   endsAt: null,
 });
-
-/** Waits until `check` holds, polling an explicit signal rather than sleeping a fixed time. */
-async function until(check: () => boolean | Promise<boolean>) {
-  for (let tries = 0; tries < 100 && !(await check()); tries++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(await check()).toBe(true);
-}
 
 const alarmAt = (object: string) => runInDurableObject(stub(object), (_, state) => state.storage.getAlarm());
 

@@ -7066,8 +7066,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           passkey: false,
           requirements: [onTopRoom("pause.set")],
         };
+        // A command that waits for its approval asks again and again, and only looks.
+        if (opName === "ask.read") runtime.sessions.lookAhead();
         // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        if (opName !== "pause.set") await runtime.sessions.preparePlanning();
+        else if (opName !== "pause.set") await runtime.sessions.preparePlanning();
         // A verification counts only next to login settings that kitshn read within the last minute.
         else if (
           hasProof(runtime.sessions, actor.id) &&
@@ -8048,11 +8050,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return error(400, "invalid", `A layout holds at most ${LAYOUT_MAX_CHARS} characters.`);
     // The same places again, such as from a second window, write nothing and wake nobody.
     if (text === JSON.stringify(before)) return Response.json({ ok: true, data: { scope } });
-    if (before === null)
-      store.dropLayouts(
-        sql,
-        [...graph.cards.values()].flatMap((each) => screenTiles(each) ?? []),
-      );
     store.putLayout(sql, scope, layout);
     // Whoever does not see a Screen hears nothing of it, except of the one that everybody starts with.
     const to = startScreen(graph.cards.values())?.id === screen ? "all" : { card: screen };
