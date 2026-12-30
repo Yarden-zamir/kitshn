@@ -1076,9 +1076,15 @@ export function ViewFrame({
   };
   const cut = useCut(id, state, snapshot);
   const [firstMoving] = movingCards;
+  const inFolder = (card: Card | undefined) =>
+    card !== undefined && graph.rooms.get(card.roomId)?.parentRoomId != null;
+  /** Only a Folder shows the env of its apps. A card has its "!". */
   const envCount =
-    env.size === 0 ? null : [...env.values()].filter((each) => each.blocksDeploy.length > 0).length;
-  const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
+    env.size === 0
+      ? null
+      : [...env].filter(([id, { blocksDeploy }]) => blocksDeploy.length > 0 && inFolder(graph.cards.get(id)))
+          .length;
+  const hasApps = [...graph.cards.values()].some((card) => inFolder(card) && appKindOf(card) !== null);
   const knowsLens = page.knows("lens");
   return (
     // The panel of the drag fades, so a drop reaches what lies under it (who-panel.css).
