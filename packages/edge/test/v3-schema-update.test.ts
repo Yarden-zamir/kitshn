@@ -230,6 +230,27 @@ it("runs a drop without the same trigger right after it, and a pair of two names
     expect(twice).toEqual(schemaOf(storage));
   }));
 
+it("forgets the triggers after a statement that hides another one behind it", () =>
+  on(databases["a new kitshn"]!, (storage) => {
+    const make = "CREATE TRIGGER a AFTER INSERT ON cards BEGIN SELECT 1; END";
+    storage.sql.exec(make);
+    for (const two of [
+      "CREATE TABLE IF NOT EXISTS other (a); DROP TRIGGER a",
+      "UPDATE cards SET name=name; DROP TRIGGER a",
+      "CREATE TRIGGER b AFTER INSERT ON cards BEGIN SELECT 1; END; DROP TRIGGER a",
+      "CREATE TRIGGER b AFTER INSERT ON cards BEGIN SELECT 1; END; -- not needed\nDROP TRIGGER a",
+      "-- not needed\nDROP TRIGGER a",
+      'DROP TRIGGER "a"',
+    ])
+      // The first pair makes the list of the triggers known.
+      expect(
+        sameAsEach(storage, ["DROP TRIGGER IF EXISTS a", make, two, "DROP TRIGGER IF EXISTS a", make]).filter(
+          ({ name }) => name === "a",
+        ),
+        two,
+      ).toHaveLength(1);
+  }));
+
 it.each(["ordinary", "combined"])("costs little to start a version with another list, %s approvals", (kind) =>
   on(databases[kind === "ordinary" ? "a new kitshn" : "one with combined approvals"]!, (storage) => {
     const start = () => {

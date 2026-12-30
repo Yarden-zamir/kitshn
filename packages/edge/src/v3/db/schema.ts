@@ -1226,9 +1226,10 @@ const ADDITIONS_STAMP = additionsStamp(ADDITIONS);
 
 const NEW_TRIGGER = /^\s*CREATE TRIGGER (?:IF NOT EXISTS )?(\w+)\s/;
 const OLD_TRIGGER = /^\s*DROP TRIGGER (?:IF EXISTS )?(\w+)\s*$/;
-/** These leave every trigger as it is. */
-const NO_TRIGGER = /^\s*(?:CREATE TABLE|CREATE (?:UNIQUE )?INDEX|DROP INDEX)\b/;
-const CHANGES_SCHEMA = /^\s*(?:CREATE|DROP|ALTER)\b/i;
+/** Only these are known to leave every trigger as it is. */
+const NO_TRIGGER = /^\s*(?:CREATE TABLE|CREATE (?:UNIQUE )?INDEX|DROP INDEX|INSERT|UPDATE|DELETE)\b/;
+/** Another change of the schema behind the start of a statement. */
+const SECOND_CHANGE = /\S\s*\b(?:CREATE|DROP|ALTER)\s/i;
 
 /**
  * Runs the additions in order. The list drops many triggers and makes each one again right after, so that a changed text
@@ -1256,8 +1257,8 @@ export function runAdditions(sql: SqlStorage, additions: readonly Addition[]): v
   const run = (statement: string, ...values: string[]) => {
     sql.exec(statement, ...values);
     const name = (NEW_TRIGGER.exec(statement) ?? OLD_TRIGGER.exec(statement))?.[1];
-    if (name !== undefined) triggers?.delete(name);
-    else if (CHANGES_SCHEMA.test(statement) && !NO_TRIGGER.test(statement)) triggers = null;
+    if (SECOND_CHANGE.test(statement) || (name === undefined && !NO_TRIGGER.test(statement))) triggers = null;
+    else if (name !== undefined) triggers?.delete(name);
   };
   const runAll = (statements: readonly string[]) => {
     for (let at = 0; at < statements.length; at++)
