@@ -4469,6 +4469,10 @@ export type AdapterOperations = {
         readonly aliases?: { readonly [x: string]: { readonly storeId: string; readonly key: string } };
         readonly noConvention?: boolean;
       };
+      readonly remove?: {
+        readonly stores?: globalThis.ReadonlyArray<string>;
+        readonly keys?: globalThis.ReadonlyArray<string>;
+      };
       readonly candidate?: { readonly storeId: string; readonly key: string; readonly value: string | null };
       readonly previewStores?: { readonly [x: string]: string | null };
       readonly given?: {
@@ -4632,6 +4636,10 @@ export type AdapterOperations = {
         readonly pins?: { readonly [x: string]: string };
         readonly aliases?: { readonly [x: string]: { readonly storeId: string; readonly key: string } };
         readonly noConvention?: boolean;
+      };
+      readonly remove?: {
+        readonly stores?: globalThis.ReadonlyArray<string>;
+        readonly keys?: globalThis.ReadonlyArray<string>;
       };
     };
     readonly output: {};

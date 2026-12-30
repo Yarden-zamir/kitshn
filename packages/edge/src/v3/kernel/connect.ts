@@ -3,6 +3,7 @@ import { forgetShare, NO_END, noteOutside, openerOf, type Opener } from "./opene
 import type { Brought, BroughtEvent } from "./brought-events.ts";
 import { isIP } from "node:net";
 import { dailyLimit } from "../plan-limit.ts";
+import { operationSet } from "@kitshn/core/client";
 import { KITSHN_FEATURES, LOGIN_PASSKEY_PATH, type ActiveConfig } from "@kitshn/core/active-site";
 import {
   currentProjection,
@@ -872,8 +873,10 @@ const jobOf = (short: string): JobKind | undefined =>
 /** What waits for a machine starts after this time at the latest, also when it does not say which Jobs it knows. */
 const SETTLE_MS = 15_000;
 const LOOK_AT_JOB = "Look at that Job before you try again.";
+const SERVICE_ENDS = operationSet("service.stop", "service.remove");
+const SERVICE_CHANGES = operationSet("service.publish", "service.apply", "service.remove");
 /** Whoever repeats the command of a release gets its next step, and one that happened already changes nothing. */
-const RELEASE_STEPS: ReadonlySet<string> = new Set([
+const RELEASE_STEPS: ReadonlySet<string> = new Set<string>([
   "site.check_shapes",
   "site.take",
   "site.activate_release",
@@ -3130,7 +3133,7 @@ export class ConnectBridge {
       const problem =
         name === "compose.remove"
           ? teardownProblem(sql, cardId, placeId)
-          : ["service.publish", "service.apply", "service.remove"].includes(name)
+          : SERVICE_CHANGES.has(name)
             ? serviceProblem(sql, cardId, placeId)
             : null;
       if (problem) throw new PluginError("refused", problem);
@@ -3368,7 +3371,7 @@ export class ConnectBridge {
                 });
               }
               takeAddresses(memberId);
-              if (["service.stop", "service.remove"].includes(name)) {
+              if (SERVICE_ENDS.has(name)) {
                 serviceStops(this.ctx.storage.sql, cardId);
                 // Files that still come in on approvals from before start nothing any more.
                 this.closeSessions(loadGraph(this.ctx.storage.sql), Date.now(), placeId);
@@ -3426,7 +3429,7 @@ export class ConnectBridge {
                 noteOutside(this.ctx.storage.sql, context.caller, { share: cardId }, NO_END, Date.now());
               if (name === "localhost.stop" && !plugin.external) forgetShare(this.ctx.storage.sql, cardId);
               const goesOn =
-                !plugin.external && ["service.stop", "service.remove"].includes(name)
+                !plugin.external && SERVICE_ENDS.has(name)
                   ? stillStarts(this.ctx.storage.sql, loadGraph(this.ctx.storage.sql), card)
                   : [];
               return goesOn.length > 0 && isRecord(done) ? { ...done, goesOn } : done;

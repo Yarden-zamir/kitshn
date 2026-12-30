@@ -17,7 +17,7 @@ import {
 import { CardIdSchema, callOp } from "../plugins/contract.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import type { IntrospectSource } from "./introspect.ts";
-import { OpFailure, askableVerdict, checkCardGoes, machineMember, pauseModeOf, pickApprover } from "./op.ts";
+import { OpFailure, askableVerdict, machineMember, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "./state.ts";
@@ -294,12 +294,10 @@ export const readiness = (source: IntrospectSource) =>
         const issue = access(kernelRequirements(graph, call));
         // Whoever may not delete it learns nothing about it. An approval would not help a card that has to stay.
         if (issue && issue.decision !== "approval") return issue;
-        try {
-          checkCardGoes(sql, graph, memberId, cardId, now);
-        } catch (error) {
-          if (!(error instanceof OpFailure)) throw error;
-          return { ...answer("card-stays", ["control"]), message: error.message };
-        }
+        // The deletion itself says it, so whatever refuses it later refuses it here too.
+        const refusal = await source.refusal({ memberId, passkey }, call, issue !== null);
+        if (refusal?.code === "passkey") return answer("caller-proof", ["control"]);
+        if (refusal) return { ...answer("card-stays", ["control"]), message: refusal.message };
         return issue ?? answer("deletable", ["control"]);
       }
       if (call.op === "release.activate") {

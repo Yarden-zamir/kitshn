@@ -4,6 +4,7 @@
 // the plugin registry.
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
+import { operationSet } from "@kitshn/core/client";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
@@ -146,6 +147,7 @@ import {
   organizeGrants,
   type OrganizeEffects,
   keyMetas,
+  writeValuesMeta,
   PAUSE_MODES,
   EVERY_OP,
   askedMember,
@@ -958,6 +960,42 @@ export interface PluginRun {
   ) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
+  /** Only `refusalOf`: the change runs and is taken back. `approved`: somebody said yes to it, or would have to. */
+  readonly trial?: { readonly approved: boolean };
+}
+
+/** What of the installation can refuse a change of the map. A look and the change itself get the same. */
+export type MapLimits = Pick<
+  PluginRun,
+  "askKey" | "registry" | "zones" | "validateCardHostname" | "checkSiteFiles" | "capabilityRules"
+>;
+
+/**
+ * Why kitshn would refuse this change of the map now, or null. The change itself runs and is taken back. So nobody keeps
+ * a second list of the reasons, and a new reason to refuse counts here from its first day. The gate is not part of it:
+ * ask only for somebody who may make the change, because the answer can say something about its target.
+ */
+export async function refusalOf(
+  storage: Storage,
+  { memberId, passkey }: Pick<Caller, "memberId" | "passkey">,
+  call: LocalCall,
+  approved: boolean,
+  now: number,
+  limits: MapLimits,
+): Promise<OpError | null> {
+  const caller: Caller = { memberId, passkey, preview: false, plugin: null, ask: NO_ASK_HINT };
+  try {
+    await run(storage, caller, call.op, call.input, now, {
+      ...limits,
+      body: null,
+      publish: () => {},
+      trial: { approved },
+    });
+    return null;
+  } catch (error) {
+    const said = toOpError(error);
+    return { ...said, message: shownRefusal(loadGraph(storage.sql), memberId, said.message, now) };
+  }
 }
 
 /** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
@@ -2389,6 +2427,14 @@ async function run(
             return write(null, null, untaken(graph, caller, call, now), true);
           }))
       : undefined;
+  if (plugins.trial) {
+    const { approved } = plugins.trial;
+    tryOut(storage, () => {
+      check(approved);
+      return write(null, null, call, approved);
+    });
+    return { result: { ok: true, data: null }, events: [] } satisfies OpOutcome;
+  }
   /** The map as this leaves it, or null where it cannot work. The call itself says why, once its caller may know. */
   const tried = () => {
     try {
@@ -2685,37 +2731,34 @@ function requireSeesChangedMetaKeys(
   const after = entries(afterConfig?.["keys"]);
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const key of keys)
-    if (
-      canonicalJson(before[key]) !== canonicalJson(after[key]) &&
-      !seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false)
-    )
-      throw new OpFailure(
-        "refused",
-        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
-      );
+    if (canonicalJson(before[key]) !== canonicalJson(after[key]))
+      requireSeesKey(graph, caller, card, key, now);
+}
+
+/** Refuses somebody who may not name `key`. Whom their passkey lets name it reads that, so a page asks for it. */
+function requireSeesKey(graph: Graph, caller: Caller, card: Card, key: string, now: number): void {
+  const sees = (passkey: boolean) => seesKey(graph, caller.memberId, card.id, key, now, passkey);
+  if (sees(caller.passkey ?? false)) return;
+  const member = graph.members.get(caller.memberId);
+  if (member?.kind === "leaf" && canUsePasskey(member.verifier) && sees(true))
+    throw new OpFailure("passkey", "Confirm with your passkey.");
+  throw new OpFailure(
+    "refused",
+    `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
+  );
 }
 
 /**
- * The `values_meta` config that a write keeps. A caller who may not list the keys of the card sees only the metadata of
- * the keys that it reads (`shownCard`), so its write changes only those: the entry of a key that it may not name stays
- * as it was, and a change to one is refused.
+ * The `values_meta` config that a write keeps (`writeValuesMeta`). A caller who may not list the keys of the card sees
+ * only the metadata of the keys that it reads (`shownCard`), so its write changes only those. Any other key in the write
+ * is refused, even one equal to the stored entry: else a caller could guess the metadata of a key that it may not name
+ * and learn from the answer whether the guess was right.
  */
 function keyMetaWrite(graph: Graph, caller: Caller, card: Card, config: JsonObject, now: number): JsonObject {
-  const entries = (value: unknown) => (isJsonObject(value) ? value : {});
-  const before = entries(capabilityConfig(card, "values_meta")?.["keys"]);
-  const after = entries(config["keys"]);
-  const sees = (key: string) => seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false);
-  const hidden = Object.keys(before).filter((key) => !sees(key));
-  // Any hidden key in the write is refused, even one equal to the stored entry: else a caller could guess the
-  // metadata of a key that it may not name and learn from the answer whether the guess was right.
-  for (const key of Object.keys(after))
-    if (!sees(key))
-      throw new OpFailure(
-        "refused",
-        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
-      );
-  if (hidden.length === 0) return config;
-  return { ...config, keys: { ...after, ...Object.fromEntries(hidden.map((key) => [key, before[key]!])) } };
+  const keys = config["keys"];
+  for (const key of isJsonObject(keys) ? Object.keys(keys) : [])
+    requireSeesKey(graph, caller, card, key, now);
+  return writeValuesMeta(capabilityConfig(card, "values_meta") ?? {}, config) as JsonObject;
 }
 
 /** The card of a configured zone stays: installed and attached zones both use `syncZoneCards`. */
@@ -6845,7 +6888,7 @@ async function answer(
 }
 
 /** What nobody can start any more once its approval is taken back. The approval itself gave nothing yet. */
-const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
+const TAKEN_BACK_UNUSED = operationSet(
   "wire.set",
   "wire.share",
   "wire.delete",
@@ -6854,7 +6897,7 @@ const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
   "member.delete",
   "device.invite",
   "device.revoke",
-]);
+);
 function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
@@ -7228,8 +7271,8 @@ function undoRequirements(
   ];
 }
 
-/** Refuses to delete a card that something still needs. `state.readiness` asks the same before anything happens. */
-export function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
+/** Refuses to delete a card that something still needs. */
+function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
   if ([...graph.cards.values()].some((each) => each.placeId === cardId))
     throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
   if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
@@ -7453,21 +7496,10 @@ function topLevelRoom(graph: Graph, id: RoomId) {
 
 /** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
 function changesTopRoom(call: AnyCall): boolean {
-  switch (call.op) {
-    case "machine.join":
-    case "card.create":
-    case "room.rename":
-    case "room.delete":
-      return call.input.roomId === KITSHN_ROOM_ID;
-    case "card.move":
-      return call.input.toRoomId === KITSHN_ROOM_ID;
-    case "room.create":
-      return call.input.parentRoomId === KITSHN_ROOM_ID;
-    case "room.move":
-      return call.input.roomId === KITSHN_ROOM_ID || call.input.toParentRoomId === KITSHN_ROOM_ID;
-    default:
-      return false;
-  }
+  const input: Readonly<Record<string, unknown>> = call.input;
+  return ["roomId", "toRoomId", "parentRoomId", "toParentRoomId"].some(
+    (field) => input[field] === KITSHN_ROOM_ID,
+  );
 }
 
 /** Which Rooms take a new page of this caller, when the chosen one is all that stands in the way. Else null. */

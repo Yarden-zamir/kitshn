@@ -2,11 +2,25 @@
 // with combined approvals and without. Each change still asks for the passkey. A share that somebody else has to approve
 // shows what it reaches, and nobody else gets more (`access/reads-without-proof`).
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
-import { isOwner, type MemberId, type WireRequirement } from "@kitshn/core";
+import { isOwner, type CardId, type MemberId, type WireRequirement } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { deleteWire, getRoom, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
+import {
+  deleteWire,
+  getRoom,
+  putCard,
+  putJob,
+  putMember,
+  putMeta,
+  putWire,
+  type Job,
+} from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { liveAudience } from "../src/v3/kernel/live-audience.ts";
+import { jobPushes, VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
+import { generateVapidJwk } from "../src/v3/kernel/push.ts";
+import { pushGraph } from "../src/v3/kernel/unattended.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
 import { seenMembers, seenTargets } from "../src/v3/kernel/state.ts";
@@ -156,6 +170,55 @@ describe.each([
     }),
   );
 
+  // One rule answers the page and the write.
+  it("the map says to each person that they place the tiles exactly where kitshn takes them", () =>
+    inside(
+      on,
+      (f) => {
+        putCard(f.sql, card("kitchen", { roomId: "garden", capabilities: { screen: { tiles: "kitchen" } } }));
+        // Somebody who holds nothing else.
+        const externalId = "lou@example.com";
+        putMember(f.sql, { kind: "leaf", id: "lou", verifier: "person", externalId, body: {} });
+      },
+      async (f) => {
+        const targets = [
+          { targetKind: "room", targetId: "kitshn" },
+          { targetKind: "room", targetId: "garden" },
+          { targetKind: "card", targetId: "kitchen" },
+        ] as const;
+        const conditions = {
+          nothing: [],
+          passkey: [verifies(null)],
+          [TIMED]: [verifies(300_000)],
+          "an approval": [approval("kim")],
+          "a passkey and an approval": [verifies(null), approval("kim")],
+        };
+        const said: string[] = [];
+        for (const target of targets)
+          for (const level of ["control", "use"] as const)
+            for (const ops of [null, ["screen.arrange"], ["card.move"]])
+              for (const [what, requirements] of Object.entries(conditions)) {
+                f.share(requirements, { ...target, id: "place", who: "lou", level, ops });
+                f.changed();
+                const { screens } = await map(f, "lou");
+                expect(screens.length).toBeGreaterThan(0);
+                for (const { id, arranges } of screens) {
+                  // No tile, because what somebody does not see is a no of its own.
+                  const body = JSON.stringify({ screen: id, tiles: { rooms: {} } });
+                  const { status } = await f.post("lou", "/api/layout", body, {}, "PUT");
+                  const name = [target.targetId, level, ops ?? "all", what, id === "kitchen"].join(" · ");
+                  expect([200, 403], name).toContain(status);
+                  expect(arranges, name).toBe(status === 200);
+                  if (arranges) said.push(name);
+                }
+              }
+        // Both answers come, and also for a passkey on one Room and on one Screen.
+        expect(said).toContain("garden · control · all · passkey · true");
+        expect(said).toContain("kitchen · control · screen.arrange · passkey · true");
+        expect(said.filter((each) => each.includes("approval"))).toEqual([]);
+      },
+    ));
+
   it("an owner whose share somebody else approves sees every card, and not the pages of an owner", () =>
     inside(
       on,
@@ -206,5 +269,87 @@ describe.each([
         expect(new Set((await pages(f, "jo")).map(([, status]) => status))).toEqual(new Set([403]));
       },
     ),
+  );
+
+  /** The owner with this share, an app of a machine, and somebody with a passkey share of that Room. */
+  const app = (f: Fixture) => {
+    putCard(f.sql, card("app", { roomId: "garden", placeId: "box", capabilities: { "external:shop": {} } }));
+    deleteWire(f.sql, "jo");
+    f.share([verifies(null)], { id: "jos-room", who: "jo", targetId: "garden" });
+    f.changed();
+  };
+  it.each(SHAPES)("a page of an owner whose passkey share is %s hears what it shows", (shape) =>
+    inside(on, PASSKEY[shape]!, async (f) => {
+      app(f);
+      const live = liveAudience(f.sql);
+      const hears = (who: string) => {
+        const [viewer, at] = [who as MemberId, Date.now()];
+        const job = { cardId: "app", caller: "somebody" };
+        return {
+          job: live.has({ job }, viewer, at),
+          key: live.has({ card: "app", key: "TOKEN" }, viewer, at),
+          advice: live.controls(viewer, "app" as CardId, at),
+        };
+      };
+      expect(hears("owner")).toEqual({ job: true, key: true, advice: true });
+      expect(hears("owner")).toEqual(hears("kim"));
+      // Below the top Room, a passkey share names no key and gives no advice in what comes by itself.
+      expect(hears("jo")).toEqual({ job: true, key: false, advice: false });
+      const jwk = await generateVapidJwk();
+      putMeta(f.sql, VAPID_META_KEY, jwk);
+      const device = {
+        id: "phone",
+        endpoint: "phone",
+        keys: { p256dh: "p", auth: "a" },
+        label: null,
+        createdAt: 1,
+      };
+      writeDevices(f.sql, "owner", [device]);
+      const row = {
+        id: "j",
+        kind: "deploy",
+        state: "failed",
+        placeId: "box",
+        progress: null,
+        summary: null,
+      } as const;
+      const job: Job = { ...row, cardId: "app", caller: "somebody", createdAt: Date.now() };
+      putJob(f.sql, job);
+      const pushes = jobPushes(f.sql, pushGraph(f.sql), job, Date.now());
+      expect(pushes.flatMap(({ targets }) => targets.map(({ viewer }) => viewer))).toEqual(["owner"]);
+    }),
+  );
+
+  it.each(SHAPES)(
+    "the copies open for an owner whose passkey share is %s only with a login that proves enough",
+    (shape) =>
+      inside(on, PASSKEY[shape]!, async (f) => {
+        app(f);
+        const error = async (who: string, name: string, minutes: number | null = null) => {
+          const passkey = minutes === null ? {} : { passkeyAt: Date.now() - minutes * 60_000 };
+          const result = await f.as(
+            { memberId: who as MemberId, passkey: minutes !== null, ...passkey },
+            name,
+            {},
+          );
+          return result.ok ? "ok" : result.error ? `${result.error.code}: ${result.error.message}` : "asks";
+        };
+        expect(await error("owner", "copies.machines")).toBe("ok");
+        for (const name of ["copies.list", "copies.recovery_key"]) {
+          // Cloudflare keeps a passkey login for ten minutes, so no login there proves one of the last five.
+          for (const minutes of shape === TIMED ? [null, 1, 11] : [])
+            expect(await error("owner", name, minutes), name).toMatch(
+              /^refused: Your share asks for a passkey/,
+            );
+          if (shape !== TIMED) {
+            for (const minutes of [null, 11])
+              expect(await error("owner", name, minutes), name).toMatch(/^passkey:/);
+            expect(await error("owner", name, 1), name).not.toMatch(/^(passkey|refused):/);
+          }
+          for (const minutes of [null, 1])
+            expect(await error("jo", name, minutes), name).toMatch(/^refused: Only an owner/);
+        }
+        expect(await error("jo", "copies.machines")).toMatch(/^refused:/);
+      }),
   );
 });

@@ -121,6 +121,26 @@ export const unalias = (bindings: EnvBindings, key: string): EnvBindings => ({
   aliases: without(bindings.aliases, key),
 });
 
+/** The call that leads from the bindings on the page to `next`. It names only what differs. */
+export function bindingsChange(before: EnvBindings, next: EnvBindings) {
+  const missing = (some: readonly string[] = [], all: readonly string[] = []) =>
+    some.filter((each) => !all.includes(each));
+  const keys = [before, next].flatMap(({ pins, aliases }) => Object.keys({ ...pins, ...aliases }));
+  const at = ({ pins, aliases }: EnvBindings, key: string) => JSON.stringify([pins?.[key], aliases?.[key]]);
+  const differ = [...new Set(keys)].filter((key) => at(before, key) !== at(next, key));
+  const only = <T>(entries: Readonly<Record<string, T>> = {}) =>
+    Object.fromEntries(Object.entries(entries).filter(([key]) => differ.includes(key)));
+  return {
+    bindings: {
+      stores: missing(next.stores, before.stores),
+      pins: only(next.pins),
+      aliases: only(next.aliases),
+      ...(before.noConvention !== next.noConvention && { noConvention: next.noConvention === true }),
+    },
+    remove: { stores: missing(before.stores, next.stores), keys: differ },
+  };
+}
+
 // ── values ───────────────────────────────────────────────────────────────────
 
 /** One line of the live checklist of an editor. `idle`: nothing typed yet. */
