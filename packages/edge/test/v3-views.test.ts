@@ -88,7 +88,7 @@ describe("a map with views", () => {
       expect(() => f.sql.exec(`UPDATE members SET ${change}`)).toThrow(/a view cannot change identity/);
 
     const leaf = { kind: "leaf", name: "Mine" };
-    const set = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["map"] };
+    const set = { kind: "set", memberId: "crew", name: "Crew", add: ["map"] };
     for (const input of [
       { ...leaf, memberId: null, verifier: "view", externalId: "mine" },
       { ...leaf, memberId: "map", verifier: "view", externalId: "kitshn:other" },

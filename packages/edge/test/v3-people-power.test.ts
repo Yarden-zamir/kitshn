@@ -32,7 +32,7 @@ const set = (memberId: string, name: string, memberIds: string[]) => ({
   kind: "set",
   memberId,
   name,
-  memberIds,
+  add: memberIds,
 });
 /** The agent sees nobody in these groups, so it names whom it takes out. */
 const out = (memberId: string, ...remove: string[]) => ({ kind: "set", memberId, remove });
@@ -705,7 +705,7 @@ describe("an Undo", () => {
         person(f, "helper", "Helper", "token");
         account(f, "sams", "Sam", "sam", "helper");
       },
-      input: { kind: "identity", memberId: "sams", name: "Sam", leafIds: ["sam"] },
+      input: { kind: "identity", memberId: "sams", name: "Sam", add: ["sam"] },
       says: ["power: Helper (an agent or a device) then acts as Sam.", "change: Add to Sam: Helper"],
     },
     "takes a login out of its account again": {
@@ -716,7 +716,7 @@ describe("an Undo", () => {
         addMemberEdge(f.sql, "judges", "helper");
         f.grant("yard", "sam", { asks: "judges" });
       },
-      input: { kind: "identity", memberId: "sams", name: "Sam", leafIds: ["sam", "helper"] },
+      input: { kind: "identity", memberId: "sams", name: "Sam", add: ["sam", "helper"] },
       says: [
         "power: Helper (an agent or a device) then counts as somebody else than Sam, and can approve requests of Sam for: Yard",
         "change: Take out of Sam: Helper",

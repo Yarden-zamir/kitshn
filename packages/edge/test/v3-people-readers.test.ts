@@ -35,7 +35,7 @@ const set = (memberId: string, name: string, memberIds: string[]) => ({
   kind: "set",
   memberId,
   name,
-  memberIds,
+  add: memberIds,
 });
 const page = async (f: Fixture, op: string, input: object, by = "bot", reader = "jo") => {
   const asked = await f.op(by, op, input);
@@ -173,7 +173,7 @@ describe("who gets power", () => {
     f.unshare();
     f.grant("kitshn", "bot", { id: "bots", asks: "jo" });
     f.changed();
-    const crew = { kind: "set", memberId: null, name: "Crew", memberIds: ["evil"] };
+    const crew = { kind: "set", memberId: null, name: "Crew", add: ["evil"] };
     const first = await page(f, "member.set", crew);
     await answer(f, "jo", first.askId);
     const made = await f.op("bot", "member.set", crew);
@@ -189,7 +189,7 @@ describe("who gets power", () => {
       kind: "identity",
       memberId: null,
       name: "Robin",
-      leafIds: ["sam"],
+      add: ["sam"],
     });
     expect(text).toMatch(/acts as a new Robin/);
   });
@@ -446,7 +446,7 @@ describe("an account that changes in another way", () => {
       kind: "identity",
       memberId: null,
       name: "Max",
-      leafIds: ["bot", "agent"],
+      add: ["bot", "agent"],
     });
     expect(made.ok, JSON.stringify(made)).toBe(true);
     const { askId } = await f.op("bot", "room.rename", { roomId: "garden", name: "Orchard" });
@@ -494,12 +494,9 @@ describe("small installations", () => {
     "another owner": ["member.set", set("owners", "Owners", ["owner", "sam"])],
     "an own phone for the owner": [
       "member.set",
-      { kind: "identity", memberId: "me", name: "Me", leafIds: ["owner", "bot", "phone"] },
+      { kind: "identity", memberId: "me", name: "Me", add: ["owner", "bot", "phone"] },
     ],
-    "the agent leaves the account": [
-      "member.set",
-      { kind: "identity", memberId: "me", name: "Me", leafIds: ["owner"] },
-    ],
+    "the agent leaves the account": ["member.set", { kind: "identity", memberId: "me", remove: ["bot"] }],
     "the owner's group": ["member.set", set("judges", "Judges", ["owner", "phone"])],
     "a person goes": ["member.delete", { memberId: "sam" }],
     "the account goes": ["member.delete", { memberId: "me" }],

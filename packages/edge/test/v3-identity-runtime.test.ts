@@ -2851,7 +2851,7 @@ describe("a person whose share needs a passkey, at a command line", () => {
     const shared = await f.call("wire.share", { ...wire, who: [dana] });
     expect(shared, JSON.stringify(shared)).toMatchObject({ ok: true });
     for (const [name, body] of [
-      ["member.set", { memberId: null, kind: "set", name: "Crew", memberIds: [] }],
+      ["member.set", { memberId: null, kind: "set", name: "Crew", add: [] }],
       ["machine.join", { name: "Attic", roomId: "garden" }],
       ["room.rename", input],
     ] as const) {

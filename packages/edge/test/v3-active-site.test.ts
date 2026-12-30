@@ -83,12 +83,12 @@ async function board(name: string, active: ActiveConfig | null) {
   };
   const identity = await made(
     "member.set",
-    { memberId: null, name: anaOf(name), kind: "identity", leafIds: [leaves.ana, leaves.anaPhone] },
+    { memberId: null, name: anaOf(name), kind: "identity", add: [leaves.ana, leaves.anaPhone] },
     "memberId",
   );
   const crew = await made(
     "member.set",
-    { memberId: null, name: `crew-${name}`, kind: "set", memberIds: [leaves.bob] },
+    { memberId: null, name: `crew-${name}`, kind: "set", add: [leaves.bob] },
     "memberId",
   );
   await wire(cardId, identity, "use");

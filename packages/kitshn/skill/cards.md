@@ -111,8 +111,7 @@ kitshn op member.set '{"memberId":"family-id","kind":"set","add":["dana-id"],"re
 kitshn op member.set '{"memberId":"family-id","kind":"set","name":"Family and friends"}'
 ```
 
-- **What you leave out stays.** A new name changes nobody, and `add` removes nobody.
-- **You can also send the whole list** in `memberIds`, or in `leafIds` for an account (`"kind":"identity"`). If you do not see everybody in the group, the ones whom you do not see stay, and the answer says so.
+What you leave out stays. A new name changes nobody, and `add` removes nobody. For an account, `kind` is `identity`.
 
 ## Share with a machine
 

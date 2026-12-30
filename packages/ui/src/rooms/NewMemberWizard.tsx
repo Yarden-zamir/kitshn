@@ -335,9 +335,9 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   /** The `member.set` of phase 1, or null for a device that joins an existing group. */
   const memberInput = (memberId: MemberId | null): OpInput<"member.set"> | null => {
     if (kind === null) return null;
-    if (isDevice) return existing ? null : { memberId, name: deviceGroupName, kind: "set", memberIds: [] };
-    if (kind === "set") return { memberId, name: shownName, kind: "set", memberIds: [...picked] };
-    if (kind === "identity") return { memberId, name: shownName, kind: "identity", leafIds: [...picked] };
+    if (isDevice) return existing ? null : { memberId, name: deviceGroupName, kind: "set" };
+    if (kind === "set") return { memberId, name: shownName, kind: "set", add: [...picked] };
+    if (kind === "identity") return { memberId, name: shownName, kind: "identity", add: [...picked] };
     const tokenId = serviceTokenId.trim();
     return {
       memberId,

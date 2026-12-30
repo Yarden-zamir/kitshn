@@ -2,7 +2,7 @@
 // whoever joined meanwhile.
 import type { MemberId } from "@kitshn/core";
 import { describe, expect } from "vitest";
-import { addMemberEdge, getMember, membersOf, putMember, removeMemberEdge } from "../src/v3/db/store.ts";
+import { addMemberEdge, getMember, membersOf, putMember } from "../src/v3/db/store.ts";
 import { type Fixture, asks, both, plainScenario as scenario } from "./two-approvals.ts";
 
 const PEOPLE = ["ada", "sam", "ben", "cat"];
@@ -46,7 +46,6 @@ for (const on of [true, false])
       each(`${who} renames, adds and removes, and everybody else stays`, async (f) => {
         const renamed = await f.op(who, "member.set", family({ name: "Clan" }));
         expect(renamed).toMatchObject({ ok: true });
-        expect(renamed.data).not.toHaveProperty("stayed");
         expect([nameOf(f), inside(f)]).toEqual(["Clan", ALL]);
         expect(await f.op(who, "member.set", family({ add: ["new"] }))).toMatchObject({ ok: true });
         expect(inside(f)).toEqual([...ALL, "new"].toSorted());
@@ -67,70 +66,30 @@ for (const on of [true, false])
       });
     }
 
-    for (const who of ["kim", "bot"])
-      each(
-        `the whole list of ${who} takes out nobody whom they do not see, and the answer says so`,
-        async (f) => {
-          // As an older page sends a rename: with the one Member that it shows.
-          const old = await f.op(who, "member.set", family({ name: "Clan", memberIds: [who] }));
-          expect(old).toMatchObject({
-            ok: true,
-            data: { stayed: expect.stringContaining("you do not see") },
-          });
-          expect(old.data.stayed).not.toMatch(/ada|sam|ben|cat/i);
-          expect([nameOf(f), inside(f)]).toEqual(["Clan", ALL]);
-          // They see themselves, so leaving that out does take them out, and somebody new still joins.
-          const left = await f.op(who, "member.set", family({ name: "Clan", memberIds: ["new"] }));
-          expect(left).toMatchObject({ ok: true, data: { stayed: expect.any(String) } });
-          expect(inside(f)).toEqual([...without(who), "new"].toSorted());
-          const logins = { memberId: "ada-all", kind: "identity", name: "Ada L", leafIds: [] };
-          expect(await f.op(who, "member.set", logins)).toMatchObject({
-            ok: true,
-            data: { stayed: expect.any(String) },
-          });
-          expect(inside(f, "ada-all")).toEqual(["ada", "sam"]);
-        },
-      );
-
-    each("whoever sees everybody replaces the whole list", async (f) => {
-      const done = await f.op("owner", "member.set", family({ name: "Family", memberIds: ["kim", "new"] }));
-      expect(done).toMatchObject({ ok: true });
-      expect(done.data).not.toHaveProperty("stayed");
-      expect(inside(f)).toEqual(["kim", "new"]);
+    each("nobody takes out the last owner", async (f) => {
+      putMember(f.sql, { kind: "set", id: "owners", body: { name: "Owners" } } as never);
+      addMemberEdge(f.sql, "owners", "owner");
+      f.sql.exec("DELETE FROM wires WHERE id='admin'");
+      f.grant("kitshn", "owners");
+      f.changed();
+      const out = { memberId: "owners", kind: "set", remove: ["owner"] };
+      expect(await f.op("kim", "member.set", out)).toMatchObject({ ok: false });
+      expect(inside(f, "owners")).toEqual(["owner"]);
     });
 
-    each(
-      "a list keeps the owners whom its caller does not see, and nobody removes the last one",
-      async (f) => {
-        putMember(f.sql, { kind: "set", id: "owners", body: { name: "Owners" } } as never);
-        addMemberEdge(f.sql, "owners", "owner");
-        f.sql.exec("DELETE FROM wires WHERE id='admin'");
-        f.grant("kitshn", "owners");
-        f.changed();
-        const owners = { memberId: "owners", kind: "set" };
-        const list = await f.op("kim", "member.set", { ...owners, name: "Bosses", memberIds: [] });
-        expect(list).toMatchObject({ ok: true, data: { stayed: expect.any(String) } });
-        expect([nameOf(f, "owners"), inside(f, "owners")]).toEqual(["Bosses", ["owner"]]);
-        expect(await f.op("kim", "member.set", { ...owners, remove: ["owner"] })).toMatchObject({
+    each("a whole list is refused and says the new form, and a new group needs a name", async (f) => {
+      for (const list of [{ memberIds: ["ada"] }, { leafIds: ["ada"] }])
+        expect(await f.op("kim", "member.set", family({ name: "Clan", ...list }))).toMatchObject({
           ok: false,
+          error: { code: "invalid", message: expect.stringMatching(/ add .* remove /) },
         });
-        expect(inside(f, "owners")).toEqual(["owner"]);
-      },
-    );
-
-    each("a call that can mean two things is refused, and a new group needs a name", async (f) => {
-      for (const input of [
-        family({ memberIds: ["ada"], add: ["new"] }),
-        family({ add: ["ada"], remove: ["ada"] }),
-        family({ memberId: null, add: ["ada"] }),
-        family({ memberId: null, name: "Crew", remove: ["ada"] }),
-      ])
-        expect(await f.op("owner", "member.set", input), JSON.stringify(input)).toMatchObject({
-          ok: false,
-          error: { code: "invalid" },
-        });
-      expect(inside(f)).toEqual(ALL);
-      const made = await f.op("owner", "member.set", family({ memberId: null, name: "Crew", add: ["ada"] }));
+      expect([nameOf(f), inside(f)]).toEqual(["Family", ALL]);
+      const crew = family({ memberId: null, add: ["ada"] });
+      expect(await f.op("owner", "member.set", crew)).toMatchObject({
+        ok: false,
+        error: { code: "invalid" },
+      });
+      const made = await f.op("owner", "member.set", { ...crew, name: "Crew" });
       expect(inside(f, made.data.memberId)).toEqual(["ada"]);
     });
   });
@@ -178,36 +137,3 @@ scenario(
     expect(inside(f)).toEqual(["kim", "new"]);
   },
 );
-
-scenario("the request of a whole list says what it really changes, and the run does the same", async (f) => {
-  askers(f);
-  const input = family({ name: "Clan", memberIds: ["bot", "new"] });
-  const { askId, says } = await asked(f, input);
-  expect(says[0]).toBe("Add NEW to Family");
-  expect(says.join("\n")).not.toMatch(/ out of |loses?:|Leaves: /);
-  expect(says).toContain("New name: Clan");
-  await both(f, askId);
-  expect(await f.op("bot", "member.set", input)).toMatchObject({
-    ok: true,
-    data: { stayed: expect.any(String) },
-  });
-  expect([nameOf(f), inside(f)]).toEqual(["Clan", [...ALL, "new"].toSorted()]);
-});
-
-scenario("an approved list takes nobody out whom its caller only sees later", async (f) => {
-  askers(f);
-  // Otherwise its own new share would end the request already.
-  removeMemberEdge(f.sql, "family", "bot");
-  f.changed();
-  const input = family({ name: "Clan", memberIds: ["new"] });
-  const { askId } = await asked(f, input);
-  await both(f, askId);
-  // The agent now reads the whole map, so the same list would take everybody else out.
-  f.grant("kitshn", "bot", { id: "reads", level: "view" });
-  f.changed();
-  const again = await f.op("bot", "member.set", input);
-  expect(again, JSON.stringify(again)).toMatchObject(asks);
-  expect(again.askId).not.toBe(askId);
-  expect(inside(f)).toEqual(without("bot"));
-  expect((await f.view("owner", again.askId!))!.decision!.headline).toBe("Change who is in Family");
-});

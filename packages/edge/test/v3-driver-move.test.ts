@@ -747,7 +747,7 @@ describe("moving a card to a site (release.deploy)", () => {
               memberId: DEPLOY_SET_ID,
               kind: "set",
               name: DEPLOY_SET_NAME,
-              memberIds: [],
+              remove: ["leaf-box"],
             })
           ).body.ok,
         ).toBe(true);

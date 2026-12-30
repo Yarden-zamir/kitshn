@@ -57,6 +57,7 @@ import { machineProjectionMode } from "../src/v3/kernel/external-projection.ts";
 import { COMPLETION_GRACE_MS, type IdentityStatus } from "../src/v3/kernel/identity-switch.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { exactly } from "./members.ts";
 
 const settings = {
   ...(env as unknown as V3Env),
@@ -578,7 +579,7 @@ scenario("a change of people never leaves a combined Wire that nobody can approv
     putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
   putMember(f.sql, { kind: "leaf", id: "pad", verifier: "token", externalId: "pad-client", body: {} });
   const group = (memberId: string, memberIds: string[]) =>
-    f.op("member.set", { kind: "set", memberId, name: memberId, memberIds });
+    f.op("member.set", { kind: "set", memberId, ...exactly(f.sql, memberId, memberIds) });
   for (const [id, ids] of [
     ["crew", ["sam", "alice"]],
     ["pads", ["pad"]],
@@ -596,7 +597,7 @@ scenario("a change of people never leaves a combined Wire that nobody can approv
       kind: "identity",
       memberId: null,
       name: "One person",
-      leafIds: ["sam", "alice"],
+      add: ["sam", "alice"],
     }),
   ).toMatchObject(held);
   expect(await f.op("device.revoke", { memberId: "pad" })).toMatchObject(held);
@@ -675,7 +676,7 @@ scenario("Undo never leaves a combined Wire that nobody can approve", async (f) 
     return (answer as unknown as { data: { changeId: string } }).data.changeId;
   };
   const crew = (...memberIds: string[]) =>
-    run("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
+    run("member.set", { kind: "set", memberId: "crew", ...exactly(f.sql, "crew", memberIds) });
   const undo = (changeId: string) => f.op("change.undo", { changeId });
   const held = { ok: false, error: { code: "invalid", message: expect.stringMatching(/every approval/) } };
 
@@ -807,7 +808,7 @@ scenario("the recipient is no approver among several, and an ended Wire holds no
   putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
   for (const id of ["alice", "bob"]) addMemberEdge(f.sql, "crew", id);
   const shrink = (...memberIds: string[]) =>
-    f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
+    f.op("member.set", { kind: "set", memberId: "crew", ...exactly(f.sql, "crew", memberIds) });
   f.share(combined(["sam", "crew"], { who: "alice", endsAt: Date.now() + 60 * MINUTE }, false, false));
   // Alice cannot approve her own request.
   expect(await shrink("alice")).toMatchObject({ ok: false, error: { code: "invalid" } });
@@ -837,7 +838,7 @@ scenario("a recipient always leaves a group, also the last one", async (f) => {
     combined(["sam", "owner"], { id: "two", who: "agents" }),
   );
   const crew = (...memberIds: string[]) =>
-    f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
+    f.op("member.set", { kind: "set", memberId: "crew", ...exactly(f.sql, "crew", memberIds) });
   // Alice never could approve her own request, so losing Bob takes nothing from her.
   expect(await crew("alice")).toMatchObject({ ok: true });
   expect(await crew()).toMatchObject({ ok: true });
@@ -846,7 +847,7 @@ scenario("a recipient always leaves a group, also the last one", async (f) => {
   expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject({ ok: false });
   expect(await crew("alice")).toMatchObject({ ok: true });
   const leads = (...memberIds: string[]) =>
-    f.op("member.set", { kind: "set", memberId: "leads", name: "Leads", memberIds });
+    f.op("member.set", { kind: "set", memberId: "leads", ...exactly(f.sql, "leads", memberIds) });
   expect(await leads()).toMatchObject({ ok: false, error: { code: "invalid" } });
   expect(f.shares()).toHaveLength(2);
   // Undo brings the Room back as it was, also while only an approver receives the share.
@@ -867,7 +868,7 @@ scenario("the approvers stay protected whoever receives the share, and Undo need
   addMemberEdge(f.sql, "leads", "sam");
   f.share(combined(["leads", "alice"], { who: "crew" }));
   const set = (memberId: string, ...memberIds: string[]) =>
-    f.op("member.set", { kind: "set", memberId, name: memberId, memberIds });
+    f.op("member.set", { kind: "set", memberId, ...exactly(f.sql, memberId, memberIds) });
   const refused = { ok: false, error: { code: "invalid", message: expect.stringMatching(/every approval/) } };
 
   // Nobody, an outsider, one approver, the other one, everybody.
@@ -910,9 +911,9 @@ scenario("Undo brings back the last recipient, also one that never got every app
   for (const id of ["alice", "bot"]) addMemberEdge(f.sql, "alice-all", id);
   for (const id of ["bot", "bob"]) addMemberEdge(f.sql, "crew", id);
   f.share(combined(["sam", "alice"], { who: "crew" }));
-  expect(
-    await f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["bot"] }),
-  ).toMatchObject({ ok: true });
+  expect(await f.op("member.set", { kind: "set", memberId: "crew", remove: ["bob"] })).toMatchObject({
+    ok: true,
+  });
   const revoked = (await f.op("device.revoke", { memberId: "bot" })) as unknown as {
     ok: boolean;
     data: { changeId: string };
@@ -1171,7 +1172,7 @@ scenario("an approver reads what a change does to combined access, and approves 
   const cases = [
     [
       "member.set",
-      { kind: "set", memberId: "crew", name: "Crew", memberIds: ["bob", "alice"] },
+      { kind: "set", memberId: "crew", name: "Crew", add: ["bob", "alice"] },
       `garden through Crew: view ${terms}`,
     ],
     ["member.delete", { memberId: "crew" }, `garden through Crew: view ${terms}`],
@@ -1844,8 +1845,7 @@ scenario("nobody leaves a group while a share would then need its own asker", as
   putMember(sql, { kind: "set", id: "team", body: { name: "Team" } });
   for (const id of ["sam", "owner"]) addMemberEdge(sql, "team", id);
   putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
-  const shrink = () =>
-    f.op("member.set", { kind: "set", memberId: "team", name: "Team", memberIds: ["sam"] });
+  const shrink = () => f.op("member.set", { kind: "set", memberId: "team", remove: ["owner"] });
   const asks = (self: boolean) => f.share(combined(["team"], { who: "sam" }, false, self));
   asks(false);
   expect(await shrink()).toMatchObject({ ok: false, error: { code: "invalid" } });
@@ -2938,7 +2938,7 @@ describe("around the move", () => {
     };
     const change = (f: F, more: object) =>
       f.op("member.set", { kind: "set", memberId: "crew", ...more }, { person: "sam", passkey: false });
-    const joins = (f: F) => change(f, { name: "Crew", memberIds: ["kim"] });
+    const joins = (f: F) => change(f, { name: "Crew", add: ["kim"] });
     const leaves = (f: F) => change(f, { remove: ["kim"] });
     /** Five minutes before the move. A request ends after a day. */
     const almost = async (f: F) => {
@@ -3100,7 +3100,7 @@ describe("around the move", () => {
     scenario("a repeated call with one request ID finds its request before and after it", async (f) => {
       crew(f);
       await almost(f);
-      const input = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] };
+      const input = { kind: "set", memberId: "crew", name: "Crew", add: ["kim"] };
       const send = async (id: string) =>
         (
           await f.fetchAs("sam", "/op/member.set", {
@@ -3127,7 +3127,7 @@ describe("around the move", () => {
       async (f) => {
         crew(f);
         await almost(f);
-        const input = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] };
+        const input = { kind: "set", memberId: "crew", name: "Crew", add: ["kim"] };
         const id = crypto.randomUUID();
         const send = async () =>
           (
@@ -3165,7 +3165,7 @@ describe("around the move", () => {
     scenario("the Undo of a change from before it asks an owner where the change itself would", async (f) => {
       crew(f);
       expect(
-        await f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] }),
+        await f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", add: ["kim"] }),
       ).toMatchObject({ ok: true });
       const gone = (await leaves(f)) as unknown as { data: { changeId: string } };
       await moves(f);

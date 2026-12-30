@@ -352,7 +352,7 @@ globalThis.fetch = Object.assign(
       const { members } = await get("/api/state");
       const machine: any = Object.values(members).find(({ externalId }: any) => externalId === placeId);
       const set = { memberId: "label:deploy", kind: "set", name: "Deploy machines" };
-      await op("member.set", { ...set, memberIds: [machine.id] });
+      await op("member.set", { ...set, add: [machine.id] });
       expect(await op("deploy.ensure_card", first)).toMatchObject({ created: true, placeId });
       write("one");
       await live("one", deploy());

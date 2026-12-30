@@ -1,7 +1,7 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { loadGraph, readingGraph, wholeGraph } from "./graph.ts";
+import { loadGraph, readingGraph } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-on.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
@@ -186,16 +186,6 @@ function seenPart(sql: SqlStorage, viewer: MemberId, now: number) {
 /** Whom this Member sees on the map. */
 export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>
   new Set(seenPart(sql, viewer, now).members.map(({ id }) => id));
-/** Who is in this group or account and does not show on the map of the viewer. */
-export function unseenIn(sql: SqlStorage, viewer: MemberId, holder: Member, now: number): MemberId[] {
-  // Before Resume, a named owner sees everybody (closed.ts).
-  if (holdsTopRoom(readingGraph(sql, wholeGraph(sql)), viewer, READ_MAP, now)) return [];
-  const { members } = seenPart(sql, viewer, now);
-  const shown = members.find(({ id }) => id === holder.id);
-  const ids = new Set(members.map(({ id }) => id));
-  const seen = new Set((shown ? childrenOf(shown) : []).filter((id) => ids.has(id)));
-  return childrenOf(holder).filter((id) => !seen.has(id));
-}
 /** The Rooms and cards on the map of this Member, or of a view. */
 export const seenTargets = (sql: SqlStorage, viewer: MemberId, now: number) => {
   const { rooms, cards } = seenPart(sql, viewer, now);

@@ -293,16 +293,10 @@ export const childrenOf = (member: Member): readonly MemberId[] =>
 /** Who is in a group or an account after a `member.set`. What the change leaves out stays as it was `before`. */
 export function childrenAfter(
   before: Member | undefined,
-  change: {
-    readonly leafIds?: readonly MemberId[];
-    readonly memberIds?: readonly MemberId[];
-    readonly add?: readonly MemberId[];
-    readonly remove?: readonly MemberId[];
-  },
+  { add = [], remove = [] }: { readonly add?: readonly MemberId[]; readonly remove?: readonly MemberId[] },
 ): readonly MemberId[] {
-  const kept = change.leafIds ?? change.memberIds ?? (before === undefined ? [] : childrenOf(before));
-  const { add = [], remove = [] } = change;
-  return [...new Set([...kept, ...add])].filter((id) => !remove.includes(id));
+  const inside = before === undefined ? [] : childrenOf(before);
+  return [...new Set([...inside, ...add])].filter((id) => !remove.includes(id));
 }
 
 export interface GraphInput {
