@@ -183,6 +183,9 @@ const EDGE = {
 const COSTS =
   "Cloudflare R2 can cost money. Free each month: 10 GB of storage, 1 million writes and 10 million reads. Prices: https://developers.cloudflare.com/r2/pricing/";
 
+const BUCKET_THERE = line.change(
+  "The bucket is there already, so nothing changes. If somebody deletes it before this runs, kitshn makes a new empty one, which can cost money.",
+);
 const NEW_BUCKET: readonly AskLine[] = [
   line.power(COSTS),
   line.change("The bucket is empty and gets the name kitshn. It brings no lost files back."),
@@ -247,7 +250,7 @@ export class InfrastructureManager {
   /** What kitshn found about the bucket, for the page of a request. */
   private bucket: { readonly there: boolean; readonly lines: readonly AskLine[] } = {
     there: false,
-    lines: [],
+    lines: NEW_BUCKET,
   };
   constructor(private readonly source: InfrastructureSource) {}
 
@@ -795,7 +798,7 @@ export class InfrastructureManager {
               const there = state === "present";
               this.bucket = {
                 there,
-                lines: there ? [line.change("The bucket is there already, so nothing changes.")] : NEW_BUCKET,
+                lines: there ? [BUCKET_THERE] : NEW_BUCKET,
               };
             } catch (error) {
               const why = this.stopped(error);
