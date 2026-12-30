@@ -18,17 +18,20 @@ const off: IdentityStatus = {
   suspendedWires: 0,
   moves: false,
   movesAt: null,
+  startNotes: [],
   offEnds: [],
+  offConfirm: null,
 };
 
 function open(first: IdentityStatus, marked = false) {
   const server = { status: first };
-  const set = vi.fn(async (enabled: boolean, _acceptOffline: readonly string[]) => {
+  const set = vi.fn(async (enabled: boolean, _offConfirm: string | null) => {
     server.status = enabled ? { ...off, state: "starting", readyAt: Date.now() + 125_000 } : off;
   });
-  const source = { identity: { status: async () => server.status, set } } as unknown as PanelsSource;
+  const identity = { status: async () => server.status, set };
+  const source = { identity } as unknown as { identity: typeof identity } & PanelsSource;
   render(<IdentitySwitch source={source} marked={marked} />);
-  return { server, set };
+  return { server, set, source };
 }
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 
@@ -41,33 +44,70 @@ describe("IdentitySwitch", () => {
     expect(set).not.toHaveBeenCalled();
     await userEvent.click(await button("Yes, turn on"));
     expect(await screen.findByText(/Turning on\./)).toBeTruthy();
-    expect(set).toHaveBeenCalledWith(true, []);
+    expect(set).toHaveBeenCalledWith(true, null);
     await userEvent.click(await button("Cancel"));
     expect(await button("Turn on…")).toBeTruthy();
-    expect(set).toHaveBeenLastCalledWith(false, []);
+    expect(set).toHaveBeenLastCalledWith(false, null);
   });
 
   it("says when kitshn turns it on by itself and what it waits for, and takes a no", async () => {
     const message = "Update these machines first: pi.";
-    const blockers = [
-      { code: "old-machines", message },
-      { code: "offline-machines", message: "These machines are offline: attic.", machines: ["attic"] },
-    ];
-    open({ ...off, moves: true, blockers });
+    open({ ...off, moves: true, blockers: [{ code: "old-machines", message }] });
     expect(await screen.findByText("kitshn turns this on by itself once this is done:")).toBeTruthy();
     expect(screen.getByText(message)).toBeTruthy();
-    expect(screen.queryByText(/attic/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Turn on/ })).toBeNull();
+    expect(((await button("Turn on now…")) as HTMLButtonElement).disabled).toBe(true);
     cleanup();
-    const { set } = open({
-      ...off,
-      moves: true,
-      movesAt: Date.now() + 3_600_000,
-      blockers: blockers.slice(1),
-    });
-    expect(await screen.findByText(/by itself about .+ You have nothing to do/)).toBeTruthy();
+    const { set } = open({ ...off, moves: true, movesAt: Date.now() + 3_600_000 });
+    expect(await screen.findByText(/by itself about .+ The day gives you time to say no\./)).toBeTruthy();
     await userEvent.click(await button("Not now, I turn it on myself"));
-    expect(set).toHaveBeenCalledWith(false, []);
+    expect(set).toHaveBeenCalledWith(false, null);
+  });
+
+  it("starts at once for whoever does not want to wait for the day, after the same last word", async () => {
+    const { set } = open({ ...off, moves: true, movesAt: Date.now() + 3_600_000 });
+    await userEvent.click(await button("Turn on now…"));
+    expect(screen.getByText(/can no longer go back to a release from before it/)).toBeTruthy();
+    expect(set).not.toHaveBeenCalled();
+    await userEvent.click(await button("Yes, turn on"));
+    expect(set).toHaveBeenCalledWith(true, null);
+  });
+
+  it("shows the new list and sends the new code when other shares end by now", async () => {
+    const on = { ...off, state: "on", offEnds: ["kim in Garden"], offConfirm: "a1" } as const;
+    const { server, set } = open(on, true);
+    await userEvent.click(await button("Turn off…"));
+    set.mockImplementationOnce(async () => {
+      server.status = { ...on, offEnds: ["kim in Garden, lee in Shed"], offConfirm: "b2" };
+      throw new Error('send the same call with "confirm":"b2"');
+    });
+    await userEvent.click(await button("Yes, turn off"));
+    expect(await screen.findByText("kim in Garden, lee in Shed")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("read the list again");
+    expect(document.body.textContent).not.toContain("confirm");
+    await userEvent.click(await button("Yes, turn off"));
+    expect(set).toHaveBeenLastCalledWith(false, "b2");
+  });
+
+  it("shows no text for a terminal when it cannot read the status after a refusal", async () => {
+    const { source, set } = open({ ...off, state: "on", offEnds: ["kim in Garden"], offConfirm: "a1" }, true);
+    await userEvent.click(await button("Turn off…"));
+    set.mockImplementationOnce(async () => {
+      source.identity.status = async () => {
+        throw new Error("offline");
+      };
+      throw new Error('send the same call with "confirm":"b2"');
+    });
+    await userEvent.click(await button("Yes, turn off"));
+    expect(await screen.findByText(/It could not be turned off/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('"confirm"');
+  });
+
+  it("names an offline machine that may keep old rules, and starts all the same", async () => {
+    const { set } = open({ ...off, startNotes: ["box may be old."] });
+    await userEvent.click(await button("Turn on…"));
+    expect(screen.getByText("box may be old.")).toBeTruthy();
+    await userEvent.click(await button("Yes, turn on"));
+    expect(set).toHaveBeenCalledWith(true, null);
   });
 
   it("names what stops the start and offers no way around it", async () => {
@@ -79,17 +119,6 @@ describe("IdentitySwitch", () => {
     await userEvent.click(await button("Check again"));
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
     expect(((await button("Turn on…")) as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("asks for consent before it leaves offline machines on their old rules", async () => {
-    const message = "These machines are offline: attic.";
-    const { set } = open({
-      ...off,
-      blockers: [{ code: "offline-machines", message, machines: ["place-attic"] }],
-    });
-    await userEvent.click(await button("Turn on…"));
-    await userEvent.click(await button("Turn on without the offline machines"));
-    expect(set).toHaveBeenCalledWith(true, ["place-attic"]);
   });
 
   it("tells an older page to reload once it is on", async () => {
@@ -116,12 +145,15 @@ describe("IdentitySwitch", () => {
   });
 
   it("warns before it suspends shares, and reports them while it is off", async () => {
-    const { set } = open({ ...off, state: "on", offEnds: ["Every open request ends."] }, true);
+    const { set } = open(
+      { ...off, state: "on", offEnds: ["Every open request ends."], offConfirm: "a1" },
+      true,
+    );
     expect(await screen.findByText("On.")).toBeTruthy();
     await userEvent.click(await button("Turn off…"));
     expect(screen.getByText("Every open request ends.")).toBeTruthy();
     await userEvent.click(await button("Yes, turn off"));
-    expect(set).toHaveBeenCalledWith(false, []);
+    expect(set).toHaveBeenCalledWith(false, "a1");
     cleanup();
     open({ ...off, suspendedWires: 2 });
     expect(await screen.findByText("2 shares give no access while this is off.")).toBeTruthy();

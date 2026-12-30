@@ -20,7 +20,7 @@ If something is missing, **Health** says what to do, and kitshn tries again the 
 
 **Only a person can approve then.** An agent that a share names as approver, alone or in a group, cannot answer requests any more. If a share asks only agents, nobody could answer its requests, so kitshn waits, and **Health** and Settings name the share. Name a person as its approver, or change the share.
 
-kitshn does not wait for a machine that is offline: its old rules end. If its daemon is old, it gets the update when it connects, and gives nobody access until then.
+kitshn does not wait for a machine that is offline. Its old rules end while kitshn waits, unless its daemon is from before 4.4: then they stay until it connects again. After that, an old daemon gets the update and gives nobody access until it has it. Before you turn it on by hand, Settings names an offline machine that may be that old.
 
 **What stays:** every share, with the people it asks. A share that asks one person works like one that asks several. An approval counts once, and one with a passkey for ten minutes. For a new app and for the preview of a pull request, whoever approves can also choose one that lasts. Reading logs, Jobs and the status of an app asks once for an hour. A deploy covers its Actions and what its events start.
 
@@ -46,18 +46,27 @@ curl -fsSL https://kitshn.com/install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --int
 
 Without a terminal, it does not ask. Set `KITSHN_APPROVALS_OFF` only for this one run: if it stays set in your shell, each update turns them off again.
 
-**kitshn does not turn them on again by itself then,** also not after you cancel a start or bring back a copy. The same holds if you did it in an earlier version. Select **Turn on…** in the same section when you want them back. It checks the same things and takes the same two minutes, and you can cancel until then. If a machine is offline, it asks before it continues.
+**kitshn does not turn them on again by itself then,** also not after you cancel a start or bring back a copy. The same holds if you did it in an earlier version. Select **Turn on…** in the same section when you want them back. It checks the same things, keeps a copy before the first start, stops if that fails, and takes the same two minutes. You can cancel until then.
 
 ## Use the CLI
 
-Reading the status needs view access to the whole kitshn, and changing it needs control. `moves` says whether kitshn still changes over by itself, and `movesAt` when it tries next. `enabled: false` also stops that. Turning it on also needs a person with a passkey. An agent can do it only through a share that asks a person for approval, and that person confirms with a passkey. An agent with full control can turn it off without asking. A person turns it off on the map, because that page names what ends first. From the command line they can only cancel a start: `kitshn op identity.set '{"enabled":false}'`.
+Reading the status needs view access to the whole kitshn, and changing it needs control. `moves` says whether kitshn still changes over by itself, and `movesAt` when it tries next. `enabled: false` also stops that. The same rules hold for people and agents: whoever has control without an approval can do both, and a share that asks for approvals asks for them here too.
 
 ```sh
 kitshn op identity.status
 kitshn op identity.set '{"enabled":true}'
 ```
 
-To start while machines are offline, name each one: `"acceptOffline":["<machine card id>"]`. `identity.status` lists them. After a start, read `identity.status` until `state` is `on`.
+After a start, read `identity.status` until `state` is `on`. `enabled: false` cancels a start at once.
+
+**Turning it off takes two calls,** because it ends things for good. The first one changes nothing. It says what ends and gives you a code. Send that code to go on:
+
+```sh
+kitshn op identity.set '{"enabled":false}'
+kitshn op identity.set '{"enabled":false,"confirm":"<code>"}'
+```
+
+If other shares would end by then, the code is out of date, and kitshn says again what ends. So a script reads the code each time. The code only shows that you got the current list. It is not a secret and gives no right.
 
 ## What a share can do
 
