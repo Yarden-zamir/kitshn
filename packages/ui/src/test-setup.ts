@@ -18,6 +18,7 @@ globalThis.IntersectionObserver = class {
       const entries = [...this.targets].map((target) => ({
         target,
         intersectionRatio: screenOf.shows(target) ? 1 : 0,
+        isIntersecting: screenOf.shows(target),
       }));
       if (entries.length > 0) callback(entries as unknown as IntersectionObserverEntry[], this as never);
     };

@@ -162,50 +162,62 @@ it("rejects a different map viewer and duplicate request IDs", async () => {
   expect(screen.queryByText("Approve")).toBeNull();
 });
 
-it("requires a fresh approval gesture after Access proof and never retries a lost answer", async () => {
-  let verified = false;
-  const calls = routes({
-    "/api/identity/requirements": () => ({
-      requirements: verified ? [] : [{ id: "extra", methods: ["access-passkey"], maxAgeMs: 600000 }],
-    }),
-    "/op/passkey/identity/ready": () => ({}),
-    "/api/identity/challenge": () => ({
-      purpose: "access",
-      nonce: "a".repeat(43),
-      expires: Date.now() + 60000,
-    }),
-    "/op/passkey/identity/respond": () => {
-      verified = true;
-      return { accepted: true };
-    },
-    "/api/identity/respond": () => {
-      throw Error("lost reply");
-    },
-  });
-  render(<MobileInbox opened="one" />);
-  await press("Approve");
-  await screen.findByText(/^Verified/);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
-  const sent = (path: string) =>
-    calls.mock.calls.filter(([url]) => path === url).map(([, init]) => jsonBody(init.body));
-  expect(sent("/api/identity/respond")).toHaveLength(0);
-  expect(sent("/op/passkey/identity/respond")).toEqual([
-    {
-      purpose: "access",
-      nonce: "a".repeat(43),
-      requirement: "extra",
-      response: { action: "approve", requestId: "one", rowId: "review", nonce: "private" },
-    },
-  ]);
-  await waitFor(() => expect(screen.getByText("Approve")).toHaveProperty("disabled", false));
-  fireEvent.click(screen.getByText("Approve"));
-  await screen.findByText(/Response unconfirmed/);
-  await act(async () => {
-    window.dispatchEvent(new Event("focus"));
-  });
-  await screen.findByText("Approve");
-  expect(sent("/api/identity/respond")).toHaveLength(1);
+it("sends the answer right after its passkey, once, and only for the version that the person read", async () => {
+  for (const changes of [false, true]) {
+    let verified = false;
+    const calls = routes({
+      "/api/identity/requirements": () => ({
+        requirements: verified ? [] : [{ id: "extra", methods: ["access-passkey"], maxAgeMs: 600000 }],
+      }),
+      "/op/passkey/identity/ready": () => ({}),
+      "/api/identity/challenge": () => ({
+        purpose: "access",
+        nonce: "a".repeat(43),
+        expires: Date.now() + 60000,
+      }),
+      "/api/identity/inbox": () =>
+        verified && changes ? { ...inbox, requests: [{ ...request, text: "deploy something else" }] } : inbox,
+      "/op/passkey/identity/respond": () => {
+        verified = true;
+        return { accepted: true };
+      },
+      "/api/identity/respond": () => {
+        throw Error("lost reply");
+      },
+    });
+    const sent = (path: string) =>
+      calls.mock.calls.filter(([url]) => path === url).map(([, init]) => jsonBody(init.body));
+    const response = { action: "approve", requestId: "one", rowId: "review", nonce: "private" };
+    if (changes)
+      // The page hears of the change while the proof is on its way back.
+      vi.mocked(op.identityLogin).mockImplementationOnce(async () => {
+        verified = true;
+        window.dispatchEvent(new Event("focus"));
+        await new Promise((done) => setTimeout(done, 20));
+        verified = false;
+      });
+    const view = render(<MobileInbox opened="one" />);
+    await press("Approve");
+    if (changes) {
+      await waitFor(() => expect(sent("/api/identity/inbox").length).toBeGreaterThan(2));
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(sent("/op/passkey/identity/respond")).toHaveLength(0);
+      expect(sent("/api/identity/respond")).toHaveLength(0);
+    } else {
+      await screen.findByText(/Response unconfirmed/);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
+      const proof = { purpose: "access", nonce: "a".repeat(43), requirement: "extra", response };
+      expect(sent("/op/passkey/identity/respond")).toEqual([proof]);
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await screen.findByText("Approve");
+      // A lost reply is no reason to send it again.
+      expect(sent("/api/identity/respond")).toEqual([{ response }]);
+    }
+    view.unmount();
+  }
 });
 
 it("drops a disconnected session and never replays a delayed answer after closing", async () => {
@@ -346,9 +358,10 @@ it("holds the page while the passkey sheet is open, for a proof and for an enrol
     "/api/identity/challenge": () => ({ purpose, nonce: "a".repeat(43), expires: Date.now() + 60_000 }),
   });
   let purpose = "key:device-1";
+  // The key worked in this browser before, so the press on Verify opens its sheet at once.
+  localStorage.setItem("kitshn:passkey-way", purpose);
   render(<MobileInbox opened="one" />);
   await press("Verify");
-  fireEvent.click(await screen.findByText(/^Browser passkey/));
   await waitFor(() => expect(credentials.get).toHaveBeenCalledOnce());
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(reloadView().held).toBe(true);

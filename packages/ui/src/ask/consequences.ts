@@ -6,6 +6,7 @@ import {
   lastsAnHour,
   LINE_KINDS,
   mayFold,
+  commandLines,
   commandPage,
   isRecord,
   nextPlainTime,
@@ -33,6 +34,8 @@ export interface Must {
   readonly lines: readonly string[];
   /** Exact text, such as a command. */
   readonly mono?: boolean;
+  /** The sentence on top shows it in full, so it has no block. It counts as read there. */
+  readonly inTitle?: boolean;
   /** Each line starts with the button that it is about. */
   readonly buttons?: boolean;
   /** What stands behind each line, one tap away. The line itself says that there is more. */
@@ -273,13 +276,45 @@ function nextFor(schedule: string, now: number): readonly string[] {
   return [`The next time for you · ${text}`];
 }
 
-/** The boxes of a command: what somebody can type into it, the command itself, and where it runs. */
-export function commandMusts(command: Command, caller: string, now = Date.now()): readonly Must[] {
+/** So long a command stands in the sentence as it is. */
+const SHORT_COMMAND = 80;
+/** A command that the sentence on top shows in full, or null. */
+export function shortCommand({ argv, script, http, query, service }: Command): string | null {
+  const [text = "", ...more] = commandLines(argv);
+  const short = !script && !http && !query && !service && more.length === 0 && text.length <= SHORT_COMMAND;
+  return short ? text : null;
+}
+/** What the sentence says already, or what holds for almost every command. Details keep it. */
+const usualFact = (target: string | undefined, { label, value }: Command["facts"][number]) =>
+  (label === "Machine" && value === target) || (label === "Folder" && value === "the home folder");
+export const usualFacts = ({ facts }: Command, target: string) =>
+  facts.filter((fact) => usualFact(target, fact)).map(({ label, value }) => `${label} · ${value}`);
+
+/**
+ * The boxes of a command: what somebody can type into it, the command itself, and where it runs. `target`: what the
+ * sentence on top names.
+ */
+export function commandMusts(
+  command: Command,
+  caller: string,
+  now = Date.now(),
+  target?: string,
+): readonly Must[] {
   const { query, schedule } = command;
-  const page = commandPage(command, caller);
+  const page = commandPage(
+    { ...command, facts: command.facts.filter((fact) => !usualFact(target, fact)) },
+    caller,
+  );
   return [
     { title: "You do not see everything", icon: "warn", tone: "coral", lines: page.hidden },
-    { title: page.title, icon: "command", tone: "warning", lines: [page.program.join("\n")], mono: true },
+    {
+      title: page.title,
+      icon: "command",
+      tone: "warning",
+      lines: [page.program.join("\n")],
+      mono: true,
+      inTitle: target !== undefined && shortCommand(command) !== null,
+    },
     {
       title: "How the script starts",
       icon: "command",
