@@ -6,6 +6,7 @@
 import { type EventEnvelope, type EventPayload, type Printed, type RunEnd, utcTime } from "@kitshn/core";
 import type { CheckRunRequest, StartedRun, WorkflowJob, WorkflowRun } from "../plugins/github-app.ts";
 import { APPROVALS_ENDED, EDITED, EDIT_ENDS, saysNobody, SUBSCRIPTION_GONE } from "./pubsub.ts";
+import { NEWEST_FIRST } from "../db/schema.ts";
 import type { RunWait } from "./run-waits.ts";
 import { GitHubError, NotInstalled } from "../plugins/github-app.ts";
 
@@ -520,6 +521,15 @@ const reasonOf = (error: unknown) =>
 /** The run changed during a call. Each change makes its row due again, so another turn follows. */
 class Overtaken extends Error {}
 
+/**
+ * Whether a newer run of the same subscription shows its check on the same commit. It reads only the newer runs. SQLite
+ * looks up the first of the two bounds in the index, so the one of the older run stands before the words of the index.
+ */
+export const NEWER_CHECK = `SELECT 1 FROM deliveries o
+  CROSS JOIN deliveries d INDEXED BY deliveries_newest CROSS JOIN commit_checks c ON c.run = d.id
+  WHERE o.id = ? AND d.subscription_id = o.subscription_id AND d.created_at > o.created_at AND d.${NEWEST_FIRST}
+    AND json_extract(c.record, '$.sha') = ? AND json_type(c.record, '$.silent') IS NULL LIMIT 1`;
+
 class Turn {
   constructor(
     private readonly ports: CheckPorts,
@@ -716,16 +726,7 @@ class Turn {
       });
 
   /** Whether a newer run of the same subscription shows its check on the same commit. */
-  #hasNewer = () =>
-    this.ports.sql
-      .exec(
-        `SELECT 1 FROM deliveries o JOIN deliveries d USING (subscription_id) JOIN commit_checks c ON c.run = d.id
-         WHERE o.id = ? AND d.created_at > o.created_at AND json_extract(c.record, '$.sha') = ?
-           AND json_type(c.record, '$.silent') IS NULL LIMIT 1`,
-        this.run,
-        this.kept.sha,
-      )
-      .toArray().length > 0;
+  #hasNewer = () => this.ports.sql.exec(NEWER_CHECK, this.run, this.kept.sha).toArray().length > 0;
 
   /** Tells GitHub the state of now, unless GitHub has it. */
   async #tell(): Promise<void> {
