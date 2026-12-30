@@ -1042,7 +1042,8 @@ export const ADDITIONS: readonly Addition[] = [
   `INSERT OR IGNORE INTO member_edges (set_id, member_id)
     SELECT '${KERNEL_SETS.members.id}', m.id FROM members m WHERE m.kind = 'leaf' AND ${isAMember("m")}`,
   // A kitshn from before gets the default shares once (kernel/default-shares.ts). A new one gets them with its owners.
-  `INSERT OR IGNORE INTO meta (key, value) SELECT '${DEFAULT_SHARES_KEY}', 'due' WHERE EXISTS (SELECT 1 FROM wires)`,
+  `INSERT OR IGNORE INTO meta (key, value) SELECT '${DEFAULT_SHARES_KEY}', 'due'
+    WHERE EXISTS (SELECT 1 FROM wires JOIN members ON members.id=wires.who WHERE members.verifier IS NOT 'view')`,
   "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS run_restarts_due ON run_restarts(due) WHERE due IS NOT NULL",
   "DROP INDEX IF EXISTS asks_restart_due",
