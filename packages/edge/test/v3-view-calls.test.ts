@@ -2,6 +2,7 @@
 // them before it does anything. This walks through the whole registry: a new one is checked here by itself, and fails until
 // it looks at the view, or says that it has nothing to compare.
 import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import { activeConfigOf } from "@kitshn/core/active-site";
 import { describe, expect } from "vitest";
 import { contracts } from "../scripts/operations.ts";
 import { call, inside, looseRegistry, reason, setup } from "./every-operation.ts";
@@ -174,6 +175,28 @@ describe("what a handler checks inside", () => {
     expect(getCard(f.sql, "app" as never)!.capabilities).not.toHaveProperty("actions");
     only(f, "actions.configure", "exec.run");
     expect(await set(MAP)).toMatchObject({ ok: true });
+  });
+
+  scenario("lets a view set up only a button whose press it may do itself", async (f) => {
+    const wipe = { cardId: "api", op: "cf-app.teardown" };
+    const set = (view: string | null, active: object) =>
+      op(f, "site.configure", { cardId: "site", active }, view);
+    const buttons = () => activeConfigOf(getCard(f.sql, "site" as never))?.ops;
+    only(f, "site.configure");
+    const refused = await set(MAP, { state: true, ops: { wipe } });
+    expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(refused.error!.message).toMatch(/^The button wipe does more than this view may do/);
+    expect(buttons()).toBeUndefined();
+    // Another change keeps a button that is there, and whose it is.
+    expect(await set(null, { state: true, ops: { wipe } })).toMatchObject({ ok: true });
+    const before = buttons();
+    expect(before).toMatchObject({ wipe: { grantedBy: "owner" } });
+    expect(await set(MAP, { state: true, kv: true, ops: { wipe } })).toMatchObject({ ok: true });
+    expect(buttons()).toEqual(before);
+    const two = { state: true, ops: { wipe, again: wipe } };
+    expect(await set(MAP, two)).toMatchObject({ ok: false, error: { code: "refused" } });
+    only(f, "site.configure", "cf-app.teardown");
+    expect(await set(MAP, two)).toMatchObject({ ok: true });
   });
 
   scenario("lets a view give nobody access, whatever operation does it", async (f) => {

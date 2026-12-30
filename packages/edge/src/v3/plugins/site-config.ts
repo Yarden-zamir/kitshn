@@ -1,3 +1,5 @@
+import { actingView } from "../kernel/acting.ts";
+import { viewHolds } from "../kernel/through-view.ts";
 import {
   canonicalJson,
   cardTarget,
@@ -6,7 +8,9 @@ import {
   type CardId,
   type Graph,
   type MemberId,
+  KITSHN_ROOM_ID,
   type Requirement,
+  roomTarget,
 } from "@kitshn/core";
 import {
   activeConfigOf,
@@ -128,6 +132,18 @@ function keepsWorking(old: SiteEntry | undefined, entry: SiteEntry, lacks: Requi
   );
 }
 
+/**
+ * Each press works in the name of who set the button up. So a view that sets one up needs all that a press does, and
+ * everything where only the press says what that is.
+ */
+function viewMayPress(graph: Graph, entry: SiteEntry, now: number): boolean {
+  const through = actingView();
+  if (through === null) return true;
+  const all: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null };
+  // Whether the person proved a passkey is no matter of the view.
+  return viewHolds(graph, { ...through, passkey: true }, entry.needs(graph) ?? [all], now, { looks: false });
+}
+
 /** How a write of the config rests on several people. */
 export interface OnApprovals {
   /** The request that they approved. What the caller does not hold alone then rests on it. */
@@ -179,6 +195,11 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       const lacks = (entry.needs(graph()) ?? []).filter(
         (need) => !entryCovers(graph(), memberId, [need], now),
       );
+      if (entry.kind === "button" && !viewMayPress(graph(), entry, now)) {
+        if (old?.same === entry.same && old.config.grantedBy !== undefined)
+          return { grantedBy: old.config.grantedBy };
+        throw new PluginError("refused", `The button ${entry.name} does more than this view may do.`);
+      }
       // What waited for it on approvals does not go out because one person starts it alone.
       const since = old?.config.approval === undefined ? sinceOf(old) : at;
       const alone = {
