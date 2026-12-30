@@ -1,6 +1,7 @@
 // `kitshn domains`, and the commands that ask for a missing domain by themselves, against a fake kitshn.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
+import { withDomains } from "./domains.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Reply } from "./testkit.ts";
 
 const NEEDS = {
@@ -139,5 +140,41 @@ describe("a command that needs a new domain", () => {
     add = () => run({ name: "garden.example", state: "already", until: null });
     expect(await share()).toBe(EXIT.failed);
     expect(paths()).toEqual(["/op/localhost.share", "/op/domains.add", "/op/localhost.share"]);
+  });
+});
+
+describe("a call with several addresses", () => {
+  const HOSTS = ["www.first.example", "www.second.example"];
+  const send = async (add: (hostname: string, done: Set<string>) => object) => {
+    const done = new Set<string>();
+    const calls: string[] = [];
+    const call = async (name: string, input: { hostname: string }) => {
+      calls.push(name === "domains.add" ? input.hostname : name);
+      if (name === "domains.add") return add(input.hostname, done);
+      const hostname = HOSTS.find((host) => !done.has(host));
+      return hostname === undefined ? { ok: true, data: {} } : (missing(hostname) as { json: object }).json;
+    };
+    const { client } = withDomains({ approvalMs: null, io: { err: () => {} }, client: { call } } as never);
+    const result = await client.call("cf-app.deploy", { hostnames: HOSTS }).catch(() => "stopped");
+    return { ok: typeof result === "object" && result.ok, calls };
+  };
+  const added = (name: string, done: Set<string>) => {
+    done.add(name);
+    return { ok: true, data: { state: "added", name } };
+  };
+  const [one, two] = HOSTS as [string, string];
+
+  it("asks for each domain that is missing, one after another", async () => {
+    expect(await send(added)).toEqual({
+      ok: true,
+      calls: ["cf-app.deploy", one, "cf-app.deploy", two, "cf-app.deploy"],
+    });
+  });
+  it("stops where an addition does not help, and where one waits for an approval", async () => {
+    const helpless = () => ({ ok: true, data: { state: "already", name: "first.example" } });
+    expect(await send(helpless)).toEqual({ ok: false, calls: ["cf-app.deploy", one, "cf-app.deploy"] });
+    const waits = (name: string, done: Set<string>) =>
+      name === one ? added(name, done) : { ok: false, askId: "ask-1" };
+    expect(await send(waits)).toEqual({ ok: false, calls: ["cf-app.deploy", one, "cf-app.deploy", two] });
   });
 });
