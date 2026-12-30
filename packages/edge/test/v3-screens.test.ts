@@ -174,9 +174,8 @@ describe("whoever placed the tiles before", () => {
     share("elsewhere", { targetId: "team", ops: ["layout.set"] });
   };
   const placing = (sql: SqlStorage) => {
-    const graph = loadGraph(sql);
     const [screen] = screens(sql);
-    return people.filter((id) => arranges(graph, id as MemberId, screen!.id, Date.now()));
+    return people.filter((id) => arranges(sql, id as MemberId, screen!.id, Date.now()));
   };
 
   it("still places them, and nobody else does", () =>
@@ -217,7 +216,7 @@ describe("whoever placed the tiles before", () => {
       old.map((rule) => (rule.id === "b" ? { ...rule, ops: '["layout.set","screen.arrange"]' } : rule)),
     );
     const screen = first(f);
-    const can = (who: string) => arranges(loadGraph(f.sql), who as MemberId, screen, Date.now());
+    const can = (who: string) => arranges(f.sql, who as MemberId, screen, Date.now());
     // Whoever needs a yes for it could not place them before either.
     expect(["owner", "kim", "jo", "bot"].filter(can)).toEqual(["owner", "kim"]);
     // An owner still edits a share that holds the old name.

@@ -44,7 +44,7 @@ export interface Rights {
   readonly view: MemberId | null;
 }
 
-/** Stands for the Screen where a kitshn has none. A request that names it goes on, and its tiles stay in this tab. */
+/** Stands for the Screen where a kitshn has none. A request that names it goes on, and the page says that nothing keeps the tiles. */
 export const NO_SCREEN = "no-screen" as CardId;
 
 /** The same words for what is gone and for what this viewer may not see. */

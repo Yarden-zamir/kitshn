@@ -4,6 +4,7 @@
 // the plugin registry.
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
+import { operationSet } from "@kitshn/core/client";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
@@ -6846,7 +6847,7 @@ async function answer(
 }
 
 /** What nobody can start any more once its approval is taken back. The approval itself gave nothing yet. */
-const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
+const TAKEN_BACK_UNUSED = operationSet(
   "wire.set",
   "wire.share",
   "wire.delete",
@@ -6855,7 +6856,7 @@ const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
   "member.delete",
   "device.invite",
   "device.revoke",
-]);
+);
 function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
@@ -7477,21 +7478,10 @@ function topLevelRoom(graph: Graph, id: RoomId) {
 
 /** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
 function changesTopRoom(call: AnyCall): boolean {
-  switch (call.op) {
-    case "machine.join":
-    case "card.create":
-    case "room.rename":
-    case "room.delete":
-      return call.input.roomId === KITSHN_ROOM_ID;
-    case "card.move":
-      return call.input.toRoomId === KITSHN_ROOM_ID;
-    case "room.create":
-      return call.input.parentRoomId === KITSHN_ROOM_ID;
-    case "room.move":
-      return call.input.roomId === KITSHN_ROOM_ID || call.input.toParentRoomId === KITSHN_ROOM_ID;
-    default:
-      return false;
-  }
+  const input: Readonly<Record<string, unknown>> = call.input;
+  return ["roomId", "toRoomId", "parentRoomId", "toParentRoomId"].some(
+    (field) => input[field] === KITSHN_ROOM_ID,
+  );
 }
 
 /** Which Rooms take a new page of this caller, when the chosen one is all that stands in the way. Else null. */

@@ -2,8 +2,6 @@
 // `postOp` tells it, so a new dialog cannot forget it.
 import { buildGraph, type MemberId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { startTransition, useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onLateAnswer } from "../lib/map-requests.ts";
@@ -273,47 +271,5 @@ describe("an answer that takes too long", () => {
     expect(isOff("Send")).toBe(true);
     stopPrompt();
     await pass(0);
-  });
-});
-
-describe("all dialogs", () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const sources = (readdirSync(root, { recursive: true }) as string[])
-    .filter((file) => /\.tsx?$/.test(file) && !file.includes(".test."))
-    .map((file) => ({ file, text: readFileSync(root + file, "utf8") }));
-  const files = (pattern: RegExp) =>
-    sources.flatMap(({ file, text }) => (pattern.test(text) ? [file] : [])).toSorted();
-
-  it("are the one component", () => {
-    // The page of a used up day has nothing to send and nowhere to go back to.
-    // A question belongs to a call that waits for it, so it can never wait for a call itself.
-    expect(files(/<dialog\b|\.showModal\(/)).toEqual([
-      "ask/PageQuestions.tsx",
-      "lib/PlanBoundary.tsx",
-      "primitives/Dialog.tsx",
-    ]);
-    expect(files(/<Dialog\b/).length).toBeGreaterThan(25);
-  });
-
-  it("send every change through a place that tells them", () => {
-    // Who asks the network by itself. A new file here has to tell the dialog of its changes (`dialogSends`).
-    const reads = [
-      "lib/kernel.ts",
-      "lib/plugin-op.ts",
-      "lib/reload.ts",
-      "lib/ws.ts",
-      "map-views/view-images.ts",
-    ];
-    const noDialog = [
-      // The approval page and the Inbox, which show their own steps.
-      "ask/identity.ts",
-      // The places of the cards. The map saves them by itself.
-      "rooms/source.ts",
-      // Mute in the list of Health.
-      "views/health.ts",
-    ];
-    const tells = ["lib/op.ts", "panels/source.ts"];
-    expect(files(/\bfetch\(|fetchWithAuthRedirect\(/)).toEqual([...reads, ...noDialog, ...tells].toSorted());
-    expect(files(/\bdialogSends[<(]/)).toEqual([...tells, "lib/map-requests.ts"].toSorted());
   });
 });

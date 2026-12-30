@@ -1,6 +1,8 @@
 // What an operation does, in the words that a person reads: the push and the bell of the Worker, Activity and every
 // request screen take them from here. Details keep the exact operation and its input.
 // Free of `effect`: the UI imports it.
+import type { BuiltinName } from "./builtin-client.ts";
+import type { JobKind } from "./jobs.ts";
 
 /**
  * What somebody wants to do and what they did, each before the name of a card or a Room. `into`: the same for a target
@@ -32,6 +34,24 @@ const CHECK_RUN: OpWords = ["set a check on GitHub for", "set a check on GitHub 
 const REPO: OpWords = ["look up a repository through", "looked up a repository through"];
 const PREVIEW: OpWords = ["deploy a preview of", "deployed a preview of", "deploy a preview to"];
 const DEVICE: OpWords = ["remove a device from", "removed a device from"];
+
+/** Nobody is asked for these, so no page ever says them. Every other operation needs words, or it does not compile. */
+type NoRequest =
+  // The app or the page that sends them checks its person by itself.
+  | `client.${"propose" | "status" | "disconnect" | "review" | "preview" | "revoke"}`
+  | `ask.${"answer" | "cancel" | "read"}`
+  | "command.status"
+  | "copies.returned"
+  | "state.access"
+  | "state.readiness"
+  // A machine reports with these.
+  | `deliveries.${"claim" | "heartbeat" | "credentials" | "report" | "stopped" | "complete"}`
+  | "deliveries.replay"
+  | "events.publish"
+  // Their request is the one of `release.deploy`, which they only continue.
+  | `release.${"activate" | "bundle" | "cancel" | "inspect" | "missing" | "revise" | "upload"}`;
+/** Rights that a share can name, and an operation from before that History still holds. */
+type NoOperation = `screen.${"read" | "arrange"}` | "events.run" | "compose.deploy";
 
 /** By operation for a request or a change, and by kind for a Job. */
 export const OP_WORDS: Readonly<Record<string, OpWords>> = {
@@ -233,15 +253,14 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "deliveries.list": ["see the runs that events started on", "saw the runs that events started on"],
   "deliveries.cancel": ["cancel a run that an event started on", "cancelled a run that an event started on"],
   "subscriptions.delete": ["end the automatic work for events of", "ended the automatic work for events of"],
-};
+} satisfies Record<Exclude<BuiltinName, NoRequest> | JobKind | NoOperation, OpWords>;
 
 /**
  * What somebody can do who may call one of these as often as they like. The words of the operation do not say how far
  * that goes. `can`: before the name of its target. `also`: at the end of the sentence.
  */
-export const ANY_OF: Readonly<
-  Record<string, { readonly what: string; readonly can: string; readonly also?: string }>
-> = {
+type AnyOf = { readonly what: string; readonly can: string; readonly also?: string };
+export const ANY_OF: Readonly<Record<string, AnyOf>> = {
   "exec.run": { what: "command", can: "run any command on" },
   "exec.ssh": { what: "command", can: "open a terminal and run any command on" },
   "jobs.attach": {
@@ -260,7 +279,7 @@ export const ANY_OF: Readonly<
     can: "change any setting of",
     also: ": who may read, add and upload there, and with it what strangers can start",
   },
-};
+} satisfies Partial<Record<BuiltinName, AnyOf>>;
 
 /** For an operation of an outside plugin: its name never shows. */
 const OTHER: OpWords = ["change", "changed"];

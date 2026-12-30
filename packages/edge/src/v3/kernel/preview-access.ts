@@ -18,6 +18,7 @@ import {
   type Requirement,
   type Said,
 } from "@kitshn/core";
+import { operationSet } from "@kitshn/core/client";
 import { evaluateRule } from "./acting.ts";
 import { appRight } from "./app-rights.ts";
 import { clientOf } from "./machine-client.ts";
@@ -284,11 +285,17 @@ export function previewWires(
 }
 
 /** All that an approved run may do with its preview: deploy it, and read what became of that. A new operation is out. */
-const DEPLOYS: ReadonlySet<string> = new Set([
+const DEPLOYS = operationSet(
   "deploy.start",
   "cf-app.deploy",
   "cf-app.assets_upload",
-  ...["deploy", "missing", "upload", "bundle", "activate", "inspect", "cancel"].map((op) => "release." + op),
+  "release.deploy",
+  "release.missing",
+  "release.upload",
+  "release.bundle",
+  "release.activate",
+  "release.inspect",
+  "release.cancel",
   "secrets.inject",
   "secrets.list",
   "secrets.names",
@@ -304,7 +311,7 @@ const DEPLOYS: ReadonlySet<string> = new Set([
   "compose.logs_live",
   "compose.stats",
   "cf-app.logs",
-]);
+);
 
 /** What the first deploy of an app may still do once it is live: the reads of its last steps, for a short time. */
 const LIVE_STEPS = [
