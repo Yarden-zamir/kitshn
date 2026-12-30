@@ -5,13 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { viewMemberId } from "@kitshn/core/client";
-import { demoRoomsSource } from "../rooms/demo.ts";
+import { DEMO_SCREEN, demoRoomsSource } from "../rooms/demo.ts";
 
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   window.history.replaceState(null, "", "/");
-  localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: "list", knowsViews: true }));
+  localStorage.setItem(
+    UI_PREFS_KEY,
+    JSON.stringify({ roomsViews: { [DEMO_SCREEN]: "list" }, knowsViews: true }),
+  );
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -34,7 +37,7 @@ const picked = () =>
 
 describe("the hint of the switch", () => {
   const phone = async () => {
-    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: "list" }));
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsViews: { [DEMO_SCREEN]: "list" } }));
     vi.spyOn(window.screen, "width", "get").mockReturnValue(390);
     vi.spyOn(window, "matchMedia").mockImplementation(
       (query) =>

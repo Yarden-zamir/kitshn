@@ -24,6 +24,7 @@ import {
   type PlaceLive,
   type Room,
   type RoomId,
+  type ScreenSettings,
   type SiteReleaseState,
   type Wire,
 } from "@kitshn/core/client";
@@ -36,6 +37,14 @@ export interface SiteReleaseStatus {
   readonly page?: boolean;
   /** The live version kept the confirmed address of the one before. */
   readonly known?: boolean;
+}
+
+export interface ScreenInfo extends ScreenSettings {
+  readonly id: CardId;
+  /** null: the viewer does not see its card. */
+  readonly name: string | null;
+  /** The viewer places its tiles for everybody. Else what they move stays in their own tab. */
+  readonly arranges: boolean;
 }
 
 export interface KernelState {
@@ -53,8 +62,8 @@ export interface KernelState {
   readonly memberEdges: readonly { readonly setId: MemberId; readonly memberId: MemberId }[];
   readonly wires: readonly Wire[];
   readonly uiLayout: Readonly<Record<string, unknown>>;
-  /** The Screens, the first one first, and the key of their tiles in `uiLayout`. */
-  readonly screens?: readonly { readonly id: CardId; readonly tiles: string; readonly arranges: boolean }[];
+  /** The Screens that this viewer can show, the one that a device starts with first. */
+  readonly screens?: readonly ScreenInfo[];
   /** What each view may do here, by its Member. */
   readonly views?: Readonly<Record<string, ViewSays>>;
   /** `lockdown` also closes public cards behind Access (K-1504). */

@@ -13,8 +13,10 @@ export const LIVE_PREVIEW_ZOOM_OPTIONS = [0, 0.65, 0.85, 1] as const;
 export type LivePreviewZoom = (typeof LIVE_PREVIEW_ZOOM_OPTIONS)[number];
 
 export interface UiPrefs extends ViewSettings {
-  /** The view of the Rooms: `map`, `list` or the ID of a card that brings one. null: the List on a phone, else the Map. */
-  readonly roomsView: string | null;
+  /** The Screen that somebody chose on this device. null: the one that every device starts with. */
+  readonly screen: string | null;
+  /** The view that somebody chose for a Screen: `map`, `list` or a card that brings one. None: the first one of the Screen. */
+  readonly roomsViews: Readonly<Record<string, string>>;
   /** Somebody closed the hint of the switch, or used it. */
   readonly knowsViews: boolean;
   /** Card tiles show the favicon of their site in place of the type icon. */
@@ -38,7 +40,8 @@ export interface UiPrefs extends ViewSettings {
 
 export const UI_PREFS_KEY = "kitshn.ui.prefs";
 export const DEFAULT_UI_PREFS: UiPrefs = {
-  roomsView: null,
+  screen: null,
+  roomsViews: {},
   knowsViews: false,
   favicons: true,
   livePreviews: true,
@@ -74,7 +77,14 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   }
   if (!isRecord(value)) return DEFAULT_UI_PREFS;
   return {
-    roomsView: typeof value.roomsView === "string" ? value.roomsView : null,
+    screen: typeof value.screen === "string" ? value.screen : null,
+    roomsViews: isRecord(value.roomsViews)
+      ? Object.fromEntries(
+          Object.entries(value.roomsViews).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        )
+      : {},
     knowsViews: flag(value.knowsViews, DEFAULT_UI_PREFS.knowsViews),
     favicons: flag(value.favicons, DEFAULT_UI_PREFS.favicons),
     livePreviews: flag(value.livePreviews, DEFAULT_UI_PREFS.livePreviews),

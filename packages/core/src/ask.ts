@@ -200,6 +200,8 @@ export interface PageQuestion {
   readonly change: string;
   /** Through which view they do it. null: one of their own shares asks them. */
   readonly view: { readonly id: MemberId; readonly name: string } | null;
+  /** Who does it from outside, such as an agent, on the page that its call reached (`access/screen-calls`). */
+  readonly caller?: { readonly id: MemberId; readonly name: string };
   readonly op: string;
   /** The call in the words of its contract, for one that says nothing more. */
   readonly text: string;

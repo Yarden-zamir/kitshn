@@ -30,6 +30,7 @@ import {
   takesSignedIn,
   type Asks,
   AT_PAGE,
+  screenOf,
   askedMember,
 } from "@kitshn/core/client";
 import { Address } from "../primitives/Address.tsx";
@@ -456,6 +457,18 @@ export interface WireEditorProps {
   readonly onNewMember?: ((share: NewShare) => void) | undefined;
 }
 
+/** Whether this Member would open things in front of a person: an agent, a device or a machine on a Screen. */
+const asksOnScreen = (graph: Graph, target: Target, id: MemberId): boolean => {
+  const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
+  const member = graph.members.get(id);
+  return (
+    card !== undefined &&
+    screenOf(card) !== null &&
+    member?.kind === "leaf" &&
+    !["person", "everyone", "view"].includes(member.verifier)
+  );
+};
+
 export function WireEditor(props: WireEditorProps) {
   const { graph, target, wire, now } = props;
   const [selected, setWho] = useState<MemberId | null>(wire?.who ?? null);
@@ -483,6 +496,19 @@ export function WireEditor(props: WireEditorProps) {
   const [rows, setRows] = useState<readonly WireRequirement[]>(() =>
     source ? normalizeWireRequirements(source) : [],
   );
+  /**
+   * Somebody shares a Screen with an agent, so the question on the page is the proposal. It stands in the same field where
+   * anybody sees and changes it, and never takes the place of what they chose there.
+   */
+  const proposal = asks === AT_PAGE || (rows.length === 1 && rows[0]!.kind === "page");
+  const [proposed, setProposed] = useState(false);
+  const propose = (wanted: boolean) => {
+    const untouched = proposed ? proposal : asks === null && rows.length === 0;
+    if (!untouched || wanted === proposed) return;
+    setProposed(wanted);
+    setAsks(wanted ? AT_PAGE : null);
+    setRows(wanted ? [{ kind: "page" }] : []);
+  };
   const draft = [selected, personId, guest, level, expiry, deadline, ops, asks, needsPasskey, rows];
   useDraftHold(draft, props.sent ? draft : undefined);
   const stale =
@@ -722,6 +748,7 @@ export function WireEditor(props: WireEditorProps) {
                 setPersonId("");
                 setGuest(null);
                 setWho(id);
+                propose(asksOnScreen(graph, target, id));
               }}
               label={props.invite && props.onShare ? "Name or email address" : "Find a Member"}
               icon={props.memberIcon}

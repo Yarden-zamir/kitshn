@@ -1,7 +1,7 @@
 // The map arrangement of this tab: it follows the server layout, keeps local edits, and saves them a moment after
 // the last change (a drag sends one change per pointer move).
 import { tilesPatch, type MemberId, type ViewTilesPatch } from "@kitshn/core/client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { useHold } from "../lib/reload.ts";
 import { SaidNo } from "../lib/page-questions.ts";
@@ -23,6 +23,8 @@ interface Edit {
 }
 
 interface Synced {
+  /** The Screen that these tiles belong to. */
+  readonly screen: string | null;
   /** The server layout of the last snapshot that this tab saw. */
   readonly server: Layout | null;
   /** The JSON of the last layout that this tab and the server agreed on: adopted or sent. */
@@ -43,6 +45,7 @@ interface Synced {
 }
 
 const INITIAL: Synced = {
+  screen: null,
   server: null,
   agreed: null,
   outbox: [],
@@ -53,6 +56,9 @@ const INITIAL: Synced = {
   dirty: false,
   by: undefined,
 };
+
+const whyUnsaved = (error: unknown) =>
+  error instanceof SaidNo ? error.message : `Could not save the map layout: ${String(error)}`;
 
 /** A local edit or save is under way, so a server layout from this time is older than what the tab shows. */
 const busy = (synced: Synced, saves: boolean) =>
@@ -87,19 +93,34 @@ function follow(synced: Synced, server: Layout | null, saves: boolean): Synced {
  * that this tab adopted or sent and no local edit or save is under way (`follow`), so the echo of its own save
  * (`layout.changed`) and the reload after an op never undo a drag. A save that never echoes (another tab saved after
  * it, or the socket reconnected past it) holds the server layout back for `ECHO_GRACE_MS` at most.
+ * Another `screen` starts anew with its own tiles, and an edit of the one before goes to that one.
  * `save: null`: the viewer may not place the tiles of this Screen (`screen.arrange`), so local edits stay in this tab.
  */
 export function useSyncedLayout(
   server: Layout | null,
   save: ((tiles: ViewTilesPatch, by: MemberId | undefined) => Promise<void>) | null,
   onError: (message: string) => void,
+  screen: string | null = null,
 ) {
-  const [synced, setSynced] = useState<Synced>(INITIAL);
+  const [synced, setSynced] = useState<Synced>({ ...INITIAL, screen });
   const saves = save !== null;
   // A drag that the server does not have yet.
   useHold(saves && busy(synced, saves));
 
-  if (server !== synced.server) setSynced(follow(synced, server, saves));
+  if (screen !== synced.screen) setSynced(follow({ ...INITIAL, screen }, server, saves));
+  else if (server !== synced.server) setSynced(follow(synced, server, saves));
+
+  const last = useRef({ synced, save });
+  useEffect(
+    () => () => {
+      const { synced: left, save: saveLeft } = last.current;
+      const edit = left.dirty ? { layout: left.layout, by: left.by } : left.outbox.at(-1);
+      const patch = edit && tilesPatch(left.base, edit.layout);
+      if (patch && saveLeft) saveLeft(patch, edit.by).catch((error: unknown) => onError(whyUnsaved(error)));
+    },
+    [screen, onError],
+  );
+  useEffect(() => void (last.current = { synced, save }));
 
   // The save timer only accepts the layout that is still current; the effect below sends it.
   useEffect(() => {
@@ -135,6 +156,9 @@ export function useSyncedLayout(
       return;
     }
     const json = keyOf(layout);
+    /** An answer for the tiles of another Screen changes nothing here. */
+    const answered = (next: (current: Synced) => Synced) =>
+      setSynced((current) => (current.screen === synced.screen ? next(current) : current));
     setSynced((current) => ({
       ...current,
       outbox: current.outbox.slice(1),
@@ -145,15 +169,15 @@ export function useSyncedLayout(
     save(patch, by)
       .catch((error: unknown) => {
         // No echo comes for a failed save, and the next one has to send this part too.
-        setSynced((current) => ({
+        answered((current) => ({
           ...current,
           base: current.server ?? EMPTY_LAYOUT,
           awaiting: current.awaiting === json ? null : current.awaiting,
         }));
-        onError(error instanceof SaidNo ? error.message : `Could not save the map layout: ${String(error)}`);
+        onError(whyUnsaved(error));
       })
-      .finally(() => setSynced((current) => settle({ ...current, inFlight: current.inFlight - 1 }, true)));
-  }, [synced.outbox, synced.base, synced.inFlight, save, onError]);
+      .finally(() => answered((current) => settle({ ...current, inFlight: current.inFlight - 1 }, true)));
+  }, [synced.outbox, synced.base, synced.inFlight, synced.screen, save, onError]);
 
   // The last save answered but its echo did not come: stop waiting after a short grace.
   const waitsForEcho = synced.inFlight === 0 && synced.awaiting !== null;

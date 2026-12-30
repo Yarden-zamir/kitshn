@@ -83,9 +83,17 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
   };
 }
 
+export interface RoomsAs {
+  readonly views: readonly Pick<ViewEntry, "id" | "name">[];
+  /** null: nobody chose one here, so `automatic` is open. */
+  readonly chosen: string | null | undefined;
+  readonly automatic: Pick<ViewEntry, "name">;
+  readonly choose: (id: string | null) => void;
+}
+
 export interface SettingsPanelProps {
-  /** The views of the Rooms that the switch offers. */
-  readonly roomViews?: readonly Pick<ViewEntry, "id" | "name">[];
+  /** The views of the Screen that this device shows, with the one that somebody chose for it. */
+  readonly rooms?: RoomsAs;
   readonly demo?: boolean;
   readonly source: PanelsSource;
   /** Only an admin may sign everyone out and read the state of the installation. */
@@ -143,7 +151,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
           </div>
         )}
         <MapIdentitySettings />
-        <DisplaySection theme={theme} onTheme={onTheme} roomViews={props.roomViews ?? []} />
+        <DisplaySection theme={theme} onTheme={onTheme} rooms={props.rooms} />
         {(admin || props.owner) && <Installation {...props} onInfrastructure={() => setInfra(true)} />}
         <InstallSection />
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
@@ -224,9 +232,9 @@ const PREF_KEYS = Object.keys(DEFAULT_UI_PREFS) as readonly (keyof UiPrefs)[];
 function DisplaySection({
   theme,
   onTheme,
-  roomViews,
+  rooms,
 }: Pick<SettingsPanelProps, "theme" | "onTheme"> & {
-  readonly roomViews: NonNullable<SettingsPanelProps["roomViews"]>;
+  readonly rooms: RoomsAs | undefined;
 }) {
   const prefs = useUiPrefs();
   const change = (patch: Partial<UiPrefs>) => writeUiPrefs(patch);
@@ -235,19 +243,23 @@ function DisplaySection({
     <section className="ops-group" aria-label="Map and display">
       <h3>Map & display</h3>
       <p className="muted">These stay in this browser only.</p>
-      <div className="settings-row">
-        <span>Show the Rooms as</span>
-        <Segmented
-          label="Show the Rooms as"
-          options={[
-            { value: "", label: "Automatic" },
-            ...roomViews.map((view) => ({ value: view.id, label: view.name })),
-          ]}
-          value={roomViews.some(({ id }) => id === prefs.roomsView) ? prefs.roomsView! : ""}
-          onChange={(id) => change({ roomsView: id === "" ? null : id })}
-        />
-      </div>
-      <p className="muted">Automatic: the List on a phone, the Map on a computer.</p>
+      {rooms && (
+        <>
+          <div className="settings-row">
+            <span>Show the Rooms as</span>
+            <Segmented
+              label="Show the Rooms as"
+              options={[
+                { value: "", label: "Automatic" },
+                ...rooms.views.map((view) => ({ value: view.id, label: view.name })),
+              ]}
+              value={rooms.views.find(({ id }) => id === rooms.chosen)?.id ?? ""}
+              onChange={(id) => rooms.choose(id === "" ? null : id)}
+            />
+          </div>
+          <p className="muted">Automatic: the {rooms.automatic.name} on this device.</p>
+        </>
+      )}
       <Switch
         label="Show favicons for automatic icons"
         checked={prefs.favicons}
