@@ -213,10 +213,11 @@ function policyOf(graph: Graph) {
   const kept = requirementsOf.get(graph);
   const rows = new Map<WireId, WireRequirement[]>();
   for (const wire of graph.wires.values())
-    rows.set(wire.id, [...(kept?.requirements.get(wire.id) ?? normalizeWireRequirements(wire))]);
+    rows.set(wire.id, [...(kept?.get(wire.id) ?? normalizeWireRequirements(wire))]);
   const methods = [{ id: "access-passkey", assurance: "access-session", boundsConfirmed: true }] as const;
   const made = policyOn(graph, rows, {
-    defaultAgeMs: kept?.defaultAgeMs ?? INITIAL_VERIFICATION_AGE_MS,
+    // Whoever made the graph left out each share whose passkey counts for less than the installation says.
+    defaultAgeMs: INITIAL_VERIFICATION_AGE_MS,
     methods: () => methods,
     views: true,
   });
@@ -339,17 +340,13 @@ export type WireGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "
 export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">;
 
 type Requirements = ReadonlyMap<string, readonly WireRequirement[]>;
-const requirementsOf = new WeakMap<Graph, { requirements: Requirements; defaultAgeMs: number }>();
+const requirementsOf = new WeakMap<Graph, Requirements>();
 /**
  * `needsPasskey` cannot say which passkey a Wire takes, nor for how long it counts. Whoever loads a graph with such Wires
  * keeps all of their requirements here, by Wire id, so `holdsGrant` compares those.
  */
-export const keepRequirements = (
-  graph: Graph,
-  requirements: Requirements,
-  defaultAgeMs = INITIAL_VERIFICATION_AGE_MS,
-) => {
-  requirementsOf.set(graph, { requirements, defaultAgeMs });
+export const keepRequirements = (graph: Graph, requirements: Requirements) => {
+  requirementsOf.set(graph, requirements);
   policies.delete(graph);
 };
 
