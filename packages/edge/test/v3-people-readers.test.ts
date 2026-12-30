@@ -162,7 +162,7 @@ describe("who gets power", () => {
     addMemberEdge(f.sql, "owners", "sam");
     f.grant("kitshn", "sam", { ops: ["change.undo"] });
     f.changed();
-    const gone = await f.op("jo", "member.set", ownersPlus());
+    const gone = await f.op("jo", "member.set", { kind: "set", memberId: "owners", remove: ["sam"] });
     await byAnOwner(f, "change.undo", { changeId: gone.data.changeId });
   });
   scenario("two harmless requests: an empty right, then the people", async (f) => {
