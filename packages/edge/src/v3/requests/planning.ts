@@ -30,6 +30,7 @@ import {
   type VerificationSettings,
   type WireId,
   type Requirement as PolicyRequirement,
+  type RequestRow,
   type WireRequirement,
 } from "@kitshn/core";
 import { digest } from "../identity/session.ts";
@@ -130,6 +131,7 @@ const whoReads = ({ rows }: Decision, caller: MemberId) =>
 /** What the policy decided, as a reason for the person who asked. */
 export const decisionReasons = {
   missing: "no-access",
+  "no-page": "no-page",
   "grant-above-caller": "more-than-you-hold",
   infeasible: "approvals-missing",
   "search-limit": "too-many-shares",
@@ -357,7 +359,7 @@ export function index(source: Source, trustVersion: string) {
       return { refused: "infeasible" as const };
     const paths = decision.selected.map((path) => path.wireId);
     // A share can take an older passkey than the one that opens the call, and then the request asks for a new one.
-    const asked = (row: WireRequirement): WireRequirement =>
+    const asked = (row: RequestRow): RequestRow =>
       operation.alone &&
       row.kind === "verification" &&
       (row.maxAgeMs ?? settings.defaultAgeMs) > ACCESS_WINDOW_MS
@@ -436,7 +438,7 @@ export function index(source: Source, trustVersion: string) {
       ...(operation.approversProve ? [operation.approversProve] : []),
       ...(operation.provers ? [operation.provers] : []),
     ]);
-    function label(row: WireRequirement) {
+    function label(row: RequestRow) {
       // Whoever asks may not know who the owners are. It stands in sentences, such as "Waiting for an owner".
       if (row.kind === "approval" && instead && !instead.needs && row.memberId === instead.who)
         return "an owner";
@@ -511,7 +513,8 @@ export function index(source: Source, trustVersion: string) {
     const rule = instead ? asIf("", { caller, instead, needs: requirements }, now) : policy;
     if (!rule) return null;
     const decision = probed(caller, requirements, now, gains, gives, rule, cannotVerify, approversProve);
-    if (decision.verdict === "refuse") return decision.reason === "missing" ? null : [];
+    if (decision.verdict === "refuse")
+      return decision.reason === "missing" || decision.reason === "no-page" ? null : [];
     return whoReads(decision, caller);
   }
   /** Whether the caller has to verify for it too. Only a login of a person can. */

@@ -18,7 +18,7 @@ import {
 import { isSharing } from "./operation-references.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { reviewGraph } from "./graph.ts";
+import { combinedRequirements, reviewGraph } from "./graph.ts";
 import { identitySwitchedOn } from "./identity-switch.ts";
 import { isEnrollment, type Share } from "./share.ts";
 
@@ -65,6 +65,10 @@ export function limitedShare(
     if (!grants.some((grant) => coversScope(grant, need.level, need.op))) return null;
     for (const { source } of grants) held.add(source.wireId);
   }
+  // A second approver changes nothing about it: without a page, one of the two can never say yes.
+  const asksPage = (id: string) =>
+    combinedRequirements(review, id)?.some((row) => row.kind === "page") === true;
+  if ([...held].every(asksPage)) return refusalSentence({ reason: "no-page" });
   if (!identitySwitchedOn(sql)) return refusalSentence({ reason: "share-is-off" });
   if (share) return shareLimit(sql, caller, share, [...held] as WireId[], now);
   // A deploy asks by itself, so this share is not why it was refused.

@@ -1,4 +1,5 @@
 import {
+  sentAsks,
   findTargets,
   LEVELS,
   OP_PATTERN,
@@ -282,7 +283,7 @@ export function resolveAccess(
       who,
       level: level ?? before.level,
       ops: ops === undefined ? before.ops : ops,
-      asks: approver === undefined ? before.asks : approver === null ? null : member(approver),
+      asks: approver === undefined ? sentAsks(before.asks) : approver === null ? null : member(approver),
       needsPasskey: needsPasskey ?? before.needsPasskey,
       endsAt: endsAt === undefined ? before.endsAt : endsAt,
     },

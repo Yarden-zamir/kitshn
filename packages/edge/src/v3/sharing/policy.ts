@@ -17,6 +17,7 @@ import {
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   isStandardVerifier,
+  isView,
   isGuest,
   isSelfReportedSet,
   newStarts,
@@ -139,9 +140,14 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
   const leaves = eligible(w.who, "cannot-hold");
   const approvals: Approval[] = [];
   const { settings } = next.source;
+  const view = isView(graph.members.get(w.who));
+  // `evaluateViewRule` reads the ordinary graph, which leaves out what it cannot check.
+  allow(!view || ordinaryConditions(w, settings.defaultAgeMs) !== null, { reason: "view-takes-less" });
   for (const row of conditions) {
     switch (row.kind) {
       case "verification":
+        // Whoever uses the view verifies, and nobody knows yet who that is.
+        if (view) break;
         allow(leaves.length, { reason: "not-a-person", who: w.who });
         for (const who of leaves) {
           const leaf = graph.members.get(who);
@@ -172,6 +178,10 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
           who: row.memberId,
         });
         approvals.push(row);
+        break;
+      case "page":
+        // Nothing runs on a page with a view yet, so nobody could ever say yes.
+        allow(false, { reason: "page-not-yet" });
         break;
       case "signed-check":
         allow(
@@ -245,6 +255,7 @@ function routes(
 /** Why a share opens no website, port or Site: those check a login, and never a requirement like this. */
 const NO_ADDRESS = {
   approval: "a website cannot wait for approvals",
+  page: "a website cannot ask on a page of kitshn",
   "signed-check": "a website cannot read a signed check",
   "access-excluded": "a website knows no other passkey than the one at Cloudflare",
   freshness: "a website cannot ask for a passkey more than once a day",
