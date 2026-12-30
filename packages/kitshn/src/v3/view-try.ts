@@ -187,7 +187,6 @@ export const SAMPLE_STATE: ViewState = {
   tiles: { version: 1, rooms: {}, slots: {}, windows: {}, display: {} },
   selected: [],
   openCard: null,
-  spotlight: null,
   linked: false,
   searchText: null,
   found: null,

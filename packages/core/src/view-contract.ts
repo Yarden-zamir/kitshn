@@ -16,8 +16,10 @@
 //   it as text, never as HTML, and keep its direction to itself (`dir="auto"` or `<bdi>`).
 // - A request is never the consent of a person. A view can send one with nobody there. Where a change needs a yes, the
 //   frame asks the person itself, in the page of kitshn.
-// - Unknown is normal. The frame adds fields and requests later. A view ignores a field that it does not know, and the
-//   frame answers "unknown" to a request that it does not know.
+// - Unknown is normal. The frame adds fields, values and requests later. A view ignores a field that it does not know, shows
+//   nothing for a value that it does not know, and hears "unknown" for a request that the frame does not know.
+// - This is a promise. Within one version of the contract, no field, value or request that is here goes away or means
+//   something else. `settings` and a part of `facts` stand outside of it, because they show how kitshn works inside.
 import type { AskId, CardId, Level, MemberId, RoomId } from "./model.ts";
 import type { ViewAsk, ViewName, ViewRequest } from "./view-asks.ts";
 import type { ViewFacts, ViewLens, ViewTiles } from "./view-facts.ts";
@@ -153,7 +155,7 @@ export interface ViewState {
   readonly rooms: readonly ViewRoom[];
   /** The cards by name within their Room. A card whose Room is missing here does not exist for this viewer. */
   readonly cards: readonly ViewCard[];
-  /** The same Rooms and cards with all their fields, and the Members and Wires around them. */
+  /** What is behind the Rooms and cards. Only a part of it stays the same with the next version (`ViewFacts`). */
   readonly facts: ViewFacts;
   /** Where everything stands on this Screen. */
   readonly tiles: ViewTiles;
@@ -162,8 +164,6 @@ export interface ViewState {
   readonly selected: readonly CardId[];
   /** The card whose panel is open beside the view. */
   readonly openCard: CardId | null;
-  /** The one card that a panel points at, such as the target of an entry of the History. It wins over the search. */
-  readonly spotlight: CardId | null;
   /** A link opened the page on one card. The view shows that card with nothing over it, and starts no page of its own. */
   readonly linked: boolean;
   /** What stands in the search field. It is apart from `found`, because a person can type a name that a view may not know. */
@@ -220,6 +220,7 @@ export interface ViewState {
     /** How much of the view a panel covers now, in pixels from its right and its bottom edge. */
     readonly covered: { readonly right: number; readonly bottom: number };
   };
+  /** No part of the promise: these are the settings of the Map, and they come and go with it. */
   readonly settings: ViewSettings;
 }
 

@@ -8,7 +8,13 @@ import type { OpenLook } from "./look.ts";
 import type { PauseMode } from "./compile.ts";
 import type { AskId, Card, CardId, Graph, MemberId, Room, RoomId, Target } from "./model.ts";
 
-/** Every ID in a record here is user data (`constructor` is one), so read a record with `Object.hasOwn`. */
+/**
+ * `graph`, `moreWires`, `viewer`, `complete`, `now`, `machines`, `activity` and `pages` are part of the promise of the contract.
+ * The capabilities of a card in `graph` and everything else here follow how kitshn works inside, so the next version can change
+ * them. What a view needs of those stands in `ViewCard` in words: `health`, `wrong`, `advice`, `running` and `pending`.
+ *
+ * Every ID in a record here is user data (`constructor` is one), so read a record with `Object.hasOwn`.
+ */
 export interface ViewFacts {
   /** The Rooms, cards, Members and Wires, as `buildGraph` makes them. */
   readonly graph: Graph;

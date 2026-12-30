@@ -500,8 +500,7 @@ export function ViewFrame({
   const [previewsOver, setPreviewsOver] = useState<Element | null>(null);
   const isCard = (cardId: CardId | null | undefined) =>
     cardId != null && graph.cards.has(cardId) ? cardId : null;
-  const spotlight = isCard(facts.spotlight);
-  const pointed = spotlight ?? isCard(facts.linkedId);
+  const pointed = isCard(facts.linkedId);
   const searchText = facts.search.trim() === "" ? null : facts.search.trim();
   const found = useMemo(
     () => (searchText === null ? null : searchOf(graph, searchText)),
@@ -1185,7 +1184,6 @@ export function ViewFrame({
     tiles: layout,
     selected,
     openCard: facts.openCard ?? null,
-    spotlight,
     linked: isLinked,
     searchText,
     found,
