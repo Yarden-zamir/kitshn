@@ -760,7 +760,7 @@ it("skips answered, ineligible and incomplete rows", () => {
   expect(approve()).toBeNull();
 });
 
-it("discards changed effects or proof attempts before sending", async () => {
+it("shows the new version after kitshn refused an answer for the one that was read", async () => {
   const { source } = fixture();
   render(<RequestInbox source={source} opened="one" />);
   await enabled("Approve once");
@@ -768,17 +768,24 @@ it("discards changed effects or proof attempts before sending", async () => {
     { ...request, effects: ["Delete the site"] },
     { ...request, rows: [{ ...approval, nonce: "next" }] },
   ]) {
+    source.respond.mockRejectedValueOnce(new Refusal("Something changed.", "request-changed"));
     source.load.mockResolvedValueOnce({ ...account, requests: [changed] });
+    source.load.mockClear();
     await act(async () => {
       click("Approve once");
     });
+    // Nothing is read before the answer, and once after it.
+    expect(source.load).toHaveBeenCalledOnce();
+    expect(source.respond.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      source.load.mock.invocationCallOrder[0]!,
+    );
     expect(screen.getByText(/request changed/i)).toBeTruthy();
     expect(approve()).toBeNull();
     await enabled("Look again");
     click("Look again");
     await enabled("Approve once");
   }
-  expect(source.respond).not.toHaveBeenCalled();
+  expect(source.respond).toHaveBeenCalledTimes(2);
 });
 
 it("rejects wrong accounts and origins, then reconnects to the pinned account", async () => {
@@ -803,16 +810,17 @@ it("refuses an untrusted connection before loading", () => {
   expect(source.load).not.toHaveBeenCalled();
 });
 
-it("drops a delayed preflight after dismissal on another device", async () => {
+it("shows that a request is over after another device answered it first", async () => {
   const { source, refresh } = fixture();
   render(<RequestInbox source={source} opened="one" />);
   await enabled("Approve once");
-  const pending = Promise.withResolvers<Awaited<ReturnType<RequestSource["load"]>>>();
-  source.load.mockReturnValueOnce(pending.promise).mockResolvedValue({ ...account, requests: [] });
+  const pending = Promise.withResolvers<void>();
+  source.respond.mockReturnValueOnce(pending.promise);
+  source.load.mockResolvedValue({ ...account, requests: [] });
   click("Approve once");
   await refresh();
-  await act(async () => pending.resolve({ ...account, requests: [request] }));
-  expect(source.respond).not.toHaveBeenCalled();
+  await act(async () => pending.reject(new Refusal("Somebody answered it.", "request-closed")));
+  expect(source.respond).toHaveBeenCalledOnce();
   expect(approve()).toBeNull();
   expect(screen.getByText(/This request is over/)).toBeTruthy();
 });

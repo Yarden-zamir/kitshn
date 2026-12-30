@@ -160,6 +160,10 @@ describe("card tile site display", () => {
     expect(src()).toBe("/api/cards/config/icon?v=image%3Afirst");
     fireEvent.error(view.container.querySelector("img")!);
     expect(view.container.querySelector(".icon")).toBeTruthy();
+    expect(src()).toBeUndefined();
+    // A short outage broke it: it loads again once the network is back.
+    fireEvent(window, new Event("online"));
+    expect(src()).toBe("/api/cards/config/icon?v=image%3Afirst");
     view.rerender(<CardMark card={{ ...card, icon: "image:second" }} />);
     expect(src()).toBe("/api/cards/config/icon?v=image%3Asecond");
     view.rerender(mark("emoji:🌱"));

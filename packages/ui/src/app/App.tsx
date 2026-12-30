@@ -221,7 +221,7 @@ import { PageQuestions } from "../ask/PageQuestions.tsx";
 import { OpenPrompt } from "../primitives/OpenPrompt.tsx";
 import { ChangedOver } from "./ChangedOver.tsx";
 import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
-import { whenVisible, type VisibleWork } from "../lib/visible.ts";
+import { whenVisible, type VisibleWork, onComeBack } from "../lib/visible.ts";
 
 /** The drop dialog loads with the rest of the drop code, on the first drop that needs a choice. */
 const DropDialog = lazy(() =>
@@ -629,6 +629,13 @@ export function App({
     if (announce !== null) setToastId(announce);
   };
   const readDue = useRef(() => {});
+  // A read of a website that failed goes again once somebody is back, or the live connection is.
+  const { live } = store;
+  useEffect(() => {
+    const again = () => source.siteMeta.retry?.();
+    if (live === "open") again();
+    return onComeBack(again);
+  }, [source, live]);
   // The reads that live events ask for: a hidden tab collects them and reads once when it is visible.
   const reads = useRef<VisibleWork | null>(null);
   useEffect(() => {
@@ -661,26 +668,22 @@ export function App({
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
-  // Somebody without `screen.arrange` places the tiles in this tab only.
   const { screen } = store.snapshot ?? {};
-  const saveTo = screen?.arranges === true ? screen.id : null;
   /** The map of the last render: a place of what is gone since stays here, because kitshn takes no change of it. */
   const seenNow = useRef<GraphInput | null>(null);
   useInsertionEffect(() => {
     seenNow.current = store.snapshot?.graph ?? null;
   });
-  const saveTiles =
-    saveTo === null
-      ? null
-      : async (tiles: ViewTilesPatch, view: MemberId | undefined) => {
-          const seen = seenNow.current;
-          const here = new Set<string>([
-            ...(seen?.rooms ?? []).map(({ id }) => `room:${id}`),
-            ...(seen?.cards ?? []).map(({ id }) => `card:${id}`),
-          ]);
-          const known = patchOf(tiles, (target) => here.has(targetKey(target)));
-          if (known !== null) await source.saveTiles(known, saveTo, view);
-        };
+  const saveTiles = async (tiles: ViewTilesPatch, view: MemberId | undefined) => {
+    if (!screen) throw new Error("This kitshn has no Screen that could keep them. Make a new Screen first.");
+    const seen = seenNow.current;
+    const here = new Set<string>([
+      ...(seen?.rooms ?? []).map(({ id }) => `room:${id}`),
+      ...(seen?.cards ?? []).map(({ id }) => `card:${id}`),
+    ]);
+    const known = patchOf(tiles, (target) => here.has(targetKey(target)));
+    if (known !== null) await source.saveTiles(known, screen.id, view);
+  };
   const [layout, setLayout] = useSyncedLayout(
     store.snapshot?.layout ?? null,
     saveTiles,
@@ -3085,13 +3088,7 @@ function CardPanel({
           highlight={null}
           nav={nav}
         />
-        <CardDisplaySettings
-          graph={graph}
-          card={card}
-          layout={layout}
-          onLayout={onLayout}
-          saves={snapshot.screen?.arranges === true}
-        />
+        <CardDisplaySettings graph={graph} card={card} layout={layout} onLayout={onLayout} />
         <CardOps
           key={linkedJob ?? ""}
           linked={linkedJob}

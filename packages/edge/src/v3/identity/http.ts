@@ -270,6 +270,8 @@ async function answer(
   const { requests, sessions: s } = runtime;
   wellFormed(requests);
   const response = decoded(() => decodeResponse(body.response));
+  // The page names who pressed, because another tab can have signed in as somebody else since.
+  allow(body.viewer === undefined || body.viewer === actor.member, { reason: "another-account" });
   const actions = requests.actions(actor);
   if (old && response.action === "approve" && requestCommand(s.sql, response.requestId).command) {
     // Whoever may not approve it hears the same as for any other request.

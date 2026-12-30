@@ -35,6 +35,7 @@ import {
   siteLogins,
 } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
+import type { OwnFiles } from "./site-meta.ts";
 import { hasLibrary, isLibraryId, objectKey, singleFileKey } from "./library.ts";
 import { ACCESS_HOST, HAS_AUDIENCE } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -377,30 +378,10 @@ function howFor(sql: SqlStorage, card: Card, hostname: string, { login, now }: C
     : null;
 }
 
-function hostContent(
-  sql: SqlStorage,
-  hostname: string,
-  viewer: ContentViewer,
-  recheckAudience = false,
-): HostAnswer {
-  const card = cardOfHost(sql, hostname);
-  if (card === null) return NONE;
-  if ("broken" in card) return { kind: "broken", reason: card.broken };
-  if (recheckAudience && viewer.login && !currentAudience(sql, card, hostname, viewer.login))
-    viewer = { ...viewer, login: null };
-  const signedIn = viewer.login?.passkey === true;
-  viewer = observedViewer(sql, card, hostname, viewer);
-  const access = readable(sql, card.id, viewer);
-  if (access === false) {
-    if (pauseModeOf(sql) !== "off") return { kind: "private", closed: true };
-    const opens = passkeyLoginOpens(sql, card, viewer);
-    if (signedIn && opens) return { kind: "private", unprovenLogin: true };
-    const moves = !opens && leftVersion(sql, card) !== null && passkeyReads(sql, card, viewer);
-    return { kind: "private", passkeyLogin: opens, ...(moves ? { moves } : {}) };
-  }
+/** Where R2 keeps the live files of a Site or file of the edge, or null while none arrived. It asks for no right. */
+function sourceOf(sql: SqlStorage, card: Card): HostSource | { readonly broken: string } | null {
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
-  if (data === null)
-    return { kind: "broken", reason: `the card ${card.id} has a workload that is no file data` };
+  if (data === null) return { broken: `the card ${card.id} has a workload that is no file data` };
   const head =
     data.file === undefined
       ? sql
@@ -422,11 +403,10 @@ function hostContent(
           .toArray()[0]
       : undefined;
   const revision = head?.revision || null;
-  if (isEmptySite(sql, card.id))
-    return { kind: "empty", public: access !== "private", how: howFor(sql, card, hostname, viewer) };
+  if (isEmptySite(sql, card.id)) return null;
   const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
   const view = viewOf(card);
-  const source = head?.only
+  return head?.only
     ? { key: prefix + head.only, fileName: head.only, ...view }
     : data.file === undefined
       ? {
@@ -447,6 +427,33 @@ function hostContent(
             : {}),
         }
       : { key: singleFileKey(sql, card.id, data.file), fileName: data.file, ...view };
+}
+
+function hostContent(
+  sql: SqlStorage,
+  hostname: string,
+  viewer: ContentViewer,
+  recheckAudience = false,
+): HostAnswer {
+  const card = cardOfHost(sql, hostname);
+  if (card === null) return NONE;
+  if ("broken" in card) return { kind: "broken", reason: card.broken };
+  if (recheckAudience && viewer.login && !currentAudience(sql, card, hostname, viewer.login))
+    viewer = { ...viewer, login: null };
+  const signedIn = viewer.login?.passkey === true;
+  viewer = observedViewer(sql, card, hostname, viewer);
+  const access = readable(sql, card.id, viewer);
+  if (access === false) {
+    if (pauseModeOf(sql) !== "off") return { kind: "private", closed: true };
+    const opens = passkeyLoginOpens(sql, card, viewer);
+    if (signedIn && opens) return { kind: "private", unprovenLogin: true };
+    const moves = !opens && leftVersion(sql, card) !== null && passkeyReads(sql, card, viewer);
+    return { kind: "private", passkeyLogin: opens, ...(moves ? { moves } : {}) };
+  }
+  const source = sourceOf(sql, card);
+  if (source === null)
+    return { kind: "empty", public: access !== "private", how: howFor(sql, card, hostname, viewer) };
+  if ("broken" in source) return { kind: "broken", reason: source.broken };
   return {
     kind: "objects",
     source,
@@ -566,28 +573,55 @@ function libraryContent(
     viewer = { ...viewer, login: { ...login, passkey: false } };
   const access = readable(sql, row.id, viewer);
   if (access === false) return { kind: "private", ...(pauseModeOf(sql) === "off" ? {} : { closed: true }) };
-  // An imported page keeps its address after its first version on the release path.
+  const { key, released } = libraryObject(sql, row);
+  return {
+    kind: "objects",
+    keys: [key],
+    contentType: released ? null : kind === "page" ? "text/html; charset=utf-8" : row.content_type,
+    fileName: kind === "file" ? row.file_name : null,
+    public: typeof access === "number",
+  };
+}
+
+/** The object of an imported page or file. It keeps its address after its first version on the release path. */
+function libraryObject(sql: SqlStorage, row: LibraryRow) {
   const [live] = sql
     .exec<{ revision: string; only: string | null }>(
       "SELECT revision, json_extract(plan,'$.only') AS only FROM site_releases WHERE card_id=? AND current=1",
       row.id,
     )
     .toArray();
-  if (live?.only)
-    return {
-      kind: "objects",
-      keys: [revisionPrefix(row.id, live.revision) + live.only],
-      contentType: null,
-      fileName: kind === "file" ? row.file_name : null,
-      public: typeof access === "number",
-    };
-  const key = objectKey({ id: row.id, kind, fileName: row.file_name, slot: row.current_slot === 1 ? 1 : 0 });
+  if (live?.only) return { key: revisionPrefix(row.id, live.revision) + live.only, released: true };
+  const slot = row.current_slot === 1 ? 1 : 0;
+  const kind = row.kind === "page" ? "page" : "file";
+  return { key: objectKey({ id: row.id, kind, fileName: row.file_name, slot }), released: false };
+}
+
+/**
+ * The files of a card that this kitshn hosts itself, or null. For its icon only, and only once the caller may see the card:
+ * nothing here asks who may read the page.
+ */
+export function ownFiles(sql: SqlStorage, card: Card, pathname: string): OwnFiles | null {
+  const none = () => [];
+  if (hasLibrary(sql)) {
+    const [row] = sql
+      .exec<LibraryRow>(
+        "SELECT id, kind, file_name, content_type, current_slot FROM library WHERE id = ?",
+        card.id,
+      )
+      .toArray();
+    if (row) return { page: [libraryObject(sql, row).key], at: none };
+  }
+  const driver = workloadDriver(card);
+  if (driver !== "site") return null;
+  if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID) return null;
+  const source = sourceOf(sql, card);
+  if (source === null || "broken" in source) return null;
+  if ("key" in source) return { page: [source.key], at: none };
+  const { prefix, fallbackKey } = source;
   return {
-    kind: "objects",
-    keys: [key],
-    contentType: kind === "page" ? "text/html; charset=utf-8" : row.content_type,
-    fileName: kind === "file" ? row.file_name : null,
-    public: typeof access === "number",
+    page: [...siteKeys(prefix, pathname), ...(fallbackKey ? [fallbackKey] : [])],
+    at: (path) => siteKeys(prefix, path),
   };
 }
 

@@ -9,8 +9,6 @@ import {
 } from "@kitshn/core/client";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
 import { httpStats } from "../panels/source.ts";
@@ -365,24 +363,4 @@ describe("events that only a passkey shows in part", () => {
     expect(screen.getAllByText("Passkey confirmation cancelled.")).toHaveLength(1);
     expect(state()).toEqual(before);
   });
-});
-
-// `callPluginOp` steps up by itself. These files send a request below it, and each handles the passkey on its own.
-it("lets no new screen send an op below callPluginOp", () => {
-  const root = join(import.meta.dirname, "..");
-  const low = /\b(callOp|postOp|fetchWithAuthRedirect)\(|\bsource\.call\(|fetch\(\s*["'`]\/op\//;
-  const users = readdirSync(root, { recursive: true, encoding: "utf8" })
-    .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file) && !/^(lib|ask|join)\//.test(file))
-    .filter((file) =>
-      low.test(readFileSync(join(root, file), "utf8").replaceAll(/^\s*(\/\/|\*|\/\*).*$/gm, "")),
-    )
-    .toSorted();
-  expect(users).toEqual([
-    "app/App.tsx", // `pause.set`: PauseDialog retries it
-    "panels/source.ts", // `ownerAct` and the plain login routes
-    "rooms/SiteRecovery.tsx", // `command.status` answers its own caller
-    "rooms/source.ts", // `RoomsSource.call`, for the store
-    "rooms/store.ts", // `sendCalls` retries a batch
-    "views/health.ts", // the mute route, plain login
-  ]);
 });

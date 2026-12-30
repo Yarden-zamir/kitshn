@@ -252,7 +252,13 @@ export interface FrameFacts {
   readonly onFocusRoom?: (roomId: RoomId) => void;
   /** The places of the Screen. */
   readonly layout: ViewTiles;
-  readonly onLayout: (update: (current: ViewTiles) => ViewTiles, view?: MemberId, heard?: Placed) => void;
+  readonly onLayout: (
+    update: (current: ViewTiles) => ViewTiles,
+    view?: MemberId,
+    heard?: Placed,
+    /** What stands also when kitshn refuses the place, as a sentence. */
+    stands?: string,
+  ) => void;
   /** Every Room got a new place: the places before, for the Undo of the page, and the new ones. */
   readonly onArranged?: (arranged: Arranged) => void;
   /** The lens and the commands of the page (page.ts). */
@@ -695,9 +701,14 @@ export function ViewFrame({
     drawnTiles.current = { graph, layout };
   });
   /** Saves the places of tiles that came into a Room, in the render that shows them there. */
-  const land = (roomId: RoomId, coming: readonly Coming[]) => {
+  const land = (roomId: RoomId, coming: readonly Coming[], what: string) => {
     const { graph: seen } = drawnTiles.current;
-    facts.onLayout((current) => landTiles(seen, current, roomId, coming), by);
+    facts.onLayout(
+      (current) => landTiles(seen, current, roomId, coming),
+      by,
+      undefined,
+      `${what} now in ${nameOf(seen, { roomId }) ?? "the Room"}, at a free place.`,
+    );
   };
 
   /** Where the share of the view stands in the way, whoever may change that gets there with one press. */
@@ -1022,7 +1033,16 @@ export function ViewFrame({
           view: by,
           keeps: (folder) => !viewMayPart("move-cards", "folders", rights, roomTarget(folder.id)),
           slots: waitsThere ? new Map([[first.cardId, rectIn(first)]]) : undefined,
-          onLanded: coming && (() => land(roomId, coming)),
+          onLanded:
+            coming &&
+            (() =>
+              land(
+                roomId,
+                coming,
+                cards.length === 1
+                  ? `${nameOf(graph, { cardId: cards[0]!.id }) ?? "The card"} is`
+                  : `${cards.length} cards are`,
+              )),
         });
         return ok ? "done" : waits ? "waits" : TOLD;
       }
@@ -1036,7 +1056,12 @@ export function ViewFrame({
             click: true,
             view: by,
             onCommit: ([done]) => {
-              if (done?.ok === true && slot) land(toRoomId, [{ ...rectIn(slot), key: folderKey(roomId) }]);
+              if (done?.ok === true && slot)
+                land(
+                  toRoomId,
+                  [{ ...rectIn(slot), key: folderKey(roomId) }],
+                  `${nameOf(graph, { roomId }) ?? "The Folder"} is`,
+                );
             },
           },
         );
@@ -1080,7 +1105,13 @@ export function ViewFrame({
           onAnswer: (given) => (result = given),
           onCommit: (roomId) => {
             const key = folderKey(roomId);
-            if (slot) facts.onLayout((current) => patchTiles(current, { slots: { [key]: slot } }), by);
+            if (slot)
+              facts.onLayout(
+                (current) => patchTiles(current, { slots: { [key]: slot } }),
+                by,
+                undefined,
+                `The Folder “${plan.name}” is made. It is at a free place${plan.parentRoomId === null ? "" : ` in ${nameOf(graph, { roomId: plan.parentRoomId }) ?? "its Room"}`}.`,
+              );
             setMade((before) => ({ roomId, turn: (before?.turn ?? 0) + 1 }));
           },
         });
