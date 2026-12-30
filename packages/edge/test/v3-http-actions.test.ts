@@ -1,17 +1,14 @@
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
-  type AskId,
   type CardId,
   type MemberId,
   type SubscriptionSpec,
 } from "@kitshn/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  getAsk,
   getCard,
   getJob,
   getPluginKv,
@@ -273,10 +270,11 @@ describe("the address of an http Action", () => {
       testEnv,
     );
     expect(history.status).toBe(200);
-    const rows = await inDb(object, (sql) => [
-      sql.exec("SELECT * FROM asks").toArray(),
-      sql.exec("SELECT * FROM jobs").toArray(),
-    ]);
+    const rows = await inDb(object, (sql) =>
+      ["request_parents", "request_operation_refs", "jobs"].map((table) =>
+        sql.exec(`SELECT * FROM ${table}`).toArray(),
+      ),
+    );
     return `${await history.text()}${JSON.stringify(rows)}`;
   };
 
@@ -296,7 +294,9 @@ describe("the address of an http Action", () => {
         opScope: "op",
       });
     const first = await ask();
-    const spec = await inDb(object, (sql) => JSON.stringify(getAsk(sql, first as AskId)!.spec));
+    const spec = await inDb(object, (sql) =>
+      JSON.stringify(sql.exec("SELECT * FROM request_parents WHERE id=?", first).one()),
+    );
     expect(spec).toContain(`(GET ${UPSTREAM}?key=(hidden)&page=(hidden))`);
     expect(spec).toContain("kitshn makes the call itself, not a machine.");
     expect(await written(object)).not.toContain("first-key");
