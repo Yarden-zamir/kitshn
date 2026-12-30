@@ -23,6 +23,10 @@ This is what kitshn does:
 | No person can approve what a share asks for | Name a person as the approver of that share, or change the share. |
 | No person controls all of kitshn without an approval | Give one person that control, for good. |
 | No copy | Look at **Settings → Copies**. |
+| The old address of a move | Finish the move, and run the installer without `KITSHN_OLD_HOST`. |
+| The step at which it is for more than an hour | Run the installer again. If it stays so, report the step. |
+
+**Health also names each share that gave nothing until kitshn changed over,** for four weeks. Decide whether it may stay.
 
 **Only a person can approve.** An agent that a share names as approver, alone or in a group, cannot answer requests.
 

@@ -57,6 +57,7 @@ async function show(
                 approvalsWait: null,
                 passkeyLogin: null,
                 passkeyOnly: false,
+                sharesSinceMove: [],
                 oldAddress: null,
                 ...read,
               },

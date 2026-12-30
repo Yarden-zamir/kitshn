@@ -101,6 +101,7 @@ export function useHealth(props: HealthReadProps) {
           approvalsWait: owner ? (dataOf(installation.state)?.approvalsWait ?? null) : null,
           passkeyLogin: owner ? (dataOf(installation.state)?.passkeyLogin ?? null) : null,
           passkeyOnly: owner && dataOf(installation.state)?.passkeyOnly === true,
+          sharesSinceMove: owner ? (dataOf(installation.state)?.sharesSinceMove ?? []) : [],
           returned: left ? dataOf(returned.state) : null,
           failures: dataOf(failures.state) ?? [],
           envChecks: env.checks,

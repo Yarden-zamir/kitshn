@@ -191,6 +191,7 @@ function sharesThatCount(sql: SqlStorage): Wire[] {
     (wire) => !graph.wires.has(wire.id) && isActive(wire, Date.now()),
   );
 }
+const idsOf = (wires: readonly Wire[]) => wires.map(({ id }) => id);
 /** Starts it, in the transaction of the caller. */
 export function startNow(
   source: IdentitySwitchSource,
@@ -219,7 +220,7 @@ export function startNow(
   if (identityEnabled(sql) && projectionReady(sql, now)) {
     turnOn(sql, now);
     record(sql, member, TURNED_ON, now);
-    if (member === "kitshn") noteMoved(sql, now);
+    if (member === "kitshn") noteMoved(sql, now, idsOf(again));
   } else {
     store(sql, { state: "starting", by: member, readyAt });
     record(sql, member, STARTED, now);
@@ -280,9 +281,10 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
   } else {
     migrateV3(storage, "activate-identity");
     storage.transactionSync(() => {
+      const again = sharesThatCount(sql);
       turnOn(sql, now);
       record(sql, by, TURNED_ON, now);
-      if (by === "kitshn") noteMoved(sql, now);
+      if (by === "kitshn") noteMoved(sql, now, idsOf(again));
     });
   }
   await source.changed();

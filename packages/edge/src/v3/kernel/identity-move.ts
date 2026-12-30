@@ -4,7 +4,7 @@
 //   first alarm ──▶ checks ──copy──▶ start ──▶ (identity-switch) ──▶ on
 //                     │
 //                     └── something is missing: the next hour again, and Health says what
-import { checkK105, isMachineCard, isRecord, type Graph, type MemberId } from "@kitshn/core";
+import { checkK105, isMachineCard, isRecord, type Graph, type MemberId, type WireId } from "@kitshn/core";
 import { getMeta, putMeta } from "../db/store.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import { awaitsResume } from "./closed.ts";
@@ -37,8 +37,8 @@ const DAY = 24 * HOUR;
 /** What ends by itself is worth another look soon, because nobody can be asked for an approval until then. */
 const SOON = 5 * 60_000;
 const waitFor = (code: Missing["code"]) => (code === "passkey-policy-unknown" ? SOON : HOUR);
-/** Cloudflare can be away for a moment. Only after this time is it worth a word. */
-const SILENT_MS = 2 * HOUR;
+/** Cloudflare can be away for a moment, and so can anything else. Only after this time is it worth a word. */
+const SILENT_MS = HOUR;
 const BY = "kitshn" as MemberId;
 
 type Missing = {
@@ -46,9 +46,21 @@ type Missing = {
   readonly message: string;
   readonly since: number;
 };
-/** `fresh`: a new kitshn began then. For a day it has nothing to lose, so it needs no copy. `copied`: when it kept one. */
+/** Where an attempt is, for whoever reads in Health that it takes too long. */
+const STEPS = {
+  checks: "It checks the settings of Cloudflare and of the machines.",
+  copy: "It keeps a copy of itself first.",
+  start: "It is about to start.",
+  machines: "It waits until the machines take the new rules.",
+} as const;
+/**
+ * `fresh`: a new kitshn began then. For a day it has nothing to lose, so it needs no copy. `copied`: when it kept one.
+ * `from`: the first attempt of this version, or when kitshn began to wait for the machines. `step`: how far it came.
+ */
 type Move = {
   readonly due: number;
+  readonly from?: number;
+  readonly step?: keyof typeof STEPS;
   readonly missing?: Missing;
   readonly fresh?: number;
   readonly copied?: number;
@@ -101,8 +113,9 @@ const TO_DO: Partial<Record<Missing["code"], string>> = {
 };
 /** What kitshn waits for, and what an owner does about it, or null. */
 export function moveWaits(sql: SqlStorage, now: number): InstallationRead["approvalsWait"] {
-  if (!moves(sql)) return null;
   const move = read(sql);
+  if (identitySwitchState(sql) === "starting") return stuck(move, now);
+  if (!moves(sql)) return null;
   // Read anew, so it goes once they changed the share.
   const [approvers] = approverBlockers(sql, now);
   if (approvers) return { text: approvers.message };
@@ -112,25 +125,34 @@ export function moveWaits(sql: SqlStorage, now: number): InstallationRead["appro
     const text = TO_DO[code] ?? message;
     return text.includes(RUN) ? { text, command: COMMAND } : { text };
   }
-  return null;
+  // A Pause says enough about itself. What was missing is there now, and the next attempt finds it.
+  return move?.missing || pauseModeOf(sql) !== "off" ? null : stuck(move, now);
 }
+/** Whatever else holds it up, also what nobody thought of. */
+const stuck = (move: Partial<Move> | null, now: number): InstallationRead["approvalsWait"] =>
+  move?.from === undefined || now - move.from < HOUR
+    ? null
+    : {
+        text: `kitshn has tried for more than an hour, and is still at this step: ${STEPS[move.step ?? "checks"]} ${RUN}. If it stays so, report the step.`,
+        command: COMMAND,
+      };
 
 /** Whether nobody controls kitshn for good without a passkey. */
 export const passkeyOnly = (graph: Graph, now: number): boolean =>
   checkK105(graph, now).ok &&
   !checkK105(graph, now, (_, wire) => graph.wires.get(wire)?.needsPasskey !== true).ok;
 
-/** Who was here before kitshn moved, for one line on their map: `{ at, who }`. */
+/** Who was here before kitshn moved, and the shares that count since then: `{ at, who, shares }`. For their map and Health. */
 export const MOVED_KEY = "identity-moved";
 const TOLD_MS = 28 * DAY;
 /** Runs with the end of a start of kitshn itself. A new kitshn had nothing before. */
-export function noteMoved(sql: SqlStorage, now: number): void {
+export function noteMoved(sql: SqlStorage, now: number, shares: readonly WireId[]): void {
   const move = read(sql);
   if (move?.fresh !== undefined) return;
   const who = [...loadGraph(sql).members.values()].flatMap((member) =>
     member.kind === "leaf" && member.verifier === "person" ? [member.id] : [],
   );
-  putMeta(sql, MOVED_KEY, JSON.stringify({ at: now, who }));
+  putMeta(sql, MOVED_KEY, JSON.stringify({ at: now, who, shares }));
 }
 /** When kitshn moved, for somebody who was here before, within four weeks. */
 export function movedFor(sql: SqlStorage, viewer: MemberId, now: number): number | null {
@@ -138,6 +160,14 @@ export function movedFor(sql: SqlStorage, viewer: MemberId, now: number): number
   if (text === null) return null;
   const { at, who } = JSON.parse(text) as { at: number; who: string[] };
   return now - at < TOLD_MS && who.includes(viewer) ? at : null;
+}
+
+/** The shares that gave nothing until kitshn moved, within four weeks. An owner decides whether each one may stay. */
+export function sharesSinceMove(sql: SqlStorage, now: number): readonly WireId[] {
+  const text = getMeta(sql, MOVED_KEY);
+  if (text === null) return [];
+  const { at, shares = [] } = JSON.parse(text) as { at: number; shares?: WireId[] };
+  return now - at < TOLD_MS ? shares : [];
 }
 
 /**
@@ -154,9 +184,17 @@ export async function moveByItself(
   if (before === null || before > now) return;
   // Whatever goes wrong from here on, also what nobody expects, the next try is later and not at once.
   const due = now + HOUR;
-  const { missing: had, fresh: began, copied } = read(sql) ?? {};
+  const { missing: had, fresh: began, copied, from: first = now } = read(sql) ?? {};
+  // Until now, something was in the way that Health named.
+  const from = had ? now : first;
   const fresh = began !== undefined && now - began < DAY;
-  let next: Move = { due, ...(fresh ? { fresh: began } : {}), ...(copied === undefined ? {} : { copied }) };
+  let next: Move = {
+    due,
+    from,
+    step: "checks",
+    ...(fresh ? { fresh: began } : {}),
+    ...(copied === undefined ? {} : { copied }),
+  };
   write(sql, { ...next, ...(had && { missing: had }) });
   const wait = (code: Missing["code"], message: string) =>
     write(
@@ -174,13 +212,14 @@ export async function moveByItself(
   if (stops) return wait(stops.code, stops.message);
   // One copy a day is enough.
   if (!fresh && source.copy && (copied === undefined || now - copied >= DAY)) {
+    write(sql, { ...next, step: "copy" });
     try {
       await source.copy();
     } catch (error) {
       console.error("v3 no copy before the move to combined approvals", error);
       return wait("copy", NO_COPY);
     }
-    next = { ...next, copied: now };
+    next = { ...next, step: "start", copied: now };
     write(sql, next);
   }
   const policy = await source.passkeyPolicy();
@@ -198,6 +237,7 @@ export async function moveByItself(
     }
     if (bookmark !== null) putMeta(sql, BOOKMARK_KEY, JSON.stringify({ at: Date.now(), bookmark }));
     const alone = fresh && (source.demo || ![...loadGraph(sql).cards.values()].some(isMachineCard));
+    write(sql, { ...next, from: Date.now(), step: "machines" });
     return startNow(source, BY, policy, alone);
   });
   if (started) await source.changed();

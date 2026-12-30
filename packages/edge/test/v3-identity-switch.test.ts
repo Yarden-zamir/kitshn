@@ -1807,12 +1807,12 @@ describe("kitshn moves over by itself", () => {
     await alarm(f, HOUR);
     expect(await state(f)).toBe("starting");
   });
-  scenario("looks at a silent Cloudflare again soon, and says a word only after two hours", async (f) => {
+  scenario("looks at a silent Cloudflare again soon, and says a word only after an hour", async (f) => {
     copies();
     f.live.down = true;
     await alarm(f);
     expect([await state(f), waits(f)]).toEqual(["off", null]);
-    for (let hour = 0; hour < 2; hour++) await alarm(f, HOUR);
+    await alarm(f, HOUR);
     expect(waits(f)).toEqual(expect.any(String));
     f.live.down = false;
     await alarm(f, 5 * MINUTE);
@@ -1855,6 +1855,48 @@ describe("kitshn moves over by itself", () => {
       expect(approve(await rename()).askId).not.toBe(before.askId);
     },
   );
+  scenario("Health names each share that counts again, for four weeks", async (f) => {
+    copies();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    await f.turnOn();
+    f.share(combined(["owner", "sam"], { id: "two", level: "control" }));
+    putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"off"}');
+    putMeta(f.sql, MOVE_KEY, "null");
+    const named = async () =>
+      (await (await f.fetchAs("owner", "/api/installation")).json<{ sharesSinceMove: string[] }>())
+        .sharesSinceMove;
+    expect(await named()).toEqual([]);
+    await alarm(f);
+    expect([await state(f), await named()]).toEqual(["on", ["two"]]);
+    f.advance(27 * DAY);
+    expect(await named()).toEqual(["two"]);
+    f.advance(DAY);
+    expect(await named()).toEqual([]);
+  });
+  scenario("Health names the step where kitshn is stuck, whatever holds it, after an hour", async (f) => {
+    const kept = copies();
+    await alarm(f);
+    // The alarm never gets through while it waits for the machines.
+    expect([await state(f), waits(f)]).toEqual(["starting", null]);
+    f.advance(HOUR - 1000);
+    expect(waits(f)).toBeNull();
+    f.advance(1000);
+    expect(waits(f)).toContain("waits until the machines take the new rules");
+    expect(moveWaits(f.sql, Date.now())?.command).toContain("install.sh");
+    await alarm(f);
+    expect([await state(f), waits(f)]).toEqual(["on", null]);
+    void kept;
+  });
+  scenario("the same for a copy that never ends, and for a step that throws", async (f) => {
+    const kept = copies();
+    kept.mockImplementation(() => new Promise(() => {}));
+    f.map.alarm().catch(() => {});
+    await vi.waitFor(() => expect(kept).toHaveBeenCalled());
+    f.advance(HOUR - 1000);
+    expect(waits(f)).toBeNull();
+    f.advance(1000);
+    expect(waits(f)).toContain("keeps a copy of itself first");
+  });
   // Each of them left something behind in a version that let people turn it off.
   for (const [what, left] of [
     [

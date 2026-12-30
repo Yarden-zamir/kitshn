@@ -708,6 +708,7 @@ export function demoPanelsSource({
         approvalsWait: null,
         passkeyLogin: null,
         passkeyOnly: false,
+        sharesSinceMove: [],
         oldAddress: null,
       };
     },

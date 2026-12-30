@@ -599,6 +599,20 @@ it("warns while every full control asks for a passkey, and not once somebody has
   expect(found(false)).toEqual([]);
 });
 
+it("names each share that counts again since kitshn changed over, with a way to it", () => {
+  const wire = demoGraph(NOW).wires.find((each) => each.targetKind === "card" && each.who !== "everyone")!;
+  const found = only("share_counts", healthIssues(input({ sharesSinceMove: [wire.id, "deleted-since"] })));
+  expect(found).toMatchObject([
+    {
+      id: `counts:${wire.id}`,
+      when: "later",
+      text: expect.stringContaining("gave nothing until kitshn changed over"),
+      fix: { kind: "card", cardId: wire.targetId },
+    },
+  ]);
+  expect(only("share_counts", healthIssues(input()))).toEqual([]);
+});
+
 it("says what kitshn waits for before it changes over, and nothing else", () => {
   const found = (approvalsWait: HealthInput["approvalsWait"]) =>
     only("approvals_wait", healthIssues(input({ approvalsWait: approvalsWait ?? null })));

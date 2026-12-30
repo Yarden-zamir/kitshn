@@ -146,6 +146,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   approvals_wait: "New approvals",
   passkey_login: "Passkeys do not count",
   passkey_only: "One way in",
+  share_counts: "Share counts again",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -274,6 +275,8 @@ export interface HealthInput extends Pick<
   readonly approvalsWait?: InstallationRead["approvalsWait"];
   readonly passkeyLogin?: InstallationRead["passkeyLogin"];
   readonly passkeyOnly?: boolean;
+  /** The shares that count only since kitshn changed over, for an owner. */
+  readonly sharesSinceMove?: readonly string[];
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -788,8 +791,8 @@ function permissionIssues(input: HealthInput): Issue[] {
         : []),
     ];
   });
-  const wires = [...graph.wires.values()].flatMap((wire): Issue[] => {
-    if (!isActive(wire, now)) return [];
+  const active = [...graph.wires.values()].filter((wire) => isActive(wire, now));
+  const about = (wire: Wire) => {
     const cardId = wire.targetKind === "card" ? (wire.targetId as CardId) : null;
     const base = {
       name:
@@ -807,6 +810,28 @@ function permissionIssues(input: HealthInput): Issue[] {
       steps,
       command: cardId === null ? null : command(["access", cardId], null),
     });
+    return { base, access };
+  };
+  const since = active
+    .filter(({ id }) => input.sharesSinceMove?.includes(id))
+    .map((wire) => {
+      const { base, access } = about(wire);
+      return issue({
+        ...base,
+        id: `counts:${wire.id}`,
+        kind: "share_counts",
+        when: "later",
+        icon: "key",
+        text: `${graph.members.get(wire.who)?.name ?? wire.who} can ${CAN[wire.level]} it again, on the conditions of this share. It gave nothing until kitshn changed over.`,
+        advice: access(
+          "Decide whether this share may stay. Nothing is broken.",
+          "If not, change or remove it under Access.",
+          "If it may stay, ignore this. It goes away by itself after four weeks.",
+        ),
+      });
+    });
+  const wires = active.flatMap((wire): Issue[] => {
+    const { base, access } = about(wire);
     // An owner may have made it for visitors, who could ask without a login until 27 Dec 2026.
     if (wire.who === EVERYONE_MEMBER_ID && wire.asks !== null)
       return [
@@ -857,7 +882,7 @@ function permissionIssues(input: HealthInput): Issue[] {
       ];
     return [];
   });
-  return [...keys, ...wires];
+  return [...keys, ...since, ...wires];
 }
 
 /**

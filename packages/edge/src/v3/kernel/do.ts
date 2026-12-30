@@ -67,7 +67,14 @@ import {
   identitySwitchDue,
   type IdentitySwitchSource,
 } from "./identity-switch.ts";
-import { moveAtOnce, moveByItself, movedFor, moveWaits, passkeyOnly } from "./identity-move.ts";
+import {
+  moveAtOnce,
+  moveByItself,
+  movedFor,
+  moveWaits,
+  passkeyOnly,
+  sharesSinceMove,
+} from "./identity-move.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
 import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
 import { Copies, within } from "./copies.ts";
@@ -7468,6 +7475,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               approvalsWait: moveWaits(sql, now),
               passkeyLogin: await this.passkeyLogin(),
               passkeyOnly: passkeyOnly(loadGraph(sql), now),
+              sharesSinceMove: sharesSinceMove(sql, now),
               ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);
