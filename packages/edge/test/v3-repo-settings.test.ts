@@ -68,6 +68,13 @@ describe("one setting for each repository", () => {
       "which only github.link_repo changes",
     );
     expect([await kept("one"), await kept("two")]).toEqual([after, after]);
+    // Who may start previews and builds changes alone too, and the branches stay.
+    const people = { previewTrust: "same-repo", trustedActors: ["ann"], blockedActors: [] };
+    expect(await link("one", people)).toMatchObject({ ok: true });
+    expect([await kept("one"), await kept("two")]).toEqual([
+      { ...after, ...people },
+      { ...after, ...people },
+    ]);
   });
 
   it("counts only what all cards allow while they differ, says so, and ends that with one write", async () => {
