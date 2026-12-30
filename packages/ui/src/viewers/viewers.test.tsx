@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { demoDeployAsks } from "../ask/demo-deploy.ts";
 import { fakeSource, makeAsk } from "../ask/fixture.ts";
 import { demoGraph } from "../rooms/demo.ts";
-import { buildGraph, type AskId, type GraphInput } from "@kitshn/core/client";
+import { buildGraph, type AskId, type CardId, type GraphInput } from "@kitshn/core/client";
 import { reloadView } from "../lib/reload.ts";
 import {
   HIDDEN_STREAM_MS,
@@ -18,7 +18,8 @@ import { demoRequests } from "../ask/demo-requests.ts";
 import type { RequestView } from "@kitshn/core/client";
 import type { IdentityState } from "../ask/use-identity.ts";
 import { InboxPanel, RequestArrived } from "./Inbox.tsx";
-import { SessionViewer } from "./SessionViewer.tsx";
+import { MAX_LINES, SessionViewer } from "./SessionViewer.tsx";
+import { spoolStream, type JobsSource } from "../rooms/jobs.ts";
 
 /** A source that the test drives, and how often it started. */
 function controlled() {
@@ -88,6 +89,37 @@ describe("SessionViewer", () => {
     vi.restoreAllMocks();
     await user.type(screen.getByLabelText("Search Logs"), "late");
     expect(screen.getByRole("button", { name: "Copy these lines of Logs" })).toBeTruthy();
+  });
+
+  it("copies the output of a Job as it came, with blank lines and spaces at the end of a line", async () => {
+    const text = "alpha  \n\n\tbeta\t";
+    const output = async () => ({
+      ok: true,
+      data: { out: text, err: "", next: { out: text.length, err: 0 }, done: true },
+    });
+    const job = {
+      jobId: "one",
+      placeId: "box",
+      kind: "exec.run",
+      state: "succeeded",
+      exitCode: 0,
+      signal: null,
+    };
+    const source = spoolStream({ output } as unknown as JobsSource, "app" as CardId, job as never);
+    const user = userEvent.setup();
+    render(<SessionViewer source={source} label="Run" />);
+    await user.click(await screen.findByRole("button", { name: "Copy all lines of Run" }));
+    expect(await navigator.clipboard.readText()).toBe(text);
+  });
+
+  it("says that it copies only the last lines once older ones can be gone", () => {
+    const stream = controlled();
+    render(<SessionViewer source={stream.source} label="Logs" />);
+    act(() => {
+      for (let line = 0; line <= MAX_LINES; line++)
+        stream.handlers().onLine({ at: null, channel: "stdout", text: String(line) });
+    });
+    expect(screen.getByRole("button", { name: `Copy last ${MAX_LINES} lines of Logs` })).toBeTruthy();
   });
 
   it("shows a time only for a line whose time is known", () => {
