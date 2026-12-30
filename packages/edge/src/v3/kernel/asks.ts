@@ -69,6 +69,7 @@ import {
   callerLeaves,
   cardPort,
   cardTarget,
+  leftOnMachine,
   machinePlace,
   covers,
   evaluateAnswer,
@@ -1674,7 +1675,17 @@ function mapEffects(
     if (moves && room === PRIVATE_ROOM_ID) add("Remove all direct Wires on this card.");
     if (!was && op === "change.undo") add(`Bring back ${name}.`);
     if (!is) add(`Delete ${name} and its direct Wires.`);
-    if (!is && on.targetKind === "card" && workloadDriver(before.cards.get(on.targetId)!) === "site")
+    const gone = !is && on.targetKind === "card" ? before.cards.get(on.targetId)! : null;
+    const left = gone && leftOnMachine(gone);
+    if (left) {
+      const machine = cardTarget(left.placeId);
+      lines.push(
+        line.decides(
+          `This removes nothing on ${sees(machine) ? label(before, machine) : "its machine"}. ${left.stays}`,
+        ),
+        line.decides(`To remove the app too, call ${left.remove} before the card goes.`),
+      );
+    } else if (gone && workloadDriver(gone) === "site")
       lines.push(
         line.final(
           `Undo restores this Site for ${SITE_RETENTION_MS / 86_400_000} days. Then its data goes for good.`,

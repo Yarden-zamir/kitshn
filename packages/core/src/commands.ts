@@ -21,6 +21,7 @@ export const mapOperations = [
   "place.set_ingress",
   "place.set_mesh",
   "place.set_local_network",
+  "place.set_build_cache",
   "room.create",
   "room.move",
   "room.turn_into_room",

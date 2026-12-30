@@ -23,12 +23,13 @@ import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../sr
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { KV_FATES } from "../src/v3/db/moves.ts";
-import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
+import { migrateV3, RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
 import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { Writer } from "../src/v3/kernel/changes.ts";
+import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { commit } from "../src/v3/kernel/op.ts";
 import { Copies } from "../src/v3/kernel/copies.ts";
@@ -203,11 +204,20 @@ function socketFixture(placeId = "m0") {
   return { socket, sent, revision: () => attachment.revision };
 }
 
-it.each([-4000, 4000])(
-  "renews unchanged Access evidence across hibernation with a daemon clock offset of %i ms",
-  async (skew) => {
+it.each([
+  [-4000, false],
+  [4000, false],
+  [-4000, true],
+  [4000, true],
+])(
+  "renews unchanged Access evidence across hibernation with a daemon clock offset of %i ms, combined approvals: %s",
+  async (skew, identity) => {
     await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
       const sql = state.storage.sql;
+      if (identity) {
+        migrateV3(state.storage, "activate-identity");
+        beginProjectionDrain(sql, 0, true);
+      }
       let now = Date.now();
       const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
       const domain = "local.example.com";
@@ -243,13 +253,18 @@ it.each([-4000, 4000])(
         domain,
         aud: "aud",
         updated_at,
+        session_duration: "24h",
         policies: [
           {
             id: "policy",
             name: "kitshn local people-passkey",
             updated_at,
             decision: "allow",
-            mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+            mfa_config: {
+              mfa_disabled: false,
+              allowed_authenticators: ["security_key"],
+              session_duration: "24h",
+            },
           },
         ],
       };

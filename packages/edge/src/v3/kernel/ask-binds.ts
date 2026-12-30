@@ -170,6 +170,7 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "place.set_ingress": to("place"),
   "place.set_mesh": to("place"),
   "place.set_local_network": to("place"),
+  "place.set_build_cache": to("place"),
 
   // Change an app.
   "release.deploy": RELEASE,

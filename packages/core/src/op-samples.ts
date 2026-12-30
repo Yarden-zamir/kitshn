@@ -96,6 +96,7 @@ export const samples = {
   "place.set_ingress": { placeId: "m1", ingress: "lan" },
   "place.set_mesh": { placeId: "m1", mesh: "off" },
   "place.set_local_network": { placeId: "m1", localNetwork: "off" },
+  "place.set_build_cache": { placeId: "m1", buildCache: 20 },
   "ask.cancel": { askId: "a1" },
   "command.status": { requestId: "request-1" },
   "ask.read": { askId: "a1" },

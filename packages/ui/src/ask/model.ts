@@ -11,6 +11,7 @@ import {
   type CardId,
   type Level,
   type MemberId,
+  type MoveTargets,
   type OpInput,
   type RoomId,
   type Verifier,
@@ -254,6 +255,8 @@ export interface AskView {
   readonly room: { readonly id: RoomId; readonly name: string } | null;
   /** The namespaced op, such as `deploy.start`. */
   readonly op: string;
+  /** What it moves, for the map. */
+  readonly moves?: MoveTargets;
   /** The level that the op needs. */
   readonly level: Level;
   /** The exact text that the approval binds to (K-1714). */
