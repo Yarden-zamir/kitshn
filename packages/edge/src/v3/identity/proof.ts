@@ -132,6 +132,7 @@ export function checkProof(s: Sessions, a: Verification, id: string) {
         !s.signedOut(proof.digest) &&
         proof.provider_issued &&
         s.auth.passkeyPolicyConfirmed() &&
+        proof.provider_issued >= (s.auth.passkeyTrustedFrom?.() ?? 0) &&
         s.auth.person(login.email, proof.provider_issued)?.member === login.member,
     );
   } else {
