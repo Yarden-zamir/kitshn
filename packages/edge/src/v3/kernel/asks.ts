@@ -409,6 +409,8 @@ const AskSpec = Schema.Struct({
   ),
   /** The view through which the caller asked (`through-view.ts`). */
   view: Schema.optionalKey(Schema.String),
+  /** The person at the page confirmed the call when they asked (`page-yes.ts`). */
+  said: Schema.optionalKey(Schema.Literal(true)),
   /** Why it ended, in words, since the same call asked again (same-computer.ts). */
   why: Schema.optionalKey(Schema.String),
   /** The computer that the machine was when somebody asked for a command, or for what opens for an hour (same-computer.ts). */

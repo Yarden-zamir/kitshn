@@ -17,6 +17,7 @@ import {
   normalizeWireRequirements,
   principalOf,
   type JsonValue,
+  AT_PAGE,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
@@ -300,17 +301,27 @@ export class Writer {
       store.markCapabilityDesired(this.#sql, cardId, key, after?.version ?? null);
   }
 
-  wire(id: string, next: WireState | null) {
+  wire(id: string, sent: WireState | null) {
+    // The columns of a Wire hold no yes at the page, so such a Wire has a row of requirements beside it.
+    const next =
+      sent?.asks === AT_PAGE && sent.requirements === undefined
+        ? {
+            ...sent,
+            requirements: normalizeWireRequirements({ asks: AT_PAGE, needsPasskey: sent.needsPasskey }),
+          }
+        : sent;
     const before = store.recordedWire(this.#sql, id) as WireState | null;
     if (same(before, next, (wire) => ({ ...wire, ops: wire.ops?.toSorted() ?? null }))) return;
     this.#record({ table: "wires", id, before });
     if (before !== null) this.#losers.add(before.who);
     if (before?.asks) this.#losers.add(before.asks);
-    if (next?.requirements !== undefined)
+    if (before?.requirements !== undefined) store.dropExtendedWire(this.#sql, id);
+    if (next === null) store.deleteWire(this.#sql, id);
+    else if (next.requirements === undefined) store.putWire(this.#sql, next);
+    else {
+      store.deleteWire(this.#sql, id);
       store.insertExtendedWire(this.#sql, next, parseWireRequirements(next.requirements));
-    else if (next !== null) store.putWire(this.#sql, next);
-    else if (before?.requirements !== undefined) store.dropExtendedWire(this.#sql, id);
-    else store.deleteWire(this.#sql, id);
+    }
   }
 
   member(id: string, next: MemberState | null) {

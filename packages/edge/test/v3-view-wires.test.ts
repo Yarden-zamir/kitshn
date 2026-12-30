@@ -270,11 +270,13 @@ describe("a share of a view with a condition", () => {
     expect((await send(f, "kim", null, rename)).askId).toEqual(expect.any(String));
   });
 
-  scenario("that asks the person at the page gives nothing yet", async (f) => {
+  scenario("that asks the person at the page gives nothing without a page", async (f) => {
     f.shareAll([{ id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [{ kind: "page" }] }]);
     expect(loadGraph(f.sql).wires.get(MAP as never)).toMatchObject({ asks: AT_PAGE });
     const rename = { to: "card.set_data", input: { cardId: "site", name: "New" } };
-    expect(await send(f, "owner", MAP, rename)).toMatchObject(refusedFor("View: Map"));
+    expect(await send(f, "owner", MAP, rename)).toMatchObject({
+      error: { code: "refused", message: expect.stringContaining("This needs your yes first") },
+    });
   });
 });
 

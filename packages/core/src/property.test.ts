@@ -125,7 +125,7 @@ function oracle(input: GraphInput) {
     const isView = verifierOf(leaf) === "view";
     const wires = covering(leaf, need, passkey, now, false, isView ? person : leaf);
     if (wires.some((w) => w.asks === null)) return { page: false, member: false };
-    if (wires.some((w) => w.asks === AT_PAGE) && isPerson(person)) {
+    if (wires.some((w) => w.asks === AT_PAGE)) {
       const theirs =
         leaf === person
           ? { page: true, member: false }

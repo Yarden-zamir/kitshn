@@ -7,7 +7,7 @@ import { endNo, keepNo, noHolds } from "./noes.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
-import { lastsAnHour, noRequest } from "@kitshn/core";
+import { lastsAnHour, noRequest, type Asks, writtenConditions } from "@kitshn/core";
 import { isPreviewOf, siteEntries } from "./site-standing.ts";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import {
@@ -260,6 +260,9 @@ import {
   type AskNames,
   machinePlace,
   type Said,
+  type Ask,
+  type CallRequest,
+  type PageQuestion,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -320,6 +323,7 @@ import {
   unusedApproval,
   type AskSpec,
   type PlaceCriteria,
+  decisionOf,
 } from "./asks.ts";
 import { pauseHeadline, pauseLines } from "./pause-page.ts";
 import { afterPause } from "./commit-checks.ts";
@@ -372,7 +376,9 @@ import {
   standingBy,
   type Approved,
 } from "./standing.ts";
-import { actAs, actingView } from "./acting.ts";
+import { actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
+import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
+import { quietWays } from "./quiet-ways.ts";
 import { checkUngated, checkView, viewGivesNoMore, viewStillMay } from "./through-view.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
@@ -581,6 +587,8 @@ export interface Caller {
   readonly over?: readonly Gift[];
   /** The view of kitshn through which the person at the page acts (`through-view.ts`). */
   readonly view?: MemberId;
+  /** The page of kitshn that sent it, so that a share can ask whoever is in front of it (`page-yes.ts`). */
+  readonly page?: CallPage;
 }
 
 /** What says that the call may do less than its Member, or that something else sends it. A new field has to decide it. */
@@ -620,6 +628,7 @@ const NARROWER = {
   over: false,
   // An approval gives the person a share. Each call through the view still looks at the shares of the view.
   view: false,
+  page: false,
 } as const satisfies Record<keyof Caller, boolean>;
 /** Whether the Member itself calls, with all that its shares give. Only then can a share take the place of a request. */
 const asItself = (caller: Caller): { readonly asItself?: true } =>
@@ -941,6 +950,12 @@ export class OpFailure extends Error {
     this.code = code;
   }
 }
+/** Nothing ran. The page shows the question, and sends the call again after a yes. */
+class AsksAtPage extends OpFailure {
+  constructor(readonly question: PageQuestion) {
+    super("confirm", refusalSentence({ reason: "asks-at-page" }));
+  }
+}
 /** Somebody gives more than they hold. `dispatch` then asks an owner, where the call can ask. */
 export class MoreThanHeld extends OpFailure {
   constructor(readonly gifts: readonly Gift[]) {
@@ -989,6 +1004,8 @@ const allowedWhilePaused = (call: AnyCall) =>
 export function toOpError(error: unknown): OpError {
   if (error instanceof UnconfirmedCall)
     return { code: error.code, message: error.message, unconfirmed: true };
+  if (error instanceof AsksAtPage)
+    return { code: error.code, message: error.message, question: error.question };
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
   if (error instanceof OrganizeError || error instanceof CapabilityError)
@@ -1794,7 +1811,7 @@ async function run(
   // A replacement still needs the caller's authority over both the old and new access.
   let requestedWire: OpInput<"wire.set"> | undefined;
   if (call.op === "wire.set") {
-    selfReportedRefusal(graph, call.input.who, call.input.asks);
+    selfReportedRefusal(graph, call.input.who, askedMember(call.input.asks));
     // `access/signed-in`: says nothing of the target yet, because the caller may not see it (`checkSignedIn`).
     const signedIn = signedInGrantProblem(call.input);
     if (signedIn !== null) throw invalid(signedIn);
@@ -3166,12 +3183,8 @@ function decideCall(
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
   // Before anybody is asked, and again for each call that goes on after an approval.
-  const viewAsks = checkView(
-    graph,
-    caller,
-    { requirements: call.requirements, grant: requestedGrant(call) },
-    now,
-  );
+  const viewNeeds = { requirements: call.requirements, grant: requestedGrant(call) };
+  let viewAsks = checkView(graph, caller, viewNeeds, now);
   const { pressed: by, siteButton } = caller;
   if (siteButton) {
     // Only its button may start it: the rules of the Site count again then (`pressRun`).
@@ -3252,12 +3265,17 @@ function decideCall(
   }
   const other = previewOnly(graph, caller, call);
   if (other) throw other;
-  const asker = { caller: caller.memberId, passkey: caller.passkey };
+  if (atPage(graph, caller, call.requirements, viewAsks, now)) {
+    confirmAtPage(storage, graph, caller, call, now, several);
+    viewAsks = checkView(graph, caller, viewNeeds, now);
+  }
+  const page = saidYesNow() ? { ...SAID_YES, person: caller.memberId, passkey: caller.passkey } : undefined;
+  const asker = { caller: caller.memberId, passkey: caller.passkey, ...(page && { page }) };
   const gives = requestedGrant(call);
   const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives);
   // Nobody is asked for what runs at once.
   const { makes } = call;
-  const giver = { memberId: caller.memberId, passkey: caller.passkey };
+  const giver = { memberId: caller.memberId, passkey: caller.passkey, said: saidYesNow() };
   const back = makes?.back === true;
   if (makes && !caller.over && bare.verdict === "run" && (!makes.written || command?.asked)) {
     const next = makes.map();
@@ -3296,10 +3314,10 @@ function decideCall(
     !isPerson(graph, caller.memberId);
   const person = personAsks ? askPerson(graph, call.requirements, now, call.asksPerson) : null;
   /** The share of the view names somebody who says yes first, where the person may do it alone. */
-  const forView = viewAsks && pickApprover(viewAsks);
+  const forView = viewAsks && pickApprover(viewAsks.pending);
   if (viewAsks && (forView === null || bare.verdict !== "run" || owner || person))
     throw refused({ reason: "view-asks-too", view: publicName(graph, caller.view!) });
-  const asked = viewAsks ? { verdict: "ask" as const, pending: viewAsks } : (owner ?? person ?? rule);
+  const asked = viewAsks ?? owner ?? person ?? rule;
   const nearest = person && call.asksPerson ? pickApprover(person.pending) : null;
   const gated =
     asked.verdict === "run" || verifies
@@ -3417,6 +3435,90 @@ function decideCall(
     now,
     command,
   );
+}
+
+/** Whether a share of the view, or one of the person themselves, asks the person at the page for this. */
+function atPage(
+  graph: Graph,
+  caller: Caller,
+  requirements: readonly Requirement[],
+  viewAsks: Ask | null,
+  now: number,
+): boolean {
+  if (viewAsks?.atPage) return true;
+  const { memberId, passkey, page } = caller;
+  if (!page || saidYesNow()) return false;
+  const at = { ...NO_YES, person: memberId, passkey };
+  const own = evaluateRule(graph, { caller: memberId, passkey, requirements, page: at }, now);
+  return own.verdict === "ask" && own.atPage !== undefined;
+}
+
+/**
+ * Goes on with the yes of the person at the page, or throws the question. It comes before anybody else is asked, and after
+ * a try, so nobody confirms what cannot work. A request that they confirmed when it was made needs no second yes.
+ */
+function confirmAtPage(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  call: Parameters<typeof decideCall>[3],
+  now: number,
+  several: ReturnType<typeof severalOf> | undefined,
+): void {
+  const { sql } = storage;
+  const { memberId, view = null, page } = caller;
+  const kept = (id: string | null | undefined) =>
+    typeof id === "string" &&
+    store.identityEnabled(sql) &&
+    operationReference(sql, id)?.said === (view ?? memberId);
+  if (kept(caller.onlyOn)) return sayYes();
+  if (!page) throw refused({ reason: "asks-at-page" });
+  // It cannot work, or it would give more than the view holds, so nobody reads a question about it.
+  call.beforeAsk?.(false);
+  const finished = call.tryOut?.() ?? call.makes?.map() ?? undefined;
+  if (finished) viewGivesNoMore(graph, finished, caller, now, true);
+  const plain = { ...call, personPasskey: false };
+  let spec: (AskSpec & Classified) | undefined;
+  let open: string | null = null;
+  const asks = { verdict: "ask", pending: [] } as const;
+  // The ways that add to the page of a request add to this one too.
+  several?.({ ...plain, describes: { finished, tell: (told, id) => ([spec, open] = [told, id]) } }, asks);
+  spec ??= describeAsk(
+    sql,
+    graph,
+    { ...caller, ask: NO_ASK_HINT },
+    plain,
+    [memberId],
+    call.op,
+    now,
+    finished,
+  );
+  if (kept(open)) return sayYes();
+  const { text, command, requirements } = spec;
+  const decision = decisionOf(spec);
+  const bound: Bound = {
+    op: call.op,
+    hash: call.hash,
+    caller: memberId,
+    view,
+    page,
+    says: canonicalJson([decision, text, command ?? null] as never),
+    requirements,
+  };
+  if (saidYesTo(graph, bound, now)) return sayYes();
+  const [first] = requirements;
+  throw new AsksAtPage({
+    change: questionOf(graph, bound, now),
+    view: view === null ? null : { id: view, name: publicName(graph, view) },
+    op: call.op,
+    text,
+    decision,
+    target: first
+      ? askNames(sql, graph, [memberId], now, memberId)[first.targetKind](first.targetId as never).text
+      : "",
+    ...(command ? { command: command as NonNullable<PageQuestion["command"]> } : {}),
+    quiet: quietWays(graph, caller, requirements, now),
+  });
 }
 
 /** What the open request of exactly this call says, where an answer of it still leads to the call. */
@@ -4174,7 +4276,8 @@ async function runPrepared(
     const at = Date.now();
     if (caller.view && !started) {
       const asked = gated.id ? ofRequest(gated.id)?.forView : undefined;
-      if (!viewStillMay(current, caller, { requirements: call.requirements }, at, asked)) return false;
+      const how = { asked, said: saidYesNow() };
+      if (!viewStillMay(current, caller, { requirements: call.requirements }, at, how)) return false;
     }
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
@@ -4530,8 +4633,8 @@ export function refusal(
 // ── Asks ────────────────────────────────────────────────────────────────────
 
 /** After the gate: before it, the answer would tell anyone which Members are guests. */
-function checkApprover(graph: Graph, asks: MemberId | null) {
-  const problem = guestApproverProblem(graph, asks);
+function checkApprover(graph: Graph, asks: Asks) {
+  const problem = guestApproverProblem(graph, askedMember(asks));
   if (problem !== null) throw invalid(problem);
 }
 
@@ -4555,7 +4658,7 @@ export function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set"
 }
 
 const unknownMember = (graph: Graph, { who, asks }: OpInput<"wire.set">) =>
-  [who, asks].find((id) => id !== null && !graph.members.has(id));
+  [who, askedMember(asks)].find((id) => id !== null && !graph.members.has(id));
 
 /** `access/signed-in`: before an Ask, so that nobody approves a Wire that `wire.set` refuses. */
 function checkSignedIn(graph: Graph, wire: OpInput<"wire.set">) {
@@ -4691,7 +4794,7 @@ const askerOf = (ask: store.Ask, spec: AskSpec): Caller => ({
 /** Whom a share names. A request ends when one of them is another person, also where its page hides the address. */
 export const peopleOf = ({ who, asks }: Pick<Share, "who" | "asks">): MemberId[] => [
   ...who.flatMap((each) => ("memberId" in each ? [each.memberId] : [])),
-  ...(asks ? [asks] : []),
+  ...[askedMember(asks)].filter((id) => id !== null),
 ];
 
 /**
@@ -5093,6 +5196,7 @@ export function createAsk(
   const spec: AskSpec = {
     ...base,
     ...(caller.view ? { view: caller.view } : {}),
+    ...(saidYesNow() ? { said: true as const } : {}),
     ...(page === undefined ? {} : { page }),
     // A sign-in of anybody has no such list.
     ...(logins.has(EVERYONE_MEMBER_ID)
@@ -5582,7 +5686,7 @@ function applyShare(sql: SqlStorage, askId: AskId, now: number, plugins: PluginR
  */
 export function askableVerdict(
   graph: Graph,
-  { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
+  { caller, passkey, page }: Pick<CallRequest, "caller" | "passkey" | "page">,
   requirements: readonly Requirement[],
   askable: readonly Requirement[],
   now: number,
@@ -5590,8 +5694,8 @@ export function askableVerdict(
   gives?: WireGrant,
   gains?: readonly MemberId[],
 ): Run | AskVerdict | Refuse {
-  if (gives) return shareVerdict(graph, { caller, passkey }, requirements, gives, now);
-  const verdict = evaluateRule(graph, { caller, passkey, requirements, gains }, now);
+  if (gives) return shareVerdict(graph, { caller, passkey, page }, requirements, gives, now);
+  const verdict = evaluateRule(graph, { caller, passkey, page, requirements, gains }, now);
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
   if (
     !verdict.missing.every(({ requirement }) =>
@@ -5601,7 +5705,8 @@ export function askableVerdict(
     return verdict;
   const lacking = verdict.missing.map(({ requirement }) => requirement);
   const rest = requirements.filter((requirement) => !lacking.includes(requirement));
-  const others = rest.length === 0 ? null : evaluateRule(graph, { caller, passkey, requirements: rest }, now);
+  const others =
+    rest.length === 0 ? null : evaluateRule(graph, { caller, passkey, page, requirements: rest }, now);
   if (others?.verdict !== "ask") return verdict;
   const approvers = [...new Set(others.pending.flatMap((entry) => entry.approvers))];
   return {
@@ -5679,8 +5784,8 @@ function askNewApp(
 export function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
   if (connectedAgain(full, spec) !== null) return false;
   const through = { memberId: ask.caller as MemberId, view: spec.view as MemberId | undefined };
-  if (!viewStillMay(full, through, { requirements: spec.requirements, grant: requestedGrant(spec) }, now))
-    return false;
+  const viewNeeds = { requirements: spec.requirements, grant: requestedGrant(spec) };
+  if (!viewStillMay(full, through, viewNeeds, now, { said: spec.said })) return false;
   if (spec.again) return requesterAsksAgain(full, ask, spec, now, provedAt);
   const graph = askerGraph(full, spec, now, provedAt);
   const rule = askableVerdict(
@@ -5869,7 +5974,9 @@ function keepsDeployer(capability: string, before: JsonObject | null, after: Jso
 
 /** The input of these ops cannot name combined requirements, so an edit here would drop them unseen. */
 function editableWire(sql: SqlStorage, wireId: WireId) {
-  if (store.isExtendedWire(sql, wireId))
+  const recorded = store.isExtendedWire(sql, wireId) ? store.recordedWire(sql, wireId) : null;
+  // The columns hold no yes at the page, so such a Wire has a row of requirements. `wire.set` can say all of it.
+  if (recorded?.requirements && writtenConditions({ requirements: recorded.requirements }) === null)
     throw invalid(`Wire ${wireId} has combined requirements. Change it under Share on the map.`);
 }
 

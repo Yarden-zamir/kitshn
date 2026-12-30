@@ -2,7 +2,6 @@
 // `card.roomId`, `room.parentRoomId` and Wires; the layout places things and nothing else.
 import {
   isView,
-  sentAsks,
   EVERYONE_MEMBER_ID,
   EVERY_OP,
   KITSHN_ROOM_ID,
@@ -625,7 +624,7 @@ export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireF
   for (const wire of [...wiresBelowTop(graph, roomTarget(a)), ...wiresBelowTop(graph, roomTarget(b))]) {
     if (!isActive(wire, now)) continue;
     const { who, level, ops, needsPasskey, asks, endsAt } = wire;
-    const fields = { who, level, ops, needsPasskey, asks: sentAsks(asks), endsAt };
+    const fields = { who, level, ops, needsPasskey, asks: asks, endsAt };
     out.set(JSON.stringify(fields), fields);
   }
   return [...out.values()];

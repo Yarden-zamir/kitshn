@@ -95,6 +95,7 @@ import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks } from "./looks.ts";
 import { noteNo } from "./noes.ts";
 import { keptRequests } from "./standing.ts";
+import { saidYesNow } from "./acting.ts";
 import { viewStillMay } from "./through-view.ts";
 import {
   awaitsCall,
@@ -397,7 +398,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       // The view through which they asked lost its share, so nobody answers for what it may not do.
       const through = { memberId: origin.caller as MemberId, view: projection.view };
       const viewNeeds = { requirements: spec.requirements, grant: requestedGrant(spec) };
-      if (!started && !viewStillMay(graph, through, viewNeeds, s.now(), projection.forView)) return null;
+      const how = { asked: projection.forView, said: projection.said !== undefined };
+      if (!started && !viewStillMay(graph, through, viewNeeds, s.now(), how)) return null;
       // Somebody who read it left kitshn, so nobody can answer it as it was asked.
       if (!started && !readers.every((id) => graph.members.has(id))) return null;
       const caller = origin.caller as MemberId;
@@ -546,6 +548,13 @@ export type SeveralCall = Describing & {
   readonly asksOwner?: true | undefined;
   /** In place of an owner: the closest person who may decide (`askPerson`). */
   readonly nearest?: MemberId | undefined;
+  /** Nobody is asked: `tell` hears what the page would say to the caller, and the open request of exactly this call. */
+  readonly describes?:
+    | {
+        readonly finished: Graph | undefined;
+        readonly tell: (spec: ReturnType<typeof describeAsk>, open: string | null) => void;
+      }
+    | undefined;
   /** In place of an owner: whom the share of a view asks (`Projection.forView`). */
   readonly forView?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
@@ -688,6 +697,29 @@ function peopleFor(
   };
 }
 
+/** What a request about this call would say, for its caller alone (`SeveralCall.describes`). */
+function describeToCaller(
+  hooks: OperationRequest,
+  graph: Graph,
+  caller: Asking,
+  call: SeveralCall,
+  { finished, tell }: NonNullable<SeveralCall["describes"]>,
+): void {
+  const { sessions: s, login } = hooks;
+  const { op } = call;
+  const readers = [caller.memberId];
+  const now = s.now();
+  const facts = call.finds?.(readers);
+  const reads = () => readsOf(s.sql, graph, { op, readers, caller: caller.memberId }, now);
+  const lines = [...(call.lines ?? []), ...reviewedFor(call.oneTimeReview?.(), reads)];
+  const said = { ...call, lines, ...(facts && { found: facts }) };
+  const spec = describeAsk(s.sql, graph, everybodyReads(caller), said, readers, op, now, finished);
+  const identity = projectIdentity(caller);
+  const known = hooks.enabled() && currentIdentity(s.sql, identity);
+  const adapter = known && requestAdapter(s, operationKernel(hooks), { identity, login });
+  tell(spec, adapter ? adapter.open({ op, argsHash: call.hash }) : null);
+}
+
 /** `gate` for the people whom only combined approvals can ask. null: no share of theirs covers the call. */
 export function gateSeveral(
   hooks: OperationRequest,
@@ -701,6 +733,10 @@ export function gateSeveral(
   const cancelled = () => refused({ reason: "request-closed", state: "cancelled" });
   if (caller.onlyOn && operationReference(sql, caller.onlyOn)?.takenBackBy) throw cancelled();
   const graph = loadGraph(sql);
+  if (call.describes) {
+    describeToCaller(hooks, graph, caller, call, call.describes);
+    return null;
+  }
   const { op, deploys } = call;
   const app = deploys && { cardId: deploys.cardId, before: appState(sql, graph.cards.get(deploys.cardId)) };
   if (app && (app.before === "new") !== (op === MAKES_APP)) return null;
@@ -887,6 +923,7 @@ export function gateSeveral(
     provenBy: provenBy(graph, caller.memberId),
     ...(caller.view ? { view: caller.view } : {}),
     ...(call.forView ? { forView: call.forView } : {}),
+    ...(saidYesNow() ? { said: caller.view ?? caller.memberId } : {}),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });

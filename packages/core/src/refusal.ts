@@ -314,7 +314,12 @@ const REASONS = {
     "Your share asks the person at the page first, and they may not do this themselves.",
     "Ask somebody with control for it.",
   ),
-  "page-not-yet": says("A share can't ask the person at the page yet.", "Choose a Member who approves."),
+  /** An older page shows this, because it does not know the question that comes with it. */
+  "asks-at-page": says("This needs your yes first.", "Reload the page of kitshn, then try again."),
+  "page-and-member": says(
+    "A share asks either the person at the page or a Member first, not both.",
+    "Choose one of them, or make two shares.",
+  ),
   // `view`: its name, as Who shows it. The person at the page has it in front of them.
   "view-cannot": own<{ readonly view: string }>(({ view }) => ({
     message: `You may do this, but "${view}" may not.`,

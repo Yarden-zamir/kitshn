@@ -7,6 +7,7 @@ import {
   type CallRequest,
   type Graph,
   type MemberId,
+  type PageOfCall,
   type Refuse,
   type Run,
   evaluateRule as evaluateOne,
@@ -20,29 +21,48 @@ export interface Through {
   readonly view?: MemberId | undefined;
 }
 export type ThroughView = Through & { readonly view: MemberId };
-interface Acting extends ThroughView {
+type Page = Omit<PageOfCall, "person" | "passkey">;
+interface Acting extends Through {
   /** The person has a right that the view does not have, and something of this call looked for it. */
   lacks: boolean;
+  /** The person at the page said yes to this call, so what asks them lets all of it through (`page-yes.ts`). */
+  said: boolean;
 }
 
 const acting = new AsyncLocalStorage<Acting | null>();
 /** The view of the call that runs now, or null for the act of a person. */
-export const actingView = (): Readonly<Acting> | null => acting.getStore() ?? null;
+export function actingView(): (ThroughView & Pick<Acting, "lacks">) | null {
+  const now = acting.getStore();
+  return now?.view === undefined ? null : (now as Acting & ThroughView);
+}
 /** Runs `work` as this caller. A call that kitshn makes inside another one for somebody else starts anew. */
 export const actAs = <T>({ memberId, passkey, view }: Through, work: () => T): T =>
-  acting.run(view === undefined ? null : { memberId, passkey, view, lacks: false }, work);
+  acting.run({ memberId, passkey, view, lacks: false, said: false }, work);
 
-/** No page waits in the kernel, so a share that asks the person at the page gives nothing yet. */
-export const NO_YES = { id: "none", change: "none", yes: null } as const;
+/** Nobody said yes at a page. */
+export const NO_YES: Page = { id: "none", change: "none", yes: null };
+/** The person at the page said yes to exactly this call. */
+export const SAID_YES: Page = { id: "page", change: "call", yes: { id: "page", change: "call" } };
+/** The page of the call that runs now, for the rule. */
+export const actingPage = (): Page => (acting.getStore()?.said ? SAID_YES : NO_YES);
+export const saidYesNow = (): boolean => acting.getStore()?.said === true;
+/** From here on the call has the yes. */
+export function sayYes(): void {
+  const now = acting.getStore();
+  if (now) now.said = true;
+}
 
 /** The one rule. For the person of a call through a view, it is the smaller of the two. */
 export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
-  const own = evaluateOne(graph, request, now);
   const through = acting.getStore() ?? null;
-  if (through === null || own.verdict === "refuse" || request.caller !== through.memberId) return own;
+  if (through === null || request.caller !== through.memberId) return evaluateOne(graph, request, now);
+  const { view, said } = through;
   const { requirements, passkey } = request;
-  const call = { caller: request.caller, passkey, requirements, view: through.view, page: NO_YES };
-  const its = viewHalf(graph, call, now) ?? evaluateOne(graph, { ...request, caller: through.view }, now);
+  const page = { ...SAID_YES, person: request.caller, passkey };
+  const own = evaluateOne(graph, said ? { page, ...request } : request, now);
+  if (view === undefined || own.verdict === "refuse") return own;
+  const call = { caller: request.caller, passkey, requirements, view, page: actingPage() };
+  const its = viewHalf(graph, call, now) ?? evaluateOne(graph, { ...request, caller: view }, now);
   if (its.verdict === "run") return own;
   if (own.verdict === "run") through.lacks = true;
   return its;

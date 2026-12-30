@@ -56,7 +56,7 @@ export interface CallRequest {
 /** The page that a call runs on, or the one that a call from outside reaches. */
 export interface PageOfCall {
   readonly id: string;
-  /** Who is in front of it, by the login of a person. */
+  /** Who is in front of it, by the login that opened it. The kernel says which logins can open one. */
   readonly person: MemberId;
   /** Their session proved a passkey. */
   readonly passkey: boolean;
@@ -261,7 +261,7 @@ function confirms(
   requirement: Requirement,
   now: number,
 ): Ask["pending"] | null {
-  if (!isPersonLeaf(graph, page.person)) return null;
+  if (graph.members.get(page.person)?.kind !== "leaf") return null;
   // Their own Wire asks them to confirm what they do.
   if (caller === page.person || isOwnPage(requirement)) return [];
   const { passkey } = page;

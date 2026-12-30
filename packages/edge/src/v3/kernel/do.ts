@@ -122,6 +122,8 @@ import {
   type Requirement,
   REPEAT_HEADER,
   VIEW_HEADER,
+  PAGE_HEADER,
+  YES_HEADER,
   refusalSentence,
   CLIENT_HEADER,
   MEMBER_HEADER,
@@ -768,6 +770,16 @@ function askHint(request: Request): AskHint | string {
   return { intent, requestedDuration, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
 }
 
+/**
+ * The page of kitshn that sent this call, whatever login opened it. Only a login that reads the map opens one, and a program
+ * has no page, so there a share that asks the person at the page gives nothing.
+ */
+function callPage(request: Request, graph: Graph, memberId: MemberId): Pick<Caller, "page"> {
+  const [id, sent, yes] = [PAGE_HEADER, REQUEST_HEADER, YES_HEADER].map((name) => request.headers.get(name));
+  if (!uuid(id) || !sent || !request.headers.has("origin") || !canReadState(graph, memberId)) return {};
+  return { page: { id, yes: yes ?? null, request: sent } };
+}
+
 /** For a token address that the Worker still held for open. The app tries again, and nothing ends. */
 const APPS_CLOSED: TokenAnswer = {
   status: 503,
@@ -801,6 +813,7 @@ const STATUS: Record<OpError["code"], number> = {
   invalid: 400,
   refused: 403,
   approval: 403,
+  confirm: 409,
   passkey: 403,
   k105: 409,
   paused: 423,
@@ -6988,6 +7001,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       passkey: forwardedCaller.passkey,
       ...(request.headers.has("origin") ? { from: "browser" as const } : {}),
       ...(view === null ? {} : { view }),
+      ...callPage(request, graph, memberId),
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,

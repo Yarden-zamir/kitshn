@@ -1,0 +1,295 @@
+// `access/person-at-page`: a share can ask the person at the page. The kernel says what the change does, and the same call
+// comes back with their yes. The yes is for this page, this call, and the map as they read it.
+import {
+  AT_PAGE,
+  KITSHN_ROOM_ID,
+  type MemberId,
+  type OpInput,
+  PAGE_HEADER,
+  type PageQuestion,
+  REQUEST_HEADER,
+  roomTarget,
+  type RoomId,
+  YES_HEADER,
+  YES_LIVES_MS,
+} from "@kitshn/core";
+import { describe, expect, vi } from "vitest";
+import { getCard, putRoom } from "../src/v3/db/store.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { type Answer, approval, type Fixture, scenario } from "./two-approvals.ts";
+
+const MAP = "view:map" as MemberId;
+const PAGE = "00000000-0000-4000-8000-00000000000a";
+const OTHER_PAGE = "00000000-0000-4000-8000-00000000000b";
+const page = { requirements: [{ kind: "page" }] } as const;
+
+type Said = Answer & {
+  readonly status: number;
+  readonly error?: { readonly question?: PageQuestion; code: string };
+};
+interface Sent {
+  readonly who?: string;
+  readonly view?: string | null;
+  readonly page?: string;
+  readonly request?: string;
+  readonly yes?: string | undefined;
+}
+const send = (f: Fixture, op: string, input: object, sent: Sent = {}): Promise<Said> => {
+  const { who = "owner", view = MAP, request = crypto.randomUUID(), yes } = sent;
+  const more = {
+    [PAGE_HEADER]: sent.page ?? PAGE,
+    [REQUEST_HEADER]: request,
+    ...(yes === undefined ? {} : { [YES_HEADER]: yes }),
+  };
+  return f.onPage(who, view, "/op/" + op, input, { more }) as Promise<Said>;
+};
+/** The view asks its person for everything. */
+const asks = (f: Fixture, more: object = {}) =>
+  f.shareAll([{ id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, ...page, ...more }]);
+const MOVE = ["card.move", { cardId: "site", toRoomId: "shed" }] as const;
+const roomOf = (f: Fixture) => getCard(f.sql, "site")?.roomId;
+
+describe("a share that asks the person at the page", () => {
+  scenario("says what the change does, and runs after their yes, once", async (f) => {
+    asks(f);
+    const request = crypto.randomUUID();
+    const first = await send(f, ...MOVE, { request });
+    expect(first).toMatchObject({ status: 409, error: { code: "confirm" } });
+    const { question } = first.error!;
+    expect(question).toMatchObject({ view: { id: MAP, name: "View: Map" }, op: "card.move" });
+    expect(question!.text + JSON.stringify(question!.decision)).toMatch(/Shed/);
+    expect(roomOf(f)).toBe("garden");
+    expect(f.told).toEqual([]);
+    const yes = question!.change;
+    expect(await send(f, ...MOVE, { request, yes })).toMatchObject({ ok: true });
+    expect(roomOf(f)).toBe("shed");
+    // The same call again is the answer of before, and moves nothing back or again.
+    await send(f, "card.move", { cardId: "site", toRoomId: "garden" }, { view: null });
+    expect(await send(f, ...MOVE, { request, yes })).toMatchObject({ ok: true });
+    expect(roomOf(f)).toBe("garden");
+  });
+
+  const ends: Record<string, (f: Fixture) => Promise<Sent | void> | Sent | void> = {
+    "from another page": () => ({ page: OTHER_PAGE }),
+    "for another call with the same words": () => ({ request: crypto.randomUUID() }),
+    "through another view": () => ({ view: "view:list" }),
+    "of somebody else": () => ({ who: "jo" }),
+    "after the share changed": (f) => void asks(f, { level: "control", ops: ["card.move"] }),
+    "after the view got another name": (f) =>
+      void f.sql.exec("UPDATE members SET body=json_set(body,'$.name','Mine') WHERE id=?", MAP),
+    "after somebody got access to the Room": async (f) => {
+      await f.op("owner", "wire.set", {
+        wireId: null,
+        ...roomTarget("shed" as RoomId),
+        who: "kim",
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    },
+    "ten minutes later": () => void vi.setSystemTime(Date.now() + YES_LIVES_MS),
+  };
+  for (const [when, change] of Object.entries(ends))
+    scenario(`asks again for a yes ${when}`, async (f) => {
+      asks(f);
+      f.shareAll([
+        { id: "view:list", targetId: KITSHN_ROOM_ID, who: "view:list", ...page },
+        { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+      ]);
+      const request = crypto.randomUUID();
+      const { question } = (await send(f, ...MOVE, { request })).error!;
+      const more = (await change(f)) ?? {};
+      const again = await send(f, ...MOVE, { request, yes: question!.change, ...more });
+      expect(again.error, JSON.stringify(again)).toMatchObject({ code: "confirm" });
+      expect(again.error!.question!.change).not.toBe(question!.change);
+      expect(roomOf(f)).toBe("garden");
+    });
+
+  scenario("refuses after its share went, whatever yes comes", async (f) => {
+    asks(f);
+    const request = crypto.randomUUID();
+    const { question } = (await send(f, ...MOVE, { request })).error!;
+    f.sql.exec("DELETE FROM wires WHERE who=?", MAP);
+    expect(await send(f, ...MOVE, { request, yes: question!.change })).toMatchObject({
+      error: { code: "refused", message: expect.stringContaining('"View: Map" may not') },
+    });
+    expect(roomOf(f)).toBe("garden");
+  });
+
+  scenario("asks nobody without a page, and never for what the person may not do", async (f) => {
+    asks(f);
+    expect(await f.onPage("owner", MAP, "/op/card.move", MOVE[1])).toMatchObject({
+      error: { code: "refused", message: expect.stringContaining("Reload the page") },
+    });
+    expect(await send(f, ...MOVE, { who: "kim" })).toMatchObject({ error: { code: "refused" } });
+    // An agent has no page, whatever it sends.
+    f.shareAll([{ id: "b", targetId: KITSHN_ROOM_ID, who: "bot", ...page }]);
+    expect(await f.op("bot", "card.move", MOVE[1])).toMatchObject({ error: { code: "refused" } });
+    expect(roomOf(f)).toBe("garden");
+  });
+
+  scenario("asks nobody about a change that cannot work", async (f) => {
+    asks(f);
+    expect(await send(f, "room.delete", { roomId: "garden" })).toMatchObject({
+      error: { code: expect.not.stringMatching("confirm") },
+    });
+  });
+
+  scenario("works for any operation, with all that its request would say", async (f) => {
+    f.awake.add("box");
+    asks(f);
+    const secret = { cardId: "api", key: "TOKEN", value: "hush", preview: false };
+    const request = crypto.randomUUID();
+    const { question } = (await send(f, "secrets.set", secret, { request })).error!;
+    expect(JSON.stringify(question)).toContain("TOKEN");
+    expect(JSON.stringify(question)).not.toContain("hush");
+    expect(await send(f, "secrets.set", secret, { request, yes: question!.change })).toMatchObject({
+      ok: true,
+    });
+    const read = { cardId: "api", key: "TOKEN" };
+    expect(JSON.stringify(await send(f, "secrets.read", read))).not.toContain("hush");
+  });
+});
+
+describe("a yes at the page and the approval of somebody else", () => {
+  const kim = (f: Fixture) =>
+    f.shareAll([{ id: "k", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [approval("owner")] }]);
+
+  scenario("comes first, and takes the place of no approval", async (f) => {
+    asks(f);
+    kim(f);
+    const request = crypto.randomUUID();
+    const { question } = (await send(f, ...MOVE, { who: "kim", request })).error!;
+    expect(f.told).toEqual([]);
+    const asked = await send(f, ...MOVE, { who: "kim", request, yes: question!.change });
+    expect(asked).toMatchObject({ askId: expect.any(String) });
+    expect(roomOf(f)).toBe("garden");
+    // The request is there, so the same call asks the person no second time.
+    expect(await send(f, ...MOVE, { who: "kim", request })).toMatchObject({ askId: asked.askId });
+    await f.approve("owner", asked.askId);
+    expect(await send(f, ...MOVE, { who: "kim", request })).toMatchObject({ ok: true });
+    expect(roomOf(f)).toBe("shed");
+  });
+
+  scenario("ends with the share of the view, before the approval and after it", async (f) => {
+    asks(f);
+    kim(f);
+    const request = crypto.randomUUID();
+    const { question } = (await send(f, ...MOVE, { who: "kim", request })).error!;
+    const { askId } = await send(f, ...MOVE, { who: "kim", request, yes: question!.change });
+    f.sql.exec("DELETE FROM wires WHERE who=?", MAP);
+    expect((await f.view("owner", askId!))?.state ?? "gone").not.toBe("pending");
+    expect(roomOf(f)).toBe("garden");
+  });
+});
+
+describe("a share of a person that asks them first", () => {
+  scenario("asks in a panel of kitshn too, and gives a program nothing", async (f) => {
+    f.shareAll([{ id: "k", targetId: KITSHN_ROOM_ID, who: "kim", ...page }]);
+    const request = crypto.randomUUID();
+    const sent = { who: "kim", view: null, request };
+    const { question } = (await send(f, ...MOVE, sent)).error!;
+    expect(question).toMatchObject({ view: null, quiet: [] });
+    expect(await send(f, ...MOVE, { ...sent, yes: question!.change })).toMatchObject({ ok: true });
+    expect(await f.op("kim", "card.move", { cardId: "site", toRoomId: "garden" })).toMatchObject({
+      error: { message: expect.stringContaining("asks the person at the page first") },
+    });
+  });
+});
+
+describe("do not ask again", () => {
+  const quietOf = async (f: Fixture, who = "owner", call: readonly [string, object] = MOVE) =>
+    (await send(f, ...call, { who })).error!.question!.quiet;
+
+  scenario("offers the smallest share first, says all that each allows, and works", async (f) => {
+    asks(f);
+    const ways = await quietOf(f, "owner", ["card.set_data", { cardId: "site", notes: "x" }]);
+    expect(ways.map(({ says }) => says)).toEqual([
+      ['"View: Map" may edit site without asking.'],
+      ['"View: Map" may edit each card in Garden without asking.'],
+      ['"View: Map" may do anything with all of kitshn that you may do without asking.'],
+    ]);
+    const [smallest] = ways;
+    for (const wire of smallest!.wires)
+      expect(await f.op("owner", "wire.set", { ...wire, asks: null } as OpInput<"wire.set">)).toMatchObject({
+        ok: true,
+      });
+    const edit = (cardId: string) => send(f, "card.set_data", { cardId, notes: "y" });
+    expect(await edit("site")).toMatchObject({ ok: true });
+    expect(await edit("api")).toMatchObject({ error: { code: "confirm" } });
+    expect(await send(f, ...MOVE)).toMatchObject({ error: { code: "confirm" } });
+  });
+
+  scenario("puts the whole share in the place of the one that asks, and Undo asks again", async (f) => {
+    asks(f);
+    const whole = (await quietOf(f)).at(-1)!;
+    expect(whole.wires).toMatchObject([{ wireId: MAP }]);
+    const set = await f.op("owner", "wire.set", { ...whole.wires[0]!, asks: null } as OpInput<"wire.set">);
+    expect(set).toMatchObject({ ok: true });
+    expect([...loadGraph(f.sql).wires.values()].filter(({ who }) => who === MAP)).toMatchObject([
+      { asks: null },
+    ]);
+    expect(await send(f, ...MOVE)).toMatchObject({ ok: true });
+    await f.op("owner", "change.undo", { changeId: (set as { data: { changeId: string } }).data.changeId });
+    expect(loadGraph(f.sql).wires.get(MAP as never)).toMatchObject({ asks: AT_PAGE });
+  });
+
+  scenario("offers nothing to whoever may not share it", async (f) => {
+    asks(f);
+    putRoom(f.sql, { id: "folder", name: "Folder", parentRoomId: "garden" });
+    // jo controls Garden, and may share only that.
+    const rename = ["room.rename", { roomId: "folder", name: "New" }] as const;
+    expect((await quietOf(f, "jo", rename)).map(({ says }) => says)).toEqual([
+      ['"View: Map" may rename Folder, and each Folder in it without asking.'],
+    ]);
+    f.shareAll([{ id: "k", targetId: "garden", who: "kim", requirements: [], ops: ["room.rename"] }]);
+    expect(await quietOf(f, "kim", rename)).toEqual([]);
+  });
+});
+
+describe("writing a share that asks at the page", () => {
+  const wire = {
+    wireId: null,
+    ...roomTarget("garden" as RoomId),
+    who: MAP,
+    level: "control",
+    ops: ["card.move"],
+    needsPasskey: false,
+    asks: AT_PAGE,
+    endsAt: null,
+  } as const;
+  scenario("works with wire.set, stays editable, and comes back with Undo", async (f) => {
+    const made = (await f.op("owner", "wire.set", wire)) as {
+      ok: true;
+      data: { wireId: string; changeId: string };
+    };
+    expect(made).toMatchObject({ ok: true });
+    const { wireId } = made.data;
+    const now = () => loadGraph(f.sql).wires.get(wireId as never);
+    expect(now()).toMatchObject({ asks: AT_PAGE, needsPasskey: false });
+    // The same again changes nothing.
+    expect(await f.op("owner", "wire.set", { ...wire, wireId })).toMatchObject({ data: { changeId: "0" } });
+    expect(await f.op("owner", "wire.set", { ...wire, wireId, needsPasskey: true })).toMatchObject({
+      ok: true,
+    });
+    expect(now()).toMatchObject({ asks: AT_PAGE, needsPasskey: true });
+    const plain = (await f.op("owner", "wire.set", { ...wire, wireId, asks: null })) as typeof made;
+    expect(now()).toMatchObject({ asks: null });
+    await f.op("owner", "change.undo", { changeId: plain.data.changeId });
+    expect(now()).toMatchObject({ asks: AT_PAGE, needsPasskey: true });
+    expect(await f.op("owner", "wire.delete", { wireId })).toMatchObject({ ok: true });
+    expect(now()).toBeUndefined();
+  });
+
+  scenario("works with wire.share, for a person", async (f) => {
+    const { wireId: _, who: __, ...share } = wire;
+    expect(await f.op("owner", "wire.share", { ...share, who: [{ memberId: "kim" }] })).toMatchObject({
+      ok: true,
+    });
+    expect([...loadGraph(f.sql).wires.values()].find(({ who }) => who === "kim")).toMatchObject({
+      asks: AT_PAGE,
+    });
+  });
+});

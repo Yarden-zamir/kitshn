@@ -3,6 +3,8 @@
 // an HMAC of that text and the input, so "Approve once" covers that exact call and nothing else.
 // Pure and free of `effect`: the UI, the CLI and the daemon import it.
 import type { AskNames } from "./ask-inputs.ts";
+import type { Level, MemberId, Target, WireId } from "./model.ts";
+import type { RequestView } from "./request-contract.ts";
 
 /** The Ask text of an op. `secret`: the top-level input fields that the text shows as `HIDDEN`. */
 export interface AskTemplate {
@@ -182,6 +184,48 @@ export const REPEAT_HEADER = "x-kitshn-repeat";
  * view. Without it the call is the act of the person.
  */
 export const VIEW_HEADER = "x-kitshn-view";
+/**
+ * The page of kitshn that calls, by an ID that it makes when it opens. Only with it can a share ask the person in front of
+ * it (`access/person-at-page`).
+ */
+export const PAGE_HEADER = "x-kitshn-page";
+/** Their yes: the `change` of the question that they read. It counts for this page, this call and this request ID. */
+export const YES_HEADER = "x-kitshn-yes";
+/** How long a question takes a yes. Somebody who comes back later reads it again. */
+export const YES_LIVES_MS = 10 * 60_000;
+
+/** What a share asks the person at the page before the call runs. kitshn draws it, and never a view. */
+export interface PageQuestion {
+  /** What the yes names. Another change, share, view or map gives another one. */
+  readonly change: string;
+  /** Through which view they do it. null: one of their own shares asks them. */
+  readonly view: { readonly id: MemberId; readonly name: string } | null;
+  readonly op: string;
+  /** The call in the words of its contract, for one that says nothing more. */
+  readonly text: string;
+  /** What it does, and who gets or loses access, as on the page of an approval. */
+  readonly decision: AskDecision;
+  /** What it is about, as this person sees it. */
+  readonly target: string;
+  /** A command, with all that it runs with. */
+  readonly command?: NonNullable<RequestView["command"]>;
+  /** Ways to stop this question, the smallest first. Empty: they may not change that share. */
+  readonly quiet: readonly QuietWay[];
+}
+/** Shares without a question, which cover this call. */
+export interface QuietWay {
+  /** All that they allow, one sentence for each. */
+  readonly says: readonly string[];
+  readonly wires: readonly (Target & {
+    /** The share that it takes the place of. null: a new one beside it. */
+    readonly wireId: WireId | null;
+    readonly who: MemberId;
+    readonly level: Level;
+    readonly ops: readonly string[] | null;
+    readonly needsPasskey: boolean;
+    readonly endsAt: number | null;
+  })[];
+}
 /** The longest intent, on every route. */
 export const INTENT_MAX_CHARS = 500;
 

@@ -361,8 +361,8 @@ describe("the person at the page as the approver of a Wire", () => {
       verdict: "ask",
       pending: [{ requirement: need("control"), approvers: ["bob"] }],
     });
-    // Only a person sits at a page.
-    expect(at("gh", [control("g", "gh")])).toMatchObject({ verdict: "refuse" });
+    // Whoever is in front of it confirms, with whatever login opened it. The kernel says which logins open a page.
+    expect(at("gh", [control("g", "gh")])).toEqual({ verdict: "run" });
     expect(at("gone", [])).toMatchObject({ verdict: "refuse" });
   });
 

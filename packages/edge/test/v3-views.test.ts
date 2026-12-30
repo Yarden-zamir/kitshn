@@ -127,70 +127,71 @@ describe("a map with views", () => {
     expect(f.sql.exec("SELECT room_id FROM cards WHERE id='site'").one()).toEqual({ room_id: "garden" });
   });
 
-  scenario("no operation writes a Wire that asks a view, or the person at the page", async (f) => {
-    view(f);
-    const wire = {
-      wireId: null,
-      who: "kim",
-      targetKind: "card",
-      targetId: "site",
-      level: "use",
-      ops: null,
-      needsPasskey: false,
-      endsAt: null,
-    };
-    const said = (text: string) => ({ ok: false, error: { message: expect.stringContaining(text) } });
-    expect(await f.op("owner", "wire.set", { ...wire, asks: "map" })).toMatchObject(
-      said("A view cannot approve requests."),
-    );
-    expect(await f.op("owner", "wire.set", { ...wire, asks: AT_PAGE })).toMatchObject(
-      said("A share can't ask the person at the page yet."),
-    );
-    const { wireId: _, who: __, ...share } = wire;
-    expect(
-      await f.op("owner", "wire.share", { ...share, asks: "map", who: [{ memberId: "kim" }] }),
-    ).toMatchObject(said("A view cannot approve requests."));
-    expect(f.sql.exec("SELECT 1 FROM wires WHERE who='kim'").toArray()).toEqual([]);
-    // Nor does the page where a person shares with several approvals.
-    const proposal = {
-      viewer: "owner",
-      requestId: crypto.randomUUID(),
-      revision: identitySnapshot(f.sql).revision,
-      wires: [
-        {
-          id: crypto.randomUUID(),
-          who: "kim",
-          targetKind: "card",
-          targetId: "site",
-          level: "use",
-          ops: null,
-          endsAt: null,
-          requirements: [PAGE],
-        },
-      ],
-    };
-    const review = async (more: object = {}) =>
-      JSON.stringify(
-        await f.identity("owner", "sharing/review", {
-          ...proposal,
-          requestId: crypto.randomUUID(),
-          wires: [{ ...proposal.wires[0], ...more }],
-        }),
+  scenario(
+    "no operation writes a Wire that asks a view, or a Member and the person at the page",
+    async (f) => {
+      view(f);
+      const wire = {
+        wireId: null,
+        who: "kim",
+        targetKind: "card",
+        targetId: "site",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        endsAt: null,
+      };
+      const said = (text: string) => ({ ok: false, error: { message: expect.stringContaining(text) } });
+      expect(await f.op("owner", "wire.set", { ...wire, asks: "map" })).toMatchObject(
+        said("A view cannot approve requests."),
       );
-    expect(await review()).toContain("page-not-yet");
-    // A view takes a passkey, which its person proves, and says so where kitshn could never check the condition.
-    const verify = (methods: string[], maxAgeMs: number | null) => ({
-      requirements: [{ kind: "verification", methods, maxAgeMs }],
-    });
-    const asView = { who: "map" };
-    expect(await review({ ...asView, ...verify(["access-passkey"], null) })).not.toContain('"error"');
-    for (const more of [
-      verify(["trusted-device"], null),
-      verify(["access-passkey"], 60_000),
-      { requirements: unionRequirements(TWO) },
-    ])
-      expect(await review({ ...asView, ...more }), JSON.stringify(more)).toContain("view-takes-less");
-  });
+      const { wireId: _, who: __, ...share } = wire;
+      expect(
+        await f.op("owner", "wire.share", { ...share, asks: "map", who: [{ memberId: "kim" }] }),
+      ).toMatchObject(said("A view cannot approve requests."));
+      expect(f.sql.exec("SELECT 1 FROM wires WHERE who='kim'").toArray()).toEqual([]);
+      // Nor does the page where a person shares with several approvals.
+      const proposal = {
+        viewer: "owner",
+        requestId: crypto.randomUUID(),
+        revision: identitySnapshot(f.sql).revision,
+        wires: [
+          {
+            id: crypto.randomUUID(),
+            who: "kim",
+            targetKind: "card",
+            targetId: "site",
+            level: "use",
+            ops: null,
+            endsAt: null,
+            requirements: unionRequirements([PAGE, ...TWO]),
+          },
+        ],
+      };
+      const review = async (more: object = {}) =>
+        JSON.stringify(
+          await f.identity("owner", "sharing/review", {
+            ...proposal,
+            requestId: crypto.randomUUID(),
+            wires: [{ ...proposal.wires[0], ...more }],
+          }),
+        );
+      expect(await review()).toContain("page-and-member");
+      expect(await review({ requirements: [PAGE] })).not.toContain('"error"');
+      // A view takes a passkey, which its person proves, and says so where kitshn could never check the condition.
+      const verify = (methods: string[], maxAgeMs: number | null) => ({
+        requirements: [{ kind: "verification", methods, maxAgeMs }],
+      });
+      const asView = { who: "map" };
+      expect(await review({ ...asView, ...verify(["access-passkey"], null) })).not.toContain('"error"');
+      for (const more of [
+        verify(["trusted-device"], null),
+        verify(["access-passkey"], 60_000),
+        { requirements: unionRequirements(TWO) },
+      ])
+        expect(await review({ ...asView, ...more }), JSON.stringify(more)).toContain("view-takes-less");
+    },
+  );
 });
 
 describe("a call whose Wire asks at a page", () => {

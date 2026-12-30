@@ -273,6 +273,19 @@ export interface RequestTarget {
   readonly several?: boolean | undefined;
 }
 
+/**
+ * What a share for one operation lets somebody do as often as they like, with a card or with all of a Room. It says how far
+ * that goes: a share on a Room covers each card in it, now and later.
+ */
+export function mayDo(op: string, target: { readonly kind: "card" | "room"; readonly name: string }): string {
+  const [want, , into] = opWords(op);
+  const { can = want, also = "" } = Object.hasOwn(ANY_OF, op) ? ANY_OF[op]! : {};
+  const does = op.startsWith("action.") ? `run the Action ${op.slice("action.".length)} on` : can;
+  if (target.kind === "card") return `${does} ${target.name}${also}`;
+  if (ON_ROOM.test(op)) return `${want} ${target.name}, and each Folder in it`;
+  return `${does} each card in ${target.name}${into === undefined ? "" : `, and ${into} it`}${also}`;
+}
+
 /** The operations that act on a Room itself. Every other one only puts something into the Room that it names. */
 const ON_ROOM = /^(?:card\.create|organize|room|wire)\b/;
 

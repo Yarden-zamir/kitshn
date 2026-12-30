@@ -180,8 +180,10 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         approvals.push(row);
         break;
       case "page":
-        // Nothing runs on a page with a view yet, so nobody could ever say yes.
-        allow(false, { reason: "page-not-yet" });
+        // The ordinary graph checks one approver, so a Wire that asks a Member too would give nothing.
+        allow(!conditions.some((each) => each.kind === "approval" || each.kind === "signed-check"), {
+          reason: "page-and-member",
+        });
         break;
       case "signed-check":
         allow(

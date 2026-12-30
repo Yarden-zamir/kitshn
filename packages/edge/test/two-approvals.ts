@@ -722,12 +722,13 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     view: string | null,
     path: string,
     body: unknown,
-    { method = "POST", passkey = false } = {},
+    { method = "POST", passkey = false, more = {} as Record<string, string> } = {},
   ): Promise<{ status: number } & Answer> => {
     const at = passkey ? path.replace("/op/", "/op/passkey/") : path;
     const headers = {
       origin,
       ...(view === null ? {} : { [VIEW_HEADER]: view }),
+      ...more,
       ...(passkey
         ? { "cf-access-jwt-assertion": await accessToken("step", { email: who + "@example.com" }) }
         : {}),

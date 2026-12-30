@@ -47,6 +47,8 @@ import {
   type Wire,
   type WireId,
   evaluateRule,
+  askedMember,
+  type CallRequest,
 } from "@kitshn/core";
 import { canText } from "./asks.ts";
 import { cardTitle, combinedRequirements } from "./graph.ts";
@@ -106,12 +108,13 @@ export function shareProblem(graph: Graph, share: Share, now: number): string | 
     return "The Private room holds no Wires.";
   if (share.endsAt !== null && (share.endsAt <= now || !Number.isFinite(new Date(share.endsAt).getTime())))
     return "The share needs an end in the future.";
-  if (share.asks !== null && !graph.members.has(share.asks)) return `No Member ${share.asks} to ask.`;
+  const approves = askedMember(share.asks);
+  if (approves !== null && !graph.members.has(approves)) return `No Member ${share.asks} to ask.`;
   const approver = signedInGrantProblem({ ...shareGrant(share), who: null });
   if (approver !== null) return approver;
   const seen = new Set<string>();
   for (const who of share.who) {
-    const problem = recipientProblem(graph, who, share.asks);
+    const problem = recipientProblem(graph, who, approves);
     if (problem !== null) return problem;
     const member = "memberId" in who ? graph.members.get(who.memberId) : undefined;
     if (member?.kind === "leaf" && isRestrictedVerifier(member.verifier))
@@ -241,19 +244,19 @@ export const isEnrollment = (requirement: Requirement) =>
  */
 export function shareVerdict(
   graph: Graph,
-  { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
+  { caller, passkey, page }: Pick<CallRequest, "caller" | "passkey" | "page">,
   requirements: readonly Requirement[],
   gives: WireGrant,
   now: number,
 ): Run | AskVerdict | Refuse {
-  const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
+  const verdict = evaluateRule(graph, { caller, passkey, page, requirements }, now);
   if (verdict.verdict === "run") return verdict;
   if (verdict.verdict === "refuse") {
     if (verdict.reason !== "missing" || verdict.passkeyHelps || caller === EVERYONE_MEMBER_ID) return verdict;
     // The plain rule sees no help in a passkey when it still leaves the right to create people missing.
     if (!verdict.missing.every(({ requirement }) => isEnrollment(requirement)))
       return !passkey &&
-        shareVerdict(graph, { caller, passkey: true }, requirements, gives, now).verdict !== "refuse"
+        shareVerdict(graph, { caller, passkey: true, page }, requirements, gives, now).verdict !== "refuse"
         ? { ...verdict, passkeyHelps: true }
         : verdict;
   }
@@ -262,7 +265,7 @@ export function shareVerdict(
       ? verdict
       : evaluateRule(
           graph,
-          { caller, passkey, requirements: requirements.filter((need) => !isEnrollment(need)) },
+          { caller, passkey, page, requirements: requirements.filter((need) => !isEnrollment(need)) },
           now,
         );
   const asking = others.verdict === "ask" ? others.pending : [];
