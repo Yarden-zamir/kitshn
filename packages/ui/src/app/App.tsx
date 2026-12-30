@@ -159,7 +159,7 @@ import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { keptAsRequest } from "../ask/source.ts";
-import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
+import { AskToast, InboxPanel, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
@@ -221,7 +221,7 @@ import { PageQuestions } from "../ask/PageQuestions.tsx";
 import { OpenPrompt } from "../primitives/OpenPrompt.tsx";
 import { ChangedOver } from "./ChangedOver.tsx";
 import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
-import { whenVisible, type VisibleWork } from "../lib/visible.ts";
+import { whenVisible, type VisibleWork, onComeBack } from "../lib/visible.ts";
 
 /** The drop dialog loads with the rest of the drop code, on the first drop that needs a choice. */
 const DropDialog = lazy(() =>
@@ -629,6 +629,13 @@ export function App({
     if (announce !== null) setToastId(announce);
   };
   const readDue = useRef(() => {});
+  // A read of a website that failed goes again once somebody is back, or the live connection is.
+  const { live } = store;
+  useEffect(() => {
+    const again = () => source.siteMeta.retry?.();
+    if (live === "open") again();
+    return onComeBack(again);
+  }, [source, live]);
   // The reads that live events ask for: a hidden tab collects them and reads once when it is visible.
   const reads = useRef<VisibleWork | null>(null);
   useEffect(() => {
@@ -2419,10 +2426,9 @@ export function App({
           />
         )}
 
-        {identity?.announce && !askToast && !inboxOpen && (
-          <AskToast onOpen={openInbox} onDismiss={identity.dismiss} />
-        )}
-        {askToast && !inboxOpen && (
+        {identity && !inboxOpen && <RequestArrived identity={identity} />}
+        {/* The other one can be in the middle of a passkey, so this one waits. */}
+        {askToast && !inboxOpen && !identity?.fresh.length && (
           <AskToast
             ask={askToast}
             onOpen={() => openAsk(askToast.id, false)}

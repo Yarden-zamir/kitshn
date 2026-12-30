@@ -2,7 +2,7 @@ import { SharingReceipts } from "../rooms/MapSharing.tsx";
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
 // window, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
 import type { AskId, Graph, GraphInput, RequestView } from "@kitshn/core/client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { AskApp } from "../ask/AskApp.tsx";
 import { WebInbox } from "../ask/WebInbox.tsx";
 import type { IdentityState } from "../ask/use-identity.ts";
@@ -204,12 +204,63 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
 
 export const askLine = (ask: AskView) => `${ask.caller.name} wants to ${wants(ask)}`;
 
+/** What became of an answered request stays this long, and less if another one waits. */
+const RESULT_MS = 6_000;
+const NEXT_MS = 1_500;
+/** New requests show their decision right where they announce themselves, one after the other in the same place. */
+export function RequestArrived({ identity }: { readonly identity: IdentityState }) {
+  const { fresh, requests } = identity;
+  /** Those that came since the last time that nothing was here, in that order. */
+  const [came, setCame] = useState<readonly RequestView[]>([]);
+  const [at, go] = useState(0);
+  const added = fresh.filter(({ id }) => !came.some((item) => item.id === id));
+  if (added.length > 0) setCame([...came, ...added]);
+  const shown = came[at];
+  const waits = (item: RequestView) => requests.some(({ id }) => id === item.id);
+  /** Somebody else can answer one of them before its turn. */
+  const next = came.findIndex((item, index) => index > at && waits(item));
+  const over = identity.known && shown !== undefined && !waits(shown);
+  const close = () => {
+    identity.dismiss();
+    setCame([]);
+    go(0);
+  };
+  const leave = useEffectEvent(() => (next < 0 ? close() : go(next)));
+  useEffect(() => {
+    if (!over) return;
+    const timer = setTimeout(leave, next < 0 ? RESULT_MS : NEXT_MS);
+    return () => clearTimeout(timer);
+  }, [over, shown?.id, next < 0]);
+  if (!shown) return null;
+  return (
+    <ToastRegion>
+      <div className="ask-toasts">
+        <section className="ask-arrived inbox-list" aria-label="New request">
+          <span className="ask-arrived-end">
+            {came.length > 1 && (
+              <span className="muted">
+                {at + 1} of {came.length}
+              </span>
+            )}
+            <Button size="sm" icon aria-label="Dismiss" onClick={close}>
+              ✕
+            </Button>
+          </span>
+          <Listed value={true}>
+            <WebInbox key={shown.id} connection={identity} standing={[shown]} />
+          </Listed>
+        </section>
+      </div>
+    </ToastRegion>
+  );
+}
+
 export function AskToast({
   ask,
   onOpen,
   onDismiss,
 }: {
-  readonly ask?: AskView;
+  readonly ask: AskView;
   readonly onOpen: () => void;
   readonly onDismiss: () => void;
 }) {
@@ -217,13 +268,7 @@ export function AskToast({
     <ToastRegion>
       <div className="ask-toasts">
         <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
-          {ask ? (
-            <>
-              <span className="label">New request</span> {askLine(ask)}
-            </>
-          ) : (
-            "A request needs your review."
-          )}
+          <span className="label">New request</span> {askLine(ask)}
         </Toast>
       </div>
     </ToastRegion>

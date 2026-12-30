@@ -1,4 +1,5 @@
 import { copiedRows } from "./copy.ts";
+import { VISITOR_PAGE_HEADER } from "../src/v3/shared/visitor-page.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
 import { publishSeed, usualPreviews } from "./kernel.ts";
 import type { TestKitshnV3 } from "./v3-kernel-worker.ts";
@@ -6872,6 +6873,254 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       expect((await meta(object, "ana", "app", "?refresh=1")).body["faviconUrl"]).toBeNull();
       expect((await request(object, "ana", "/api/cards/app/favicon")).status).toBe(404);
     }
+  });
+
+  it("reads an icon that the page holds itself, with no request, and checks it like any other", async () => {
+    const object = await seed();
+    const shows = async (link: string) => {
+      await web(object, (sites) => {
+        sites.calls.length = 0;
+        sites.routes.set("https://app.example.com/", html(link));
+        sites.routes.set("https://app.example.com/favicon.ico", () => new Response(null, { status: 404 }));
+      });
+      const { body } = await meta(object, "ana", "app", "?refresh=1");
+      const calls = await web(object, (sites) => sites.calls.length);
+      if (body["faviconUrl"] === null) return null;
+      const answer = await request(object, "ana", "/api/cards/app/favicon");
+      expect(answer.headers.get("content-security-policy")).toContain("sandbox");
+      expect(calls).toBe(1);
+      return [answer.headers.get("content-type"), await answer.text()];
+    };
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg'><text>é</text></svg>`;
+    const is = ["image/svg+xml", svg];
+    expect(await shows(`<link rel="icon" href="data:image/svg+xml,${encodeURIComponent(svg)}">`)).toEqual(is);
+    expect(await shows(`<link rel="icon" href="data:image/svg+xml;utf8,${svg}">`)).toEqual(is);
+    expect(await shows(`<link rel=icon href=data:image/svg+xml,${encodeURIComponent(svg)}>`)).toEqual(is);
+    expect(
+      await shows(
+        `<link rel="icon" href="data:image/svg+xml,&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; fill=&quot;#f00&quot;/>">`,
+      ),
+    ).toEqual(["image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg" fill="#f00"/>']);
+    const base64 = btoa(String.fromCharCode(...PNG));
+    expect((await shows(`<link rel="icon" href="data:image/svg+xml;base64,${base64}">`))![0]).toBe(
+      "image/png",
+    );
+    for (const bad of [
+      "data:image/svg+xml;base64,***",
+      "data:text/html,<html>",
+      "data:image/png",
+      `data:image/svg+xml,${encodeURIComponent(svg)}${"x".repeat(101 * 1024)}`,
+    ])
+      expect(await shows(`<link rel="icon" href="${bad}">`), bad.slice(0, 40)).toBeNull();
+  });
+
+  it("keeps the last good icon while the site fails, and drops it once the site answers without one or moves", async () => {
+    const object = await seed();
+    const page = "https://app.example.com/";
+    const icon = page + "favicon.ico";
+    const read = async () => {
+      const { body } = await meta(object, "ana", "app", "?refresh=1");
+      const answer = await request(object, "ana", "/api/cards/app/favicon");
+      expect(answer.status).toBe(body["faviconUrl"] === null ? 404 : 200);
+      return body["faviconSource"] ?? null;
+    };
+    const answers = (first: () => Response, second: () => Response) =>
+      web(object, (sites) => {
+        sites.routes.set(page, first);
+        sites.routes.set(icon, second);
+      });
+    const down = () => new Response("no", { status: 502 });
+    const none = () => new Response(null, { status: 404 });
+    // A site that never had one gets none from a failure.
+    await answers(down, down);
+    expect(await read()).toBeNull();
+    for (const [first, second] of [
+      [down, down],
+      [() => new Response("no", { status: 404 }), none],
+      [redirect("https://example.cloudflareaccess.com/login"), none],
+      [
+        () => {
+          throw new TypeError("timed out");
+        },
+        none,
+      ],
+      // The page is there, and only its icon does not answer.
+      [html(""), down],
+    ] as const) {
+      await answers(html(""), image(PNG));
+      expect(await read()).toBe("site");
+      await answers(first, second);
+      expect(await read()).toBe("site");
+    }
+    await answers(html(""), none);
+    expect(await read()).toBeNull();
+
+    await answers(html(""), image(PNG));
+    expect(await read()).toBe("site");
+    await inDb(object, (sql) => {
+      const card = getCard(sql, "app")!;
+      const text = JSON.stringify(card.capabilities).replaceAll("app.example.com", "new.example.com");
+      putCard(sql, { ...card, capabilities: JSON.parse(text) as typeof card.capabilities });
+    });
+    expect((await meta(object, "ana")).body).toMatchObject({
+      url: "https://new.example.com/",
+      faviconUrl: null,
+    });
+  });
+
+  it("leaves the icon its own time after a page that took all of its own", async () => {
+    const object = await seed();
+    const slow = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(slow.signal);
+    try {
+      await web(object, (sites) => {
+        sites.routes.set("https://app.example.com/", () => {
+          slow.abort();
+          return html("")();
+        });
+        sites.routes.set("https://app.example.com/favicon.ico", image(PNG));
+      });
+      expect((await meta(object, "ana")).body["faviconSource"]).toBe("site");
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("reads the icon of a Site of its own behind a login from its files, and nothing else of them", async () => {
+    const object = await seed();
+    const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+    const files = "site-releases/trip/one/";
+    const type = { httpMetadata: { contentType: "text/html; charset=utf-8" } };
+    const page = (link: string) =>
+      bucket.put(files + "index.html", `<head><title>Our secret trip</title>${link}</head>`, type);
+    await inDb(object, (sql) => {
+      const workload = { driver: "site", hostnames: ["trip.example.com"] };
+      putCard(sql, fixture("trip", { roomId: "team", placeId: "place-edge", capabilities: { workload } }));
+      sql.exec("INSERT INTO site_heads (card_id, revision) VALUES ('trip', 'one')");
+    });
+    const read = async () => {
+      const { body } = await meta(object, "ana", "trip", "?refresh=1");
+      expect(JSON.stringify(body)).not.toContain("secret");
+      if (body["faviconUrl"] === null) return null;
+      return new Uint8Array(await (await request(object, "ana", "/api/cards/trip/favicon")).arrayBuffer());
+    };
+    const login = redirect("https://example.cloudflareaccess.com/login");
+    const refusal = () => new Response("Sign in", { status: 403, headers: { [VISITOR_PAGE_HEADER]: "1" } });
+    try {
+      await bucket.put(files + "mark.svg", SVG);
+      await bucket.put(files + "big.png", new Uint8Array(101 * 1024).fill(0x89));
+      for (const answer of [login, refusal]) {
+        await web(object, (sites) => {
+          sites.calls.length = 0;
+          sites.routes.set("https://trip.example.com/", answer);
+        });
+        await page(`<link rel="icon" href="mark.svg">`);
+        expect(await read()).toEqual(SVG);
+        // Only the page was asked, and only as a stranger.
+        expect(await web(object, (sites) => sites.calls)).toEqual(["https://trip.example.com/"]);
+        for (const href of ["big.png", "../../../map-icons/app", "/_headers", "none.png"]) {
+          await page(`<link rel="icon" href="${href}">`);
+          expect(await read(), href).toBeNull();
+        }
+      }
+      await page(`<link rel="icon" href="data:image/png;base64,${btoa(String.fromCharCode(...PNG))}">`);
+      expect(await read()).toEqual(PNG);
+      for (const path of ["meta", "favicon"])
+        expect((await request(object, "stranger", `/api/cards/trip/${path}`)).status).toBe(404);
+    } finally {
+      await bucket.delete(["index.html", "mark.svg", "big.png"].map((name) => files + name));
+    }
+  });
+
+  it("reads the icon that a private imported page holds itself", async () => {
+    const object = await seed();
+    const id = "23456789abcdefghjkmn";
+    const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+    await inDb(object, (sql) => {
+      sql.exec(
+        "CREATE TABLE library (id TEXT PRIMARY KEY, kind TEXT, file_name TEXT, content_type TEXT, current_slot INTEGER)",
+      );
+      sql.exec("CREATE TABLE library_addresses (kind TEXT, name TEXT, item_id TEXT)");
+      sql.exec("INSERT INTO library VALUES (?, 'page', NULL, 'text/html', 1)", id);
+    });
+    await putFileCard(object, id, { address: `pages.example.com/${id}` });
+    await web(object, (sites) =>
+      sites.routes.set(
+        `https://pages.example.com/${id}`,
+        () => new Response("Sign in", { status: 403, headers: { [VISITOR_PAGE_HEADER]: "1" } }),
+      ),
+    );
+    // The second place of the page is the live one, and it has no type of its own.
+    const key = `pages/${id}.html.1`;
+    await bucket.put(
+      key,
+      `<link rel="icon" href="data:image/svg+xml,<svg/>"><link rel="icon" href="/x.png">`,
+    );
+    try {
+      expect((await meta(object, "ana", id)).body["faviconSource"]).toBe("site");
+      expect(await (await request(object, "ana", `/api/cards/${id}/favicon`)).text()).toBe("<svg/>");
+      expect((await request(object, "stranger", `/api/cards/${id}/meta`)).status).toBe(404);
+    } finally {
+      await bucket.delete(key);
+    }
+  });
+
+  it("reads an answer without an icon from before this version again once, and keeps one with an icon", async () => {
+    const object = await seed();
+    const page = "https://app.example.com/";
+    const old = () =>
+      inDb(object, (sql) => {
+        const scope = ["site_meta", "app"] as const;
+        const entry = JSON.parse(new TextDecoder().decode(store.getPluginKv(sql, ...scope)!)) as object;
+        const before = { ...entry, iconsRead: undefined };
+        store.putPluginKv(
+          sql,
+          ...scope,
+          new TextEncoder().encode(JSON.stringify(before)).buffer as ArrayBuffer,
+        );
+      });
+    const reads = async () => {
+      await web(object, (sites) => (sites.calls.length = 0));
+      const source = (await meta(object, "ana")).body["faviconSource"] ?? null;
+      return [source, await web(object, (sites) => sites.calls.filter((each) => each === page).length)];
+    };
+    const answers = (first: () => Response, second: () => Response) =>
+      web(object, (sites) => {
+        sites.routes.set(page, first);
+        sites.routes.set(page + "favicon.ico", second);
+      });
+    const none = () => new Response(null, { status: 404 });
+    await answers(html(""), none);
+    expect(await reads()).toEqual([null, 1]);
+    await old();
+    expect(await reads()).toEqual([null, 1]);
+    // A website that has none is asked only once more.
+    expect(await reads()).toEqual([null, 0]);
+    await old();
+    await answers(html(`<link rel="icon" href="data:image/svg+xml,<svg/>">`), none);
+    expect(await reads()).toEqual(["site", 1]);
+    await old();
+    expect(await reads()).toEqual(["site", 0]);
+    // The icon of an older entry stays too while the website fails.
+    await answers(() => new Response("no", { status: 502 }), none);
+    expect((await meta(object, "ana", "app", "?refresh=1")).body["faviconSource"]).toBe("site");
+  });
+
+  it("writes an icon that did not change only once", async () => {
+    const object = await seed();
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", html(""));
+      sites.routes.set("https://app.example.com/favicon.ico", image(PNG));
+    });
+    await meta(object, "ana");
+    const written = () => inDb(object, (sql) => sql.exec("SELECT total_changes() AS n").one()["n"] as number);
+    const before = await written();
+    await meta(object, "ana", "app", "?refresh=1");
+    const same = (await written()) - before;
+    await web(object, (sites) => sites.routes.set("https://app.example.com/favicon.ico", image(SVG)));
+    const between = await written();
+    await meta(object, "ana", "app", "?refresh=1");
+    expect((await written()) - between).toBe(same + 1);
   });
 
   it("uses a private map icon behind Access until a site favicon is available", async () => {
