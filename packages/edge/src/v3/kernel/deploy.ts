@@ -1852,20 +1852,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               place: place ?? null,
             };
             const hash = await askBinding(key, ENSURE_OP, { recipe, ...bound });
-            const asked = await askBinding(key, `${ENSURE_OP} asked`, { recipe, card: card.id });
             const changed = () => new PluginError("refused", refusalSentence({ reason: "interrupted" }));
             // The people, the card and the machine come from this map.
             if (store.getMeta(sql, "graph_revision") !== revision) throw changed();
-            const { runId, attempt = 1 } = app.run;
             const gated = requests.gate(caller, {
               op: ENSURE_OP,
               hash,
               requirements,
+              // It names no `newApp`: a no here is about this card, and the next run asks for one of its own.
               deploys: {
                 cardId,
                 place: placeId,
                 instead: one.instead,
-                newApp: { key: app.key, asked, runId, attempt },
                 gives: card.id,
               },
               ...(input.driver === "service" && place ? { computer: place } : {}),
@@ -1895,11 +1893,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ],
             });
             if (!gated) throw changed();
-            if (gated.kind === "ask") {
-              const { result } = gated.outcome;
-              if ("askId" in result) requests.askedAgain(result.askId, attempt);
-              throw new AskPendingSignal(gated.outcome);
-            }
+            if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
             storage.transactionSync(() => {
               const at = Date.now();
               gated.use(at);
@@ -1955,7 +1949,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if ("refused" in verdict || !verdict.owner) return null;
             // Several people decide about a part of it, and an owner is not in their place.
             if (requirements.some((need) => requests.readers(memberId, [need]) !== null)) return null;
-            const held = given ? null : ownerSaidNo(sql, memberId, app);
+            const held = ownerSaidNo(sql, memberId, app);
             if (held !== null) throw new PluginError("refused", held);
             const kept = requests.askedPlace(memberId, cardId);
             const rank = ({ id, online }: PlaceCandidate) =>
