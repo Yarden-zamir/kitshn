@@ -28,9 +28,10 @@ function open(first: IdentityStatus, marked = false) {
   const set = vi.fn(async (enabled: boolean, _offConfirm: string | null) => {
     server.status = enabled ? { ...off, state: "starting", readyAt: Date.now() + 125_000 } : off;
   });
-  const source = { identity: { status: async () => server.status, set } } as unknown as PanelsSource;
+  const identity = { status: async () => server.status, set };
+  const source = { identity } as unknown as { identity: typeof identity } & PanelsSource;
   render(<IdentitySwitch source={source} marked={marked} />);
-  return { server, set };
+  return { server, set, source };
 }
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 
@@ -85,6 +86,20 @@ describe("IdentitySwitch", () => {
     expect(document.body.textContent).not.toContain("confirm");
     await userEvent.click(await button("Yes, turn off"));
     expect(set).toHaveBeenLastCalledWith(false, "b2");
+  });
+
+  it("shows no text for a terminal when it cannot read the status after a refusal", async () => {
+    const { source, set } = open({ ...off, state: "on", offEnds: ["kim in Garden"], offConfirm: "a1" }, true);
+    await userEvent.click(await button("Turn off…"));
+    set.mockImplementationOnce(async () => {
+      source.identity.status = async () => {
+        throw new Error("offline");
+      };
+      throw new Error('send the same call with "confirm":"b2"');
+    });
+    await userEvent.click(await button("Yes, turn off"));
+    expect(await screen.findByText(/It could not be turned off/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('"confirm"');
   });
 
   it("names an offline machine that may keep old rules, and starts all the same", async () => {

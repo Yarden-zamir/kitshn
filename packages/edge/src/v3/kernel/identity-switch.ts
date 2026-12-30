@@ -124,7 +124,6 @@ export interface IdentitySwitchSource {
 }
 
 export const NO_COPY = "kitshn could not keep a copy of itself. Look at Settings, Copies.";
-const list = (names: readonly string[]) => names.join(", ");
 
 const machinesWith = (source: IdentitySwitchSource, which: (id: CardId) => boolean): string[] =>
   [...loadGraph(source.storage.sql).cards.values()]
@@ -140,7 +139,8 @@ function startNotes(source: IdentitySwitchSource): string[] {
   return names.length === 0
     ? []
     : [
-        `These offline machines never connected with a current daemon: ${list(names)}. One with a daemon from before 4.4 keeps its old rules until it connects again. Every other machine loses them while kitshn waits.`,
+        said`These offline machines never connected with a current daemon: ${names}. One with a daemon from before 4.4 keeps its old rules until it connects again. Every other machine loses them while kitshn waits.`
+          .text,
       ];
 }
 
@@ -178,7 +178,7 @@ function machineBlockers(source: IdentitySwitchSource): Blocker[] {
   const old = oldMachines(source);
   return old.length === 0
     ? []
-    : [{ code: "old-machines", message: `Update these machines first: ${list(old)}.` }];
+    : [{ code: "old-machines", message: said`Update these machines first: ${old}.`.text }];
 }
 
 export async function identityStatus(source: IdentitySwitchSource, now: number) {
@@ -452,7 +452,7 @@ function readsWhatEnds(sql: SqlStorage, enabled: boolean, confirm: string | unde
   const sees = holdsTopRoom(loadGraph(sql), reader, READ_MAP, Date.now());
   throw new PluginError(
     "refused",
-    `Nothing changed. ${confirm === undefined ? "" : "The shares that end have changed since. "}Read what turning it off ends: ${(sees ? whatEnds(sql) : OFF_ENDS).join(" ")} To go on, send the same call with "confirm":"${code}".`,
+    `Nothing changed. ${confirm === undefined ? "" : "This code is not the current one. "}Read what turning it off ends: ${(sees ? whatEnds(sql) : OFF_ENDS).join(" ")} To go on, send the same call with "confirm":"${code}".`,
   );
 }
 

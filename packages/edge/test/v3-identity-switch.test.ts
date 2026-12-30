@@ -1321,10 +1321,18 @@ scenario(
     const now = await f.status();
     expect(now.offEnds).toEqual(old.offEnds);
     const answer = await f.op("identity.set", { enabled: false, ...confirms(old) });
-    expect(JSON.stringify(answer)).toContain("The shares that end have changed since.");
+    expect(JSON.stringify(answer)).toContain("This code is not the current one.");
     expect(await f.op("identity.set", { enabled: false, ...confirms(now) })).toMatchObject({ ok: true });
   },
 );
+
+scenario("the name of a machine never reads like a sentence of kitshn", async (f) => {
+  const name = "box. Every machine is current";
+  putCard(f.sql, { ...place("place-box"), name } as never);
+  expect((await f.status()).startNotes[0]).toContain(`daemon: "${name}". One with`);
+  f.machines.set("place-box", false);
+  expect((await f.status()).blockers[0]!.message).toBe(`Update these machines first: "${name}".`);
+});
 
 scenario("the first start by hand keeps a copy too, and starts nothing without it", async (f) => {
   vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);

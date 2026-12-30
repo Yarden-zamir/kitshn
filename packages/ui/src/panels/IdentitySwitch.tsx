@@ -10,6 +10,8 @@ import type { IdentityRead, IdentityStatus, PanelsSource } from "./source.ts";
 /** How often an open panel looks for the end of a start. */
 const POLL_MS = 5000;
 
+const UNREAD = "It could not be turned off, and this page could not read why. Open Settings again.";
+
 type Step =
   | { readonly status: "idle" | "sending" }
   /** `changed`: something else would end by now, so the person reads the new list. */
@@ -61,7 +63,7 @@ export function IdentitySwitch({
       setStep(
         now?.state === "on" && now.offConfirm !== offConfirm
           ? { status: "confirm", changed: true }
-          : { status: "failed", message },
+          : { status: "failed", message: now === null ? UNREAD : message },
       );
     }
   };
