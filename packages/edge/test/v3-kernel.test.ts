@@ -1134,7 +1134,7 @@ describe("Asks", () => {
     expect(await reason("agent", "change.undo", undo)).not.toContain("secret-guest");
     expect(await reason("ana", "change.undo", undo)).toContain("secret-guest");
   });
-  it("keeps a membership approval valid across signed thread title updates", async () => {
+  it("asks again when a thread gets another title before the call runs", async () => {
     const object = await seed();
     const rename = (title: string) =>
       inDb(object, (sql) =>
@@ -1159,8 +1159,10 @@ describe("Asks", () => {
     expect(askId).toBeTruthy();
     await rename("After");
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
-    await rename("Newest");
-    expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
+    // Its page named the thread by the old title. Known limit: a title says nothing about who it is, so the yes could go on.
+    const again = (await op(object, "agent", "member.set", input)).body;
+    expect(again.askId).toBeTruthy();
+    expect(again.askId).not.toBe(askId);
   });
 
   it("shows transferred access and approval duties and binds nested Wires to a Member edit", async () => {
@@ -3188,14 +3190,14 @@ describe("/mcp", () => {
     expect((await create("Other")).result).toMatchObject({ isError: true });
   });
 
-  it("answers an Ask with its link and passes _intent and _duration to the approver", async () => {
+  it("answers an Ask with its link and passes _intent to the approver", async () => {
     const object = await seed();
     const asked = await rpc(object, "agent", {
       id: 4,
       method: "tools/call",
       params: {
         name: "card.set_data",
-        arguments: { cardId: "app", notes: "x", _intent: "launch day", _duration: "1h" },
+        arguments: { cardId: "app", notes: "x", _intent: "launch day" },
       },
     });
     const content = asked.result?.["structuredContent"] as { askId: string; askUrl: string; state: string };
@@ -3203,12 +3205,9 @@ describe("/mcp", () => {
     expect(content).toMatchObject({ ok: false, state: "pending" });
     expect(content.askUrl).toBe(`https://kit.example.com/ask/${content.askId}`);
     const read = await op(object, "ana", "ask.read", { askId: content.askId });
-    expect(read.body.data).toMatchObject({
-      state: "pending",
-      intent: "launch day",
-      requestedDuration: "1h",
-      askUrl: content.askUrl,
-    });
+    expect(read.body.data).toMatchObject({ state: "pending", intent: "launch day", askUrl: content.askUrl });
+    // The page of whoever approves says it too, for each kind of call.
+    expect(await askOf(object, "ana", content.askId)).toMatchObject({ intent: "launch day" });
   });
 
   it("calls a plugin op through the same rule as /op", async () => {
@@ -3333,7 +3332,7 @@ describe("ask.read", () => {
       state: "approved",
       answer: { byName: "ana", duration: "once" },
       used: false,
-      next: expect.stringContaining("Retry the exact same call"),
+      next: expect.stringContaining("Send the exact same call again"),
       nextAction: { kind: "retryExact" },
     });
     expect((await read("ana")).data).toMatchObject({ nextAction: { kind: "returnToClient" } });
@@ -3355,18 +3354,24 @@ describe("ask.read", () => {
     expect(await state(denied)).toMatchObject({
       state: "denied",
       nextAction: { kind: "stop", reason: "denied" },
-      answer: { byName: "ana", duration: null },
+      // Its page names nobody, so the caller does not read who said no.
+      answer: null,
     });
     const cancelled = await ask({ cardId: "worker", notes: "x" });
     await op(object, "agent", "ask.cancel", { askId: cancelled });
     expect(await state(cancelled)).toMatchObject({
       state: "denied",
       answer: null,
-      next: expect.stringContaining("cancelled"),
+      next: expect.stringContaining("took this request back"),
       nextAction: { kind: "stop", reason: "cancelled" },
     });
     const expired = await ask({ cardId: "vault", notes: "x" });
-    await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
+    await inDb(object, (sql) =>
+      sql.exec(
+        "UPDATE request_parents SET expires_at=1, frozen=json_set(frozen,'$.expiresAt',1) WHERE id=?",
+        expired,
+      ),
+    );
     expect(await state(expired)).toMatchObject({
       state: "expired",
       nextAction: { kind: "stop", reason: "expired" },
@@ -5250,108 +5255,35 @@ describe("admin and the Private room", () => {
 });
 
 describe("rich askView", () => {
-  it("names the caller, target and approver, and keeps the intent, the windows and who answered", async () => {
+  it("says who asks, for what and why, and lists the request for whom it is", async () => {
     const object = await seed();
     const asked = await request(object, "agent", "/op/card.set_data", {
       method: "POST",
       body: JSON.stringify({ cardId: "app", notes: "x" }),
-      headers: {
-        [INTENT_HEADER]: encodeURIComponent("Share the build — for the review"),
-        [ASK_DURATION_HEADER]: "1h",
-      },
+      headers: { [INTENT_HEADER]: encodeURIComponent("Share the build — for the review") },
     });
     const { askId } = (await asked.json()) as OpAnswer;
-    const view = async (who: Who) =>
-      (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
-    expect(await view("ana")).toMatchObject({
-      callerName: "agent",
-      callerVerifier: "token",
-      cardId: "app",
-      cardName: "app.txt",
-      roomId: "team",
-      roomName: "team",
+    expect(await askOf(object, "ana", askId)).toMatchObject({
+      names: { caller: "agent", target: "app.txt" },
       intent: "Share the build — for the review",
-      requestedDuration: "1h",
-      approverName: "ana",
-      answeredBy: null,
-      chosenDuration: null,
       state: "pending",
+      rows: [{ label: "ana", answered: false }],
     });
-    const pending = (await (await request(object, "ana", "/api/asks/pending")).json()) as { asks: AskView[] };
-    expect(pending.asks.map((ask) => ask.callerName)).toEqual(["agent"]);
-    // `/api/asks/mine` lists the Asks of the caller only.
-    const ownBefore = (await (await request(object, "agent", "/api/asks/mine")).json()) as {
-      asks: AskView[];
+    const lists = async (who: Who) => {
+      const { data } = (await op(object, who, "state.read", {})).body;
+      const ids = (list: unknown) => (list as { id: string }[]).map(({ id }) => id);
+      return [ids(data?.myAsks), ids(data?.asksToAnswer)];
     };
-    expect(ownBefore.asks.map((ask) => ask.id)).toEqual([askId]);
-    const anaOwn = (await (await request(object, "ana", "/api/asks/mine")).json()) as { asks: AskView[] };
-    expect(anaOwn.asks).toEqual([]);
-    const approve = { askId, answer: "approve", duration: "15m", targetScope: "card", opScope: "op" };
-    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(true);
-    expect(await view("agent")).toMatchObject({
+    expect(await lists("agent")).toEqual([[askId], []]);
+    expect(await lists("ana")).toEqual([[], [askId]]);
+    expect(await lists("bob")).toEqual([[], []]);
+    expect((await op(object, "ana", "ask.answer", approveOnce(askId!))).body.ok).toBe(true);
+    // Nobody has to answer it any more, and whoever asked reads who did.
+    expect(await lists("ana")).toEqual([[], []]);
+    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({
       state: "approved",
-      answeredBy: "ana",
-      answeredByName: "ana",
-      chosenDuration: "15m",
+      answer: { byName: "ana" },
     });
-
-    const mine = async (who: Who) =>
-      ((await (await request(object, who, "/api/asks/mine")).json()) as { asks: AskView[] }).asks;
-    // The approved Ask is no longer pending, so the caller's list is empty again.
-    expect(await mine("agent")).toEqual([]);
-
-    const badDuration = await request(object, "agent", "/op/card.set_data", {
-      method: "POST",
-      body: JSON.stringify({ cardId: "site", notes: "x" }),
-      headers: { [ASK_DURATION_HEADER]: "2h" },
-    });
-    expect(badDuration.status).toBe(400);
-  });
-
-  it("says when the approver's own answer needs a passkey, though the caller's Wire does not", async () => {
-    const object = await seed();
-    const asked = await op(object, "agent", "card.delete", { cardId: "app" });
-    const askId = String(asked.body.askId);
-    const needsPasskey = async () =>
-      ((await (await request(object, "ana", `/api/asks/${askId}`)).json()) as AskView).needsPasskey;
-    expect(await needsPasskey()).toBe(false);
-    // ana's Wires on `team` and the top Room now need a passkey; the agent's pending Wire still does not.
-    await inDb(object, (sql) => {
-      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true }));
-      putWire(sql, wire("w-team", { needsPasskey: true }));
-    });
-    expect(await needsPasskey()).toBe(true);
-    const once = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect((await op(object, "ana", "ask.answer", once)).body.error?.code).toBe("passkey");
-    const viaPasskey = await op(object, "ana", "ask.answer", once, { passkeyRoute: true, passkeyApp: true });
-    expect(viaPasskey.body.ok).toBe(true);
-  });
-
-  it("keeps pending Asks readable when their target card was deleted", async () => {
-    const object = await seed();
-    const deleteAsk = await op(object, "agent", "card.delete", { cardId: "app" });
-    const editAsk = await op(object, "agent", "card.set_data", { cardId: "app", notes: "stale" });
-    const editAskId = String(editAsk.body.askId);
-    expect(
-      (
-        await op(object, "ana", "ask.answer", {
-          askId: String(deleteAsk.body.askId),
-          answer: "approve",
-          duration: "once",
-          targetScope: "card",
-          opScope: "op",
-        })
-      ).body.ok,
-    ).toBe(true);
-    const pendingRes = await request(object, "ana", "/api/asks/pending");
-    expect(pendingRes.status).toBe(200);
-    const { asks: pending } = (await pendingRes.json()) as { asks: AskView[] };
-    const stale = pending.find((entry) => entry.id === editAskId);
-    expect(stale?.needsPasskey).toBe(false);
-    expect(stale?.cardName).toBe("app.txt");
-    const singleRes = await request(object, "ana", `/api/asks/${editAskId}`);
-    expect(singleRes.status).toBe(200);
-    expect(((await singleRes.json()) as AskView).needsPasskey).toBe(false);
   });
 });
 

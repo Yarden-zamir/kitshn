@@ -925,8 +925,8 @@ export function gateSeveral(
     ...(caller.view ? { view: caller.view } : {}),
     ...(call.forView ? { forView: call.forView } : {}),
     ...(saidYesNow() ? { said: caller.view ?? caller.memberId } : {}),
-    // Only for a command: its page cannot say what it is for.
-    ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
+    // In the words of the caller, which nobody checked.
+    ...(caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
   const projection = project();
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
@@ -1673,7 +1673,7 @@ export function openRequests(
       effects: view.effects,
       cardId: targetKind === "card" ? targetId : null,
       roomId: targetKind === "room" ? targetId : null,
-      intent: null,
+      intent: operationReference(sql, id)?.intent ?? null,
       createdAt: view.expiresAt - ASK_TTL_MS,
       expiresAt: view.expiresAt,
     };
@@ -1768,7 +1768,7 @@ export async function requestStatus(
     askUrl: askUrl(host, id),
     op,
     text,
-    intent: null,
+    intent: operationReference(sessions.sql, id)?.intent ?? null,
     callerName: nameOf(shownGraph(graph, viewer, sessions.now()), view.caller),
     approverName: byName,
     requestedDuration: "once",
