@@ -15,8 +15,11 @@ import {
   YES_LIVES_MS,
 } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { getCard, putRoom } from "../src/v3/db/store.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { policyMap } from "../src/v3/sharing/map.ts";
 import { type Answer, approval, type Fixture, kimVerifies, scenario } from "./two-approvals.ts";
 
 const MAP = "view:map" as MemberId;
@@ -452,5 +455,15 @@ describe("a view that asks its person, on their own page", () => {
     const read = await f.onPage("owner", MAP, "/api/cards/site/meta", undefined, { method: "GET" });
     expect(read.error?.code).not.toBe("refused");
     expect(read.status).not.toBe(403);
+    // People and shares too, which only whoever controls all of it reads.
+    const { views } = readState(
+      f.sql,
+      loadGraph(f.sql),
+      "owner" as MemberId,
+      Date.now(),
+      undefined,
+      policyMap(identitySnapshot(f.sql), "owner" as MemberId, Date.now()),
+    );
+    expect(views![MAP]!.reads).toBe("all");
   });
 });
