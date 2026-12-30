@@ -451,7 +451,9 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
           return null;
       } else if (!started && instead?.only) {
         // An owner says yes to what the caller could do alone. Without that, this caller may not ask an owner.
-        if (!spec.requirements.every((need) => runs(graph, caller, false, need, s.now()))) return null;
+        const { proved } = projection;
+        if (!spec.requirements.every((need) => runs(graph, caller, proved !== undefined, need, s.now())))
+          return null;
         // The closest person has to be able to decide it still. For a view, its share says who (above).
         const also = spec.approverHolds as readonly Requirement[] | undefined;
         const { pending } = askPerson(graph, spec.requirements, s.now(), also);
@@ -579,7 +581,21 @@ export type SeveralCall = Describing & {
     | undefined;
 };
 type Asking = Asker &
-  Partial<Pick<Caller, "ask" | "login" | "onlyOn" | "pressed" | "siteButton" | "view">> & {
+  Partial<
+    Pick<
+      Caller,
+      | "ask"
+      | "device"
+      | "lately"
+      | "login"
+      | "onlyOn"
+      | "passkey"
+      | "passkeyAt"
+      | "pressed"
+      | "siteButton"
+      | "view"
+    >
+  > & {
     asItself?: true;
     noAsk?: boolean;
     repeats?: boolean;
@@ -921,6 +937,14 @@ export function gateSeveral(
         }
       : {}),
     ...(call.window ? { window: call.window } : {}),
+    // Whoever answers in the place of the shares says nothing about the passkey that one of them needs.
+    ...(caller.passkey && {
+      proved: {
+        ...(caller.passkeyAt !== undefined && { passkeyAt: caller.passkeyAt }),
+        ...(caller.lately && { lately: caller.lately }),
+        ...(caller.device && { device: caller.device }),
+      },
+    }),
     ...(call.recipe ? { recipe: call.recipe } : {}),
     provenBy: provenBy(graph, caller.memberId),
     ...(caller.view ? { view: caller.view } : {}),

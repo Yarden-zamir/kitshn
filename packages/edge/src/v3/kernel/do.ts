@@ -3983,10 +3983,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const why = requestEnds(sessions.sql, loadGraph(sessions.sql), request);
       if (why !== null) throw end(why);
       const until = restartOf(sessions.sql, request)?.until ?? 0;
-      const view = operationReference(sessions.sql, request)?.view;
+      const { view, proved } = operationReference(sessions.sql, request) ?? {};
+      // As for a call by hand: its device was removed, or no passkey login of that time counts any more.
+      if (by && proved) {
+        const { device, passkeyAt = 0 } = proved;
+        if (!(device ? sessions.keeps(by, device) : passkeyAt >= passkeyTrustedFrom(sessions.sql)))
+          throw end("The passkey that was given for it does not count any more. Somebody has to ask again.");
+      }
       const as: Caller = {
         ...caller,
-        passkey: false,
+        // `proven` has checked that the login which verified goes on. Without a login, nobody could say so.
+        ...(proved && session ? { ...proved, passkey: true } : { passkey: false }),
         plugin: null,
         ask: NO_ASK_HINT,
         // Each check before the start takes time, and the hour can end meanwhile.
