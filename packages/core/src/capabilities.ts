@@ -9,7 +9,6 @@ export { CAPABILITY_CONFIG_MAX_CHARS, CapabilityConfig } from "./capability-conf
 import {
   BUILT_IN_CAPABILITIES,
   COMPOSE_HOST_ACCESS_MAX,
-  PLACE_INGRESSES,
   PLACE_KINDS,
   BUILD_CACHE_GB,
   isBuildCache,
@@ -67,18 +66,16 @@ const WorkloadConfig = CapabilityConfig.check(
 
 /**
  * The config of a place. `machine` (its keys and tunnel) belongs to the join flow, which decodes it more strictly; the
- * kernel only fixes what every reader of a place relies on: its kind, ingress, mesh mode and build cache.
+ * kernel only fixes what every reader of a place relies on: its kind, mesh mode and build cache.
  */
 export const PlaceConfig = CapabilityConfig.check(
   Schema.makeFilter(
     (config: Schema.JsonObject) =>
       (config["kind"] === undefined || (PLACE_KINDS as readonly unknown[]).includes(config["kind"])) &&
-      (config["ingress"] === undefined ||
-        (PLACE_INGRESSES as readonly unknown[]).includes(config["ingress"])) &&
       (config["mesh"] === undefined || (PLACE_MESH_MODES as readonly unknown[]).includes(config["mesh"])) &&
       (config["buildCache"] === undefined || isBuildCache(config["buildCache"])),
     {
-      expected: `a place with a kind of ${PLACE_KINDS.join(", ")}, an ingress of ${PLACE_INGRESSES.join(", ")}, a mesh mode of ${PLACE_MESH_MODES.join(", ")} and a buildCache of ${BUILD_CACHE_GB.min} to ${BUILD_CACHE_GB.max} GB or off`,
+      expected: `a place with a kind of ${PLACE_KINDS.join(", ")}, a mesh mode of ${PLACE_MESH_MODES.join(", ")} and a buildCache of ${BUILD_CACHE_GB.min} to ${BUILD_CACHE_GB.max} GB or off`,
     },
   ),
 );

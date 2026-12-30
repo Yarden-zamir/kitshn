@@ -1037,6 +1037,19 @@ export type Addition =
  * (`runAdditions`).
  */
 export const ADDITIONS: readonly Addition[] = [
+  // The routes of an own nginx or Caddy (`routes.configure`).
+  ...[
+    "gateway_review_delete",
+    "routes_move",
+    "routes_preview",
+    "routes_DELETE",
+    "routes_UPDATE",
+    "routes_place_config",
+    "routes_workload_config",
+    "routes_place_ingress",
+    "routes_place_client",
+  ].map((name) => `DROP TRIGGER IF EXISTS ${name}`),
+  "DROP TABLE IF EXISTS gateway_routes",
   // First, because the statements below are compiled with the triggers that are there.
   ...META_TRIGGERS,
   OLD_OAUTH_TABLES,
@@ -1164,19 +1177,6 @@ export const ADDITIONS: readonly Addition[] = [
     ],
   },
   ...ACCOUNTS_LEAVE,
-  // The routes of an own nginx or Caddy (`routes.configure`).
-  ...[
-    "gateway_review_delete",
-    "routes_move",
-    "routes_preview",
-    "routes_DELETE",
-    "routes_UPDATE",
-    "routes_place_config",
-    "routes_workload_config",
-    "routes_place_ingress",
-    "routes_place_client",
-  ].map((name) => `DROP TRIGGER IF EXISTS ${name}`),
-  "DROP TABLE IF EXISTS gateway_routes",
   // Of the apps without Docker (`service()`). No machine ever sent this event.
   "DELETE FROM event_subscriptions WHERE event_type='service.crashed'",
   "DROP INDEX IF EXISTS jobs_running_service",
@@ -1188,6 +1188,12 @@ export const ADDITIONS: readonly Addition[] = [
   "DELETE FROM plugin_kv WHERE plugin_kind='rekey'",
   // The output that `deploy.job_status` read. A machine keeps the output of its Jobs.
   "DELETE FROM plugin_kv WHERE plugin_kind='job-output'",
+  // A machine could be only on its local network. Its cards from then stay without an address, and new ones are ordinary
+  // (`lanCardsOfMachine`). `ingress` stays for the Worker from before, if the update goes back.
+  `UPDATE card_capabilities SET config=json_set(config,'$.lanCards',json((SELECT json_group_array(c.id) FROM cards c
+      WHERE c.place_id=card_capabilities.card_id OR (c.id=card_capabilities.card_id AND EXISTS (SELECT 1
+        FROM card_capabilities a WHERE a.card_id=c.id AND (a.capability='workload' OR a.capability LIKE '${EXTERNAL_PREFIX}%'))))))
+    WHERE capability='place' AND json_extract(config,'$.ingress')='lan' AND json_extract(config,'$.lanCards') IS NULL`,
   // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
   ...["INSERT", "UPDATE OF config"].map(
     (

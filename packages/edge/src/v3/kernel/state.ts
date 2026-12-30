@@ -21,7 +21,7 @@ import {
   HIDDEN_KEY,
   hasFullControl,
   isJsonObject,
-  withoutHiddenStores,
+  withoutHiddenCards,
   isMachineCard,
   isOwnView,
   isView,
@@ -412,7 +412,7 @@ export function shownCard(
   now: number,
   cards: ReadonlySet<string>,
 ): Card {
-  const card = withoutHiddenStores(whole, cards);
+  const card = withoutHiddenCards(whole, cards);
   const meta = card.capabilities.values_meta;
   const actions = card.capabilities.actions;
   const keys = meta?.config["keys"];

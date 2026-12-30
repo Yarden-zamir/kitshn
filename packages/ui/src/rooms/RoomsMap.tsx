@@ -19,6 +19,7 @@ import {
   type ViewProps,
   type ViewState,
   isMachineCard,
+  workloadIngress,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -2430,6 +2431,7 @@ function MapView(props: ViewProps) {
         card={card}
         roomId={roomId}
         rect={sized ?? item.rect}
+        lanOnly={workloadIngress(graph, card) === "lan"}
         pushedTo={sized ? undefined : pushedTo}
         dim={tileOf(card.id)?.tone === "dim"}
         reach={tileOf(card.id)?.tier}

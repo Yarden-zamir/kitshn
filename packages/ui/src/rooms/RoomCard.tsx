@@ -1,6 +1,6 @@
 import { useNoFile, useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
-import { cardLook, isMachineCard, ownWorkloadIngress } from "@kitshn/core/client";
+import { cardLook, isMachineCard } from "@kitshn/core/client";
 import type {
   Card,
   CardAlerts,
@@ -524,6 +524,8 @@ export function TileFace(props: TileFaceProps) {
 export interface RoomCardProps extends TileProps {
   readonly card: Card;
   readonly roomId: RoomId;
+  /** A card from before 3.0 that only its local network reaches (`workloadIngress`). */
+  readonly lanOnly?: boolean;
   /** Bloom: false renders the artwork grayscale (no Wire of anyone). */
   readonly lit: boolean;
   /** The card turned lit just now: a one-shot bloom. */
@@ -616,9 +618,8 @@ const below = (element: Element) => {
 };
 
 export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
-  const { card, roomId, rect, activity, onPointerDown, onResizeStart, onOpen, onMenu } = props;
+  const { card, roomId, rect, activity, lanOnly, onPointerDown, onResizeStart, onOpen, onMenu } = props;
   const liveZoom = props.liveZoom ?? true;
-  const lanOnly = ownWorkloadIngress(card) === "lan";
   const face = useSiteFace(card);
   const site = useTileSite(
     card.id,

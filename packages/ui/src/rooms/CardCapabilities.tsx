@@ -15,7 +15,6 @@ import {
   isJsonObject,
   isMachineCard,
   opWritesCapability,
-  placeIngress,
   ownWorkloadIngress,
   workloadIngress,
   buildCacheOf,
@@ -134,9 +133,7 @@ function summaryOf(card: Card, key: CapabilityKey): string | null {
       return driver === null ? null : lookName(driver);
     }
     case "place":
-      return card.id === PLACE_EDGE_ID
-        ? "Cloudflare edge · always online"
-        : `Machine · ${placeIngress(card) === "lan" ? "LAN only" : "Cloudflare Tunnel"}`;
+      return card.id === PLACE_EDGE_ID ? "Cloudflare edge · always online" : "Machine · Cloudflare Tunnel";
     // The proxy section of the panel shows its upstream and key.
     case "proxy":
       return null;

@@ -714,7 +714,7 @@ describe("moving a card to a site (release.deploy)", () => {
       if (change === "ingress") {
         // A machine of before 3.0 that is only on the local network.
         await inDb(object, (sql) =>
-          patchCapabilityConfig(sql, "box", "place", (config) => ({ ...config, ingress: "lan" })),
+          patchCapabilityConfig(sql, "box", "place", (config) => ({ ...config, lanCards: ["api"] })),
         );
       } else if (change === "tunnel") {
         await runInDurableObject(stub(object), (machine) => {

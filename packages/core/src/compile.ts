@@ -13,11 +13,10 @@ import {
   capabilityKeys,
   isPlaceCard,
   ownWorkloadIngress,
-  placeIngress,
+  lanCardsOfMachine,
   previewOf,
   workloadDriver,
   type JsonObject,
-  type PlaceIngress,
 } from "./card.ts";
 import { permissionChanges, effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
@@ -350,23 +349,21 @@ function everyoneLevel(grants: readonly Grant[]): Level | null {
 }
 
 /**
- * How traffic reaches a card. `lan` comes from before 3.0 and nothing sets it any more: its machine has it (the ceiling of
- * every card there), its own workload, or the app that it previews. It never drops by itself, so kitshn makes no
- * Cloudflare DNS record, Tunnel route, Access application or tunnel host for it. `tunnel` otherwise. Writes keep a
- * `lan` workload off the edge (`moveProblem`, `deploy.ensure_card`, schema triggers); if one got there, it would still
- * read `lan`, so it fails closed.
+ * How traffic reaches a card. `lan` comes from before 3.0 and nothing sets it any more: the card was on a machine that was
+ * only on its local network (`lanCardsOfMachine`), its own workload has it, or the app that it previews. An update never drops
+ * it, so kitshn makes no Cloudflare DNS record, Tunnel route, Access application or tunnel host for the card. `tunnel`
+ * otherwise. Writes keep a `lan` workload off the edge (`moveProblem`, `deploy.ensure_card`, schema triggers); if one
+ * got there, it would still read `lan`, so it fails closed.
  */
 export function workloadIngress(
   graph: Pick<Graph, "cards">,
   card: Pick<Card, "id" | "placeId" | "capabilities" | "links">,
-): PlaceIngress {
-  const placeId = machinePlace(card);
-  const place = placeId === null ? undefined : graph.cards.get(placeId);
-  if (place !== undefined && placeIngress(place) === "lan") return "lan";
-  if (ownWorkloadIngress(card) === "lan") return "lan";
-  const parentId = previewOf(card);
-  const parent = parentId === null ? undefined : graph.cards.get(parentId as CardId);
-  return parent !== undefined && ownWorkloadIngress(parent) === "lan" ? "lan" : "tunnel";
+): "tunnel" | "lan" {
+  const marked = (each: typeof card) =>
+    ownWorkloadIngress(each) === "lan" ||
+    lanCardsOfMachine(graph.cards.get(machinePlace(each) as CardId)).includes(each.id);
+  const parent = graph.cards.get(previewOf(card) as CardId);
+  return marked(card) || (parent !== undefined && marked(parent)) ? "lan" : "tunnel";
 }
 
 /** The grant table of one machine: every card that runs on the place, its own place card included. */

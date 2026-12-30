@@ -446,7 +446,7 @@ describe("/connect", () => {
     const cardId = "lan-to-edge";
     await runInDurableObject(object, (_, state) => {
       const sql = state.storage.sql;
-      putCard(sql, storeCard("lan-source", { capabilities: { place: { ingress: "lan" } } }));
+      putCard(sql, storeCard("lan-source", { capabilities: { place: { lanCards: [cardId] } } }));
       putCard(sql, {
         ...storeCard(cardId, { placeId: "lan-source", capabilities: { workload: { driver: "site" } } }),
         capabilities: { workload: { version: 1, config: { driver: "compose" }, grantedBy: null } },

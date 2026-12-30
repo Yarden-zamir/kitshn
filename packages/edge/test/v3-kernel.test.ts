@@ -3727,6 +3727,48 @@ describe("alarm after an op that asks for the reconciler", () => {
     expect(await ingressHosts(object)).toEqual(["dev.example.com", "shop.example.com"]);
   });
 
+  it("gives new apps of a machine that was only on its local network an address, and none to the ones from then", async () => {
+    const { object } = await timedMap();
+    const at = (id: string) => [id, `${id}.example.com`] as const;
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const { sql } = storage;
+      store.patchCapabilityConfig(sql, "box", "place", (config) => ({ ...config, ingress: "lan" }));
+      // An app of a plugin has no workload that could hold the mark.
+      const plugin = { "external:notes": { hostname: "notes.example.com" } };
+      putCard(sql, fixture("notes", { roomId: "team", placeId: "box", capabilities: plugin }));
+      putWire(sql, wire("w-open", { who: "everyone", targetKind: "card", targetId: "shop" }));
+      putMember(sql, {
+        id: "leaf-box",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box",
+        body: { name: "box" },
+      });
+      for (const set of [DEPLOY_SET_ID, "place:docker"]) addMemberEdge(sql, set, "leaf-box");
+      for (const start of [1, 2]) {
+        store.putMeta(sql, "v3_additions", `older-${start}`);
+        migrateV3(storage);
+      }
+    });
+    const made = await op(object, "ana", "deploy.ensure_card", {
+      cardId: "new",
+      key: "new",
+      driver: "compose",
+      runsOn: "Docker",
+      hostnames: ["new.example.com"],
+    });
+    expect(made.body).toMatchObject({ ok: true, data: { created: true, placeId: "box" } });
+    await inDb(object, (sql) => {
+      const reported = exposures(at("shop"), at("dev"), at("notes"), at("new"));
+      putPluginKv(sql, DAEMON_EXPOSURES_KIND, "box/legacy", reported);
+    });
+    await runInDurableObject(stub(object), (instance) => instance.alarm());
+    await until(async () => (await ingressHosts(object)).includes("new.example.com"));
+    expect(await ingressHosts(object)).toEqual(["new.example.com"]);
+    expect(await objectsOf(object, ...at("new"))).toContain("dns");
+    for (const old of ["shop", "dev", "notes"]) expect(await objectsOf(object, ...at(old))).toEqual([]);
+  });
+
   it("removes the Cloudflare objects of a card that card.delete removes", async () => {
     const { object, endsAt } = await timedMap();
     const deleted = await opThenAlarm(object, "card.delete", { cardId: "shop" });

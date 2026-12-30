@@ -93,10 +93,8 @@ export interface ViewCard {
   /** The job or upload that runs on the card now, or how the last one ended while that is news. */
   readonly running: { readonly label: string; readonly state: "active" | "done" | "failed" } | null;
   readonly isPublic: boolean;
-  /**
-   * Its machine opens it in its own network. `everyone`: to anybody there. `only`: it has no address outside. null: neither.
-   */
-  readonly lan: "everyone" | "only" | null;
+  /** `only`: a card from before 3.0 that has no address outside the network of its machine. */
+  readonly lan: "only" | null;
   /** Nobody but its owner can reach it. Views show it quieter. */
   readonly isAlone: boolean;
   /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { machinePolicy, compileAccess, daemonGrants, placeGrantTable, workloadIngress } from "./compile.ts";
-import { dropsWorkloadLan } from "./card.ts";
+import { dropsWorkloadLan, type JsonObject } from "./card.ts";
 import { buildGraph } from "./build.ts";
 import { isActive } from "./audience.ts";
 import { capabilityConfigProblem, capabilitySpec } from "./capabilities.ts";
@@ -140,13 +140,13 @@ describe("daemon grant tables", () => {
     expect(daemonGrants(graph, C("p"), 0, "lockdown").public).toBe(false);
   });
 
-  it("keeps machine LAN as the ceiling and lets one workload of a shared tunnel machine be LAN", () => {
-    const shared = (own: "lan" | undefined, placeId = "box", ingress: "tunnel" | "lan" = "tunnel") =>
+  it("keeps the old cards of a LAN machine and a LAN workload off the internet, and no other card", () => {
+    const shared = (own: "lan" | undefined, placeId = "box", place: JsonObject = {}) =>
       buildGraph({
         ...world([wire("open", onCard("web"), "everyone"), wire("open-n", onCard("neighbour"), "everyone")]),
         cards: [
           card("box", "home", {
-            capabilities: { place: { version: 1, config: { kind: "machine", ingress }, grantedBy: null } },
+            capabilities: { place: { version: 1, config: { kind: "machine", ...place }, grantedBy: null } },
           }),
           card("web", "proj", {
             placeId,
@@ -182,9 +182,9 @@ describe("daemon grant tables", () => {
       "lan",
       "tunnel",
     ]);
-    // A LAN machine makes every card LAN, whatever the workload says.
-    const ceiling = shared(undefined, "box", "lan");
-    expect([of(ceiling, "web"), of(ceiling, "neighbour")]).toEqual(["lan", "lan"]);
+    // Of a machine that was only on its local network, the cards from then stay so, with their previews.
+    const old = shared(undefined, "box", { ingress: "lan", lanCards: ["web"] });
+    expect([of(old, "web"), of(old, "pr"), of(old, "neighbour")]).toEqual(["lan", "lan", "tunnel"]);
     // On the edge a workload opens no LAN door.
     const onEdge = { ...lan.cards.get(C("web"))!, placeId: C("place-edge") };
     // Writes refuse that state; if it existed, the card would still get no Cloudflare object, and no door either.
