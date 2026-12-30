@@ -10,7 +10,6 @@ import {
   SCREEN_LEVELS,
   VIEW_LEFT_OUT,
   VIEW_REQUESTS,
-  type ViewAsk,
 } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";

@@ -4,7 +4,6 @@ import {
   buildGraph,
   PLACE_EDGE_ID,
   roomTarget,
-  SCREEN_LEVELS,
   VIEW_LEFT_OUT,
   VIEW_REQUESTS,
   viewMemberId,

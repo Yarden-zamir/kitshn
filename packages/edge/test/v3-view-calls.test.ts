@@ -1,18 +1,18 @@
 // `access/through-view`: a view may call any operation, and only its shares decide. So every operation has to look at
 // them before it does anything. This walks through the whole registry: a new one is checked here by itself, and fails until
 // it looks at the view, or says that it has nothing to compare.
-import { type MemberId } from "@kitshn/core";
+import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { contracts } from "../scripts/operations.ts";
 import { call, inside, looseRegistry, reason, setup } from "./every-operation.ts";
 import { inputs, key } from "./op-inputs.ts";
-import { type Fixture, scenario } from "./two-approvals.ts";
+import { approval, type Fixture, scenario } from "./two-approvals.ts";
 import { getCard, putCard, putJob } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 
 const MAP = "view:map" as MemberId;
 const SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
-const COMPARES_NOTHING = "names no share that it needs, so kitshn has nothing to compare";
+const COMPARES_NOTHING = "kitshn has nothing to compare with the shares of a view";
 const OF_THE_VIEW = /"View: Map" (may not|does not have)/;
 
 /** The operations that no view calls, by the cause. One that names a share by now fails here. */
@@ -167,7 +167,7 @@ describe("what a handler checks inside", () => {
       op(f, "actions.configure", { cardId: "app", actions: { nightly } }, view);
     only(f, "actions.configure");
     expect(await set(MAP)).toMatchObject({
-      error: { message: expect.stringContaining('"View: Map" does not have every share') },
+      error: { message: expect.stringContaining('This also needs a share that "View: Map" does not have') },
     });
     expect(getCard(f.sql, "app" as never)!.capabilities).not.toHaveProperty("actions");
     only(f, "actions.configure", "exec.run");
@@ -185,6 +185,20 @@ describe("what a handler checks inside", () => {
     expect(await issue(MAP)).toMatchObject({ error: { message: expect.stringMatching(OF_THE_VIEW) } });
     expect(members()).toBe(before);
     expect(await issue(null)).toMatchObject({ ok: true });
+  });
+
+  scenario("asks whom the share of the view names, for any operation", async (f) => {
+    await op(f, "secrets.set", { cardId: "api", key: "TOKEN", value: "hush", preview: false }, null);
+    f.shareAll([
+      { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [approval("jo")] },
+      { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+    ]);
+    const read = () => op(f, "secrets.read", { cardId: "api", key: "TOKEN" });
+    const { askId } = await read();
+    expect(f.told).toEqual(["jo"]);
+    expect(JSON.stringify(await read())).not.toContain("hush");
+    await f.approve("jo", askId);
+    expect(data(await read())).toEqual({ value: "hush" });
   });
 
   scenario("lets a view follow the Job of its person only with a share", async (f) => {

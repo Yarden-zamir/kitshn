@@ -22,6 +22,7 @@ const refusal = (reason: string) =>
     what: "previews",
     why: "nobody waits there for an answer",
     view: "View: Map",
+    op: "release.deploy",
     for: "passkey",
   }) as unknown as Refusal;
 const visible = () => "Dana";

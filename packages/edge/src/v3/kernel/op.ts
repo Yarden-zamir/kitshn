@@ -4063,10 +4063,10 @@ async function runPrepared(
     call.op.asksPerson && !covered && evaluateRule(graph, alone, now).verdict === "run"
       ? call.op.asksPerson(call.input, pluginCaller(caller))
       : null;
-  if (unchecked || started || covered) {
+  if (caller.view && (unchecked || started || covered)) {
     // The people who approved the start of this deploy through the same view said yes to all of it.
-    const by = started?.approval ? operationReference(sql, started.approval)?.view : undefined;
-    checkUngated(graph, caller, name, call.requirements, now, by !== undefined && by === caller.view);
+    const by = started?.approval && operationReference(sql, started.approval)?.view;
+    checkUngated(graph, caller, name, call.requirements, now, by === caller.view);
   }
   const gated =
     unchecked || started || covered
@@ -4170,9 +4170,10 @@ async function runPrepared(
     if (caller.current?.() === false || (waitsForResume && isPaused(sql))) return false;
     const current = loadGraph(sql);
     const at = Date.now();
-    const asked = gated.id ? operationReference(sql, gated.id)?.forView : undefined;
-    if (!started && !viewStillMay(current, caller, { requirements: call.requirements }, at, asked))
-      return false;
+    if (caller.view && !started) {
+      const asked = gated.id ? operationReference(sql, gated.id)?.forView : undefined;
+      if (!viewStillMay(current, caller, { requirements: call.requirements }, at, asked)) return false;
+    }
     if (started?.approval && !used) return holds(started, current, at);
     if (gated.id !== null && !used)
       return plugins.combined?.()?.holds(allOf(gated.id), undefined, call.op.lowersAccess === true) === true;

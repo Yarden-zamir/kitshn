@@ -340,11 +340,11 @@ const REASONS = {
   "view-cannot-ask": says("This address takes no call of a view.", "Do it in a panel of kitshn."),
   // After the reason of the operation itself, which knows only of the person.
   "view-lacks-part": own<{ readonly view: string }>(({ view }) => ({
-    message: `"${view}" does not have every share that this needs.`,
+    message: `This also needs a share that "${view}" does not have.`,
     next: "Do it in a panel of kitshn, or ask somebody with control to share the rest with the view.",
   })),
   "view-not-compared": own<{ readonly op: string }>(({ op }) => ({
-    message: `${op} names no share that it needs, so kitshn has nothing to compare with the shares of a view.`,
+    message: `kitshn has nothing to compare with the shares of a view here, because ${op} names no share that it needs.`,
     next: "Do it in a panel of kitshn, on the command line or with an agent.",
   })),
   "view-takes-less": says(

@@ -31,8 +31,7 @@ import { OWN_SHARES } from "../src/v3/kernel/passes.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
-import { onCard, PluginError, type Need, type PluginOp } from "../src/v3/plugins/contract.ts";
-import { createRegistry, type Registry } from "../src/v3/plugins/registry.ts";
+import { onCard, PluginError, type PluginOp } from "../src/v3/plugins/contract.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 
 const HOLDS = "You hold a share here";
