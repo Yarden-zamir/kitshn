@@ -1132,7 +1132,7 @@ for (const count of [1, 2]) {
       ["card.delete", { cardId: "apple" }],
       ["card.move", { cardId: "apple", toRoomId: "private" }],
     ] as const)
-      expect(page(pending(await send(op, args)))).toContain("Anyone who signs in loses view on Apple");
+      expect(page(pending(await send(op, args)))).toContain("Anyone who signs in can no longer see Apple");
   });
 }
 

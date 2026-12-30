@@ -61,6 +61,8 @@ import {
   EVERYONE_MEMBER_ID,
   KERNEL_SETS,
   LEVELS,
+  type Level,
+  mayDo,
   MissingError,
   RunOnTargetSchema,
   SIGNED_IN_LINE,
@@ -1373,12 +1375,29 @@ export const permission = (graph: Graph, grant: Permission) =>
     grant.level,
     grant.ops?.join(", "),
     ...termsOf(graph, grant),
-    grant.endsAt === null ? null : `until ${new Date(grant.endsAt).toISOString()}`,
+    grant.endsAt === null ? null : untilText(grant.endsAt),
   ]
     .filter(Boolean)
     .join(" ");
-const source = (graph: Graph, grant: Grant) =>
-  `${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)}`;
+/** What a grant lets somebody do with `name`: `see Shop`, `restart Shop (with passkey) through Family`. */
+const doesWith = (graph: Graph, grant: Grant, on: Target, name: string) => {
+  const terms = [...termsOf(graph, grant), ...(grant.endsAt === null ? [] : [untilText(grant.endsAt)])];
+  return [
+    grant.ops === null
+      ? `${LEVEL_VERBS[grant.level]} ${name}`
+      : grant.ops.map((op) => mayDo(op, { kind: on.targetKind, name })).join(", "),
+    ...(terms.length > 0 ? [`(${terms.join(", ")})`] : []),
+    ...throughOf(graph, grant),
+  ].join(" ");
+};
+/** The group that somebody has it from. Their own share needs no word. */
+const throughOf = (graph: Graph, { leafId, source }: Grant) =>
+  source.who === leafId ? [] : [`through ${showValue(nameOf(graph, source.who))}`];
+export const LEVEL_VERBS = { view: "see", use: "use", control: "control" } as const satisfies Record<
+  Level,
+  string
+>;
+const untilText = (endsAt: number) => `until ${new Date(endsAt).toISOString()}`;
 
 const moves = new Set(["card.move", "room.move", "room.turn_into_room"]);
 export const affectedTargets = (graph: Graph, spec: AskSpec, requirements = spec.requirements) => {
@@ -1692,20 +1711,21 @@ function mapEffects(
           )
         : [],
     ) as [Grant[], Grant[]];
-    const which = (grant: Grant) => (changed.length > 1 && !direct(grant) ? ` on ${name}` : "");
     const without = (all: readonly Grant[], others: readonly Grant[]) => {
       const same = new Set(others.map(canonicalJson));
       return all.filter((grant) => !same.has(canonicalJson(grant)));
     };
+    // Whoever keeps the same access through another share loses and gets nothing, so no line says so.
     for (const grant of without(held, next))
-      add(`${showValue(nameOf(before, grant.leafId))} loses ${source(before, grant)}${which(grant)}`);
+      if (widens(after, next, before, grant))
+        add(`${showValue(nameOf(before, grant.leafId))} can no longer ${doesWith(before, grant, on, name)}`);
     for (const grant of without(next, held)) {
-      const more = widens(before, held, after, grant);
-      if (more) gained.push(grant);
+      if (!widens(before, held, after, grant)) continue;
+      gained.push(grant);
       if (saidElsewhere(grant)) continue;
       lines.push(
-        line[more && grant.leafId === EVERYONE_MEMBER_ID ? "open" : "change"](
-          `${showValue(nameOf(after, grant.leafId))} ${was ? "gains" : "inherits"} ${source(after, grant)}${which(grant)}`,
+        line[grant.leafId === EVERYONE_MEMBER_ID ? "open" : "change"](
+          `${showValue(nameOf(after, grant.leafId))} can ${was ? "now " : ""}${doesWith(after, grant, on, name)}`,
         ),
       );
     }
@@ -1713,7 +1733,8 @@ function mapEffects(
     const signedIn = (graph: Graph) =>
       on.targetKind === "card" ? signedInLevel(graph, on.targetId, now) : null;
     const [had, has] = [signedIn(before), signedIn(after)];
-    if (had !== null && had !== has) add(`${KERNEL_SETS.signedIn.name} loses ${had} on ${name}`);
+    if (had !== null && had !== has)
+      add(`${KERNEL_SETS.signedIn.name} can no longer ${LEVEL_VERBS[had]} ${name}`);
     if (moves && on.targetKind === "room")
       for (const card of after.cards.values())
         if (card.roomId === on.targetId) add(`Also affects ${showValue(cardTitle(card))}`);
@@ -1924,7 +1945,7 @@ export function grantStatus(
             ? "Pre-existing"
             : "Independent";
         remaining.add(
-          `${why} · ${showValue(nameOf(graph, grant.leafId))} retains ${source(graph, grant)} for ${label(graph, affected)}`,
+          `${why} · ${showValue(nameOf(graph, grant.leafId))} retains ${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)} for ${label(graph, affected)}`,
         );
       }
   }

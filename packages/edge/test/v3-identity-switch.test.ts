@@ -1171,10 +1171,26 @@ scenario("an approver reads what a change does to combined access, and approves 
       `garden through Crew: view ${terms}`,
     ],
     ["member.delete", { memberId: "crew" }, `garden through Crew: view ${terms}`],
-    ["card.move", { cardId: "shed", toRoomId: "yard" }, `bob loses view ${terms} via Crew on garden`],
-    ["room.move", { roomId: "yard", toParentRoomId: "garden" }, `bob gains view ${terms} via Crew on garden`],
-    ["card.delete", { cardId: "path" }, `bob loses view ${terms} via Crew on path`],
-    ["room.delete", { roomId: "pond" }, `bob loses view ${terms} via Crew on pond`],
+    [
+      "card.move",
+      { cardId: "shed", toRoomId: "yard" },
+      `bob can no longer see shed (${terms.replace(" with approval", ", with approval")}) through Crew`,
+    ],
+    [
+      "room.move",
+      { roomId: "yard", toParentRoomId: "garden" },
+      `bob can now see yard (${terms.replace(" with approval", ", with approval")}) through Crew`,
+    ],
+    [
+      "card.delete",
+      { cardId: "path" },
+      `bob can no longer see path (${terms.replace(" with approval", ", with approval")}) through Crew`,
+    ],
+    [
+      "room.delete",
+      { roomId: "pond" },
+      `bob can no longer see pond (${terms.replace(" with approval", ", with approval")}) through Crew`,
+    ],
   ] as const;
   const asked = [];
   for (const [name, input, effect] of cases) {
