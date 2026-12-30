@@ -11,7 +11,6 @@ import {
   getWire,
   isRestrictedVerifier,
   isView,
-  leavesOf,
   principalOf,
   roomTarget,
   targetKey,
