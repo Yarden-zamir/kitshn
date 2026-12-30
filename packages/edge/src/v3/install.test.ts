@@ -1702,3 +1702,72 @@ describe("Google login through Access", { timeout: 30000 }, () => {
     expect(calls.every((c) => c.method === "GET")).toBe(true);
   });
 });
+
+describe("the settings of the account that every application shares", { timeout: 30_000 }, () => {
+  const path = "/accounts/acc/access/organizations";
+  const own = { allowed_authenticators: ["biometrics", "security_key"], session_duration: "24h" };
+  const team = { auth_domain: "team.cloudflareaccess.com" };
+  const settled = { ...team, user_seat_expiration_inactive_time: "730h", mfa_config: own };
+  const run = (organization: object) => {
+    const { run: result, calls } = bootstrap({ ...freshRoutes, [`GET ${path}`]: ok(organization) });
+    expect(result.status, result.stderr).toBe(0);
+    const puts = calls.filter((call) => call.method === "PUT" && call.path === path);
+    return { out: result.stdout, puts: puts.map(({ body }) => JSON.parse(body) as typeof settled) };
+  };
+
+  it("writes nothing when all is there", () => {
+    expect(run(settled).puts).toEqual([]);
+  });
+  it.each([
+    ["required_aaguids", "2fc0579f-8113-47ea-b116-bb5a8db9202a"],
+    ["amr_matching_session_duration", "12h"],
+    ["amr_matching_enabled", false],
+    ["a_field_of_tomorrow", { some: ["thing"] }],
+  ])("keeps %s of the MFA block, whether it writes or not", (field, value) => {
+    const mfa_config = { ...own, [field]: value };
+    expect(run({ ...settled, mfa_config }).puts).toEqual([]);
+    const { puts } = run({ ...team, mfa_config: { [field]: value } });
+    expect(puts).toEqual([{ ...settled, mfa_config }]);
+  });
+  it("writes nothing for an empty field or another order", () => {
+    const allowed_authenticators = ["totp", "security_key", "biometrics"];
+    const mfa_config = { ...own, allowed_authenticators, required_aaguids: null, amr_session_duration: "" };
+    expect(run({ ...settled, mfa_config }).puts).toEqual([]);
+  });
+  it("sends no empty field back, and fills an empty duration", () => {
+    const mfa_config = { required_aaguids: null, amr_session_duration: "", session_duration: "" };
+    expect(run({ ...team, mfa_config }).puts).toEqual([settled]);
+  });
+  it("keeps what an owner chose, and adds only what is missing", () => {
+    const { puts, out } = run({
+      ...team,
+      name: "Team",
+      mfa_required_for_all_apps: true,
+      user_seat_expiration_inactive_time: "1460h",
+      mfa_config: { allowed_authenticators: ["totp"], session_duration: "1h" },
+    });
+    expect(puts).toEqual([
+      {
+        ...team,
+        name: "Team",
+        mfa_required_for_all_apps: true,
+        user_seat_expiration_inactive_time: "1460h",
+        mfa_config: {
+          allowed_authenticators: ["totp", "biometrics", "security_key"],
+          session_duration: "1h",
+        },
+      },
+    ]);
+    expect(out).toContain("seats without a login expire after 1460h (your own value stays)");
+  });
+  it.each([
+    [{ amr_matching_session_duration: "12h" }, true],
+    [{ amr_matching_enabled: true }, true],
+    [{ amr_matching_enabled: false, amr_session_duration: "24h" }, false],
+    [{}, false],
+  ])("says of %j whether a sign-in provider can stand in for the passkey", (more, warns) => {
+    const { out } = run({ ...settled, mfa_config: { ...own, ...more } });
+    expect(out.includes("so kitshn takes no passkey")).toBe(warns);
+    expect(out.includes("Zero Trust, Access controls, Access settings")).toBe(warns);
+  });
+});

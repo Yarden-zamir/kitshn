@@ -66,6 +66,8 @@ import {
   identitySwitchedOn,
 } from "./identity-switch.ts";
 import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
+import { POLICY_READS } from "../identity/access-policy.ts";
+import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
 import {
@@ -1387,6 +1389,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     super(ctx, env);
     // Each statement counts for the request that runs it (usage.ts); in memory only.
     meterStorageSql(ctx.storage, this.usage.outside);
+    this.usage.log = (line) => console.log(line);
     this.usage.sample = (cause, counts) => {
       const { sql } = ctx.storage;
       const now = Date.now();
@@ -2884,6 +2887,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       : { ok: false, status: 403, message: wrongRef ?? blocked };
   }
 
+  /** What an owner has to repair at Cloudflare before a passkey counts, or null. An outage repairs itself. */
+  private async passkeyLogin(): Promise<InstallationRead["passkeyLogin"]> {
+    const { sql } = this.ctx.storage;
+    const problem = await this.identitySetup().passkeyPolicy();
+    // The same cases as `passkeyRefusal`, so Health never stays quiet about a passkey that kitshn refuses.
+    if (problem?.code === "passkey-token") {
+      if (store.identityEnabled(sql) || passkeyTrustedFrom(sql) === Infinity)
+        return { text: problem.message, at: "token" };
+    } else if (passkeyTrustedFrom(sql) === Infinity) return { text: PROVIDER_STANDS_IN, at: "account" };
+    else if (problem && problem.code !== "passkey-policy-unknown" && store.identityEnabled(sql))
+      return { text: problem.message, at: "app" };
+    return null;
+  }
+  /** Only whoever manages the map reads what is wrong at Cloudflare. */
+  private passkeyDoesNotCount(email: string, detail: string | null): Response {
+    const { sql } = this.ctx.storage;
+    const member = store.leafIdOf(sql, "person", email);
+    const owner = member !== null && holdsTopRoom(loadGraph(sql), member as MemberId, READ_MAP, Date.now());
+    return error(403, "refused", (owner && detail) || refusalSentence({ reason: "passkey-unconfirmed" }));
+  }
+
   /**
    * Why a passkey login does not count, null if it does, or `unchecked` for a call that works without the check. From
    * the identity storage version on, a Wire can ask for the bounds that `ordinaryConditions` takes as given: a login of
@@ -2896,19 +2920,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     input: unknown,
   ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
-    if (!store.identityEnabled(sql)) return null;
+    const enabled = store.identityEnabled(sql);
     const recovers =
       op === "identity.status" ||
       pausesNow(sql, op, input) ||
       (op === "identity.set" && isJsonObject(input) && input["enabled"] === false);
-    if (recovers) return "unchecked";
+    if (recovers) return enabled ? "unchecked" : null;
+    // While the account let a sign-in provider stand in for the passkey, this login proved none.
+    const early = () => (caller.issuedAt ?? 0) * 1000 < passkeyTrustedFrom(sql);
+    // No other code: a browser would ask for the passkey at once, and Cloudflare would hand out the same login.
+    const wait = () => error(403, "refused", refusalSentence({ reason: "passkey-from-before" }));
+    const never = () => passkeyTrustedFrom(sql) === Infinity;
+    if (!enabled) {
+      // The approvals from before promise no more than the passkey itself, so only a login that proves none is refused.
+      const problem = await this.identitySetup().passkeyPolicy();
+      if (never()) return this.passkeyDoesNotCount(caller.externalId, problem?.message ?? PROVIDER_STANDS_IN);
+      return early() ? wait() : null;
+    }
     const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
     // Without one passkey app and the Cloudflare access to read it, there is nothing to compare: only the age counts.
     const problem = old() ? null : await this.identitySetup().passkeyPolicy();
     if (problem !== null)
       return problem.code === "passkey-policy-unknown"
         ? error(503, "offline", problem.message)
-        : error(403, "refused", problem.message);
+        : this.passkeyDoesNotCount(caller.externalId, problem.message);
+    if (never()) return this.passkeyDoesNotCount(caller.externalId, PROVIDER_STANDS_IN);
+    if (!old() && early()) return wait();
     return old()
       ? error(
           403,
@@ -3366,7 +3403,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await requests.prepare?.();
     const groups = new Map<string, PushDeviceTarget[]>();
     for (const { id, target } of requests.deliveries(
-      CALLS_PER_RUN - (runtime.bindings.preparePolicy ? 2 : 0),
+      CALLS_PER_RUN - (runtime.bindings.preparePolicy ? POLICY_READS : 0),
     )) {
       const group = groups.get(id) ?? [];
       group.push(target);
@@ -7315,6 +7352,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               github: await this.githubHook.missing(),
               newest: await this.newestVersion(now),
               approvalsWait: moveWaits(sql, now),
+              passkeyLogin: await this.passkeyLogin(),
               ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);
@@ -8084,7 +8122,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (outcome.events.some(({ event }) => event.type !== "ask.used") ||
         (tracks(name, { registry }) && !unchanged(outcome.result.data)) ||
         (name.startsWith("release.") && name !== "release.upload" && !registry.ops.get(name)?.op.read) ||
-        (isEventOpName(name) && !eventOps[name].read && !keepsLease(name, input, outcome.result.data)))
+        recipeCapabilityDropped ||
+        (isEventOpName(name) &&
+          !eventOps[name].read &&
+          !outcome.idle &&
+          !keepsLease(name, input, outcome.result.data)))
     ) {
       if (startsDeliveries(name, outcome.result.data) || recipeCapabilityDropped) this.deliveriesDue();
       // End takes the address of a local port away as well.

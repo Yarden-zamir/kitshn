@@ -61,6 +61,10 @@ body {
 .ask-map {
   margin-left: auto;
 }
+.ask-out {
+  flex: none;
+  align-self: flex-start;
+}
 /* Does, They say, Who and where (AskParts.tsx). */
 .ask-part {
   display: grid;
