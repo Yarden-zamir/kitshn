@@ -1035,8 +1035,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["cp <from> <to>"],
     args: ["cp-end", "cp-end"],
     flags: [],
-    examples: ["kitshn cp ./dist my-box:/srv/app", "kitshn cp my-box:/var/log/app.log ."],
-    notes: ["One side is <machine>:<path>; <to> is a folder."],
+    examples: [
+      "kitshn cp ./dist my-box:/srv/app",
+      "kitshn cp my-box:/var/log/app.log .",
+      "kitshn cp notes.txt my-box:/tmp/today.txt",
+    ],
+    notes: [
+      "One side is <machine>:<path>.",
+      "A file goes into <to> if that is a folder or ends with /. Else <to> is its new path. Missing folders are made.",
+      "A folder goes into the folder <to>.",
+    ],
   },
   {
     name: "send",
