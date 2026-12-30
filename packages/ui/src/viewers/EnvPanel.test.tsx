@@ -69,14 +69,17 @@ describe("Env & Stores panel", () => {
     await userEvent.click(within(pick).getByRole("button", { name: "Outbound mail (shared-smtp) passes" }));
     expect(setBindings).toHaveBeenLastCalledWith(
       "notes",
-      expect.objectContaining({ pins: { API_TOKEN: "shared-smtp" } }),
+      expect.objectContaining({ stores: [], pins: { API_TOKEN: "shared-smtp" } }),
+      { stores: [], keys: ["API_TOKEN"] },
     );
     expect(await screen.findByRole("listitem", { name: "API_TOKEN: Valid" })).toBeTruthy();
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() =>
-      expect(setBindings).toHaveBeenLastCalledWith("notes", {
-        stores: ["notes-secrets", "shared-smtp", "flags"],
-      }),
+      expect(setBindings).toHaveBeenLastCalledWith(
+        "notes",
+        { stores: [], pins: {}, aliases: {} },
+        { stores: [], keys: ["API_TOKEN"] },
+      ),
     );
   });
 
@@ -89,6 +92,7 @@ describe("Env & Stores panel", () => {
     expect(setBindings).toHaveBeenLastCalledWith(
       "notes",
       expect.objectContaining({ aliases: { MAIL_PASS: { storeId: "shared-smtp", key: "SMTP_PASS" } } }),
+      { stores: [], keys: ["MAIL_PASS"] },
     );
     expect(await screen.findByRole("listitem", { name: "MAIL_PASS: Valid" })).toBeTruthy();
   });
@@ -171,7 +175,11 @@ describe("Env & Stores panel", () => {
     const dialog = await screen.findByRole("dialog", { name: "Detach notes-api-values?" });
     expect(dialog.textContent).toContain("noConvention");
     await userEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
-    expect(setBindings).toHaveBeenLastCalledWith("notes-api", { stores: ["flags"], noConvention: true });
+    expect(setBindings).toHaveBeenLastCalledWith(
+      "notes-api",
+      { stores: [], pins: {}, aliases: {}, noConvention: true },
+      { stores: [], keys: [] },
+    );
   });
 });
 

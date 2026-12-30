@@ -954,7 +954,7 @@ describe("card.delete of an app card", () => {
     // Once nothing keeps the card, the same button goes on.
     await press();
     expect(source.remove).toHaveBeenCalledWith("app", false);
-    expect(onDelete).toHaveBeenCalledWith(true);
+    expect(onDelete).toHaveBeenCalledWith("app");
   });
 
   it("keeps the card when somebody closes the dialog before the answer", async () => {
@@ -969,16 +969,23 @@ describe("card.delete of an app card", () => {
     expect(onDelete).not.toHaveBeenCalled();
   });
 
-  it("says that the app is gone when kitshn then keeps the card", async () => {
+  it.each([
+    [
+      false,
+      /^Removed the app of riffle\. Its data stays on the machine\. The card is still there: .*holds values/,
+    ],
+    [true, /^Removed the app of riffle and its data\. The card is still there: .*holds values/],
+  ])("says what is gone and what is left when kitshn then keeps the card (data: %s)", async (data, says) => {
     const { call } = renderApp();
     const warn = await open("riffle");
+    if (data) await userEvent.click(warn.getByRole("checkbox", { name: /volumes and data folder/ }));
     const answer = call.getMockImplementation()!;
     call.mockImplementation((async (...args: Parameters<typeof answer>) =>
       args[0] === "card.delete"
         ? { ok: false, error: { code: "invalid", message: "Card riffle holds values. Delete them first." } }
         : await answer(...args)) as never);
-    await userEvent.click(warn.getByRole("button", { name: "Remove app and delete card" }));
-    expect(await screen.findByText(/Removed the app of riffle\. The card is still there:/)).toBeTruthy();
+    await userEvent.click(warn.getByRole("button", { name: /^Remove app/ }));
+    expect(await screen.findByText(says)).toBeTruthy();
   });
 
   it.each([
@@ -1036,7 +1043,7 @@ describe("card.delete of an app card", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: /goes only together with its data/ }));
     await userEvent.click(button());
     expect(source.removeSite).toHaveBeenCalledWith("app");
-    expect(onDelete).toHaveBeenCalledWith(true);
+    expect(onDelete).toHaveBeenCalledWith("data");
   });
 
   it("removes a service and says that its data stays", async () => {

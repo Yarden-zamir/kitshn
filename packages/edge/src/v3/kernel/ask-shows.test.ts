@@ -407,6 +407,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "service.publish.files",
   ],
   "The new thing gets a name or an ID that kitshn makes.": ["machine.join.name", "site.rows_mutate.id"],
+  "Only what a call names goes, so without it nothing does.": ["stores.set_bindings.remove"],
   "The call only reads, and it reads no more than its access allows.": [
     "service.logs.lines",
     "site.deliveries.hook",
@@ -423,6 +424,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "stores.check.env",
     "stores.check.given",
     "stores.check.previewStores",
+    "stores.check.remove",
     "stores.consumers.candidate",
     "stores.env.given",
     "stores.env.previewStores",

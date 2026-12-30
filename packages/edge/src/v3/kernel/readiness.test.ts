@@ -55,6 +55,7 @@ function fixture(wires: Wire[] = [], pause = "off") {
     registry: installed,
     machine,
     inspectRelease,
+    refusal: async () => null,
     deployment: () => ({ host: "map.example.com", zone: "example.com", version: "test" }),
   } as unknown as IntrospectSource);
   registry = createRegistry([...plugins, files]);
