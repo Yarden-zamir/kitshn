@@ -325,7 +325,9 @@ function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
     const gate = organizeGate(graph, snapshot, input, now, options);
     return gate.kind === "deny" ? gate.reason : null;
   };
-  const gone = namedBy(request).filter(([kind, id]) => !graph[kind].has(id as never));
+  const gone = namedBy(request).filter(
+    ([kind, id]) => !(graph[kind] as ReadonlyMap<string, unknown>).has(id),
+  );
   const parentOf = (roomId: RoomId) => graph.rooms.get(roomId)?.parentRoomId;
   switch (request.ask) {
     // One of several cards is enough.
