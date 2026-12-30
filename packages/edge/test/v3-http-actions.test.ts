@@ -13,6 +13,7 @@ import {
   getAsk,
   getCard,
   getJob,
+  getPluginKv,
   putCard,
   putJob,
   type Job,
@@ -1074,6 +1075,8 @@ describe("who hears that an Action fails by itself", () => {
     it.each([
       ["whose mute ended", "ana"],
       ["who got a phone later", "ana"],
+      ["whose old phone was gone", "ana"],
+      ["whose push service did not answer", "ana"],
       ["who took the Action over", "bob"],
     ])("still tells somebody once %s, while it goes on failing", async (what, who) => {
       const object = await command();
@@ -1081,8 +1084,13 @@ describe("who hears that an Action fails by itself", () => {
         inDb(object, (sql) => writeDevices(sql, "ana", devices));
       if (what === "whose mute ended") await mute(object, "ana", "action_failing", "vault", "forever");
       if (what === "who got a phone later") await phones([]);
+      const dead = { "whose old phone was gone": "gone", "whose push service did not answer": "down" }[what];
+      if (dead) await phones([phone(dead)]);
       expect(await ends(object, "schedule", "failed")).toContain(`bob: ${FAILS}`);
+      // Both the first message and the reminder got lost, so the card does not say that ana hears of it.
       await remind(object, 7);
+      if (dead) expect(await tells(object, "ana")).toEqual({ anybody: true, you: "no" });
+      if (dead) await phones([phone("ana")]);
       if (what === "whose mute ended") await mute(object, "ana", "action_failing", "vault", null);
       if (what === "who got a phone later") await phones([phone("ana")]);
       if (what === "who took the Action over")
@@ -1126,6 +1134,27 @@ describe("who hears that an Action fails by itself", () => {
         "ana: The Action Another task on Vault is failing",
         "bob: The Action Another task on Vault is failing",
       ]);
+    });
+
+    it("waits between two tries at a push service that does not answer, and says so on the card", async () => {
+      const object = await command();
+      await inDb(object, (sql) =>
+        ["ana", "bob"].forEach((id) => writeDevices(sql, id, [phone(`${id}-down`)])),
+      );
+      expect(await tells(object, "ana")).toEqual({ anybody: true, you: "hears" });
+      expect(await ends(object, "schedule", "failed")).toHaveLength(2);
+      expect(await tells(object, "ana")).toEqual({ anybody: false, you: "no" });
+      for (const _ of [2, 3]) expect(await ends(object, "schedule", "failed")).toEqual([]);
+      // It works again with the reminder, and the card says so.
+      await inDb(object, (sql) => {
+        const [device] = JSON.parse(new TextDecoder().decode(getPluginKv(sql, "push", "ana")!)) as ReturnType<
+          typeof phone
+        >[];
+        expect(device).toMatchObject({ failed: true });
+        writeDevices(sql, "ana", [{ ...device!, endpoint: phone("ana").endpoint }]);
+      });
+      expect(await remind(object, 7)).toHaveLength(2);
+      expect(await tells(object, "ana")).toEqual({ anybody: true, you: "hears" });
     });
 
     it("tells of the next failure by itself after one by hand, and then no more", async () => {
