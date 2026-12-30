@@ -15,6 +15,7 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { demoUsage } from "../panels/demo-usage.ts";
+import { when } from "../panels/load.tsx";
 import type { HealthDiagnostics } from "../panels/source.ts";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import { healthIssues, kindLabel, type HealthInput, type Issue } from "./health.ts";
@@ -22,7 +23,7 @@ import { HealthView } from "./HealthView.tsx";
 import type { EnvRound } from "../rooms/use-env-checks.ts";
 import { useHealth } from "./useHealth.ts";
 
-const NO_ENV: EnvRound = { checks: new Map(), failed: false, retry: () => {} };
+const NO_ENV: EnvRound = { checks: new Map(), failed: false, missesSince: null, retry: () => {} };
 const NOW = Date.UTC(2026, 11, 21, 9);
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -776,7 +777,12 @@ describe("another viewer in the same tab", () => {
 
 describe("HealthView", () => {
   /** `admin`: the viewer reads the whole map and the state of Cloudflare, which alone changes nothing. */
-  async function open(viewer?: string, wires: GraphInput["wires"] = [], admin = viewer === undefined) {
+  async function open(
+    viewer?: string,
+    wires: GraphInput["wires"] = [],
+    admin = viewer === undefined,
+    env = NO_ENV,
+  ) {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const demo = await source.load();
     const loaded = { ...demo, graph: { ...demo.graph, wires: [...demo.graph.wires, ...wires] } };
@@ -803,7 +809,7 @@ describe("HealthView", () => {
         open: true,
         liveTick: 0,
         systemTick: 0,
-        env: NO_ENV,
+        env,
       });
       return (
         <HealthView
@@ -836,6 +842,21 @@ describe("HealthView", () => {
     expect(text).not.toMatch(/\d{14,}-[0-9a-f]{6}|KITSHN_|GITHUB_|_TOKEN|_KEY\b|81062|worker-route|dns /);
     await userEvent.click(within(row(/the Worker docs-old holds it/)).getByRole("button", { name: /^docs/ }));
     expect(screen.getByText("dns docs.example.com")).toBeTruthy();
+  });
+
+  it("says since when it misses changes to the env of the apps, and reads them on Retry", async () => {
+    const retry = vi.fn();
+    await open(undefined, undefined, undefined, { ...NO_ENV, missesSince: NOW, retry });
+    const line = screen.getByText(`Changes to the env of the apps since ${when(NOW)} are not read yet.`);
+    // It is no failure, so no alert.
+    expect(screen.queryByRole("alert")).toBeNull();
+    await userEvent.click(within(line.parentElement!).getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("says nothing about the env of the apps while it is current", async () => {
+    await open();
+    expect(screen.queryByText(/Changes to the env/)).toBeNull();
   });
 
   it("gives every row one button for the owner", async () => {

@@ -127,6 +127,9 @@ export function useHealth(props: HealthReadProps) {
       ),
       ...(env.failed ? ["Env of the apps"] : []),
     ],
+    /** The env of the apps misses the changes since then. null: it is current, or `gaps` names it. */
+    envMissesSince: env.missesSince,
+    readEnv: env.retry,
     retry: () => {
       if (env.failed) env.retry();
       for (const [, check] of checks) if (check.state.status === "failed") check.reload();

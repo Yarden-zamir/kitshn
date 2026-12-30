@@ -123,12 +123,66 @@ describe("useEnvChecks", () => {
         page.rerender({ revision: String(n) });
       }
       expect(read).toHaveBeenCalledTimes(5);
+      // Revisions 0 to 4 took the five reads, so number 5 is the first change that waits.
+      const since = now + 5000;
+      expect(page.result.current.missesSince).toBe(since);
       // The same inputs again start nothing, and what changed last is read once, without another change.
       page.rerender({ revision: "60" });
       await pass(15 * 60_000);
       expect(read).toHaveBeenCalledTimes(6);
+      expect(page.result.current.missesSince).toBeNull();
       await pass(3 * 3_600_000);
       expect(read).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("misses nothing after somebody took the change back, and reads at once on Retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const source = demoRoomsSource({ latencyMs: 0, live: false });
+      const loading = source.load();
+      await vi.advanceTimersByTimeAsync(10);
+      const snapshot = await loading;
+      const graph = buildGraph(snapshot.graph);
+      const read = vi.fn(async () => []);
+      const now = Date.now();
+      const page = renderHook(
+        ({ revision }) => useEnvChecks(graph, { ...snapshot, storesRevision: revision }, now, read),
+        { initialProps: { revision: "0" } },
+      );
+      const missing = () => page.result.current.missesSince;
+      const change = async (revision: string) => {
+        page.rerender({ revision });
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+      };
+      await change("0");
+      for (const revision of ["1", "2", "3", "4"]) {
+        await change(revision);
+        expect(missing()).toBeNull();
+      }
+      const first = Date.now();
+      await change("5");
+      expect(missing()).toBe(first);
+      await change("4");
+      expect(missing()).toBeNull();
+      const second = Date.now();
+      await change("6");
+      await change("7");
+      expect(missing()).toBe(second);
+      expect(read).toHaveBeenCalledTimes(5);
+      act(() => page.result.current.retry());
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(read).toHaveBeenCalledTimes(6);
+      expect(missing()).toBeNull();
+      // A failed read is a gap of its own, with no old answer to call old.
+      read.mockRejectedValueOnce(new Error("no answer"));
+      await change("8");
+      act(() => page.result.current.retry());
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(page.result.current.failed).toBe(true);
+      expect(missing()).toBeNull();
     } finally {
       vi.useRealTimers();
     }
