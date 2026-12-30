@@ -140,10 +140,9 @@ it("loses no press when kitshn sends a message at that moment", async () => {
   const { source, load, press, message } = listed(async () => {});
   await screen.findByRole("button", { name: /^Approve/ });
   await press("Deny");
-  // The read of the press is on its way, and the message starts another one.
   message();
   await waitFor(() => expect(source.respond).toHaveBeenCalledOnce());
   expect(screen.queryByText(/^Nothing was sent/)).toBeNull();
-  // One for the page, one for the press, one for the message, and the press once more.
-  expect(load.mock.calls.length).toBeGreaterThanOrEqual(4);
+  // One for the page, one for the message and one after the answer. None goes before the press.
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
 });

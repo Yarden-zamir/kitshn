@@ -132,6 +132,7 @@ export function Dialog(props: DialogProps) {
   );
 
   return (
+    // oxlint-disable-next-line react/forbid-elements -- The one component of all dialogs.
     <dialog
       ref={ref}
       className={cx("dialog", className)}

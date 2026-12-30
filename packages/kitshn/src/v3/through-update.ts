@@ -2,7 +2,7 @@
 // although it did its work. Only kitshn knows what became of it: the same call with the same request ID gets the answer
 // of the first one, its open request, goes on with the deploy that it started, or reads that it may have run. The steps
 // of a release keep no receipt, and each revision has a state of its own that a repeat reads or continues.
-import { isRecord, requestIdOf } from "@kitshn/core/client";
+import { isRecord, operationSet, requestIdOf } from "@kitshn/core/client";
 import { CliError } from "../cli-error.ts";
 import {
   HttpAnswerError,
@@ -20,10 +20,10 @@ import {
 export const AWAY_MS = 60_000;
 const PAUSES = [1000, 2000, 4000, 8000];
 /** Who sends these waits by itself, and says so. */
-const WAITS_ITSELF: ReadonlySet<string> = new Set(["ask.read", "jobs.output"]);
+const WAITS_ITSELF = operationSet("ask.read", "jobs.output");
 
 /** The steps whose answer a deploy can do without, once the receipt says that kitshn did them. */
-const DONE_IS_ENOUGH: ReadonlySet<string> = new Set([
+const DONE_IS_ENOUGH = operationSet(
   "actions.configure",
   "cf-app.teardown",
   "compose.remove",
@@ -32,7 +32,7 @@ const DONE_IS_ENOUGH: ReadonlySet<string> = new Set([
   "ports.set",
   "service.apply",
   "site.remove",
-]);
+);
 /** The answer of a service says whether kitshn gave it its Actions too. */
 const needsNoAnswer = (name: string, input: unknown) =>
   DONE_IS_ENOUGH.has(name) && !(name === "service.apply" && isRecord(input) && "actions" in input);

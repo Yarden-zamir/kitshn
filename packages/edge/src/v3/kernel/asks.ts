@@ -1,6 +1,7 @@
 // Requests and approvals (docs/v3/architecture.md section 2.3): the stored spec of an Ask, the K-1714 hash of the
 // text that the approver sees, and the reads that the store does not have.
 import type { RequestView } from "@kitshn/core/client";
+import { operationSet } from "@kitshn/core/client";
 import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
@@ -1406,7 +1407,7 @@ export const LEVEL_VERBS = { view: "see", use: "use", control: "control" } as co
 >;
 const untilText = (endsAt: number) => `until ${new Date(endsAt).toISOString()}`;
 
-const moves = new Set(["card.move", "room.move", "room.turn_into_room"]);
+const moves = operationSet("card.move", "room.move", "room.turn_into_room");
 export const affectedTargets = (graph: Graph, spec: AskSpec, requirements = spec.requirements) => {
   const targets = new Map(requirements.map((need) => [targetKey(need), asTarget(need)]));
   // Private Ask bindings include descendants even when the caller sees only part of the Room.
@@ -1637,7 +1638,7 @@ export interface Proposal {
 }
 
 /** The changes whose page compares the map before and after them. The others say what they do from their call. */
-export const COMPARES_MAP: ReadonlySet<string> = new Set([
+export const COMPARES_MAP = operationSet(
   "card.create",
   "card.move",
   "card.set_place",
@@ -1647,7 +1648,7 @@ export const COMPARES_MAP: ReadonlySet<string> = new Set([
   "room.delete",
   "organize.createRoomAndMove",
   "change.undo",
-]);
+);
 
 const isOnMap = (graph: Graph, on: Target) =>
   on.targetKind === "room" ? graph.rooms.has(on.targetId) : graph.cards.has(on.targetId);

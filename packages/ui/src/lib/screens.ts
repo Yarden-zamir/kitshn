@@ -64,7 +64,7 @@ export function chooseScreen(id: CardId): void {
 export const screenName = ({ name }: Pick<ScreenShown, "name">) => name ?? "The shared Screen";
 
 export interface ChosenScreen {
-  /** null: this kitshn has none, so the tiles stay in this tab. */
+  /** null: this kitshn has none, so nothing keeps the tiles. */
   readonly screen: ScreenShown | null;
   /** Where somebody chose one that is not here for them any more, so this is another one. */
   readonly gone: "address" | "device" | null;
