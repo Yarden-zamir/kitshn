@@ -110,7 +110,7 @@ const RETURNS: Readonly<Record<ReturnState, true>> = {
 };
 /** Every state of the visitors of a Site for anyone who signs in that the demo has. */
 const VISITORS: Readonly<Record<VisitorState, true>> = { some: true, none: true, many: true, lost: true };
-const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
+const PANELS = ["Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 // `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
 const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
 const ASKS = [
