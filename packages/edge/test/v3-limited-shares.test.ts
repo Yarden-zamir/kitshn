@@ -66,9 +66,6 @@ const WITHOUT_SHARE: Record<string, string> = {
   "ask.cancel": OWN_ASK,
   "ask.read": OWN_ASK,
   "command.status": "finds only a call of the caller",
-  "screen.open": "opens it on the page of the caller, who is a person",
-  "screen.select": "the same",
-  "screen.search": "the same",
   "events.publish": MACHINE,
   "deliveries.claim": MACHINE,
   "deliveries.heartbeat": MACHINE,
@@ -169,7 +166,10 @@ const PLUGIN_ASKS = [
   "service.publish",
   "service.apply",
   ...["write", "read", "clear"].map((name) => "clipboard." + name),
+  "screen.open",
   "screen.open_any",
+  "screen.select",
+  "screen.search",
 ];
 
 /** Reads that need no share, and show what the shares of the caller show. Here their handler refuses on purpose. */

@@ -47,6 +47,7 @@ A plugin connects like this:
 - If kitshn said nothing in that time, the answer is `ok: false` and the socket closes. Keep the last list and connect again.
 - The socket is there only while the daemon takes connections. After a crash of the daemon an old file can stay, and it refuses each connection at once.
 - `state-set` waits up to 10 seconds for kitshn too. If its answer got lost, a write with `expectedRev` fails, because kitshn may have it already: read the state again.
+- Every machine gets a `shared` state, but only a machine that runs a Card with the capability of the plugin writes it. The refusal names the missing capability. The state that a plugin keeps for its own machine needs no Card ([tests](../../packages/edge/test/v3-e2e.test.ts)).
 
 A plugin reports the problems of a Card that holds its capability, and Health and the notifications show them:
 

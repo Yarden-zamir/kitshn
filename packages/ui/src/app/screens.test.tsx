@@ -83,6 +83,33 @@ describe("two Screens", () => {
     expect(map()).toBeNull();
   });
 
+  it("name the first tab after the view where a new device starts, and after themselves elsewhere", async () => {
+    const { source, kitchen } = await two();
+    const names = () => {
+      const tab = within(screen.getByRole("navigation", { name: "Views" })).getByRole("button", {
+        name: /choose a view/,
+      });
+      const name = tab.querySelector(".view-tab-name")!;
+      const parts = [...name.children].filter((part) => !part.classList.contains("view-tab-wide"));
+      return { computer: name.textContent, phone: parts.map((part) => part.textContent).join("") };
+    };
+    await start(source);
+    expect(names()).toEqual({ computer: "Map · Screen", phone: "Map" });
+    await chooser();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Kitchen" }));
+    await waitFor(() => expect(names()).toEqual({ computer: "List · Kitchen", phone: "Kitchen" }));
+    // The setting decides, and no name.
+    await source.call("card.set_capability", {
+      cardId: kitchen,
+      capability: "screen",
+      config: { views: ["list"], first: "list", start: true },
+    });
+    await source.call("card.set_capability", { cardId: DEMO_SCREEN, capability: "screen", config: {} });
+    cleanup();
+    await start(source);
+    expect(names()).toEqual({ computer: "List · Kitchen", phone: "List" });
+  });
+
   it("save a drag to the Screen that is open", async () => {
     const { source, kitchen } = await two();
     const save = vi.spyOn(source, "saveTiles");

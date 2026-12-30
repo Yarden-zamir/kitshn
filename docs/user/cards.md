@@ -158,7 +158,7 @@ kitshn makes a card with the name **Screen** in Private. It holds the places of 
 
 ### Several Screens
 
-Another Screen shows the same Rooms and cards with places and views of its own, such as for a display in the kitchen. Open the first tab, **Map** or **List**, and choose **New Screen…**. It can start with the places of the one that is open. Your device stays on its own Screen unless you say otherwise, and the link for a display comes right after. With two or more, the first tab says which one this device shows.
+Another Screen shows the same Rooms and cards with places and views of its own, such as for a display in the kitchen. Open the first tab, **Map** or **List**, and choose **New Screen…**. It can start with the places of the one that is open. Your device stays on its own Screen unless you say otherwise, and the link for a display comes right after. With two or more, the first tab says which one this device shows. A phone has room for one name there: **Map** or **List** on the Screen that new devices show, and the name of the Screen on any other.
 
 - **Which one a device shows:** open the first tab and choose it under **Screen of this device**. The device remembers it. You see a Screen there if you see its card.
 - **What it shows:** open its card. Choose the **Views on this Screen**, what it **Opens with**, and whether **Devices that chose no Screen show this one**.
@@ -183,7 +183,7 @@ kitshn op screen.open '{"cardId":"<screen card>","open":{"cardId":"<card>"}}'
 
 The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, set the share of the Map to **Use**. Then nobody can move or delete a card from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only.
 
-A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. It also asks before the view reads a secret. Nothing happens without **Yes, do it**. Escape, a reload or another view means no. A view that only looks never asks, so a share that lets it do no more offers no **Ask me first**.
+A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. It also asks before the view gets a secret, the clipboard of a machine, an uploaded file or a copy of all data of a Site. What kitshn itself shows of a card comes without a question, such as its state, its logs and the output of its Jobs. Nothing happens without **Yes, do it**. Escape, a reload or another view means no. A view that only looks never asks, so a share that lets it do no more offers no **Ask me first**.
 
 A view can also ask for something while you do nothing, such as every minute. Then no dialog comes over your work. A line at the bottom says "Machines wants to change something", and **Look at it** shows the question. Until then nothing changes. **Pause it** stops that view in this tab.
 

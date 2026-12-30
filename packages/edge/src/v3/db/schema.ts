@@ -917,6 +917,19 @@ export const NEWEST_FIRST = "created_at > 0";
 /** The requests that nobody approved: what History shows as open or failed. The words of the index and of the query. */
 export const UNAPPROVED_ASKS = "state IN ('pending', 'denied', 'expired')";
 
+/** The request that approved a release, and the live releases of pages that have one (kernel/standing.ts). */
+const inPlan = (name: string) => `CASE WHEN json_valid(plan) THEN json_extract(plan,'$.${name}') END`;
+export const RELEASE_REQUEST = inPlan("combinedId");
+export const APPROVED_PAGES = `current=1 AND ${inPlan("page")} AND ${RELEASE_REQUEST} IS NOT NULL`;
+
+export const DELETED_SITES_KIND = "deleted-sites";
+export const SITE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const MARKER = "CASE WHEN json_valid(CAST(blob AS TEXT)) THEN CAST(blob AS TEXT) END";
+/** When a deleted Site goes, or its next try (kernel/site-retention.ts). To change this, give the index another name. */
+export const SITE_GOES_AT = `coalesce(json_extract(${MARKER},'$.retryAt'),json_extract(${MARKER},'$.deletedAt')+${SITE_RETENTION_MS})`;
+/** The words of the index and of the query. */
+export const DELETED_SITES = `plugin_kind='${DELETED_SITES_KIND}'`;
+
 const BUDGET_INDEXES = [
   "cf_retry ON cf_objects(retry_at) WHERE retry_at IS NOT NULL",
   `cf_access_host ON cf_objects(${ACCESS_HOST}) WHERE ${HAS_AUDIENCE}`,
@@ -940,6 +953,10 @@ const BUDGET_INDEXES = [
   "asks_page ON asks(json_extract(spec,'$.publish.cardId')) WHERE json_extract(spec,'$.publish.cardId') IS NOT NULL",
   // The clean-up of older versions reads the releases of one Site (kernel/site-prune.ts).
   "site_card ON site_releases(card_id)",
+  // Each alarm asks for the next deleted Site that goes. Without this it reads all of the last seven days.
+  `site_goes ON plugin_kv(${SITE_GOES_AT}) WHERE ${DELETED_SITES}`,
+  // Each plan of the alarm asks which requests stay. Without this it reads every live Site.
+  `site_page_request ON site_releases(${RELEASE_REQUEST}) WHERE ${APPROVED_PAGES}`,
   "asks_release ON asks(json_extract(spec,'$.releaseRequest')) WHERE json_extract(spec,'$.releaseRequest') IS NOT NULL",
   // The requests for one new app of a repository, the requests of one run (kernel/first-deploy.ts),
   // and the restarts that wait (kernel/run-restarts.ts).

@@ -783,7 +783,7 @@ test("names a Room and a person only when both people may see them", async (f) =
   f.sql.exec("UPDATE cards SET room_id='empty' WHERE id='apple'");
   f.sql.exec("UPDATE wires SET target_id='corner' WHERE id='jo-shed'");
   const gains = says(pending(await call("card.move", { ...move, toRoomId: "corner" }))).effects.join("\n");
-  expect(gains).toMatch(/repo gains .* on garden/);
+  expect(gains).toContain("repo can now control Apple");
   expect(gains).not.toMatch(/Rob|Garden/);
 });
 

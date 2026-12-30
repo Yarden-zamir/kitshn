@@ -10,7 +10,6 @@ import {
   type CardId,
   type MemberId,
   BY_CALL,
-  READS,
   lost,
   decides,
   details,
@@ -221,7 +220,11 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
         ownSlotOnly,
         ask: { text: "read the clipboard[ of {card}][ and clear it{clear}]" },
         shows: { cardId: ownClipboard, clear: decides.when("Clears the clipboard after this read.") },
-        after: ({ clear }) => (clear === true ? lost("The clipboard is empty after this read.") : READS),
+        after: ({ clear }) =>
+          clear === true
+            ? lost("The clipboard is empty after this read.")
+            : // Often a password, and gone after the first read if its writer said so.
+              lost("Whoever reads the text knows it."),
         several: {
           find: async () => ({
             says: [
