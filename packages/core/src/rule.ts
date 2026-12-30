@@ -10,7 +10,6 @@ import {
   getLeaf,
   getWire,
   isView,
-  leavesOf,
   principalOf,
   roomTarget,
   targetKey,
@@ -31,7 +30,12 @@ import { lookRequires } from "./look.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
-import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
+import {
+  INITIAL_VERIFICATION_AGE_MS,
+  normalizeWireRequirements,
+  type WireRequirement,
+} from "./wire-requirements.ts";
+import { policyOn } from "./wire-policy.ts";
 import { organizeRequirements } from "./organize.ts";
 import type { ScreenName } from "./view-contract.ts";
 import { viewBefore, viewRequirements } from "./card-view.ts";
@@ -171,6 +175,26 @@ const withPasskey = (graph: Graph, request: CallRequest): CallRequest =>
     ? { ...request, page: { ...request.page, passkey: true } }
     : { ...request, passkey: true };
 
+const policies = new WeakMap<Graph, ReturnType<typeof policyOn>>();
+/** The rule on this graph. A login of the passkey app proves the passkey here, so a share that wants more gives nothing. */
+function policyOf(graph: Graph) {
+  const known = policies.get(graph);
+  if (known) return known;
+  const kept = requirementsOf.get(graph);
+  const rows = new Map<WireId, WireRequirement[]>();
+  for (const wire of graph.wires.values())
+    rows.set(wire.id, [...(kept?.get(wire.id) ?? normalizeWireRequirements(wire))]);
+  const methods = [{ id: "access-passkey", assurance: "access-session", boundsConfirmed: true }] as const;
+  const made = policyOn(graph, rows, {
+    // Whoever made the graph left out each share whose passkey counts for less than the installation says.
+    defaultAgeMs: INITIAL_VERIFICATION_AGE_MS,
+    methods: () => methods,
+    views: true,
+  });
+  policies.set(graph, made);
+  return made;
+}
+
 /** Run, Ask or Refuse for one call. */
 export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
   getLeaf(graph, request.caller);
@@ -180,36 +204,60 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   const pending: { requirement: Requirement; approvers: readonly MemberId[] }[] = [];
   const atPage: Requirement[] = [];
   const missing: Missing[] = [];
-  const { page } = request;
+  const { page, caller, gains } = request;
   const passkey = provesPasskey(graph, request);
   // Whoever uses a view is the one who asks, so a Wire of the view can keep them from approving their own request.
-  const asker = page && isView(graph.members.get(request.caller)) ? page.person : request.caller;
+  const asker = page && isView(graph.members.get(caller)) ? page.person : caller;
+  const policy = policyOf(graph);
+  const verified = () => passkey;
 
-  for (const [i, asks] of askable(graph, { ...request, passkey }, now).entries()) {
-    if (asks === null) continue;
-    const requirement = request.requirements[i]!;
+  for (const requirement of request.requirements) {
+    const found = policy.evaluate(
+      {
+        caller,
+        asker,
+        requirements: [requirement],
+        gains,
+        named: true,
+        verified,
+        answerVerified: () => true,
+        signedCheck: () => "unavailable",
+      },
+      now,
+    );
+    // A share that waits for the passkey of the caller gives nothing yet. One that needs two people gives nothing here
+    // either: whoever reads `approvers` asks one of them, and only combined approvals ask both.
+    const paths =
+      found.verdict === "refuse"
+        ? []
+        : found.alternatives[0]!.filter(
+            ({ pending }) => pending.length < 2 && pending.every((row) => row.kind === "approval"),
+          );
+    if (paths.some((path) => path.pending.length === 0)) continue;
     // The person at the page comes first: they are there, and nobody has to wait.
-    const theirs = asks.atPage && page ? confirms(graph, request, page, requirement, now) : null;
+    const asksPage = policy.pageAsks(caller, requirement, now, verified);
+    const theirs = asksPage && page ? confirms(graph, request, page, requirement, now) : null;
     if (theirs) {
       pending.push(...theirs);
       // Through a view, they see it happen on their own page, and it changes nothing for anybody. So there is nothing to
       // confirm. A call from outside comes while they do something else, so there it asks.
-      const inView = isOwnPage(requirement) && isView(graph.members.get(request.caller));
+      const inView = isOwnPage(requirement) && isView(graph.members.get(caller));
       if (page && !saidYes(page) && !inView) atPage.push(requirement);
       continue;
     }
-    // An approver with nobody who can answer does not count.
-    const approvers = [...asks.approvers.keys()].filter((approver) =>
-      [...leavesOf(graph, approver)].some((id) =>
-        isApprover(graph, id, approver, asker, asks.approvers.get(approver)!, request.gains),
+    const approvers = [
+      ...new Set(
+        paths.flatMap((path) =>
+          path.pending.flatMap((row) => (row.kind === "approval" ? [row.memberId] : [])),
+        ),
       ),
-    );
+    ];
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else
       missing.push({
         requirement,
         conferredBy: conferringWires(graph, requirement, now),
-        ...(asks.atPage ? { atPage: page ? ("cannot" as const) : ("none" as const) } : {}),
+        ...(asksPage ? { atPage: page ? ("cannot" as const) : ("none" as const) } : {}),
       });
   }
 
@@ -263,8 +311,10 @@ const requirementsOf = new WeakMap<Graph, Requirements>();
  * `needsPasskey` cannot say which passkey a Wire takes, nor for how long it counts. Whoever loads a graph with such Wires
  * keeps all of their requirements here, by Wire id, so `holdsGrant` compares those.
  */
-export const keepRequirements = (graph: Graph, requirements: Requirements) =>
-  void requirementsOf.set(graph, requirements);
+export const keepRequirements = (graph: Graph, requirements: Requirements) => {
+  requirementsOf.set(graph, requirements);
+  policies.delete(graph);
+};
 
 /**
  * Whether `holder` holds at least what `grant` gives, on the target of `grant`, so nobody passes on more than they
@@ -283,11 +333,7 @@ export function holdsGrant(
   now: number,
 ): boolean {
   if ("requirements" in grant) return false;
-  const all = requirementsOf.get(graph);
-  return coversGrant(graph, holder, grant, now, (held) => {
-    const requirements = all?.get(held.source.wireId);
-    return preservesRequirements(requirements ? { requirements } : held, grant, () => passkey);
-  });
+  return policyOf(graph).holds(holder, grant, now, () => passkey);
 }
 
 /** Scope, operation patterns and lifetime are common to both condition formats. */
