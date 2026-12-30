@@ -74,6 +74,11 @@ export async function postMcp(target: McpTarget, message: unknown, signal?: Abor
   if (!isJsonRpc(parsed)) {
     const error = isRecord(parsed) && isRecord(parsed["error"]) ? parsed["error"] : null;
     const reason = typeof error?.["message"] === "string" ? error["message"] : text.slice(0, 200);
+    // Said before anything ran, by a kitshn whose tools take no personal login yet.
+    if (reason === "Verified dispatch unavailable." && new Headers(auth).has("Kitshn-Login"))
+      return fail(
+        "This kitshn is older than your command line, and its tools do not take your login. Nothing ran. Use kitshn op with the same name and input, or update kitshn.",
+      );
     return fail(`/mcp answered HTTP ${response.status}: ${reason}`);
   }
   return parsed;

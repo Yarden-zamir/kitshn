@@ -903,6 +903,8 @@ export interface OpOutcome {
         readonly ok: false;
         readonly askId: AskId;
         readonly identityRequest: true;
+        /** Only a passkey of the caller is missing, so nobody else can answer. */
+        readonly onlyCaller?: true;
         /** The last approval starts the call, so nobody has to send it again. */
         readonly startsItself?: true;
         /** The client offered input only because it always does, and the command will get none. */
