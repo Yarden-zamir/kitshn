@@ -1,13 +1,14 @@
 // The view that a card brings, on the panel of the card: whether it is one of mine, what it may do and still lacks, and
 // what can leave it.
 import {
+  asTarget,
   isActive,
   needsProblem,
   needWire,
   startScreenId,
+  viewMay,
   type Card,
   type Graph,
-  type ViewNeed,
   type Wire,
 } from "@kitshn/core/client";
 import { showCardView, useUiPrefs } from "../lib/prefs.ts";
@@ -32,27 +33,20 @@ interface About {
 }
 
 /** What the view asked for and does not have now, as far as this person sees its shares. */
-function lacking({ card, graph, snapshot, now }: Omit<About, "store">) {
+function lacking({ card, graph, snapshot }: Pick<About, "card" | "graph" | "snapshot">) {
   const of = cardViewOf(card);
   const member = memberOfCardView(snapshot, card.id);
   if (of === null || member === null || !graph.members.has(member)) return [];
   const screen = startScreenId(graph.cards.values());
-  const wires = [...graph.wires.values()].filter((wire) => wire.who === member && isActive(wire, now));
+  const { may } = snapshot.views![member]!;
   return of.needs.flatMap((need) => {
     if (needsProblem([need], graph) !== null) return [];
     const wire = { ...needWire(need, screen)!, who: member };
-    return wires.some((each) => holds(each, need, wire)) ? [] : [{ need, wire }];
+    // A wider share gives it too, so this asks what the view may do and compares no shares.
+    const all = (wire.ops ?? [null]).map((op) => ({ ...asTarget(wire), level: wire.level, op }));
+    return viewMay(may, graph, all) === "no" ? [{ need, wire }] : [];
   });
 }
-const holds = (
-  has: Wire,
-  { level, ops }: ViewNeed,
-  { targetKind, targetId }: Pick<Wire, "targetKind" | "targetId">,
-) =>
-  has.targetKind === targetKind &&
-  has.targetId === targetId &&
-  has.level === level &&
-  JSON.stringify(has.ops?.toSorted() ?? null) === JSON.stringify(ops?.toSorted() ?? null);
 
 /** What the view still lacks, with a button for whoever may share it. */
 export function Lacking(about: About) {
@@ -109,6 +103,16 @@ export function CardViewSection({
   return (
     <section className="card-about card-view-section" aria-label="View of kitshn">
       <h3 className="label">View of kitshn</h3>
+      <Switch
+        label="In my views, next to Map and List. This device only."
+        checked={mine}
+        onChange={({ currentTarget: { checked } }) => showCardView(card.id, checked)}
+      />
+      {mine && (
+        <Button size="sm" variant="primary" onClick={onOpen}>
+          Open {name}
+        </Button>
+      )}
       <p>
         <strong>{name}</strong> shows your Rooms in its own way. Through it you see and do at most what you
         may do anyway, and only this:
@@ -123,23 +127,11 @@ export function CardViewSection({
       <p className="muted">
         {sends} It may load from other websites: {loads.length === 0 ? "none" : loads.join(", ")}.
       </p>
-      <Switch
-        label="In my views, next to Map and List. This device only."
-        checked={mine}
-        onChange={({ currentTarget: { checked } }) => showCardView(card.id, checked)}
-      />
-      <div className="card-view-buttons">
-        {mine && (
-          <Button size="sm" onClick={onOpen}>
-            Open {name}
-          </Button>
-        )}
-        {sees && (
-          <Button size="sm" onClick={() => onMember(member)}>
-            Change what it may do
-          </Button>
-        )}
-      </div>
+      {sees && (
+        <Button size="sm" onClick={() => onMember(member)}>
+          Change what it may do
+        </Button>
+      )}
     </section>
   );
 }
