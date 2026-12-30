@@ -229,6 +229,7 @@ import {
   endRequests,
   firstDeployText,
   startsNeed,
+  newAppRefusal,
   newAppVerdict,
   ownerSaidNo,
   type RepoApp,
@@ -2276,7 +2277,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const requirements = [...needs.filter((need) => !lent.includes(need)), ...runsThere(placeId)];
               const missing = requirements.filter((need) => !combined.readers(caller.memberId, [need]));
               // Nobody who must say yes can give it either.
-              if (missing.length > 0) throw lacks(missing);
+              if (missing.length > 0) {
+                const fits = onEdge || direct !== null || askedPlace !== null ? undefined : machines;
+                const why = app && newAppVerdict(graph, caller.memberId, needs, fits, now);
+                if (why && "refused" in why)
+                  throw new PluginError("refused", newAppRefusal(why.refused, { placeCriteria: criteria }));
+                throw lacks(missing);
+              }
               // Each part has somebody, and nobody can say yes to all of it.
               if (combined.readers(caller.memberId, requirements, caller.session)?.length === 0)
                 throw new PluginError("refused", refusalSentence({ reason: "approvals-missing" }));
