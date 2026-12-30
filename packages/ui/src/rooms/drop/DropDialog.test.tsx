@@ -6,7 +6,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { domainList, failed, fakeOps, storageCheck } from "../../panels/infrastructure.testkit.ts";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { refusedAs } from "../../lib/plugin-op.ts";
+import { callPluginOp, refusedAs } from "../../lib/plugin-op.ts";
 import { DropFailed } from "./deploy.ts";
 import { DropDialog } from "./DropDialog.tsx";
 import type { DropCandidate, DropMachine, DropOps } from "./types.ts";
@@ -276,6 +276,14 @@ describe("DropDialog", () => {
       expect.anything(),
     );
     expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("never shows the name of an operation in the message of a refusal with a next step", async () => {
+    const needs = { what: "You may not use this domain.", where: "https://a.example/", next: "Again." };
+    fakeOps({ "zones.lend": failed("refused", "You may not use this domain. Ask with zones.lend.", needs) });
+    expect(await callPluginOp("zones.lend" as never, {})).toMatchObject({
+      error: { message: needs.what, needs },
+    });
   });
 
   it("links the place of a step that kitshn cannot do, also of the step that the button runs into", async () => {
