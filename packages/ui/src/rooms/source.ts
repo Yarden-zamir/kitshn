@@ -166,7 +166,8 @@ export type LiveEvent =
 export interface ReviewedWire {
   readonly viewerId: MemberId;
   readonly expectedWire: Wire | null;
-  readonly impactId: string;
+  /** Missing: the page read what the change does from the Worker's own review (`IdentityReview.tsx`). */
+  readonly impactId?: string;
 }
 
 export interface RoomsSource {

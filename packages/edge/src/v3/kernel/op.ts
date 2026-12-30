@@ -1849,12 +1849,14 @@ async function run(
   if (reviewed && (call.op === "wire.set" || call.op === "wire.delete")) {
     const guard = reviewed["reviewedWire"];
     const id = call.input.wireId;
+    // The end of a share holds for each one, also one that the ordinary graph leaves out (`requirementsOf`).
+    const known = call.op === "wire.delete" ? reviewGraph(graph) : graph;
     const current =
       id === null
         ? null
         : holdsTopRoom(graph, caller.memberId, READ_MAP, now)
-          ? graph.wires.get(id)
-          : visibleGraph(graph, caller.memberId, now).wires.find((wire) => wire.id === id);
+          ? known.wires.get(id)
+          : visibleGraph(known, caller.memberId, now).wires.find((wire) => wire.id === id);
     if (
       !isRecord(guard) ||
       guard["viewerId"] !== caller.memberId ||

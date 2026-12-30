@@ -30,6 +30,7 @@ import type { useRooms } from "./store.ts";
 import {
   InvalidShare,
   approverTrouble,
+  comparedWire,
   conditions,
   nameOf,
   reviewDiff,
@@ -316,7 +317,20 @@ export function useSharing(props: Props) {
         Date.now(),
         gateOptionsOf(snapshot),
       );
-      return runCall(call, { click: true, passkey: kind === "passkey" });
+      const before = "wires" in edit && lookup?.wires.find((wire) => wire.id === edit.wires[0].id);
+      return runCall(call, {
+        click: true,
+        passkey: kind === "passkey",
+        // The window of the passkey can stand open for a while, and somebody else can change this share meanwhile. Then the
+        // Worker refuses the call, because the person read something else.
+        sharing: {
+          requestId: crypto.randomUUID(),
+          reviewedWire: {
+            viewerId: snapshot.viewer,
+            expectedWire: before ? comparedWire(before as Wire) : null,
+          },
+        },
+      });
     },
   );
   useEffect(() => {

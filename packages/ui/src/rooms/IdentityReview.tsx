@@ -26,6 +26,8 @@ type Stage =
   /** Somebody else has to approve it. */
   | { kind: "waits" };
 
+const IN_INBOX = "Nothing changed yet. This change waits in your Inbox for your passkey or for an approval.";
+
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
   onCommitted: (edit: IdentityEdit) => void,
@@ -170,7 +172,7 @@ export function useIdentityReview(
       {stage.kind === "failed" && <p role="alert">{stage.message}</p>}
       {stage.kind === "waits" && (
         <>
-          <p role="status">Waiting for approval. The last yes makes this change, also when you leave.</p>
+          <p role="status">{IN_INBOX}</p>
           {runtime && <Button onClick={runtime.openInbox}>Open Inbox</Button>}
         </>
       )}
@@ -179,7 +181,7 @@ export function useIdentityReview(
           <p role="status">
             {(receipt?.state ?? "unknown") === "unknown"
               ? "Change unconfirmed. Check the result before trying again."
-              : "Nothing changed yet. This change waits in your Inbox for your passkey or for an approval."}
+              : IN_INBOX}
           </p>
           {runtime && (
             <Button variant="primary" onClick={runtime.openInbox}>

@@ -716,7 +716,13 @@ it.each(["invite", "edit", "remove"] as const)(
               wireId: kind === "invite" ? null : direct.id,
             }),
           },
-      expect.objectContaining({ click: true }),
+      expect.objectContaining({
+        click: true,
+        // So the Worker refuses it if somebody else changed this share meanwhile.
+        sharing: expect.objectContaining({
+          reviewedWire: { viewerId: "alice", expectedWire: kind === "invite" ? null : direct },
+        }),
+      }),
     );
     expect(await screen.findByText(kind === "remove" ? /share is gone/ : /bob has access/)).toBeTruthy();
     expect(identity.commit).not.toHaveBeenCalled();
@@ -724,7 +730,7 @@ it.each(["invite", "edit", "remove"] as const)(
 );
 it.each([
   ["a refusal", { ok: false, error: { code: "refused", message: "Not today." } }, "Not today."],
-  ["an approval of somebody else", { ok: false, askId: "a1" }, /^Waiting for approval/],
+  ["an approval of somebody else", { ok: false, askId: "a1" }, /waits in your Inbox/],
 ] as const)(
   "shares without a review in one call, and says what comes back: %s",
   async (_what, answer, says) => {
