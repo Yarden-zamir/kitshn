@@ -258,7 +258,7 @@ describe("the tiles of a Screen", () => {
   });
 });
 
-it("asks before a call that hands out what people put in, and not before what kitshn shows of a card", () => {
+it("asks before a call that hands out something to keep, and not before what kitshn shows of a card", () => {
   const given = [
     "secrets.read",
     "secrets.read.TOKEN",
@@ -274,6 +274,8 @@ it("asks before a call that hands out what people put in, and not before what ki
     "values.read",
     "jobs.list",
     "jobs.output",
+    "site.rows_list",
+    "site.kv_get",
     "compose.logs",
     "cf-app.logs",
   ];
