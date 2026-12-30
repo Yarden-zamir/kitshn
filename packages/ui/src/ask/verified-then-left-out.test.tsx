@@ -1,5 +1,6 @@
 import type { RequestView } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 
@@ -52,6 +53,9 @@ it("names no button that is gone, when another approver left out the shares mean
   fireEvent.click(button);
   // The answer did not go out, and the page shows what there is to answer now.
   expect(await screen.findByText(/^Response unconfirmed/)).toBeTruthy();
+  const again = await screen.findByRole("button", { name: "Look again" });
+  await waitFor(() => expect(again.matches(":disabled, :disabled *")).toBe(false));
+  await userEvent.click(again);
   expect(await screen.findByRole("button", { name: "Approve once" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
 });

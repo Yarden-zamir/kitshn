@@ -185,6 +185,8 @@ export interface PluginCaller {
   readonly signIn?: string;
   /** `Caller.from` */
   readonly from?: "browser" | "button";
+  /** `Caller.pressed` */
+  readonly pressed?: { readonly site: CardId; readonly button: string };
   /** `Caller.unnamed` */
   readonly unnamed?: string;
   readonly preview: boolean;
@@ -251,6 +253,8 @@ export interface OpContext {
   readonly chosenRelease?: Readonly<Record<string, string>>;
   readonly caller: PluginCaller;
   readonly now: number;
+  /** A share of the caller asks the person at the page. The page that the call reaches asks them (`OpBase.reachesPage`). */
+  readonly asksAtPage?: boolean;
   /** The raw body of an op with `body: "bytes"`, streamed and never buffered; null for every other op. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** The deploy that this call starts or goes on with. Every op with `starts` or `continues` has one. */
@@ -345,6 +349,8 @@ interface OpBase<I extends Schema.Top> {
    * for it. The kernel still checks Pause and refuses site buttons; the handler refuses `everyone` and previews.
    */
   ownSlotOnly?(input: I["Type"]): boolean;
+  /** The call reaches a page of kitshn, which draws the question where a share asks the person at the page. */
+  readonly reachesPage?: true;
   /**
    * The op only takes access away, such as a teardown or a delete, so it also runs during a Pause (K-1504). The one
    * rule, the passkey and the Ask checks stay as for any op.

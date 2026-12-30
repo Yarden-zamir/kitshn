@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KERNEL_SETS, buildGraph, sentAsks, type Graph, type Wire } from "@kitshn/core";
+import { KERNEL_SETS, buildGraph, type Graph, type Wire } from "@kitshn/core";
 import { M, card, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { encodeSpec } from "./asks.ts";
@@ -17,7 +17,7 @@ const direct = wire("editing", onCard("app"), "bob", {
   endsAt: 200,
 });
 const { id, ...held } = direct;
-const fields = { ...held, asks: sentAsks(held.asks) };
+const fields = held;
 const grant = { op: "wire.set", input: { ...fields, wireId: null } };
 const revoke = { op: "wire.delete", input: { wireId: id } };
 const pending = JSON.stringify(

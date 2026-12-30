@@ -7,11 +7,18 @@ import { CopiesSection } from "./CopiesSection.tsx";
 import { InstallationSection } from "./InstallationSection.tsx";
 // Settings: the map and display preferences of this browser, the state of this installation (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
-import { QUIET_HOURS, type CardId, type MemberId, type PauseMode, unbase64url } from "@kitshn/core/client";
+import {
+  QUIET_HOURS,
+  type CardId,
+  type MemberId,
+  type PauseMode,
+  type ViewEntry,
+  unbase64url,
+} from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
-  DEFAULT_UI_PREFS,
+  DISPLAY_DEFAULTS,
   LIVE_PREVIEW_ZOOM_OPTIONS,
   OVERVIEW_ZOOM_OPTIONS,
   useUiPrefs,
@@ -76,7 +83,17 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
   };
 }
 
+export interface RoomsAs {
+  readonly views: readonly Pick<ViewEntry, "id" | "name">[];
+  /** null: nobody chose one here, so `automatic` is open. */
+  readonly chosen: string | null | undefined;
+  readonly automatic: Pick<ViewEntry, "name">;
+  readonly choose: (id: string | null) => void;
+}
+
 export interface SettingsPanelProps {
+  /** The views of the Screen that this device shows, with the one that somebody chose for it. */
+  readonly rooms?: RoomsAs;
   readonly demo?: boolean;
   readonly source: PanelsSource;
   /** Only an admin may sign everyone out and read the state of the installation. */
@@ -134,7 +151,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
           </div>
         )}
         <MapIdentitySettings />
-        <DisplaySection theme={theme} onTheme={onTheme} />
+        <DisplaySection theme={theme} onTheme={onTheme} rooms={props.rooms} />
         {(admin || props.owner) && <Installation {...props} onInfrastructure={() => setInfra(true)} />}
         <InstallSection />
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
@@ -210,16 +227,39 @@ const LIVE_ZOOM_OPTIONS = LIVE_PREVIEW_ZOOM_OPTIONS.map((zoom) => ({
   label: zoom === 0 ? "Always" : `${Math.round(zoom * 100)}%`,
 }));
 
-const PREF_KEYS = Object.keys(DEFAULT_UI_PREFS) as readonly (keyof UiPrefs)[];
+const PREF_KEYS = Object.keys(DISPLAY_DEFAULTS) as readonly (keyof typeof DISPLAY_DEFAULTS)[];
 
-function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "onTheme">) {
+function DisplaySection({
+  theme,
+  onTheme,
+  rooms,
+}: Pick<SettingsPanelProps, "theme" | "onTheme"> & {
+  readonly rooms: RoomsAs | undefined;
+}) {
   const prefs = useUiPrefs();
   const change = (patch: Partial<UiPrefs>) => writeUiPrefs(patch);
-  const hasCustom = PREF_KEYS.some((key) => prefs[key] !== DEFAULT_UI_PREFS[key]);
+  const hasCustom = PREF_KEYS.some((key) => prefs[key] !== DISPLAY_DEFAULTS[key]);
   return (
     <section className="ops-group" aria-label="Map and display">
       <h3>Map & display</h3>
       <p className="muted">These stay in this browser only.</p>
+      {rooms && (
+        <>
+          <div className="settings-row">
+            <span>Show the Rooms as</span>
+            <Segmented
+              label="Show the Rooms as"
+              options={[
+                { value: "", label: "Automatic" },
+                ...rooms.views.map((view) => ({ value: view.id, label: view.name })),
+              ]}
+              value={rooms.views.find(({ id }) => id === rooms.chosen)?.id ?? ""}
+              onChange={(id) => rooms.choose(id === "" ? null : id)}
+            />
+          </div>
+          <p className="muted">Automatic: the {rooms.automatic.name} on this device.</p>
+        </>
+      )}
       <Switch
         label="Show favicons for automatic icons"
         checked={prefs.favicons}
@@ -284,7 +324,7 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
       </div>
       <div className="settings-row">
         <span className="muted">Restore browser display defaults</span>
-        <Button size="sm" disabled={!hasCustom} onClick={() => writeUiPrefs(DEFAULT_UI_PREFS)}>
+        <Button size="sm" disabled={!hasCustom} onClick={() => writeUiPrefs(DISPLAY_DEFAULTS)}>
           Reset defaults
         </Button>
       </div>

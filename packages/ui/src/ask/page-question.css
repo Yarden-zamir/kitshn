@@ -1,0 +1,53 @@
+/* The question to the person at the page (PageQuestions.tsx). */
+.page-question {
+  max-width: min(30rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  flex-direction: column;
+  overflow: hidden;
+}
+.page-question[open] {
+  display: flex;
+}
+.page-question-count {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-bottom: var(--bw) solid var(--border);
+}
+.page-question-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.page-quiet {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.page-quiet h3,
+.page-quiet p {
+  margin: 0;
+}
+.page-quiet h3:focus {
+  outline: none;
+}
+.page-quiet > .btn {
+  justify-self: start;
+}
+.page-quiet > .btn {
+  height: auto;
+  min-height: 44px;
+  white-space: normal;
+  text-align: start;
+}
+.page-question-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

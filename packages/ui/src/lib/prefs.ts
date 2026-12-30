@@ -1,7 +1,7 @@
 // The UI preferences of this browser: global defaults that each card's display settings can override. They live in
 // `localStorage`, so the Settings panel and the map read and write the same key.
-import { isRecord } from "@kitshn/core/client";
-import { useSyncExternalStore } from "react";
+import { isRecord, type ViewOffer, type ViewSettings } from "@kitshn/core/client";
+import { createContext, use, useSyncExternalStore } from "react";
 
 export const PAN_MODES = ["select", "hand"] as const;
 export type PanMode = (typeof PAN_MODES)[number];
@@ -12,7 +12,18 @@ export type OverviewZoom = (typeof OVERVIEW_ZOOM_OPTIONS)[number];
 export const LIVE_PREVIEW_ZOOM_OPTIONS = [0, 0.65, 0.85, 1] as const;
 export type LivePreviewZoom = (typeof LIVE_PREVIEW_ZOOM_OPTIONS)[number];
 
-export interface UiPrefs {
+export type WantedView = Extract<ViewOffer, { readonly roomId: string }>;
+export interface UiPrefs extends ViewSettings {
+  /** The Screen that somebody chose on this device. null: the one that every device starts with. */
+  readonly screen: string | null;
+  /** The view that somebody chose for a Screen: `map`, `list` or a card that brings one. None: the first one of the Screen. */
+  readonly roomsViews: Readonly<Record<string, string>>;
+  /** The cards whose views this person added on this device, in the order in which they did. */
+  readonly cardViews: readonly string[];
+  /** Views that this person asked for with their yes, before the card is there (`useRoomViews` finds it). */
+  readonly wantedViews: readonly WantedView[];
+  /** Somebody closed the hint of the switch, or used it. */
+  readonly knowsViews: boolean;
   /** Card tiles show the favicon of their site in place of the type icon. */
   readonly favicons: boolean;
   /** Large card tiles show a live frame of their site. */
@@ -34,6 +45,11 @@ export interface UiPrefs {
 
 export const UI_PREFS_KEY = "kitshn.ui.prefs";
 export const DEFAULT_UI_PREFS: UiPrefs = {
+  screen: null,
+  roomsViews: {},
+  cardViews: [],
+  wantedViews: [],
+  knowsViews: false,
   favicons: true,
   livePreviews: true,
   tooltips: true,
@@ -68,6 +84,25 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   }
   if (!isRecord(value)) return DEFAULT_UI_PREFS;
   return {
+    screen: typeof value.screen === "string" ? value.screen : null,
+    roomsViews: isRecord(value.roomsViews)
+      ? Object.fromEntries(
+          Object.entries(value.roomsViews).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        )
+      : {},
+    cardViews: Array.isArray(value.cardViews)
+      ? [...new Set(value.cardViews.filter((id): id is string => typeof id === "string"))]
+      : [],
+    wantedViews: Array.isArray(value.wantedViews)
+      ? value.wantedViews.flatMap((each) =>
+          isRecord(each) && typeof each.name === "string" && typeof each.roomId === "string"
+            ? [{ name: each.name, roomId: each.roomId }]
+            : [],
+        )
+      : [],
+    knowsViews: flag(value.knowsViews, DEFAULT_UI_PREFS.knowsViews),
     favicons: flag(value.favicons, DEFAULT_UI_PREFS.favicons),
     livePreviews: flag(value.livePreviews, DEFAULT_UI_PREFS.livePreviews),
     tooltips: flag(value.tooltips, DEFAULT_UI_PREFS.tooltips),
@@ -83,6 +118,36 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
     envAlerts: flag(value.envAlerts, DEFAULT_UI_PREFS.envAlerts),
   };
 }
+
+/** What "Reset defaults" sets. Which Screen and which views somebody chose is no setting of the display, so that stays. */
+export const DISPLAY_DEFAULTS = (({
+  screen: _screen,
+  roomsViews: _views,
+  cardViews: _cards,
+  wantedViews: _wanted,
+  ...display
+}) => display)(DEFAULT_UI_PREFS);
+
+/** Puts the view of a card beside the Map and the List on this device, or takes it away. */
+export const showCardView = (cardId: string, on: boolean): void =>
+  writeUiPrefs({
+    cardViews: [...readUiPrefs().cardViews.filter((id) => id !== cardId), ...(on ? [cardId] : [])],
+  });
+
+const same = (one: WantedView, other: WantedView) => one.name === other.name && one.roomId === other.roomId;
+export const isWanted = ({ cardViews, wantedViews }: UiPrefs, view: ViewOffer): boolean =>
+  "cardId" in view ? cardViews.includes(view.cardId) : wantedViews.some((each) => same(each, view));
+export function wantView(view: ViewOffer, on: boolean): void {
+  if ("cardId" in view) return showCardView(view.cardId, on);
+  const others = readUiPrefs().wantedViews.filter((each) => !same(each, view));
+  // A page that never came does not stay for ever.
+  writeUiPrefs({ wantedViews: [...others, ...(on ? [view] : [])].slice(-10) });
+}
+/** The card of a view that they asked for is there now. */
+export const foundView = (view: WantedView, cardId: string): void => {
+  wantView(view, false);
+  showCardView(cardId, true);
+};
 
 /** The decoded preferences, cached in memory so `useUiPrefs` avoids `localStorage.getItem` on every render. */
 let cached: { readonly raw: string | null; readonly prefs: UiPrefs } = { raw: null, prefs: DEFAULT_UI_PREFS };
@@ -133,6 +198,14 @@ function subscribe(onChange: () => void) {
 function snapshot(): UiPrefs {
   return subscribers === 0 ? refreshCache() : cached.prefs;
 }
+
+/** The preferences that a view got with its state. null: outside a view, the ones of this browser. */
+export const TilePrefs = createContext<ViewSettings | null>(null);
+/** The preferences for a tile or a mark, which stands in a view and in the panels. */
+export const useTilePrefs = (): ViewSettings => {
+  const own = useUiPrefs();
+  return use(TilePrefs) ?? own;
+};
 
 /** The preferences, live: a change in this tab (`writeUiPrefs`) or in another tab renders again. */
 export const useUiPrefs = (): UiPrefs => useSyncExternalStore(subscribe, snapshot, () => DEFAULT_UI_PREFS);

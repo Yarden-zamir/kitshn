@@ -34,6 +34,8 @@ import { rulesOf } from "./capability-rules.ts";
 import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
+import type { ScreenName } from "./view-contract.ts";
+import { viewBefore, viewRequirements } from "./card-view.ts";
 
 export { covers, coversScope, isApprover, loginAlone, mayAskThemselves } from "./rule-scope.ts";
 
@@ -55,7 +57,7 @@ export interface CallRequest {
 /** The page that a call runs on, or the one that a call from outside reaches. */
 export interface PageOfCall {
   readonly id: string;
-  /** Who is in front of it, by the login of a person. */
+  /** Who is in front of it, by the login that opened it. The kernel says which logins can open one. */
   readonly person: MemberId;
   /** Their session proved a passkey. */
   readonly passkey: boolean;
@@ -164,6 +166,19 @@ export function portRequires(
 /** The port that the settings of this card open. */
 export const cardPort = (card: Card | undefined) => portOf(card && capabilityConfig(card, "workload"));
 
+/**
+ * What a person does by hand on the page before them: select, open and search. That never reaches kitshn. Where a view does
+ * it for them, only the Wires of the view say whether it may, because its person acts on the page itself. Whoever calls it
+ * from outside needs a Wire on the Screen, a person too.
+ */
+const ON_OWN_PAGE: ReadonlySet<string | null> = new Set([
+  "screen.read",
+  "screen.select",
+  "screen.open",
+  "screen.search",
+] satisfies ScreenName[]);
+export const isOwnPage = ({ op }: Pick<Requirement, "op">) => ON_OWN_PAGE.has(op);
+
 const isPersonLeaf = (graph: Graph, id: MemberId) => {
   const member = graph.members.get(id);
   return member?.kind === "leaf" && member.verifier === "person";
@@ -207,7 +222,10 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
     const theirs = asks.atPage && page ? confirms(graph, request, page, requirement, now) : null;
     if (theirs) {
       pending.push(...theirs);
-      if (page && !saidYes(page)) atPage.push(requirement);
+      // Through a view, they see it happen on their own page, and it changes nothing for anybody. So there is nothing to
+      // confirm. A call from outside comes while they do something else, so there it asks.
+      const inView = isOwnPage(requirement) && isView(graph.members.get(request.caller));
+      if (page && !saidYes(page) && !inView) atPage.push(requirement);
       continue;
     }
     // An approver with nobody who can answer does not count.
@@ -248,9 +266,9 @@ function confirms(
   requirement: Requirement,
   now: number,
 ): Ask["pending"] | null {
-  if (!isPersonLeaf(graph, page.person)) return null;
+  if (graph.members.get(page.person)?.kind !== "leaf") return null;
   // Their own Wire asks them to confirm what they do.
-  if (caller === page.person) return [];
+  if (caller === page.person || isOwnPage(requirement)) return [];
   const { passkey } = page;
   const own = { caller: page.person, passkey, requirements: [requirement], gains, page };
   const verdict = evaluateRule(graph, own, now);
@@ -439,14 +457,16 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       return call.input.cardIds.map((id) => control(cardTarget(id)));
     case "organize.createRoomAndMove":
       return organizeRequirements(graph, call.input);
-    case "card.create":
-      return call.input.placeId === null
-        ? [room(call.input.roomId)]
-        : [
-            room(call.input.roomId),
-            control(cardTarget(call.input.placeId)),
-            ...portRequires(call.input.placeId, portOf(call.input.capabilities["workload"]), []),
-          ];
+    case "card.create": {
+      const { placeId, roomId, capabilities } = call.input;
+      return [
+        room(roomId),
+        ...(placeId === null
+          ? []
+          : [control(cardTarget(placeId)), ...portRequires(placeId, portOf(capabilities["workload"]), [])]),
+        ...viewRequirements(graph.cards, undefined, capabilities["view"]),
+      ];
+    }
     // The rights that it opens and no other, so whoever may only read the logs with approvals can ask for them.
     case "card.look":
       return lookRequires(call.input.cardId, call.input.ops, call.input.level);
@@ -462,6 +482,11 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         level: rulesOf(call.input.capability).configureLevel,
         op: call.op,
       };
+      if (call.input.capability === "view")
+        return [
+          base,
+          ...viewRequirements(graph.cards, viewBefore(graph, call.input.cardId), call.input.config),
+        ];
       if (call.input.capability !== "workload") return [base];
       const card = graph.cards.get(call.input.cardId);
       const opens =
@@ -541,4 +566,21 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       // The place card lands in roomId; with none it lands in Private, whose only Wires are those of the top Room.
       return [call.input.roomId === undefined ? admin() : room(call.input.roomId)];
   }
+}
+
+/** What moves, and the Room that it goes to. */
+export interface MoveTargets {
+  readonly what: Target;
+  readonly toRoomId: RoomId;
+}
+/**
+ * The move that a request asks for, read from what the call needs (`requirementsOf`) and never from the words of the
+ * request, which are for people. null: it moves nothing.
+ */
+export function movedBy(op: string, requirements: readonly Target[]): MoveTargets | null {
+  const [what, to] = requirements;
+  if (what === undefined || (op !== "card.move" && op !== "room.move")) return null;
+  // A move into Private needs only the card.
+  if (to === undefined) return op === "card.move" ? { what, toRoomId: PRIVATE_ROOM_ID } : null;
+  return to.targetKind === "room" ? { what, toRoomId: to.targetId as RoomId } : null;
 }

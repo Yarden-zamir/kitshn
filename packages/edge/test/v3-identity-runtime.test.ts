@@ -842,7 +842,7 @@ scenario(
   async ({ map, grant, sql }) => {
     await grant([approval, verification]);
     const graph = unattendedGraph(sql);
-    expect([...graph.wires.values()].map((w) => w.id)).toEqual(["admin"]);
+    expect([...graph.wires.values()].map((w) => w.id).sort()).toEqual(["admin", "view:list", "view:map"]);
     await map.runActionSchedules(Date.now());
   },
 );

@@ -1,7 +1,7 @@
 // Screenshots and timings of the 21-Room demo map (`?demo=large`) of a built UI, to compare two builds:
 //
 //   pnpm --filter @kitshn/ui exec vite build --outDir /tmp/kmap/after
-//   pnpm --filter @kitshn/ui exec node scripts/map-readable.ts --dist /tmp/kmap/after --out /tmp/kmap/shots [--only shots|timing] [--against /tmp/kmap/before]
+//   pnpm --filter @kitshn/ui exec node scripts/map-readable.ts --dist /tmp/kmap/after --out /tmp/kmap/shots [--only shots|timing|drag] [--against /tmp/kmap/before]
 //
 // The timings are thread CPU time from a trace. With `--against` both builds get the same Room places and take turns, so
 // the load of the computer and the number of Rooms on the screen are the same for both.
@@ -88,7 +88,11 @@ async function open(browser: Browser, view: ViewName, theme: Theme, options: Ope
       options.lens ?? "",
       theme,
       options.layout ?? "",
-      options.overviewBelow === undefined ? "" : JSON.stringify({ overviewBelow: options.overviewBelow }),
+      JSON.stringify({
+        roomsViews: { "screen-demo": "map" },
+        knowsViews: true,
+        ...(options.overviewBelow === undefined ? {} : { overviewBelow: options.overviewBelow }),
+      }),
     ] as const,
   );
   const stayingHere = await offline(context);
@@ -214,6 +218,39 @@ const pan = Array.from(
 );
 const zoom = Array.from({ length: FRAMES }, (_, i) => [0, i < FRAMES / 2 ? 3.6 : -3.6, true] as const);
 
+/** One pointer move per animation frame: a press on `from`, a way over the Rooms, and Escape, so nothing is saved. */
+const drag = (page: Page, from: string) =>
+  page.evaluate(async (selector) => {
+    const box = document.querySelector(selector)!.getBoundingClientRect();
+    const start = { x: box.left + 12, y: box.top + 8 };
+    const send = (on: EventTarget, type: string, x: number, y: number) =>
+      on.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: "mouse",
+          button: 0,
+          buttons: 1,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    send(document.querySelector(selector)!, "pointerdown", start.x, start.y);
+    for (let i = 1; i <= 60; i += 1) {
+      const turn = (i / 60) * Math.PI * 2;
+      send(
+        window,
+        "pointermove",
+        start.x + 260 * Math.sin(turn) + i * 3,
+        start.y + 200 * (1 - Math.cos(turn)),
+      );
+      await new Promise(requestAnimationFrame);
+    }
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await new Promise((done) => setTimeout(done, 400));
+  }, from);
+
 /** The places of the Rooms in the build under test, as a saved layout. */
 async function placesOf(browser: Browser): Promise<string> {
   const page = await open(browser, "laptop", "light");
@@ -239,6 +276,7 @@ async function timing(
   browser: Browser,
   builds: Readonly<Record<string, string>>,
   layout: string,
+  what: "camera" | "drag",
   lens?: "links",
 ) {
   const pages: Record<string, Page> = {};
@@ -250,9 +288,22 @@ async function timing(
   for (let round = 0; round < ROUNDS; round += 1)
     for (const [name, page] of Object.entries(pages)) {
       await page.bringToFront();
-      (runs[`zoom 100-34-100 % · ${name}`] ??= []).push(await traced(page, () => wheel(page, zoom)));
+      if (what === "camera")
+        (runs[`zoom 100-34-100 % · ${name}`] ??= []).push(await traced(page, () => wheel(page, zoom)));
       await zoomTo(page, 60);
-      (runs[`pan at 60 % · ${name}`] ??= []).push(await traced(page, () => wheel(page, pan)));
+      if (what === "camera") {
+        (runs[`pan at 60 % · ${name}`] ??= []).push(await traced(page, () => wheel(page, pan)));
+        await zoomTo(page, 100);
+        continue;
+      }
+      const card = '.world [data-card="home-assistant"]';
+      (runs[`drag a card · ${name}`] ??= []).push(await traced(page, () => drag(page, card)));
+      (runs[`drag a Room · ${name}`] ??= []).push(await traced(page, () => drag(page, ".world .room-tab")));
+      // The sharing panel follows its Room on every frame.
+      const access = page.locator(".world .room:not(.private) .room-actions .btn").first();
+      await access.dispatchEvent("click");
+      (runs[`pan with sharing open · ${name}`] ??= []).push(await traced(page, () => wheel(page, pan)));
+      await access.dispatchEvent("click");
       await zoomTo(page, 100);
     }
   for (const [name, list] of Object.entries(runs).sort(([one], [two]) => two.localeCompare(one))) {
@@ -268,16 +319,17 @@ async function timing(
 
 const browser = await chromium.launch(OFFLINE);
 try {
-  if (values.only !== "timing") {
+  if (values.only === undefined || values.only === "shots") {
     const themes = ["light", "dark"] as const;
     const views = ["laptop", "phone"] as const;
     await Promise.all(themes.flatMap((theme) => views.map((view) => shots(browser, view, theme))));
   }
   if (values.only !== "shots") {
+    const what = values.only === "drag" ? "drag" : "camera";
     const builds = { after: url, ...(values.against && { before: await serve(resolve(values.against)) }) };
     const layout = await placesOf(browser);
-    await timing(browser, builds, layout);
-    await timing(browser, builds, layout, "links");
+    await timing(browser, builds, layout, what);
+    if (what === "camera") await timing(browser, builds, layout, what, "links");
   }
 } finally {
   await browser.close();

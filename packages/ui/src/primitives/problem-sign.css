@@ -1,0 +1,41 @@
+/* The "!" beside a problem (ProblemSign.tsx). The button can be larger than its sign, where a finger needs that. */
+.problem-mark {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  & > span {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    font: 800 0.86rem / 1 var(--sans);
+    color: #19191b;
+    background: var(--warning);
+    border: var(--bw) solid var(--border);
+    border-radius: var(--r-tag);
+    box-shadow: var(--shadow-sm);
+  }
+}
+.problem-mark.coral > span {
+  background: var(--coral);
+}
+.problem-mark:focus-visible {
+  outline: none;
+  & > span {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
+/* Room for a finger around the small sign. */
+.problem-mark::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}

@@ -6,7 +6,6 @@
 import {
   PROXY_CALL_OP,
   PROXY_METHODS,
-  evaluateRule,
   cardTarget,
   secretReadOp,
   type Card,
@@ -16,6 +15,7 @@ import {
   type PauseMode,
   type ProxyMethod,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Schema } from "effect";
 import {
   PROXY_ROUTE,

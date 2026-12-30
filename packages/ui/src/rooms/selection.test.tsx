@@ -1,16 +1,18 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CardId } from "@kitshn/core/client";
 import { App } from "../app/App.tsx";
-import { demoRoomsSource } from "./demo.ts";
-import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
+import { DEMO_SCREEN, demoRoomsSource } from "./demo.ts";
+import { type Layout } from "./grid.ts";
+import { BY_MAP } from "../map-views/view-fixture.ts";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
 
 function renderApp(rooms: Layout["rooms"] = {}) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
-  void source.saveLayout({ ...EMPTY_LAYOUT, rooms });
+  void source.saveTiles({ rooms }, DEMO_SCREEN as CardId);
   const call = vi.spyOn(source, "call");
   render(<App demo source={source} />);
   return { call };
@@ -120,7 +122,7 @@ describe("card clicks", () => {
 
     hold(tile(/^docs/), games);
     release();
-    expect(call).toHaveBeenCalledWith("card.move", { cardId: "docs", toRoomId: "games" });
+    expect(call).toHaveBeenCalledWith("card.move", { cardId: "docs", toRoomId: "games" }, BY_MAP);
     expect(screen.queryByRole("dialog", { name: "docs" })).toBeNull();
   });
 
@@ -192,7 +194,7 @@ describe("canvas", () => {
     expect(boxOf(machines)).toMatchObject({ x: b.x + 60 / s, y: b.y + 30 / s });
     expect(isSelected(homeLab) && isSelected(machines)).toBe(true);
     // A Room move changes the layout only: no op, and no nesting.
-    expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("room.move");
 
     // A marquee over the whole canvas holds every Room, so it selects them all and still no card.
     marquee([-1e5, -1e5], [1e5, 1e5]);
@@ -222,7 +224,7 @@ describe("canvas", () => {
     expect(dragRoom(games, "Games", 60, 0)).toBe("Move 2 Rooms");
     expect(boxOf(games).x).toBe(a.x + 60 / s);
     expect(boxOf(machines).x).toBe(b.x + 60 / s);
-    expect(call).not.toHaveBeenCalledWith("card.move", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.move");
     expect(pressed(/^docs/)).toBe("true");
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -264,7 +266,7 @@ describe("canvas", () => {
     before = world();
     dragOn(tile(/^minecraft/), { button: 1 });
     expect(world()).not.toBe(before);
-    expect(call).not.toHaveBeenCalledWith("card.move", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.move");
     expect(screen.queryByRole("dialog", { name: "minecraft" })).toBeNull();
   });
 });
@@ -283,13 +285,13 @@ describe("selection", () => {
       expect(call).toHaveBeenCalledWith(
         "card.move",
         { cardId: "docs", toRoomId: "machines" },
-        { passkey: true },
+        { passkey: true, ...BY_MAP },
       ),
     );
     expect(call).toHaveBeenCalledWith(
       "card.move",
       { cardId: "minecraft", toRoomId: "machines" },
-      { passkey: true },
+      { passkey: true, ...BY_MAP },
     );
     expect(await within(await room("Machines")).findByRole("button", { name: /^docs/ })).toBeTruthy();
   });
@@ -347,7 +349,7 @@ describe("selection", () => {
       expect(call).toHaveBeenCalledWith(
         "card.move",
         { cardId: "config", toRoomId: "machines" },
-        { passkey: true },
+        { passkey: true, ...BY_MAP },
       ),
     );
     // Every card lands on the slot that its ghost showed.
@@ -394,7 +396,7 @@ describe("selection", () => {
     expect(selected.getByRole("group", { name: "Access after the change" })).toBeTruthy();
     // Games asks dana for each move of yours: the move waits for the "Why?" step, then sends the Why as the intent.
     await userEvent.click(within(moveTo).getByRole("button", { name: /^Games/ }));
-    expect(call).not.toHaveBeenCalledWith("card.move", expect.anything(), expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.move");
     const why = await screen.findByRole("dialog", { name: "Ask dana" });
     expect(within(why).getByText("Move 2 cards to Games")).toBeTruthy();
     await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "Game night configs");

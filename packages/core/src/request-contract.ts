@@ -41,6 +41,10 @@ export const SharedSchema = Schema.Struct({
   on: Schema.optionalKey(Schema.String),
   code: Schema.optionalKey(Schema.String),
 });
+export const ViewOfferSchema = Schema.Union([
+  Schema.Struct({ name: Schema.String, cardId: Schema.String }),
+  Schema.Struct({ name: Schema.String, roomId: Schema.String }),
+]);
 /** `AskDecision` of ask.ts on the wire. */
 export const DecisionSchema = Schema.Struct({
   headline: Schema.NullOr(Schema.String),
@@ -64,6 +68,7 @@ export const DecisionSchema = Schema.Struct({
       Schema.Struct({ ms: Schema.Number }),
     ]),
   ),
+  view: Schema.optionalKey(ViewOfferSchema),
 });
 
 export const CommandShown = Schema.Struct({

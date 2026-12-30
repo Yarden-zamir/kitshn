@@ -233,8 +233,9 @@
   }
 }
 
-/* In the corner of a wide screen. On a phone it stands above or below the other toasts in their region. */
-@media (min-width: 721px) {
+/* In the corner where the screen has room for it beside the other toasts, which stand in the middle. On a narrower one it
+   stands with them in one stack, so it covers none. */
+@media (min-width: 1472px) {
   .ask-toasts {
     position: fixed;
     right: 16px;
@@ -247,6 +248,10 @@
   body:has(.reload-prompt > span) .ask-toasts {
     margin-bottom: 104px;
   }
+}
+/* An open menu comes first: a new request waits until it closes, so no press meant for the menu lands on it. */
+body:has(.menu) .ask-toasts {
+  display: none;
 }
 /* It lies over the end of an open panel. With this room below it, the last button there scrolls free. */
 body:has(.ask-toasts) .overlay > .panel-body,

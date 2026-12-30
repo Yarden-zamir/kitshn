@@ -70,7 +70,7 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
     Object.defineProperty(document, "visibilityState", { get: () => (hidden() ? "hidden" : "visible") });
     Object.defineProperty(document, "hidden", { get: hidden });
   });
-  await context.routeWebSocket("**/ws", (socket) => {
+  await context.routeWebSocket(/\/ws(\?|$)/, (socket) => {
     sockets.add(socket);
     socket.onClose(() => sockets.delete(socket));
   });

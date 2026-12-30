@@ -111,21 +111,6 @@ export function commitSlots(
   return { ...layout, slots };
 }
 
-/**
- * `intent` against the room as it shows now, for a drop that lands later (a move to another Room waits for the
- * Worker): the tile keeps its dropped slot and pushes aside the tiles of the room now, not the tiles that the room had
- * at the drop. `lifted`: the slot keys of the tiles that move with it, which are never pushed.
- */
-export function rebaseSlot(
-  grid: DropGrid,
-  intent: SlotIntent,
-  lifted: ReadonlySet<string> = new Set(),
-): SlotIntent {
-  const rects = grid.items.filter((item) => !lifted.has(item.rect.id)).map((item) => item.rect);
-  const push = computePushLayout(rects, grid.cols, intent.slot);
-  return { ...intent, slot: push.slot, pushed: push.pushed };
-}
-
 /** A card of a dropped selection and its tile now, when it shows on a grid. */
 export interface Lifted {
   readonly card: Card;
@@ -200,6 +185,9 @@ export type DropSpot =
 export const roomDrop = (roomId: RoomId) => `room|${roomId}`;
 export const cardDrop = (cardId: CardId) => `card|${cardId}`;
 export const tierDrop = (target: Target, level: Level) => `tier|${targetKey(target)}|${level}`;
+
+/** Whether a `data-drop` names a Room. */
+export const isRoomDrop = (value: string) => value.startsWith("room|");
 
 /** Reads a `data-drop` value. A value that no helper above writes is a bug, so it throws. */
 export function parseDrop(value: string): DropSpot {

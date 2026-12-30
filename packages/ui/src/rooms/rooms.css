@@ -30,7 +30,8 @@
   display: block;
 }
 .map.pan-active > .map-shield,
-.map.drag-active > .map-shield {
+.map.drag-active > .map-shield,
+.map.who-drag > .map-shield {
   display: block;
   cursor: grabbing;
 }
@@ -773,6 +774,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A name in another script keeps its own direction, and stands where every other one does. */
+:is(.tile-text, .tile-titlebar, .room-head) [dir="auto"] {
+  text-align: left;
+}
 .tile-text .tile-name {
   max-width: 100%;
   font-size: max(16px, var(--tile-text));
@@ -981,6 +986,19 @@
   content: "";
   position: absolute;
   inset: -8px;
+}
+/* A finger needs more. The space above, below and at the right belongs to nothing else that somebody can press. */
+@media (pointer: coarse) {
+  .tile-problem::after {
+    inset: -18px -16px -18px -8px;
+  }
+  /* A crowded row cuts off what does not fit, so this keeps its size and lets the room of the sign out. */
+  :is(.tile-marks, .tile-badges):has(> .tile-problem):has(> :nth-child(3)) {
+    box-sizing: content-box;
+    margin-block: -18px;
+    padding-block: 18px;
+    row-gap: 36px;
+  }
 }
 /* `everyone` in the Wire editor, green as its chips (matrix-diff.css). */
 .btn.everyone:not([aria-pressed="true"]) {
@@ -1536,6 +1554,24 @@ button.chip:hover .chip-tag {
   transform: translate(1px, 1px);
   box-shadow: none;
 }
+/* The views of kitshn, folded: they give nobody access. */
+.matrix-views {
+  padding: 5px 10px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.matrix-views > summary {
+  cursor: pointer;
+  font-size: 0.76rem;
+  font-weight: 700;
+  border-radius: var(--r-ctl);
+}
+.matrix-views > summary > .muted {
+  margin-left: 6px;
+  font-weight: 500;
+}
+.matrix-views > .tier-chips {
+  padding: 6px 0 2px;
+}
 .matrix-foot {
   margin: 0;
   padding: 5px 10px;
@@ -1972,8 +2008,8 @@ body:has(.pick-bar) {
 
 /* --- detail by zoom (`data-lod`, lod.ts) ---------------------------------------------------------------------- */
 /* `[data-lod~="3"]` holds at step 3 and at every step further out. Text never shrinks below `--text-min`, so a tile
-   makes room for its name: the address goes first, then the status text, then the tags. The LED then takes the color of
-   the most severe tag. `data-tile-lod` holds the steps for the sizes inside a tile: in Overview mode it stops at the step
+   makes room for its name: the address goes first, then the status text, then the tags. The LED stays and
+   shows how the card is. `data-tile-lod` holds the steps for the sizes inside a tile: in Overview mode it stops at the step
    where the lines began, so from there a tile only scales. Scoped to `.world`, so screen-space drag ghosts keep their normal layout. */
 .world :is(.tag, .count),
 .room-actions .btn {
@@ -1983,6 +2019,10 @@ body:has(.pick-bar) {
   flex: none;
   width: max(7px, calc(var(--text-min) * 0.6));
   height: max(7px, calc(var(--text-min) * 0.6));
+}
+/* Off is no problem, so it is hollow, as in the List. */
+.world .dot.stopped {
+  background: transparent;
 }
 /* 84% and lower: 1×1 tiles have no line for a status text. A name shows whole letters only: a long word
    ends at the last letter that fits when another word follows, and else goes on in the second line. */
@@ -2153,12 +2193,6 @@ body:has(.pick-bar) {
   /* Only the dot is left in the row, so nothing needs the clip. */
   & .tile-marks {
     overflow: visible;
-  }
-  & .tile.sev-warning .dot:not(.offline, .stopped) {
-    background: var(--warning);
-  }
-  & .tile.sev-coral .dot {
-    background: var(--coral);
   }
 }
 .map[data-tile-lod~="4"] .world {
@@ -2799,6 +2833,11 @@ body:has(.pick-bar) {
   min-width: 0;
   font-size: 0.82rem;
 }
+@media (pointer: coarse) {
+  .move-go {
+    min-height: 44px;
+  }
+}
 .move-summary-head {
   display: flex;
   align-items: center;
@@ -3006,6 +3045,14 @@ body:has(.pick-bar) {
 }
 .s1x1 .pending-sticker .pending-to {
   display: none;
+}
+/* A tile of one cell has room for `You asked` as written, and its dashed frame already says that it waits. */
+.pending-ghost .pending-tag {
+  letter-spacing: 0;
+  text-transform: none;
+  & .wait-sign {
+    display: none;
+  }
 }
 .pending-links {
   position: absolute;

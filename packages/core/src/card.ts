@@ -11,8 +11,8 @@ export const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** `isRecord` for a value that came out of JSON. */
 export const isJsonObject = (value: unknown): value is JsonObject => isRecord(value);
 
-/** The capabilities of kitshn itself that something here writes. */
-export const WRITTEN_CAPABILITIES = [
+/** The capabilities that kitshn itself serves. A plugin of a machine adds `external:<plugin>`. */
+export const BUILT_IN_CAPABILITIES = [
   "workload",
   "place",
   "proxy",
@@ -23,14 +23,9 @@ export const WRITTEN_CAPABILITIES = [
   "data",
   "hooks",
   "expose",
+  "screen",
+  "view",
 ] as const;
-/**
- * `access/view`: a later version writes these, and an update can go back from it to this one. So this one reads a card
- * that holds one, whatever its config says. It serves nothing for it, and nothing here writes one.
- */
-export const LATER_CAPABILITIES = ["screen", "view"] as const;
-/** The capabilities that kitshn itself serves. A plugin of a machine adds `external:<plugin>`. */
-export const BUILT_IN_CAPABILITIES = [...WRITTEN_CAPABILITIES, ...LATER_CAPABILITIES] as const;
 export type BuiltInCapability = (typeof BUILT_IN_CAPABILITIES)[number];
 
 export const EXTERNAL_PREFIX = "external:";
@@ -39,9 +34,6 @@ export type CapabilityKey = BuiltInCapability | ExternalCapability;
 
 export const isBuiltInCapability = (key: string): key is BuiltInCapability =>
   (BUILT_IN_CAPABILITIES as readonly string[]).includes(key);
-
-export const isLaterCapability = (key: string): boolean =>
-  (LATER_CAPABILITIES as readonly string[]).includes(key);
 
 /** The capability of an external plugin: `external:<plugin>`. Only that plugin writes it. */
 export const externalCapability = (plugin: string): ExternalCapability => `${EXTERNAL_PREFIX}${plugin}`;
@@ -335,3 +327,17 @@ export const COMPOSE_HOST_ACCESS_MAX = 64;
 /** Off-mesh proxy grant token prefix and lifetime caps (`/join/proxy/<proxyCardId>/*`). */
 export const PROXY_TOKEN_PREFIX = "kitshn_proxy_grant_";
 export const PROXY_TOKEN_MAX_TTL_MS = 365 * 24 * 60 * 60_000;
+
+/** A card whose "Out of date" names only the stores in `cards`, for a reader who does not see the others. */
+export function withoutHiddenStores<T extends { readonly capabilities: CardCapabilities }>(
+  card: T,
+  cards: ReadonlySet<string>,
+): T {
+  const workload = card.capabilities.workload;
+  const drift = workload?.config["configDrift"];
+  if (!workload || !isJsonObject(drift) || !Array.isArray(drift["stores"])) return card;
+  const stores = drift["stores"].filter((id) => typeof id === "string" && cards.has(id));
+  if (stores.length === drift["stores"].length) return card;
+  const config = { ...workload.config, configDrift: { ...drift, stores } };
+  return { ...card, capabilities: { ...card.capabilities, workload: { ...workload, config } } };
+}

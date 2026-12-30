@@ -377,11 +377,14 @@ export function mustsOf(ask: AskView): Must[] {
   const { lines, ...text } = exactly(ask.op, ask.command, ask.decision);
   if (hasRows(ask.decision))
     return [inputsOf(ask.decision), ...rowsOf(ask.decision, ask.op), ...careOf(ask.decision)];
+  // What a view of kitshn does comes before who else can change that.
+  const { view } = ask.decision;
   return [
+    ...(view ? [inputsOf(ask.decision)] : []),
     differsOf(ask.decision),
     ...warningsOf(ask.decision),
     { ...text, lines: ask.deploy || sentenceOf(ask).whole ? [] : lines },
-    inputsOf(ask.decision),
+    ...(view ? [] : [inputsOf(ask.decision)]),
   ];
 }
 

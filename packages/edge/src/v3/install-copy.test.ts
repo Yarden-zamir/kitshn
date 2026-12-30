@@ -387,7 +387,7 @@ describe("the file", { timeout: 60_000 }, () => {
     ["nothing", "KITSHN_IMPORT names no readable file", null],
     ["a part", "is no whole copy of a kitshn", text.slice(0, -200)],
     ["another JSON file", "is no whole copy of a kitshn", "{}"],
-    ["a newer form", "comes from a newer kitshn", text.replace('{"form":1', '{"form":2')],
+    ["a newer form", "comes from a newer kitshn", text.replace('{"form":1', '{"form":3')],
     [
       "an old schema",
       /from before 18 December 2026, and .*\n1\. .*:\n {2}curl .*edge-7cd5d3534c44\/kitshn-install\.sh .*\n2\. Open the map once, then run this setup again without KITSHN_IMPORT\./,

@@ -130,6 +130,7 @@ import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { fallbackProblems } from "./fallback-workflow.ts";
 import { broughtBy, syncSubscriptions, type RecipeId } from "./subscription-sync.ts";
+import { placesFor, syncViews, viewConfig, wantOf } from "./view-sync.ts";
 import { toolArguments, toolCall, toolDescriptors, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
@@ -1157,6 +1158,8 @@ async function ensureCard(
     ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
     ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
     ...(releaseDigest === undefined ? {} : { releaseDigest }),
+    // Its page and its shares are one request.
+    ...(app.view ? { view: viewConfig(await placesFor(client, app.view), app.view) } : {}),
     // A first deploy makes the card with LAN ingress: no Cloudflare address, so a hostname outside the zones works.
     ...(ingressOf(app) === "lan" ? { ingress: "lan" } : {}),
   });
@@ -1830,12 +1833,13 @@ async function deploy(
         null,
       )
     : "ok";
+  const viewed = production ? await syncViews(client, io, apps, cards) : "ok";
   // After the subscriptions, because their approvals cover the recipe too. Only the GitHub repo can save it.
   if (production && (io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)))
     await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
-  if (failed || synced === "failed") return EXIT.failed;
+  if (failed || synced === "failed" || viewed === "failed") return EXIT.failed;
   const done = [...results.values()].filter((result) => result === "done").length;
-  if (synced === "ok" && done === results.size) return EXIT.ok;
+  if (synced === "ok" && viewed === "ok" && done === results.size) return EXIT.ok;
   io.err(waitsText(done > 0));
   return EXIT.asked;
 }
@@ -2109,6 +2113,7 @@ export const OPTIONS = {
   permanent: { type: "boolean" },
   unrestricted: { type: "boolean" },
   "no-approver": { type: "boolean" },
+  "ask-at-page": { type: "boolean" },
   "require-passkey": { type: "boolean" },
   "no-require-passkey": { type: "boolean" },
   preview: { type: "boolean" },
@@ -2160,6 +2165,10 @@ export const OPTIONS = {
   room: { type: "string" },
   machine: { type: "string" },
   public: { type: "boolean" },
+  view: { type: "string" },
+  may: { type: "string", multiple: true },
+  "may-without-asking": { type: "string", multiple: true },
+  loads: { type: "string", multiple: true },
   new: { type: "boolean" },
   raw: { type: "boolean" },
   write: { type: "boolean" },
@@ -2600,6 +2609,17 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
           room: values.room,
           public: values.public ?? false,
           fresh: values.new ?? false,
+          view:
+            values.view === undefined
+              ? undefined
+              : {
+                  name: values.view,
+                  needs: [
+                    ...(values.may ?? []).map((text) => wantOf(text, true)),
+                    ...(values["may-without-asking"] ?? []).map((text) => wantOf(text, false)),
+                  ],
+                  loads: values.loads ?? [],
+                },
           json,
         });
       case "address":

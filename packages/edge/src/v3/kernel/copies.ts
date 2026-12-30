@@ -243,7 +243,8 @@ export class Copies {
     try {
       if (
         this.needs() === null ||
-        sql.exec("SELECT 1 FROM members WHERE verifier != 'everyone' LIMIT 1").toArray().length === 0
+        sql.exec("SELECT 1 FROM members WHERE verifier NOT IN ('everyone','view') LIMIT 1").toArray()
+          .length === 0
       )
         return null;
       const captured = this.capture();

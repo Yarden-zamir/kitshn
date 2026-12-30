@@ -8,7 +8,6 @@ import {
   BY_CALL,
   askBinding,
   canonicalJson,
-  evaluateRule,
   namesItem,
   BUILT_IN_EVENTS,
   DEFAULT_HANDLER_TIMEOUT_MS,
@@ -49,6 +48,7 @@ import {
   steeringKeyText,
   steersPrograms,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { oneChance, recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { checkView } from "./commit-checks.ts";
 import { decodeOr } from "./decode.ts";
@@ -92,6 +92,7 @@ import {
   type Allowed,
   type Gated,
 } from "./op.ts";
+import { checkUngated } from "./through-view.ts";
 import { withName, checkRecipe, entriesOf, staysEnded, type Change } from "./brought-events.ts";
 import { inTime } from "./operation-requests.ts";
 import {
@@ -248,6 +249,16 @@ export async function runEventOp(
   if (caller.memberId === EVERYONE_MEMBER_ID) throw refused(`${name} needs a signed-in Member.`);
   if (caller.preview) throw refused(caller.wrongRef ?? `A pull request run cannot call ${name}.`);
   const sql = storage.sql;
+  if (caller.view) {
+    // Only a list of one card says what it is about. Anything else depends on who set it up, or runs later as they do.
+    const about =
+      name === "subscriptions.list" || name === "deliveries.list"
+        ? (input as EventOpInput<"subscriptions.list">).cardId
+        : undefined;
+    const needs = about === undefined ? [] : [cardTarget(about)];
+    const requirements = needs.map((on) => ({ ...on, level: "control", op: name }) as const);
+    checkUngated(loadGraph(sql), caller, name, requirements, now, eventOps[name].read && "only looks");
+  }
   const sets =
     name === "subscriptions.create" || name === "subscriptions.update" || name === "subscriptions.replace";
   const { engine } = runtime;

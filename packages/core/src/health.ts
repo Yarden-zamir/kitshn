@@ -58,6 +58,7 @@ export const BUILT_IN_ISSUE_KINDS = [
   "app_health",
   "app_drift",
   "app_missing",
+  "env_blocked",
   "key_expired",
   "key_expiring",
   "wire_expiring",

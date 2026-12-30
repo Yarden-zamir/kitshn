@@ -36,6 +36,12 @@ const DEVICE: OpWords = ["remove a device from", "removed a device from"];
 /** By operation for a request or a change, and by kind for a Job. */
 export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   deploy: DEPLOY,
+  "screen.read": ["see what is open and selected on", "looked at"],
+  "screen.arrange": ["place the tiles of", "placed the tiles of"],
+  "screen.open": ["open something in front of you on", "opened something on"],
+  "screen.open_any": ["open something in front of anybody on", "opened something in front of somebody on"],
+  "screen.select": ["select cards on", "selected cards on"],
+  "screen.search": ["search on", "searched on"],
   "compose.deploy": DEPLOY,
   "cf-app.deploy": DEPLOY,
   "cf-app.assets_upload": DEPLOY,
@@ -119,6 +125,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "stores.env": READ_VALUES,
   "stores.check": ["check the values for", "checked the values for"],
   "stores.consumers": ["see which apps use the values in", "saw which apps use the values in"],
+  "state.read": ["see", "looked at"],
   "card.create": ["create a card in", "created a card in", "create a card on"],
   "card.set_data": ["edit", "edited"],
   "card.stage_icon": ["upload an icon for", "uploaded an icon for"],
@@ -272,6 +279,14 @@ export const opWords = (op: string): OpWords => {
   return Object.entries(APP_RIGHTS).find(([right]) => op.startsWith(right))?.[1] ?? OTHER;
 };
 
+/** What came of a call, for whoever said yes to it: "Restarted Shop.". `job`: it goes on after the answer. */
+export function doneWords(op: string, name: string, job: boolean): string {
+  if (op.startsWith("action."))
+    return `${job ? "Started" : "Ran"} the Action ${op.slice("action.".length)} on ${name}.`;
+  const [want, did] = opWords(op);
+  return job ? `Started to ${want} ${name}.` : `${did.charAt(0).toUpperCase()}${did.slice(1)} ${name}.`;
+}
+
 /** The card or Room that an approver answers for. */
 export interface RequestTarget {
   readonly kind: "card" | "room";
@@ -279,6 +294,51 @@ export interface RequestTarget {
   readonly part?: boolean | undefined;
   /** Several people decide. Such a change comes from the sharing editor and can also take access away. */
   readonly several?: boolean | undefined;
+}
+
+/**
+ * What a share for one operation lets somebody do as often as they like, with a card or with all of a Room. It says how far
+ * that goes: a share on a Room covers each card in it, now and later.
+ */
+export function mayDo(
+  op: string,
+  target: {
+    readonly kind: "card" | "room";
+    readonly name: string;
+    /** It is the Room of all of kitshn. */
+    readonly whole?: boolean;
+  },
+): string {
+  const [want, , into] = opWords(op);
+  const { can = want, also = "" } = Object.hasOwn(ANY_OF, op) ? ANY_OF[op]! : {};
+  const does = op.startsWith("action.") ? `run the Action ${op.slice("action.".length)} on` : can;
+  if (target.kind === "card") return `${does} ${target.name}${also}`;
+  const shares = op.startsWith("wire.");
+  if (target.whole) {
+    if (op === "state.read") return "see every Room, card, person and share";
+    if (!ON_ROOM.test(op)) return `${does} every card${also}`;
+    return /create/.test(op)
+      ? `${want} ${target.name}`
+      : `${want} every Room and ${shares ? "card" : "Folder"}`;
+  }
+  if (ON_ROOM.test(op)) return `${want} ${target.name}, and each ${shares ? "card and " : ""}Folder in it`;
+  return `${does} each card in ${target.name}${into === undefined ? "" : `, and ${into} it`}${also}`;
+}
+
+/** The same for one choice that covers several places, such as the Room that a card leaves and the one that it goes to. */
+export function mayDoIn(
+  op: string,
+  on: readonly { readonly kind: "card" | "room"; readonly name: string }[],
+): string {
+  const names = (kind: "card" | "room") =>
+    on
+      .filter((each) => each.kind === kind)
+      .map(({ name }) => name)
+      .join(" and ");
+  const [cards, rooms] = [names("card"), names("room")];
+  if (op === "card.move" && on.length > 1 && rooms !== "")
+    return cards === "" ? `move cards between ${rooms}` : `move ${cards} to ${rooms}`;
+  return on.map((target) => mayDo(op, target)).join(", and ");
 }
 
 /** The operations that act on a Room itself. Every other one only puts something into the Room that it names. */

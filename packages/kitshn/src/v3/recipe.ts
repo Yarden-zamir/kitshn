@@ -23,6 +23,9 @@ import {
   SubscriptionSpecSchema,
   urlProblem,
   type SubscriptionSpec,
+  type RoomId,
+  viewConfigProblem,
+  viewNeeds,
 } from "@kitshn/core";
 import {
   RECIPE_ACTIVE_FIELDS,
@@ -919,6 +922,28 @@ const App = Schema.Struct({
   actions: Schema.optionalKey(RecipeActions),
   /** The event subscriptions that a deploy keeps in step, by a name that is unique in the recipe. */
   subscriptions: Schema.optionalKey(Schema.Record(SubscriptionName, RecipeSubscription)),
+  /**
+   * The page of the app is a view of kitshn, which everybody can put beside Map and List. `needs`: what it may do, and
+   * where. `path`: its page, `/` by default. `loads`: the websites that the page may load from. false: it is no view any
+   * more.
+   */
+  view: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        name: Text,
+        needs: Schema.Array(
+          Schema.Struct({
+            may: Schema.Union([Text, Schema.Array(Text).check(Schema.isMinLength(1))]),
+            on: Schema.optionalKey(Text),
+            asks: Schema.optionalKey(Schema.Boolean),
+          }),
+        ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+        path: Schema.optionalKey(Text),
+        loads: Schema.optionalKey(Schema.Array(Text)),
+      }),
+      Schema.Literal(false),
+    ]),
+  ),
 });
 /** One app of a recipe, as a recipe writes it. Set exactly one plugin field. */
 export type App = typeof App.Encoded;
@@ -1044,6 +1069,20 @@ function activeIssues(active: typeof recipeActive.Encoded, issue: (path: string,
       issue(`site.active.crons.${name}.hook`, `${cron.hook} is no hook of this site.`);
 }
 
+/** Why kitshn would refuse this view, before anything is sent. It looks at no place. */
+export function viewProblem({
+  name,
+  path,
+  loads = [],
+  needs,
+}: Exclude<NonNullable<App["view"]>, false>): string | null {
+  for (const want of needs) {
+    const made = viewNeeds(want, () => ({ targetKind: "room", targetId: "x" as RoomId }));
+    if ("problem" in made) return made.problem;
+  }
+  return viewConfigProblem({ name, ...(path === undefined ? {} : { path }), loads: [...loads] });
+}
+
 function appIssues(key: string, app: App): RecipeIssue[] {
   const issues: RecipeIssue[] = [];
   const issue = (path: string, message: string) =>
@@ -1121,6 +1160,8 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   }
 
   for (const [name, each] of Object.entries(app.subscriptions ?? {})) subscriptionIssues(name, each, issue);
+  const problem = app.view ? viewProblem(app.view) : null;
+  if (problem !== null) issue("view", problem);
   if (app.service?.runsOn !== undefined && app.card !== undefined)
     issue("service.runsOn", "Choose either an existing service card or runsOn for first deployment.");
   if (app.service?.source && app.service.cwd !== undefined)

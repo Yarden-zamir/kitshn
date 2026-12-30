@@ -874,6 +874,33 @@ interface AppCommon {
   /** Made with `subscribe`, by a name that is unique in the recipe. */
   readonly subscriptions?: { readonly [name: string]: Subscription };
 }
+/** One thing that a view may do. */
+export interface ViewNeed {
+  /** A level (`"view"`, `"use"`, `"control"`), an operation (`"compose.restart"`), a name of the page (`"screen.open"`), or a list of names. */
+  readonly may: string | readonly string[];
+  /** The Room or card, by name, or `room:<id>` and `card:<id>`. Leave it out for `screen.*`. */
+  readonly on?: string;
+  /** `false`: kitshn does not ask the person before each change. A read never asks. */
+  readonly asks?: false;
+}
+/** The page of an app as a view of kitshn, which everybody can put beside Map and List. */
+export interface View {
+  /** The name in the switch, with up to 40 characters. */
+  readonly name: string;
+  /**
+   * What it may do. Each becomes a share with the view, and a person says yes to all of them once. Through the view nobody
+   * does more than they may do anyway.
+   */
+  readonly needs: readonly ViewNeed[];
+  /** Its page at the address of the card; default `/`. */
+  readonly path?: string;
+  /** The websites that the page may load from and send to; default none. */
+  readonly loads?: readonly string[];
+}
+interface Viewed {
+  /** `false`: the page is no view any more, and its shares go. */
+  readonly view?: View | false;
+}
 interface WithEnv {
   readonly env?: Env;
   /** Every key of these store cards, besides `env`. */
@@ -902,6 +929,7 @@ export const compose = (
     Routed &
     WithEnv &
     CardSecrets &
+    Viewed &
     Omit<Placed, "previews"> & {
       /** `true`: pull request previews at the default address. */
       readonly previews?: true | ComposePreviews;
@@ -940,7 +968,7 @@ interface CfAssets {
   readonly folder: string;
   readonly runWorkerFirst?: boolean | readonly string[];
 }
-interface CfCommon extends AppCommon, Placed {
+interface CfCommon extends AppCommon, Placed, Viewed {
   /** Omitted: no address (a cron Worker). `true`: `<repo slug>[-<key>]`. */
   readonly hostname?: true | Hostname | readonly Hostname[];
   readonly build?: string;
@@ -991,6 +1019,7 @@ export const site = (
   options: AppCommon &
     Routed &
     Placed &
+    Viewed &
     ActiveSite & {
       readonly output: string;
       /** A shell command that writes `output` before the deploy publishes it, such as `npm ci && npm run build`. */
@@ -1039,6 +1068,7 @@ export const ports = (
 export const service = (
   options: AppCommon &
     Routed &
+    Viewed &
     WithEnv & {
       readonly command: readonly [string, ...string[]];
       /** Deploy committed files from the recipe directory over a direct Session. */
@@ -1147,6 +1177,7 @@ function compileApps(
       backup,
       actions,
       gateway,
+      view,
       ...config
     } = options as Record<string, unknown>;
     const out: Record<string, unknown> = {};
@@ -1264,6 +1295,7 @@ function compileApps(
     }
     if (stores !== undefined) out["stores"] = stores;
     if (secrets !== undefined && secrets !== false) out["secrets"] = secrets;
+    if (view !== undefined) out["view"] = view;
     if (suggest !== undefined) out["suggest"] = compileSuggest(suggest as Suggest);
     if (previews !== undefined) {
       const options: ComposePreviews = previews === true ? {} : (previews as ComposePreviews);

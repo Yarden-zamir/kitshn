@@ -184,6 +184,7 @@ const SKILL_GUIDES = [
   "commit-builds",
   "connected-apps",
   "copy-site",
+  "views",
   "visitor-limits",
   "deploy-app",
   "events",
@@ -313,6 +314,11 @@ const WIRE_FLAGS: readonly FlagSpec[] = [
     about: "require approval from this Member",
   },
   { name: "no-approver", about: "clear the approver", not: ["approver"] },
+  {
+    name: "ask-at-page",
+    about: "ask the person at the page of kitshn before each change",
+    not: ["approver", "no-approver"],
+  },
   { name: "require-passkey", about: "require a passkey to use this Wire" },
   { name: "no-require-passkey", about: "clear the Wire’s passkey requirement", not: ["require-passkey"] },
 ];
@@ -737,6 +743,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: [
       "publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--json]",
       "publish <file|folder> --to <page|address>",
+      "publish <file|folder> --view <name> --may <what> [--may-without-asking <what>] [--loads <website>]",
     ],
     args: ["file"],
     flags: [
@@ -756,6 +763,34 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       },
       { name: "room", value: "room", about: "the Room of a new page (default Private)", completes: "room" },
       { name: "public", about: "choose a Room that everyone can open already" },
+      {
+        name: "view",
+        value: "name",
+        completes: "text",
+        about: "the page is a view of kitshn with this name, beside Map and List",
+      },
+      {
+        name: "may",
+        value: "what",
+        completes: "text",
+        multiple: true,
+        about:
+          'what the view may do, and on which Room or card: "view Home lab", "compose.restart Home lab", "screen.open". kitshn asks the person before each change',
+      },
+      {
+        name: "may-without-asking",
+        value: "what",
+        completes: "text",
+        multiple: true,
+        about: "the same, without a question before each change",
+      },
+      {
+        name: "loads",
+        value: "website",
+        completes: "text",
+        multiple: true,
+        about: "a website that the view may load from",
+      },
       { name: "json", about: "print the page, its address, its version and who can open it" },
     ],
     examples: [

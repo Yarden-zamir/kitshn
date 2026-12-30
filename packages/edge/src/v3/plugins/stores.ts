@@ -12,7 +12,6 @@ import {
   ValuesMetaConfig,
   capabilityConfig,
   cardTarget,
-  evaluateRule,
   callerLeaves,
   covers,
   effectiveAudience,
@@ -41,6 +40,7 @@ import {
   sizeText,
   timeText,
 } from "@kitshn/core";
+import { evaluateRule } from "../kernel/acting.ts";
 import { Schema } from "effect";
 import { previewProblem, type Asking } from "../kernel/preview-access.ts";
 import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";

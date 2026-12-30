@@ -48,8 +48,20 @@ export const isActive = (wire: Pick<Wire, "endsAt">, now: number) =>
 export const receivesWire = (wire: Pick<Wire, "needsPasskey">, verifier: Verifier) =>
   !isRestrictedVerifier(verifier) && (!wire.needsPasskey || canUsePasskey(verifier) || verifier === "view");
 
-/** Every ordinary leaf grant on the target at `now`: expired Wires drop out, and so do non-person leaves of passkey Wires. */
+/**
+ * Who holds something on the target at `now`. A view is left out, because its Wires give nobody anything
+ * (`access/view`): no list of people, no page of a request and no machine has to know that views exist.
+ */
 export function effectiveAudience(graph: Graph, target: Target, now: number): Audience {
+  const grants = grantsOn(graph, target, now);
+  return { target, grants: grants.filter((grant) => grant.verifier !== "view") };
+}
+
+/**
+ * Every ordinary leaf grant on the target, those of views too: expired Wires drop out, and so do non-person leaves of
+ * passkey Wires. Only for a reader that then takes the grants of one caller (`callerLeaves`), who can be a view.
+ */
+export function grantsOn(graph: Graph, target: Target, now: number): readonly Grant[] {
   const grants: Grant[] = [];
   for (const wire of effectiveWires(graph, target)) {
     if (!isActive(wire, now)) continue;
@@ -74,7 +86,7 @@ export function effectiveAudience(graph: Graph, target: Target, now: number): Au
       });
     }
   }
-  return { target, grants };
+  return grants;
 }
 
 /** A grant that leaves the `/op` middleware: the full level with no ask. */

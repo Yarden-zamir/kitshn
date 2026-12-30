@@ -718,6 +718,8 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     start,
     /** Whether a request of exactly this call is open. */
     waits: (call: Call) => requests.pending(call.op, originOf(call), s.now()) !== null,
+    /** The open request of exactly this call. */
+    open: (call: Call) => requests.pending(call.op, originOf(call), s.now())?.id ?? null,
     /** The request on which exactly this call ran within a day, if its people could still approve it. */
     ran(call: Call) {
       const id = this.used(call);

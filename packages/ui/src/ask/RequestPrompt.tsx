@@ -25,6 +25,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
 import { endsByCaller, TakeBack } from "./TakeBack.tsx";
+import { ViewOffer } from "./ViewOffer.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
@@ -59,6 +60,8 @@ export interface RequestPromptProps {
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   /** Missing: it stands in a list, so there is nowhere to go back to. */
   readonly onClose?: (() => void) | undefined;
+  /** It stands in a panel that has a way out of its own. */
+  readonly inPanel?: boolean | undefined;
   /** The person did not start it: close it if it is open, and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
   /** Only for whoever asked. */
@@ -76,6 +79,7 @@ export interface RequestPromptProps {
   readonly notice?: string;
 }
 
+export const YOU_APPROVED = "You approved.";
 const labels: Record<RequestAction, string> = {
   approve: "Approve once",
   deny: "Deny",
@@ -315,6 +319,7 @@ function Review(props: RequestPromptProps) {
   const stands = hasRows(decision)
     ? decision.things!.some(({ group }) => group === "runs")
     : differsOf(decision).lines.length > 0;
+  const first = stands || request.command?.service || decision.view;
   const time = minutes === 60 ? "an hour" : `${minutes} minutes`;
   const approvals = rows.filter((row) => row.kind === "approval");
   const verifies = rows.some((row) => row.choices.includes("verify"));
@@ -365,7 +370,7 @@ function Review(props: RequestPromptProps) {
         }),
         ...(request.app && { about: <AppOrigin app={request.app} /> }),
       }}
-      onClose={text ? undefined : onClose}
+      onClose={text || props.inPanel ? undefined : onClose}
       title={
         request.command && !request.command.query && !request.command.service ? (
           <CommandTitle
@@ -435,7 +440,8 @@ function Review(props: RequestPromptProps) {
             ]
           : [
               // What a service can reach decides more than its command. What runs comes before how its runs can differ.
-              ...(request.command?.service || stands ? [inputsOf(decision)] : []),
+              // And what a view of kitshn does comes before who else can change that.
+              ...(first ? [inputsOf(decision)] : []),
               differsOf(decision),
               ...warningsOf(decision),
               ...(request.command
@@ -444,7 +450,7 @@ function Review(props: RequestPromptProps) {
                   ? [exactly(request.op, plain(request.text), decision)]
                   : []),
               // The command above says these already.
-              ...(request.command || stands ? [] : [inputsOf(decision)]),
+              ...(request.command || first ? [] : [inputsOf(decision)]),
             ]),
       ]}
       changes={changesOf({ ...decision, headline: sent.headline === null ? null : plain(sent.headline) })}
@@ -477,6 +483,7 @@ function Review(props: RequestPromptProps) {
               content: (
                 <>
                   <strong>{text}</strong>
+                  {props.notice === YOU_APPROVED && <ViewOffer view={request.decision?.view} />}
                   {request.state === "denied" && request.app?.ends && (
                     <EndApp memberId={request.caller as MemberId} name={plain(namesOf(request).caller)} />
                   )}

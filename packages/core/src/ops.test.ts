@@ -207,9 +207,10 @@ describe("OpRegistry", () => {
       }
     }
     expect(withoutValue).toContain("room.create.parentRoomId");
-    expect(renderAsk(kernelOps["room.create"].ask!, { name: "Games", parentRoomId: "r1" })).toBe(
-      "create the Room Games in r1",
-    );
+    const made = (input: OpInput<"room.create">) =>
+      renderAsk(kernelOps["room.create"].ask!, input, kernelAskContext("room.create", input));
+    expect(made({ name: "Games", parentRoomId: "r1" as RoomId })).toBe("create the Folder Games in r1");
+    expect(made({ name: "Games", parentRoomId: null })).toBe("create the Room Games");
   });
 
   it("says in plain words whether member.set creates or updates a Member", () => {

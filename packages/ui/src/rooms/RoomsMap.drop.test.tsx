@@ -433,7 +433,7 @@ describe("drops from outside the page", () => {
       expect(framed()).toEqual([]);
       fireEvent.drop(target, { dataTransfer: dt });
       expect(await screen.findByText(/kitshn is paused, so a drop makes nothing/)).toBeTruthy();
-      expect(call).not.toHaveBeenCalledWith("card.create", expect.anything());
+      expect(call.mock.calls.map(([name]) => name)).not.toContain("card.create");
     },
   );
 
@@ -453,7 +453,7 @@ describe("drops from outside the page", () => {
     expect(link.getAttribute("href")).toBe("/ask/upload%201");
     expect(link.parentElement?.textContent).toContain("later in Activity");
     expect(screen.getByRole("button", { name: "Check approval" })).toBeTruthy();
-    expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.delete");
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining("release.deploy"), expect.anything());
   });
 
@@ -529,7 +529,7 @@ describe("drops from outside the page", () => {
     const dialog = await screen.findByRole("dialog", { name: "Drop on the map" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Deploy File" }));
     expect((await within(dialog).findByRole("alert")).textContent).toMatch(/demo map .* deploys nothing/);
-    expect(call).not.toHaveBeenCalledWith("card.create", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.create");
   });
 
   it("says so when nothing on the map takes the drop", async () => {

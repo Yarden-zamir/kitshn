@@ -1,6 +1,12 @@
 // `state/addresses`: whoever manages all Members reads their email addresses. Everybody else reads only their own.
 import {
   ANY_LOGIN,
+  callerLeaves,
+  type CardId,
+  cardTarget,
+  effectiveAudience,
+  HIDDEN_VIEW,
+  isHiddenView,
   EMAIL_FORM,
   domainOf,
   leavesOf,
@@ -10,7 +16,7 @@ import {
   type MemberId,
   type RequestView,
 } from "@kitshn/core";
-import { nameOf, withMembers } from "./graph.ts";
+import { nameOf, reviewGraph, withMembers } from "./graph.ts";
 import { holdsTopRoom } from "./top-room.ts";
 
 export const readsAddresses = (graph: Graph, viewer: MemberId, now: number) =>
@@ -53,11 +59,38 @@ const shownName = (member: Member) =>
 /** The name where kitshn does not know who will read it, such as on a clipboard or in the page of a request. */
 export const publicName = (graph: Graph, id: string) => {
   const member = graph.members.get(id as MemberId);
+  // Nobody knows here whether the reader sees the card of a view.
+  if (member && isHiddenView(member, () => false)) return HIDDEN_VIEW;
   return member ? shownName(member) : nameOf(graph, id);
 };
 
-/** A Member as the others see it. The login of a repository or a machine is no address. */
-function withoutLogin(member: Member): Member {
+/** Whether everybody of `leaves` sees a card. Asked only for the few Members that are the view of one. */
+const seenBy = (graph: Graph, leaves: Iterable<MemberId>, now: number) => {
+  const readers = [...leaves];
+  const all = reviewGraph(graph);
+  return (cardId: CardId): boolean => {
+    if (!all.cards.has(cardId)) return false;
+    const { grants } = effectiveAudience(all, cardTarget(cardId), now);
+    return readers.every((reader) => {
+      const own = callerLeaves(all, reader);
+      return grants.some(({ leafId }) => own.has(leafId));
+    });
+  };
+};
+
+/** The name of the view through which somebody acts, for that person. They see its card, or it is not their view. */
+export const viewName = (graph: Graph, view: MemberId, reader: MemberId): string => {
+  const member = graph.members.get(view);
+  if (member && isHiddenView(member, seenBy(graph, [reader], Date.now()))) return HIDDEN_VIEW;
+  return member?.name ?? nameOf(graph, view);
+};
+
+/**
+ * A Member as the others see it. The login of a repository or a machine is no address. A view says which card brings it,
+ * so whoever does not see that card reads neither its name nor the ID (`access/view`).
+ */
+function withoutLogin(member: Member, sees: (cardId: CardId) => boolean): Member {
+  if (isHiddenView(member, sees)) return { ...member, name: HIDDEN_VIEW, externalId: "" } as Member;
   const name = shownName(member);
   if (isPerson(member)) return { ...member, name, externalId: "" } as Member;
   return name === member.name ? member : { ...member, name };
@@ -103,15 +136,17 @@ export function shownRequest(graph: Graph, viewer: MemberId, now: number) {
   };
 }
 
-/** These Members as `viewer` sees them. */
+/** These Members as `viewer` sees them. `map`: with every Wire that shows them something, where `graph` lacks some. */
 export const shownMembers = (
   graph: Graph,
   members: readonly Member[],
   viewer: MemberId,
   now: number,
+  map: Graph = graph,
 ): Member[] => {
   const all = readsAddresses(graph, viewer, now);
-  return members.map((member) => (all || member.id === viewer ? member : withoutLogin(member)));
+  const sees = seenBy(map, [viewer], now);
+  return members.map((member) => (all || member.id === viewer ? member : withoutLogin(member, sees)));
 };
 
 /**
@@ -121,8 +156,9 @@ export const shownMembers = (
 export function shownGraph(graph: Graph, readers: MemberId | readonly MemberId[], now: number): Graph {
   const leaves = leavesIn(graph, readers);
   if (allRead(graph, leaves, now)) return graph;
+  const sees = seenBy(graph, leaves, now);
   const shown = (member: Member) =>
-    leaves.size === 1 && leaves.has(member.id) ? member : withoutLogin(member);
+    leaves.size === 1 && leaves.has(member.id) ? member : withoutLogin(member, sees);
   const names = new Map<string, number>();
   for (const member of graph.members.values()) {
     const { name } = shown(member);

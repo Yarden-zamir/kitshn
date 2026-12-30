@@ -2,7 +2,7 @@
 // says here which Member calls. What this Member may do stands in its Wires, and `runOp` asks the one rule.
 import { Buffer } from "node:buffer";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
-import { canonicalJson, type ChangeId, type Graph, type MemberId } from "@kitshn/core";
+import { canonicalJson, type ChangeId, type Graph, leavesOf, type MemberId, principalOf } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import type { CONNECTION_STATES, REQUEST_STATES } from "../db/oauth-schema.ts";
 import { Writer } from "../kernel/changes.ts";
@@ -96,6 +96,24 @@ const connectionOf = (sql: SqlStorage, id: string) =>
 export const connectionOfMember = (sql: SqlStorage, memberId: MemberId) =>
   sql.exec<ConnectionRow>("SELECT * FROM oauth_connections WHERE member_id = ?", memberId).toArray()[0] ??
   null;
+
+/**
+ * Every login of the person whom this Member belongs to: of whom it is, who connected the app, or whose account holds the
+ * device or the agent. null: it belongs to no person, such as a machine, a repository or an agent of nobody.
+ */
+export function loginsOfPerson(
+  sql: SqlStorage,
+  graph: Graph,
+  memberId: MemberId,
+): ReadonlySet<MemberId> | null {
+  const member = graph.members.get(memberId);
+  const own =
+    member?.kind === "leaf" && member.verifier === "oauth"
+      ? (connectionOfMember(sql, memberId)?.granted_by ?? memberId)
+      : memberId;
+  const logins = [...leavesOf(graph, principalOf(graph, own).id)].filter((id) => isPerson(graph, id));
+  return logins.length === 0 ? null : new Set(logins);
+}
 
 /** The connection of the same app and person, while its Member is on the map. */
 export const connectedBefore = (sql: SqlStorage, row: Pick<RequestRow, "client_id" | "initiator_id">) =>

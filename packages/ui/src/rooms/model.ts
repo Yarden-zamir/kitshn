@@ -2,7 +2,6 @@
 // `card.roomId`, `room.parentRoomId` and Wires; the layout places things and nothing else.
 import {
   isView,
-  sentAsks,
   EVERYONE_MEMBER_ID,
   EVERY_OP,
   KITSHN_ROOM_ID,
@@ -10,6 +9,7 @@ import {
   PRIVATE_ROOM_ID,
   cardTarget,
   effectiveAudience,
+  grantsOn,
   everyoneViews,
   effectiveWires,
   higherLevel,
@@ -282,13 +282,17 @@ export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number 
 const topOrder = (a: Room, b: Room) =>
   Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b);
 
-const topRooms = (graph: Graph): Room[] =>
+export const topRooms = (graph: Graph): Room[] =>
   mapRooms(graph)
     .filter((room) => room.parentRoomId === null)
     .sort(topOrder);
 
+/** Every Room with its Folders after it, in the order that each view and each list of Rooms has. */
+export const orderedRooms = (graph: Graph): Room[] =>
+  topRooms(graph).flatMap((room) => [room, ...foldersOf(graph, room.id).sort(byName)]);
+
 /** The accent of each top-level Room, in turn. Private has none: it stays flush. */
-const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
+export const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 
 const colorCache = new WeakMap<Graph, ReadonlyMap<RoomId, string>>();
 
@@ -532,15 +536,18 @@ export const canJoin = (member: Member) =>
 /** Who may approve: whoever may join a group, but no app. */
 export const canApprove = (member: Member) => canJoin(member) && !isConnectedApp(member);
 
-export const audienceLeaves = (graph: Graph, memberId: MemberId) =>
-  new Set(leavesOf(graph, memberId)).add(EVERYONE_MEMBER_ID);
+/** What everybody holds counts for each Member too, and for no view. */
+export const audienceLeaves = (graph: Graph, memberId: MemberId) => {
+  const leaves = new Set(leavesOf(graph, memberId));
+  return isView(graph.members.get(memberId)) ? leaves : leaves.add(EVERYONE_MEMBER_ID);
+};
 
 /** Where a Member reaches, by its leaves, read from the audience engine. */
 export function memberReach(graph: Graph, memberId: MemberId, now: number): Highlight {
   const leaves = audienceLeaves(graph, memberId);
   const best = (target: Target) => {
     let level: Level | null = null;
-    for (const grant of effectiveAudience(graph, target, now).grants)
+    for (const grant of grantsOn(graph, target, now))
       if (leaves.has(grant.leafId)) level = level === null ? grant.level : higherLevel(level, grant.level);
     return level;
   };
@@ -567,16 +574,24 @@ export const reachedRooms = (graph: Graph, highlight: Highlight): number => {
   return rooms.size;
 };
 
-/** The cards whose title, kind or address holds `query`. */
+/** The Rooms and Folders whose name holds `query`, all their cards, and the cards whose title, kind or address holds it. */
 export function searchReach(graph: Graph, query: string): Highlight {
   const needle = query.trim().toLowerCase();
   const cards = new Map<CardId, null>();
+  /** The Rooms and Folders that the name finds: each shows all its cards. */
+  const named = new Set<RoomId>();
+  for (const room of mapRooms(graph)) if (room.name.toLowerCase().includes(needle)) named.add(room.id);
   for (const card of graph.cards.values()) {
     const face = cardFace(card);
+    const parent = graph.rooms.get(card.roomId)?.parentRoomId;
+    if (named.has(card.roomId) || (parent != null && named.has(parent))) {
+      cards.set(card.id, null);
+      continue;
+    }
     if ([face.title, cardLook(card), face.address ?? ""].some((part) => part.toLowerCase().includes(needle)))
       cards.set(card.id, null);
   }
-  return { label: query, cards, rooms: new Set() };
+  return { label: query, cards, rooms: named };
 }
 
 /** Whether a room box takes part in a highlight: it is reached itself, or holds a reached card. */
@@ -609,7 +624,7 @@ export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireF
   for (const wire of [...wiresBelowTop(graph, roomTarget(a)), ...wiresBelowTop(graph, roomTarget(b))]) {
     if (!isActive(wire, now)) continue;
     const { who, level, ops, needsPasskey, asks, endsAt } = wire;
-    const fields = { who, level, ops, needsPasskey, asks: sentAsks(asks), endsAt };
+    const fields = { who, level, ops, needsPasskey, asks: asks, endsAt };
     out.set(JSON.stringify(fields), fields);
   }
   return [...out.values()];
@@ -641,13 +656,13 @@ export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", 
 
 /**
  * How many top-level Rooms each Member reaches at `now`, as `memberReach` counts them, computed in a single
- * O(cards + rooms) pass over `effectiveAudience` instead of calling `memberReach` once per Member.
+ * O(cards + rooms) pass over `grantsOn` instead of calling `memberReach` once per Member.
  */
 export function memberRoomCounts(graph: Graph, now: number): ReadonlyMap<MemberId, number> {
   const top = (id: RoomId) => graph.rooms.get(id)?.parentRoomId ?? id;
   const leafRooms = new Map<MemberId, Set<RoomId>>();
   const record = (target: Target, topRoomId: RoomId) => {
-    for (const grant of effectiveAudience(graph, target, now).grants) {
+    for (const grant of grantsOn(graph, target, now)) {
       let set = leafRooms.get(grant.leafId);
       if (set === undefined) {
         set = new Set<RoomId>();

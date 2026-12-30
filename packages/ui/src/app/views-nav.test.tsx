@@ -22,7 +22,30 @@ const ready = () => screen.findByRole("region", { name: "Room Games" });
 
 describe("view nav", () => {
   it("keeps the full counts in the accessible names when the badges reach 99+", () => {
-    render(<ViewNav current="map" onSelect={vi.fn()} inbox={100} health={1200} disabled={false} />);
+    const map = { id: "map", name: "Map", icon: { symbol: "fit", tint: null, text: null, image: null } };
+    render(
+      <ViewNav
+        rooms={{
+          views: [map],
+          current: map,
+          choose: vi.fn(),
+          onAbout: null,
+          more: [],
+          onAdd: vi.fn(),
+          onOffered: vi.fn(),
+          screens: [],
+          screen: undefined,
+          onScreen: vi.fn(),
+          onNewScreen: vi.fn(),
+        }}
+        home={{ current: null }}
+        current="map"
+        onSelect={vi.fn()}
+        inbox={100}
+        health={1200}
+        disabled={false}
+      />,
+    );
     for (const name of ["Inbox, 100 waiting", "Health, 1200 need attention"])
       expect(within(within(nav()).getByRole("button", { name })).getByText("99+")).toBeTruthy();
   });
@@ -74,7 +97,7 @@ describe("view nav", () => {
     await userEvent.click(screen.getByRole("button", { name: "Kitshn map" }));
     await ready();
     expect(window.location.hash).toBe("");
-    expect(within(nav()).getByRole("button", { name: "Map" }).getAttribute("aria-current")).toBe("page");
+    expect(within(nav()).getByRole("button", { name: /^Map/ }).getAttribute("aria-current")).toBe("page");
   });
   const openDeploys = async () => {
     await userEvent.click(await screen.findByRole("button", { name: "Deploys" }));
@@ -273,21 +296,22 @@ describe("view nav", () => {
 });
 
 describe("Inbox links", () => {
+  /** The first request of claude-laptop about riffle. */
+  const requestOf = (inbox: HTMLElement) =>
+    [...inbox.querySelectorAll<HTMLElement>(".decision")].find((each) =>
+      ["claude-laptop", "riffle"].every((name) => within(each).queryByRole("button", { name })),
+    );
   const openInbox = async () => {
     await userEvent.click(await within(nav()).findByRole("button", { name: /^Inbox, / }));
     const inbox = await screen.findByRole("dialog", { name: "Inbox" });
-    await userEvent.click(
-      (await within(inbox).findAllByRole("button", { name: /riffle.*claude-laptop asks$/ }))[0]!,
-    );
-    return inbox;
+    await waitFor(() => expect(requestOf(inbox)).toBeTruthy());
+    return requestOf(inbox)!;
   };
 
   it("leaves the Inbox for Who on the caller, and for the card panel on the target", async () => {
     renderApp();
     await ready();
-    const inbox = await openInbox();
-    const route = within(inbox.querySelector(".decision") as HTMLElement);
-    await userEvent.click(route.getByRole("button", { name: "claude-laptop" }));
+    await userEvent.click(within(await openInbox()).getByRole("button", { name: "claude-laptop" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
     const who = await screen.findByRole("dialog", { name: /^Who/ });
     expect(
@@ -298,10 +322,7 @@ describe("Inbox links", () => {
     ).toBeTruthy();
     expect(window.location.hash).toBe("");
 
-    const again = await openInbox();
-    await userEvent.click(
-      within(again.querySelector(".decision") as HTMLElement).getByRole("button", { name: "riffle" }),
-    );
+    await userEvent.click(within(await openInbox()).getByRole("button", { name: "riffle" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
     expect(await screen.findByRole("dialog", { name: "riffle" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: /^Who/ })).toBeNull();

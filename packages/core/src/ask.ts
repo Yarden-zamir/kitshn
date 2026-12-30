@@ -3,6 +3,8 @@
 // an HMAC of that text and the input, so "Approve once" covers that exact call and nothing else.
 // Pure and free of `effect`: the UI, the CLI and the daemon import it.
 import type { AskNames } from "./ask-inputs.ts";
+import type { Level, MemberId, Target, WireId } from "./model.ts";
+import type { RequestView } from "./request-contract.ts";
 
 /** The Ask text of an op. `secret`: the top-level input fields that the text shows as `HIDDEN`. */
 export interface AskTemplate {
@@ -38,6 +40,13 @@ export const afterOf = <I>(after: After<I>, input: I): Aftermath =>
   typeof after === "function" ? after(input) : after;
 
 export const READS = { undo: "nothing", access: "none" } as const satisfies Aftermath;
+/**
+ * The call only looks, and nothing of it stays: it answers with what kitshn itself shows of a card, such as its state, its
+ * Jobs and its logs. A call that hands out what people put in, such as a secret, a file, the clipboard or a copy of all
+ * data, is no such call. Whoever got that keeps it, so its contract says what is lost.
+ */
+export const leavesNothing = ({ undo, access }: Aftermath): boolean =>
+  undo === READS.undo && access === READS.access;
 export const BY_HISTORY = { undo: "history", access: "none" } as const satisfies Aftermath;
 export const BY_CALL = { undo: "call", access: "none" } as const satisfies Aftermath;
 /** An op of an outside plugin, which no code of kitshn vouches for. */
@@ -157,7 +166,13 @@ export interface AskDecision {
   readonly shared?: SharedFacts;
   readonly undo: Undo | null;
   readonly access: Access | null;
+  /** It brings this view of kitshn (`access/card-view`), so whoever says yes can add it to their own views at once. */
+  readonly view?: ViewOffer;
 }
+/** The view of a card, or the one of a new page that gets its ID only when it is there. */
+export type ViewOffer = { readonly name: string } & (
+  { readonly cardId: string } | { readonly roomId: string }
+);
 
 /** Why the caller asks, in its own words: the `/op` header (URI-encoded), the `/mcp` argument and the CLI flag. */
 export const INTENT_HEADER = "x-kitshn-intent";
@@ -177,6 +192,55 @@ export const NO_ASK_HEADER = "x-kitshn-no-ask";
  * approvals can be gone by then, as after another window used them. An older kitshn does not know it.
  */
 export const REPEAT_HEADER = "x-kitshn-repeat";
+/**
+ * The view through which somebody acts on the page of kitshn, by its Member (`access/view`). kitshn's page says it, never the
+ * view. Without it the call is the act of the person.
+ */
+export const VIEW_HEADER = "x-kitshn-view";
+/**
+ * The page of kitshn that calls, by an ID that it makes when it opens. Only with it can a share ask the person in front of
+ * it (`access/person-at-page`).
+ */
+export const PAGE_HEADER = "x-kitshn-page";
+/** Their yes: the `change` of the question that they read. It counts for this page, this call and this request ID. */
+export const YES_HEADER = "x-kitshn-yes";
+/** How long a question takes a yes. Somebody who comes back later reads it again. */
+export const YES_LIVES_MS = 10 * 60_000;
+
+/** What a share asks the person at the page before the call runs. kitshn draws it, and never a view. */
+export interface PageQuestion {
+  /** What the yes names. Another change, share, view or map gives another one. */
+  readonly change: string;
+  /** Through which view they do it. null: one of their own shares asks them. */
+  readonly view: { readonly id: MemberId; readonly name: string } | null;
+  /** Who does it from outside, such as an agent, on the page that its call reached (`access/screen-calls`). */
+  readonly caller?: { readonly id: MemberId; readonly name: string };
+  readonly op: string;
+  /** The call in the words of its contract, for one that says nothing more. */
+  readonly text: string;
+  /** What it does, and who gets or loses access, as on the page of an approval. */
+  readonly decision: AskDecision;
+  /** What it is about, by the name that this person sees. */
+  readonly target: { readonly kind: "card" | "room"; readonly name: string };
+  /** A command, with all that it runs with. */
+  readonly command?: NonNullable<RequestView["command"]>;
+  /** Ways to stop this question, the smallest first. Empty: they may not change that share. */
+  readonly quiet: readonly QuietWay[];
+}
+/** Shares without a question, which cover this call. */
+export interface QuietWay {
+  /** All that they allow, one sentence for each. */
+  readonly says: readonly string[];
+  readonly wires: readonly (Target & {
+    /** The share that it takes the place of. null: a new one beside it. */
+    readonly wireId: WireId | null;
+    readonly who: MemberId;
+    readonly level: Level;
+    readonly ops: readonly string[] | null;
+    readonly needsPasskey: boolean;
+    readonly endsAt: number | null;
+  })[];
+}
 /** The longest intent, on every route. */
 export const INTENT_MAX_CHARS = 500;
 
@@ -381,6 +445,8 @@ interface AskTarget {
   readonly id: string;
   readonly shown: string;
   readonly is: AskSpot["is"];
+  /** Where the call leads, such as another Room. The page of one approver knows only the names of what the call is about. */
+  readonly leads?: boolean;
   readonly render: (instead: string) => string;
 }
 /**
@@ -390,7 +456,7 @@ interface AskTarget {
 export function askText(text: string, targets: readonly AskTarget[]): AskText {
   let mark = "spot";
   while (text.includes(mark)) mark += "0";
-  const found = targets.flatMap(({ id, shown, is, render }) => {
+  const found = targets.flatMap(({ id, shown, is, leads = false, render }) => {
     let at = 0;
     return render(mark)
       .split(mark)
@@ -398,13 +464,13 @@ export function askText(text: string, targets: readonly AskTarget[]): AskText {
       .map((before) => {
         const spot = { at: at + before.length, length: shown.length, is };
         at = spot.at + shown.length;
-        return { id, spot };
+        return { id, spot, leads };
       });
   });
   found.sort((a, b) => a.spot.at - b.spot.at);
   return {
     text,
-    spots: found.map(({ spot }) => spot),
+    spots: found.flatMap(({ spot, leads }) => (leads ? [] : [spot])),
     named: (names) =>
       found.reduceRight(
         (all, { id, spot: { at, length, is } }) =>
@@ -413,14 +479,17 @@ export function askText(text: string, targets: readonly AskTarget[]): AskText {
       ),
   };
 }
+/** The fields of a Room that a call puts something into. */
+const LEADS_TO: readonly string[] = ["toRoomId", "parentRoomId", "toParentRoomId"];
 /** The text of a kernel op, which names its targets by these input fields. */
 export function askTextOf<I extends object>(render: (input: I) => string, input: I): AskText {
   const values = input as Readonly<Record<string, unknown>>;
   return askText(
     render(input),
-    ["cardId", "placeId", "roomId", "targetId"].flatMap((field): AskTarget[] => {
+    ["cardId", "placeId", "roomId", "targetId", ...LEADS_TO].flatMap((field): AskTarget[] => {
       const id = values[field];
-      const room = field === "roomId" || (field === "targetId" && values["targetKind"] === "room");
+      const leads = LEADS_TO.includes(field);
+      const room = leads || field === "roomId" || (field === "targetId" && values["targetKind"] === "room");
       return typeof id !== "string" || id === ""
         ? []
         : [
@@ -428,6 +497,7 @@ export function askTextOf<I extends object>(render: (input: I) => string, input:
               id,
               shown: showValue(id),
               is: room ? "room" : "card",
+              leads,
               render: (instead) => render({ ...input, [field]: instead }),
             },
           ];

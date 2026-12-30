@@ -1,6 +1,6 @@
 // What somebody can do about a problem, and the text of it that they can take to a terminal or to an agent. The advice
 // itself stands beside the text of each kind in health.ts.
-import type { Card, CardId, Graph, Level, MemberId } from "@kitshn/core/client";
+import type { Card, CardId, Graph, Level, MemberId, ViewAdvice } from "@kitshn/core/client";
 import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, type GateOptions } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
@@ -82,6 +82,19 @@ export function adviceFor(issue: Issue, reader: AdviceReader): Advice {
   return may
     ? advice
     : { steps: [`Ask ${who?.people[0]?.name ?? "an owner of kitshn"} to look at it.`], command: null };
+}
+
+/** The same for a view, which other people can write. So it names no person and no other machine. */
+export function viewAdvice(issue: Issue, reader: AdviceReader): ViewAdvice {
+  const advice = adviceFor(issue, reader);
+  const card = issue.cardId === null ? undefined : reader.graph.cards.get(issue.cardId);
+  const { command: run } = advice;
+  const here = run?.on === undefined || run.on === card?.id || run.on === card?.placeId;
+  return {
+    steps: advice === issue.advice ? advice.steps : ["Ask somebody who controls it to look at it."],
+    command: run && here ? { text: run.text, on: run.on === undefined ? "any" : "machine" } : null,
+    plugin: advice.plugin ?? null,
+  };
 }
 
 /** The facts that say no more than the problem. The result of a Job can hold anything that a program printed. */

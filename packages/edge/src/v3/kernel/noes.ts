@@ -5,7 +5,6 @@
 // Member. So it stands in a row of its own: its request goes after a week.
 import {
   BY_CALL,
-  evaluateRule,
   leftOut,
   line,
   KITSHN_ROOM_ID,
@@ -17,6 +16,7 @@ import {
   type MemberId,
   type OwnerNo,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { Schema } from "effect";
 import { callOp, PluginError } from "../plugins/contract.ts";
 import { Writer } from "./changes.ts";

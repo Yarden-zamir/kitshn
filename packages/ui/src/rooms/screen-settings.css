@@ -1,0 +1,20 @@
+.screen-settings {
+  display: grid;
+  gap: 8px;
+}
+.screen-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.screen-views legend {
+  padding: 0 0 4px;
+}
+.screen-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

@@ -71,7 +71,7 @@ export function policyMap(snapshot: Snapshot, member: MemberId, now: number, inp
   const authority = buildGraph({ ...entities, wires: wires.filter((w) => projection.unconditional(w.id)) });
   const admin = holdsTopRoom(authority, member, READ_MAP, now);
   const seen = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority);
-  const visible = { ...seen, members: shownMembers(authority, seen.members, member, now) };
+  const visible = { ...seen, members: shownMembers(authority, seen.members, member, now, display) };
   const ids = new Set(visible.wires.map((w) => w.id));
   // Offer review only. The request evaluates every condition and delegation.
   const leaves = [...callerLeaves(display, member)];

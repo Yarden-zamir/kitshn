@@ -2,7 +2,6 @@
 // the machine, its Jobs, the waiting deliveries and the change of time of an app. Nothing is stored for it.
 import {
   cardTarget,
-  evaluateRule,
   jobExecution,
   type CardId,
   type Graph,
@@ -10,6 +9,7 @@ import {
   type OpenWork,
   type UpdateWait,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import type { WaitingUpdate } from "../../../../daemon/src/v3/protocol.ts";
 import { BEAM_OP, COPY_COMMAND } from "../../../../kitshn/src/beam.ts";
 import * as store from "../db/store.ts";

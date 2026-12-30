@@ -2626,15 +2626,22 @@ describe("first-owner bootstrap", () => {
 
     const owner = await stateOf("owner");
     expect(owner.rooms.map((room) => room.id)).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID]);
-    // A fresh install has no admin card, only the built-in place-edge and the zone card of KITSHN_ZONE, in Private.
+    // A fresh install has no admin card, only the built-in place-edge, the Screen and the zone card of KITSHN_ZONE, in Private.
     expect(owner.cards).toMatchObject([
       { id: "place-edge", capabilities: { place: { config: { kind: "edge", ingress: "tunnel" } } } },
+      { name: "Screen", capabilities: { screen: {} }, roomId: PRIVATE_ROOM_ID },
       { id: "zone-example_com", capabilities: { zone: {} }, roomId: PRIVATE_ROOM_ID },
     ]);
     const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
-    expect(emails.sort()).toEqual(["everyone", "owner@example.com", "second@example.com"]);
+    expect(emails.sort()).toEqual([
+      "everyone",
+      "kitshn:list",
+      "kitshn:map",
+      "owner@example.com",
+      "second@example.com",
+    ]);
     expect(owner.memberEdges.filter((edge) => edge.setId === "owners")).toHaveLength(2);
-    expect(owner.wires).toMatchObject([
+    expect(owner.wires.filter(({ who }) => !who.startsWith("view:"))).toMatchObject([
       {
         targetKind: "room",
         targetId: KITSHN_ROOM_ID,
@@ -2663,7 +2670,7 @@ describe("first-owner bootstrap", () => {
     expect(created.status).toBe(200);
     expect((await call("partner", "/api/state")).status).toBe(403);
     // A seeded store seeds nothing more, not even the localhost demo.
-    expect((await stateOf("dev")).cards.map((card) => cardLook(card))).toEqual(["place", "zone"]);
+    expect((await stateOf("dev")).cards.map((card) => cardLook(card))).toEqual(["place", "screen", "zone"]);
   });
 });
 
@@ -2851,8 +2858,12 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     const cardId = (created.body.data as { cardId: string }).cardId;
     expect((await op("partner", "card.move", { cardId, toRoomId: "family" })).status).toBe(403);
     expect((await op("owner", "card.move", { cardId, toRoomId: "dev" })).status).toBe(200);
+    const { screens } = (await (await send("owner", "/api/state")).json()) as V3State;
     const layout = (who: Who) =>
-      send(who, "/api/layout", { method: "PUT", body: JSON.stringify({ scope: "map", body: {} }) });
+      send(who, "/api/layout", {
+        method: "PUT",
+        body: JSON.stringify({ screen: screens[0]!.id, tiles: {} }),
+      });
     expect((await layout("partner")).status).toBe(403);
     expect((await layout("owner")).status).toBe(200);
   });

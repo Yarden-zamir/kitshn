@@ -14,7 +14,7 @@ const known = new Set([
   ...operations,
   ...EVENT_TYPES,
   // Rights that a Wire can name, a file, and what GitHub calls the values of a run.
-  ...["events.run", "proxy.call", "site.hook", "site.db"],
+  ...["events.run", "proxy.call", "site.hook", "site.db", "screen.read", "screen.arrange"],
   ...["github.event_name", "github.repository", "github.sha", "github.workflow"],
   // Tests do not count: they also hold names that must not work.
   ...git("grep", "-hoE", "KITSHN_[A-Z0-9_]+", "--", "packages", ".github", ":!*.md", ":!*.test.ts"),

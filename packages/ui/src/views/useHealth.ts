@@ -6,6 +6,7 @@ import { ownsKitshn } from "../panels/copies.ts";
 import { useLoad, type Load } from "../panels/load.tsx";
 import type { PanelsSource } from "../panels/source.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
+import type { EnvRound } from "../rooms/use-env-checks.ts";
 import { activeRules, healthIssues, issueMutesFor, splitIssues, type MuteUntil } from "./health.ts";
 
 const HOUR = 60 * 60_000;
@@ -20,6 +21,8 @@ export interface HealthReadProps {
   readonly open: boolean;
   readonly liveTick: number;
   readonly systemTick: number;
+  /** The env of the apps, which the Map reads too. */
+  readonly env: EnvRound;
 }
 
 interface Read<T> {
@@ -28,7 +31,7 @@ interface Read<T> {
 }
 
 export function useHealth(props: HealthReadProps) {
-  const { panels, graph, snapshot, now, open, liveTick, systemTick } = props;
+  const { panels, graph, snapshot, now, open, liveTick, systemTick, env } = props;
   const admin = snapshot?.admin === true;
   const [start] = useState(now);
   // Opening reads once more. Closing reads nothing: the count and the events stay where they were.
@@ -98,6 +101,7 @@ export function useHealth(props: HealthReadProps) {
           passkeyLogin: owner ? (dataOf(installation.state)?.passkeyLogin ?? null) : null,
           returned: left ? dataOf(returned.state) : null,
           failures: dataOf(failures.state) ?? [],
+          envChecks: env.checks,
           waitingRuns: (dataOf(runs.state) ?? []).filter((run) => !allowed.has(run.runId)),
         });
   // A failed read of the mutes hides nothing: every issue shows, and the gap says why.
@@ -120,10 +124,17 @@ export function useHealth(props: HealthReadProps) {
     /** Cloudflare problems that the Worker left out, less bad than the ones here. */
     more: admin ? (dataOf(diagnostics.state)?.moreProblems ?? 0) : 0,
     /** The reads that failed: the list may miss issues, and the view says which. */
-    gaps: checks.flatMap(([name, { state }]) =>
-      state.status === "failed" ? [`${name}: ${state.message}`] : [],
-    ),
+    gaps: [
+      ...checks.flatMap(([name, { state }]) =>
+        state.status === "failed" ? [`${name}: ${state.message}`] : [],
+      ),
+      ...(env.failed ? ["Env of the apps"] : []),
+    ],
+    /** The env of the apps misses the changes since then. null: it is current, or `gaps` names it. */
+    envMissesSince: env.missesSince,
+    readEnv: env.retry,
     retry: () => {
+      if (env.failed) env.retry();
       for (const [, check] of checks) if (check.state.status === "failed") check.reload();
     },
     /** Hides an issue kind for the viewer, on one card or everywhere. null shows it again. */

@@ -34,6 +34,7 @@ export async function publishedPage(bucket: R2Bucket | undefined, host: string, 
           typeof page.answer.fileName !== "string"
     )
       return null;
+    if (page.answer.view !== undefined && !Array.isArray(page.answer.view)) return null;
     return { ...page.answer, endsAt: page.endsAt };
   } catch {
     return null;

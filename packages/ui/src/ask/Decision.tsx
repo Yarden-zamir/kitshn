@@ -400,7 +400,7 @@ function useSkipped(bar: RefObject<HTMLElement | null>, unread: boolean) {
 }
 
 /** False for a moment after `offer` changes, so a tap meant for the last one does nothing. */
-function useSettled(offer: string, arriving: boolean) {
+export function useSettled(offer: string, arriving: boolean) {
   const [last, setLast] = useState({ offer, settled: !arriving });
   // An offer that comes back is new too.
   if (last.offer !== offer) setLast({ offer, settled: false });

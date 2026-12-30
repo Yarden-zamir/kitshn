@@ -1,12 +1,6 @@
 // What a workflow run may do besides its deploy: people approved the deploy, and the same run is the same commit.
-import {
-  deployOperations,
-  evaluateRule,
-  line,
-  type AskLine,
-  type Graph,
-  type Requirement,
-} from "@kitshn/core";
+import { deployOperations, line, type AskLine, type Graph, type Requirement } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import * as store from "../db/store.ts";
 import { repoRunOf } from "./asks.ts";
 import { limitedShare } from "./limited-share.ts";

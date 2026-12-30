@@ -11,7 +11,6 @@ import {
   covers,
   DEPLOY_SET_NAME,
   effectiveAudience,
-  evaluateRule,
   hasFullControl,
   KITSHN_ROOM_ID,
   line,
@@ -24,6 +23,7 @@ import {
   type Requirement,
   type SubscriptionSpec,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import * as store from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { endNo, noHolds, noOf } from "./noes.ts";

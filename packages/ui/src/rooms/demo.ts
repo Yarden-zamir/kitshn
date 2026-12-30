@@ -35,6 +35,21 @@ import {
   normalAddress,
   type MachineConnection,
   DEFAULT_DEPLOY_REFS,
+  FIRST_TILES,
+  screenOf,
+  startScreen,
+  firstViewWire,
+  MADE_VIEWS,
+  cardOfView,
+  cardTarget,
+  inheritanceChain,
+  isView,
+  patchTiles,
+  roomTarget,
+  targetKey,
+  type Target,
+  viewRights,
+  type MoveTargets,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
@@ -89,14 +104,20 @@ import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { demoOrganizer } from "./organize-demo.ts";
-import { moveInput } from "./pending-moves.ts";
 import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
 import { DEMO_PROXY, demoEndpoints } from "./demo-endpoint.ts";
 import { configureInput } from "../viewers/endpoint.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import { demoHealth } from "../panels/demo-stats.ts";
 import { DEMO_KEY_ACTIONS, DEMO_KEY_VALUES, demoAlerts, demoKeyMeta } from "./demo-keys.ts";
-import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
+import {
+  withScreens,
+  type Call,
+  type LiveEvent,
+  type RoomsSnapshot,
+  type RoomsSource,
+  type ScreenShown,
+} from "./source.ts";
 import type { IssuedToken, ProxyToken, ProxyTokensSource } from "../viewers/endpoint.ts";
 import { registerIssueMutes, type IssueMutes, type IssueMutesSource } from "../views/health.ts";
 
@@ -167,6 +188,31 @@ const wire = (
     ? { ...common, targetKind: "room", targetId: targetId as RoomId }
     : { ...common, targetKind: "card", targetId: targetId as CardId };
 };
+
+/** The card that holds the tiles. */
+export const DEMO_SCREEN = "screen-demo";
+/** What each view may do in the demo, as the kernel says it (`viewsFor` of the edge). */
+export function demoViews(input: GraphInput, now: number): NonNullable<RoomsSnapshot["views"]> {
+  const graph = buildGraph(input);
+  return Object.fromEntries(
+    input.members.filter(isView).map((member) => {
+      const { id, name } = member;
+      const cardId = cardOfView(member);
+      const may = viewRights(graph, id, input, [DEMO_SCREEN as CardId], now);
+      const chain = (target: Target) => inheritanceChain(graph, target).map(targetKey);
+      const reads = (target: Target) =>
+        may.some(({ on }) => on !== null && chain(target).includes(targetKey(on)));
+      const cards = input.cards.filter((each) => reads(cardTarget(each.id)));
+      const rooms = new Set([
+        ...input.rooms.filter((each) => reads(roomTarget(each.id))).map((each) => each.id),
+        ...cards.map(({ roomId }) => roomId),
+      ]);
+      const all = may.some(({ on }) => on === null);
+      const part = { rooms: [...rooms], cards: cards.map((each) => each.id), members: [], wires: [] };
+      return [id, { name, ...(cardId && { cardId }), may, reads: all ? ("all" as const) : part }];
+    }),
+  );
+}
 
 /** A proxy of v2: route rules, two secret headers from the vault `secrets`, and one more response header. */
 export const DEMO_RULED_PROXY = {
@@ -435,6 +481,10 @@ export function demoGraph(now: number): GraphInput {
       }),
       // The card of the DNS zone of this kitshn, as the Worker makes it (zones.ts): in Private, named by its domain.
       card("zone-example_com", PRIVATE_ROOM_ID, { name: "example.com", capabilities: { zone: {} } }),
+      card(DEMO_SCREEN, PRIVATE_ROOM_ID, {
+        name: "Screen",
+        capabilities: { screen: { tiles: FIRST_TILES, start: true } },
+      }),
       ...DEMO_ENV_CARDS,
     ],
     members: [
@@ -486,8 +536,10 @@ export function demoGraph(now: number): GraphInput {
         ...auto,
         memberIds: [...memberIds] as MemberId[],
       })),
+      ...MADE_VIEWS.map((view): Member => ({ kind: "leaf", verifier: "view", ...view })),
     ],
     wires: [
+      ...MADE_VIEWS.map(({ id }): Wire => ({ id: id as string as WireId, ...firstViewWire(id) })),
       // K-105: you hold the top Room. A passkey on it, so the demo shows the gates of the one rule (impact.ts) on Rooms
       // that you do not wire.
       wire("w-owner", `room:${KITSHN_ROOM_ID}`, "you", "control", { needsPasskey: true }),
@@ -959,7 +1011,30 @@ export function demoRoomsSource({
   };
   const paused = () => snapshot.pauseMode !== "off";
   const layoutKey = map === undefined ? LAYOUT_KEY : `${LAYOUT_KEY}-map`;
-  let layout = readDemoLayout(layoutKey) ?? map?.layout ?? EMPTY_LAYOUT;
+  /** The tiles of each Screen. The one of the demo keeps the key from before there were several. */
+  const keyOfTiles = (screen: string) => (screen === DEMO_SCREEN ? layoutKey : `${layoutKey}-${screen}`);
+  const tilesOf = (screen: string) =>
+    readDemoLayout(keyOfTiles(screen)) ??
+    unsaved.get(screen) ??
+    (screen === DEMO_SCREEN ? map?.layout : undefined) ??
+    EMPTY_LAYOUT;
+  const unsaved = new Map<string, Layout>();
+  const screensNow = (): readonly ScreenShown[] => {
+    const cards = snapshot.graph.cards.filter((each) => screenOf(each) !== null);
+    const start = startScreen(cards);
+    // A map of a test can have no Screen, and its tiles still need one.
+    if (!start) {
+      const alone = { tiles: FIRST_TILES, views: null, first: null, start: true, arranges: true };
+      return [{ id: DEMO_SCREEN as CardId, name: "Screen", ...alone, layout: tilesOf(DEMO_SCREEN) }];
+    }
+    return [...(start ? [start] : []), ...cards.filter((each) => each !== start)].map((each) => ({
+      id: each.id,
+      name: each.name,
+      ...screenOf(each)!,
+      arranges: true,
+      layout: tilesOf(each.id),
+    }));
+  };
   /** The changes that Undo may still revert. */
   const undoable = new Set<ChangeId>();
   /** What the History panel lists, newest last. */
@@ -1315,6 +1390,7 @@ export function demoRoomsSource({
     approver: string,
     intent: string | null,
     retry: () => void,
+    moves?: MoveTargets,
   ): OpResult<OpName> => {
     asked += 1;
     const card = snapshot.graph.cards.find((each) => each.id === target.cardId);
@@ -1327,6 +1403,7 @@ export function demoRoomsSource({
       card: card === undefined ? null : { id: card.id, name: cardFace(card).title },
       room: room === undefined ? null : { id: room.id, name: room.name },
       op,
+      ...(moves && { moves }),
       level,
       command,
       decision: says(
@@ -1354,9 +1431,9 @@ export function demoRoomsSource({
     const queued =
       drop(moves.toAnswer, askId) ?? readDemoQueue().made.find((ask) => ask.id === askId) ?? null;
     // The demo agent retries an approved move at once, as an agent does after `ask.read` says approved.
-    const move = queued === null ? null : moveInput(queued);
-    if (answer === "approved" && !onApproved.has(askId) && move?.kind === "card")
-      run({ name: "card.move", input: { cardId: move.id, toRoomId: move.to } }, true);
+    const move = queued?.moves;
+    if (answer === "approved" && !onApproved.has(askId) && move?.what.targetKind === "card")
+      run({ name: "card.move", input: { cardId: move.what.targetId, toRoomId: move.toRoomId } }, true);
     if (answer === "approved") onApproved.get(askId)?.();
     onApproved.delete(askId);
     emit({ type: "ask.answered", askId: askId as AskView["id"], state: answer });
@@ -1529,11 +1606,12 @@ export function demoRoomsSource({
         return makeAsk(
           "card.move",
           "control",
-          `card.move ${JSON.stringify(input)}`,
+          `move the card ${card.id} to the Room ${input.toRoomId}`,
           { cardId: card.id, roomId: card.roomId },
           gate.approverName ?? "an owner",
           null,
           () => void run({ name: "card.move", input }, true),
+          { what: cardTarget(card.id), toRoomId: input.toRoomId },
         );
       }
     }
@@ -1551,11 +1629,16 @@ export function demoRoomsSource({
 
   return {
     checkRoute: async () => ({ outcome: "unavailable" }),
-    load: async () => ({ ...snapshot, layout, recipeNeeds: demoRecipeNeeds(snapshot.graph) }),
-    async saveLayout(next) {
-      layout = next;
+    load: async () => ({
+      ...withScreens(snapshot, screensNow()),
+      recipeNeeds: demoRecipeNeeds(snapshot.graph),
+      views: demoViews(snapshot.graph, Date.now()),
+    }),
+    async saveTiles(tiles, screen) {
+      const layout = patchTiles(tilesOf(screen), tiles);
+      unsaved.set(screen, layout);
       try {
-        localStorage.setItem(layoutKey, JSON.stringify(next));
+        localStorage.setItem(keyOfTiles(screen), JSON.stringify(layout));
       } catch {
         // A full or blocked storage only loses the arrangement, which is visual.
       }

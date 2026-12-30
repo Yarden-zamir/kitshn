@@ -1,5 +1,5 @@
 // The view of the map that a reload brings back, and the view of a first visit.
-import type { RoomId, Target } from "@kitshn/core/client";
+import type { RoomId } from "@kitshn/core/client";
 import { readPlace, writePlace } from "../lib/place.ts";
 import { HEAD, clampZoom, fitView, mobileSnapView, type Box, type View } from "./grid.ts";
 import { READABLE_ZOOM } from "./lod.ts";
@@ -24,7 +24,6 @@ interface SavedView {
 export interface MapPlace {
   readonly view: SavedView | null;
   readonly folder: RoomId | null;
-  readonly matrix: Target | null;
 }
 
 const PLACE = "map";
@@ -51,7 +50,7 @@ export function saveMapPlace(
   view: View,
   boxes: readonly RoomBox[],
   { width, height }: Size,
-  open: Pick<MapPlace, "folder" | "matrix">,
+  open: Pick<MapPlace, "folder">,
 ): void {
   const x = (width / 2 - view.x) / view.s;
   const y = (height / 2 - view.y) / view.s;
@@ -62,11 +61,10 @@ export function saveMapPlace(
 }
 
 export function readMapPlace(): MapPlace {
-  const { view, folder, matrix } = readPlace(PLACE) as Partial<MapPlace>;
+  const { view, folder } = readPlace(PLACE) as Partial<MapPlace>;
   return {
     view: view && [view.dx, view.dy, view.s].every(Number.isFinite) ? view : null,
     folder: folder ?? null,
-    matrix: matrix ?? null,
   };
 }
 

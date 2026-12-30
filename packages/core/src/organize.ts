@@ -82,7 +82,7 @@ export function organizeEffects(graph: Graph, input: Organization, now: number) 
   if (grants.size !== wires.length) throw new OrganizeError("Each new Wire must be distinct.");
   for (const wire of wires) {
     if (!isActive(wire, now)) throw new OrganizeError("A Wire for the new Room expired.");
-    for (const id of [wire.who, wire.asks]) {
+    for (const id of [wire.who, askedMember(wire.asks)]) {
       if (id === null) continue;
       const member = getMember(graph, id);
       if (id === KERNEL_SETS.signedIn.id) throw new OrganizeError(SIGNED_IN_TARGET_MESSAGE);

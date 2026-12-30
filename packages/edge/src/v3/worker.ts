@@ -47,6 +47,8 @@ import { linkedFor } from "./kernel/state.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { control } from "./page-control.ts";
 import { forVisitor, pages } from "./shared/visitor-page.ts";
+import { VIEW_SCRIPT_PATH } from "@kitshn/core/client";
+import { framedView, viewScript } from "./shared/view-page.ts";
 import { stopRoute, stoppedPage } from "./stop.ts";
 import { HOST_TTL_MS, publishedPage } from "./public-page.ts";
 import { hostObjects, siteLevel, type ActiveSiteAnswer, type ContentAnswer } from "./kernel/content.ts";
@@ -1332,6 +1334,9 @@ export async function serveHost(
   cache = isolateSites,
 ): Promise<Response> {
   const url = new URL(request.url);
+  // The same for everybody and nothing of anybody, so it asks nobody.
+  if (url.pathname === VIEW_SCRIPT_PATH && (request.method === "GET" || request.method === "HEAD"))
+    return viewScript(request);
   const library = env.KITSHN_ZONE
     ? (LIBRARIES.find((each) => url.hostname === libraryHost(each, env.KITSHN_ZONE)) ?? null)
     : null;
@@ -1364,8 +1369,12 @@ export async function serveHost(
   };
   const host = library === null && !active ? await lookup() : null;
   if (host?.kind === "public-site" || host?.kind === "public-file") {
-    const response = await unlessStopped(() =>
-      fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache, ctx),
+    const response = await unlessStopped(async () =>
+      framedView(
+        request,
+        await fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache, ctx),
+        host.view,
+      ),
     );
     if (response === null) return stoppedPage(request);
     if (
@@ -1488,7 +1497,8 @@ export async function serveHost(
     if (route !== null) return route;
   }
   if (answer.kind === "objects") {
-    const read = () => fromBucket(request, env, answer, library !== null, cache, ctx);
+    const read = async () =>
+      framedView(request, await fromBucket(request, env, answer, library !== null, cache, ctx), answer.view);
     return answer.public ? ((await unlessStopped(read)) ?? stoppedPage(request)) : read();
   }
   if (answer.kind === "private") {

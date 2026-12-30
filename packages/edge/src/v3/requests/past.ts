@@ -55,6 +55,7 @@ type Kept = PastPage & {
 export const withoutLines = ({
   things: _things,
   shared: _shared,
+  view: _view,
   ...decision
 }: NonNullable<PastPage["decision"]>) => ({
   ...decision,

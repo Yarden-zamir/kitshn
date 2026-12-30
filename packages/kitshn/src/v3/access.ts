@@ -1,5 +1,4 @@
 import {
-  sentAsks,
   findTargets,
   LEVELS,
   OP_PATTERN,
@@ -15,6 +14,7 @@ import {
   type OpOutput,
   type VisibleState,
   type Wire,
+  AT_PAGE,
 } from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
 import { pickNamed } from "./common.ts";
@@ -31,6 +31,7 @@ export interface AccessFlags {
   unrestricted?: boolean;
   approver?: string;
   "no-approver"?: boolean;
+  "ask-at-page"?: boolean;
   "require-passkey"?: boolean;
   "no-require-passkey"?: boolean;
   preview?: boolean;
@@ -41,6 +42,7 @@ type Conditions = {
   level: Level | undefined;
   endsAt: number | null | undefined;
   ops: readonly string[] | null | undefined;
+  /** `AT_PAGE`: the person at the page. */
   approver: string | null | undefined;
   needsPasskey: boolean | undefined;
 };
@@ -83,6 +85,7 @@ export function parseAccess(
   if (!kind || args.some((arg) => !arg.trim())) return usage("Name a card or an access command.");
   const { level, until, permanent, op, unrestricted, approver } = flags;
   const clear = flags["no-approver"];
+  const atPage = flags["ask-at-page"];
   const requireProof = flags["require-passkey"];
   const clearProof = flags["no-require-passkey"];
   const changed =
@@ -93,6 +96,7 @@ export function parseAccess(
     unrestricted ||
     approver !== undefined ||
     clear ||
+    atPage ||
     requireProof ||
     clearProof;
   if (kind !== "grant" && kind !== "edit" && kind !== "revoke") {
@@ -112,7 +116,7 @@ export function parseAccess(
   if (
     (until !== undefined && permanent) ||
     (op !== undefined && unrestricted) ||
-    (approver !== undefined && clear) ||
+    [approver !== undefined, clear, atPage].filter(Boolean).length > 1 ||
     (requireProof && clearProof)
   )
     return usage("Choose only one value for each Wire condition.");
@@ -133,7 +137,7 @@ export function parseAccess(
     level: selected,
     endsAt,
     ops: unrestricted ? null : op,
-    approver: clear ? null : approver,
+    approver: clear ? null : atPage ? AT_PAGE : approver,
     needsPasskey: requireProof ? true : clearProof ? false : undefined,
   };
   if (kind === "edit") {
@@ -229,6 +233,7 @@ export function grantInput<C extends string, M extends string>(
   member: (text: string) => M,
 ) {
   const { level, ops, endsAt, approver, needsPasskey } = command.change;
+  const asks: M | typeof AT_PAGE | null = approver === AT_PAGE ? AT_PAGE : approver ? member(approver) : null;
   return {
     wireId: null,
     targetKind: "card" as const,
@@ -237,7 +242,7 @@ export function grantInput<C extends string, M extends string>(
     level,
     ops: ops ?? null,
     endsAt,
-    asks: approver ? member(approver) : null,
+    asks,
     needsPasskey: needsPasskey ?? false,
   };
 }
@@ -283,7 +288,14 @@ export function resolveAccess(
       who,
       level: level ?? before.level,
       ops: ops === undefined ? before.ops : ops,
-      asks: approver === undefined ? sentAsks(before.asks) : approver === null ? null : member(approver),
+      asks:
+        approver === undefined
+          ? before.asks
+          : approver === null
+            ? null
+            : approver === AT_PAGE
+              ? AT_PAGE
+              : member(approver),
       needsPasskey: needsPasskey ?? before.needsPasskey,
       endsAt: endsAt === undefined ? before.endsAt : endsAt,
     },

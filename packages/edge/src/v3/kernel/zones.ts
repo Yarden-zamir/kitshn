@@ -5,7 +5,6 @@ import {
   cardHostnames,
   cardTarget,
   isZoneCard,
-  evaluateRule,
   zoneOfCard,
   zoneCardId,
   zoneCardIdsOf,
@@ -14,6 +13,7 @@ import {
   type MemberId,
   type Requirement,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import * as store from "../db/store.ts";
 import { seesTarget } from "./state.ts";
 

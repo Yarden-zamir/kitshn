@@ -3,7 +3,7 @@ import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/
 import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
 import { planOf, planView } from "./cloudflare-plan.ts";
-import { publicName } from "./shown-members.ts";
+import { publicName, viewName } from "./shown-members.ts";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
@@ -32,7 +32,7 @@ import {
   type TimedWire,
 } from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
-import { isMapOperation, isSharing } from "./operation-references.ts";
+import { isMapOperation, isSharing, operationReference } from "./operation-references.ts";
 import {
   pressed,
   requestedAt,
@@ -69,7 +69,6 @@ import {
 import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
 import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
-import { refusalSentence } from "@kitshn/core";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
 import {
@@ -93,6 +92,14 @@ import {
   EVERYONE_MEMBER_ID,
   type KeyRef,
   KITSHN_ROOM_ID,
+  screenTiles,
+  startScreen,
+  SCREEN_PAGE_PARAM,
+  decodeTiles,
+  patchSeen,
+  targetKey,
+  patchTiles,
+  type ViewTilesPatch,
   ASK_DURATIONS,
   INTENT_HEADER,
   INTENT_MAX_CHARS,
@@ -123,6 +130,10 @@ import {
   type Outcome,
   type Requirement,
   REPEAT_HEADER,
+  VIEW_HEADER,
+  PAGE_HEADER,
+  YES_HEADER,
+  refusalSentence,
   CLIENT_HEADER,
   MEMBER_HEADER,
   REQUEST_HEADER,
@@ -309,10 +320,10 @@ import {
   visibleConnection,
   canCheckRoute,
   type CardWaits,
-  evaluateRule,
   type MachineConnection,
   type AddressWait,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { openJobs, updateWait } from "./waits.ts";
 import { caPublicLine, machineCa, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
@@ -514,7 +525,13 @@ import { askingApp } from "../oauth/asking.ts";
 import { AppAddresses } from "../oauth/addresses.ts";
 import type { mcpInventory } from "../reconcile/mcp-inventory.ts";
 import { NOT_FOR_APPS } from "../reconcile/mcp-oauth.ts";
-import { AppConnections, appsOn, nextConnectionEnd, sweepConnections } from "../oauth/connections.ts";
+import {
+  AppConnections,
+  appsOn,
+  nextConnectionEnd,
+  sweepConnections,
+  loginsOfPerson,
+} from "../oauth/connections.ts";
 import type { TokenAnswer } from "../oauth/connections.ts";
 import type { AppReply, AppsKernel, AppsState } from "../oauth/http.ts";
 import { readAuthorization } from "../oauth/authorization.ts";
@@ -567,6 +584,8 @@ import {
   retainedSiteHosts,
   requestsPassive,
   runOp,
+  askAtPage,
+  refused,
   toOpError,
   type AnyOpResult,
   type AskHint,
@@ -644,6 +663,7 @@ import {
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
+  PASSKEY_LAYOUT_PATH,
   PASSKEY_CLI_PATH,
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
@@ -682,7 +702,14 @@ import {
   readState,
   topRoomGrants,
   seenMembers,
+  seenTargets,
+  seesTarget,
 } from "./state.ts";
+import { ARRANGE, arranges, movesTiles } from "./screens.ts";
+import { checkView, viewReadRefusal } from "./through-view.ts";
+import { quietWays } from "./quiet-ways.ts";
+import { SCREEN_TAG, ScreenPages } from "./screen-pages.ts";
+import { screenPlugin } from "../plugins/screen.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
@@ -768,6 +795,22 @@ function askHint(request: Request): AskHint | string {
   return { intent, requestedDuration, labels: null, noAsk: noAsk === "1", ...(repeats ? { repeats } : {}) };
 }
 
+/**
+ * The page of kitshn that sent this call, whatever login opened it. Only a login that reads the map opens one, and a program
+ * has no page, so there a share that asks the person at the page gives nothing.
+ */
+function callPage(request: Request, graph: Graph, memberId: MemberId): Pick<Caller, "page"> {
+  const [id, sent, yes] = [PAGE_HEADER, REQUEST_HEADER, YES_HEADER].map((name) => request.headers.get(name));
+  if (!uuid(id) || !sent || !request.headers.has("origin") || !canReadState(graph, memberId)) return {};
+  return { page: { id, yes: yes ?? null, request: sent } };
+}
+
+/** The view through which somebody calls, as the page of kitshn names it (`access/through-view`). */
+const callView = (request: Request): Pick<Caller, "view"> => {
+  const view = request.headers.get(VIEW_HEADER);
+  return view === null ? {} : { view: view as MemberId };
+};
+
 /** For a token address that the Worker still held for open. The app tries again, and nothing ends. */
 const APPS_CLOSED: TokenAnswer = {
   status: 503,
@@ -801,6 +844,7 @@ const STATUS: Record<OpError["code"], number> = {
   invalid: 400,
   refused: 403,
   approval: 403,
+  confirm: 409,
   passkey: 403,
   k105: 409,
   paused: 423,
@@ -1117,9 +1161,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     try {
       const tabs = this.ctx.getWebSockets(TAB_TAG);
-      const members = new Set(
-        tabs.flatMap((socket) => this.ctx.getTags(socket).filter((tag) => tag !== TAB_TAG)),
-      ) as Set<MemberId>;
+      const members = new Set(tabs.flatMap((socket) => this.personOfTab(socket) ?? [])) as Set<MemberId>;
       const graph = members.size === 0 ? null : loadGraph(sql);
       const to = [...members].filter((member) => {
         const audiences = graph === null ? [] : audiencesFor(sql, graph, member);
@@ -1327,6 +1369,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
   private readonly clipboard = new ClipboardStore();
+  /** The pages that show a Screen, for a call from outside. It asks them when it comes. */
+  private readonly screenPages = new ScreenPages(this.ctx, (socket) => this.personOfTab(socket));
+  private readonly personOfTab = (socket: WebSocket) =>
+    this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG && tag !== SCREEN_TAG) as MemberId | undefined;
   /** Site button claims this isolate still runs (`SiteAction`). A restart drops them, so their `checking` reads unknown. */
   private readonly siteActions = new Set<string>();
   /** Events, subscriptions and deliveries (pubsub.ts), with the subscriptions cached in RAM. */
@@ -2205,7 +2251,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     readonly cause: store.JobCause | null;
   }): void {
     const sql = this.ctx.storage.sql;
-    store.putMeta(sql, store.STORES_REVISION_KEY, crypto.randomUUID());
+    store.valueWritten(sql, change.storeId);
     this.publish([
       {
         event: { type: "card.alerts", cardId: change.storeId },
@@ -3860,6 +3906,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const why = requestEnds(sessions.sql, loadGraph(sessions.sql), request);
       if (why !== null) throw end(why);
       const until = restartOf(sessions.sql, request)?.until ?? 0;
+      const view = operationReference(sessions.sql, request)?.view;
       const as: Caller = {
         ...caller,
         passkey: false,
@@ -3868,6 +3915,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // Each check before the start takes time, and the hour can end meanwhile.
         current: () => Date.now() < until && proven(),
         onlyOn: request,
+        ...(view ? { view } : {}),
         ...(session ? { login: sessions.starter(session.id) } : {}),
       };
       // It finds the one open request of exactly this caller and call. If something changed, it ends that one and asks anew.
@@ -4246,6 +4294,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       principalOf: (memberId) => principalOf(loadGraph(sql), memberId).id,
       nameOf: this.publicName,
     });
+    const screen = screenPlugin({
+      graph: () => loadGraph(sql),
+      pages: this.screenPages,
+      personOf: (caller) => loginsOfPerson(sql, loadGraph(sql), caller),
+      nameOf: this.publicName,
+      seesTarget: (viewer, target) => seesTarget(loadGraph(sql), viewer, target, Date.now()),
+      seesMember: (viewer, memberId) => {
+        const graph = loadGraph(sql);
+        return (
+          graph.members.has(memberId) &&
+          (viewer === memberId || seenMembers(sql, viewer, Date.now()).has(memberId))
+        );
+      },
+      quiet: (person, caller, need) =>
+        quietWays(loadGraph(sql), { memberId: person, view: caller }, [need], Date.now()),
+    });
     const actions = actionsPlugin({
       sql,
       userOf: (placeId) => this.bridge()?.osUser(placeId) ?? null,
@@ -4284,6 +4348,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       device,
       endpoint,
       clipboard,
+      screen,
       actions,
       this.copies.plugin(() => reviewReturn(this.reviewSource())),
       this.infrastructure.domains(),
@@ -6669,6 +6734,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         "x-kitshn-request-parent",
         INTENT_HEADER,
         ASK_DURATION_HEADER,
+        VIEW_HEADER,
       ].some((h) => request.headers.has(h))
         ? await readText(request)
         : undefined;
@@ -6726,7 +6792,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const joinToken = isJoinTokenPath(path);
     const takeover = takeoverHost(path);
     const opCall =
-      path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
+      path.startsWith("/op/") &&
+      path !== PASSKEY_CLI_PATH &&
+      path !== PASSKEY_LAYOUT_PATH &&
+      !isSignOutPath(path) &&
+      takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || joinToken);
     const bytes =
@@ -6834,6 +6904,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
+    // Only these ways look at the view that a call names. Any other one would answer as if no view had asked. On the way of
+    // combined approvals, what `runOperation` runs looks at it, and the reads that it answers itself do not.
+    const answersItself = [READ_MAP, "state.access"].includes(opName) || isSharing(opName);
+    const placesTiles = path === LAYOUT_PATH || path === PASSKEY_LAYOUT_PATH;
+    const ofView =
+      (postOp && !(identityDispatch && answersItself) && !automated && !machineEvent) ||
+      placesTiles ||
+      siteRoute(path) !== null;
+    if (request.headers.has(VIEW_HEADER) && !ofView)
+      return error(403, "refused", refusalSentence({ reason: "view-cannot-ask" }));
     // An open tab still sends the identity marker of its page.
     if (mapRead && !mapRuntime) return error(403, "refused", "Combined approvals are off. Reload the page.");
     const keepIdentity =
@@ -6911,6 +6991,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           passkey: false,
           plugin: null,
           ask: hint,
+          ...callView(request),
+          ...callPage(request, loadGraph(sql), member as MemberId),
         };
         const outcome = await runtime.bindings.dispatch(
           runtime.sessions,
@@ -7054,6 +7136,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(resolved.machineClient === undefined ? {} : { machineClient: resolved.machineClient }),
       passkey: forwardedCaller.passkey,
       ...(request.headers.has("origin") ? { from: "browser" as const } : {}),
+      ...callPage(request, graph, memberId),
+
+      ...callView(request),
       ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
       ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,
@@ -7131,7 +7216,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The device path takes a service token only.");
       return Response.json({ machines: this.deviceMachines(memberId) });
     }
-    if (path.startsWith("/op/")) {
+    if (path.startsWith("/op/") && !placesTiles) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
       // The body of a retired upload is no JSON, and nobody reads it.
       const retired = retiredOp(opName);
@@ -7218,12 +7303,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
         return error(426, "invalid", "Expected a WebSocket.");
       const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-      this.ctx.acceptWebSocket(server, [TAB_TAG, memberId]);
+      const shows = url.searchParams.has(SCREEN_PAGE_PARAM);
+      this.ctx.acceptWebSocket(server, [TAB_TAG, memberId, ...(shows ? [SCREEN_TAG] : [])]);
       const release = this.deployment()?.version;
       if (release) server.serializeAttachment({ release } satisfies TabAttachment);
       return new Response(null, { status: 101, webSocket: client });
     }
-    if (path === STATE_PATH || path === LAYOUT_PATH || checkIds) {
+    if (path === STATE_PATH || placesTiles || checkIds) {
       if (!canReadState(graph, memberId))
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (checkIds) return this.storeChecks(sql, graph, memberId, now, checkIds);
@@ -7232,14 +7318,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return this.mapResponse(sql, graph, memberId, now);
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
-      // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
-      if (!holdsTopRoom(graph, memberId, "layout.set" satisfies RouteOpName, now))
-        return error(
-          403,
-          "refused",
-          `Only a member with control on the Room ${KITSHN_ROOM_ID} arranges the shared map.`,
-        );
-      return this.putLayout(request);
+      return this.putLayout(request, graph, caller, now);
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
@@ -7344,7 +7423,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const site = siteRoute(path);
     if (site !== null) tag.card = site.cardId;
-    if (site !== null) return this.site(request, graph, memberId, site, now);
+    if (site !== null) return this.site(request, graph, caller, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
         checkSiteFiles: this.checkSiteFiles,
@@ -7678,10 +7757,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async site(
     request: Request,
     graph: Graph,
-    viewer: MemberId,
+    caller: Caller,
     route: SiteRoute,
     now: number,
   ): Promise<Response> {
+    const viewer = caller.memberId;
     if (request.method !== "GET") return error(405, "invalid", "Read site metadata with GET.");
     const card = graph.cards.get(route.cardId as CardId);
     const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
@@ -7689,6 +7769,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mine = audience?.grants.filter((grant) => callerLeaves(graph, viewer).has(grant.leafId)) ?? [];
     if (card === undefined || audience === null || !(admin || everyoneViews(audience) || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);
+    const unread = viewReadRefusal(graph, caller, card.id, now);
+    if (unread) return error(403, unread.code, unread.message);
     if (route.what === "icon") {
       const version = new URL(request.url).searchParams.get("v");
       const image =
@@ -7826,17 +7908,62 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** `ui_layout` only: it never changes access, so it makes no Cloudflare call and no History entry. */
-  private async putLayout(request: Request): Promise<Response> {
+  private async putLayout(request: Request, graph: Graph, caller: Caller, now: number): Promise<Response> {
+    const { sql } = this.ctx.storage;
     const body = await readJson(request);
     const write = Option.flatMap(body, Schema.decodeUnknownOption(LayoutWrite));
-    if (Option.isNone(write)) return error(400, "invalid", "Send { scope, body } as JSON.");
-    const { scope } = write.value;
-    // It came from `request.json()`, so it is JSON.
-    const layout = write.value.body as store.Json;
-    if (JSON.stringify(layout).length > LAYOUT_MAX_CHARS)
+    if (Option.isNone(write)) return error(400, "invalid", "Send { screen, tiles } as JSON.");
+    const { memberId, view } = caller;
+    const screen = write.value.screen as CardId;
+    const tiles = write.value.tiles as ViewTilesPatch;
+    const card = graph.cards.get(screen);
+    const scope = card && screenTiles(card);
+    // The same answer for a card that is no Screen, so it tells nobody what is there.
+    if (!scope || !arranges(graph, memberId, screen, now))
+      return error(
+        403,
+        "refused",
+        `Only a Member with control on the Screen places its tiles for everybody.`,
+      );
+    const place = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
+    const seenBy = (id: MemberId) => {
+      const { rooms, cards } = seenTargets(sql, id, now);
+      return new Set([...rooms.map((each) => `room:${each.id}`), ...cards.map((each) => `card:${each.id}`)]);
+    };
+    // Whoever sees a part of the map changes only the places of that part, and so does a view.
+    const seen = [memberId, ...(view ? [view] : [])].map(seenBy);
+    if (!patchSeen(tiles, (target) => seen.every((keys) => keys.has(targetKey(target)))))
+      return error(403, "refused", "One of these is not here any more, so nothing moved. Try again.");
+    try {
+      const asks = checkView(graph, caller, { requirements: [place] }, now);
+      // No request can ask somebody else for this.
+      if (asks !== null && asks.pending.length > 0)
+        throw refused({
+          reason: "view-asks-on-page",
+          view: viewName(graph, view!, memberId),
+          for: "approval",
+        });
+      if (asks !== null) askAtPage(graph, caller, movesTiles(graph, card, tiles, place), now);
+    } catch (cause) {
+      if (!(cause instanceof OpFailure)) throw cause;
+      return Response.json({ ok: false, error: toOpError(cause) }, { status: STATUS[cause.code] });
+    }
+    const before = store.getLayout(sql, scope);
+    const layout = patchTiles(decodeTiles(before), tiles) as unknown as store.Json;
+    const text = JSON.stringify(layout);
+    if (text.length > LAYOUT_MAX_CHARS)
       return error(400, "invalid", `A layout holds at most ${LAYOUT_MAX_CHARS} characters.`);
-    store.putLayout(this.ctx.storage.sql, scope, layout);
-    this.publish([{ event: { type: "layout.changed", scope }, to: "all" }]);
+    // The same places again, such as from a second window, write nothing and wake nobody.
+    if (text === JSON.stringify(before)) return Response.json({ ok: true, data: { scope } });
+    if (before === null)
+      store.dropLayouts(
+        sql,
+        [...graph.cards.values()].flatMap((each) => screenTiles(each) ?? []),
+      );
+    store.putLayout(sql, scope, layout);
+    // Whoever does not see a Screen hears nothing of it, except of the one that everybody starts with.
+    const to = startScreen(graph.cards.values())?.id === screen ? "all" : { card: screen };
+    this.publish([{ event: { type: "layout.changed", scope }, to }]);
     return Response.json({ ok: true, data: { scope } });
   }
 
@@ -8169,8 +8296,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private broadcast(broadcasts: readonly Broadcast[]) {
     const audience = liveAudience(this.ctx.storage.sql);
-    const viewerOf = (socket: WebSocket) =>
-      this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as MemberId | undefined;
+    const viewerOf = this.personOfTab;
     for (const { event, to } of broadcasts) {
       const now = Date.now();
       const sockets =
@@ -9185,8 +9311,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private async socketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
-    // Tabs only listen; the auto response answers their pings.
-    if (!this.isDaemon(socket)) return;
+    // A tab only says what kitshn asked it for a call from outside; the auto response answers its pings.
+    if (!this.isDaemon(socket)) return this.screenPages.heard(socket, data);
     try {
       const bridge = this.bridge();
       if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");

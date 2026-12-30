@@ -1,22 +1,25 @@
-import { usePlacementWarning, placementWarning, Placements } from "./placement.ts";
 import { useNoFile, useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
 import { cardLook, isMachineCard, ownWorkloadIngress } from "@kitshn/core/client";
-import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
-import {
-  memo,
-  useContext,
-  type CSSProperties,
-  type PointerEvent,
-  type ReactElement,
-  type ReactNode,
-} from "react";
-import { useUiPrefs } from "../lib/prefs.ts";
+import type {
+  Card,
+  CardAlerts,
+  CardHealth,
+  CardId,
+  Level,
+  Room,
+  RoomId,
+  ViewMove,
+} from "@kitshn/core/client";
+import { memo, type CSSProperties, type PointerEvent, type ReactElement, type ReactNode } from "react";
+import { useTilePrefs } from "../lib/prefs.ts";
 import { cx } from "../primitives/cx.ts";
 import { DOT_TEXT, Dot } from "../primitives/Dot.tsx";
+import { LEVEL_DOT, useCardLevel } from "./card-level.ts";
 import { CardMark, SiteCardMark } from "./CardMark.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import type { MenuAnchor } from "../primitives/Menu.tsx";
+import { MoveSticker } from "../primitives/MoveSticker.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { activityLabel, activityTone, type Activity } from "./activity.ts";
@@ -34,21 +37,16 @@ import {
 import { configDriftOf, driftText } from "./deployments.ts";
 import { endpointLine } from "../viewers/endpoint.ts";
 import { cardFace, lookName, lookOf, type CardFace } from "./face.ts";
-import { HEALTH_BADGES, alertBadge, effectiveStatus, healthText } from "./health.ts";
+import { HEALTH_BADGES, alertBadge, healthText } from "./health.ts";
 import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import { markText, markWords, type PendingMark } from "./pending-actions.ts";
-import type { FlightMove, PendingMove } from "./pending-moves.ts";
-import { useOpenProblem, useProblem } from "../views/Problems.tsx";
+import type { FlightMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
 /** The machine card kind: its wide tile renders as a dark rack. */
 const MACHINE_KIND = "place";
-// Stored plugin status cannot prove current Session connectivity.
-const tileStatus = (card: Card, face: CardFace, health?: CardHealth) =>
-  isMachineCard(card) ? "unknown" : effectiveStatus(face.status, health);
-
 /** A press on the corner knob of a tile in the grid of `roomId`. */
 type ResizeStart = (roomId: RoomId, rect: GridRect, event: PointerEvent<HTMLElement>) => void;
 
@@ -73,9 +71,11 @@ interface TileProps {
    * A move of this card or Folder waits for an approval, or for the Worker (a move of this tab under way): it shows
    * dimmed where it still is, with a sticker.
    */
-  readonly pendingMove?: PendingMove | FlightMove | undefined;
+  readonly pendingMove?: ViewMove | FlightMove | undefined;
   /** A click on the pending sticker: opens the dialog of the move. */
   readonly onOpenMove?: OpenMove | undefined;
+  /** Opens what to do about a problem of the card. */
+  readonly onProblem?: ((cardId: CardId) => void) | undefined;
   /** A change of this tab to this card or Folder waits for the Worker (a delete, a rename, an access change). */
   readonly pendingMark?: PendingMark | undefined;
 }
@@ -120,7 +120,7 @@ export const wirePill = (
   );
 
 /** `Pending move to Home lab (asks dana)`: the tooltip and the accessible name of the pending sticker. */
-export const pendingText = (move: PendingMove | FlightMove): string =>
+export const pendingText = (move: ViewMove | FlightMove): string =>
   "flight" in move
     ? `Moving to ${move.to.name}${move.flight.passkey ? " (waits for your passkey)" : ""}`
     : `Pending move to ${move.to.name} (${move.mine ? `asks ${move.ask.approver}` : `from ${move.ask.caller.name}`})`;
@@ -131,7 +131,7 @@ export const pendingText = (move: PendingMove | FlightMove): string =>
  * the same dialog, and the tile name says that a move waits.
  */
 const pendingSticker = (
-  move: PendingMove | FlightMove | undefined,
+  move: ViewMove | FlightMove | undefined,
   onOpen: OpenMove | undefined,
   tips: boolean,
 ) =>
@@ -139,12 +139,11 @@ const pendingSticker = (
   tip(
     tips,
     pendingText(move),
-    <span
-      className={cx(
-        "pending-sticker",
-        ("flight" in move || move.mine) && "mine",
-        "flight" in move && "flight",
-      )}
+    <MoveSticker
+      to={move.to.name}
+      mine={"flight" in move || move.mine}
+      passkey={"flight" in move && move.flight.passkey}
+      className={cx("flight" in move && "flight")}
       data-pending-ask={"ask" in move ? move.ask.id : undefined}
       aria-hidden="true"
       onPointerDown={(event) => event.stopPropagation()}
@@ -152,16 +151,10 @@ const pendingSticker = (
         event.stopPropagation();
         if ("ask" in move) onOpen?.(move.ask.id);
       }}
-    >
-      {"flight" in move && move.flight.passkey ? "🔑" : "⏳"}
-      <span className="pending-to">
-        {" "}
-        → <span className="clip">{move.to.name}</span>
-      </span>
-    </span>,
+    />,
   );
 
-type OpenMove = (askId: PendingMove["ask"]["id"]) => void;
+type OpenMove = (askId: ViewMove["ask"]["id"]) => void;
 
 /** The `⏳ Deleting…` sticker of a change under way, in the marks of its tile. A source card of a flow has none. */
 export const markSticker = (mark: PendingMark | undefined, tips: boolean) =>
@@ -242,25 +235,27 @@ const lensMarks = (lens: TileLens | undefined, tips: boolean, compact: boolean) 
  * The "!" of a card with a problem, in place of the badges that only name it. As the pending sticker, it is no focus
  * stop: Enter opens the card, whose panel has the same "!" as a button.
  */
-function TileProblem({ cardId }: { readonly cardId: CardId }) {
-  const problem = useProblem(cardId);
-  const open = useOpenProblem();
-  return (
-    problem && (
-      <span
-        className={cx("health-badge tile-problem", problem.tone)}
-        aria-hidden="true"
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation();
-          open({ cardId });
-        }}
-      >
-        !
-      </span>
-    )
-  );
-}
+const TileProblem = ({
+  cardId,
+  urgent,
+  onOpen,
+}: {
+  readonly cardId: CardId;
+  readonly urgent: boolean;
+  readonly onOpen: ((cardId: CardId) => void) | undefined;
+}) => (
+  <span
+    className={cx("health-badge tile-problem", urgent ? "coral" : "warning")}
+    aria-hidden="true"
+    onPointerDown={(event) => event.stopPropagation()}
+    onClick={(event) => {
+      event.stopPropagation();
+      onOpen?.(cardId);
+    }}
+  >
+    !
+  </span>
+);
 
 /** The mini browser chrome of a wide card: three dots and its address, like a launcher widget. */
 const chromeBar = (host: string) => (
@@ -347,6 +342,8 @@ export interface TileFaceProps {
   readonly alerts?: CardAlerts | undefined;
   /** The drag ghost: it shows no "!". */
   readonly plain?: boolean;
+  /** Opens what to do about a problem of the card. */
+  readonly onProblem?: ((cardId: CardId) => void) | undefined;
   /** A lens mark is in `marks`: a 1×1 tile then leaves the health to its status LED, so its badge row stays short. */
   readonly lensMarked?: boolean;
 }
@@ -383,7 +380,7 @@ export function TileFace(props: TileFaceProps) {
   const face = givenFace ?? cardFace(card);
   const kind = lookName(lookOf(card));
   const name = (
-    <span className={cx("tile-name", w > 1 && "clip")} data-rename-card={card.id}>
+    <span className={cx("tile-name", w > 1 && "clip")} data-rename-card={card.id} dir="auto">
       {words(face.title)}
     </span>
   );
@@ -397,21 +394,18 @@ export function TileFace(props: TileFaceProps) {
   );
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
   const noFile = useNoFile(card);
-  const warning = usePlacementWarning(card) ?? noFile;
-  const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
-  const status = tip(
-    tips,
-    warning ?? detail?.label ?? DOT_TEXT[dot],
-    <Dot state={dot} label={warning ?? detail?.label ?? `${face.title} is ${dot}`} />,
-  );
+  const status = <LevelDot card={card} name={face.title} tips={tips} />;
   const kindTag = <span className="kind-tag">{detail?.label ?? lookOf(card)}</span>;
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
+  const expired = (props.alerts?.expired ?? 0) > 0 || (props.alerts?.failing ?? 0) > 0;
   // The "!" says it all, so it takes the place of each badge that names one problem. The drag ghost has no "!".
-  const problem = useProblem(card.id) !== undefined && props.plain !== true;
-  const mark = problem && <TileProblem cardId={card.id} />;
-  const coralAlert = props.alerts !== undefined && alertBadge(props.alerts).tone === "coral";
+  const { level, advice } = useCardLevel(card.id);
+  const problem = advice !== null && props.plain !== true;
+  const mark = problem && (
+    <TileProblem cardId={card.id} urgent={level === "problem"} onOpen={props.onProblem} />
+  );
   // A 2×1 tile also shows a job tag in its row, so the badges stay short there.
   const alertsTag = !problem && alertsBadge(props.alerts, tips, w <= 2);
   const drifts = !problem && configDriftOf(card) !== null;
@@ -432,10 +426,10 @@ export function TileFace(props: TileFaceProps) {
       {(w > 1 || !props.lensMarked) && (
         <>
           {mark}
-          {coralAlert && alertsTag}
+          {expired && alertsTag}
           {noFileTag}
           {!problem && healthBadge(props.health, tips, w <= 2)}
-          {!coralAlert && alertsTag}
+          {!expired && alertsTag}
         </>
       )}
       {!props.lensMarked && marks}
@@ -539,24 +533,6 @@ export function TileFace(props: TileFaceProps) {
   );
 }
 
-/** The most severe tag of a tile, which its LED shows once the map is too small for tags (rooms.css). */
-function severityOf({
-  card,
-  health,
-  alerts,
-  activity,
-  envBlocked,
-}: RoomCardProps): "coral" | "warning" | null {
-  const tones = [
-    health && HEALTH_BADGES[health.state]?.tone,
-    alerts && alertBadge(alerts).tone,
-    activity && activityTone(activity),
-    envBlocked && "coral",
-    configDriftOf(card) !== null && "warning",
-  ];
-  return tones.includes("coral") ? "coral" : tones.includes("warning") ? "warning" : null;
-}
-
 export interface RoomCardProps extends TileProps {
   readonly card: Card;
   readonly roomId: RoomId;
@@ -588,8 +564,6 @@ export interface RoomCardProps extends TileProps {
   readonly health?: CardHealth | undefined;
   /** The alerts of the keys and checks of the card (`cardAlerts` of the snapshot); undefined when it has none. */
   readonly alerts?: CardAlerts | undefined;
-  /** The env of this app stops its next deploy (the env tag of LensOverlay.tsx). */
-  readonly envBlocked?: boolean;
 }
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
@@ -601,7 +575,7 @@ function useTileSite(
   siteMeta: SiteMetaStore,
   liveZoom: boolean,
 ): TileSite {
-  const prefs = useUiPrefs();
+  const prefs = useTilePrefs();
   const meta = readyMeta(useSiteMeta(siteMeta, cardId, address).state);
   return {
     look: tileLook(address, span, display, prefs, meta, liveZoom),
@@ -667,14 +641,15 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
     liveZoom,
   );
   /** Settings → "Show card part tooltips". */
-  const tips = useUiPrefs().tooltips;
+  const tips = useTilePrefs().tooltips;
   const style = place(rect, props.pushedTo);
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
-  const noFile = useNoFile(card);
-  const warning = usePlacementWarning(card) ?? noFile;
-  const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
-  const problem = useProblem(card.id);
-  const severity = severityOf(props) ?? (noFile === null ? null : "warning");
+  const { level, words: wrong } = useCardLevel(card.id);
+  const dot = LEVEL_DOT[level];
+  const alerts = props.alerts ? alertBadge(props.alerts).text.replace(/\.$/, "") : null;
+  // The badge can say what is wrong and more, and then its words are enough.
+  const covered =
+    wrong !== null && alerts !== null && wrong.split(", ").every((part) => alerts.includes(part));
   return (
     <>
       <div
@@ -683,10 +658,9 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
         aria-label={[
           face.title,
           cardLook(card),
-          warning ?? detail?.label ?? dot,
+          ...(covered ? [] : [wrong ?? detail?.label ?? dot].filter((text) => text !== null)),
           ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
-          ...(props.alerts ? [alertBadge(props.alerts).text] : []),
-          ...(problem && !props.health && !props.alerts ? [problem.text] : []),
+          ...(alerts === null ? [] : [alerts]),
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
           ...(lanOnly ? ["LAN only"] : []),
@@ -704,7 +678,6 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           cardLook(card) === MACHINE_KIND && "machine",
           props.lit ? "lit" : "muted",
           (dot === "offline" || dot === "stopped") && "down",
-          severity !== null && `sev-${severity}`,
           props.selected && "selected",
           props.dim && "dim",
           props.lens?.tone === "dim-soft" && "lens-soft",
@@ -741,6 +714,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           site={site}
           health={props.health}
           alerts={props.alerts}
+          onProblem={props.onProblem}
           lensMarked={hasLensMarks(props.lens)}
           marks={
             <>
@@ -816,9 +790,14 @@ export interface FolderFaceProps {
   readonly onCardDown?: (card: Card, event: PointerEvent<HTMLElement>) => void;
 }
 
-function FolderMachineDot({ id }: { id: CardId }) {
-  const badge = useMachineBadge(id);
-  return <Dot state={badge?.dot ?? "unknown"} />;
+/** The LED of a card with the words of Health for it. A card that nothing watches has none. */
+function LevelDot({ card, name, tips }: { card: Card; name: string; tips: boolean }) {
+  const { level, words } = useCardLevel(card.id);
+  const badge = useMachineBadge(isMachineCard(card) ? card.id : null);
+  const dot = LEVEL_DOT[level];
+  if (dot === null) return null;
+  const said = words ?? badge?.label;
+  return tip(tips, said ?? DOT_TEXT[dot], <Dot state={dot} label={said ?? `${name} is ${dot}`} />);
 }
 
 /**
@@ -827,7 +806,6 @@ function FolderMachineDot({ id }: { id: CardId }) {
  * the rest and opens the Folder like the tile does. The drag ghost shows the same face.
  */
 export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onCardDown }: FolderFaceProps) {
-  const placements = useContext(Placements);
   const count = <span className="folder-count">{cards.length}</span>;
   if (w === 1 && h === 1)
     return (
@@ -835,7 +813,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
         <span className="tile-badges start">{marks}</span>
         <span className="tile-badges">{count}</span>
         {folderMini(cards, siteMeta)}
-        <span className="tile-name" data-rename-room={room.id}>
+        <span className="tile-name" data-rename-room={room.id} dir="auto">
           {words(room.name)}
         </span>
       </>
@@ -868,12 +846,8 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
               <span className="tile-icon">
                 <SiteCardMark card={card} siteMeta={siteMeta} />
               </span>
-              {isMachineCard(card) ? (
-                <FolderMachineDot id={card.id} />
-              ) : (
-                <Dot state={placementWarning(card, placements) ? "unknown" : tileStatus(card, face)} />
-              )}
-              <span className="folder-slot-name clip" data-rename-card={card.id}>
+              <LevelDot card={card} name={face.title} tips={false} />
+              <span className="folder-slot-name clip" data-rename-card={card.id} dir="auto">
                 {words(face.title)}
               </span>
             </span>
@@ -889,7 +863,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
       </span>
       <span className="tile-titlebar">
         <Icon name="folder" />
-        <span className="tile-name clip" data-rename-room={room.id}>
+        <span className="tile-name clip" data-rename-room={room.id} dir="auto">
           {words(room.name)}
         </span>
         {marks}
@@ -923,7 +897,7 @@ export interface FolderTileProps extends TileProps {
 /** A Folder (a child Room) in its parent's grid: a preview of its cards, a count and its direct-Wire pill. */
 export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
   const { item, room, cards, roomId, rect, onPointerDown, onResizeStart, onOpen } = props;
-  const tips = useUiPrefs().tooltips;
+  const tips = useTilePrefs().tooltips;
   return (
     <div
       role="button"

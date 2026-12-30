@@ -11,17 +11,27 @@ import {
   type ChangeId,
   type Graph,
   type OpInput,
+  type NextStep,
   type OpName,
   type OpResult,
   type PlaceLive,
   type RoomId,
   isRecord,
+  type MemberId,
+  type Room,
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
-import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
+import { KernelReadError } from "../lib/kernel.ts";
 import { machineConnected } from "../lib/machine-back.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
-import { isPasskeyRefusal, OpTransportError, PlanLimitError } from "../lib/op.ts";
+import {
+  isPasskeyRefusal,
+  OpTransportError,
+  PlanLimitError,
+  type PluginOpName,
+  type PluginOpResult,
+} from "../lib/op.ts";
+import { SAID_NO } from "../lib/page-questions.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
@@ -136,6 +146,8 @@ export interface BatchOptions {
   readonly quiet?: boolean;
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
+  /** The view through which somebody does this (`CallOpOptions.view`). */
+  readonly view?: MemberId | undefined;
   /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
   readonly passkey?: boolean | undefined;
   /**
@@ -167,7 +179,7 @@ export interface BatchOptions {
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
-  { intent, passkey = false, click, sharing }: BatchOptions,
+  { intent, passkey = false, click, sharing, view }: BatchOptions,
   login: Promise<void> | null,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
@@ -187,6 +199,7 @@ async function sendCalls(
       ...(click === false && { interactive: false }),
       ...(passkey && { passkey: true }),
       ...(intent && { intent }),
+      ...(view !== undefined && { view }),
     };
     const response =
       Object.keys(options).length === 0
@@ -243,6 +256,23 @@ export interface UndoNotice {
   readonly undo: readonly ChangeId[];
 }
 
+/** A view may not do what it was asked. The message leads whoever may change that to the shares of the view. */
+export interface ViewNotice {
+  readonly message: string;
+  readonly view: MemberId;
+  /** The words of its button. */
+  readonly change: string;
+}
+
+/** A refusal that says what has to happen first. The message has the button for it, whoever sent the call. */
+export interface StepNotice {
+  readonly needs: NextStep;
+}
+const noticeOf = (result: PluginOpResult): string | StepNotice | null =>
+  !result.ok && "error" in result && result.error.needs
+    ? { needs: result.error.needs }
+    : resultNotice(result);
+
 /** `message` with the Undo of all that `results` changed. */
 export const undoable = (message: string, results: readonly OpResult<OpName>[]): UndoNotice => ({
   message,
@@ -269,7 +299,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
-  const [notice, rawSetNotice] = useState<string | UploadNotice | UndoNotice | null>(null);
+  const [notice, rawSetNotice] = useState<
+    string | UploadNotice | UndoNotice | StepNotice | ViewNotice | null
+  >(null);
   const [live, rawSetLive] = useState<LiveStatus>("connecting");
   /**
    * Whether the hook is still mounted. A batch (`runBatch`), a load (`refresh`) or a socket event (`handle`) that
@@ -287,8 +319,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const setUndo: typeof rawSetUndo = (value) => {
     if (mounted.current) rawSetUndo(value);
   };
+  /** Whoever said no knows it. So nothing shows, and what stood there before goes too. */
   const setNotice: typeof rawSetNotice = (value) => {
-    if (mounted.current) rawSetNotice(value);
+    if (mounted.current) rawSetNotice(typeof value === "string" && value.includes(SAID_NO) ? null : value);
   };
   const setLive: typeof rawSetLive = (value) => {
     if (mounted.current) rawSetLive(value);
@@ -631,8 +664,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
               lastResult && "identityRequest" in lastResult && mapRequestWatcher() !== undefined;
             if (reloaded.failure !== null || !followed)
               setNotice(
-                reloaded.failure ??
-                  (options.quiet || lastResult === undefined ? null : resultNotice(lastResult)),
+                reloaded.failure ?? (options.quiet || lastResult === undefined ? null : noticeOf(lastResult)),
               );
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
@@ -719,7 +751,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       event.type === "graph.changed" ||
       event.type === "recipe.changed" ||
       event.type === "card.alerts" ||
-      (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
+      event.type === "layout.changed"
     ) {
       reread.current?.run();
     }
@@ -779,8 +811,23 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     return result;
   };
   /** `runCall` with the output typed by op name. */
-  const run = <K extends OpName>(name: K, input: OpInput<K>) =>
-    runCall({ name, input } as Call) as Promise<OpResult<K>>;
+  const run = <K extends OpName>(name: K, input: OpInput<K>, options?: BatchOptions) =>
+    runCall({ name, input } as Call, options) as Promise<OpResult<K>>;
+
+  /**
+   * Any operation of kitshn, for a view. The map follows by its events, so nothing shows before the answer. `pressed`:
+   * somebody just did something. Without that, kitshn asks nobody for it, and the view alone hears why it did not run.
+   */
+  const operate = async (name: PluginOpName, input: unknown, view: MemberId, pressed: boolean) => {
+    const sent = source.operate?.(name, input, null, { view, interactive: pressed });
+    const result = await holdWhile(
+      (sent ?? Promise.reject(new Error("Nothing runs it here."))).catch(unreached),
+    );
+    const followed = "identityRequest" in result && mapRequestWatcher() !== undefined;
+    if (pressed && !result.ok && !followed) setNotice(noticeOf(result));
+    if (result.ok) setUndo((stack) => undoAfter(stack, { name, input } as Call, result as OpResult<OpName>));
+    return result;
+  };
 
   const undoLast = () => {
     const changeId = undo.at(-1);
@@ -862,8 +909,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       runBatch: trackedBatch,
       // A flow inside a flow is part of it: the outer action already draws it.
       trackAction: (_steps, inner) => inner(tracked),
-      run: async <K extends OpName>(name: K, input: OpInput<K>) => {
-        const [result] = await trackedBatch([{ name, input } as Call]);
+      run: async <K extends OpName>(name: K, input: OpInput<K>, options?: BatchOptions) => {
+        const [result] = await trackedBatch([{ name, input } as Call], options);
         if (result === undefined) throw new Error(`trackAction: no result for ${name}`);
         return result as OpResult<K>;
       },
@@ -905,6 +952,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     run,
     runCall,
     runBatch,
+    operate,
     undo: undoLast,
     undoChanges,
     canUndo: undo.length > 0,
@@ -917,6 +965,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
 /** What a move sends besides its cards. `onLanded`: runs in the render that shows the landed moves. */
 export interface MoveOptions extends Omit<BatchOptions, "onCommit"> {
+  /** Folders that stay when they are empty, because the view that moves their cards may not delete them. */
+  readonly keeps?: ((folder: Room) => boolean) | undefined;
   readonly onLanded?: (() => void) | undefined;
 }
 
@@ -929,14 +979,18 @@ export type TrackAction = <T>(
 
 export interface RoomsStore {
   readonly access?: RoomsSource["access"];
-  readonly run: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
+  readonly run: <K extends OpName>(
+    name: K,
+    input: OpInput<K>,
+    options?: BatchOptions,
+  ) => Promise<OpResult<K>>;
   /**
    * The snapshot that the store draws, for a part of the card panel that reads live state (machines, card issues).
    * Optional: a test or a narrow caller may hand a store without it, and the part then shows no live state.
    */
   readonly snapshot?: RoomsSnapshot | null;
   readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
-  readonly setNotice: (notice: string | UndoNotice | null) => void;
+  readonly setNotice: (notice: string | UndoNotice | ViewNotice | null) => void;
   readonly trackAction: TrackAction;
 }
 
@@ -956,9 +1010,14 @@ export async function moveCards(
   graph: Graph,
   cards: readonly Card[],
   toRoomId: RoomId,
-  { onLanded, ...options }: MoveOptions = {},
-): Promise<{ readonly ok: boolean; readonly dismantled: readonly RoomId[] }> {
-  const folders = emptiedFolders(graph, cards, toRoomId);
+  { onLanded, keeps, ...options }: MoveOptions = {},
+): Promise<{
+  readonly ok: boolean;
+  /** The move did not happen yet: somebody has to say yes first. */
+  readonly waits?: boolean;
+  readonly dismantled: readonly RoomId[];
+}> {
+  const folders = emptiedFolders(graph, cards, toRoomId).filter((folder) => !keeps?.(folder));
   const moves = moveCalls(cards, toRoomId);
   // Limit: a refused `room.delete` also stops the deletes after it. Revisit when a move can succeed where a delete fails.
   const deletes: readonly Call[] = folders.map((folder) => ({
@@ -973,7 +1032,10 @@ export async function moveCards(
       if (movesLanded(done)) onLanded?.();
     },
   });
-  if (!movesLanded(results)) return { ok: false, dismantled: [] };
+  if (!movesLanded(results)) {
+    const last = results.at(-1);
+    return { ok: false, waits: last !== undefined && "askId" in last, dismantled: [] };
+  }
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
   const [moved] = cards.filter((card) => card.roomId !== toRoomId);

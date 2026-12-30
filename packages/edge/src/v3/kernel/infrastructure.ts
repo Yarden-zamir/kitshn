@@ -14,7 +14,6 @@ import {
   coversScope,
   decides,
   effectiveWires,
-  evaluateRule,
   isActive,
   isIncluded,
   isZoneCard,
@@ -62,6 +61,7 @@ import {
   type Installation,
 } from "./infra-provider.ts";
 import { commit } from "./op.ts";
+import { evaluateRule } from "./acting.ts";
 import { holdsTopRoom, READ_MAP } from "./top-room.ts";
 import { seesTarget } from "./state.ts";
 import { syncZoneCards } from "./zones.ts";

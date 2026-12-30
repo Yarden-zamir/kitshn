@@ -5,7 +5,15 @@ import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
 import { addressChange, configHostnames } from "./card-look.ts";
 import { Schema } from "effect";
-import { BY_CALL, BY_HISTORY, showValue, type After, type AskLine, type AskTemplate } from "./ask.ts";
+import {
+  BY_CALL,
+  BY_HISTORY,
+  showValue,
+  type After,
+  type AskLine,
+  type AskTemplate,
+  type PageQuestion,
+} from "./ask.ts";
 import {
   PLUMBING,
   TARGET,
@@ -30,6 +38,7 @@ import { rulesOf } from "./capability-rules.ts";
 import { LOOK_MS, DATA_WORDS, LOOK_OPS, looksIntoData, lookRows, lookSays, type LookOp } from "./look.ts";
 import {
   ASK_STATES,
+  AT_PAGE,
   LEVELS,
   PRIVATE_ROOM_ID,
   STANDARD_VERIFIERS,
@@ -38,7 +47,6 @@ import {
 } from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
-  WRITTEN_CAPABILITIES,
   CARD_ICON_COLORS,
   CARD_ICON_TYPES,
   CARD_ICON_SYMBOLS,
@@ -132,13 +140,15 @@ const Changed = Schema.Struct({ changeId: ChangeId });
 
 // Legacy decoders must reject conditions they cannot enforce.
 const unsupportedRequirements = Schema.optionalKey(Schema.Never);
+/** Whom a Wire asks first: a Member, or the person at the page (`access/person-at-page`). */
+const Asks = Schema.Union([Schema.Literal(AT_PAGE), MemberId]);
 const wireFields = {
   requirements: unsupportedRequirements,
   who: MemberId,
   level: Level,
   ops: Schema.NullOr(Ops),
   needsPasskey: Schema.Boolean,
-  asks: Schema.NullOr(MemberId),
+  asks: Schema.NullOr(Asks),
   endsAt: Schema.NullOr(Time),
 };
 /** null: create a new Wire. An id: replace that Wire. */
@@ -226,7 +236,7 @@ export const RunOnTargetSchema = Schema.Union([RunOnRef, RunOnRefs, Schema.Struc
 
 /** A capability key: a built-in one, or `external:<plugin>`. */
 export const CapabilityKeySchema = Schema.Union([
-  Schema.Literals(WRITTEN_CAPABILITIES),
+  Schema.Literals(BUILT_IN_CAPABILITIES),
   Schema.TemplateLiteral([EXTERNAL_PREFIX, Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))]),
 ]);
 /** The capabilities of a new card: each key with its config. The kernel checks each config against its spec. */
@@ -802,7 +812,7 @@ export const kernelOps = {
     input: Schema.Struct({ name: Name, parentRoomId: Schema.NullOr(RoomId) }),
     output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
     description: "Create a top-level Room, or a Folder inside the Room parentRoomId.",
-    ask: { text: "create the Room {name}[ in {parentRoomId}]" },
+    ask: { text: "create the {kind} {name}[ in {parentRoomId}]" },
     shows: {
       name: decides("Name"),
       parentRoomId: decides("Inside the Room", (id: string | null, _input, names) =>
@@ -1159,7 +1169,7 @@ export interface OpError {
   /**
    * `offline`: the machine that runs the target card is not connected now. `budget`: kitshn wrote its event rows of
    * today, and the same call works after midnight UTC. `approval`: the call needs one and said to ask nobody
-   * (`NO_ASK_HEADER`), so nobody was asked.
+   * (`NO_ASK_HEADER`), so nobody was asked. `confirm`: a share asks the person at the page first, so nothing ran.
    */
   readonly code:
     | "invalid"
@@ -1171,8 +1181,11 @@ export interface OpError {
     | "offline"
     | "budget"
     | "approval"
+    | "confirm"
     | "internal";
   readonly message: string;
+  /** `confirm`: what the person at the page has to confirm first. The same call then comes back with their yes. */
+  readonly question?: PageQuestion;
 }
 
 /** The answer of `/op/<name>`: the output, an Ask to wait on, or an error. */
@@ -1194,8 +1207,8 @@ export const opNames = Object.keys(kernelOps) as OpName[];
 export const routeOpNames = [
   "address.take_over",
   "change.read",
-  "layout.set",
   "machine.read",
+  "screen.arrange",
   "session.sign_out_all",
   "zone.expose",
 ] as const;
@@ -1255,6 +1268,8 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
       end: endText(share.endsAt, share.timeZone),
     };
   }
+  if (name === "room.create")
+    return { kind: (input as OpInput<"room.create">).parentRoomId === null ? "Room" : "Folder" };
   if (name === "card.look")
     return {
       look: (input as OpInput<"card.look">).ops.some(looksIntoData) ? DATA_WORDS : "look inside",

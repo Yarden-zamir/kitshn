@@ -1,15 +1,9 @@
-import {
-  builtinClient,
-  leftOnMachine,
-  readinessResult,
-  workloadDriver,
-  type Card,
-  isRecord,
-} from "@kitshn/core/client";
+import { builtinClient, leftOnMachine, readinessResult, type Card, isRecord } from "@kitshn/core/client";
 // The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
 // that remove the app but keep the card (`compose.remove`, `service.remove` and `site.remove` on its machine,
 // `cf-app.teardown` on Cloudflare).
 import type { CardId, BuiltinOutput, Graph, MemberId } from "@kitshn/core/client";
+import { appKindOf, type AppKind } from "./app-kind.ts";
 import { cardOpGate, kernelGate, type GateOptions } from "./impact.ts";
 import type { Diagnostics } from "@kitshn/edge/reads";
 import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
@@ -47,12 +41,7 @@ export interface AppOpsSource {
 export type GateCall = Pick<CallOpOptions, "passkey" | "intent">;
 export type RedeployOutput = BuiltinOutput<"deploy.redeploy">;
 
-export type AppKind = "compose" | "worker";
-/** The lifecycle controls match the running workload even on a Card with several capabilities. */
-export function appKindOf(card: Card): AppKind | null {
-  const driver = workloadDriver(card);
-  return driver === "compose" ? "compose" : driver === "cf-worker" ? "worker" : null;
-}
+export { appKindOf, type AppKind };
 
 /** What the removal of the app of a card is about: an app on its machine, or a Worker. */
 export type RemovalKind = AppKind | "service" | "site";

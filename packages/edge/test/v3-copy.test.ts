@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { createHash } from "node:crypto";
-import type { CardId } from "@kitshn/core";
+import { FIRST_TILES, screenTiles, type CardId, type MemberId, type WireId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, LEFT_TABLES, TABLE_FATES } from "../src/v3/db/moves.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3, V3_BASE_SCHEMA_VERSION } from "../src/v3/db/schema.ts";
@@ -22,7 +22,6 @@ import { block, blockedVisitors, isBlocked } from "../src/v3/kernel/visitors.ts"
 import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
 import { fillInstallation, LEAK, OLD, rights, SECRET, tablesOf } from "./installation.ts";
-import { writeLater } from "./later.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 
 /** A copy of the whole installation (kernel/copy.ts), in real SQLite Durable Objects. */
@@ -117,15 +116,29 @@ describe.each([
     });
   });
 
-  it("does not come back here with a capability that only a later version writes", async () => {
+  it("brings the view of a card back, with its Member and its shares", async () => {
     const copy = await filled(identity, ({ sql }) => {
-      writeLater(sql, "vault", "screen", {});
+      const view = { name: "Machines", needs: [] };
+      sql.exec(
+        "INSERT INTO card_capabilities(card_id,capability,config) VALUES ('site','view',?)",
+        JSON.stringify(view),
+      );
+      store.putMember(sql, {
+        id: "v",
+        kind: "leaf",
+        verifier: "view",
+        externalId: "card:site",
+        body: { name: "View: Machines" },
+      });
+      sql.exec("INSERT INTO wires(id,target_kind,target_id,who,level) VALUES ('v','card','site','v','view')");
       return copyOf(sql);
     });
     await inEmpty(async (storage) => {
-      await expect(returnInto(storage, copy)).rejects.toThrow("This copy comes from a newer kitshn.");
-      // The empty kitshn stays empty, so the copy still fits after an update.
-      expect(store.hasTable(storage.sql, "cards")).toBe(false);
+      await returnInto(storage, copy);
+      const { cards, members, wires } = loadGraph(storage.sql);
+      expect(cards.get("site" as CardId)?.capabilities.view?.config).toMatchObject({ name: "Machines" });
+      expect(members.get("v" as MemberId)).toMatchObject({ verifier: "view", externalId: "card:site" });
+      expect(wires.get("v" as WireId)).toMatchObject({ who: "v", targetId: "site" });
     });
   });
 
@@ -439,10 +452,18 @@ declare global {
     glob<T>(pattern: string, options: object): Record<string, T>;
   }
 }
+// Vite refuses the plain name of a file without an ending here, so this is a pattern.
+const [installer] = Object.values(
+  import.meta.glob<string>("../public/instal[l]", { query: "?raw", import: "default", eager: true }),
+);
 /** Every form that kitshn ever wrote, as files. */
 const stored = import.meta.glob<string>("./copies/*.txt", { query: "?raw", import: "default", eager: true });
 
 describe("a stored copy", () => {
+  it("has a form that the installer takes too, and no later one", () => {
+    expect(installer).toContain(`.form <= ${COPY_FORM}'`);
+  });
+
   it.each(Object.keys(stored))("still comes back: %s", (file) =>
     inEmpty(async (storage) => {
       const bytes = new TextEncoder().encode(stored[file]);
@@ -450,6 +471,13 @@ describe("a stored copy", () => {
       const { sql } = storage;
       expect(loadGraph(sql).cards.get("shop" as never)?.placeId).toBe("box");
       expect(store.membersOf(sql, "friends")).toEqual(["bob", "eve"]);
+      // One from before the Screen and the views gets them as an update does, once.
+      const { cards, wires } = loadGraph(sql);
+      expect([...cards.values()].map(screenTiles).filter(Boolean)).toEqual([FIRST_TILES]);
+      expect([...wires.keys()].filter((id) => id.startsWith("view:")).sort()).toEqual([
+        "view:list",
+        "view:map",
+      ]);
       const { value } = store.getValue(sql, "vault", "TOKEN")!;
       expect(await open(await storeKey(RECOVERY_KEY), "vault", "TOKEN", value)).toBe(SECRET);
       // An approval from before "may approve their own requests" allowed it. A later one says what it says.

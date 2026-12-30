@@ -63,7 +63,12 @@ function rowsOf({ sql }: Storage) {
             table !== "meta" ||
             !["graph_revision", "policy_epoch", "history_retention_due"].some((each) => each === key),
         )
-        .map((row) => JSON.stringify(Object.entries(row).map(([column, value]) => [column, plain(value)])))
+        .map((row) =>
+          JSON.stringify(Object.entries(row).map(([column, value]) => [column, plain(value)])).replace(
+            /screen-[0-9a-f]{12}/g,
+            "the first Screen",
+          ),
+        )
         .toSorted(),
     ]),
   );
@@ -307,6 +312,8 @@ function restore({ sql }: Storage, { master, rows }: Old) {
       .toArray()
       .map(({ name }) => name);
     for (const at of list) {
+      if (JSON.stringify(parts[at]).includes("kitshn:map"))
+        (parts[at] as { external_id: string }).external_id = "card:shop";
       const row = Object.entries(
         parts[at] as Record<string, string | number | null | { hex: string }>,
       ).filter(([column]) => !computed.includes(column));

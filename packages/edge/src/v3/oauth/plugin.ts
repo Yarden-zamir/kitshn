@@ -4,7 +4,6 @@ import {
   APP_DAYS,
   APP_MODES,
   decides,
-  evaluateRule,
   KITSHN_ROOM_ID,
   kernelOps,
   line,
@@ -15,6 +14,7 @@ import {
   type Graph,
   type MemberId,
 } from "@kitshn/core";
+import { evaluateRule } from "../kernel/acting.ts";
 import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";

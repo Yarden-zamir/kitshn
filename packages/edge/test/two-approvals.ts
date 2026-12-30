@@ -3,6 +3,7 @@
 import { noteOutside, TAIL_MS } from "../src/v3/kernel/openers.ts";
 import {
   CLIENT_HEADER,
+  VIEW_HEADER,
   CLIENT_VERSION,
   type JsonObject,
   KITSHN_ROOM_ID,
@@ -100,11 +101,17 @@ async function unmarked(sql: SqlStorage, who: string, path: string, response: Re
 
 export type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-export async function fixture(state: DurableObjectState, mark = MARK) {
+/** `before`: an older kitshn was here first. */
+export async function fixture(
+  state: DurableObjectState,
+  mark = MARK,
+  before?: (storage: DurableObjectStorage) => Promise<void>,
+) {
   stubAccessCerts();
   vi.spyOn(console, "error").mockImplementation(() => {});
   // Only `advance` moves the clock, so a slow computer never uses up the time that a test leaves.
   vi.setSystemTime(Date.now());
+  await before?.(state.storage);
   migrateV3(state.storage, "activate-identity");
   const { sql } = state.storage;
   const background = new Background(state);
@@ -393,15 +400,21 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   }
   let map = new Integrated(state, settings);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
-  const post = async (who: string, path: string, body: BodyInit, headers: Record<string, string> = {}) =>
+  const post = async (
+    who: string,
+    path: string,
+    body: BodyInit | null,
+    headers: Record<string, string> = {},
+    method = "POST",
+  ) =>
     unmarked(
       sql,
       who,
       path,
       await worker.fetch(
         new Request(origin + path, {
-          method: "POST",
-          body,
+          method,
+          ...(body === null ? {} : { body }),
           headers: {
             "content-type": "application/json",
             "cf-access-jwt-assertion": await accessToken(
@@ -420,6 +433,34 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
         bindings,
       ),
     );
+  /**
+   * A page of kitshn with its live connection. `answers` says what the page does with each message that it gets, and its
+   * answer goes back as the page would send it.
+   */
+  const connect = async (
+    who: string,
+    path: string,
+    answers: (message: Record<string, unknown>) => object | null,
+  ) => {
+    const before = new Set(state.getWebSockets());
+    const { webSocket: client } = await worker.fetch(
+      new Request(origin + path, {
+        headers: {
+          upgrade: "websocket",
+          "cf-access-jwt-assertion": await accessToken("admin", { email: who + "@example.com" }),
+        },
+      }),
+      bindings,
+    );
+    if (!client) throw new Error("no live connection");
+    const server = state.getWebSockets().find((each) => !before.has(each))!;
+    client.accept();
+    client.addEventListener("message", ({ data }) => {
+      const answer = answers(JSON.parse(String(data)) as Record<string, unknown>);
+      if (answer) void map.webSocketMessage(server, JSON.stringify(answer));
+    });
+    return client;
+  };
   /** The page of a request to one person. */
   const page = async (who: string, id: string) => {
     const as = who === "bot" ? { common_name: "bot-client" } : { email: who + "@example.com" };
@@ -465,7 +506,12 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     who: string,
     name: string,
     input: unknown,
-    more: { body?: string; parent?: string; noAsk?: boolean } = {},
+    more: {
+      body?: string;
+      parent?: string;
+      noAsk?: boolean;
+      view?: string;
+    } = {},
   ) => {
     await identity(who, "inbox", {});
     const response = await post(who, "/op/" + name, more.body ?? JSON.stringify(input), {
@@ -473,6 +519,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       "Kitshn-Identity": "1",
       ...(more.noAsk ? { "X-Kitshn-No-Ask": "1" } : {}),
       ...(more.parent ? { "x-kitshn-request-parent": more.parent } : {}),
+      ...(more.view ? { [VIEW_HEADER]: more.view } : {}),
       ...(more.body === undefined
         ? {}
         : { "x-kitshn-input": JSON.stringify(input), "content-length": String(more.body.length) }),
@@ -519,6 +566,14 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     const response = await post(who, "/api/identity/" + path, JSON.stringify(body), logins.get(who));
     return response.json<T>();
   }
+  /** A browser of this person: each call goes out as its page sends it, with the cookie and the login of the browser. */
+  const browser = async (who: string) => {
+    const page = { origin, "sec-fetch-site": "same-origin" };
+    const opened = await post(who, "/api/identity/capabilities", JSON.stringify({ version: 1 }), page);
+    const cookie = opened.headers.get("set-cookie")!.split(";")[0]!;
+    return (path: string, { method = "GET", headers, body = null }: RequestInit = {}) =>
+      post(who, path, body, { ...Object.fromEntries(new Headers(headers)), ...page, cookie }, method);
+  };
   const view = async (who: string, id: string) =>
     (await identity<{ requests: RequestView[] }>(who, "inbox", { opened: id })).requests.find(
       (each) => each.id === id,
@@ -712,9 +767,33 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     );
     return response.json<Answer>();
   };
+  /** A call of the page of kitshn. `view`: the view through which somebody acts there. */
+  const onPage = async (
+    who: string,
+    view: string | null,
+    path: string,
+    body: unknown,
+    { method = "POST", passkey = false, more = {} as Record<string, string> } = {},
+  ): Promise<{ status: number } & Answer> => {
+    const at = passkey ? path.replace("/op/", "/op/passkey/") : path;
+    const headers = {
+      origin,
+      ...(view === null ? {} : { [VIEW_HEADER]: view }),
+      ...more,
+      ...(passkey
+        ? { "cf-access-jwt-assertion": await accessToken("step", { email: who + "@example.com" }) }
+        : {}),
+    };
+    const text = body === undefined ? null : JSON.stringify(body);
+    const response = await post(who, at, text, headers, method);
+    return { status: response.status, ...(await response.json<Answer>()) };
+  };
   return {
     as,
     sql,
+    onPage,
+    connect,
+    browser,
     told,
     flags,
     workers,
@@ -933,13 +1012,17 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   };
 }
 
-const inside = (mark?: string) => (name: string, test: (f: Fixture) => Promise<void>) =>
-  it(name, () =>
-    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
-      test(await fixture(state, mark)),
-    ),
-  );
+const inside =
+  (mark?: string, before?: (storage: DurableObjectStorage) => Promise<void>) =>
+  (name: string, test: (f: Fixture) => Promise<void>) =>
+    it(name, () =>
+      runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
+        test(await fixture(state, mark, before)),
+      ),
+    );
 export const scenario = inside();
+/** The same rows on the database of an older kitshn, which `before` makes. */
+export const scenarioOn = (before: (storage: DurableObjectStorage) => Promise<void>) => inside(MARK, before);
 /** Without an address in the names, for a test of the words that an owner reads. */
 export const plainScenario = inside("");
 

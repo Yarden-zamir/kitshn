@@ -17,7 +17,6 @@ import {
   cardTarget,
   childrenOf,
   effectiveAudience,
-  evaluateRule,
   everyoneViews,
   inheritanceChain,
   kernelOps,
@@ -48,6 +47,7 @@ import {
   said,
   AT_PAGE,
 } from "@kitshn/core";
+import { evaluateRule } from "./acting.ts";
 import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
 import { acceptProblem } from "@kitshn/core/attest";

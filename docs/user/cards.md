@@ -5,7 +5,7 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 ## Find a change
 
 - Use **Map** to see relationships and permissions. Create a Room or Folder with its selected cards and Wires in one change. If a step fails, the map stays as it was. One Undo covers the whole change.
-- Use **Inbox** to review requests. **Approvals** holds what agents and Jobs ask for. **Account** holds requests that need you as a signed-in person. **You asked** holds your own: whom each waits for, and which one everybody approved, so that you do it again. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. Wait for the result after you answer, then press **Next**.
+- Use **Inbox** to answer requests. Each one shows what it does, with its buttons below. **You asked** holds your own: whom each waits for, and which one everybody approved, so that you do it again. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. After your answer, the request says what became of it.
 - Use **Activity** to see who did what. Select a row for its request, its output and what to do next. **Undo** shows on the changes that kitshn can take back. It cannot reverse an external action.
 - Use **Activity → Deploys** to see which apps are live. A label shows only when something is off. Select an app for the version that its target reported. Restart it or roll it back from its card. Check the route before you retire an old app.
 - Use **Health** to see what needs you. **Fix now** holds what somebody notices today: an app that is down, a page that does not answer, more access than the map says, or a limit that stops everything. The number on the tab counts exactly these. The rest is under **Can wait**. When a Worker outside kitshn holds the address of a card, **Take over…** shows an owner which Worker loses it before anything changes. Open a row for the error, the raw names and **Ignore**. Health says when a check did not run.
@@ -152,6 +152,48 @@ Open a card on the map to see its panel. The panel has one section for each capa
 
 The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only.
 
+## The Screen and the views
+
+kitshn makes a card with the name **Screen** in Private. It holds the places of the Rooms and cards on the Map and the List. Whoever has **Control** on it places what they see for everybody. Everybody else moves tiles only in their own tab. You can rename the card or move it to another Room, but the only Screen stays.
+
+### Several Screens
+
+Another Screen shows the same Rooms and cards with places and views of its own, such as for a display in the kitchen. Open the first tab, **Map** or **List**, and choose **New Screen…**. It can start with the places of the one that is open. Your device stays on its own Screen unless you say otherwise, and the link for a display comes right after. With two or more, the first tab says which one this device shows. A phone has room for one name there: **Map** or **List** on the Screen that new devices show, and the name of the Screen on any other.
+
+- **Which one a device shows:** open the first tab and choose it under **Screen of this device**. The device remembers it. You see a Screen there if you see its card.
+- **What it shows:** open its card. Choose the **Views on this Screen**, what it **Opens with**, and whether **Devices that chose no Screen show this one**.
+- **A display on the wall:** choose **Copy link for a display** on its card and open that link there. It shows nothing around the view. **Show the bars** brings them back, and **Hide the bars** takes them away again.
+
+### Let an agent open something in front of you
+
+Share the card of a Screen with your agent, at **Use**. Then it can open a card, a request or an address on the page that you used last:
+
+```sh
+kitshn op screen.open '{"cardId":"<screen card>","open":{"cardId":"<card>"}}'
+```
+
+- The page says who opened it. **Pause** stops them in this tab. **Back to Health**, or whatever stood there before, is one press away.
+- What waits for your press ends when you choose another Screen.
+- While you type or a form is open, it waits as a line at the bottom until you select **Yes, show it**.
+- The share editor proposes to ask you first. Under **Who**, choose the agent to change that.
+- Without an open page nothing happens, and the agent reads why.
+- An agent of nobody, a machine or a repository needs **Control** and `screen.open_any`. That also reaches every page of a Screen, such as the display in the kitchen: `"on":"all"`.
+- An event can do it too: `run: { op: "screen.open", input: { cardId: "<screen card>", open: { cardId: "<card>" } } }`. See [events](events.md).
+- A button of your app can do it too, with `op: "screen.open"` and the Screen as its `cardId`. Whoever presses it and whoever set it up both need **Use** on the Screen. The page names your app.
+
+The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, set the share of the Map to **Use**. Then nobody can move or delete a card from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only.
+
+A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. It also asks before the view gets a secret, the clipboard of a machine, an uploaded file or a copy of all data of a Site. What kitshn itself shows of a card comes without a question, such as its state, its logs and the output of its Jobs. Nothing happens without **Yes, do it**. Escape, a reload or another view means no. A view that only looks never asks, so a share that lets it do no more offers no **Ask me first**.
+
+A view can also ask for something while you do nothing, such as every minute. Then no dialog comes over your work. A line at the bottom says "Machines wants to change something", and **Look at it** shows the question. Until then nothing changes. **Pause it** stops that view in this tab.
+
+- **Do not ask again…** lists what the view may do without asking from then on, the smallest first. What already waits and is covered runs too. **Ask me first** brings the question back.
+- **No, and pause this view** refuses all that waits. The view changes nothing in this tab until you select **Let it go on**.
+
+Any other share can ask the person at the page too: choose **The person at the page** where a share names who approves, or use `--ask-at-page` with `kitshn access`. A program has no page, so it gets nothing from such a share, except on a Screen: there the page asks that it reaches.
+
+**Who has access** lists the views below the people. If you remove the share of a view, that view shows a message in the place of your Rooms, with a button to share everything with it again. kitshn never brings the share back by itself.
+
 ## Delete a card
 
 **Delete card** in the menu of a card takes the card and its direct Wires off the map. If an app of the card is on a machine, the map names the machine and the folder and gives you two buttons:
@@ -240,7 +282,7 @@ Every card has a **Secrets & values** section. On a vault (a card with `values_m
 - To name an Action as the test or rotate Action of a key, you need that Action on the card and the right to run it.
 - When you save a new value of a key that has a test, kitshn runs the test at once.
 - A Compose deploy writes all the Actions of its card from the recipe and removes the others, one-click tests too. On a Compose card, keep the test Actions in `kitshn.recipe.ts`.
-- The tile of the card shows a coral badge when a key expired or a test fails, an amber one when a key expires soon, and nothing when all is well.
+- The tile of the card shows an amber badge when a key expired or expires soon or a test fails, and nothing when all is well. The card still runs, so Health lists it under “Can wait”.
 - kitshn publishes `value.expiring` when a key enters its warning time and again at 24 hours, and `value.expired` when it expires, once each. It pushes the people who may list the keys of the card or read that key, unless they muted Jobs; the push names the card, never the key. A new `expiresAt` later than the old one starts over, so the next expiry warns again.
 
 Only people who may list the keys, or read that key, see its details. If you read only some keys, saving details changes only those, and the details of the other keys stay. From a terminal:

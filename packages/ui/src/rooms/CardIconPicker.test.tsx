@@ -102,7 +102,7 @@ describe("CardIconPicker", () => {
     expect(screen.getByText("Website favicon · Favicon unavailable")).toBeTruthy();
     expect((button(/^Static site Website favicon/) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(button("Refresh"));
-    expect(fetchMeta).toHaveBeenLastCalledWith("a/b", true);
+    expect(fetchMeta).toHaveBeenLastCalledWith("a/b", true, undefined);
     await screen.findByText("Static site · Website favicon", { selector: "small" });
     await userEvent.click(button(/^Static site Website favicon/));
     expect(document.querySelectorAll('img[src="/api/cards/a%2Fb/favicon?v=2"]')).toHaveLength(3);

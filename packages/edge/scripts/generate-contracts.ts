@@ -23,6 +23,7 @@ import {
   eventOps,
   execOps,
   kernelOps,
+  leavesNothing,
   statsOps,
   notAsked,
 } from "@kitshn/core";
@@ -136,6 +137,16 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = ${JSON.stringif
       ...Object.entries(BUILT_IN_EVENTS).map(([name, { level }]) => ["event:" + name, level]),
     ]),
   )};
+/** The operations that only look, as their contracts say (leavesNothing). Nobody at a page is asked before one. */
+export const ONLY_LOOKS: ReadonlySet<string> = new Set(${JSON.stringify(
+    entries
+      .filter(([, op]) => {
+        const after: unknown = "after" in op ? op.after : undefined;
+        if (after === undefined) return "read" in op && op.read !== undefined;
+        return typeof after === "object" && leavesNothing(after as Parameters<typeof leavesNothing>[0]);
+      })
+      .map(([name]) => name),
+  )});
 `,
 );
 // The contract can show that a mark is wrong. What only the call says, such as an address, it cannot show.

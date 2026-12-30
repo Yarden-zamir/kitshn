@@ -8,6 +8,14 @@ import {
   localConnection,
   type MachineConnection,
   isRecord,
+  VIEW_HEADER,
+  SCREEN_PAGE_PARAM,
+  isToScreen,
+  PAGE_HEADER,
+  REQUEST_HEADER,
+  YES_HEADER,
+  type OpError,
+  type ViewTilesPatch,
 } from "@kitshn/core/client";
 import type {
   BuiltinInput,
@@ -28,11 +36,13 @@ import type {
 } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
-import { LAYOUT_SCOPE, decodeAsk, getJson } from "../lib/kernel.ts";
-import { decodeState, graphOf, isCardIssueList, type KernelState } from "../lib/state.ts";
-import { callOp, type CallOpOptions } from "../lib/op.ts";
+import { decodeAsk, getJson } from "../lib/kernel.ts";
+import { decodeState, graphOf, isCardIssueList, type KernelState, type ScreenInfo } from "../lib/state.ts";
+import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
+import { callOp, fetchWithAuthRedirect, opPath, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
+import { hearScreen } from "../lib/screen-calls.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
 import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
@@ -85,9 +95,15 @@ export interface RoomsSnapshot {
   readonly returned?: KernelState["returned"];
   /** The leaf Member of the viewer: the one rule runs for them before a call (impact.ts). */
   readonly viewer: MemberId;
-  /** The viewer reads the whole map through the top Room: only then the map saves its layout and offers owner panels. */
+  /** The viewer reads the whole map through the top Room: only then the map offers owner panels. */
   readonly admin: boolean;
-  /** The `ui_layout` body of the map scope. */
+  /** The Screens that this viewer can show, the one that a device starts with first (`lib/screens.ts`). */
+  readonly screens?: readonly ScreenShown[];
+  /** The Screen that this page shows. Missing: none is there, so the tiles stay in this tab. */
+  readonly screen?: ScreenShown | undefined;
+  /** What each view may do (`access/view`), by its Member. */
+  readonly views?: KernelState["views"] | undefined;
+  /** The tiles of the Screen. */
   readonly layout: Layout;
   /** Visible cards with a stored recipe that the viewer can check without an Ask or passkey, including previews. */
   readonly recipeCards?: readonly CardId[];
@@ -111,6 +127,11 @@ export interface RoomsSnapshot {
   readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
   /** The runs that wait for a machine and the apps that are closed (waits.ts). An older Worker sends none. */
   readonly waits?: KernelState["waits"];
+}
+
+/** A Screen with its tiles. */
+export interface ScreenShown extends ScreenInfo {
+  readonly layout: Layout;
 }
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
@@ -152,14 +173,16 @@ export interface RoomsSource {
   readonly access?: (input: BuiltinInput<"state.access">) => Promise<BuiltinOutput<"state.access">>;
   readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
   readonly release?: typeof callPluginOp;
+  /** Any operation of kitshn, for a view (`call` of its contract). */
+  readonly operate?: typeof callPluginOp;
   readonly load: () => Promise<RoomsSnapshot>;
-  /** Stores the map arrangement. It never changes access. */
-  readonly saveLayout: (layout: Layout) => Promise<void>;
+  /** Changes places on a Screen, for everybody. It never changes access. `view`: through which view somebody does it. */
+  readonly saveTiles: (tiles: ViewTilesPatch, screen: CardId, view?: MemberId) => Promise<void>;
   /** `passkey` routes the call through the passkey Access app (K-1723); `intent` is the Why of its Ask. */
   readonly call: <K extends OpName>(
     name: K,
     input: OpInput<K>,
-    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "requestId"> & {
+    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "requestId" | "view"> & {
       reviewedWire?: ReviewedWire;
     },
   ) => Promise<OpResult<K>>;
@@ -241,8 +264,27 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
   // The issues patch the snapshot with no reload, so a malformed list must never land in it.
   (value.type !== "card.issue" || (typeof value.cardId === "string" && isCardIssueList(value.issues)));
 
-const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
+const snapshotOfState = (state: KernelState): RoomsSnapshot => {
+  const screens = (state.screens ?? []).map((each) => ({
+    ...each,
+    layout: decodeLayout(state.uiLayout[each.tiles]),
+  }));
+  return withScreens(partsOf(state), screens);
+};
+/** Until somebody chooses another one, a device shows the first of these. */
+export const withScreens = (
+  parts: Omit<RoomsSnapshot, "screen" | "screens" | "layout">,
+  screens: readonly ScreenShown[],
+): RoomsSnapshot => ({
+  ...parts,
+  screens,
+  ...(screens[0] ? { screen: screens[0] } : {}),
+  layout: screens[0]?.layout ?? decodeLayout(undefined),
+});
+
+const partsOf = (state: KernelState): Omit<RoomsSnapshot, "screen" | "screens" | "layout"> => ({
   graph: graphOf(state),
+  ...(state.views ? { views: state.views } : {}),
   ...(state.connections
     ? {
         connections: Object.fromEntries(
@@ -265,7 +307,6 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   canSwitchIdentity: state.canSwitchIdentity === true,
   ...(state.changedOver === undefined ? {} : { changedOver: state.changedOver }),
   ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
-  layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: state.recipeNeeds,
   ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
   ...(state.storesRevision === undefined ? {} : { storesRevision: state.storesRevision }),
@@ -347,20 +388,47 @@ async function myAskViews(): Promise<readonly AskView[]> {
 export const httpRoomsSource: RoomsSource = {
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
   release: callPluginOp,
+  operate: callPluginOp,
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);
     seedFromState(httpSiteMeta, snapshot.graph.cards, state.siteMeta);
     return snapshot;
   },
-  async saveLayout(layout) {
-    const response = await fetch("/api/layout", {
-      method: "PUT",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ scope: LAYOUT_SCOPE, body: layout }),
-    });
-    if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
+  async saveTiles(tiles, screen, view) {
+    const request = crypto.randomUUID();
+    let passkey = false;
+    const send = async (yes?: string) => {
+      const init = {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          [PAGE_HEADER]: PAGE_ID,
+          [REQUEST_HEADER]: request,
+          ...(view === undefined ? {} : { [VIEW_HEADER]: view }),
+          ...(yes === undefined ? {} : { [YES_HEADER]: yes }),
+        },
+        body: JSON.stringify({ screen, tiles }),
+      };
+      // As an operation: where a share needs the passkey, the same write goes once more behind its login.
+      const response = passkey
+        ? await fetchWithAuthRedirect(opPath("layout", true), init, true, true)
+        : await fetch("/api/layout", { ...init, credentials: "same-origin" });
+      if (response.ok) return null;
+      const answer: unknown = await response.json().catch(() => null);
+      return {
+        status: response.status,
+        error: isRecord(answer) && isRecord(answer.error) ? (answer.error as Partial<OpError>) : null,
+      };
+    };
+    const sendOnce = async (yes?: string) => {
+      const refused = await send(yes);
+      if (passkey || refused?.error?.code !== "passkey") return refused;
+      passkey = true;
+      return send(yes);
+    };
+    const refused = await untilYes(sendOnce, (answer) => answer?.error?.question);
+    if (refused) throw new Error(refused.error?.message ?? `HTTP ${refused.status}`);
   },
   async access(input) {
     const result = await callPluginOp("state.access", input, null, { interactive: false });
@@ -378,9 +446,10 @@ export const httpRoomsSource: RoomsSource = {
   },
   subscribe(onEvent, onStatus) {
     const connection = connectLive({
-      url: liveUrl(window.location),
-      onMessage(message) {
+      url: `${liveUrl(window.location)}?${SCREEN_PAGE_PARAM}`,
+      onMessage(message, reply) {
         if (isLiveEvent(message)) onEvent(message);
+        else if (isToScreen(message)) hearScreen(message, reply);
       },
       onStatus,
     });

@@ -16,7 +16,6 @@ import {
   type Target,
   type Wire,
   type WireId,
-  sentAsks,
 } from "@kitshn/core/client";
 import { applyCall, localRefusal, publicCalls, wireSetInput } from "./apply.ts";
 import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
@@ -375,7 +374,7 @@ export function extraction(
     name,
     parentRoomId: null,
     cards: movesOf(plan.cards),
-    wires: newRoomWires(grants, taken).map((wire) => ({ ...wire, asks: sentAsks(wire.asks) })),
+    wires: newRoomWires(grants, taken).map((wire) => ({ ...wire, asks: wire.asks })),
     promoteWireIds: grants.flatMap((group) => group.wires.map((wire) => wire.id)),
   };
 }

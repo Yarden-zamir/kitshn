@@ -30,6 +30,7 @@ import {
   type OpOutput,
   type RequestView,
   type Refusal,
+  movedBy,
   type Target,
   DEPLOY_SET_ID,
   PLACE_EDGE_ID,
@@ -95,6 +96,8 @@ import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks, endOf } from "./looks.ts";
 import { noteNo } from "./noes.ts";
 import { keptRequests } from "./standing.ts";
+import { saidYesNow } from "./acting.ts";
+import { viewStillMay } from "./through-view.ts";
 import {
   awaitsCall,
   endRestart,
@@ -393,6 +396,11 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       )
         return null;
       const graph = loadGraph(s.sql);
+      // The view through which they asked lost its share, so nobody answers for what it may not do.
+      const through = { memberId: origin.caller as MemberId, view: projection.view };
+      const viewNeeds = { requirements: spec.requirements, grant: requestedGrant(spec) };
+      const how = { asked: projection.forView, said: projection.said !== undefined };
+      if (!started && !viewStillMay(graph, through, viewNeeds, s.now(), how)) return null;
       // Somebody who read it left kitshn, so nobody can answer it as it was asked.
       if (!started && !readers.every((id) => graph.members.has(id))) return null;
       const caller = origin.caller as MemberId;
@@ -443,10 +451,15 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       } else if (!started && instead?.only) {
         // An owner says yes to what the caller could do alone. Without that, this caller may not ask an owner.
         if (!spec.requirements.every((need) => runs(graph, caller, false, need, s.now()))) return null;
-        // The closest person has to be able to decide it still.
+        // The closest person has to be able to decide it still. For a view, its share says who (above).
         const also = spec.approverHolds as readonly Requirement[] | undefined;
         const { pending } = askPerson(graph, spec.requirements, s.now(), also);
-        if (instead.needs && !pending.every(({ approvers }) => approvers.includes(instead.who))) return null;
+        if (
+          instead.needs &&
+          !projection.forView &&
+          !pending.every(({ approvers }) => approvers.includes(instead.who))
+        )
+          return null;
       } else if (!started && instead) {
         const { requirements, share, gains } = spec;
         const call = { requirements, share, gaining: gains as readonly MemberId[] | undefined };
@@ -536,6 +549,15 @@ export type SeveralCall = Describing & {
   readonly asksOwner?: true | undefined;
   /** In place of an owner: the closest person who may decide (`askPerson`). */
   readonly nearest?: MemberId | undefined;
+  /** Nobody is asked: `tell` hears what the page would say to the caller, and the open request of exactly this call. */
+  readonly describes?:
+    | {
+        readonly finished: Graph | undefined;
+        readonly tell: (spec: ReturnType<typeof describeAsk>, open: string | null) => void;
+      }
+    | undefined;
+  /** In place of an owner: whom the share of a view asks (`Projection.forView`). */
+  readonly forView?: MemberId | undefined;
   /** It gives more than its caller holds, so the people who approve it have to hold it. */
   readonly approvers?: Approvers | undefined;
   /** Whose yes counts only with a passkey. */
@@ -556,7 +578,7 @@ export type SeveralCall = Describing & {
     | undefined;
 };
 type Asking = Asker &
-  Partial<Pick<Caller, "ask" | "login" | "onlyOn" | "pressed" | "siteButton">> & {
+  Partial<Pick<Caller, "ask" | "login" | "onlyOn" | "pressed" | "siteButton" | "view">> & {
     asItself?: true;
     noAsk?: boolean;
     repeats?: boolean;
@@ -676,6 +698,29 @@ function peopleFor(
   };
 }
 
+/** What a request about this call would say, for its caller alone (`SeveralCall.describes`). */
+function describeToCaller(
+  hooks: OperationRequest,
+  graph: Graph,
+  caller: Asking,
+  call: SeveralCall,
+  { finished, tell }: NonNullable<SeveralCall["describes"]>,
+): void {
+  const { sessions: s, login } = hooks;
+  const { op } = call;
+  const readers = [caller.memberId];
+  const now = s.now();
+  const facts = call.finds?.(readers);
+  const reads = () => readsOf(s.sql, graph, { op, readers, caller: caller.memberId }, now);
+  const lines = [...(call.lines ?? []), ...reviewedFor(call.oneTimeReview?.(), reads)];
+  const said = { ...call, lines, ...(facts && { found: facts }) };
+  const spec = describeAsk(s.sql, graph, everybodyReads(caller), said, readers, op, now, finished);
+  const identity = projectIdentity(caller);
+  const known = hooks.enabled() && currentIdentity(s.sql, identity);
+  const adapter = known && requestAdapter(s, operationKernel(hooks), { identity, login });
+  tell(spec, adapter ? adapter.open({ op, argsHash: call.hash }) : null);
+}
+
 /** `gate` for the people whom only combined approvals can ask. null: no share of theirs covers the call. */
 export function gateSeveral(
   hooks: OperationRequest,
@@ -689,6 +734,10 @@ export function gateSeveral(
   const cancelled = () => refused({ reason: "request-closed", state: "cancelled" });
   if (caller.onlyOn && operationReference(sql, caller.onlyOn)?.takenBackBy) throw cancelled();
   const graph = loadGraph(sql);
+  if (call.describes) {
+    describeToCaller(hooks, graph, caller, call, call.describes);
+    return null;
+  }
   const { op, deploys } = call;
   const app = deploys && { cardId: deploys.cardId, before: appState(sql, graph.cards.get(deploys.cardId)) };
   if (app && (app.before === "new") !== (op === MAKES_APP)) return null;
@@ -720,11 +769,12 @@ export function gateSeveral(
       !ask(caller.memberId, call.requirements, s.now())?.length
     )
       throw refused({ reason: "approvals-missing" });
-    const { nearest } = call;
+    const { nearest, forView } = call;
     const owners = maintenance.owners(s.now());
     // Whoever asks may not know who the owners are, so an owner is asked as one.
-    const able: readonly Instead[] =
-      nearest && !loginsOf(graph, nearest).every((id) => owners.includes(id))
+    const able: readonly Instead[] = forView
+      ? [{ who: forView, needs: call.requirements, only: true }]
+      : nearest && !loginsOf(graph, nearest).every((id) => owners.includes(id))
         ? [{ who: nearest, needs: call.requirements, only: true }]
         : owners.map((who) => ({ who, only: true }));
     instead = able.find(
@@ -872,6 +922,9 @@ export function gateSeveral(
     ...(call.window ? { window: call.window } : {}),
     ...(call.recipe ? { recipe: call.recipe } : {}),
     provenBy: provenBy(graph, caller.memberId),
+    ...(caller.view ? { view: caller.view } : {}),
+    ...(call.forView ? { forView: call.forView } : {}),
+    ...(saidYesNow() ? { said: caller.view ?? caller.memberId } : {}),
     // Only for a command: its page cannot say what it is for.
     ...(call.command && caller.ask?.intent ? { intent: caller.ask.intent } : {}),
   });
@@ -1565,9 +1618,12 @@ export function requestCommand(
 
 /** The Room that the card or Folder of this request goes to, or null. What moves is its first target. */
 export function movesTo(sql: SqlStorage, { id, op }: Pick<RequestView, "id" | "op">): string | null {
+  // Few requests move something, so the other ones read nothing.
   if (op !== "card.move" && op !== "room.move") return null;
-  const to = operationReference(sql, id)?.review.spec.requirements[1];
-  return to?.targetKind === "room" ? to.targetId : null;
+  return (
+    movedBy(op, (operationReference(sql, id)?.review.spec.requirements ?? []) as readonly Target[])
+      ?.toRoomId ?? null
+  );
 }
 
 /** What becomes of the workflow run that waits for this request, for whoever reads it. */
