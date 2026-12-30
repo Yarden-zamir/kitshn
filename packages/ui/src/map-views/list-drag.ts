@@ -1,5 +1,6 @@
 // A drag in the List with a mouse: the card follows on the spring of the Map, the Room under it lights up, and the Rooms
 // scroll while the pointer is held at an edge. Escape puts the card back.
+import { onLeave } from "../lib/visible.ts";
 import type { CardId, RoomId } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { LIFT_BODY, createBodyDriver, type BodyDriver } from "../rooms/physics.ts";
@@ -85,7 +86,7 @@ export function useListDrag(
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", stop);
-      window.removeEventListener("blur", stop);
+      stay();
       window.removeEventListener("keydown", escape, true);
       if (frame !== null) cancelAnimationFrame(frame);
       body?.stop();
@@ -125,7 +126,7 @@ export function useListDrag(
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", stop);
-    window.addEventListener("blur", stop);
+    const stay = onLeave(stop);
     window.addEventListener("keydown", escape, true);
     cancel.current = stop;
   };

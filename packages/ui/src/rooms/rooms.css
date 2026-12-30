@@ -2372,7 +2372,7 @@ body:has(.pick-bar) {
   overflow: hidden;
   background: #ffffff;
 }
-.site-frame iframe {
+.site-page {
   position: absolute;
   top: 0;
   left: 0;
@@ -2385,7 +2385,7 @@ body:has(.pick-bar) {
   position: absolute;
   inset: 0;
 }
-.site-frame.tile iframe {
+.site-frame.tile .site-page {
   width: 200%;
   height: 200%;
   transform: scale(0.5);
@@ -2395,7 +2395,7 @@ body:has(.pick-bar) {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
 }
-.site-frame.detail iframe {
+.site-frame.detail .site-page {
   width: 160%;
   height: 160%;
   transform: scale(0.625);
@@ -2455,6 +2455,53 @@ body:has(.pick-bar) {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-sm);
+}
+/* The website of a card as a picture (CardPreview.tsx). A press goes through it. */
+.card-preview {
+  position: relative;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--tint);
+}
+/* It is no tile of the Map here. */
+.card-preview > .site-frame {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* What it shows until the website is there stays in sight. */
+.card-preview > .waits {
+  opacity: 0;
+}
+.card-preview-wait {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 12px;
+  color: #55555a;
+}
+.card-preview-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* Those that the page of a view asked for lie over it, and none leaves it. */
+.preview-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  & div {
+    overflow: hidden;
+  }
+  & > div,
+  & > div > div {
+    position: absolute;
+  }
+  & .card-preview {
+    height: 100%;
+  }
 }
 .site-og {
   display: block;
