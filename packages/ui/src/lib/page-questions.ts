@@ -4,6 +4,7 @@ import type { MemberId, PageQuestion } from "@kitshn/core/client";
 
 /** This page, until it reloads. A yes on it counts for no other one. */
 export const PAGE_ID = crypto.randomUUID();
+const KEPT = "kitshn-paused-views";
 /** More of one view would only wear its reader down, so the rest gets a no at once. */
 const MOST = 50;
 
@@ -38,6 +39,31 @@ export function hostQuestions(): () => void {
   };
 }
 
+/** The words after a no. Nothing ran, so there is nothing to take back. */
+export class SaidNo extends Error {
+  constructor() {
+    super("You said no, so nothing changed.");
+  }
+}
+
+/**
+ * Sends a call, and once more for each yes of the person at the page. `questionIn`: what kitshn asks in an answer.
+ * `send` gets the yes. Throws `SaidNo`.
+ */
+export async function untilYes<T>(
+  send: (yes: string | undefined) => Promise<T>,
+  questionIn: (answer: T) => PageQuestion | undefined,
+  first?: string,
+): Promise<T> {
+  for (let again = false, yes = first; ; again = true) {
+    const answer = await send(yes);
+    const question = questionIn(answer);
+    if (question === undefined) return answer;
+    if (!(await askPerson(question, again))) throw new SaidNo();
+    yes = question.change;
+  }
+}
+
 /** Asks whoever is at the page. false: they said no, or nobody can answer. */
 export function askPerson(question: PageQuestion, again = false): Promise<boolean> {
   const view = question.view?.id;
@@ -64,7 +90,6 @@ export function endQuestions(which: (question: PageQuestion) => boolean): void {
   for (const each of open) if (which(each.question)) each.answer(false);
 }
 
-const KEPT = "kitshn-paused-views";
 /** A reload is no way around a pause. It ends with this tab. */
 function readPaused(): readonly string[] {
   try {

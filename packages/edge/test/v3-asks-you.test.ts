@@ -293,3 +293,38 @@ describe("writing a share that asks at the page", () => {
     });
   });
 });
+
+describe("a view that asks its person, on their own page", () => {
+  const place = (f: Fixture, body: object, yes?: string, request = crypto.randomUUID()) =>
+    f.onPage("owner", MAP, "/api/layout", body, {
+      method: "PUT",
+      more: { [PAGE_HEADER]: PAGE, [REQUEST_HEADER]: request, ...(yes ? { [YES_HEADER]: yes } : {}) },
+    }) as Promise<Said>;
+
+  scenario("asks before it places tiles for everybody, and the yes is for these places", async (f) => {
+    const { id } = f.sql
+      .exec<{ id: string }>("SELECT card_id AS id FROM card_capabilities WHERE capability='screen'")
+      .one();
+    const [mine, other] = [10, 90].map((x) => ({
+      screen: id,
+      tiles: { rooms: { garden: { x, y: 0, cols: 4 } } },
+    }));
+    asks(f);
+    const request = crypto.randomUUID();
+    const first = await place(f, mine!, undefined, request);
+    expect(first).toMatchObject({ status: 409, error: { code: "confirm" } });
+    const { question } = first.error!;
+    expect(question).toMatchObject({ op: "screen.arrange", text: expect.stringContaining("Places 1 tile") });
+    expect(JSON.stringify(question!.decision)).toContain("Garden");
+    expect(question!.quiet[0]!.says[0]).toMatch(/may place the tiles of .*, without asking\.$/);
+    expect((await place(f, other!, question!.change, request)).status).toBe(409);
+    expect((await place(f, mine!, question!.change, request)).status).toBe(200);
+  });
+
+  scenario("still reads the map without a question", async (f) => {
+    asks(f);
+    const read = await f.onPage("owner", MAP, "/api/cards/site/meta", undefined, { method: "GET" });
+    expect(read.error?.code).not.toBe("refused");
+    expect(read.status).not.toBe(403);
+  });
+});

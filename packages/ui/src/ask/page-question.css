@@ -59,7 +59,8 @@
 .view-paused {
   position: absolute;
   z-index: 40;
-  bottom: 14px;
+  /* Under the tools of the view, and away from the notices at the bottom. */
+  top: 58px;
   left: 50%;
   display: flex;
   align-items: center;

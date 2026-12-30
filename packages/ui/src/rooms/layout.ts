@@ -4,6 +4,7 @@ import { tilesPatch, type MemberId, type ViewTilesPatch } from "@kitshn/core/cli
 import { useEffect, useState } from "react";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { useHold } from "../lib/reload.ts";
+import { SaidNo } from "../lib/page-questions.ts";
 
 export const SAVE_DELAY_MS = 400;
 /**
@@ -149,7 +150,7 @@ export function useSyncedLayout(
           base: current.server ?? EMPTY_LAYOUT,
           awaiting: current.awaiting === json ? null : current.awaiting,
         }));
-        onError(`Could not save the map layout: ${String(error)}`);
+        onError(error instanceof SaidNo ? error.message : `Could not save the map layout: ${String(error)}`);
       })
       .finally(() => setSynced((current) => settle({ ...current, inFlight: current.inFlight - 1 }, true)));
   }, [synced.outbox, synced.base, synced.inFlight, save, onError]);

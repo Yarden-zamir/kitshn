@@ -21,7 +21,7 @@ import {
   type OpName,
   type OpResult,
 } from "@kitshn/core/client";
-import { askPerson, PAGE_ID } from "./page-questions.ts";
+import { SaidNo, untilYes, PAGE_ID } from "./page-questions.ts";
 import { holdPage, holdWhile } from "./reload.ts";
 
 export interface CallOpOptions {
@@ -592,20 +592,23 @@ async function post(name: string, init: RequestInit, opts: CallOpOptions): Promi
   }
 }
 
-/** The words after a no. Nothing ran, so there is nothing to take back. */
-const SAID_NO = "You said no, so nothing changed.";
 /**
- * Sends the call, and once more for each yes of the person at the page. A read that nobody pressed anything for shows no
+ * Sends the call, and once more after a yes. A read that nobody pressed anything for shows no
  * question, unless a view asks: its question is how its person hears of it.
  */
 async function withYes(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
-  for (let again = false, yes = opts.yes; ; again = true) {
-    const result = await resultOf(name, await send(name, init, yes === undefined ? opts : { ...opts, yes }));
-    const question = !result.ok && "error" in result ? result.error.question : undefined;
-    if (question === undefined || (opts.noAsk && opts.view === undefined)) return result;
-    if (!(await askPerson(question, again)))
-      return { ok: false, error: { code: "refused", message: SAID_NO } };
-    yes = question.change;
+  try {
+    return await untilYes(
+      async (yes) => resultOf(name, await send(name, init, yes === undefined ? opts : { ...opts, yes })),
+      (result) =>
+        !result.ok && "error" in result && !(opts.noAsk && opts.view === undefined)
+          ? result.error.question
+          : undefined,
+      opts.yes,
+    );
+  } catch (cause) {
+    if (cause instanceof SaidNo) return { ok: false, error: { code: "refused", message: cause.message } };
+    throw cause;
   }
 }
 

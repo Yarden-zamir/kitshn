@@ -5,6 +5,7 @@
 import { isActive } from "./audience.ts";
 import { isRecord } from "./card.ts";
 import {
+  AT_PAGE,
   cardTarget,
   inheritanceChain,
   KITSHN_ROOM_ID,
@@ -19,7 +20,7 @@ import {
   type Room,
   type Target,
 } from "./model.ts";
-import type { Requirement } from "./rule.ts";
+import { isOwnPage, type Requirement } from "./rule.ts";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
 import { coversScope } from "./rule-scope.ts";
 import { VIEW_LEFT_OUT, VIEW_REQUESTS } from "./view-contract.ts";
@@ -32,11 +33,11 @@ export interface ViewRight {
   /** The operations of kitshn and the names of the page that it covers. null: all of them. */
   readonly ops: readonly string[] | null;
   readonly needsPasskey: boolean;
-  /** Somebody says yes first. It does not say who. */
-  readonly asks: boolean;
+  /** Somebody says yes first. It does not say who. "page": the person at the page. */
+  readonly asks: boolean | "page";
 }
-/** How a view may do something: at once, after a passkey login, after a yes, or not at all. */
-export type ViewMay = "run" | "passkey" | "ask" | "no";
+/** How a view may do something: at once, after a yes at the page, a passkey login or an approval, or not at all. */
+export type ViewMay = "run" | "page" | "passkey" | "ask" | "no";
 
 const NAMES: readonly string[] = [
   ...new Set([
@@ -90,14 +91,20 @@ export function viewRights(
               return above.includes(at) && !above.some((each) => shown.has(each) && each !== at);
             });
     for (const target of on) {
-      const right = { on: target, level, ops: allowed, needsPasskey, asks: asks !== null };
+      const right = {
+        on: target,
+        level,
+        ops: allowed,
+        needsPasskey,
+        asks: asks === AT_PAGE ? "page" : asks !== null,
+      } as const;
       rights.set(JSON.stringify(right), right);
     }
   }
   return [...rights.values()];
 }
 
-const MAY = ["run", "passkey", "ask", "no"] as const satisfies readonly ViewMay[];
+const MAY = ["run", "page", "passkey", "ask", "no"] as const satisfies readonly ViewMay[];
 /** The answer of a call is the worst of its parts. */
 const worst = (all: readonly ViewMay[]): ViewMay =>
   MAY[Math.max(0, ...all.map((each) => MAY.indexOf(each)))]!;
@@ -115,7 +122,11 @@ export function viewMay(rights: readonly ViewRight[], graph: Graph, needs: reado
       const how = rights
         .filter(({ on }) => on === null || chain.includes(targetKey(on)))
         .filter((right) => coversScope(right, need.level, need.op))
-        .map(({ needsPasskey, asks }): ViewMay => (asks ? "ask" : needsPasskey ? "passkey" : "run"));
+        .map(({ needsPasskey, asks }): ViewMay => {
+          if (asks === true) return "ask";
+          if (needsPasskey) return "passkey";
+          return asks === "page" && !isOwnPage(need) ? "page" : "run";
+        });
       return MAY.find((each) => how.includes(each)) ?? "no";
     }),
   );

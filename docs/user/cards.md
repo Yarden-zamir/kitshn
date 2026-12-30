@@ -158,7 +158,7 @@ kitshn makes a card with the name **Screen** in Private. It holds the places of 
 
 The Map and the List are Members too, under **Who** → **Views**. Each starts with one share of everything. That share gives nobody access: a view shows and does only what you may. To limit what a view can do, change its share. For example, set the share of the Map to **Use**. Then nobody can move or delete a card from the Map any more, while the List still can. What the share does not allow looks off in that view and says why. The panels of kitshn, the command line and agents stay as they are: they need your access only.
 
-A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. Nothing happens without **Yes, do it**. Escape, a reload or another view means no.
+A view can also **ask you first**. Open **Who** → **Views**, choose the view, and select **Ask me first** under **Questions**. kitshn then shows each change on its own page before the view makes it: what changes, and who gets or loses access. Nothing happens without **Yes, do it**. Escape, a reload or another view means no. Opening a card or a menu, selecting and searching go on without a question.
 
 - **Do not ask again…** lists shares that end the question, the smallest first. Each says exactly what the view may do from then on. **Ask me first** brings the question back.
 - **No, and pause this view** refuses all that waits. The view changes nothing in this tab until you select **Let it go on**.

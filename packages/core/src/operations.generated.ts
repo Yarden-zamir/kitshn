@@ -2891,7 +2891,7 @@ export type AdapterOperations = {
                       readonly level: "view" | "use" | "control";
                       readonly ops: globalThis.ReadonlyArray<string> | null;
                       readonly needsPasskey: boolean;
-                      readonly asks: string | null;
+                      readonly asks: ":page" | string | null;
                       readonly endsAt: number | null;
                     }
                   | {
@@ -2903,7 +2903,7 @@ export type AdapterOperations = {
                       readonly level: "view" | "use" | "control";
                       readonly ops: globalThis.ReadonlyArray<string> | null;
                       readonly needsPasskey: boolean;
-                      readonly asks: string | null;
+                      readonly asks: ":page" | string | null;
                       readonly endsAt: number | null;
                     };
               }
@@ -2917,7 +2917,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
               }
@@ -2929,7 +2929,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
               };
@@ -2965,7 +2965,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
                 readonly self?: false;
@@ -2994,7 +2994,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
                 readonly self?: false;
@@ -3025,7 +3025,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
                 readonly self?: false;
@@ -3054,7 +3054,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
                 readonly self?: false;
@@ -3147,7 +3147,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
                 readonly self?: false;
@@ -3176,7 +3176,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
                 readonly self?: false;
@@ -3207,7 +3207,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
                 readonly self?: false;
@@ -3236,7 +3236,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
                 readonly self?: false;
@@ -3385,7 +3385,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
               }
@@ -3397,7 +3397,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
               }
@@ -3412,7 +3412,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
               }
             | {
@@ -3424,7 +3424,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
               }
             | null;
@@ -3558,7 +3558,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
               }
@@ -3570,7 +3570,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
               }
@@ -3585,7 +3585,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
               }
             | {
@@ -3597,7 +3597,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
               }
             | null;
@@ -3736,7 +3736,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
               }
@@ -3748,7 +3748,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: ":page" | string | null;
+                readonly asks: ":page" | ":page" | string | null;
                 readonly endsAt: number | null;
                 readonly id: string;
               }
@@ -3763,7 +3763,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
               }
             | {
@@ -3775,7 +3775,7 @@ export type AdapterOperations = {
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
-                readonly asks: string | null;
+                readonly asks: ":page" | string | null;
                 readonly endsAt: number | null;
               }
             | null;
@@ -4149,7 +4149,7 @@ export type AdapterOperations = {
                   readonly level: "view" | "use" | "control";
                   readonly ops: globalThis.ReadonlyArray<string> | null;
                   readonly needsPasskey: boolean;
-                  readonly asks: string | null;
+                  readonly asks: ":page" | string | null;
                   readonly endsAt: number | null;
                 }
               | {
@@ -4161,7 +4161,7 @@ export type AdapterOperations = {
                   readonly level: "view" | "use" | "control";
                   readonly ops: globalThis.ReadonlyArray<string> | null;
                   readonly needsPasskey: boolean;
-                  readonly asks: string | null;
+                  readonly asks: ":page" | string | null;
                   readonly endsAt: number | null;
                 }
               | {
@@ -4173,7 +4173,7 @@ export type AdapterOperations = {
                   readonly level: "view" | "use" | "control";
                   readonly ops: globalThis.ReadonlyArray<string> | null;
                   readonly needsPasskey: boolean;
-                  readonly asks: string | null;
+                  readonly asks: ":page" | string | null;
                   readonly endsAt: number | null;
                 }
               | {
@@ -4185,7 +4185,7 @@ export type AdapterOperations = {
                   readonly level: "view" | "use" | "control";
                   readonly ops: globalThis.ReadonlyArray<string> | null;
                   readonly needsPasskey: boolean;
-                  readonly asks: string | null;
+                  readonly asks: ":page" | string | null;
                   readonly endsAt: number | null;
                 };
             readonly impactId?: string;

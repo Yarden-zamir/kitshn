@@ -9,6 +9,7 @@ import {
   cardTarget,
   KITSHN_ROOM_ID,
   roomTarget,
+  type Asks,
   type GraphInput,
   type Level,
   type MemberId,
@@ -58,7 +59,7 @@ function seenBy(input: GraphInput, person: MemberId) {
 describe("property: the page and the kernel agree on what a view may do", () => {
   it("for each person, each view and each thing that they see", () => {
     const failures: string[] = [];
-    const seen = { run: 0, passkey: 0, ask: 0, no: 0 };
+    const seen: Record<string, number> = { run: 0, page: 0, passkey: 0, ask: 0, no: 0 };
     for (let seed = 1; seed <= 300; seed++) {
       const random = randomGraph(seed);
       const input = {
@@ -101,16 +102,20 @@ describe("property: the page and the kernel agree on what a view may do", () => 
                     RANDOM_NOW,
                   )!.verdict;
                 };
+                const asked = asks(graph, view, needs[0]!);
+                const atPage = asked.filter((grant) => grant.asks === (AT_PAGE as Asks));
                 const want =
                   of(false) === "run"
                     ? "run"
-                    : of(true) === "run"
-                      ? "passkey"
-                      : asks(graph, view, needs[0]!)
-                        ? "ask"
-                        : "no";
+                    : atPage.some((grant) => !grant.needsPasskey)
+                      ? "page"
+                      : of(true) === "run" || atPage.length > 0
+                        ? "passkey"
+                        : asked.length > 0
+                          ? "ask"
+                          : "no";
                 const is = viewMay(rights, theirs, needs);
-                seen[is] += 1;
+                seen[is] = (seen[is] ?? 0) + 1;
                 if (is !== want)
                   failures.push(`seed ${seed} ${person} ${view} ${level} ${op}: ${is}, want ${want}`);
               }
@@ -121,13 +126,13 @@ describe("property: the page and the kernel agree on what a view may do", () => 
     for (const [kind, count] of Object.entries(seen)) expect(count, kind).toBeGreaterThan(50);
   });
 });
-/** Somebody has to say yes, whether anybody could or not. */
+/** The shares where somebody has to say yes, whether anybody could or not. */
 const asks = (
   graph: ReturnType<typeof buildGraph>,
   view: MemberId,
   need: Parameters<typeof viewMay>[2][number],
 ) =>
-  grantsOn(graph, need, RANDOM_NOW).some(
+  grantsOn(graph, need, RANDOM_NOW).filter(
     (grant) =>
       grant.leafId === view &&
       grant.asks !== null &&
@@ -173,6 +178,19 @@ describe("what a view may do, for the page", () => {
     expect(JSON.stringify(rights)).not.toMatch(/work|app|alice|TOKEN|"v"|"w"/);
   });
 
+  it("asks the person at the page before a change, and not for what stays on their own page", () => {
+    const rights = at([wire("v", onRoom(KITSHN_ROOM_ID), "map", { level: "control", asks: AT_PAGE })]);
+    const graph = graphOf([]);
+    const may = (op: keyof typeof SCREEN_LEVELS | "card.move") =>
+      viewMay(rights, graph, [{ ...cardTarget(C("screen")), level: "use", op }]);
+    expect([may("screen.open"), may("screen.read"), may("screen.arrange"), may("card.move")]).toEqual([
+      "run",
+      "run",
+      "page",
+      "page",
+    ]);
+  });
+
   it("forgets a share that ended", () => {
     const wires = [wire("v", onRoom(KITSHN_ROOM_ID), "map", { level: "control", endsAt: 10 })];
     expect(viewRights(graphOf(wires), M("map"), doc, [], 9)).toHaveLength(1);
@@ -201,7 +219,9 @@ describe("the own page of somebody", () => {
       expect(through(op, [may]), op).toEqual({ verdict: "run" });
       expect(through(op, []), op).toMatchObject({ verdict: "refuse", lacks: "view", person: null });
       const asks = wire("v", onRoom("work"), "map", { level: "control", asks: AT_PAGE });
-      expect(through(op, [asks]).verdict, op).not.toBe("run");
+      expect(through(op, [asks]), op).toEqual({ verdict: "run" });
+      const approval = wire("v", onRoom("work"), "map", { level: "control", asks: "alice" });
+      expect(through(op, [approval]).verdict, op).not.toBe("run");
     }
     expect(through("screen.arrange", [may])).toMatchObject({ verdict: "refuse", lacks: "person" });
   });

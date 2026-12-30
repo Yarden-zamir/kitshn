@@ -9,6 +9,10 @@ import {
   type MachineConnection,
   isRecord,
   VIEW_HEADER,
+  PAGE_HEADER,
+  REQUEST_HEADER,
+  YES_HEADER,
+  type OpError,
   type ViewTilesPatch,
 } from "@kitshn/core/client";
 import type {
@@ -32,6 +36,7 @@ import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { decodeAsk, getJson } from "../lib/kernel.ts";
 import { decodeState, graphOf, isCardIssueList, type KernelState } from "../lib/state.ts";
+import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
@@ -366,16 +371,29 @@ export const httpRoomsSource: RoomsSource = {
     return snapshot;
   },
   async saveTiles(tiles, screen, view) {
-    const response = await fetch("/api/layout", {
-      method: "PUT",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json", ...(view === undefined ? {} : { [VIEW_HEADER]: view }) },
-      body: JSON.stringify({ screen, tiles }),
-    });
-    if (response.ok) return;
-    const answer: unknown = await response.json().catch(() => null);
-    const said = isRecord(answer) && isRecord(answer.error) ? answer.error.message : null;
-    throw new Error(typeof said === "string" ? said : `HTTP ${response.status}`);
+    const request = crypto.randomUUID();
+    const send = async (yes?: string) => {
+      const response = await fetch("/api/layout", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: {
+          "content-type": "application/json",
+          [PAGE_HEADER]: PAGE_ID,
+          [REQUEST_HEADER]: request,
+          ...(view === undefined ? {} : { [VIEW_HEADER]: view }),
+          ...(yes === undefined ? {} : { [YES_HEADER]: yes }),
+        },
+        body: JSON.stringify({ screen, tiles }),
+      });
+      if (response.ok) return null;
+      const answer: unknown = await response.json().catch(() => null);
+      return {
+        status: response.status,
+        error: isRecord(answer) && isRecord(answer.error) ? (answer.error as Partial<OpError>) : null,
+      };
+    };
+    const refused = await untilYes(send, (answer) => answer?.error?.question);
+    if (refused) throw new Error(refused.error?.message ?? `HTTP ${refused.status}`);
   },
   async access(input) {
     const result = await callPluginOp("state.access", input, null, { interactive: false });

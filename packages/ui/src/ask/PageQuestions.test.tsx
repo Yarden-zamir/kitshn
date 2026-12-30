@@ -18,6 +18,7 @@ import {
   PAGE_ID,
   pauseView,
 } from "../lib/page-questions.ts";
+import type * as Questions from "../lib/page-questions.ts";
 import { PageQuestions } from "./PageQuestions.tsx";
 
 const MACHINES = "view:machines" as MemberId;
@@ -193,7 +194,9 @@ describe("the question", () => {
     expect(isPausedView(MACHINES)).toBe(true);
     // From here on it gets a no without a question, also after a reload.
     expect(await askPerson(question("later"))).toBe(false);
-    expect(sessionStorage.getItem("kitshn-paused-views")).toContain(MACHINES);
+    const reloaded = (await import("../lib/page-questions.ts?reloaded" as string)) as typeof Questions;
+    expect(reloaded.isPausedView(MACHINES)).toBe(true);
+    expect(reloaded.PAGE_ID).not.toBe(PAGE_ID);
     // Another view still asks.
     ask(question("other", { view: { id: "view:map" as MemberId, name: "View: Map" } }));
     expect(screen.getByRole("dialog", { name: "View: Map asks you" })).toBeTruthy();

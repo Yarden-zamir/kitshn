@@ -567,6 +567,8 @@ import {
   retainedSiteHosts,
   requestsPassive,
   runOp,
+  askAtPage,
+  refused,
   toOpError,
   type AnyOpResult,
   type AskHint,
@@ -683,8 +685,8 @@ import {
   seenMembers,
   seenTargets,
 } from "./state.ts";
-import { ARRANGE, arranges } from "./screens.ts";
-import { viewRefuses } from "./through-view.ts";
+import { ARRANGE, arranges, movesTiles } from "./screens.ts";
+import { checkView, viewReadRefusal } from "./through-view.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
@@ -7630,12 +7632,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mine = audience?.grants.filter((grant) => callerLeaves(graph, viewer).has(grant.leafId)) ?? [];
     if (card === undefined || audience === null || !(admin || everyoneViews(audience) || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);
-    const unread = viewRefuses(
-      graph,
-      caller,
-      { ...cardTarget(card.id), level: "view", op: "state.read" },
-      now,
-    );
+    const unread = viewReadRefusal(graph, caller, card.id, now);
     if (unread) return error(403, unread.code, unread.message);
     if (route.what === "icon") {
       const version = new URL(request.url).searchParams.get("v");
@@ -7792,8 +7789,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         `Only a Member with control on the Screen places its tiles for everybody.`,
       );
     const place = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
-    const refusal = viewRefuses(graph, caller, place, now);
-    if (refusal) return error(403, refusal.code, refusal.message);
     const seenBy = (id: MemberId) => {
       const { rooms, cards } = seenTargets(sql, id, now);
       return new Set([...rooms.map((each) => `room:${each.id}`), ...cards.map((each) => `card:${each.id}`)]);
@@ -7802,6 +7797,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const seen = [memberId, ...(view ? [view] : [])].map(seenBy);
     if (!patchSeen(tiles, (target) => seen.every((keys) => keys.has(targetKey(target)))))
       return error(403, "refused", "One of these is not here any more, so nothing moved. Try again.");
+    try {
+      const asks = checkView(graph, caller, { requirements: [place] }, now);
+      // No request can ask somebody else for this.
+      if (asks !== null && asks.pending.length > 0)
+        throw refused({ reason: "view-asks-on-page", view: publicName(graph, view!), for: "approval" });
+      if (asks !== null) askAtPage(graph, caller, movesTiles(graph, card, tiles, place), now);
+    } catch (cause) {
+      if (!(cause instanceof OpFailure)) throw cause;
+      return Response.json({ ok: false, error: toOpError(cause) }, { status: STATUS[cause.code] });
+    }
     const before = store.getLayout(sql, scope);
     const layout = patchTiles(decodeTiles(before), tiles) as unknown as store.Json;
     const text = JSON.stringify(layout);

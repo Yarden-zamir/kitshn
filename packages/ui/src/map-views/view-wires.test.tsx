@@ -12,14 +12,16 @@ import {
   type CardId,
   type Graph,
   type MemberId,
+  type PageQuestion,
   type RoomId,
   type ViewAsk,
   type ViewProps,
   type ViewRight,
   type ViewState,
 } from "@kitshn/core/client";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { askPerson, hostQuestions, openQuestions, pauseView } from "../lib/page-questions.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { configDriftOf } from "../rooms/deployments.ts";
 import { CLEAN } from "../rooms/lenses.ts";
@@ -130,6 +132,12 @@ describe("what a view may ask for", () => {
     expect(viewRefusalOf(REQUESTS["delete-room"], asks)).toBeNull();
   });
 
+  it("refuses nothing where the share asks the person at the page, and looks different from an approval", () => {
+    const asks = rightsOf([{ ...FULL, asks: "page" }]);
+    for (const request of WORKED_OUT) expect(viewRefusalOf(request, asks), request.ask).toBeNull();
+    expect(viewMayPart("move-cards", "slots", asks)).toBe(true);
+  });
+
   it("gives nothing to a view that kitshn does not name, and everything where it names none", () => {
     expect(viewRefusalOf(REQUESTS["open-card"], rightsOf([FULL], "machines"))).toMatch(/may not/);
     const older = { ...rightsOf([]), snapshot: { ...base, views: undefined } };
@@ -232,6 +240,44 @@ async function page(first: readonly ViewRight[] = [FULL]) {
   const names = () => call.mock.calls.map(([name]) => name);
   return { seen, tell, start, share, names, call, operate };
 }
+
+describe("a view that asks its person", () => {
+  const change: PageQuestion = {
+    change: "c1",
+    view: { id: MAP, name: "View: Map" },
+    op: "room.rename",
+    text: "rename",
+    decision: { headline: null, lines: [], undo: null, access: null },
+    target: { kind: "room", name: "Games" },
+    quiet: [],
+  };
+
+  it("changes and opens nothing while its person paused it, and says so until they let it go on", async () => {
+    const { tell, seen, names } = await page();
+    act(() => pauseView(MAP));
+    expect(screen.getByText(/^You paused “View: Map”/)).toBeTruthy();
+    for (const request of WORKED_OUT.filter(({ ask }) => !["knows", "read-pages", "check-env"].includes(ask)))
+      expect(await tell(request), request.ask).toBe("refused");
+    expect([names(), seen.opened]).toEqual([[], []]);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Let it go on" })));
+    expect(screen.queryByText(/^You paused/)).toBeNull();
+    expect(await tell(REQUESTS["rename-room"])).toBe("done");
+  });
+
+  it("gets a no for each open question when its person goes to another view", async () => {
+    await page();
+    const stop = hostQuestions();
+    const said = [
+      askPerson(change),
+      askPerson({ ...change, view: { id: "view:list" as MemberId, name: "" } }),
+    ];
+    cleanup();
+    expect(await said[0]).toBe(false);
+    expect(openQuestions().map(({ question }) => question.view?.id)).toEqual(["view:list"]);
+    stop();
+    expect(await said[1]).toBe(false);
+  });
+});
 
 describe("the frame", () => {
   it.each(WORKED_OUT)("refuses $ask without its share, sends nothing, and says why", async (request) => {

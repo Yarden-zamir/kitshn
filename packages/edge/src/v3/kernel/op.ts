@@ -3506,21 +3506,38 @@ function confirmAtPage(
   if (kept(open)) return sayYes();
   const { text, command, requirements } = spec;
   const decision = decisionOf(spec);
-  const bound: Bound = {
-    op: call.op,
-    hash: call.hash,
-    caller: memberId,
-    view,
-    page,
-    says: canonicalJson([decision, text, command ?? null] as never),
-    requirements,
-  };
-  if (saidYesTo(graph, bound, now)) return sayYes();
+  askAtPage(
+    graph,
+    caller,
+    { op: call.op, hash: call.hash, text, decision, requirements, ...(command ? { command } : {}) },
+    now,
+  );
+  sayYes();
+}
+
+/** What a question says, and what it is about. */
+interface Asking extends Pick<PageQuestion, "op" | "text" | "decision"> {
+  readonly command?: unknown;
+  readonly hash: string;
+  readonly requirements: readonly Requirement[];
+}
+/** Returns with the yes of the person at the page to exactly this, or throws the question. */
+export function askAtPage(
+  graph: Graph,
+  caller: Pick<Caller, "memberId" | "view" | "page">,
+  { op, hash, text, decision, command, requirements }: Asking,
+  now: number,
+): void {
+  const { memberId, view = null, page } = caller;
+  if (!page) throw refused({ reason: "asks-at-page" });
+  const says = canonicalJson([decision, text, command ?? null] as never);
+  const bound: Bound = { op, hash, caller: memberId, view, page, says, requirements };
+  if (saidYesTo(graph, bound, now)) return;
   const first = requirements[0]!;
   throw new AsksAtPage({
     change: questionOf(graph, bound, now),
     view: view === null ? null : { id: view, name: publicName(graph, view) },
-    op: call.op,
+    op,
     text,
     decision,
     target: {

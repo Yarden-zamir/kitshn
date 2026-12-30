@@ -36,6 +36,7 @@ const DEVICE: OpWords = ["remove a device from", "removed a device from"];
 /** By operation for a request or a change, and by kind for a Job. */
 export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   deploy: DEPLOY,
+  "screen.arrange": ["place the tiles of", "placed the tiles of"],
   "compose.deploy": DEPLOY,
   "cf-app.deploy": DEPLOY,
   "cf-app.assets_upload": DEPLOY,

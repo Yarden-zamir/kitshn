@@ -330,9 +330,9 @@ const REASONS = {
     next: "Sign in with your passkey, then try again.",
   })),
   // The page has no way to check these for what stays on it, such as a panel that somebody opens.
-  "view-asks-on-page": own<{ readonly view: string; readonly for: "passkey" | "approval" }>(
+  "view-asks-on-page": own<{ readonly view: string; readonly for: "passkey" | "approval" | "yes" }>(
     ({ view, for: what }) => ({
-      message: `Only with ${what === "passkey" ? "a passkey" : "an approval"} may "${view}" do this, and the page cannot ask for one here.`,
+      message: `Only with ${{ passkey: "a passkey", approval: "an approval", yes: "your yes" }[what]} may "${view}" do this, and kitshn cannot ask for it here.`,
       next: "Somebody with control can share the Screen with the view without it.",
     }),
   ),

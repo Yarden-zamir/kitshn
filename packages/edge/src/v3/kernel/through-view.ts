@@ -9,6 +9,8 @@ import {
   viewHalf,
   viewRefusal,
   type Ask,
+  type CardId,
+  cardTarget,
   type Graph,
   type MemberId,
   type Requirement,
@@ -44,7 +46,7 @@ export function checkUngated(
   if (asks === null || approved) return;
   const view = publicName(graph, through.view);
   throw refused(
-    asks.atPage ? { reason: "view-asks-on-page", view, for: "approval" } : { reason: "view-asks-too", view },
+    asks.atPage ? { reason: "view-asks-on-page", view, for: "yes" } : { reason: "view-asks-too", view },
   );
 }
 
@@ -89,16 +91,20 @@ export function checkView(
   throw no(graph, view, verdict === "run" ? "view" : "both", passkeyHelps);
 }
 
-/** Why the view may not do this one thing, for a route that is no operation. No request can ask somebody for it. */
-export function viewRefuses(
+/**
+ * Why the view may not read this card, for a route that is no operation. No request can ask somebody for it. A share that
+ * asks the person at the page lets it read, as it lets it read the map: a question comes before a change.
+ */
+export function viewReadRefusal(
   graph: Graph,
   through: Through,
-  need: Requirement,
+  cardId: CardId,
   now: number,
 ): OpFailure | null {
   try {
+    const need = { ...cardTarget(cardId), level: "view", op: "state.read" } as const;
     const asks = checkView(graph, through, { requirements: [need] }, now);
-    return asks && no(graph, through.view!, "view", false);
+    return asks && asks.pending.length > 0 ? no(graph, through.view!, "view", false) : null;
   } catch (cause) {
     if (cause instanceof OpFailure) return cause;
     throw cause;
