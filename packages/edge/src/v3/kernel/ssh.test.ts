@@ -85,8 +85,9 @@ describe("the SSH user CA of each machine (K-638)", () => {
     expect(new Set([caPublicLine(stored), ...lines.flat()]).size).toBe(5);
   });
 
-  // On GitHub the server must be there, so that this never passes without a login.
-  it.skipIf(SSHD === undefined && !process.env["CI"])(
+  // On GitHub the server must be there, so that this never passes without a login. A real sshd makes a fence of its own for
+  // each login, and macOS allows none inside the fence of scripts/checks.sh. GitHub runs this for each pull request.
+  it.skipIf(process.env["KITSHN_FENCED"] === "1" || (SSHD === undefined && !process.env["CI"]))(
     "a real SSH server lets a certificate for its machine in, and none for another machine",
     async () => {
       const stored = await newSshCa();
