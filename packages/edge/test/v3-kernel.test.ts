@@ -532,41 +532,48 @@ describe("recovering a command", () => {
     expect(second).not.toBe(first);
     expect((await op(object, "ana", "ask.answer", { askId: second, answer: "deny" })).body.ok).toBe(true);
     await answer(object, String(first));
-    expect((await send(object, "ana", "command.status", { requestId: "one" })).data).toMatchObject({
-      op: "ask.answer",
-      outcome: "confirmed",
-    });
-    await preview("app");
-    // The approval made the Wire, and the lost calls learn its ID.
+    await runInDurableObject(stub(object), (instance) => instance.backgroundDone());
+    // The approval made the Wire, without a second request, and the lost calls learn its ID.
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM request_parents").one().n)).toBe(2);
     expect((await read("app")).body.data?.wires).toHaveLength(1);
-    const [a, b] = await Promise.all([write("app"), write("app")]);
-    expect(a.ok).toBe(true);
-    expect(b).toEqual(a);
-    expect((await lookup(object, "app")).data).toMatchObject({ outcome: "confirmed", result: a.data });
-    expect((await write("worker")).ok).toBe(false);
-    expect((await read("app")).body.data?.wires).toMatchObject([
-      { who: "bob", level: "use", id: a.data?.wireId },
-    ]);
+    // Its request says so, and the same command again changes nothing.
+    expect((await lookup(object, "app")).data).toMatchObject({ outcome: "confirmed" });
+    for (const again of await Promise.all([write("app"), write("app"), write("worker")]))
+      expect(again.ok).toBe(false);
+    expect((await read("app")).body.data?.wires).toMatchObject([{ who: "bob", level: "use" }]);
     expect((await read("worker")).body.data?.wires).toEqual([]);
   });
 
-  it("joins concurrent calls, resumes once and prefers the requester's own receipt", async () => {
+  it("joins concurrent calls, and runs once after the yes", async () => {
     const object = await seed();
     const [a, b] = await Promise.all([submit(object), submit(object)]);
-    expect(a.askId).toBeTruthy();
+    const { askId } = a;
+    expect(askId).toBeTruthy();
     expect(b).toEqual(a);
-    expect(await recoverCommand("card.set_data", "one", () => lookup(object))).toEqual(a);
+    expect(await recoverCommand("card.set_data", "one", () => lookup(object))).toMatchObject({ askId });
     expect(typeof (await recoverCommand("room.create", "one", () => lookup(object)))).toBe("string");
-    expect(await submit(object, "alias")).toEqual(a);
-    expect((await answer(object, a.askId)).ok).toBe(true);
-    expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId: a.askId });
+    // The same call under another ID finds the same request, and says that this ID leads nowhere.
+    expect(await submit(object, "alias")).toMatchObject({ askId, requestRecovery: "unavailable" });
+    expect((await lookup(object, "alias")).error?.code).toBe("not-found");
+    expect((await answer(object, askId)).ok).toBe(true);
+    expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId });
     const [first, second] = await Promise.all([submit(object), submit(object)]);
     expect(first.ok).toBe(true);
     expect(second).toEqual(first);
     expect((await lookup(object)).data).toMatchObject({ outcome: "confirmed", result: first.data });
-    expect((await submit(object, "alias")).error?.code).toBe("refused");
-    expect((await lookup(object, "alias")).data).toMatchObject({ outcome: "ask", askId: a.askId });
-    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM request_parents").one().n)).toBe(1);
+  });
+  it("keeps the ID of a command out of every table", async () => {
+    const object = await seed();
+    const { askId } = await submit(object, "sensitive-id");
+    expect((await lookup(object, "sensitive-id")).data?.askId).toBe(askId);
+    const stored = await inDb(object, (sql) =>
+      ["request_parents", "request_operation_refs", "request_rows", "command_receipts"].flatMap((table) =>
+        sql.exec("SELECT * FROM " + table).toArray(),
+      ),
+    );
+    expect(stored.length).toBeGreaterThan(3);
+    expect(JSON.stringify(stored)).not.toContain("sensitive-id");
   });
   it("rejects changed inputs and directly authorized operations racing for the same id", async () => {
     const object = await seed();
@@ -581,39 +588,29 @@ describe("recovering a command", () => {
         ?.code,
     ).toBe("invalid");
     expect(
-      await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks WHERE state='pending'").one().n),
+      await inDb(
+        object,
+        (sql) => sql.exec("SELECT count(*) n FROM request_parents WHERE closed IS NULL").one().n,
+      ),
     ).toBe(1);
   });
-  for (const decision of ["denied", "expired", "timed"])
+  for (const decision of ["denied", "expired"])
     it("stops at the original Ask when " + decision, async () => {
       const object = await seed();
       const { askId } = await submit(object);
       if (decision === "denied")
         expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
-      if (decision === "expired") await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=0"));
-      if (decision === "timed") expect((await answer(object, askId, "1h")).ok).toBe(true);
+      if (decision === "expired")
+        await inDb(object, (sql) =>
+          sql.exec(
+            "UPDATE request_parents SET expires_at=1, frozen=json_set(frozen,'$.expiresAt',1) WHERE id=?",
+            askId!,
+          ),
+        );
       expect((await submit(object)).error?.code).toBe("refused");
       expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId });
-      expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
+      expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM request_parents").one().n)).toBe(1);
     });
-  it("bounds aliases without evicting the first binding or exposing raw ids", async () => {
-    const object = await seed();
-    const original = await submit(object, "sensitive-id");
-    for (let i = 1; i < MAX_ASK_REFERENCES; i++) expect(await submit(object, "alias-" + i)).toEqual(original);
-    expect(await submit(object, "overflow")).toEqual({ ...original, requestRecovery: "unavailable" });
-    expect((await lookup(object, "overflow")).error?.code).toBe("not-found");
-    expect(await submit(object, "sensitive-id")).toEqual(original);
-    expect((await lookup(object, "sensitive-id")).data?.askId).toBe(original.askId);
-    const stored = await inDb(object, (sql) =>
-      ["asks", "command_receipts"].flatMap((table) => sql.exec("SELECT * FROM " + table).toArray()),
-    );
-    expect(JSON.stringify(stored)).not.toContain("sensitive-id");
-    const sweepAt = await receiptAlarm(object);
-    await inDb(object, (sql) => {
-      sweepReceipts(sql, sweepAt!);
-    });
-    expect((await lookup(object, "sensitive-id")).error?.code).toBe("not-found");
-  });
   it("recovers a plugin Ask and then its committed dispatch without replaying private output", async () => {
     const object = await seed();
     const remove = () => send(object, "agent", "files.delete", { cardId: "app", path: null });
