@@ -28,7 +28,7 @@ For an existing installation, run `systemctl --user daemon-reload` and `kitshn s
 
 ## Join and verify
 
-1. On the map, open **Machines → Add machine**. Give the machine a unique name, check the Room and select **Make join command**. You need `control` for `machine.join` on that Room. The default Private destination uses the top Room.
+1. On the map, open **Machines → Add machine**. Give the machine a name of its own, check the Room and select **Make join command**. You need `control` for `machine.join` on that Room. The default Private destination uses the top Room. Without a name the machine is called `machine`, so a second one without a name looks the same.
 2. Select the target OS. Copy the command to a private terminal on the target. The code works once for one hour. Keep it out of chat, logs and saved shell history.
 3. Run the command as the account that will run the daemon. Use a normal PowerShell window on Windows. Leave the dialog open to follow progress. The installer downloads the daemon, checks its checksum, registers the machine, installs the daemon and tunnel services and installs the agent skill.
 4. On the target, run `kitshn status`. On Linux or macOS, use `~/.local/bin/kitshn` if the shell cannot find it. On Windows, open a new PowerShell window.
