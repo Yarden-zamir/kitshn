@@ -9397,6 +9397,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
       this.alarmOwed = "unknown";
+      // Without a next wake, nothing would run by itself any more, also once the cause is gone.
+      try {
+        const { storage } = this.ctx;
+        if ((await storage.getAlarm()) === null) await storage.setAlarm(Date.now() + ALARM_RETRY_MS);
+      } catch (planError) {
+        console.error("v3 next wake not planned", planError);
+      }
     }
   }
 

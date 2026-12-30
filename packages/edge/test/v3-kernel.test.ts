@@ -3208,6 +3208,43 @@ describe("alarm", () => {
     await until(async () => (await alarmAt(object)) === soon);
   });
 
+  it("closes a share that ended while nobody could read the map, once it can be read again", async () => {
+    const object = await seed();
+    const endsAt = Date.now() + HOUR;
+    const wireId = await setTimed(object, endsAt);
+    await until(async () => (await alarmAt(object)) === endsAt);
+    await cfTake(object);
+    await runInDurableObject(stub(object), async (instance, { storage }) => {
+      const verifier = (name: string) =>
+        storage.sql.exec("UPDATE members SET verifier=? WHERE id='bob'", name);
+      const clock = vi.spyOn(Date, "now");
+      /** Runs the wake that is planned, at its time. The answer is when the next one comes. */
+      const wake = async () => {
+        const at = await storage.getAlarm();
+        expect(at).not.toBeNull();
+        clock.mockReturnValue(at!);
+        await storage.deleteAlarm();
+        await instance.alarm();
+        return at!;
+      };
+      try {
+        verifier("future");
+        expect(() => loadGraph(storage.sql)).toThrow();
+        expect(await wake()).toBe(endsAt);
+        expect(getWire(storage.sql, wireId)).not.toBeNull();
+        // Still broken a minute later, and then mended by nobody who calls kitshn.
+        expect(await wake()).toBe(endsAt + 60_000);
+        expect(instance.cf.take()).not.toContain("revoke");
+        verifier("person");
+        expect(await wake()).toBe(endsAt + 120_000);
+        expect(instance.cf.take()).toContain("revoke");
+        expect(getWire(storage.sql, wireId)).toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
   describe("a service token that Cloudflare does not make", () => {
     const MINUTE = 60_000;
 
