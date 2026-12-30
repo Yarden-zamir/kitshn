@@ -251,7 +251,7 @@ export function StoreEditor({
     setNotice(notice);
     return notice === null;
   };
-  const setAllowInPreviews = (allowInPreviews: boolean) => void writeMeta({ allowInPreviews });
+  const setAllowInPreviews = (allowInPreviews: boolean) => void writeMeta({ allowInPreviews }).then(reload);
   const setKeyMeta = (key: string, meta: KeyMeta) => writeMeta(keyMetaChange(key, data.keys[key], meta));
 
   /** Test now or Rotate now: runs an Action of the card by name, then reads the health again. */
