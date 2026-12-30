@@ -27,11 +27,14 @@ const other = /^action\.|\.(?:md|sh|json|ya?ml)$/;
 
 const wrong: string[] = [];
 for (const file of git("ls-files", "docs/user/*.md", "site/*.html", "site/enterprise/ent.js"))
-  for (const [at, line] of readFileSync(file, "utf8").split("\n").entries())
+  for (const [at, line] of readFileSync(file, "utf8").split("\n").entries()) {
     for (const [name] of line.matchAll(NAMES)) {
       const looks = name.startsWith("KITSHN_") || (kinds.has(name.split(".")[0]!) && !other.test(name));
       if (looks && !known.has(name)) wrong.push(`${file}:${at + 1}: ${name} does not exist`);
     }
+    if (line.includes("/releases/download/edge/"))
+      wrong.push(`${file}:${at + 1}: nothing changes the release edge any more, use kitshn.com/install.sh`);
+  }
 if (wrong.length > 0)
-  throw new Error(`Guides and the site name things that kitshn does not have:\n${wrong.join("\n")}`);
+  throw new Error(`Guides and the site name things that do not work:\n${wrong.join("\n")}`);
 console.log("Checked the names in the guides and on the site.");

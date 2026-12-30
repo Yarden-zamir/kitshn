@@ -74,6 +74,8 @@ export type Operation = {
   approversGive?: true;
   /** `PolicyCall.approversProve` */
   approversProve?: VerificationRow | undefined;
+  /** `PolicyCall.provers` */
+  provers?: readonly MemberId[] | undefined;
   /** `PolicyCall.alone` */
   alone?: boolean;
   /** `PolicyCall.cannotVerify` */
@@ -339,6 +341,7 @@ export function index(source: Source, trustVersion: string) {
       requirements: spec.requirements,
       alone: operation.alone,
       approversProve: operation.approversProve,
+      provers: operation.provers,
       cannotVerify: operation.cannotVerify,
       gains: spec.gains as readonly MemberId[] | undefined,
       ...(requestedWire ? { requestedWire, approversGive: operation.approversGive } : {}),
@@ -431,6 +434,7 @@ export function index(source: Source, trustVersion: string) {
       eligible,
       assurance,
       ...(operation.approversProve ? [operation.approversProve] : []),
+      ...(operation.provers ? [operation.provers] : []),
     ]);
     function label(row: WireRequirement) {
       // Whoever asks may not know who the owners are. It stands in sentences, such as "Waiting for an owner".

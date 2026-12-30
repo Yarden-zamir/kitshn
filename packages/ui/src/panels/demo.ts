@@ -58,8 +58,9 @@ const DEMO_IDENTITY_START_MS = 8000;
 const DEMO_OFF_ENDS = [
   "These shares give no access until this is on again: Dana in Garden, Kim in recipes.",
   "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
-  "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
+  "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, later pushes to a preview, and the Actions and events that run by themselves on approvals.",
   "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+  "A new app that somebody approved stays with whoever deploys it. So do its buttons, its builds, and what its service runs by itself.",
   "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
 ];
 const DEMO_VERSION = "3.0.0-demo";
@@ -482,6 +483,8 @@ export function demoPanelsSource({
     readyAt: null,
     blockers: [],
     suspendedWires: 0,
+    moves: false,
+    movesAt: null,
     offEnds: DEMO_OFF_ENDS,
   };
   const source: PanelsSource = {
@@ -721,6 +724,7 @@ export function demoPanelsSource({
         history: { kept: keeps, changes: 1240, bytes: 12_400_000 },
         github: [],
         oldPrograms: [],
+        approvalsWait: null,
         oldAddress: null,
       };
     },

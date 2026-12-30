@@ -135,7 +135,8 @@
   border-radius: var(--r-ctl);
   box-shadow: var(--shadow-sm);
 }
-.pause-banner.page-closures {
+.pause-banner.page-closures,
+.pause-banner.changed-over {
   background: var(--surface);
   color: var(--ink);
   overflow-wrap: anywhere;

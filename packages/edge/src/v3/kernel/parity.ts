@@ -53,7 +53,14 @@ import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
 import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { changeDetail, goneNames, history, HISTORY_LOOKS, type HistoryContext } from "./history.ts";
+import {
+  changeDetail,
+  goneNames,
+  history,
+  HISTORY_LOOKS,
+  NO_MEMBERS,
+  type HistoryContext,
+} from "./history.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
 import { placeMachines } from "./connect.ts";
@@ -255,7 +262,7 @@ export function changeRows(
     id: String(row.id),
     at: row.at,
     member: row.member,
-    memberName: goneApp(sql, graph, row.member) ?? nameOf(graph, row.member),
+    memberName: goneApp(sql, graph, row.member) ?? NO_MEMBERS.get(row.member) ?? nameOf(graph, row.member),
     summary: filter.text(row.summary),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy: row.undone_by === null ? null : String(row.undone_by),

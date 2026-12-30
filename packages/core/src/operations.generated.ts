@@ -1403,6 +1403,8 @@ export type AdapterOperations = {
         readonly message: string;
         readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
+      readonly moves: boolean;
+      readonly movesAt: number | null;
       readonly offEnds: globalThis.ReadonlyArray<string>;
       readonly suspendedWires: number;
     };
@@ -1426,6 +1428,8 @@ export type AdapterOperations = {
         readonly message: string;
         readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
+      readonly moves: boolean;
+      readonly movesAt: number | null;
       readonly offEnds: globalThis.ReadonlyArray<string>;
       readonly suspendedWires: number;
     };

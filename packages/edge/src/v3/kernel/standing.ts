@@ -197,10 +197,22 @@ export function giversOf(sql: SqlStorage, id: string, { memberId, passkey }: Giv
       id,
     )
     .toArray();
+  const proved = new Set(
+    sql
+      .exec<{ id: string }>(
+        `SELECT json_extract(a.decision,'$.leaf') AS id FROM request_answers a
+          JOIN request_rows r ON r.parent=a.parent AND r.id=a.row_id
+          WHERE a.parent=? AND json_extract(r.requirement,'$.kind')='approval'
+            AND json_extract(a.decision,'$.evidenceRef') IS NOT NULL`,
+        id,
+      )
+      .toArray()
+      .map((each) => each.id),
+  );
   return [
     { memberId, passkey: passkey || verified.length > 0 },
-    // Nobody approves with a share of theirs that needs a passkey, unless they proved one.
-    ...approversOf(sql, id).map((who) => ({ memberId: who, passkey: true })),
+    // Their share for the operation can need no passkey, and the one for what it gives can. So the proof of their yes counts.
+    ...approversOf(sql, id).map((who) => ({ memberId: who, passkey: proved.has(who) })),
   ];
 }
 /** The same, and when it began. */

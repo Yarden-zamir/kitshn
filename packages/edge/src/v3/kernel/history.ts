@@ -370,6 +370,11 @@ function laterTouches(sql: SqlStorage) {
   };
 }
 
+/** Who is no Member and changes something: kitshn by itself, and the installer (`KITSHN_APPROVALS_OFF`). */
+export const NO_MEMBERS: ReadonlyMap<string, string> = new Map([
+  ["kitshn", "kitshn"],
+  ["installer", "The installer"],
+]);
 /** The name of whoever nobody can name any more. */
 const GONE = "A deleted Member";
 /**
@@ -387,6 +392,8 @@ export function goneNames(
   /** Newest first, and only as far as somebody looked for a name. */
   let rows: Iterator<{ patch: string }> | undefined;
   return (id) => {
+    const own = NO_MEMBERS.get(id);
+    if (own !== undefined) return own;
     if (!includeChanges) return GONE;
     const app = goneApp(sql, graph, id);
     if (app !== null) return app;

@@ -211,6 +211,8 @@ export interface V3Env {
   readonly DEPLOY_TRUSTED_ACTORS?: string;
   /** A copy of kitshn that comes back (kernel/return.ts). `public/install` writes it. */
   readonly KITSHN_IMPORT?: string;
+  /** The installer turns combined approvals off (`offByInstaller`). */
+  readonly KITSHN_APPROVALS_OFF?: string;
   /** The recovery key of the kitshn that made that copy. It opens the copy and nothing else. */
   readonly KITSHN_IMPORT_KEY?: string;
   /** Comma-separated emails. A fresh, empty store seeds them as the owners of the top Room `kitshn` (K-105). */
@@ -395,7 +397,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             : {
                 code: "passkey-policy",
                 message:
-                  "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again to repair it.",
+                  "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
               };
         } catch {
           return {
@@ -585,6 +587,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.KITSHN_IMPORT_KEY || null;
   }
 
+  protected override offSetting() {
+    return this.env.KITSHN_APPROVALS_OFF;
+  }
   protected override importSetting() {
     return this.env.KITSHN_IMPORT;
   }
@@ -859,7 +864,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       await seedDemoV3(this.ctx.storage, Date.now(), await this.askKey());
     else {
       const emails = ownerEmails(this.env.OWNER_EMAILS);
-      if (emails.length > 0) seedOwners(this.ctx.storage, emails, Date.now());
+      if (emails.length > 0) {
+        seedOwners(this.ctx.storage, emails, Date.now());
+        this.firstOwner = true;
+      }
     }
   }
 }

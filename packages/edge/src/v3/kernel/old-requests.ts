@@ -1,5 +1,6 @@
 // What still asks one person in the old way while combined approvals are on, each with what ends it. A test that makes any
 // other old request fails (`test/old-requests.ts`). With an empty list, `createAsk` and its page can go.
+// Known limit: the older yes to a read of one pull request counts for a run of another one too, until it is used or ends.
 import { builtinOperations } from "../builtins.generated.ts";
 import type { Caller } from "./op.ts";
 
@@ -19,9 +20,9 @@ export const oldRequests = {
     console.warn(`v3 old request that no case names: ${what}`);
   },
 };
-/** `waits`: an older request of the same caller for this still waits there, so this one goes there too. */
-export function nameOldRequest(made: Made, by: By, waits: boolean): void {
-  if (Object.values(CASES).some((is) => is(made, by)) || waits) return;
+/** An older request of the same caller does not keep a newer one here: `askOne` makes a new one. */
+export function nameOldRequest(made: Made, by: By): void {
+  if (Object.values(CASES).some((is) => is(made, by))) return;
   const kind = by.cause
     ? "an event"
     : by.plugin

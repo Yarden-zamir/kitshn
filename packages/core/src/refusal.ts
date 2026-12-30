@@ -87,7 +87,7 @@ const REASONS = {
   ),
   "passkey-unconfirmed": says(
     "The passkey login of this kitshn has other settings than it needs.",
-    "An owner runs the kitshn installer again to repair it.",
+    "An owner runs the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
   ),
   "passkey-too-old": says("Your passkey login is older than ten minutes.", "Use your passkey again."),
   "device-removed": says("This device is no longer trusted.", "Trust it again under Manage access."),

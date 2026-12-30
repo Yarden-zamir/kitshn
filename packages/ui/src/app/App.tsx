@@ -185,6 +185,7 @@ import {
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 import { ASK_HOLD_MS, holdWhile, useHold } from "../lib/reload.ts";
 import { OpenPrompt } from "../primitives/OpenPrompt.tsx";
+import { ChangedOver } from "./ChangedOver.tsx";
 import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
 import { whenVisible, type VisibleWork } from "../lib/visible.ts";
 
@@ -1463,6 +1464,7 @@ export function App({
           />
         )}
         <PageClosures pages={snapshot?.pageClosures ?? []} />
+        {snapshot?.changedOver !== undefined && <ChangedOver at={snapshot.changedOver} />}
         {pauseMode !== "off" && (
           <PauseBanner mode={pauseMode} returned={cameBack} mayResume={mayPause} onOpen={openResume} />
         )}
