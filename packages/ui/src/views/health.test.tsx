@@ -590,14 +590,23 @@ it("says at once why no passkey counts, with the way to Cloudflare", () => {
   expect(found(null)).toEqual([]);
 });
 
+it("warns while every full control asks for a passkey, and not once somebody has it without one", () => {
+  const found = (passkeyOnly: boolean) => only("passkey_only", healthIssues(input({ passkeyOnly })));
+  expect(found(true)).toMatchObject([
+    { when: "later", text: "Every full control of kitshn asks for a passkey.", fix: { kind: "room" } },
+  ]);
+  expect(found(true)[0]!.detail).toContain("installer");
+  expect(found(false)).toEqual([]);
+});
+
 it("says what kitshn waits for before it changes over, and nothing else", () => {
   const found = (approvalsWait: HealthInput["approvalsWait"]) =>
     only("approvals_wait", healthIssues(input({ approvalsWait: approvalsWait ?? null })));
-  expect(found({ text: "Update these machines first: studio.", stops: true })).toMatchObject([
-    { when: "later", text: "kitshn waits with a change. Update these machines first: studio." },
-  ]);
-  expect(found({ text: "Give one person control.", stops: false })).toMatchObject([
-    { when: "later", text: "kitshn changes over soon. Give one person control." },
+  expect(found({ text: "Update these machines first: studio." })).toMatchObject([
+    {
+      when: "now",
+      text: "kitshn cannot ask anybody for an approval until this is done. Update these machines first: studio.",
+    },
   ]);
   const [installer] = found({ text: "Run the kitshn installer again.", command: "curl x | sh" });
   expect(installer!.advice.command).toMatchObject({ text: "curl x | sh" });

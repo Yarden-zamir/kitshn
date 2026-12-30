@@ -707,6 +707,7 @@ export function demoPanelsSource({
         oldPrograms: [],
         approvalsWait: null,
         passkeyLogin: null,
+        passkeyOnly: false,
         oldAddress: null,
       };
     },

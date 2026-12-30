@@ -56,6 +56,7 @@ async function show(
                 oldPrograms: [],
                 approvalsWait: null,
                 passkeyLogin: null,
+                passkeyOnly: false,
                 oldAddress: null,
                 ...read,
               },

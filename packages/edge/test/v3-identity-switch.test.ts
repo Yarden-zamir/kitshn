@@ -2493,6 +2493,38 @@ describe("a Cloudflare account that takes the second step of a sign-in provider 
     f.sql.exec("INSERT OR REPLACE INTO meta(key,value) VALUES ('pause_mode','maybe')");
     expect((await mine(f)).ok).toBe(false);
   });
+  scenario(
+    "Health says while every full control asks for a passkey, before the move and after it",
+    async (f) => {
+      const only = async () =>
+        (await (await f.fetchAs("owner", "/api/installation")).json<{ passkeyOnly: boolean }>()).passkeyOnly;
+      const control = (who: string, needsPasskey: boolean) =>
+        putWire(f.sql, {
+          id: "w-" + who,
+          who,
+          targetKind: "room",
+          targetId: KITSHN_ROOM_ID,
+          level: "control",
+          ops: null,
+          needsPasskey,
+          asks: null,
+          endsAt: null,
+        });
+      const each = async () => {
+        expect(await only()).toBe(false);
+        f.sql.exec("DELETE FROM wires WHERE target_id=?", KITSHN_ROOM_ID);
+        control("owner", true);
+        expect(await only()).toBe(true);
+        control("sam", true);
+        expect(await only()).toBe(true);
+        control("sam", false);
+        expect(await only()).toBe(false);
+      };
+      await each();
+      await f.turnOn();
+      await each();
+    },
+  );
   scenario("a token that may not read the account: Health says which right it needs", async (f) => {
     await garden(f);
     f.live.mfa = "refused";

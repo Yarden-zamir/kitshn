@@ -116,6 +116,8 @@ const refuseWrites = (on: boolean) =>
 
 async function installation() {
   const box = await machine("busy-box");
+  // The first start after the change-over looks once at everything.
+  await sleeps();
   await inKernel((_, { sql }) => {
     for (let i = 0; i < HOSTS; i++) {
       const id = `busy-${i}`;
@@ -403,7 +405,8 @@ it.each([
       }
       return at;
     };
-    expect(await countsAgain(1, 40)).toEqual(again ? [1, 3, 7, 15, 31] : []);
+    // The usage tick counts too, some minutes later.
+    expect(await countsAgain(1, 35)).toEqual(again ? [1, 3, 7, 15, 31] : []);
     if (again) {
       // One that works starts over.
       failure = null;

@@ -4,7 +4,7 @@
 //   first alarm ──▶ checks ──copy──▶ start ──▶ (identity-switch) ──▶ on
 //                     │
 //                     └── something is missing: the next hour again, and Health says what
-import { isRecord, type MemberId } from "@kitshn/core";
+import { checkK105, isRecord, type Graph, type MemberId } from "@kitshn/core";
 import { getMeta, putMeta } from "../db/store.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import { awaitsResume } from "./closed.ts";
@@ -100,6 +100,11 @@ export function moveWaits(sql: SqlStorage, now: number): InstallationRead["appro
   }
   return null;
 }
+
+/** Whether nobody controls kitshn for good without a passkey. */
+export const passkeyOnly = (graph: Graph, now: number): boolean =>
+  checkK105(graph, now).ok &&
+  !checkK105(graph, now, (_, wire) => graph.wires.get(wire)?.needsPasskey !== true).ok;
 
 /** Who was here before kitshn moved, for one line on their map: `{ at, who }`. */
 export const MOVED_KEY = "identity-moved";

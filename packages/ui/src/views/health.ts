@@ -145,6 +145,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   client_old: "Old command line",
   approvals_wait: "New approvals",
   passkey_login: "Passkeys do not count",
+  passkey_only: "One way in",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -272,6 +273,7 @@ export interface HealthInput extends Pick<
   readonly version?: string | null;
   readonly approvalsWait?: InstallationRead["approvalsWait"];
   readonly passkeyLogin?: InstallationRead["passkeyLogin"];
+  readonly passkeyOnly?: boolean;
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -1722,6 +1724,28 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
     }),
   ];
 };
+/** Advice before the trouble starts: a passkey login that breaks at Cloudflare locks every owner out of each change. */
+const passkeyOnlyIssues = ({ passkeyOnly }: HealthInput): Issue[] =>
+  passkeyOnly
+    ? [
+        issue({
+          id: "passkey:only",
+          kind: "passkey_only",
+          when: "later",
+          icon: "key",
+          name: "One way in",
+          text: "Every full control of kitshn asks for a passkey.",
+          detail:
+            "If the passkey login in Cloudflare breaks, nobody can change anything here until it works again. Then run the kitshn installer again. It repairs that login.",
+          advice: look(
+            "Give one person you trust control of kitshn without a passkey. Or keep it as it is, and ignore this.",
+            "The entry goes away once somebody has that control.",
+          ),
+          cardId: null,
+          fix: { kind: "room", roomId: KITSHN_ROOM_ID },
+        }),
+      ]
+    : [];
 /** What keeps kitshn from changing over to combined approvals. */
 const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
   approvalsWait
@@ -1882,6 +1906,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...programIssues(input),
     ...moveIssues(input),
     ...passkeyIssues(input),
+    ...passkeyOnlyIssues(input),
     ...containmentIssues(input),
   ];
   return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];
