@@ -1,13 +1,13 @@
 // `access/through-view`: a view may call any operation, and only its shares decide. So every operation has to look at
 // them before it does anything. This walks through the whole registry: a new one is checked here by itself, and fails until
 // it looks at the view, or says that it has nothing to compare.
-import { KITSHN_ROOM_ID, type MemberId } from "@kitshn/core";
+import { KITSHN_ROOM_ID, type MemberId, PAGE_HEADER, REQUEST_HEADER, YES_HEADER } from "@kitshn/core";
 import { activeConfigOf } from "@kitshn/core/active-site";
 import { describe, expect } from "vitest";
 import { contracts } from "../scripts/operations.ts";
 import { call, inside, looseRegistry, reason, setup } from "./every-operation.ts";
 import { inputs, key } from "./op-inputs.ts";
-import { approval, type Fixture, kimVerifies, scenario } from "./two-approvals.ts";
+import { approval, asks, both, type Fixture, kimVerifies, scenario } from "./two-approvals.ts";
 import { getCard, putCard, putJob } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 
@@ -197,6 +197,82 @@ describe("what a handler checks inside", () => {
     expect(await set(MAP, two)).toMatchObject({ ok: false, error: { code: "refused" } });
     only(f, "site.configure", "cf-app.teardown");
     expect(await set(MAP, two)).toMatchObject({ ok: true });
+  });
+
+  scenario("gives a view no button that changes more rows than the view", async (f) => {
+    const wipe = {
+      cardId: "site",
+      op: "site.rows_mutate",
+      fixedInput: { collection: "own", action: "delete", id: "a" },
+    };
+    const set = () => op(f, "site.configure", { cardId: "site", active: { state: true, ops: { wipe } } });
+    f.shareAll([
+      { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, level: "use", requirements: [] },
+      { id: "sets", targetId: KITSHN_ROOM_ID, who: MAP, ops: ["site.configure"], requirements: [] },
+    ]);
+    expect(await set()).toMatchObject({ ok: false, error: { code: "refused" } });
+    f.shareAll([{ id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [] }]);
+    expect(await set()).toMatchObject({ ok: true });
+  });
+
+  scenario("starts no button again through a view that may not press it", async (f) => {
+    const lamp = { cardId: "api", op: "cf-app.teardown" };
+    const set = () => f.op("bot", "site.configure", { cardId: "site", active: { ops: { lamp } } });
+    const { askId } = await set();
+    await both(f, askId);
+    expect(await set()).toMatchObject({ ok: true });
+    const end = { cardId: "site", request: askId, action: "button:lamp" };
+    expect(await f.op("owner", "card.look_end", end)).toMatchObject({ ok: true });
+    only(f, "site.configure");
+    const again = { cardId: "site", again: "button:lamp" };
+    expect(await op(f, "site.configure", again)).toMatchObject({ ok: false, error: { code: "refused" } });
+    const { ops } = activeConfigOf(getCard(f.sql, "site" as never))!;
+    expect(ops).toMatchObject({ lamp: { grantedBy: "bot", approval: askId } });
+  });
+
+  scenario("sets up and starts a button through a view that asks at the page", async (f) => {
+    const lamp = { cardId: "api", op: "cf-app.teardown" };
+    const input = { cardId: "site", active: { ops: { lamp } } };
+    const { askId } = await f.op("bot", "site.configure", input);
+    await both(f, askId);
+    expect(await f.op("bot", "site.configure", input)).toMatchObject({ ok: true });
+    const end = { cardId: "site", request: askId, action: "button:lamp" };
+    expect(await f.op("owner", "card.look_end", end)).toMatchObject({ ok: true });
+    f.shareAll([
+      { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [{ kind: "page" }] },
+      { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+    ]);
+    const buttons = () => activeConfigOf(getCard(f.sql, "site" as never))!.ops;
+    const withYes = async (change: object) => {
+      const more = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+      const send = (yes?: string) =>
+        f.onPage("jo", MAP, "/op/site.configure", change, {
+          more: { ...more, ...(yes && { [YES_HEADER]: yes }) },
+        });
+      const before = buttons();
+      const { error } = await send();
+      expect(error).toHaveProperty("question");
+      expect(buttons()).toEqual(before);
+      return send((error as unknown as { question: { change: string } }).question.change);
+    };
+    expect(await withYes({ cardId: "site", again: "button:lamp" })).toMatchObject({ ok: true });
+    expect(buttons()).toMatchObject({ lamp: { grantedBy: "jo" } });
+    expect(buttons()!.lamp).not.toHaveProperty("approval");
+    const two = { ops: { lamp, second: lamp } };
+    expect(await withYes({ cardId: "site", active: two })).toMatchObject({ ok: true });
+    expect(buttons()).toMatchObject({ second: { grantedBy: "jo" } });
+  });
+
+  scenario("asks nobody for a button that the view does not get by it", async (f) => {
+    f.shareAll([
+      { id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [approval("jo")] },
+      { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+    ]);
+    const lamp = { cardId: "api", op: "cf-app.teardown" };
+    const set = (active: object) => op(f, "site.configure", { cardId: "site", active });
+    expect(await set({ ops: { lamp } })).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(f.requests()).toEqual([]);
+    expect(await set({ state: true })).toMatchObject(asks);
   });
 
   scenario("lets a view give nobody access, whatever operation does it", async (f) => {

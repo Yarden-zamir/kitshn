@@ -89,6 +89,8 @@ export function refuseBorrowedHookGrants(
   for (const [key, entry] of after) {
     const old = before.get(key);
     if (entry.kind === "hook" || keptOf(old, entry)) continue;
+    // Nobody is asked for what the view does not get by it.
+    if (old?.same !== entry.same && !viewMayPress(graph, entry, now)) throw beyondView(entry);
     const lacks = entry.needs(graph)?.find((need) => !entryCovers(graph, memberId, [need], now));
     if (lacks) keepsWorking(old, entry, lacks);
   }
@@ -134,15 +136,19 @@ function keepsWorking(old: SiteEntry | undefined, entry: SiteEntry, lacks: Requi
 
 /**
  * Each press works in the name of who set the button up. So a view that sets one up needs all that a press does, and
- * everything where only the press says what that is.
+ * everything where only the press says what that is. What an operation needs can depend on its input, such as the rule of
+ * a row, so the view needs each of them at `control`.
  */
 function viewMayPress(graph: Graph, entry: SiteEntry, now: number): boolean {
   const through = actingView();
-  if (through === null) return true;
+  if (through === null || entry.kind !== "button") return true;
   const all: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null };
   // Whether the person proved a passkey is no matter of the view.
-  return viewHolds(graph, { ...through, passkey: true }, entry.needs(graph) ?? [all], now, { looks: false });
+  const needs = (entry.needs(graph) ?? [all]).map((need) => ({ ...need, level: "control" as const }));
+  return viewHolds(graph, { ...through, passkey: true }, needs, now, { looks: false });
 }
+const beyondView = ({ name }: SiteEntry) =>
+  new PluginError("refused", `The button ${name} does more than this view may do.`);
 
 /** How a write of the config rests on several people. */
 export interface OnApprovals {
@@ -195,10 +201,10 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
       const lacks = (entry.needs(graph()) ?? []).filter(
         (need) => !entryCovers(graph(), memberId, [need], now),
       );
-      if (entry.kind === "button" && !viewMayPress(graph(), entry, now)) {
-        if (old?.same === entry.same && old.config.grantedBy !== undefined)
+      if (!viewMayPress(graph(), entry, now)) {
+        if (again !== key && old?.same === entry.same && old.config.grantedBy !== undefined)
           return { grantedBy: old.config.grantedBy };
-        throw new PluginError("refused", `The button ${entry.name} does more than this view may do.`);
+        throw beyondView(entry);
       }
       // What waited for it on approvals does not go out because one person starts it alone.
       const since = old?.config.approval === undefined ? sinceOf(old) : at;

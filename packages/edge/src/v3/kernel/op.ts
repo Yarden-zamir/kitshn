@@ -3764,7 +3764,7 @@ function confirmAtPage(
   if (kept(caller.onlyOn)) return sayYes();
   if (!page) throw refused({ reason: "asks-at-page" });
   // It cannot work, or it would give more than the view holds, so nobody reads a question about it.
-  call.beforeAsk?.(false);
+  asIfSaid(() => call.beforeAsk?.(false));
   const finished = asIfSaid(() => call.tryOut?.() ?? call.makes?.map() ?? undefined);
   const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
   if (finished) viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
