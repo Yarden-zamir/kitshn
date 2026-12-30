@@ -4,6 +4,7 @@
 // approver held to that Room, and after approval the same card as a site, with its Room, Wires and keys, and the old
 // Worker script, its KV namespaces or the Compose project retired.
 import type { RequestView } from "@kitshn/core";
+import { keptRequests } from "../src/v3/kernel/standing.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
@@ -1435,6 +1436,71 @@ describe("Site release recovery", () => {
     expect((await op(object, ana, "release.inspect", { cardId: "api" })).body.data).toMatchObject([
       { state: "changed" },
     ]);
+  });
+
+  it("finishes an approved move when its machine comes back after more than a week", async () => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } });
+      putWire(sql, wire("w-jo", { who: "jo", targetId: "deployments", asks: "ana" }));
+    });
+    const input = toSite("api", ["api.example.com"]);
+    const { askId } = (await op(object, jo, "release.deploy", input)).body;
+    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, ana, "ask.answer", { askId, ...yes })).body.ok).toBe(true);
+    const ref = await publish(object, jo, input);
+    expect(await finish(object, jo, ref)).toBe("cleanup");
+    expect(await inDb(object, (sql) => keptRequests(sql))).toContain(askId);
+    // Without its approval, such as in a kitshn that deleted it already, the move stays open.
+    await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
+    expect(await finish(object, jo, ref)).toBe("confirmed");
+    expect(await removals(object)).toBe(2);
+    expect(await inDb(object, (sql) => keptRequests(sql))).not.toContain(askId);
+  });
+
+  it("keeps the approval of a move no longer once its machine left kitshn for good", async () => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } });
+      putWire(sql, wire("w-jo", { who: "jo", targetId: "deployments", asks: "ana" }));
+    });
+    const input = toSite("api", ["api.example.com"]);
+    const { askId } = (await op(object, jo, "release.deploy", input)).body;
+    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, ana, "ask.answer", { askId, ...yes })).body.ok).toBe(true);
+    const ref = await publish(object, jo, input);
+    expect(await finish(object, jo, ref)).toBe("cleanup");
+    expect(await inDb(object, (sql) => keptRequests(sql))).toContain(askId);
+    const gone = await op(object, ana, "card.delete", { cardId: "box" });
+    expect(gone.body, JSON.stringify(gone.body)).toMatchObject({ ok: true });
+    expect(await inDb(object, (sql) => keptRequests(sql))).not.toContain(askId);
+    // The machine took the app along, so nothing is left to do.
+    expect(await finish(object, jo, ref)).toBe("confirmed");
+  });
+
+  it("never calls a move finished while the app from before is there", async () => {
+    const object = await seed();
+    const jo = { verifier: "person", externalId: "jo@example.com" } as const;
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "jo", kind: "leaf", ...jo, body: { name: "Jo" } });
+      putWire(sql, wire("w-jo", { who: "jo", targetId: "deployments", asks: "ana" }));
+    });
+    const input = toSite("api", ["api.example.com"]);
+    const { askId } = (await op(object, jo, "release.deploy", input)).body;
+    const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, ana, "ask.answer", { askId, ...yes })).body.ok).toBe(true);
+    const ref = await publish(object, jo, input);
+    expect(await finish(object, jo, ref)).toBe("cleanup");
+    await inDb(object, (sql) => void sql.exec("DELETE FROM request_parents WHERE id=?", askId!));
+    await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
+    expect(await finish(object, jo, ref)).toBe("cleanup");
+    expect((await op(object, ana, "card.delete", { cardId: "api" })).body.ok).toBe(false);
+    expect(await finish(object, ana, await publish(object, ana, { ...input, requestId: "next" }))).toBe(
+      "confirmed",
+    );
+    expect((await op(object, ana, "card.delete", { cardId: "api" })).body.ok).toBe(true);
   });
 
   it("lets its deployer finish it alone after the approver of the move lost their share", async () => {

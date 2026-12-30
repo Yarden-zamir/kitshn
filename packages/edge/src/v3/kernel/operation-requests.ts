@@ -419,7 +419,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       const may = lender(graph, caller, readers);
       if (!needs && !lent.every((need) => lends(may, graph, need, s.now()))) return null;
       // Somebody made the app meanwhile, as another card.
-      const [repoId, ...key] = projection.makes?.split(":") ?? [];
+      const [repoId, ...key] = (projection.makes ?? projection.newApp?.key)?.split(":") ?? [];
       if (!started && op === MAKES_APP && repoId && findCardByRepoKey(graph, repoId, key.join(":")))
         return null;
       // The page names the machine, and new apps may not go there any more.

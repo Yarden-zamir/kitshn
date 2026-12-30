@@ -9,6 +9,9 @@ import {
   buildGraph,
   notAsked,
   openUploads,
+  PAGE_HEADER,
+  REQUEST_HEADER,
+  YES_HEADER,
 } from "@kitshn/core";
 import { describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL, noSuchJob } from "../../daemon/src/v3/protocol.ts";
@@ -805,7 +808,16 @@ describe("a new app under a share that needs two approvals", () => {
   scenario("asks for a new service only with a machine that its deployer may run commands on", async (f) => {
     machines(f, "box");
     const refused = await ensure(f, "service");
-    expect(refused.error?.message).toContain("card:box");
+    expect(refused.error?.message).toContain("needs control on a machine that you do not see");
+    expect(refused.error?.message).not.toContain("box");
+    // On a share for it that waits for people, they see it, and read its name.
+    shares(
+      f,
+      { id: "a", targetId: "garden", requirements: TWO },
+      { id: "sees", targetKind: "card", targetId: "box", level: "view", requirements: TWO },
+    );
+    expect((await ensure(f, "service")).error?.message).toContain("card:box");
+    f.share(TWO);
     expect(f.requests()).toEqual([]);
     putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "box" } } }));
     f.changed();
@@ -823,8 +835,8 @@ describe("a new app under a share that needs two approvals", () => {
     f.grant("garden", "kim");
     f.share([approval("jo"), approval("kim")]);
     const refused = await ensure(f, "compose");
-    expect(refused.error?.message).toContain("needs control on card:box");
-    expect(refused.error?.message).not.toContain("room:garden");
+    expect(refused.error?.message).toContain("needs control on a machine that you do not see");
+    expect(refused.error?.message).not.toMatch(/box|room:garden/);
     // A right that asks for a passkey is not one that its holder can lend.
     f.grant("shed", "kim", { needsPasskey: true });
     expect(await ensure(f, "compose")).toMatchObject({ ok: false, error: { code: "refused" } });
@@ -1590,7 +1602,8 @@ describe("a new app under a share that needs two approvals", () => {
     );
     const refused = await ensure(f, "compose", { hostnames: ["web.example.com"] });
     expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(refused.error!.message).toMatch(/card:box/);
+    expect(refused.error!.message).toContain("a machine that you do not see");
+    expect(refused.error!.message).not.toContain("box");
     const wires = [{ who: { kind: "email", email: "new@example.com" }, level: "control" }];
     const asked = await ensure(f, "site", { suggest: { room: "Garden", wires } });
     expect(await effects(f, asked)).toContain("a new Member needs control on kitshn");
@@ -6233,7 +6246,32 @@ describe("a look into the data of a Site", () => {
       );
       f.changed();
       expect(await shown(f)).toEqual(FEW);
-      expect(await removes(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+      // A change can ask, for one version of the row. Until that yes, the row stays.
+      expect(await removes(f)).toMatchObject({ ok: false, error: { code: "invalid" } });
+      expect(await count(f, "own", "owner")).toBe(1);
+      expect(f.requests()).toEqual([]);
+    });
+
+    scenario("asks at the page for what the view may do only with a yes", async (f) => {
+      await withData(f);
+      f.shareAll([
+        { id: "view:map", targetId: KITSHN_ROOM_ID, who: "view:map", requirements: [{ kind: "page" }] },
+        { id: "use", targetId: KITSHN_ROOM_ID, who: "view:map", level: "use", requirements: [] },
+        { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
+      ]);
+      const [{ revision: ifVersion }] = (await rows(f, "own", "owner")).data.rows;
+      const input = { cardId, collection: "own", action: "delete", id: "own", ifVersion };
+      const more = { [PAGE_HEADER]: crypto.randomUUID(), [REQUEST_HEADER]: crypto.randomUUID() };
+      const send = (yes?: string) =>
+        f.onPage("jo", "view:map", "/op/site.rows_mutate", input, {
+          more: { ...more, ...(yes && { [YES_HEADER]: yes }) },
+        });
+      const asked = await send();
+      const { question } = asked.error as unknown as { question: { change: string } };
+      expect(JSON.stringify(question)).toContain("own");
+      expect(await count(f, "own", "owner")).toBe(1);
+      expect(await send(question.change)).toMatchObject({ ok: true });
+      expect(await count(f, "own", "owner")).toBe(0);
       expect(f.requests()).toEqual([]);
     });
 
@@ -6243,10 +6281,13 @@ describe("a look into the data of a Site", () => {
         { id: "view:map", targetId: KITSHN_ROOM_ID, who: "view:map", requirements: [approval("owner")] },
         { id: "jo", targetId: KITSHN_ROOM_ID, who: "jo", requirements: [] },
       ]);
-      const asked = await removes(f);
+      const [{ revision: ifVersion }] = (await rows(f, "own", "owner")).data.rows;
+      const remove = () =>
+        through(f, "site.rows_mutate", { collection: "own", action: "delete", id: "own", ifVersion });
+      const asked = await remove();
       expect(asked).toMatchObject(asks);
       await f.approve("owner", asked.askId);
-      expect(await removes(f)).toMatchObject({ ok: true });
+      expect(await remove()).toMatchObject({ ok: true });
       expect(await count(f, "own", "owner")).toBe(0);
     });
   });

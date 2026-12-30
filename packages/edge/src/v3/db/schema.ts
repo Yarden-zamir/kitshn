@@ -928,6 +928,10 @@ export const UNAPPROVED_ASKS = "state IN ('pending', 'denied', 'expired')";
 const inPlan = (name: string) => `CASE WHEN json_valid(plan) THEN json_extract(plan,'$.${name}') END`;
 export const RELEASE_REQUEST = inPlan("combinedId");
 export const APPROVED_PAGES = `current=1 AND ${inPlan("page")} AND ${RELEASE_REQUEST} IS NOT NULL`;
+/** A move whose app from before is still there. Whoever finishes it needs its approval, also after weeks. */
+export const APPROVED_MOVES = `state IN ('routing','cleanup') AND ${inPlan("retire")} IS NOT NULL AND ${RELEASE_REQUEST} IS NOT NULL`;
+/** A machine that left the map took its app along, and that ends the move. */
+export const OLD_MACHINE_STAYS = `ifnull(${inPlan("retire.placeId")} IN (SELECT id FROM cards), 1)`;
 
 export const DELETED_SITES_KIND = "deleted-sites";
 export const SITE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -964,6 +968,7 @@ const BUDGET_INDEXES = [
   `site_goes ON plugin_kv(${SITE_GOES_AT}) WHERE ${DELETED_SITES}`,
   // Each plan of the alarm asks which requests stay. Without this it reads every live Site.
   `site_page_request ON site_releases(${RELEASE_REQUEST}) WHERE ${APPROVED_PAGES}`,
+  `site_move_request ON site_releases(${RELEASE_REQUEST}) WHERE ${APPROVED_MOVES}`,
   "asks_release ON asks(json_extract(spec,'$.releaseRequest')) WHERE json_extract(spec,'$.releaseRequest') IS NOT NULL",
   // The requests for one new app of a repository, the requests of one run (kernel/first-deploy.ts),
   // and the restarts that wait (kernel/run-restarts.ts).

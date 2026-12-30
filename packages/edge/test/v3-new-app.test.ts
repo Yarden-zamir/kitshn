@@ -556,6 +556,21 @@ describe("one open request for each app", () => {
     },
   );
 
+  it("takes no answer to an older request for an app that came in another way", async () => {
+    const object = await seed();
+    const askId = await asked(object);
+    // As kitshn wrote it before `makes`.
+    await inDb(object, (sql) => {
+      sql.exec(
+        "UPDATE request_operation_refs SET projection=json_remove(projection,'$.makes') WHERE parent=?",
+        askId,
+      );
+      const workload = { driver: "cf-worker", repoId: "777", appKey: "app" };
+      putCard(sql, card("by-hand", { roomId: "team", capabilities: { workload } }));
+    });
+    expect(await respond(object, askId)).toMatchObject({ ok: false });
+  });
+
   it("uses a yes for each branch and tag that its page names, and for no other run", async () => {
     const object = await seed();
     const trustedRefs = ["refs/heads/main", "refs/tags/v*"];
@@ -577,6 +592,20 @@ describe("one open request for each app", () => {
     for (const [index, letter] of "0123456789abcdef".split("").entries())
       await asked(object, run(index + 1), release(letter));
     expect(await pending(object)).toHaveLength(1);
+  });
+});
+
+describe("what somebody without a share learns", () => {
+  it.each(["compose", "service"])("a first deploy of a %s app names no machine", async (driver) => {
+    const object = await seed();
+    await addMachine(object, "m-secret");
+    const kim = { verifier: "person", externalId: "kim@example.com" };
+    await inDb(object, (sql) =>
+      putMember(sql, { id: "kim-here", kind: "leaf", ...kim, body: { name: "Kim" } }),
+    );
+    const answer = await deploy(object, kim, { cardId: "kims", driver, hostnames: ["shop.example.com"] });
+    expect(answer).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(JSON.stringify(answer)).not.toContain("m-secret");
   });
 });
 
