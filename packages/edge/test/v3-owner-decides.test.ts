@@ -218,6 +218,38 @@ for (const on of [false, true])
       expect(f.sql.exec("SELECT id FROM asks").toArray()).toEqual([]);
     });
 
+    test("an approver whose own access needs a passkey gives none of it without one", async (f) => {
+      f.sql.exec("DELETE FROM wires WHERE who IN ('jo','bot','kim')");
+      putMember(f.sql, { id: "crew", kind: "set", body: { name: "Crew" } });
+      putWire(f.sql, { ...full, id: "crews", targetId: "garden", who: "crew" });
+      putWire(f.sql, { ...full, id: "jo-set", who: "jo", ops: ["member.set"] });
+      putWire(f.sql, { ...full, id: "jo-garden", who: "jo", targetId: "garden", needsPasskey: true });
+      putWire(f.sql, { ...full, id: "bots", who: "bot", ops: ["member.set"], asks: "jo" });
+      f.changed();
+      const input = { memberId: "crew", name: "Crew", kind: "set", memberIds: ["kim"] };
+      const { askId } = await f.op("bot", "member.set", input);
+      const page = on
+        ? (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text)
+        : (await (await f.page("jo", askId!)).json<{ effects: string[] }>()).effects;
+      expect(page).toContain("Whoever has this access only with a passkey confirms the approval with one.");
+      // The yes itself needs it, so nobody says one that cannot work.
+      expect((await answers(f, "jo", askId)).ok).toBe(false);
+      expect(await f.op("bot", "member.set", input)).toMatchObject({ ok: false, askId });
+      expect(membersOf(f.sql, "crew")).toEqual([]);
+      if (on) return;
+      const jo = {
+        verifier: "person",
+        externalId: "jo@example.com",
+        passkey: true,
+        issuedAt: Math.floor(Date.now() / 1000),
+      };
+      const yes = { askId, answer: "approve", ...once };
+      const said = await f.as(jo, "ask.answer", yes);
+      expect(said, JSON.stringify(said)).toMatchObject({ ok: true });
+      expect(await f.op("bot", "member.set", input)).toMatchObject({ ok: true });
+      expect(membersOf(f.sql, "crew")).toEqual(["kim"]);
+    });
+
     test("an approver who holds less is not asked, and one who holds it all is", async (f) => {
       gives(f, "bot", { ops: ["card.*"], asks: "kim" });
       gives(f, "kim", { ops: ["card.*"] });

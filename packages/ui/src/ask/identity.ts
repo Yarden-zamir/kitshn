@@ -168,7 +168,7 @@ async function post(path: string, body: unknown, signal: AbortSignal) {
     signal,
   });
   checkPlan(result);
-  noteServerIdentity(result.headers.get("Kitshn-Identity"));
+  noteServerIdentity(result.headers.get("Kitshn-Identity"), result.ok);
   if ([401, 403, 409].includes(result.status)) {
     const refused = refusedIn(await result.json().catch(() => null));
     if (result.status !== 409) throw new SignedOut(refused?.message ?? "");

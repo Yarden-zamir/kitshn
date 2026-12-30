@@ -1,6 +1,6 @@
 # What each approval covers
 
-This is for shares that need [several approvals](combined-approvals.md) or one of [the other requirements that limit a share](combined-approvals.md#what-a-share-can-do-then). The request itself says what it covers. This guide says what comes after it: how long it counts, what ends it, and what needs approvals of its own.
+This is for shares that need [several approvals](combined-approvals.md) or one of [the other requirements that limit a share](combined-approvals.md#what-a-share-can-do). The request itself says what it covers. This guide says what comes after it: how long it counts, what ends it, and what needs approvals of its own.
 
 ## What ends an approval
 
@@ -54,7 +54,7 @@ A deploy can finish within a day without asking again. A newer deploy of the sam
 
 If several people approve, one **Approve once** is enough to make it once. **Approve** shows only if each of them could share the app like this. To take it back, open the app, choose **Who has access** and remove the deployer. That also ends the right of a service and of builds on their machines, and the keys of the builds. What runs already goes on until somebody stops it.
 
-If somebody connects the machine of a service again, kitshn cannot know whether it is the same computer. The next deploy then asks on a page of its own. **Approve** gives this one app its right on that machine again, and **Approve once** covers one deploy. Whoever deploys the app still sees that machine until then: its name, whether it is online, its client ID and its public key.
+If somebody connects the machine of a service again, kitshn cannot know whether it is the same computer. The next deploy then asks on a page of its own, while combined approvals are on. **Approve** gives this one app its right on that machine again, and **Approve once** covers one deploy. Whoever deploys the app still sees that machine until then: its name, whether it is online, its client ID and its public key.
 
 If kitshn knows the needs of the builds only later, for example from an older command line, it asks for them on a page of their own. If the repository gets another name on GitHub, its next deploy asks again, because kitshn knows who deploys by the name and the number together. If it gets another owner, or its owner gets another name, its builds stop too, also without combined approvals. To let them go on, share the app with the repository under its new name and deploy from there. That deploy asks for the builds again. Then remove the old name under **Who has access**.
 

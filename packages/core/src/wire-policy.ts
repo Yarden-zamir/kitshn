@@ -55,6 +55,8 @@ export interface PolicyCall {
   readonly verified: (leaf: MemberId, row: VerificationRow, method: VerificationMethod) => boolean;
   /** Each approver verifies for this call, whatever their own share asks of them. So only a person approves it. */
   readonly approversProve?: VerificationRow | undefined;
+  /** Only these logins verify by `approversProve`. */
+  readonly provers?: readonly MemberId[] | undefined;
   /** Separate proof context even when the same person answers from a stronger session. */
   readonly answerVerified: PolicyCall["verified"];
   readonly signedCheck: (row: SignedCheckRow) => "ready" | "pending" | "unavailable";
@@ -190,7 +192,8 @@ export function buildWirePolicy(
       const proof = reservedLeaves.has(leaf) || call.denier === leaf ? call.answerVerified : () => true;
       // Whoever says no has to prove nothing for it.
       const yes = call.denier === leaf ? () => true : proof;
-      if (call.approversProve && !verifiedBy(leaf, call.approversProve, yes)) return false;
+      const proves = call.provers?.includes(leaf) ?? true;
+      if (call.approversProve && proves && !verifiedBy(leaf, call.approversProve, yes)) return false;
       if (!held.has(leaf)) {
         const gives =
           canGrant(leaf, proof) && (call.answerGrants ?? []).every((grant) => holds(leaf, grant, now, proof));

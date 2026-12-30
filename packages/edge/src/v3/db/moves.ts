@@ -108,6 +108,8 @@ export const META_FATES = {
   signed_out_at: "moves",
   /** Only an "off": an owner wants no app here. */
   oauth_apps: "moves",
+  /** What a person said last: a "no" keeps kitshn from turning combined approvals on by itself. */
+  "identity-stays-off": "moves",
   recovery_key_seen: "moves",
   /**
    * It opens nothing: it only makes the ID of each visitor (`access/signed-in`). Without it, whoever comes back gets
@@ -169,6 +171,10 @@ export const META_FATES = {
   "site-hook-client:*": "never",
   /** Turning identity on checks the live passkey login, so an owner does it again. */
   "identity-switch": "never",
+  "identity-off-asked": "never",
+  "identity-move": "never",
+  "identity-move-bookmark": "never",
+  "identity-moved": "never",
   "identity-projection-drain": "never",
   "identity-sharing-sync": "never",
   "gateway-review:*": "never",

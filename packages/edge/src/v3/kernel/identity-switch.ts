@@ -35,6 +35,15 @@ import { callOp, PluginError, type OpContext, type Plugin } from "../plugins/con
 import { accessOf } from "./asks.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
 import { cardTitle, loadGraph, omittedWires, reviewGraph } from "./graph.ts";
+import {
+  dueOfMove,
+  MOVED_KEY,
+  moveAgain,
+  moveFailed,
+  moveNever,
+  movesByItself,
+  noteMoved,
+} from "./identity-move.ts";
 import { pauseModeOf } from "./op.ts";
 import { endRequests } from "./pause-end.ts";
 import { isPerson } from "./person-gate.ts";
@@ -71,10 +80,10 @@ export function switchedOnAt(sql: SqlStorage): number {
   return (now.state === "on" && now.since) || Number.MAX_SAFE_INTEGER;
 }
 
-/** When a started activation can complete, for the alarm. */
+/** When a started activation can complete, or the next step of the move is due, for the alarm. */
 export function identitySwitchDue(sql: SqlStorage): number | null {
   const now = stored(sql);
-  return now.state === "starting" ? now.readyAt : null;
+  return now.state === "starting" ? now.readyAt : now.state === "off" ? dueOfMove(sql) : null;
 }
 
 const BLOCKER_CODES = [
@@ -143,9 +152,9 @@ function localBlockers(source: IdentitySwitchSource, now: number): Blocker[] {
 }
 
 /** An older daemon loses its rules when the drain starts. An offline one may keep them until it reconnects. */
-function machineBlockers(source: IdentitySwitchSource, acceptOffline: readonly string[]): Blocker[] {
+function machineBlockers(source: IdentitySwitchSource, acceptOffline: readonly string[] | null): Blocker[] {
   const { old, offline: all } = machines(source);
-  const offline = all.filter(({ id }) => !acceptOffline.includes(id));
+  const offline = acceptOffline === null ? [] : all.filter(({ id }) => !acceptOffline.includes(id));
   return [
     ...(old.length === 0
       ? []
@@ -167,11 +176,14 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
   const { sql } = source.storage;
   const current = stored(sql);
   const blockers = [...localBlockers(source, now), ...(policy === null ? [] : [policy])];
+  const moves = current.state === "off" && movesByItself(sql) && namesOfShares(sql) === null;
   return {
     state: current.state,
     readyAt: current.state === "starting" ? current.readyAt : null,
     blockers: current.state === "off" ? [...blockers, ...machineBlockers(source, [])] : blockers,
     offEnds: current.state === "on" ? whatEnds(sql) : [],
+    moves,
+    movesAt: moves ? dueOfMove(sql) : null,
     suspendedWires: current.state === "off" ? omittedWires(loadGraph(sql)) : 0,
   };
 }
@@ -199,26 +211,90 @@ async function start(
         "refused",
         "Your access changed while kitshn checked Cloudflare. Nothing changed.",
       );
-    // The leases end after the commit, so the time of the request would end the wait too early.
-    const now = Date.now();
-    const blockers = [
-      ...localBlockers(source, now),
-      ...(policy === null ? [] : [policy]),
-      ...machineBlockers(source, acceptOffline),
-    ];
-    if (blockers.length > 0) throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
-    // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
-    const readyAt = beginProjectionDrain(sql, now, true);
-    if (identityEnabled(sql) && projectionReady(sql, now)) {
-      store(sql, { state: "on", since: now });
-      record(sql, member, "Turned on combined approvals and trusted devices", now);
-    } else {
-      store(sql, { state: "starting", by: member, readyAt });
-      record(sql, member, "Started turning on combined approvals and trusted devices", now);
-    }
+    startNow(source, member, policy, acceptOffline);
+    moveAgain(sql);
     return true;
   });
   if (began) await source.changed();
+}
+
+const STARTED = "Started turning on combined approvals and trusted devices";
+const TURNED_ON = "Turned on combined approvals and trusted devices";
+const TURNED_OFF = "Turned off combined approvals and trusted devices";
+const CANCELLED = "Cancelled turning on combined approvals and trusted devices";
+/** The rest of the sentence says why. */
+const NOT_ON = "Did not turn on combined approvals. ";
+/**
+ * Whether somebody turned it off or cancelled a start in a version that did not keep that for the move (`moveNever`).
+ * History knows, for 90 days. After that, a kitshn that was on and is off now was turned off. One that came back from a
+ * copy has no row of the switch, and nobody said no there.
+ */
+export function offBefore(sql: SqlStorage): boolean {
+  if (stored(sql).state !== "off") return false;
+  const last = sql
+    .exec<{ summary: string }>(
+      "SELECT summary FROM changes WHERE summary IN (?, ?, ?, ?) OR substr(summary, 1, ?) = ? ORDER BY id DESC LIMIT 1",
+      STARTED,
+      TURNED_ON,
+      TURNED_OFF,
+      CANCELLED,
+      NOT_ON.length,
+      NOT_ON,
+    )
+    .toArray()[0]?.summary;
+  return last === undefined
+    ? getMeta(sql, IDENTITY_SWITCH_KEY) !== null
+    : last === TURNED_OFF || last === CANCELLED;
+}
+
+/** Whether a person was the last to turn it on, as far as History knows. */
+export const turnedOnByPerson = (sql: SqlStorage): boolean => {
+  const [last] = sql
+    .exec<{ member: string }>(
+      "SELECT member FROM changes WHERE summary=? ORDER BY id DESC LIMIT 1",
+      TURNED_ON,
+    )
+    .toArray();
+  return last !== undefined && last.member !== "kitshn";
+};
+export const identitySwitchState = (sql: SqlStorage) => stored(sql).state;
+/** What stops a start. `acceptOffline: null`: an offline machine does not, because its rules end while kitshn waits. */
+export const moveBlockers = (
+  source: IdentitySwitchSource,
+  now: number,
+  policy: Blocker | null,
+  acceptOffline: readonly string[] | null = null,
+): Blocker[] => [
+  ...localBlockers(source, now),
+  ...(policy === null ? [] : [policy]),
+  ...machineBlockers(source, acceptOffline),
+];
+/** Starts it, in the transaction of the caller. */
+export function startNow(
+  source: IdentitySwitchSource,
+  member: MemberId,
+  policy: Blocker | null,
+  acceptOffline: readonly string[] | null,
+  /** A new kitshn. Without a machine, no older rules have to end first. */
+  fresh = false,
+): true {
+  const { sql } = source.storage;
+  // The leases end after the commit, so the time of the request would end the wait too early.
+  const now = Date.now();
+  const blockers = moveBlockers(source, now, policy, acceptOffline);
+  if (blockers.length > 0) throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
+  // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted each offline one.
+  const alone = fresh && ![...loadGraph(sql).cards.values()].some(isMachineCard);
+  const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
+  if (identityEnabled(sql) && projectionReady(sql, now)) {
+    store(sql, { state: "on", since: now });
+    record(sql, member, TURNED_ON, now);
+    if (member === "kitshn") noteMoved(sql, now);
+  } else {
+    store(sql, { state: "starting", by: member, readyAt });
+    record(sql, member, STARTED, now);
+  }
+  return true;
 }
 
 /** Ends a start, or turns identity off. A completed activation keeps its storage version and its machine rules. */
@@ -228,24 +304,44 @@ function end(sql: SqlStorage, member: MemberId, summary: string, now: number) {
   record(sql, member, summary, now);
 }
 
+function stopNow(sql: SqlStorage, member: MemberId, now: number): boolean {
+  const { state } = stored(sql);
+  // Also before kitshn moved: whoever says off does not want it tomorrow.
+  const moved = state === "off" && movesByItself(sql);
+  moveNever(sql);
+  if (state === "off") {
+    if (moved) record(sql, member, "Keeps combined approvals and trusted devices off", now);
+    return false;
+  }
+  deleteMeta(sql, MOVED_KEY);
+  // Else they would come back with their approvals when somebody turns it on again.
+  if (state === "on") endRequests(sql, now, "off");
+  const summary = state === "on" ? TURNED_OFF : CANCELLED;
+  end(sql, member, summary, now);
+  return true;
+}
 async function stop(source: IdentitySwitchSource, member: MemberId, now: number) {
   const { storage } = source;
-  const stopped = storage.transactionSync(() => {
-    const { state } = stored(storage.sql);
-    if (state === "off") return false;
-    // Else they would come back with their approvals when somebody turns it on again.
-    if (state === "on") endRequests(storage.sql, now, "off");
-    end(
-      storage.sql,
-      member,
-      state === "on"
-        ? "Turned off combined approvals and trusted devices"
-        : "Cancelled turning on combined approvals and trusted devices",
-      now,
-    );
-    return true;
+  if (storage.transactionSync(() => stopNow(storage.sql, member, now))) await source.changed();
+}
+
+/** The last value of `KITSHN_APPROVALS_OFF` that this kitshn followed. */
+export const OFF_ASKED_KEY = "identity-off-asked";
+/**
+ * The installer turns it off, for an owner whose map does not open. It cannot write the database, so it sets a value on
+ * the Worker, and the next start follows it once. Whether anything changed.
+ */
+export function offByInstaller(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  asked: string | undefined,
+  now: number,
+): boolean {
+  const { sql } = storage;
+  if (!asked || getMeta(sql, OFF_ASKED_KEY) === asked) return false;
+  return storage.transactionSync(() => {
+    putMeta(sql, OFF_ASKED_KEY, asked);
+    return stopNow(sql, "installer" as MemberId, now);
   });
-  if (stopped) await source.changed();
 }
 
 const ONE_WAY =
@@ -265,10 +361,18 @@ function aftermath(sql: SqlStorage, enabled: boolean): Aftermath {
   return identityEnabled(sql) ? { undo: "call", access: accessOf(sharesToResume(sql)) } : lost(ONE_WAY);
 }
 
+/** What it ends whatever the map holds. The installer says the same (`public/install`). */
+export const OFF_ENDS = [
+  "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
+  "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, later pushes to a preview, and the Actions and events that run by themselves on approvals.",
+  "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
+  "A new app that somebody approved stays with whoever deploys it. So do its buttons, its builds, and what its service runs by itself.",
+  "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+];
 /** How many names stand in one line. */
 const NAMED = 10;
-/** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
-function whatEnds(sql: SqlStorage): string[] {
+/** The shares that give access only while it is on, by name. null: there are none. */
+export function namesOfShares(sql: SqlStorage): string | null {
   const graph = loadGraph(sql);
   const name = (wire: Wire) => {
     // Whoever reads the status may not read the address that a Member has as their name.
@@ -281,17 +385,14 @@ function whatEnds(sql: SqlStorage): string[] {
   };
   const shares = sharesToResume(sql).map(name).sort();
   const more = shares.length > NAMED ? ` and ${shares.length - NAMED} more` : "";
+  return shares.length === 0 ? null : said`${shares.slice(0, NAMED)}`.text + more;
+}
+/** What turning it off ends, by name. No numbers of requests, because the request to turn it off is one of them. */
+function whatEnds(sql: SqlStorage): string[] {
+  const shares = namesOfShares(sql);
   return [
-    ...(shares.length === 0
-      ? []
-      : [
-          said`These shares give no access until this is on again: ${shares.slice(0, NAMED)}`.text +
-            `${more}.`,
-        ]),
-    "Every open request ends, except one that asks a single person in the way from before. Whoever asked can ask again.",
-    "What people approved ends for good: looks, terminals, ports, unused codes, reading a stored value or a copy again, and the Actions and events that run by themselves.",
-    "A deploy that runs on several approvals stops. It goes on if this comes on again within a day.",
-    "Shares that ask nobody or one person go on. So does access that somebody got for a while.",
+    ...(shares === null ? [] : [`These shares give no access until this is on again: ${shares}.`]),
+    ...OFF_ENDS,
   ];
 }
 
@@ -353,14 +454,18 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
   if (blockers.length > 0) {
     const temporary = blockers.every((each) => each.code === "passkey-policy-unknown");
     if (temporary && now < current.readyAt + COMPLETION_GRACE_MS) return;
-    storage.transactionSync(() =>
-      end(sql, by, `Did not turn on combined approvals. ${blockers.map((b) => b.message).join(" ")}`, now),
-    );
+    storage.transactionSync(() => {
+      end(sql, by, `${NOT_ON}${blockers.map((b) => b.message).join(" ")}`, now);
+      // Nobody said no, also when History forgets this start (`offBefore`).
+      deleteMeta(sql, IDENTITY_SWITCH_KEY);
+      if (by === "kitshn" && blockers[0]!.code !== "paused") moveFailed(sql, blockers[0]!, now);
+    });
   } else {
     migrateV3(storage, "activate-identity");
     storage.transactionSync(() => {
       store(sql, { state: "on", since: now });
-      record(sql, by, "Turned on combined approvals and trusted devices", now);
+      record(sql, by, TURNED_ON, now);
+      if (by === "kitshn") noteMoved(sql, now);
     });
   }
   await source.changed();
@@ -372,6 +477,10 @@ const Status = Schema.Struct({
   readyAt: Schema.NullOr(Schema.Int),
   /** What stops the start now. Empty: ready. */
   blockers: Schema.Array(Blocker),
+  /** It is off, and kitshn turns it on by itself. false after somebody turned it off: then only a person does. */
+  moves: Schema.Boolean,
+  /** The next try of that. null: kitshn has not planned it yet, or `moves` is false. */
+  movesAt: Schema.NullOr(Schema.Int),
   /** What turning it off ends, one sentence each. Empty unless it is on. */
   offEnds: Schema.Array(Schema.String),
   /** The Wires that grant nothing while this is off, because only combined requirements can enforce them. */
