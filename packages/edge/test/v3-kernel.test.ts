@@ -7394,7 +7394,6 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "release",
       "device",
       "proxy",
-      "clipboard",
       "screen",
       "actions",
       "copies",
@@ -10963,19 +10962,6 @@ describe("zone cards", () => {
       });
     });
     expect(await refusal(byBob.id, byBob.id, "t3.example.com")).toBeNull();
-  });
-});
-
-describe("clipboard", () => {
-  it("refuses a pull request run, even on its own principal slot", async () => {
-    const object = await seed();
-    const pr = { ...people.ci, preview: true, oidcPr: 42 };
-    const write = await op(object, pr, "clipboard.write", { text: "from a pull request" });
-    expect([write.status, write.body.error?.code]).toEqual([403, "refused"]);
-    const read = await op(object, pr, "clipboard.read", {});
-    expect([read.status, read.body.error?.code]).toEqual([403, "refused"]);
-    // The same repo outside a pull request has a clipboard of its own.
-    expect((await op(object, "ci", "clipboard.write", { text: "main" })).body.ok).toBe(true);
   });
 });
 

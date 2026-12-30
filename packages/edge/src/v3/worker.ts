@@ -564,7 +564,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             cards,
             revision: (id) => activeSiteRevision(sql, id),
             deleted: (id) => forgetPublished(sql, id),
-            drops: this.dropQueue(sql),
           })
         : off("files", "The R2 binding BUCKET"),
       ((sites) =>
@@ -1767,12 +1766,12 @@ async function serveMove(
   });
 }
 
-/** A drop id as `files.drop_offline` makes it (`crypto.randomUUID`); anything else never reaches the object. */
+/** A drop id as kitshn made it (`crypto.randomUUID`); anything else never reaches the object. */
 const isDropId = (text: string) =>
   text.length === 36 && [...text].every((char) => "0123456789abcdef-".includes(char));
 
 /**
- * The offline drops of a machine (`files.drop_offline`): `GET /connect/drops` lists them, `GET /connect/drops/<id>`
+ * The files that wait for a machine since before `kitshn send --offline` went (drops.ts): `GET /connect/drops` lists them, `GET /connect/drops/<id>`
  * downloads one, and `DELETE /connect/drops/<id>` acks one once it is in the inbox. Only the machine's own service
  * token reaches them, and only its own drops: the object finds the place of the token, never of the request.
  */

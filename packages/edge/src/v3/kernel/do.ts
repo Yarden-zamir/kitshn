@@ -449,7 +449,6 @@ import {
   type ProxyTokenClaim,
 } from "./proxy.ts";
 import { newProxyTokenNonce, signProxyGrant } from "./proxy-tokens.ts";
-import { ClipboardStore, clipboardPlugin } from "../plugins/clipboard.ts";
 import {
   PROXY_CALL_OP,
   decodeProxyTokenBody,
@@ -495,19 +494,10 @@ import {
   type ScheduleDeps,
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
-import { dropKey, type DropQueue } from "../plugins/drops.ts";
 import type { FileAnswer, FileLease } from "../delivery-file.ts";
 import { cardPrefix, type Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
-import {
-  deleteDrop,
-  hasDrop,
-  nextDropDue,
-  readyDrop,
-  readyDrops,
-  sqlDropQueue,
-  staleDrops,
-} from "./drops.ts";
+import { deleteDrop, dropKey, hasDrop, nextDropDue, readyDrop, readyDrops, staleDrops } from "./drops.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
@@ -1407,8 +1397,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private reconcileAgain = false;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
   private readonly retryWorkerRoutes = new Set<string>();
-  /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
-  private readonly clipboard = new ClipboardStore();
   /** The pages that show a Screen, for a call from outside. It asks them when it comes. */
   private readonly screenPages = new ScreenPages(this.ctx, (socket) => this.personOfTab(socket));
   private readonly personOfTab = (socket: WebSocket) =>
@@ -2907,16 +2895,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** The name of a Member for a text that anybody may read. */
   protected readonly publicName = (id: MemberId) => publicName(loadGraph(this.ctx.storage.sql), id);
 
-  /** The queue of `files.drop_offline` for the files plugin of a subclass: SQLite, the sender's name, the wakeup. */
-  protected dropQueue(sql: SqlStorage): DropQueue {
-    return sqlDropQueue(
-      sql,
-      this.publicName,
-      (placeId) => void this.bridge()?.wakeDrops(placeId),
-      () => this.planInBackground(null),
-    );
-  }
-
   /**
    * Worker-level preview trust settings (`DEPLOY_OWNER_IDS`, `DEPLOY_PREVIEW_TRUST`, `DEPLOY_TRUSTED_ACTORS`).
    * When non-null, the Durable Object enforces the PR preview actor gate with per-repo `repo` card overrides and
@@ -4366,12 +4344,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           }),
       listTokens: (cardId, now) => proxyTokenViews(sql, loadGraph(sql), cardId, now),
     });
-    const clipboard = clipboardPlugin({
-      store: this.clipboard,
-      cards: sqlCards(sql),
-      principalOf: (memberId) => principalOf(loadGraph(sql), memberId).id,
-      nameOf: this.publicName,
-    });
     const screen = screenPlugin({
       graph: () => loadGraph(sql),
       pages: this.screenPages,
@@ -4425,7 +4397,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       release,
       device,
       endpoint,
-      clipboard,
       screen,
       actions,
       this.copies.plugin(() => reviewReturn(this.reviewSource())),

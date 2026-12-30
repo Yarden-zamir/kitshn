@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
-import { MAX_PENDING_DROP_BYTES, MAX_PENDING_DROPS } from "kitshn/beam";
+import { dropKey } from "../src/v3/kernel/drops.ts";
 import { beforeEach, describe, expect, it } from "vitest";
 import { putCard, putMember, putMeta, putWire } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
@@ -11,7 +11,7 @@ import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { card } from "../src/v3/db/testkit.ts";
 
-/** `files.drop_offline` and the `/connect/drops` routes of a machine, through the production Worker. */
+/** The `/connect/drops` routes of a machine, through the production Worker. */
 
 const v3Env = env as unknown as V3Env;
 const DEV_ENV = devEnv(v3Env);
@@ -104,25 +104,26 @@ async function machine(id: string) {
   return { id, key, send };
 }
 
-/** `files.drop_offline` with `bytes` as the body, as the owner or as a person with an Access token. */
-async function drop(
-  input: { cardId: string; filename: string; size?: number; sha256?: string; ttlSeconds?: number },
-  bytes: Uint8Array,
-  email: string | null = null,
-) {
-  const json = { size: bytes.byteLength, sha256: await sha(bytes), ...input };
-  const headers: Record<string, string> = {
-    "content-type": "application/octet-stream",
-    "content-length": String(bytes.byteLength),
-    "x-kitshn-input": JSON.stringify(json),
-  };
-  if (email !== null) headers["cf-access-jwt-assertion"] = await accessToken("admin-aud", { email });
-  const origin = email === null ? "http://localhost" : `https://${HOST}`;
-  const response = await worker.fetch(
-    new Request(`${origin}/op/files.drop_offline`, { method: "POST", headers, body: bytes }),
-    email === null ? DEV_ENV : v3Env,
+/** A file that somebody queued before `kitshn send --offline` went, as it lies in SQLite and in R2. */
+async function queued(placeId: string, filename: string, bytes: Uint8Array, sender = "ana"): Promise<string> {
+  const id = crypto.randomUUID();
+  await v3Env.BUCKET!.put(dropKey(placeId, id), bytes);
+  const digest = await sha(bytes);
+  await inDb((sql) =>
+    sql.exec(
+      `INSERT INTO offline_drops (id, place_id, filename, size, sha256, sender, state, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'ready', ?, ?)`,
+      id,
+      placeId,
+      filename,
+      bytes.byteLength,
+      digest,
+      sender,
+      Date.now(),
+      Date.now() + 3_600_000,
+    ),
   );
-  return { status: response.status, body: (await response.json()) as OpBody };
+  return id;
 }
 
 const objects = async (placeId: string) =>
@@ -132,139 +133,12 @@ const rows = (placeId: string) =>
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 
-describe("files.drop_offline", () => {
-  it("splits beam.send from drop_offline: a beam-only Wire never reaches R2", async () => {
-    const box = await machine("drop-split");
-    const friend = "friend-split@example.com";
-    const device = "device-split@example.com";
-    await wire(box.id, await person(friend), ["beam.send"]);
-    await wire(box.id, await person(device), ["beam.send", "files.drop_offline"]);
-    const refused = await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("hi"), friend);
-    expect([refused.status, refused.body.error?.code]).toEqual([403, "refused"]);
-    expect(await objects(box.id)).toEqual([]);
-    const queued = await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("hi"), device);
-    expect(queued.body).toMatchObject({ ok: true, data: { ok: true, filename: "a.txt", size: 2 } });
-    expect(await objects(box.id)).toEqual([`_drops/${box.id}/${String(queued.body.data?.["dropId"])}`]);
-  });
-
-  it("deletes the object and fails invalid on a SHA-256 or size mismatch", async () => {
-    const box = await machine("drop-mismatch");
-    const bytes = bytesOf("hello");
-    const wrongSha = await drop({ cardId: box.id, filename: "a.txt", sha256: "0".repeat(64) }, bytes);
-    expect(wrongSha.body.error?.code).toBe("invalid");
-    expect(wrongSha.body.error?.message).toContain("SHA-256");
-    const short = await drop({ cardId: box.id, filename: "a.txt", size: 10 }, bytes);
-    expect(short.body.error?.code).toBe("invalid");
-    const long = await drop({ cardId: box.id, filename: "a.txt", size: 3 }, bytes);
-    expect(long.body.error?.code).toBe("invalid");
-    expect(await objects(box.id)).toEqual([]);
-    expect(await rows(box.id)).toEqual([]);
-  });
-
-  it("refuses a bad name, a card that is no machine, a full queue, no sign-in and a Pause", async () => {
-    const box = await machine("drop-refuse");
-    expect((await drop({ cardId: box.id, filename: "../x" }, bytesOf("x"))).body.error?.code).toBe("invalid");
-    const site = await made(
-      "card.create",
-      {
-        name: "site",
-        roomId: PRIVATE_ROOM_ID,
-        placeId: null,
-        capabilities: { workload: { driver: "site", hostname: "drop-refuse.example.com" } },
-      },
-      "cardId",
-    );
-    expect((await drop({ cardId: site, filename: "a.txt" }, bytesOf("x"))).body.error?.code).toBe("invalid");
-
-    const anonymous = await worker.fetch(
-      new Request(`https://${HOST}/public/op/files.drop_offline`, {
-        method: "POST",
-        headers: {
-          "content-length": "1",
-          "x-kitshn-input": JSON.stringify({
-            cardId: box.id,
-            filename: "a.txt",
-            size: 1,
-            sha256: "0".repeat(64),
-          }),
-        },
-        body: bytesOf("x"),
-      }),
-      v3Env,
-    );
-    expect(anonymous.status).toBeGreaterThanOrEqual(400);
-
-    // The quota counts every pending drop of the machine, by number and by bytes.
-    const fill = (count: number, size: number) =>
-      inDb((sql) => {
-        for (let index = 0; index < count; index++)
-          sql.exec(
-            `INSERT INTO offline_drops (id, place_id, filename, size, sha256, sender, state, created_at, expires_at)
-             VALUES (?, ?, 'f', ?, '', 'x', 'ready', 0, ?)`,
-            crypto.randomUUID(),
-            box.id,
-            size,
-            Date.now() + 3_600_000,
-          );
-      });
-    await fill(1, MAX_PENDING_DROP_BYTES - 1);
-    const big = await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("xx"));
-    expect([big.body.error?.code, big.body.error?.message]).toEqual([
-      "refused",
-      expect.stringContaining("bytes"),
-    ]);
-    await inDb((sql) => sql.exec("DELETE FROM offline_drops WHERE place_id = ?", box.id));
-    await fill(MAX_PENDING_DROPS, 1);
-    const many = await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("x"));
-    expect([many.body.error?.code, many.body.error?.message]).toEqual([
-      "refused",
-      expect.stringContaining("32"),
-    ]);
-    await inDb((sql) => sql.exec("DELETE FROM offline_drops WHERE place_id = ?", box.id));
-
-    await inDb((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
-    try {
-      expect((await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("x"))).body.error?.code).toBe(
-        "paused",
-      );
-    } finally {
-      await inDb((sql) => putMeta(sql, PAUSE_MODE_KEY, "off"));
-    }
-    expect(await objects(box.id)).toEqual([]);
-  });
-});
-
 describe("/connect/drops", () => {
-  it("names who sent a file without the address in their name", async () => {
-    const box = await machine("drop-named");
-    const id = "sender";
-    await inDb((sql) => {
-      const externalId = "sender@example.com";
-      putMember(sql, { kind: "leaf", id, verifier: "person", externalId, body: { name: externalId } });
-      putWire(sql, {
-        id: "w-sender",
-        targetKind: "card",
-        targetId: box.id,
-        who: id,
-        level: "control",
-        ops: null,
-        needsPasskey: false,
-        asks: null,
-        endsAt: null,
-      });
-    });
-    const sent = await drop({ cardId: box.id, filename: "a.txt" }, bytesOf("x"), "sender@example.com");
-    expect(sent.body).toMatchObject({ ok: true });
-    const { drops } = await (await box.send("/connect/drops")).json<{ drops: { sender: string }[] }>();
-    expect(drops.map(({ sender }) => sender)).toEqual(["sender"]);
-  });
-
   it("lets a machine list, download and ack only its own drops", async () => {
     const a = await machine("drop-a");
     const b = await machine("drop-b");
     const bytes = bytesOf("for machine a");
-    const queued = await drop({ cardId: a.id, filename: "notes (1).txt", ttlSeconds: 3600 }, bytes);
-    const dropId = String(queued.body.data?.["dropId"]);
+    const dropId = await queued(a.id, "notes (1).txt", bytes);
 
     const listed = (await (await a.send("/connect/drops")).json()) as { drops: Record<string, unknown>[] };
     expect(listed.drops).toEqual([
@@ -273,7 +147,7 @@ describe("/connect/drops", () => {
         filename: "notes (1).txt",
         size: bytes.byteLength,
         sha256: await sha(bytes),
-        sender: expect.any(String),
+        sender: "ana",
         createdAt: expect.any(Number),
         expiresAt: expect.any(Number),
       },
@@ -313,8 +187,8 @@ describe("/connect/drops", () => {
   it("sweeps expired drops and the drops of a deleted machine with the alarm", async () => {
     const box = await machine("drop-sweep");
     const gone = await machine("drop-gone");
-    await drop({ cardId: box.id, filename: "old.txt", ttlSeconds: 3600 }, bytesOf("old"));
-    await drop({ cardId: gone.id, filename: "lost.txt" }, bytesOf("lost"));
+    await queued(box.id, "old.txt", bytesOf("old"));
+    await queued(gone.id, "lost.txt", bytesOf("lost"));
     await inDb((sql) => sql.exec("DELETE FROM cards WHERE id = ?", gone.id));
     await runInDurableObject(kernel(), async (object) => {
       await (object as unknown as { sweepDrops(now: number): Promise<void> }).sweepDrops(
@@ -325,32 +199,5 @@ describe("/connect/drops", () => {
     expect(await rows(box.id)).toEqual([]);
     expect(await objects(gone.id)).toEqual([]);
     expect(await rows(gone.id)).toEqual([]);
-  });
-
-  it("wakes a connected daemon", async () => {
-    const box = await machine("drop-wake");
-    const daemon = async () => {
-      const response = await box.send("/connect", { headers: { upgrade: "websocket" } });
-      const socket = response.webSocket!;
-      socket.accept();
-      const messages: { type: string; challenge?: string }[] = [];
-      socket.addEventListener("message", (event) => {
-        if (typeof event.data === "string") messages.push(JSON.parse(event.data) as { type: string });
-      });
-      const until = async (type: string) => {
-        for (let i = 0; i < 200 && !messages.some((message) => message.type === type); i++)
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        return messages.find((message) => message.type === type);
-      };
-      const challenge = await until("challenge");
-      const signature = await signText(box.key, connectText(HOST, box.id, String(challenge?.challenge)));
-      socket.send(JSON.stringify({ type: "answer", signature, protocol: V3_PROTOCOL }));
-      expect(await until("accepted")).toBeDefined();
-      return { socket, messages, until };
-    };
-    const current = await daemon();
-    await drop({ cardId: box.id, filename: "b.txt" }, bytesOf("b"));
-    expect(await current.until("drops.ready")).toEqual({ type: "drops.ready" });
-    current.socket.close(1000);
   });
 });
