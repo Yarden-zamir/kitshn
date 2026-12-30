@@ -430,6 +430,8 @@ interface AskTarget {
   readonly id: string;
   readonly shown: string;
   readonly is: AskSpot["is"];
+  /** Where the call leads, such as another Room. The page of one approver knows only the names of what the call is about. */
+  readonly leads?: boolean;
   readonly render: (instead: string) => string;
 }
 /**
@@ -439,7 +441,7 @@ interface AskTarget {
 export function askText(text: string, targets: readonly AskTarget[]): AskText {
   let mark = "spot";
   while (text.includes(mark)) mark += "0";
-  const found = targets.flatMap(({ id, shown, is, render }) => {
+  const found = targets.flatMap(({ id, shown, is, leads = false, render }) => {
     let at = 0;
     return render(mark)
       .split(mark)
@@ -447,13 +449,13 @@ export function askText(text: string, targets: readonly AskTarget[]): AskText {
       .map((before) => {
         const spot = { at: at + before.length, length: shown.length, is };
         at = spot.at + shown.length;
-        return { id, spot };
+        return { id, spot, leads };
       });
   });
   found.sort((a, b) => a.spot.at - b.spot.at);
   return {
     text,
-    spots: found.map(({ spot }) => spot),
+    spots: found.flatMap(({ spot, leads }) => (leads ? [] : [spot])),
     named: (names) =>
       found.reduceRight(
         (all, { id, spot: { at, length, is } }) =>
@@ -462,14 +464,17 @@ export function askText(text: string, targets: readonly AskTarget[]): AskText {
       ),
   };
 }
+/** The fields of a Room that a call puts something into. */
+const LEADS_TO: readonly string[] = ["toRoomId", "parentRoomId", "toParentRoomId"];
 /** The text of a kernel op, which names its targets by these input fields. */
 export function askTextOf<I extends object>(render: (input: I) => string, input: I): AskText {
   const values = input as Readonly<Record<string, unknown>>;
   return askText(
     render(input),
-    ["cardId", "placeId", "roomId", "targetId"].flatMap((field): AskTarget[] => {
+    ["cardId", "placeId", "roomId", "targetId", ...LEADS_TO].flatMap((field): AskTarget[] => {
       const id = values[field];
-      const room = field === "roomId" || (field === "targetId" && values["targetKind"] === "room");
+      const leads = LEADS_TO.includes(field);
+      const room = leads || field === "roomId" || (field === "targetId" && values["targetKind"] === "room");
       return typeof id !== "string" || id === ""
         ? []
         : [
@@ -477,6 +482,7 @@ export function askTextOf<I extends object>(render: (input: I) => string, input:
               id,
               shown: showValue(id),
               is: room ? "room" : "card",
+              leads,
               render: (instead) => render({ ...input, [field]: instead }),
             },
           ];

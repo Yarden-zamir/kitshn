@@ -59,18 +59,22 @@
 .view-paused {
   position: absolute;
   z-index: 40;
-  /* Under the tools of the view, and away from the notices at the bottom. */
-  top: 58px;
-  left: 50%;
+  /* Beside the tools of the Map, and away from the notices at the bottom. */
+  top: 12px;
+  left: 12px;
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: calc(100% - 24px);
   padding: 8px 12px;
   font-weight: 700;
   background: var(--tint);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-sm);
-  transform: translateX(-50%);
+}
+@media (max-width: 720px) {
+  .view-paused {
+    top: 58px;
+    right: 12px;
+  }
 }

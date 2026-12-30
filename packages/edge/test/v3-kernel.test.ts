@@ -739,7 +739,9 @@ describe("/op: Run, Ask, Refuse", () => {
     const wire = { ...timedWire(Date.now() + HOUR), asks: ":page" };
     const { status, body } = await op(object, "ana", "wire.set", wire);
     expect([status, body.error?.code]).toEqual([403, "refused"]);
-    expect(await inDb(object, (sql) => sql.exec("SELECT 1 FROM wires WHERE asks=':page'").toArray())).toEqual([]);
+    expect(await inDb(object, (sql) => sql.exec("SELECT 1 FROM wires WHERE asks=':page'").toArray())).toEqual(
+      [],
+    );
   });
 
   it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {

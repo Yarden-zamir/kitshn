@@ -123,11 +123,20 @@ describe("a share that asks the person at the page", () => {
     expect(await f.onPage("owner", MAP, "/op/card.move", MOVE[1])).toMatchObject({
       error: { code: "refused", message: expect.stringContaining("Reload the page") },
     });
-    expect(await send(f, ...MOVE, { who: "kim" })).toMatchObject({ error: { code: "refused" } });
+    expect(await send(f, ...MOVE, { who: "kim" })).toMatchObject({
+      error: { code: "refused", message: expect.stringMatching(/you may not|you do not/i) },
+    });
     // An agent has no page, whatever it sends.
     f.shareAll([{ id: "b", targetId: KITSHN_ROOM_ID, who: "bot", ...page }]);
     expect(await f.op("bot", "card.move", MOVE[1])).toMatchObject({ error: { code: "refused" } });
     expect(roomOf(f)).toBe("garden");
+  });
+
+  scenario("names each Room, and never by its ID", async (f) => {
+    asks(f);
+    const { question } = (await send(f, "room.create", { name: "Herbs", parentRoomId: "garden" })).error!;
+    expect(question!.text).toBe("create the Room Herbs in Garden");
+    expect((await send(f, ...MOVE)).error!.question!.text).toContain("Shed");
   });
 
   scenario("asks nobody about a change that cannot work", async (f) => {

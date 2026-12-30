@@ -88,7 +88,9 @@ export function checkView(
   const passkeyHelps = !passkey && viewHalf(graph, { ...call, passkey: true }, now)?.verdict !== "refuse";
   // A share with several approvals is not in this graph, so only an outright yes says that the person may.
   const { verdict } = evaluateRule(graph, { caller: memberId, passkey: true, requirements }, now);
-  throw no(graph, view, verdict === "run" ? "view" : "both", passkeyHelps);
+  // It would ask this person, and their yes counts only for what they may do themselves. So the view lacks nothing.
+  const holds = its.reason === "missing" && its.missing.every(({ atPage }) => atPage === "cannot");
+  throw no(graph, view, holds ? "person" : verdict === "run" ? "view" : "both", passkeyHelps);
 }
 
 /**
@@ -111,7 +113,7 @@ export function viewReadRefusal(
   }
 }
 
-const no = (graph: Graph, view: MemberId, lacks: "view" | "both", passkeyHelps: boolean) =>
+const no = (graph: Graph, view: MemberId, lacks: "person" | "view" | "both", passkeyHelps: boolean) =>
   new OpFailure(
     passkeyHelps ? "passkey" : "refused",
     refusalSentence(viewRefusal({ lacks, passkeyHelps }, publicName(graph, view))),
