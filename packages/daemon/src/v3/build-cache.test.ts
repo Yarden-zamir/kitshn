@@ -16,7 +16,7 @@ function machine(
     root?: (home: string) => string;
     info?: Partial<Ran>;
     help?: Partial<Ran>;
-    context?: Partial<Ran>;
+    context?: () => string;
     prune?: () => Partial<Ran> | Promise<Partial<Ran>>;
   } = {},
 ) {
@@ -33,9 +33,13 @@ function machine(
     const ok = { code: 0, stdout: "", stderr: "" };
     if (command.endsWith("--help"))
       return { ...ok, stdout: "      --max-used-space bytes   Maximum", ...answer.help };
-    if (argv[1] === "context") return { ...ok, stdout: "rootless\n", ...answer.context };
-    const { options = ["name=seccomp,profile=builtin", "name=rootless"], root = (): string => own } = answer;
-    return { ...ok, stdout: JSON.stringify({ options, root: root(home) }), ...answer.info };
+    const {
+      options = ["name=seccomp,profile=builtin", "name=rootless"],
+      root = (): string => own,
+      context,
+    } = answer;
+    const said = { options, root: root(home), builder: context?.() ?? "rootless" };
+    return { ...ok, stdout: JSON.stringify(said), ...answer.info };
   };
   const stream: Runner["stream"] = async (argv, onChunk, signal) => {
     commands.push(argv.join(" "));
@@ -86,7 +90,6 @@ describe("the build cache of a machine", () => {
     ["one without security options", { options: null }],
     ["a rootless one of another user", { root: () => "/usr" }],
     ["a rootless one on another computer", { root: () => "/home/nobody-here/.local/share/docker" }],
-    ["an answer that is no JSON", { info: { stdout: "WARNING" } }],
   ])("starts as off on %s, until somebody sets a size", async (_what, answer) => {
     const box = machine(answer);
     const keeper = box.keeper(null);
@@ -100,6 +103,8 @@ describe("the build cache of a machine", () => {
   it.each<[string, BuildCache | null | undefined, Parameters<typeof machine>[0], BuildCacheReport]>([
     ["the card says off", "off", {}, { docker: "own" }],
     ["kitshn did not say anything yet", undefined, {}, { docker: "own" }],
+    ["Docker names no context", 10, { context: () => "" }, { docker: "own" }],
+    ["its answer is no JSON", 10, { info: { stdout: "WARNING" } }, { docker: "shared" }],
     ["no Docker answers", 10, { info: { code: 1 } }, { docker: "none" }],
     [
       "Docker has no option for a size",
@@ -164,16 +169,36 @@ describe("the build cache of a machine", () => {
     const box = machine(answer);
     const keeper = box.keeper(5);
     const slow = { code: null, stdout: "", timedOut: true } as const;
-    Object.assign(answer, { info: slow, help: slow, context: slow });
+    Object.assign(answer, { info: slow, help: slow });
     await keeper.clean();
     expect(keeper.report()).toBeNull();
-    Object.assign(answer, { info: undefined, help: undefined, context: undefined });
+    Object.assign(answer, { info: undefined, help: undefined });
     await keeper.look();
-    Object.assign(answer, { info: slow, help: slow, context: slow });
+    Object.assign(answer, { info: slow, help: slow });
+    // The card keeps it. A clean-up needs an answer of its own.
     await keeper.clean();
-    expect(keeper.report()).toMatchObject({ docker: "own", last: { freed: 14_250_000_000 } });
-    expect(keeper.report()).not.toHaveProperty("old");
-    expect(box.commands).toEqual([prune(5)]);
+    expect(keeper.report()).toEqual({ docker: "own" });
+    expect(box.commands).toEqual([]);
+  });
+
+  it("cleans only the builder that its own look found, when somebody changes the context", async () => {
+    let shared = false;
+    const answer: Parameters<typeof machine>[0] = {
+      context: () => (shared ? "company" : "rootless"),
+      root: (home) => (shared ? "/var/lib/docker" : join(home, ".local/share/docker")),
+    };
+    const box = machine(answer);
+    const keeper = box.keeper(null);
+    await keeper.look();
+    shared = true;
+    answer.info = { code: null, stdout: "", timedOut: true };
+    await keeper.clean();
+    delete answer.info;
+    await keeper.clean();
+    expect(box.commands).toEqual([]);
+    shared = false;
+    await keeper.clean();
+    expect(box.commands).toEqual([prune(10)]);
   });
 
   it.each(["{}", "[]", "{", '{"at":-1,"freed":5}', '{"at":5,"freed":-1}', '{"at":5,"freed":"5"}', "7"])(
@@ -228,17 +253,6 @@ describe("the build cache of a machine", () => {
     await cleaned;
     expect(box.commands).toEqual([prune(10)]);
     expect(box.logs).toEqual(["build cache: 14.3 GB removed, at most 10 GB stay"]);
-  });
-
-  it("says that it did not work when Docker names no context, and removes nothing", async () => {
-    const box = machine({ context: { code: 1, stdout: "" } });
-    const keeper = box.keeper(5);
-    await keeper.clean();
-    expect(box.commands).toEqual([]);
-    expect(keeper.report()).toEqual({ docker: "own", last: { at: expect.any(Number), freed: null } });
-    expect(box.logs).toEqual([
-      "the clean-up of the build cache failed: `docker context show` named no context",
-    ]);
   });
 
   it("runs once at a time, and once more for all builds that end meanwhile", async () => {

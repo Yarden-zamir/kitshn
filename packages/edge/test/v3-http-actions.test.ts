@@ -13,6 +13,7 @@ import {
   getAsk,
   getCard,
   getJob,
+  getPluginKv,
   putCard,
   putJob,
   type Job,
@@ -26,6 +27,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import type { RecipeAction } from "../../kitshn/src/v3/recipe.ts";
 import { tellOnce } from "../src/v3/kernel/schedules.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { definitionOf } from "../src/v3/kernel/exec.ts";
 import { VAPID_META_KEY, failureTells, writeDevices } from "../src/v3/kernel/parity.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { pushGraph } from "../src/v3/kernel/unattended.ts";
@@ -481,7 +483,7 @@ describe("scheduled http Actions", () => {
       lastOutcome: "skipped:unauthorized",
       lastStatus: "failing",
       consecutiveFailures: 1,
-      lastError: "The Member who defined this Action lost access.",
+      lastError: expect.stringContaining("whoever set it up lost a right for it"),
     });
     expect(calls).toHaveLength(0);
     // Entering failing on lost access publishes action.failed once; a second unauthorized tick does not repeat it.
@@ -1073,6 +1075,8 @@ describe("who hears that an Action fails by itself", () => {
     it.each([
       ["whose mute ended", "ana"],
       ["who got a phone later", "ana"],
+      ["whose old phone was gone", "ana"],
+      ["whose push service did not answer", "ana"],
       ["who took the Action over", "bob"],
     ])("still tells somebody once %s, while it goes on failing", async (what, who) => {
       const object = await command();
@@ -1080,8 +1084,13 @@ describe("who hears that an Action fails by itself", () => {
         inDb(object, (sql) => writeDevices(sql, "ana", devices));
       if (what === "whose mute ended") await mute(object, "ana", "action_failing", "vault", "forever");
       if (what === "who got a phone later") await phones([]);
+      const dead = { "whose old phone was gone": "gone", "whose push service did not answer": "down" }[what];
+      if (dead) await phones([phone(dead)]);
       expect(await ends(object, "schedule", "failed")).toContain(`bob: ${FAILS}`);
+      // Both the first message and the reminder got lost, so the card does not say that ana hears of it.
       await remind(object, 7);
+      if (dead) expect(await tells(object, "ana")).toEqual({ anybody: true, you: "no" });
+      if (dead) await phones([phone("ana")]);
       if (what === "whose mute ended") await mute(object, "ana", "action_failing", "vault", null);
       if (what === "who got a phone later") await phones([phone("ana")]);
       if (what === "who took the Action over")
@@ -1099,6 +1108,53 @@ describe("who hears that an Action fails by itself", () => {
       expect(await ends(object, "schedule", "failed")).toContain(`${who}: ${FAILS}`);
       // And only once.
       expect(await ends(object, "schedule", "failed")).toEqual([]);
+    });
+
+    it("counts a late failure for no Action that replaced the one that ran", async () => {
+      const object = await command();
+      await runInDurableObject(stub(object), (instance, { storage: { sql } }) => {
+        const vault = getCard(sql, "vault")!;
+        const actions = structuredClone(vault.capabilities["actions"]) as unknown as {
+          config: { verify: Record<string, unknown> };
+        };
+        const definition = definitionOf(actions.config.verify as never);
+        Object.assign(actions.config.verify, { title: "Another task", run: ["y"] });
+        putCard(sql, { ...vault, capabilities: { ...vault.capabilities, actions: actions as never } });
+        putMeta(sql, "graph_revision", crypto.randomUUID());
+        const job = { id: "j-old", placeId: null, cardId: "vault", kind: "action", caller: "agent" } as const;
+        const progress = { action: "verify", origin: "schedule", definition };
+        putJob(sql, { ...job, state: "failed", progress, summary: "old", createdAt: 1, endedAt: Date.now() });
+        const event = { type: "job.updated", jobId: "j-old", state: "failed", kind: "action" } as const;
+        instance.publish([{ event: { ...event, cardId: "vault", progress: null }, to: "all" }]);
+      });
+      expect(await heard(object)).toEqual([]);
+      expect(await health(object)).toMatchObject({ lastStatus: null });
+      // The first failure of the new one still rings.
+      expect(await ends(object, "schedule", "failed")).toEqual([
+        "ana: The Action Another task on Vault is failing",
+        "bob: The Action Another task on Vault is failing",
+      ]);
+    });
+
+    it("waits between two tries at a push service that does not answer, and says so on the card", async () => {
+      const object = await command();
+      await inDb(object, (sql) =>
+        ["ana", "bob"].forEach((id) => writeDevices(sql, id, [phone(`${id}-down`)])),
+      );
+      expect(await tells(object, "ana")).toEqual({ anybody: true, you: "hears" });
+      expect(await ends(object, "schedule", "failed")).toHaveLength(2);
+      expect(await tells(object, "ana")).toEqual({ anybody: false, you: "no" });
+      for (const _ of [2, 3]) expect(await ends(object, "schedule", "failed")).toEqual([]);
+      // It works again with the reminder, and the card says so.
+      await inDb(object, (sql) => {
+        const [device] = JSON.parse(new TextDecoder().decode(getPluginKv(sql, "push", "ana")!)) as ReturnType<
+          typeof phone
+        >[];
+        expect(device).toMatchObject({ failed: true });
+        writeDevices(sql, "ana", [{ ...device!, endpoint: phone("ana").endpoint }]);
+      });
+      expect(await remind(object, 7)).toHaveLength(2);
+      expect(await tells(object, "ana")).toEqual({ anybody: true, you: "hears" });
     });
 
     it("tells of the next failure by itself after one by hand, and then no more", async () => {

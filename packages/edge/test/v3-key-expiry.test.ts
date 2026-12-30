@@ -650,13 +650,13 @@ describe("writes of key metadata", () => {
     // The map shows dan the key name, since his Wire reads it with a passkey ...
     const shown = (await state(object, "dan")).cards.find((card) => card.id === "vault");
     expect(Object.keys(shown?.capabilities.values_meta?.config["keys"] ?? {})).toEqual(["API_TOKEN"]);
-    // ... but a write with no passkey may not change its metadata.
+    // ... but a write with no passkey changes nothing, and asks for it.
     const refused = await op(object, "dan", "card.set_capability", {
       cardId: "vault",
       capability: "values_meta",
       config: { keys: { API_TOKEN: { description: "mine" } } },
     });
-    expect(refused.error?.code).toBe("refused");
+    expect(refused.error?.code).toBe("passkey");
     expect(await storedMeta(object)).toEqual({ API_TOKEN: meta });
   });
 
@@ -769,7 +769,7 @@ describe("writes of key metadata", () => {
     expect(
       (await setKeys(object, { API_TOKEN: { testAction: "verify" }, ACCOUNT: { expiresAt: 111 } })).ok,
     ).toBe(true);
-    const removedLink = await setKeys(object, { API_TOKEN: {}, ACCOUNT: { expiresAt: 111 } });
+    const removedLink = await setKeys(object, { API_TOKEN: { testAction: null } });
     expect(removedLink.ok).toBe(true);
     await inDb(object, (sql) =>
       putWire(

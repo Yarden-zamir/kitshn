@@ -58,7 +58,7 @@ const page = async (f: Fixture, op: string, input: object) => {
   const open = decision!.lines.filter(({ kind }) => kind !== "detail");
   return [decision!.headline, ...open.map(({ kind, text }) => `${kind}: ${text}`)];
 };
-const set = (more: object) => ({ kind: "set", memberId: null, name: "Crew", memberIds: [], ...more });
+const set = (more: object) => ({ kind: "set", memberId: null, name: "Crew", add: [], ...more });
 const leaf = (more: object) => ({
   kind: "leaf",
   memberId: null,
@@ -69,19 +69,19 @@ const leaf = (more: object) => ({
 });
 const CASES: Record<string, readonly [string, object]> = {
   "a new person": ["member.set", leaf({})],
-  "joins a group": ["member.set", set({ memberId: "family", name: "Family", memberIds: ["ada", "sam"] })],
-  "joins the approvers": ["member.set", set({ memberId: "judges", name: "Judges", memberIds: ["sam"] })],
-  "joins the owners": ["member.set", set({ memberId: "owners", name: "Owners", memberIds: ["sam"] })],
-  "a new group": ["member.set", set({ memberIds: ["sam", "ada"] })],
+  "joins a group": ["member.set", set({ memberId: "family", name: "Family", add: ["ada", "sam"] })],
+  "joins the approvers": ["member.set", set({ memberId: "judges", name: "Judges", add: ["sam"] })],
+  "joins the owners": ["member.set", set({ memberId: "owners", name: "Owners", add: ["sam"] })],
+  "a new group": ["member.set", set({ add: ["sam", "ada"] })],
   "a login for an account": [
     "member.set",
-    { kind: "identity", memberId: "robin", name: "Robin", leafIds: ["rob-web", "tablet"] },
+    { kind: "identity", memberId: "robin", name: "Robin", add: ["rob-web", "tablet"] },
   ],
   "another address": ["member.set", leaf({ memberId: "sam", name: "Sam", externalId: "new@example.com" })],
   "a new name": ["member.set", leaf({ memberId: "sam", name: "Samuel", externalId: "sam@example.com" })],
-  "a group in a group": ["member.set", set({ memberId: "owners", name: "Owners", memberIds: ["family"] })],
-  "leaves a group": ["member.set", set({ memberId: "family", name: "Family", memberIds: [] })],
-  "two of one name": ["member.set", set({ memberIds: ["ann-one", "ann-two"] })],
+  "a group in a group": ["member.set", set({ memberId: "owners", name: "Owners", add: ["family"] })],
+  "leaves a group": ["member.set", { kind: "set", memberId: "family", remove: ["ada"] }],
+  "two of one name": ["member.set", set({ add: ["ann-one", "ann-two"] })],
   "delete a person": ["member.delete", { memberId: "sam" }],
   "delete a group": ["member.delete", { memberId: "family" }],
 };
@@ -187,7 +187,7 @@ describe("who counts as an approver", () => {
         const rename = (name: string) => f.op("bot", "room.rename", { roomId: "garden", name });
         const before = await rename("Orchard");
         expect(before.askId, JSON.stringify(before)).toBeDefined();
-        await done(f, "member.set", set({ memberId: "judges", name: "Judges", memberIds: ["jo", "sam"] }));
+        await done(f, "member.set", set({ memberId: "judges", name: "Judges", add: ["jo", "sam"] }));
         const says = (askId: string | undefined) => (one ? answer(f, "sam", askId) : f.approve("sam", askId));
         const early = await Promise.resolve(says(before.askId)).then(
           (given) => given ?? { ok: true },
@@ -224,7 +224,7 @@ describe("who counts as an approver", () => {
     const lines = await page(
       f,
       "member.set",
-      set({ memberId: "family", name: "Family", memberIds: ["ada", "everyone"] }),
+      set({ memberId: "family", name: "Family", add: ["ada", "everyone"] }),
     );
     expect(lines.find((text) => text!.startsWith("public: "))).toMatch(
       /gets: Garden \(control\), Yard \(view\)$/,
@@ -365,7 +365,7 @@ describe("the invite code of a device", () => {
 
 describe("a login that came in because the same caller asked", () => {
   const toJudges = async (f: Fixture, id: string, by = "bot") => {
-    const asked = await f.op(by, "member.set", set({ memberId: "judges", name: "Judges", memberIds: [id] }));
+    const asked = await f.op(by, "member.set", set({ memberId: "judges", name: "Judges", add: [id] }));
     expect(asked, JSON.stringify(asked)).toMatchObject(asks);
     const { decision } = (await f.view("jo", asked.askId!))!;
     return decision!.lines
@@ -400,7 +400,7 @@ describe("a login that came in because the same caller asked", () => {
     const asked = await page(
       f,
       "member.set",
-      set({ memberId: "family", name: "Family", memberIds: ["ada", kim(f)] }),
+      set({ memberId: "family", name: "Family", add: ["ada", kim(f)] }),
     );
     expect(asked).toEqual(["Add Kim to Family", "change: Kim gets: Garden (control), Yard (view)"]);
   });
@@ -439,7 +439,7 @@ describe("a login that came in because the same caller asked", () => {
         f.grant("kitshn", "bot", { id: "share", asks: "jo" });
         f.changed();
       }
-      const input = set({ memberId: "judges", name: "Judges", memberIds: [kim(f)] });
+      const input = set({ memberId: "judges", name: "Judges", add: [kim(f)] });
       const { askId } = await f.op("bot", "member.set", input);
       expect(askId).toBeDefined();
       const read = JSON.stringify(await f.op("bot", "ask.read", { askId }));

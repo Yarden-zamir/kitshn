@@ -22,6 +22,7 @@ import type { Diagnostics, InstallationRead, LibraryItem, PluginsList } from "@k
 import { noteServerIdentity } from "../lib/identity-enabled.ts";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
 import { dialogSends } from "../lib/map-requests.ts";
+// oxlint-disable-next-line no-restricted-imports -- `ownerAct` tells the dialog by itself.
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import { httpCopies, type CopiesSource } from "./copies.ts";

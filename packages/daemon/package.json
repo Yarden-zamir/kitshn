@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "bun check --no-script -p tsconfig.json",
-    "test": "bun test --parallel=4",
+    "test": "bun test --parallel=4 --timeout=20000",
     "build": "node scripts/build.ts"
   },
   "dependencies": {

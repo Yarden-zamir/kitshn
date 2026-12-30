@@ -4,6 +4,7 @@
 import { MAX_SMALL_BODY_BYTES } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
 import {
+  type OpError,
   BUILT_IN_ISSUE_KINDS,
   ISSUE_KIND_PATTERN,
   KITSHN_ROOM_ID,
@@ -17,8 +18,6 @@ import {
   opPatternCovers,
   parseIssueMuteKey,
   type CardIssue,
-  type CapabilityKey,
-  type CapabilityRules,
   type Card,
   type CardId,
   type Graph,
@@ -36,6 +35,7 @@ import {
   jobExecution,
   isPlaceCard,
 } from "@kitshn/core";
+import type { LocalCall } from "./operation-references.ts";
 import { evaluateRule } from "./acting.ts";
 import { FAILED_JOB_STATES } from "@kitshn/core/history";
 import { Option, Schema } from "effect";
@@ -51,7 +51,7 @@ import { notChecked } from "./commit-checks.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
-import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf, readingGraph, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import {
   changeDetail,
@@ -83,14 +83,13 @@ export interface MachineStatus {
 }
 
 export interface ParityContext {
-  readonly checkSiteFiles?: import("./workload-placement.ts").CheckSiteFiles;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly now: number;
   readonly machineStatus: (placeId: CardId) => MachineStatus;
-  /** The rules of each capability, with those of plugins, as `change.undo` reads them. */
-  readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
+  /** Why kitshn would refuse a call of this viewer now, or null (`refusalOf`). */
+  readonly refusal: (call: LocalCall) => Promise<OpError | null>;
   /** The requests of several people, as their pages show them to this viewer (`HistoryContext.requests`). */
   readonly requests?: () => HistoryContext["requests"];
 }
@@ -547,6 +546,8 @@ export const PushDevice = Schema.Struct({
   keys: Schema.Struct({ p256dh: Base64Url, auth: Base64Url }),
   label: Schema.NullOr(Schema.String),
   createdAt: Schema.Int,
+  /** The push service did not take the last message. */
+  failed: Schema.optionalKey(Schema.Boolean),
 });
 const PushDevices = Schema.Array(PushDevice);
 export type PushDevice = typeof PushDevice.Type;
@@ -569,9 +570,10 @@ const encoder = new TextEncoder();
 /** The devices of a viewer, in one `plugin_kv` row per member. A row that does not decode throws. */
 function readDevices(sql: SqlStorage, viewer: MemberId): readonly PushDevice[] {
   const blob = store.getPluginKv(sql, PUSH_KIND, viewer);
-  if (blob === null) return [];
-  return Schema.decodeUnknownSync(Schema.fromJsonString(PushDevices))(new TextDecoder().decode(blob));
+  return blob === null ? [] : decodeDevices(blob);
 }
+const decodeDevices = (blob: ArrayBuffer) =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(PushDevices))(new TextDecoder().decode(blob));
 
 export function writeDevices(sql: SqlStorage, viewer: string, devices: readonly PushDevice[]): void {
   if (devices.length === 0) store.deletePluginKv(sql, PUSH_KIND, viewer);
@@ -653,11 +655,18 @@ export interface PushDeviceTarget {
   readonly device: PushDevice;
 }
 
-/** The people who have a push device. The device row of a member that left the map, or that is no person, hears nothing. */
-const deviceOwners = (sql: SqlStorage, graph: Graph): MemberId[] =>
+/**
+ * The people who have a push device. The device row of a member that left the map, or that is no person, hears nothing.
+ * `works`: only those with a device that got the last message.
+ */
+const deviceOwners = (sql: SqlStorage, graph: Graph, works = false): MemberId[] =>
   sql
-    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
+    .exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+      PUSH_KIND,
+    )
     .toArray()
+    .filter(({ blob }) => !works || decodeDevices(blob).some(({ failed }) => !failed))
     .map((row) => row.scope_key as MemberId)
     .filter((viewer) => canReadState(graph, viewer));
 
@@ -853,7 +862,7 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
   const named = new Set<MemberId>();
   const asked = notifyOf(job) === "never" ? null : notifiedMember(graph, job.caller as MemberId);
   // As `liveAudience`: no push of a Job that the list does not show.
-  const graphs = [graph, loadGraph(sql)];
+  const graphs = [graph, readingGraph(sql, loadGraph(sql))];
   const targets = reachPushTargets(sql, graph, "job", now, (reach, viewer) => {
     if (card !== undefined && reach.has(card.id)) named.add(viewer);
     return asked === viewer || graphs.every((each) => showsJob(each, job, viewer, now));
@@ -928,9 +937,11 @@ export function failureTells(
   now: number,
 ): FailureTells {
   const controllers = issueControllers(graph, cardId, ACTION_FAILING, now);
+  const reached = deviceOwners(sql, graph, true).filter((each) => controllers.has(each));
+  const mute = controllers.has(viewer) ? failureMute(sql, viewer, cardId, now) : null;
   return {
-    anybody: deviceOwners(sql, graph).some((each) => controllers.has(each)),
-    you: controllers.has(viewer) ? (failureMute(sql, viewer, cardId, now) ?? "hears") : "no",
+    anybody: reached.length > 0,
+    you: mute ?? (reached.includes(viewer) ? "hears" : "no"),
   };
 }
 
@@ -1381,6 +1392,17 @@ export function takeOfflineDue(sql: SqlStorage, now: number): CardId[] {
     JSON.stringify(Object.fromEntries(waiting.filter((each) => !ended(each)))),
   );
   return waiting.filter(ended).map(([placeId]) => placeId as CardId);
+}
+
+/** Keeps whether the push service took the last message for this device. It writes only when that changed. */
+export function notePush(sql: SqlStorage, viewer: MemberId, id: string, worked: boolean): void {
+  const devices = readDevices(sql, viewer);
+  if (devices.some((device) => device.id === id && !device.failed !== worked))
+    writeDevices(
+      sql,
+      viewer,
+      devices.map((device) => (device.id === id ? { ...device, failed: !worked } : device)),
+    );
 }
 
 /** Removes one device that the push service no longer takes (404 or 410). */

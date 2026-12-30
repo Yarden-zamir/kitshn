@@ -1783,6 +1783,7 @@ export async function requestStatus(
     grants: null,
     job: job ?? null,
     used: view.state === "consumed",
+    ...(state === "pending" ? { holds: true as const } : {}),
     // What an app shows as its receipt, as for a request to one person.
     ...(made && "changeId" in made ? { changeId: made.changeId as ChangeId } : {}),
     next,

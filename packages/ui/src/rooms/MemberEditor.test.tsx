@@ -65,7 +65,7 @@ describe("MemberEditor of an account", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(runCall).toHaveBeenCalledWith({
       name: "member.set",
-      input: { memberId: "dana-account", name: "Dana", kind: "identity", leafIds: ["dana-phone"] },
+      input: { memberId: "dana-account", kind: "identity", remove: ["dana"] },
     });
   });
 });

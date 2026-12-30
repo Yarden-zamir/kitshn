@@ -106,6 +106,19 @@ describe("from a computer", () => {
     expect(kim).toMatchObject({ ok: false, error: { code: "refused" } });
   });
 
+  scenario("finds the card that the same person made in a shared Room, also without its Room", async (f) => {
+    start(f);
+    f.grant("garden", "kim");
+    f.changed();
+    const made = await from(f, "owner");
+    expect(made).toMatchObject({ data: { created: true, roomId: "garden" } });
+    const { cardId } = made.data;
+    const again = await from(f, "owner", { suggest: null });
+    expect(again).toMatchObject({ ok: true, data: { created: false, cardId } });
+    // Somebody else who controls it did not make it, so they have to name it.
+    expect((await from(f, "kim", { suggest: null })).error?.message).toContain("would not control a new one");
+  });
+
   scenario("never sends the code by itself to a card that somebody else made with that name", async (f) => {
     start(f);
     claimed(f, "other");

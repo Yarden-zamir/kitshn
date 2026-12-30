@@ -476,7 +476,7 @@ export async function identityHttp(
           addChange(s.sql, {
             at: s.now(),
             member: actor.member as MemberId,
-            summary: "request.disown " + id,
+            summary: `request.disown ${id}`,
             patch: encodePatch([]),
             undoes: null,
             undoBlocked:

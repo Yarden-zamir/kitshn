@@ -39,6 +39,7 @@ import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/s
 import { decodeAsk, getJson } from "../lib/kernel.ts";
 import { decodeState, graphOf, isCardIssueList, type KernelState, type ScreenInfo } from "../lib/state.ts";
 import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
+// oxlint-disable-next-line no-restricted-imports -- This is the way of the store, which asks for the passkey.
 import { callOp, fetchWithAuthRedirect, opPath, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
@@ -56,6 +57,7 @@ import type { SitePage } from "./drop/deploy.ts";
 import type { DropOps, DropResult } from "./drop/types.ts";
 import { cardFace } from "./face.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
+import { NoAnswer } from "./layout.ts";
 import { httpEvents, type EventsSource } from "./events.ts";
 import { httpJobs, type JobsSource } from "./jobs.ts";
 import { cardLogs } from "./logs.ts";
@@ -386,6 +388,7 @@ async function myAskViews(): Promise<readonly AskView[]> {
 }
 
 export const httpRoomsSource: RoomsSource = {
+  // oxlint-disable-next-line no-restricted-globals -- It only looks whether the way to a machine is open.
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
   release: callPluginOp,
   operate: callPluginOp,
@@ -411,11 +414,18 @@ export const httpRoomsSource: RoomsSource = {
         body: JSON.stringify({ screen, tiles }),
       };
       // As an operation: where a share needs the passkey, the same write goes once more behind its login.
-      const response = passkey
-        ? await fetchWithAuthRedirect(opPath("layout", true), init, true, true)
-        : await fetch("/api/layout", { ...init, credentials: "same-origin" });
+      const response = await (
+        passkey
+          ? fetchWithAuthRedirect(opPath("layout", true), init, true, true)
+          : // oxlint-disable-next-line no-restricted-globals -- The map saves the places by itself, without a dialog.
+            fetch("/api/layout", { ...init, credentials: "same-origin" })
+      ).catch((error: unknown) => {
+        // Only a request that broke off throws this one. A closed window of the passkey is an answer.
+        throw error instanceof TypeError ? new NoAnswer(error.message) : error;
+      });
       if (response.ok) return null;
       const answer: unknown = await response.json().catch(() => null);
+      if (response.status >= 500 && !isRecord(answer)) throw new NoAnswer(`HTTP ${response.status}`);
       return {
         status: response.status,
         error: isRecord(answer) && isRecord(answer.error) ? (answer.error as Partial<OpError>) : null,

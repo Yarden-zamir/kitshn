@@ -220,14 +220,14 @@ describe("OpRegistry", () => {
       memberId: null,
       name: "family and friends (public)",
       kind: "set",
-      memberIds: [],
+      add: [],
     };
     const person = decodeOpInput("member.set", samples["member.set"]);
     expect(text(group)).toBe('create a group named "family and friends (public)"');
     expect(text({ ...group, memberId: "family" as MemberId, name: "Family" })).toBe(
       "update the group family named Family",
     );
-    expect(text({ memberId: null, name: "Ana", kind: "identity", leafIds: [] })).toBe(
+    expect(text({ memberId: null, name: "Ana", kind: "identity", add: [] })).toBe(
       "create an account named Ana",
     );
     expect(text({ ...person, memberId: "alice" as MemberId })).toBe("update the Member alice named Alice");
