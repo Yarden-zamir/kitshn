@@ -10,6 +10,7 @@
 import {
   READS,
   checkK105,
+  isActive,
   isMachineCard,
   KITSHN_ROOM_ID,
   roomTarget,
@@ -28,9 +29,10 @@ import { callOp, type Plugin } from "../plugins/contract.ts";
 import { Stored, stored } from "./identity-on.ts";
 import { sharesWithoutPerson } from "./approver-people.ts";
 import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
-import { cardTitle, loadGraph } from "./graph.ts";
+import { cardTitle, loadGraph, reviewGraph } from "./graph.ts";
 import { moveDue, moveFailed, noteMoved } from "./identity-move.ts";
 import { pauseModeOf } from "./op.ts";
+import { endRequests } from "./pause-end.ts";
 import { publicName } from "./shown-members.ts";
 
 /** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
@@ -182,6 +184,13 @@ export const moveBlockers = (
   ...(policy === null ? [] : [policy]),
   ...machineBlockers(source),
 ];
+/** The shares that gave nothing until now, because only combined approvals can ask what they need. */
+function sharesThatCount(sql: SqlStorage): Wire[] {
+  const graph = loadGraph(sql);
+  return [...reviewGraph(graph).wires.values()].filter(
+    (wire) => !graph.wires.has(wire.id) && isActive(wire, Date.now()),
+  );
+}
 /** Starts it, in the transaction of the caller. */
 export function startNow(
   source: IdentitySwitchSource,
@@ -195,6 +204,16 @@ export function startNow(
   const now = Date.now();
   const blockers = moveBlockers(source, now, policy);
   if (blockers.length > 0) throw new Error(blockers.map(({ code }) => code).join());
+  const again = sharesThatCount(sql);
+  if (again.length > 0)
+    record(
+      sql,
+      member,
+      `These shares gave nothing until now, and count again: ${nameShares(sql, again)}`,
+      now,
+    );
+  // Before 28 Dec 2026, turning them off left what people had approved, and it would come back now.
+  if (identityEnabled(sql)) endRequests(sql, now, "off");
   // `unleasedRetired`: every connected machine takes leased rules, and those of an offline one end while kitshn waits.
   const readyAt = alone ? beginProjectionDrain(sql, now, true, 0) : beginProjectionDrain(sql, now, true);
   if (identityEnabled(sql) && projectionReady(sql, now)) {
@@ -256,7 +275,7 @@ export async function completeIdentitySwitch(source: IdentitySwitchSource, now: 
     storage.transactionSync(() => {
       end(sql, by, `${NOT_ON}${blockers.map((b) => b.message).join(" ")}`, now);
       deleteMeta(sql, IDENTITY_SWITCH_KEY);
-      if (by === "kitshn" && blockers[0]!.code !== "paused") moveFailed(sql, blockers[0]!, now);
+      moveFailed(sql, blockers[0]!, now);
     });
   } else {
     migrateV3(storage, "activate-identity");

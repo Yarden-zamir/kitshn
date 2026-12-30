@@ -1807,7 +1807,7 @@ describe("kitshn moves over by itself", () => {
     await alarm(f, HOUR);
     expect(await state(f)).toBe("starting");
   });
-  scenario("a silent Cloudflare is worth a word only after two hours", async (f) => {
+  scenario("looks at a silent Cloudflare again soon, and says a word only after two hours", async (f) => {
     copies();
     f.live.down = true;
     await alarm(f);
@@ -1815,7 +1815,7 @@ describe("kitshn moves over by itself", () => {
     for (let hour = 0; hour < 2; hour++) await alarm(f, HOUR);
     expect(waits(f)).toEqual(expect.any(String));
     f.live.down = false;
-    await alarm(f, HOUR);
+    await alarm(f, 5 * MINUTE);
     expect(await state(f)).toBe("starting");
   });
   scenario("a Pause holds it up without a word", async (f) => {
@@ -1824,9 +1824,37 @@ describe("kitshn moves over by itself", () => {
     await alarm(f);
     expect([await state(f), waits(f)]).toEqual(["off", null]);
     await f.op("pause.set", { paused: false });
-    await alarm(f, HOUR);
+    await alarm(f);
+    expect(await state(f)).toBe("starting");
+    // The same for one that comes while kitshn waits for the machines.
+    await f.op("pause.set", { paused: true });
+    await alarm(f, DRAIN_MS);
+    expect(await state(f)).toBe("off");
+    await f.op("pause.set", { paused: false });
+    await alarm(f);
     expect(await state(f)).toBe("starting");
   });
+  scenario(
+    "History names the shares that count again, and nothing from before an older off does",
+    async (f) => {
+      copies();
+      putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+      putWire(f.sql, { ...admin, id: "asks", who: "sam", targetId: "garden", asks: "owner" } as never);
+      await f.turnOn();
+      f.share(combined(["owner", "sam"], { id: "two", level: "control" }));
+      const rename = () =>
+        f.op("room.rename", { roomId: "garden", name: "Yard" }, { person: "sam", passkey: false });
+      const before = approve(await rename());
+      expect(await f.op("ask.answer", before)).toMatchObject({ ok: true });
+      // A version from before 28 Dec 2026 wrote no more than this.
+      putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"off"}');
+      putMeta(f.sql, MOVE_KEY, "null");
+      await alarm(f);
+      expect(await state(f)).toBe("on");
+      expect(f.history()).toContain('These shares gave nothing until now, and count again: "bot in Garden"');
+      expect(approve(await rename()).askId).not.toBe(before.askId);
+    },
+  );
   // Each of them left something behind in a version that let people turn it off.
   for (const [what, left] of [
     [
@@ -1845,7 +1873,7 @@ describe("kitshn moves over by itself", () => {
         putMeta(f.sql, MOVE_KEY, '{"never":true}');
       },
     ],
-    ["waited for its day", (f) => putMeta(f.sql, MOVE_KEY, JSON.stringify({ due: Date.now() - 1 }))],
+    ["waited for its day", (f) => putMeta(f.sql, MOVE_KEY, JSON.stringify({ due: Date.now() + 23 * HOUR }))],
   ] as [string, (f: Awaited<ReturnType<typeof fixture>>) => void][])
     scenario(`also where somebody ${what} before the update`, async (f) => {
       copies();
@@ -2091,7 +2119,7 @@ describe("around the move", () => {
           titles.push(title);
           if (push === "fails") throw new Error("The push service is away.");
         });
-        const due = Date.now() + DAY;
+        const due = Date.now() + 60 * MINUTE;
         putMeta(f.sql, MOVE_KEY, JSON.stringify({ due }));
         const rang = { at: due - 6 * 60 * MINUTE, times: 3, rank: 0 };
         const later = { ...rang, until: due + DAY };

@@ -8,6 +8,7 @@ import { checkK105, isMachineCard, isRecord, type Graph, type MemberId } from "@
 import { getMeta, putMeta } from "../db/store.ts";
 import type { InstallationRead } from "../shared/reads.ts";
 import { awaitsResume } from "./closed.ts";
+import { pauseModeOf } from "./op.ts";
 import { loadGraph } from "./graph.ts";
 import {
   approverBlockers,
@@ -33,6 +34,9 @@ export const MOVE_KEY = "identity-move";
 export const BOOKMARK_KEY = "identity-move-bookmark";
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
+/** What ends by itself is worth another look soon, because nobody can be asked for an approval until then. */
+const SOON = 5 * 60_000;
+const waitFor = (code: Missing["code"]) => (code === "passkey-policy-unknown" ? SOON : HOUR);
 /** Cloudflare can be away for a moment. Only after this time is it worth a word. */
 const SILENT_MS = 2 * HOUR;
 const BY = "kitshn" as MemberId;
@@ -61,16 +65,26 @@ function read(sql: SqlStorage): Move | null {
 }
 const write = (sql: SqlStorage, move: Move) => putMeta(sql, MOVE_KEY, JSON.stringify(move));
 
-/** A start ended without success. */
+/** A start ended without success. After a Pause the next step is due at once, and nothing is missing. */
 export function moveFailed(sql: SqlStorage, { code, message }: Blocker, now: number): void {
-  write(sql, { ...read(sql), due: now + HOUR, missing: { code, message, since: now } });
+  const move = read(sql);
+  if (code === "paused") write(sql, { ...move, due: now });
+  else write(sql, { ...move, due: now + waitFor(code), missing: { code, message, since: now } });
 }
 /** A new kitshn got its first owner. */
 export const moveAtOnce = (sql: SqlStorage, now: number) => write(sql, { due: now, fresh: now });
 
-/** When the next step is due. null: there is none. A copy that came back waits for an owner who presses Resume. */
-export const moveDue = (sql: SqlStorage): number | null =>
-  identitySwitchState(sql) === "off" && awaitsResume(sql) === null ? (read(sql)?.due ?? 0) : null;
+/** A copy that came back waits for an owner who presses Resume. */
+const moves = (sql: SqlStorage) => identitySwitchState(sql) === "off" && awaitsResume(sql) === null;
+/**
+ * When the next step is due. null: there is none, also during a Pause. This version never waits longer than an hour, so a
+ * later time is from an earlier one, which waited a day.
+ */
+export function moveDue(sql: SqlStorage): number | null {
+  if (!moves(sql) || pauseModeOf(sql) !== "off") return null;
+  const due = read(sql)?.due ?? 0;
+  return due > Date.now() + HOUR ? 0 : due;
+}
 
 const RUN = "Run the kitshn installer again";
 const INSTALLER = `${RUN}. It completes the settings.`;
@@ -87,7 +101,7 @@ const TO_DO: Partial<Record<Missing["code"], string>> = {
 };
 /** What kitshn waits for, and what an owner does about it, or null. */
 export function moveWaits(sql: SqlStorage, now: number): InstallationRead["approvalsWait"] {
-  if (moveDue(sql) === null) return null;
+  if (!moves(sql)) return null;
   const move = read(sql);
   // Read anew, so it goes once they changed the share.
   const [approvers] = approverBlockers(sql, now);
@@ -145,11 +159,18 @@ export async function moveByItself(
   let next: Move = { due, ...(fresh ? { fresh: began } : {}), ...(copied === undefined ? {} : { copied }) };
   write(sql, { ...next, ...(had && { missing: had }) });
   const wait = (code: Missing["code"], message: string) =>
-    write(sql, { ...next, missing: { code, message, since: had?.code === code ? had.since : now } });
+    write(
+      sql,
+      code === "paused"
+        ? { ...next, due: now }
+        : {
+            ...next,
+            due: now + waitFor(code),
+            missing: { code, message, since: had?.code === code ? had.since : now },
+          },
+    );
 
   const [stops] = moveBlockers(source, now, await source.passkeyPolicy());
-  // A Pause ends soon, and says enough about itself.
-  if (stops?.code === "paused") return;
   if (stops) return wait(stops.code, stops.message);
   // One copy a day is enough.
   if (!fresh && source.copy && (copied === undefined || now - copied >= DAY)) {

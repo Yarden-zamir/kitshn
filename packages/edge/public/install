@@ -1927,9 +1927,6 @@ fi
 
 say ""
 say "Installed kitshn $(cat "$WORK/bundle/version") at https://$KITSHN_HOST"
-if [ -n "$approvals_off" ]; then
-  say "Combined approvals are off now, if they were on. History names the installer."
-fi
 say "First login: register a passkey or a security key in the App Launcher, https://$TEAM (K-1206)."
 say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
 if [ -n "$COPY" ]; then
