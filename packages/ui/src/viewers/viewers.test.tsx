@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoDeployAsks } from "../ask/demo-deploy.ts";
@@ -34,6 +34,7 @@ function controlled() {
   };
   return {
     source,
+    handlers: drive,
     stop,
     starts,
     live: () => act(() => drive().onLive()),
@@ -65,6 +66,37 @@ describe("SessionViewer", () => {
     expect(log.textContent).not.toContain("pull image");
     stream.end({ kind: "exit", code: 3, signal: null, error: null });
     expect(screen.getByText("EXIT 3")).toBeTruthy();
+  });
+
+  it("copies one line for each line, with only what the program wrote", async () => {
+    const stream = controlled();
+    render(<SessionViewer source={stream.source} label="Logs" />);
+    stream.line("passed  browser-1  120 s");
+    stream.line("Waiting for it.", "note");
+    stream.line("late", "stderr");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Copy all lines of Logs" }));
+    expect(await navigator.clipboard.readText()).toBe("passed  browser-1  120 s\nlate");
+    const range = document.createRange();
+    range.selectNodeContents(screen.getByRole("log"));
+    const setData = vi.fn();
+    vi.spyOn(window, "getSelection").mockReturnValue({ rangeCount: 1, getRangeAt: () => range } as never);
+    fireEvent.copy(screen.getByRole("log"), { clipboardData: { setData } });
+    expect(setData).toHaveBeenCalledWith("text/plain", "passed  browser-1  120 s\nlate");
+    vi.restoreAllMocks();
+    await user.type(screen.getByLabelText("Search Logs"), "late");
+    expect(screen.getByRole("button", { name: "Copy these lines of Logs" })).toBeTruthy();
+  });
+
+  it("shows a time only for a line whose time is known", () => {
+    const stream = controlled();
+    render(<SessionViewer source={stream.source} label="Logs" />);
+    stream.line("known");
+    act(() => stream.handlers().onLine({ at: null, channel: "stdout", text: "unknown" }));
+    const times = [...screen.getByRole("log").querySelectorAll(".stream-line")].map(
+      (line) => line.querySelector(".stream-at") !== null,
+    );
+    expect(times).toEqual([true, false]);
   });
 
   it("says why a command never started, and that a signal ended one", () => {
@@ -309,12 +341,9 @@ describe("Inbox", () => {
       />,
     );
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
-    // Two wait, so a person picks one. The list never opens one of them by itself.
-    const picks = await screen.findAllByRole("button", { name: /asks$/ });
-    expect(picks).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
-    await userEvent.click(picks[0]!);
-    expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
+    // Two wait, and each has its own buttons. Nothing has to be opened first.
+    expect(await screen.findAllByRole("button", { name: /^Approve/ })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Deny" })).toHaveLength(2);
   });
 
   it("links the caller and target only when the viewer's map holds them", async () => {
@@ -333,16 +362,12 @@ describe("Inbox", () => {
           nav={nav}
         />,
       );
-      await userEvent.click((await screen.findAllByRole("button", { name: /riffle.*asks$/ }))[0]!);
-      await screen.findByText("1 of 2");
-      const names = () =>
-        [...document.querySelectorAll(".decision .ask-entity-link")].map((each) => each.textContent);
-      const first = names();
-      await userEvent.click(screen.getByRole("button", { name: "Next request" }));
-      await screen.findByText("2 of 2");
-      const second = names();
+      await waitFor(() => expect(document.querySelectorAll(".decision")).toHaveLength(2));
+      const names = [...document.querySelectorAll(".decision")].map((each) =>
+        [...each.querySelectorAll(".ask-entity-link")].map((link) => link.textContent),
+      );
       view.unmount();
-      return [first, second];
+      return names;
     };
     expect(await links(demoGraph(Date.now()))).toEqual([
       ["claude-laptop", "riffle"],
@@ -352,31 +377,42 @@ describe("Inbox", () => {
     expect(await links(EMPTY_INPUT)).toEqual([[], []]);
   });
 
-  it("shows every request in one list, whichever way it is approved, and goes back to it", async () => {
+  it("shows every request with its buttons, whichever way it is approved, and keeps an answered one", async () => {
     const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
     const source = { ...fakeSource(asks).source, requests: demoRequests() };
     const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
     render(<InboxPanel asks={asks} {...props} />);
-    await userEvent.click(await screen.findByRole("button", { name: /All requests/ }));
-    await screen.findByRole("button", { name: /riffle.*asks$/ });
-    await userEvent.click(await screen.findByRole("button", { name: /^Change who can use Journal/ }));
-    expect(await screen.findByText(/1 of 2 approved/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /riffle.*asks$/ })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: /All requests/ }));
-    expect(await screen.findByRole("button", { name: /riffle.*asks$/ })).toBeTruthy();
+    // One in the way from before, one approval and one verification.
+    await waitFor(() => expect(document.querySelectorAll(".inbox-list .decision")).toHaveLength(3));
+    const titles = () => screen.getAllByRole("heading", { level: 2 }).map((each) => each.textContent);
+    const before = titles();
+    const journal = within(screen.getByText(/1 of 2 approved/).closest<HTMLElement>(".decision")!);
+    const deny = journal.getByRole("button", { name: "Deny" });
+    await waitFor(() => expect(deny).toHaveProperty("disabled", false));
+    await userEvent.click(deny);
+    expect(await screen.findByText("You denied it, so nothing happened.")).toBeTruthy();
+    expect(titles()).toEqual(before);
+    expect(screen.queryByRole("button", { name: "Close request" })).toBeNull();
   });
 
-  it("opens the only request by itself, and never one that arrives later", async () => {
+  it("shows the only request at once, also when it arrives after the Inbox opened, and a new one last", async () => {
     const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
     const { source } = fakeSource(asks);
     const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
     const { rerender, unmount } = render(<InboxPanel asks={[]} {...props} />);
     rerender(<InboxPanel asks={asks} {...props} />);
-    expect(await screen.findByRole("button", { name: /riffle.*asks$/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
-    unmount();
-    render(<InboxPanel asks={asks} {...props} />);
     expect(await screen.findByRole("button", { name: "Deny" })).toBeTruthy();
+    // It ends later than the first one. Where it opens on both, that would put it on top.
+    const later = makeAsk({
+      id: "ask-2" as AskId,
+      intent: "The second one",
+      expiresAt: Date.now() + 900_000,
+    });
+    const names = () =>
+      [...document.querySelectorAll(".decision")].map((each) => /The second one/.test(each.textContent!));
+    rerender(<InboxPanel asks={[later, ...asks]} {...props} />);
+    await waitFor(() => expect(names()).toEqual([false, true]));
+    unmount();
   });
 
   it("lists what this person asked apart from what they answer, with whom it waits for", async () => {
@@ -406,6 +442,17 @@ describe("Inbox", () => {
     await userEvent.click(screen.getByRole("button", { name: "Yes, take it back" }));
     expect(await screen.findByText("It was taken back, so nothing happened.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Take back" })).toBeNull();
+  });
+
+  it("rests the buttons of a request that comes by itself, and leaves the focus where it is", async () => {
+    const source = { ...fakeSource([]).source, requests: demoRequests() };
+    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
+    render(<InboxPanel asks={[]} {...props} />);
+    const focused = document.activeElement;
+    const [deny] = await screen.findAllByRole("button", { name: "Deny" });
+    expect(deny).toHaveProperty("disabled", true);
+    await waitFor(() => expect(deny).toHaveProperty("disabled", false));
+    expect(document.activeElement).toBe(focused);
   });
 
   it("says when no Ask waits", () => {

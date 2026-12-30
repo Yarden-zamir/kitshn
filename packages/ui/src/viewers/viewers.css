@@ -58,6 +58,12 @@
   border-radius: var(--r-tag);
 }
 /* The channel of a line: stdout plain, stderr marked in the danger color, a note of kitshn in the accent. */
+/* Whoever selects lines wants what the program wrote. */
+.stream-at,
+.stream-mark {
+  -webkit-user-select: none;
+  user-select: none;
+}
 .stream-at {
   flex: none;
   color: var(--muted);
@@ -177,23 +183,55 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
-.inbox-pane:has(.decision) > .inbox-back {
+.inbox-pane:not(.inbox-list):has(.decision) > .inbox-back {
   align-self: flex-start;
   flex: none;
   margin: 10px 14px 0;
 }
 /* The panel is the frame of an open request. */
-.inbox-pane:has(.decision) {
+.inbox-pane:not(.inbox-list):has(.decision) {
   gap: 0;
   padding: 0;
 }
-.inbox-pane .request-inbox:has(.decision) {
+.inbox-pane:not(.inbox-list) .request-inbox:has(.decision) {
   gap: 0;
 }
-.inbox-pane:has(.decision) .request-account {
+.inbox-pane:not(.inbox-list):has(.decision) .request-account {
   padding: 10px 14px 0;
   background: none;
   border: 0;
+}
+/* Each request is a card of its own, in full. The panel scrolls, and only a very long one scrolls inside too. */
+.inbox-list > * {
+  flex: none;
+}
+.inbox-list .decision {
+  flex: none;
+  max-height: calc(100dvh - 11rem);
+  overflow: hidden;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.inbox-list .request-inbox[style] > .decision {
+  flex: 1 1 auto;
+}
+.inbox-list .decision-body {
+  gap: 9px;
+  min-height: 0;
+  padding: 11px 12px;
+}
+.inbox-list .decision-who > :first-child {
+  width: 28px;
+  height: 28px;
+}
+.inbox-list .decision-title {
+  font-size: 1.1rem;
+}
+.inbox-list .decision-bar {
+  padding: 9px 12px;
+}
+.inbox-list .decision-bar .btn {
+  min-height: 44px;
 }
 @media (max-width: 720px) {
   .overlay.inbox-overlay:not(.enlarged) {

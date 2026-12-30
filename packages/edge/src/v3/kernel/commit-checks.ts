@@ -96,6 +96,12 @@ export function commitOf(event: EventEnvelope) {
   return { sha, ref: branch, about: { branch } };
 }
 
+/** What the Job of a run keeps of its commit (`Builds`), with the repository that decides who may read it. */
+export function builtBy(event: EventEnvelope) {
+  const { sha, about } = commitOf(event);
+  return { sha, ...about, repoId: (event.data as { readonly repoId: string }).repoId };
+}
+
 /** Runs in the transaction that makes the delivery `run`. */
 export function oweCheck(
   exec: Exec,

@@ -46,9 +46,11 @@ import {
   exactly,
   inputsOf,
   undoable,
+  usualFacts,
   warningsOf,
+  type Must,
 } from "./consequences.ts";
-import { Decision, Pill } from "./Decision.tsx";
+import { Decision, Pill, TitleMust } from "./Decision.tsx";
 import { countdown, runNeedsYou } from "./model.ts";
 import "./request.css";
 
@@ -56,7 +58,8 @@ export interface RequestPromptProps {
   readonly request: RequestView;
   /** The authenticated host revalidates the review and handles challenges. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
-  readonly onClose: () => void;
+  /** Missing: it stands in a list, so there is nowhere to go back to. */
+  readonly onClose?: (() => void) | undefined;
   /** It stands in a panel that has a way out of its own. */
   readonly inPanel?: boolean | undefined;
   /** The person did not start it: close it if it is open, and sign out the login that did. */
@@ -168,8 +171,13 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   );
 }
 
-/** The start of a command in the title, or the name of an `http` Action. The page shows all of it below. */
-function CommandTitle(props: { readonly command: NonNullable<RequestView["command"]>; readonly on: string }) {
+/** The command in the title, or its start, or the name of an `http` Action. The page shows all of a longer one below. */
+function CommandTitle(props: {
+  readonly command: NonNullable<RequestView["command"]>;
+  /** The command, where the title shows all of it. */
+  readonly whole: Must | undefined;
+  readonly on: string;
+}) {
   const { argv, script, http, facts } = props.command;
   const on = <RequestText value={props.on} />;
   const action = http && facts.find(({ label }) => label === "Action")?.value;
@@ -190,6 +198,16 @@ function CommandTitle(props: { readonly command: NonNullable<RequestView["comman
       </>
     );
   }
+  if (props.whole)
+    return (
+      <>
+        Run{" "}
+        <span className="mono command-whole">
+          <TitleMust must={props.whole} />
+        </span>{" "}
+        on {on}
+      </>
+    );
   return (
     <span className="command-title">
       Run <span className="mono">{commandLines(argv)[0]}</span>
@@ -222,7 +240,7 @@ export function RequestPrompt(props: RequestPromptProps) {
 function Review(props: RequestPromptProps) {
   const { request, onRespond, onClose, onDisown, arriving, onLookAgain, next } = props;
   const now = useRequestClock();
-  const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
+  const [submission, setSubmission] = useState<"idle" | "busy" | "sent">("idle");
   const [disowning, disown] = useState(false);
   const locked = useRef(false);
   /** Everybody approved, and the reader is the one who has to send it again. */
@@ -239,8 +257,9 @@ function Review(props: RequestPromptProps) {
       await onRespond(response);
       setSubmission("sent");
     } catch {
+      // The host says why. The buttons are for another try.
       locked.current = false;
-      setSubmission("failed");
+      setSubmission("idle");
     }
   }
 
@@ -282,7 +301,11 @@ function Review(props: RequestPromptProps) {
       : request.op === "deploy.preview_ensure" && lasts
         ? "Until the preview goes"
         : accessText(bare ? "none" : decision.access, request.op);
-  const more = detailsOf(decision);
+  const { target } = namesOf(request);
+  const command = request.command
+    ? commandMusts(request.command, plain(namesOf(request).caller), now, plain(target))
+    : [];
+  const more = [...detailsOf(decision), ...(request.command ? usualFacts(request.command, target) : [])];
   const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
     ...row,
@@ -329,9 +352,9 @@ function Review(props: RequestPromptProps) {
     <Button variant="primary" onClick={next.go}>
       Next ({next.count})
     </Button>
-  ) : (
+  ) : onClose ? (
     <Button onClick={onClose}>Close</Button>
-  );
+  ) : null;
   return (
     <Decision
       arriving={arriving === true}
@@ -351,7 +374,11 @@ function Review(props: RequestPromptProps) {
       onClose={text || props.inPanel ? undefined : onClose}
       title={
         request.command && !request.command.query && !request.command.service ? (
-          <CommandTitle command={request.command} on={namesOf(request).target} />
+          <CommandTitle
+            command={request.command}
+            whole={command.find((must) => must.inTitle)}
+            on={namesOf(request).target}
+          />
         ) : sent.headline === null ? (
           <RequestTitle request={request} />
         ) : (
@@ -403,7 +430,7 @@ function Review(props: RequestPromptProps) {
         ...(hasRows(decision)
           ? [
               inputsOf(decision),
-              ...(request.command ? commandMusts(request.command, plain(namesOf(request).caller)) : []),
+              ...command,
               ...rowsOf(
                 decision,
                 request.op,
@@ -419,7 +446,7 @@ function Review(props: RequestPromptProps) {
               differsOf(decision),
               ...warningsOf(decision),
               ...(request.command
-                ? commandMusts(request.command, plain(namesOf(request).caller))
+                ? command
                 : sent.headline === null
                   ? [exactly(request.op, plain(request.text), decision)]
                   : []),
@@ -445,11 +472,6 @@ function Review(props: RequestPromptProps) {
         done: approvals.filter((row) => row.answered && !row.expired).length,
         total: approvals.length,
       }}
-      notice={
-        submission === "failed" && (
-          <div role="alert">Response unconfirmed. Check the details before trying again.</div>
-        )
-      }
       outcome={
         text
           ? {

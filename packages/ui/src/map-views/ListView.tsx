@@ -34,6 +34,7 @@ import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { MoveSticker } from "../primitives/MoveSticker.tsx";
 import { ProblemSign } from "../primitives/ProblemSign.tsx";
+import { glyph, ImageMark } from "../rooms/CardMark.tsx";
 import { useListDrag, type Lift } from "./list-drag.ts";
 import { useAsk } from "./view.ts";
 import "./list.css";
@@ -126,16 +127,14 @@ function reveal(inner: HTMLElement, root: HTMLElement, covered: { readonly botto
 }
 
 function CardIcon({ icon }: { readonly icon: ViewIcon }) {
-  const [broken, setBroken] = useState<string | null>(null);
+  const { image, text, symbol } = icon;
+  const basic =
+    text === null
+      ? ({ kind: "glyph", name: symbol as IconName } as const)
+      : ({ kind: "text", text } as const);
   return (
     <span className="list-icon" data-color={icon.tint ?? undefined} aria-hidden="true">
-      {icon.image !== null && icon.image !== broken ? (
-        <img src={icon.image} alt="" draggable={false} onError={() => setBroken(icon.image)} />
-      ) : icon.text !== null ? (
-        <span className="glyph-text">{icon.text}</span>
-      ) : (
-        <Icon name={icon.symbol as IconName} />
-      )}
+      {image === null ? glyph(basic) : <ImageMark key={image} src={image} fallback={basic} />}
     </span>
   );
 }
@@ -435,6 +434,17 @@ export function ListView(props: ViewProps) {
     () => (pickedNow === null ? null : new Set([...pickedNow].filter((id) => cardById.has(id)))),
     [pickedNow, cardById],
   );
+  // The icon of a website comes with its page, and only a view that wants it asks for it.
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    const cardIds = state.cards.flatMap(({ id, main }) => {
+      const key = main?.kind === "visit" ? `${id} ${main.url}` : null;
+      if (key === null || state.facts.pages[id] !== undefined || asked.current.has(key)) return [];
+      asked.current.add(key);
+      return [id];
+    });
+    if (cardIds.length > 0) void ask({ ask: "read-pages", cardIds });
+  }, [state.cards, state.facts.pages, ask]);
   const roomById = useMemo(() => new Map(rooms.map((room) => [room.id, room])), [rooms]);
   const inRoom = useMemo(() => {
     const map = new Map<RoomId, ViewCard[]>();

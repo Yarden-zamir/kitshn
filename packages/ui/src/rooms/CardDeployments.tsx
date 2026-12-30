@@ -27,7 +27,7 @@ import {
 } from "./deployments.ts";
 import { cardFace, memberName } from "./face.ts";
 import { cardOpGate, type Gate, type GateOptions } from "./impact.ts";
-import { hasOutput } from "./jobs.ts";
+import { hasOutput, jobWord } from "./jobs.ts";
 import "./deployments.css";
 
 interface Outcome {
@@ -196,7 +196,7 @@ function DeploymentRow({
     <li className="ops-item ops-item-wide deploy-row" aria-label={`${job.kind} ${job.state}`}>
       <div className="ops-item-main">
         <span className="card-panel-row">
-          <Tag tone={activityTone(job)}>{`${job.kind} · ${job.state}`}</Tag>
+          <Tag tone={activityTone(job)}>{`${jobWord(job)} · ${job.state}`}</Tag>
           {tag !== undefined && <Tag tone={tag.tone}>{tag.text}</Tag>}
           {meta !== null && (
             <Tooltip content={releaseDetail(job)}>

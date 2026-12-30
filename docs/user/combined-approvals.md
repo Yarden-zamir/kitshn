@@ -105,7 +105,7 @@ If something that the request shows changes in the meantime, nothing runs, and t
 
 ## Approve or deny
 
-Open the request from the **Inbox** on the map or from its link. A request about several things has one row for each. Tap it to read the rest. **Before you approve** says what can hurt, who else gets power, and what nobody can take back. **Approve** gives something that lasts, such as a share. **Approve once** covers one call. Both work once all of that and each row was on your screen. Your approval covers everything that the request says, also behind the rows.
+Open the **Inbox** on the map. Each request stands there in full with its own buttons, and an answered one stays in its place and says what became of it. The link of a request opens it alone. If your share asks for a passkey, kitshn asks for it when you press the button, and sends your answer right after it. If the request changed meanwhile, nothing goes out, and you look at it again. A request about several things has one row for each. Tap it to read the rest. **Before you approve** says what can hurt, who else gets power, and what nobody can take back. **Approve** gives something that lasts, such as a share. **Approve once** covers one call. Both work once all of that and each row was on your screen. Your approval covers everything that the request says, also behind the rows.
 
 In a terminal, `kitshn requests read` prints all of it, and [an approval covers only that](local-cli.md#verify-and-answer-requests).
 

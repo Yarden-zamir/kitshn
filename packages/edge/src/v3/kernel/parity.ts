@@ -61,6 +61,7 @@ import {
   NO_MEMBERS,
   type HistoryContext,
 } from "./history.ts";
+import { jobsFor } from "./job-builds.ts";
 import { SHOWN_JOB, jobReader, showsJob, shownJobArgs } from "./job-view.ts";
 import { shownGraph, shownText } from "./shown-members.ts";
 import { placeMachines } from "./connect.ts";
@@ -291,12 +292,18 @@ function jobs(request: Request, context: ParityContext): Response {
   const { sql, graph, viewer, now } = context;
   const shown = shownGraph(graph, viewer, now);
   const gone = goneNames(sql, graph, viewer, now, holdsTopRoom(graph, viewer, "change.read", now));
+  const shownJob = jobsFor(graph, viewer, now);
   return Response.json({
     jobs: ids.flatMap(({ id }) => {
       const job = store.getJob(context.sql, id);
       return job === null
         ? []
-        : [{ ...job, callerName: shown.members.get(job.caller as MemberId)?.name ?? gone(job.caller) }];
+        : [
+            {
+              ...shownJob(job),
+              callerName: shown.members.get(job.caller as MemberId)?.name ?? gone(job.caller),
+            },
+          ];
     }),
   });
 }

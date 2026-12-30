@@ -24,7 +24,7 @@ import {
 import { actionsOf, manualActions } from "../rooms/actions.ts";
 import { activityLabel, isRunning, type Activity } from "../rooms/activity.ts";
 import { NO_LEVEL, type CardLevel } from "../rooms/card-level.ts";
-import { iconUrl } from "../rooms/CardMark.tsx";
+import { iconUrl, siteIcon } from "../rooms/CardMark.tsx";
 import { cardFace, cardTitle, lookName, lookOf } from "../rooms/face.ts";
 import { gateOptionsOf } from "../rooms/impact.ts";
 import {
@@ -67,6 +67,19 @@ export function iconOf(card: Card): ViewIcon {
     return { symbol, tint: null, text: suppliedIcon(card, choice.key) ?? own, image: null };
   return { symbol, tint: null, text: own, image: choice?.kind === "image" ? iconUrl(card) : null };
 }
+
+/** The cards with the icons of their websites, for each page that is here. */
+export const withSiteIcons = (
+  cards: ViewState["cards"],
+  graph: Graph,
+  pages: ViewState["facts"]["pages"],
+  favicons: boolean,
+): ViewState["cards"] =>
+  cards.map((card) => {
+    const own = graph.cards.get(card.id);
+    const image = own ? siteIcon(own, pages[card.id]?.about, favicons) : null;
+    return image === null ? card : { ...card, icon: { ...card.icon, image } };
+  });
 
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 

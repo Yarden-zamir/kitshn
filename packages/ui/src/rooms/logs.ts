@@ -154,6 +154,7 @@ function composeLogs(
     const live = sessionStream({
       what: "Live logs",
       notFound: APP_NOT_FOUND,
+      startsEarlier: true,
       transport: transport.sessions,
       start: async (key, reconnect) => {
         signal.throwIfAborted();
@@ -172,9 +173,7 @@ function composeLogs(
         );
         if (signal.aborted) return;
         if (!recent.ok) return handlers.onEnd({ kind: "failed", text });
-        const lines = lineSplitter((line) =>
-          handlers.onLine({ at: Date.now(), channel: "stdout", text: line }),
-        );
+        const lines = lineSplitter((line) => handlers.onLine({ at: null, channel: "stdout", text: line }));
         lines.push(isRecord(recent.data) && typeof recent.data.text === "string" ? recent.data.text : "");
         lines.flush();
         handlers.onEnd({ kind: "done", text: `${text} These are the last ${COMPOSE_TAIL} lines.` });
@@ -286,7 +285,7 @@ export function cardLogs(
         const lines = isRecord(result.data) ? result.data.lines : null;
         if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string"))
           return onEnd({ kind: "failed", text: "The service sent invalid log lines." });
-        for (const text of lines) onLine({ at: Date.now(), channel: "stdout", text });
+        for (const text of lines) onLine({ at: null, channel: "stdout", text });
         onEnd({ kind: "done", text: "Recent service logs." });
       })
       .catch((error) => {

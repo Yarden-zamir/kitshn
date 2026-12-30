@@ -1,6 +1,6 @@
 import { reasonFor } from "./identity.ts";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useHold } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -24,13 +24,20 @@ interface Account {
   readonly member: string;
 }
 
+/** The answer never left this page, such as when somebody closes the window of the passkey. */
+export class NotSent extends Error {
+  constructor(cause?: unknown) {
+    super("Nothing was sent. Press again to answer.", { cause });
+  }
+}
+
 /** Supplied by an authenticated host, never by the notification or URL. All reads bypass caches. */
 export interface RequestSource extends Account {
   /** How the person knows their account. Missing: the Member says it. */
   readonly email?: string;
   readonly load: (opened?: string) => Promise<Account & { readonly requests: readonly RequestView[] }>;
   readonly subscribe: (invalidate: () => void) => () => void;
-  readonly respond: (response: RequestResponse) => Promise<void | "verified">;
+  readonly respond: (response: RequestResponse) => Promise<void>;
   /** Complete the proof exchange here before recording verification. Reject on cancellation. Never resolve on a local
    * biometric result alone. */
   readonly verify: (response: RequestResponse) => Promise<void>;
@@ -46,6 +53,8 @@ export interface RequestSource extends Account {
 interface Props {
   readonly source: RequestSource;
   readonly opened?: string;
+  /** The opened one, as somebody read it already. It stands in a list: it is there at once, and stays with what became of it. */
+  readonly standing?: RequestView | undefined;
   /** `request`: only the opened one, inside a list of its own. `account`: only who is signed in. */
   readonly only?: "request" | "account" | undefined;
   readonly onClose?: (() => void) | undefined;
@@ -65,7 +74,7 @@ function trusted(source: RequestSource) {
   );
 }
 
-export function RequestInbox({ source, opened, only, onClose, onEmpty, children }: Props) {
+export function RequestInbox({ source, opened, only, onClose, onEmpty, standing, children }: Props) {
   if (!trusted(source)) return <p role="alert">Connect to a verified Kitshn account to review requests.</p>;
   return (
     <Inbox
@@ -75,23 +84,38 @@ export function RequestInbox({ source, opened, only, onClose, onEmpty, children 
       only={only}
       onClose={onClose}
       onEmpty={onEmpty}
+      standing={standing}
     >
       {children}
     </Inbox>
   );
 }
 
+/** Whether it was on screen. In a long list, the ones below need nothing more before that. */
+function useLooked(frame: RefObject<HTMLElement | null>, from: boolean) {
+  const [looked, setLooked] = useState(from);
+  useEffect(() => {
+    if (looked) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setLooked(true);
+    });
+    observer.observe(frame.current!);
+    return () => observer.disconnect();
+  }, [looked]);
+  return looked;
+}
+
 type Status = "loading" | "offline" | "mismatch" | "read";
 
-function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
+function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: Props) {
   const [selected, setSelected] = useState(opened);
   /** The request as the person read it. Another version of it takes no answer until they look again. */
   const [seen, see] = useState<string | null>(null);
-  /** The screen follows a tap here, so its buttons rest first. */
-  const [moved, setMoved] = useState(false);
-  const [status, setStatus] = useState<Status>("loading");
+  /** The screen follows a tap here, or came by itself, so its buttons rest first. */
+  const [moved, setMoved] = useState(standing !== undefined);
+  const [status, setStatus] = useState<Status>(standing ? "read" : "loading");
   /** The last list. It stays while it loads again, so an open request that did not change stays as it is. */
-  const [list, setList] = useState<readonly RequestView[]>([]);
+  const [list, setList] = useState<readonly RequestView[]>(standing ? [standing] : []);
   const [notice, setNotice] = useState("");
   /** What the person just did. The request itself says it, together with what happens now. */
   const [did, setDid] = useState("");
@@ -113,7 +137,12 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
   // Always reread after submission unless this connection has been discarded.
   const connection = useRef(0);
   const now = useRequestClock();
+  const frame = useRef<HTMLElement>(null);
+  /** An answered one keeps the height that it had with its buttons, so the ones below it do not move. */
+  const height = useRef<number | null>(null);
+  const looked = useLooked(frame, standing === undefined);
 
+  /** undefined: a newer read took its place. null: there is no list. */
   async function read(token: number, reconnect = false) {
     try {
       if (reconnect) await source.reconnect();
@@ -129,7 +158,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
       ) {
         setList([]);
         setStatus("mismatch");
-        return;
+        return null;
       }
       setList(data.requests);
       setStatus("read");
@@ -137,6 +166,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
       return data.requests;
     } catch {
       if (token === generation.current) setStatus("offline");
+      return null;
     }
   }
 
@@ -162,7 +192,8 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
     window.addEventListener("online", unseen.run);
     window.addEventListener("offline", disconnect);
     window.addEventListener("pageshow", reload);
-    refresh();
+    if (standing) reload();
+    else refresh();
     return () => {
       connection.current++;
       generation.current++;
@@ -185,7 +216,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
   const text = review && readOf(review);
   if (status === "read" && text && seen === null) see(text);
   const others = pending.filter((item) => item.id !== selected);
-  const again = useAccessForAWhile(source.forAWhile, review, (done) => {
+  const again = useAccessForAWhile(looked ? source.forAWhile : undefined, review, (done) => {
     setNotice(done);
     see(null);
     setMoved(true);
@@ -200,34 +231,47 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
     return unseen.cancel;
   }, [needsRefresh]);
 
+  /** The request stands there all the time, so it has to hear when its answer did not go out and its buttons are needed again. */
   async function answer(request: RequestView, response: RequestResponse) {
+    if (!(await send(request, response))) throw new Error("The answer did not go out.");
+  }
+  async function send(request: RequestView, response: RequestResponse): Promise<boolean> {
     const session = connection.current;
-    const token = ++generation.current;
     setSending(true);
     let attempted = false;
     setNotice("");
     try {
-      const latest = await read(token);
-      if (!latest || generation.current !== token) return;
+      // A message of kitshn at that moment starts another read, and then the press reads once more.
+      let latest = await read(++generation.current);
+      for (let again = 0; latest === undefined && again < 3 && session === connection.current; again++)
+        latest = await read(++generation.current);
+      if (!latest) {
+        setNotice(new NotSent().message);
+        return false;
+      }
       const current = latest.find((item) => item.id === request.id);
       // The screen shows what is new and takes no answer until they look again.
-      if (!current || readOf(current) !== readOf(request) || !(Date.now() < validThrough(request))) return;
+      if (!current || readOf(current) !== readOf(request) || !(Date.now() < validThrough(request)))
+        return false;
       attempted = true;
-      const result =
-        response.action === "verify" ? await source.verify(response) : await source.respond(response);
-      if (result === "verified")
-        setNotice("Verified, and nothing is approved yet. Look at the request once more, and then answer.");
-      else
-        setDid(
-          { approve: YOU_APPROVED, deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
-            response.action
-          ],
-        );
+      await (response.action === "verify" ? source.verify(response) : source.respond(response));
+      setDid(
+        { approve: YOU_APPROVED, deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
+          response.action
+        ],
+      );
       // Our own answer changed it, and the notice says so.
       see(null);
       setMoved(true);
+      return true;
     } catch (error) {
-      setNotice(reasonFor(error, "Response unconfirmed. Review the latest status before trying again."));
+      const reason = error instanceof NotSent ? error.cause : error;
+      const otherwise =
+        error instanceof NotSent
+          ? error.message
+          : "Response unconfirmed. Review the latest status before trying again.";
+      setNotice(reasonFor(reason, otherwise));
+      return false;
     } finally {
       if (attempted && session === connection.current) refresh();
       setSending(false);
@@ -256,8 +300,17 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
       <span className="mono">{source.origin}</span>
     </span>
   );
+  const answered = sending || status === "loading" || !review?.rows.some(({ actions }) => actions.length > 0);
+  useLayoutEffect(() => {
+    if (standing && !answered) height.current = frame.current!.offsetHeight;
+  });
   return (
-    <section className="request-inbox" aria-label="Requests">
+    <section
+      ref={frame}
+      className="request-inbox"
+      aria-label="Requests"
+      style={height.current !== null && answered ? { height: height.current } : undefined}
+    >
       {only === "request" ? null : children ? (
         <details
           className="request-account"
@@ -290,7 +343,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
             <Button onClick={() => refresh(true)}>Reconnect</Button>
           </div>
         </>
-      ) : status === "loading" || sending ? (
+      ) : (status === "loading" || sending) && !(standing && review) ? (
         <div role="status">{sending ? "Checking your response…" : "Refreshing requests…"}</div>
       ) : selected ? (
         <>
@@ -305,7 +358,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
               request={review}
               {...(did && { notice: did })}
               arriving={moved || (seen !== null && seen !== text)}
-              next={next ?? null}
+              next={standing ? null : (next ?? null)}
               onLookAgain={
                 seen === null || seen === text
                   ? undefined
@@ -314,7 +367,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
                       setMoved(true);
                     }
               }
-              onClose={onClose ?? (() => select(undefined))}
+              onClose={standing ? undefined : (onClose ?? (() => select(undefined)))}
               inPanel={only === "request"}
               onRespond={(response) => answer(review, response)}
               onDisown={() => disown(review)}
@@ -333,7 +386,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
             <Gone
               text="This request is over. Somebody answered it, or it was taken back."
               actions={
-                next ? (
+                standing ? null : next ? (
                   <Button variant="primary" onClick={next.go}>
                     Next ({next.count})
                   </Button>

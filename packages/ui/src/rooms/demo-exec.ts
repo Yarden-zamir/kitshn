@@ -233,26 +233,40 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
         endedAt: now - 12 * MINUTE,
       }),
     ];
-  if (cardId === "riffle-gh")
+  if (cardId === "riffle-gh") {
+    /** The run of an event, whose output every reader gets from its first line. */
+    const run = (...args: Parameters<typeof job>) => {
+      const made = job(...args);
+      return { ...made, execution: { ...made.execution, origin: "event" as const } };
+    };
     return [
       ...mine,
-      job("dl-1", { kind: "exec.run", state: "running", summary: "build", createdAt: now - 3 * MINUTE }),
-      job("dl-3", {
+      run("dl-1", {
+        kind: "exec.run",
+        state: "running",
+        summary: "build",
+        builds: { sha: "9f3c2a1d84e6b0c55f1a2e3d4c5b6a7980f1e2d3", pr: 88 },
+        createdAt: now - 3 * MINUTE,
+      }),
+      run("dl-3", {
         kind: "exec.run",
         state: "running",
         summary: "check on GitHub Actions",
+        builds: { sha: "77d01be5c3a9f8e7d6c5b4a3928170f6e5d4c3b2", pr: 91 },
         placeId: PLACE_EDGE_ID,
         createdAt: now - 26 * MINUTE,
       }),
-      job("dl-5", {
+      run("dl-5", {
         kind: "exec.run",
         state: "failed",
         summary: "build",
+        builds: { sha: "3e8a9f0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f", branch: "main" },
         exitCode: 2,
         createdAt: now - 55 * MINUTE,
         endedAt: now - 51 * MINUTE,
       }),
     ];
+  }
   if (cardId === "jellyfin")
     return [
       ...mine,
@@ -344,6 +358,10 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
 }
 
 const SPOOL: Readonly<Record<string, { readonly out: string; readonly err: string }>> = {
+  "riffle-gh-dl-1": {
+    out: "Packages: +241\nProgress: resolved 241, reused 241, added 241, done\nDone in 2.7s using pnpm\npassed  static  41 s\npassed  browser-1  120 s\npassed  browser-2  97 s\npassed  workers-1  186 s\npassed  workers-2  194 s\n",
+    err: "",
+  },
   "riffle-gh-dl-3": {
     out: "Runs on GitHub Actions\nhttps://github.com/example/riffle/actions/runs/1862\n",
     err: "",
