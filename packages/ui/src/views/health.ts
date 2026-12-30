@@ -35,6 +35,7 @@ import {
   workloadDriver,
   type Card,
   type CardId,
+  type CardIssue,
   type CardProblem,
   type Graph,
   type JobView,
@@ -1306,7 +1307,7 @@ function proxyIssues(input: HealthInput): Issue[] {
 // ── Reported card issues (`card-issue`) ─────────────────────────────────────
 
 /** What a machine reports about itself, and what a plugin reports about its card. */
-function reportedAdvice(kind: string, cardId: CardId): Advice {
+function reportedAdvice({ kind, advice }: CardIssue, cardId: CardId): Advice {
   if (kind === "machine_disk")
     return {
       steps: [
@@ -1324,6 +1325,13 @@ function reportedAdvice(kind: string, cardId: CardId): Advice {
         "Look at the data of the app before you remove that file.",
       ],
       command: command(["service", "logs"], null, { on: cardId }),
+    };
+  const [first, second, third] = advice?.steps ?? [];
+  if (kind.includes(".") && first !== undefined)
+    return {
+      plugin: kind.slice(0, kind.indexOf(".")),
+      steps: second === undefined ? [first] : third === undefined ? [first, second] : [first, second, third],
+      command: advice?.command ? { text: advice.command, needs: null } : null,
     };
   return look(
     "Look on its card what its plugin shows.",
@@ -1349,7 +1357,7 @@ const reportedIssues = (input: HealthInput): Issue[] =>
           text: each.detail ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}.`,
           since: each.since,
           facts: [["Reported as", each.kind]],
-          advice: reportedAdvice(each.kind, card.id),
+          advice: reportedAdvice(each, card.id),
           cardId: card.id,
           fix: { kind: "card", cardId: card.id },
         });

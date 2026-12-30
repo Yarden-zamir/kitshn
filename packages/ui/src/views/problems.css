@@ -47,6 +47,9 @@
     gap: 12px;
   }
 }
+.problem-stranger {
+  color: var(--muted);
+}
 .problem-command {
   display: flex;
   gap: 8px;

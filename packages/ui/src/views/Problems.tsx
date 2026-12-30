@@ -178,14 +178,24 @@ function Note({
       <p>
         <strong>{issue.text}</strong>
       </p>
+      {advice.plugin !== undefined && (
+        <p className="problem-stranger">
+          The plugin <strong>{advice.plugin}</strong> says this, and not kitshn:
+        </p>
+      )}
       <ol>
         {advice.steps.map((step) => (
-          <li key={step}>{step}</li>
+          <li key={step} dir="auto">
+            {step}
+          </li>
         ))}
       </ol>
       {run && (
         <div>
           {there && <span className="label">On {cardFace(there).title} itself</span>}
+          {advice.plugin !== undefined && (
+            <span className="label">Command of the plugin. Check it before you run it</span>
+          )}
           <div className="problem-command">
             <code>{run.text}</code>
             <CopyButton text={run.text} label="Copy the command" icon />

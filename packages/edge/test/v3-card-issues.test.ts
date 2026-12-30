@@ -224,6 +224,36 @@ describe("card-issue in plugin_kv", () => {
     expect(kept[1]!.since).toBe(NOW);
   });
 
+  it("keeps the advice of a plugin within its limits, and none of a machine about itself", () => {
+    const advised = (advice: unknown, kind = "manager.logged_out") => ({ ...issue(kind), advice });
+    const keeps = (advice: unknown) => normalizeCardIssues(claude, [advised(advice)], NOW)[0]?.advice;
+    const steps = ["Sign in again.", "Then press Retry."];
+    expect(keeps({ steps, command: "manager login --seat 1", more: "x" })).toEqual({
+      steps,
+      command: "manager login --seat 1",
+    });
+    expect(keeps({ steps, command: null })).toEqual({ steps });
+    // A report that breaks a limit does not show at all, as with a detail that does.
+    for (const bad of [
+      { steps: [] },
+      { steps: ["1", "2", "3", "4"] },
+      { steps: ["x".repeat(161)] },
+      { steps: ["Two\nlines"] },
+      { steps: ["Turned \u202e around"] },
+      { steps, command: "" },
+      { steps, command: "x".repeat(201) },
+      { steps, command: "a\nb" },
+      { steps, command: "rm \u2010rf" },
+      { command: "only" },
+      "text",
+    ])
+      expect(normalizeCardIssues(claude, [advised(bad)], NOW), JSON.stringify(bad)).toEqual([]);
+    const mac = card("mac", null, { place: cap() });
+    const [disk] = normalizeCardIssues(mac, [advised({ steps }, "machine_disk")], NOW);
+    expect(disk).toMatchObject({ kind: "machine_disk" });
+    expect(disk).not.toHaveProperty("advice");
+  });
+
   it("syncs a whole place with no write when nothing changed", async () => {
     await inDb((sql, writes) => {
       const out = issue("manager.logged_out", { severity: "critical", slotId: "claude_max" });

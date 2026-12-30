@@ -4,7 +4,10 @@
 // so the Worker decodes what the daemon sends with the same shapes that the op answers.
 import { Effect, Schema } from "effect";
 import {
+  CARD_ISSUE_COMMAND_MAX,
   CARD_ISSUE_DETAIL_MAX,
+  CARD_ISSUE_STEP_MAX,
+  CARD_ISSUE_STEPS_MAX,
   CARD_PROBLEMS,
   ISSUE_KIND_PATTERN,
   ISSUE_SEVERITIES,
@@ -64,6 +67,28 @@ export const CardHealthSchema = Schema.Struct({
   restarts: Count,
   exitCode: Schema.NullOr(Schema.Int),
 });
+/** Nothing that ends a line, or that turns the direction of the text around it. */
+const HIDDEN = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+const CardIssueAdviceSchema = Schema.Struct({
+  steps: Schema.Array(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(CARD_ISSUE_STEP_MAX),
+      Schema.makeFilter((text: string) => !HIDDEN.test(text), {
+        expected: "plain text with no hidden characters",
+      }),
+    ),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(CARD_ISSUE_STEPS_MAX)),
+  /** One line of ordinary letters and signs, so what somebody reads is what they paste. */
+  command: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.String.check(
+        Schema.isMaxLength(CARD_ISSUE_COMMAND_MAX),
+        Schema.isPattern(/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/),
+      ),
+    ),
+  ),
+});
 export const CardIssueSchema = Schema.Struct({
   kind: Schema.String.check(Schema.isPattern(ISSUE_KIND_PATTERN)),
   severity: Schema.Literals(ISSUE_SEVERITIES),
@@ -80,6 +105,7 @@ export const CardIssueSchema = Schema.Struct({
       ),
     ),
   ),
+  advice: Schema.optionalKey(Schema.NullOr(CardIssueAdviceSchema)),
 });
 /**
  * K-906: the shared cap of the previews of one app, as the daemon applies it. `group` is the app card. In

@@ -357,6 +357,15 @@ export function normalizeCardIssues(card: Card, raw: readonly unknown[], now: nu
       ...(issue.detail === undefined || issue.detail === null || issue.detail === ""
         ? {}
         : { detail: issue.detail }),
+      // What a machine reports about itself has the advice of kitshn.
+      ...(issue.advice && issue.kind.includes(".")
+        ? {
+            advice: {
+              steps: issue.advice.steps,
+              ...(issue.advice.command ? { command: issue.advice.command } : {}),
+            },
+          }
+        : {}),
     });
   }
   issues.sort(

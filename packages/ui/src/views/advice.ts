@@ -24,6 +24,8 @@ export interface AdviceCommand {
 /** One to three. So no kind can come without advice, and none can tell a long story. */
 export type Steps = readonly [string] | readonly [string, string] | readonly [string, string, string];
 export interface Advice {
+  /** The plugin that wrote it. kitshn does not vouch for its words, so each place that shows them names it. */
+  readonly plugin?: string;
   /** Each short. They say what to look at, and never promise a repair. */
   readonly steps: Steps;
   readonly command: AdviceCommand | null;
@@ -105,7 +107,9 @@ export function problemText(issue: Issue, others: readonly string[], reader: Adv
   const machine = card?.placeId == null ? card : graph.cards.get(card.placeId);
   const ran = versionOf(machine, reader);
   const advice = adviceFor(issue, reader);
-  const run = advice.command;
+  // Nobody checked the command of a plugin. So it is no line of a text that somebody pastes into a terminal.
+  const theirs = advice.plugin !== undefined && advice.command !== null;
+  const run = theirs ? null : advice.command;
   const there = run?.on === undefined ? undefined : graph.cards.get(run.on);
   const at = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
   return [
@@ -118,7 +122,11 @@ export function problemText(issue: Issue, others: readonly string[], reader: Adv
       ? []
       : [`Machine: ${cardFace(machine).title}, kitshn ${ran}`]),
     ...others.map((other) => `Also: ${other}`),
+    ...(advice.plugin === undefined
+      ? []
+      : [`The next lines are from the plugin ${advice.plugin} and not from kitshn. Check them first.`]),
     ...advice.steps.map((step, index) => `${index + 1}. ${step}`),
+    ...(theirs ? ["The plugin also names a command. The note in kitshn shows it."] : []),
     ...(run && there ? [`Run this on ${cardFace(there).title} itself:`] : []),
   ]
     .map(comment)

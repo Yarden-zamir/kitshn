@@ -203,6 +203,14 @@ describe("plugins.sock card-issue", () => {
     expect(await send("1", CARD, [issue("manager.quota_low")])).toMatchObject({
       ok: true,
     });
+    // An unknown field of a report is left out, so a plugin can send a newer one to an older daemon.
+    const advice = { steps: ["Sign in again."], command: "manager login" };
+    expect(
+      await send("a", CARD, [{ ...issue("manager.quota_low"), advice, newer: 1 } as CardIssue]),
+    ).toMatchObject({
+      ok: true,
+    });
+    expect(s.issues.pop()?.issues).toEqual([{ ...issue("manager.quota_low"), advice }]);
     expect(await send("2", CARD, [])).toMatchObject({ ok: true });
     expect(s.issues).toEqual([
       {
