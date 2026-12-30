@@ -51,6 +51,8 @@ export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp
 
 const CachedMeta = Schema.Struct({
   iconsChecked: Schema.Literal(true),
+  /** Missing in an entry from before kitshn read `data:` icons and its own files: one without an icon is read again once. */
+  iconsRead: Schema.optionalKey(Schema.Literal(2)),
   /** The card address that the entry is for: a new address misses the cache. */
   source: Schema.String,
   expiresAt: Schema.Number,
@@ -76,7 +78,7 @@ export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now:
   if (blob === null) return null;
   const cached = decodeCached(new TextDecoder().decode(blob));
   if (Option.isNone(cached) || cached.value.source !== source || cached.value.expiresAt <= now) return null;
-  if (cached.value.meta.faviconUrl && !cached.value.meta.faviconSource) return null;
+  if (cached.value.meta.faviconUrl ? !cached.value.meta.faviconSource : !cached.value.iconsRead) return null;
   return cached.value.meta;
 }
 
@@ -558,6 +560,7 @@ export async function refreshMeta(
   else store.deleteBlob(context.sql, faviconBlobId(cardId));
   const cached: typeof CachedMeta.Type = {
     iconsChecked: true,
+    iconsRead: 2,
     source: start.href,
     expiresAt: context.now + ttl,
     meta,

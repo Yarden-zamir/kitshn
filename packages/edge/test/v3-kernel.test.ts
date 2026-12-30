@@ -7065,6 +7065,43 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     }
   });
 
+  it("reads an answer without an icon from before this version again once, and keeps one with an icon", async () => {
+    const object = await seed();
+    const page = "https://app.example.com/";
+    const old = () =>
+      inDb(object, (sql) => {
+        const scope = ["site_meta", "app"] as const;
+        const entry = JSON.parse(new TextDecoder().decode(store.getPluginKv(sql, ...scope)!)) as object;
+        const before = { ...entry, iconsRead: undefined };
+        store.putPluginKv(sql, ...scope, new TextEncoder().encode(JSON.stringify(before)).buffer as ArrayBuffer);
+      });
+    const reads = async () => {
+      await web(object, (sites) => (sites.calls.length = 0));
+      const source = (await meta(object, "ana")).body["faviconSource"] ?? null;
+      return [source, await web(object, (sites) => sites.calls.filter((each) => each === page).length)];
+    };
+    const answers = (first: () => Response, second: () => Response) =>
+      web(object, (sites) => {
+        sites.routes.set(page, first);
+        sites.routes.set(page + "favicon.ico", second);
+      });
+    const none = () => new Response(null, { status: 404 });
+    await answers(html(""), none);
+    expect(await reads()).toEqual([null, 1]);
+    await old();
+    expect(await reads()).toEqual([null, 1]);
+    // A website that has none is asked only once more.
+    expect(await reads()).toEqual([null, 0]);
+    await old();
+    await answers(html(`<link rel="icon" href="data:image/svg+xml,<svg/>">`), none);
+    expect(await reads()).toEqual(["site", 1]);
+    await old();
+    expect(await reads()).toEqual(["site", 0]);
+    // The icon of an older entry stays too while the website fails.
+    await answers(() => new Response("no", { status: 502 }), none);
+    expect((await meta(object, "ana", "app", "?refresh=1")).body["faviconSource"]).toBe("site");
+  });
+
   it("writes an icon that did not change only once", async () => {
     const object = await seed();
     await web(object, (sites) => {
