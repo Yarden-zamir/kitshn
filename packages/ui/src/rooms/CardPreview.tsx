@@ -100,7 +100,7 @@ export function CardPreview({ shows, page: { address, about }, title, className 
   const src = shows === "live" ? frameSrc(address, about) : null;
   const { box, on } = useTurn(src !== null);
   return (
-    <div ref={box} className={cx("card-preview", className)} inert>
+    <div ref={box} className={cx("card-preview", className)} aria-hidden="true">
       {on && src !== null ? (
         <div className="site-frame tile">
           <SitePage src={src} title={title} />

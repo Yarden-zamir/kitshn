@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Card } from "@kitshn/core/client";
 import { CardSitePreview } from "./CardSite.tsx";
-import { SiteFrame, SiteSummary } from "./SitePreview.tsx";
+import { SiteFrame, SitePage, SiteSummary } from "./SitePreview.tsx";
 import { createSiteMetaStore, type SiteMeta } from "./site-meta.ts";
 
 const meta = (patch: Partial<SiteMeta> = {}): SiteMeta => ({
@@ -110,6 +110,26 @@ const card = (id: string, address: string, file?: string): Card =>
     roomId: "sites",
     capabilities: { workload: { driver: "site", address, ...(file === undefined ? {} : { file }) } },
   });
+
+it("ends a locked website that takes the focus, gives the focus back, and starts it again for whoever unlocks it", async () => {
+  const both = (unlocked: boolean) => (
+    <>
+      <input aria-label="Search" />
+      <SitePage src="https://app.example.com/" title="App" unlocked={unlocked} />
+    </>
+  );
+  const { rerender } = render(both(false));
+  const field = screen.getByLabelText("Search");
+  field.focus();
+  const host = document.querySelector<HTMLElement>(".site-page")!;
+  const active = vi.spyOn(document, "activeElement", "get").mockReturnValue(host);
+  await waitFor(() => expect(queryFrame()).toBeNull());
+  active.mockRestore();
+  expect(host.shadowRoot!.textContent).toMatch(/took the keyboard/);
+  expect(document.activeElement).toBe(field);
+  rerender(both(true));
+  expect(queryFrame()).not.toBeNull();
+});
 
 describe("card panel site preview", () => {
   it("shows the social preview, not a frame, when the site refuses frames", async () => {

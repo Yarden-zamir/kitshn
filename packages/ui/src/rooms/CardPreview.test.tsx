@@ -113,7 +113,7 @@ it("cannot be pressed, take the focus or download", async () => {
   show(1);
   await wait();
   const [frame] = frames() as [HTMLIFrameElement];
-  expect(document.querySelector(".site-page")!.closest("[inert]")).not.toBeNull();
+  expect(document.querySelector(".site-page")!.closest("[aria-hidden]")).not.toBeNull();
   // Not among `top.frames`, where the page of a view would find its window.
   expect(document.querySelector("iframe")).toBeNull();
   expect(frame.tabIndex).toBe(-1);
