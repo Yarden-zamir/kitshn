@@ -568,7 +568,7 @@ it("names each person who still calls with an old program, for an owner", () => 
       when: "later",
       name: two!.name,
       text: "Uses an old Kitshn Desktop. Update kitshn there.",
-      fix: { label: "Download" },
+      fix: { label: "Download", href: "https://github.com/Yarden-zamir/kitshn/releases/latest" },
     },
   ]);
   expect(found(null)).toEqual([]);
