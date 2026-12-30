@@ -38,7 +38,7 @@ export const ADD_DOMAIN = (name: string, there: boolean): NextStep => ({
 export const CONNECT_BUCKET: NextStep = {
   what: "The Worker kitshn is not connected to the bucket. Add an R2 bucket binding with the variable name BUCKET and the bucket kitshn, and deploy only that change.",
   where: dashboard("workers/services/view/kitshn/production/bindings"),
-  next: "Test it with storage.test.",
+  next: "Then test the storage with one small file.",
 };
 
 /** What a person has to do at Cloudflare, or elsewhere, before kitshn can go on. */
@@ -70,9 +70,9 @@ export function nextStep(why: StorageState | "partial", name = "the domain"): Ne
       };
     case "missing":
       return {
-        what: "The bucket kitshn is missing. storage.create_bucket creates an empty one. If you expected files, look for a backup first.",
+        what: "The bucket kitshn is missing. kitshn can create an empty one. If you expected files, look for a backup first.",
         where: dashboard("r2/overview"),
-        next: "Check again with storage.check.",
+        next: "Then check the storage again.",
       };
     case "unbound":
       return CONNECT_BUCKET;
@@ -80,7 +80,7 @@ export function nextStep(why: StorageState | "partial", name = "the domain"): Ne
       return {
         what: "The running Worker and Cloudflare disagree about the bucket. A deploy may still go on.",
         where: dashboard("workers/services/view/kitshn/production/deployments"),
-        next: "Wait a minute and check again with storage.check.",
+        next: "Wait a minute and check the storage again.",
       };
     default:
       return {
