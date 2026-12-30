@@ -125,6 +125,7 @@ Docker keeps the steps of each build, so the next one is faster. This cache grow
 - **The card says** when the last clean-up was and how much went, or why there was none. The log of kitshn on the machine says why one failed.
 - **It is only a cache.** An app whose cache is gone builds slower once. If the apps that you build need more than the limit together, choose a larger one.
 - **It needs Buildx 0.18 and BuildKit 0.17 or later,** which come with Docker. With older ones, kitshn removes nothing, and the card says so.
+- **Docker before 29.10 can keep more than the limit.** It can count cache as used by an image although it is not, mostly the first steps of a build with several stages. No clean-up removes that while the image that they build on is there. An update of Docker does away with it.
 - **It covers the builder of Docker itself.** The cache of another builder that you made with `docker buildx create` stays.
 - **A change stops a clean-up that runs.** What it removed until then does not come back. Known limit: on Windows, that clean-up can go on to its end.
 - An agent calls `place.set_build_cache` with a number of GB, `off` or `default`. You need `control` of the machine.

@@ -107,6 +107,7 @@ import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } fr
 import { PluginError } from "../plugins/contract.ts";
 import { endRestart, runView, type Restart } from "./run-restarts.ts";
 import { bindsOf, boundCard } from "./ask-binds.ts";
+import { computerBehind } from "./machine-client.ts";
 import {
   fittingPlaces,
   knownRepo,
@@ -308,6 +309,8 @@ const AskSpec = Schema.Struct({
     }),
   ),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Who gets something by a call whose input does not name them: an Undo, and a new Room with shares. */
+  receivers: Schema.optionalKey(Schema.Array(Schema.String)),
   /** `room.create`: the Wire on the new Room that the approver reads about (`creatorWire`). The Room gets exactly it. */
   creatorWire: Schema.optionalKey(
     Schema.Struct({
@@ -1492,10 +1495,16 @@ export function reviewKey(
     ]),
   ];
   // A renamed set still denotes the same recipients. Bind its id, kind and actual leaves.
-  const members = subjects.map((id) => [
+  const members = [...subjects, ...(spec.receivers ?? [])].map((id) => [
     id,
     graph.members.get(id as MemberId)?.kind,
-    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => reviewMember(graph.members.get(leaf))),
+    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => {
+      const member = graph.members.get(leaf);
+      // The Member of a machine stays when the machine goes, and when somebody connects another computer as it.
+      return member?.kind === "leaf" && member.verifier === "place"
+        ? [reviewMember(member), computerBehind(graph, member)]
+        : reviewMember(member);
+    }),
   ]);
   const newRoom = answer?.room && "create" in answer.room ? answer.room.create : null;
   const conflict =
