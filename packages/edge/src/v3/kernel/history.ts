@@ -75,7 +75,7 @@ import { error } from "./router.ts";
 import { seesTarget } from "./state.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { dailyLimit } from "../plan-limit.ts";
+import { safely } from "../plan-limit.ts";
 import { audiencesFor, isFor, requestsFor } from "../requests/history-index.ts";
 
 /** What the History reads of the map and the viewer. */
@@ -415,20 +415,6 @@ export function goneNames(
     }
     return names.get(id) ?? GONE;
   };
-}
-
-/**
- * One stored row that does not decode (an old shape), or a request that does not read, logs and reads as `fallback`, so
- * it never breaks the whole feed. The change detail still throws on it, where one row is all that the reader asked for.
- */
-export function safely<T>(read: () => T, fallback: T, what: string): T {
-  try {
-    return read();
-  } catch (failure) {
-    if (dailyLimit(failure)) throw failure;
-    console.error(`History skips a bad row of ${what}`, failure);
-    return fallback;
-  }
 }
 
 function linkedAskOf({ sql, graph, viewer, now, shown }: HistoryContext, summary: string): LinkedAsk | null {
