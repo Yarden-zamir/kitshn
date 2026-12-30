@@ -305,7 +305,7 @@ import {
   type AddressWait,
 } from "@kitshn/core";
 import { openJobs, updateWait } from "./waits.ts";
-import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
+import { caPublicLine, machineCa, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
   resolveActiveSite,
@@ -2638,6 +2638,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
       jobOutput: (placeId, jobId, from, maxBytes) => bridge.jobOutput(placeId, jobId, from, maxBytes),
       osUser: (placeId) => bridge.osUser(placeId),
+      sshAgain: (placeId) => bridge.sshAgain(placeId),
       checksInput: (placeId) => bridge.checksInput(placeId),
       scriptProblem: (placeId) => bridge.scriptProblem(placeId),
       update: (placeId) => bridge.update(placeId, Date.now()),
@@ -2654,7 +2655,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           : async (request) => {
               const ca = await this.sshCa();
               if (ca === null) throw new PluginError("refused", "This kitshn has no SSH CA.");
-              return signUserCertificate(ca, request);
+              return signUserCertificate(await machineCa(ca, request.placeId), request);
             },
     };
   }
@@ -4336,9 +4337,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
                   return until;
                 },
-                sshCaPublicKey: async () => {
+                sshCaPublicKey: async (placeId) => {
                   const ca = await this.sshCa();
-                  return ca === null ? null : caPublicLine(ca);
+                  return ca === null ? null : caPublicLine(await machineCa(ca, placeId));
                 },
               },
               (job) => void this.jobDone(job),
