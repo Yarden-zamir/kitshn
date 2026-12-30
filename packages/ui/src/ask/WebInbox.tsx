@@ -9,10 +9,10 @@ import { identityLogin, OpTransportError } from "../lib/op.ts";
 import { holdWhile } from "../lib/reload.ts";
 import { NotSent, RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
-import { titleOf, validThrough } from "./RequestPrompt.tsx";
+import { readOf, titleOf, validThrough } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 import { takeBack } from "./TakeBack.tsx";
-import { Identity, check, passkeyLogin, type Device, reasonFor } from "./identity.ts";
+import { Identity, Refusal, check, passkeyLogin, type Device, reasonFor } from "./identity.ts";
 import { enroll, prove, supportsBrowserKey } from "./browser-proof.ts";
 import { useIdentity, type IdentityState } from "./use-identity.ts";
 
@@ -55,23 +55,6 @@ export function WebInbox({ connection, ...view }: View & { connection: IdentityS
 
 /** How this browser proved a passkey the last time. */
 const WAY_KEY = "kitshn:passkey-way";
-
-/** The requests of a list read the queue at the same moment, so one read serves them all. */
-function sharedReads(source: RequestSource): RequestSource {
-  let together: Promise<Awaited<ReturnType<RequestSource["load"]>>> | undefined;
-  return {
-    ...source,
-    load: async (opened) => {
-      together ??= Promise.resolve().then(() => {
-        together = undefined;
-        return source.load();
-      });
-      const all = await together;
-      // One that is over is in no queue. Its own read says what became of it.
-      return !opened || all.requests.some((item) => item.id === opened) ? all : source.load(opened);
-    },
-  };
-}
 
 interface Choice {
   purpose: string;
@@ -195,6 +178,8 @@ function Connected({
     /** For each request with a proof on its way: ends it if the request changed. */
     const proving = new Map<string, () => void>();
     const cancelChanged = () => proving.forEach((check) => check());
+    /** The last answer here needed a passkey, so the next one likely does too. */
+    let proves = localStorage.getItem(WAY_KEY) !== null;
     const requirements = async (response: RequestResponse) => {
       const { requirements } = await client.send("requirements", { response }, signal);
       check(Array.isArray(requirements));
@@ -212,14 +197,14 @@ function Connected({
       }
     }
     async function proof(response: RequestResponse, requirement?: unknown) {
-      const request = snapshot?.requests.find((item) => item.id === response.requestId);
-      check(snapshot && request && Date.now() < validThrough(request));
-      const { devices } = snapshot;
+      const { devices, requests } = snapshot ?? (await client.load(response.requestId));
+      const request = requests.find((item) => item.id === response.requestId);
+      check(request && Date.now() < validThrough(request));
       const attempt = new AbortController();
-      const matches = (data: typeof snapshot) =>
-        JSON.stringify(data?.requests.find((item) => item.id === request.id)) === JSON.stringify(request);
+      // kitshn takes a proof only for the version that the person read. This only closes the window early.
       proving.set(request.id, () => {
-        if (!matches(snapshot)) attempt.abort();
+        const latest = snapshot?.requests.find((item) => item.id === request.id);
+        if (!latest || readOf(latest) !== readOf(request)) attempt.abort();
       });
       const active = AbortSignal.any([
         signal,
@@ -265,9 +250,7 @@ function Connected({
         }).finally(() => show(null));
       const choice = direct ?? (await ask());
       active.throwIfAborted();
-      const latest = await client.load(response.requestId);
-      check(matches(latest) && Date.now() < validThrough(request));
-      active.throwIfAborted();
+      check(Date.now() < validThrough(request));
       if (response.action === "attest") {
         const { providerId, attestation } = choice;
         check(
@@ -354,30 +337,30 @@ function Connected({
       respond: async (response) => {
         try {
           if (response.action === "attest") return await collect(response);
-          const review = snapshot?.requests.find((item) => item.id === response.requestId);
-          const same = () =>
-            check(
-              review &&
-                Date.now() < validThrough(review) &&
-                JSON.stringify(review) ===
-                  JSON.stringify(snapshot?.requests.find((item) => item.id === response.requestId)),
-            );
-          // The answer follows its proof at once. It counts only for the version that the person read, here and in kitshn.
+          // The answer names the version that the person read, and kitshn refuses it for another one, or without its proof.
+          // So it goes out first, and nothing is asked before it. What it needs comes beside it, where that is likely.
+          let needs = proves ? requirements(response).catch(() => null) : null;
           const proved = new Set<string>();
-          try {
-            for (;;) {
-              const [next] = await requirements(response);
-              same();
-              if (next === undefined) break;
+          for (;;) {
+            try {
+              check((await client.send("respond", { response }, signal)).accepted === true);
+              proves = proved.size > 0;
+              return;
+            } catch (error) {
+              if (!(error instanceof Refusal) || error.reason !== "verify-first") throw error;
+            }
+            try {
+              const [next] = (await needs) ?? (await requirements(response));
+              needs = null;
+              check(next !== undefined);
               const id = JSON.stringify(next);
               check(!proved.has(id));
               proved.add(id);
               await collect(response, next);
+            } catch (error) {
+              throw new NotSent(error);
             }
-          } catch (error) {
-            throw new NotSent(error);
           }
-          check((await client.send("respond", { response }, signal)).accepted === true);
         } finally {
           proving.delete(response.requestId);
           client.invalidate();
@@ -400,14 +383,13 @@ function Connected({
       client.invalidate();
     }
   }
-  const each = useMemo(() => source && sharedReads(source), [source]);
   return (
     <>
-      {each &&
+      {source &&
         standing?.map((request) => (
           <RequestInbox
             key={request.id}
-            source={each}
+            source={source}
             only="request"
             opened={request.id}
             standing={request}

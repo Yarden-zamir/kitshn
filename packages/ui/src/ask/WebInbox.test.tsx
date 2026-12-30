@@ -4,6 +4,7 @@ import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import MobileInbox from "./WebInbox.tsx";
 import { keptAsRequest } from "./source.ts";
 import { useIdentity } from "./use-identity.ts";
+import { Identity } from "./identity.ts";
 import * as op from "../lib/op.ts";
 import { reloadView, resetReload } from "../lib/reload.ts";
 import { jsonBody } from "../lib/kernel-fixture.ts";
@@ -67,6 +68,11 @@ function routes(overrides: Record<string, () => unknown> = {}) {
   vi.stubGlobal("fetch", calls);
   return calls;
 }
+const refusal = (reason: string) =>
+  Response.json(
+    { error: { code: "refused", reason, message: "Verify first.", next: null } },
+    { status: 409 },
+  );
 /** Presses a button once it works: Approve and Verify wait until the request was on screen. */
 async function press(name: string) {
   const button = () => screen.getByRole("button", { name });
@@ -80,6 +86,7 @@ beforeEach(() => {
   document.head.append(enabled);
 });
 afterEach(() => {
+  localStorage.clear();
   enabled.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -167,7 +174,7 @@ it("sends the answer right after its passkey, once, and only for the version tha
     let verified = false;
     const calls = routes({
       "/api/identity/requirements": () => ({
-        requirements: verified ? [] : [{ id: "extra", methods: ["access-passkey"], maxAgeMs: 600000 }],
+        requirements: [{ id: "extra", methods: ["access-passkey"], maxAgeMs: 600000 }],
       }),
       "/op/passkey/identity/ready": () => ({}),
       "/api/identity/challenge": () => ({
@@ -182,6 +189,7 @@ it("sends the answer right after its passkey, once, and only for the version tha
         return { accepted: true };
       },
       "/api/identity/respond": () => {
+        if (!verified) return refusal("verify-first");
         throw Error("lost reply");
       },
     });
@@ -202,7 +210,8 @@ it("sends the answer right after its passkey, once, and only for the version tha
       await waitFor(() => expect(sent("/api/identity/inbox").length).toBeGreaterThan(2));
       await act(() => new Promise((done) => setTimeout(done, 50)));
       expect(sent("/op/passkey/identity/respond")).toHaveLength(0);
-      expect(sent("/api/identity/respond")).toHaveLength(0);
+      // kitshn refused the first one, because it needs a proof.
+      expect(sent("/api/identity/respond")).toHaveLength(1);
     } else {
       await screen.findByText(/Response unconfirmed/);
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -214,7 +223,7 @@ it("sends the answer right after its passkey, once, and only for the version tha
       });
       await screen.findByText("Approve");
       // A lost reply is no reason to send it again.
-      expect(sent("/api/identity/respond")).toEqual([{ response }]);
+      expect(sent("/api/identity/respond")).toEqual([{ response }, { response }]);
     }
     view.unmount();
   }
@@ -222,14 +231,110 @@ it("sends the answer right after its passkey, once, and only for the version tha
 
 it("drops a disconnected session and never replays a delayed answer after closing", async () => {
   const pending = Promise.withResolvers<unknown>();
-  const calls = routes({ "/api/identity/requirements": () => pending.promise });
+  const calls = routes({ "/api/identity/respond": () => pending.promise });
   const view = render(<MobileInbox opened="one" />);
-  fireEvent.click(await screen.findByText("Deny"));
-  await waitFor(() => expect(calls.mock.calls.some(([path]) => path.endsWith("requirements"))).toBe(true));
+  await press("Deny");
+  const sent = () => calls.mock.calls.filter(([path]) => /respond|requirements/.test(path)).length;
+  await waitFor(() => expect(sent()).toBe(1));
   view.unmount();
-  await act(async () => pending.resolve({ requirements: [] }));
+  await act(async () => pending.resolve(refusal("verify-first")));
   expect(Socket.last.close).toHaveBeenCalledOnce();
-  expect(calls.mock.calls.some(([path]) => path.endsWith("respond"))).toBe(false);
+  expect(sent()).toBe(1);
+});
+
+it("sends an answer with nothing before it, and asks for what it needs beside it once a passkey was needed", async () => {
+  let proved = true;
+  const calls = routes({
+    "/api/identity/requirements": () => ({ requirements: [{ id: "extra", methods: ["access-passkey"] }] }),
+    "/op/passkey/identity/ready": () => ({}),
+    "/api/identity/challenge": () => ({
+      purpose: "access",
+      nonce: "a".repeat(43),
+      expires: Date.now() + 60000,
+    }),
+    "/op/passkey/identity/respond": () => {
+      proved = true;
+      return { accepted: true };
+    },
+    "/api/identity/respond": () => (proved ? { accepted: true } : refusal("verify-first")),
+  });
+  const answer = async () => {
+    const view = render(<MobileInbox opened="one" />);
+    await waitFor(() => expect(calls.mock.calls.some(([path]) => path.endsWith("offer"))).toBe(true));
+    calls.mockClear();
+    await press("Approve");
+    await waitFor(() => expect(calls.mock.calls.at(-1)?.[0]).toBe("/api/identity/inbox"));
+    view.unmount();
+    const paths = calls.mock.calls.map(([path]) => path.replace(/^.*identity\//, ""));
+    calls.mockClear();
+    return paths.slice(0, paths.lastIndexOf("respond") + 1);
+  };
+  expect(await answer()).toEqual(["respond"]);
+  proved = false;
+  const steps = ["ready", "challenge", "respond", "respond"];
+  expect(await answer()).toEqual(["respond", "requirements", ...steps]);
+  proved = false;
+  // This browser proved a passkey before.
+  expect(await answer()).toEqual(["requirements", "respond", ...steps]);
+});
+
+it("never reads the queue twice at the same moment, whoever asks, and names the ones that are over", async () => {
+  let running = 0;
+  let most = 0;
+  const gate = { open: Promise.resolve() };
+  const over = {
+    ...request,
+    state: "consumed",
+    rows: [{ ...request.rows[0], answered: true, actions: [], nonce: null }],
+  };
+  const queue = { ...inbox, requests: [{ ...request, id: "two" }] };
+  const calls = vi.fn(async (_: string, init: RequestInit) => {
+    most = Math.max(most, ++running);
+    await gate.open;
+    running--;
+    const { opened } = jsonBody(init.body) as { opened?: string };
+    return Response.json(opened === "one" ? { ...queue, requests: [over, ...queue.requests] } : queue);
+  });
+  vi.stubGlobal("fetch", calls);
+  const client = new Identity(
+    { origin, installation: "home", member: "sam", email: person.email },
+    Date.now() + 60000,
+    () => {},
+  );
+  const all = await Promise.all([client.load(), client.load("two"), client.load("one")]);
+  // The first look for one that is over does not know that yet.
+  expect(calls).toHaveBeenCalledTimes(2);
+  expect(new Set(all).size).toBe(1);
+  expect(all[0]!.requests.map(({ id }) => id).sort()).toEqual(["one", "two"]);
+  calls.mockClear();
+  const held = Promise.withResolvers<void>();
+  gate.open = held.promise;
+  const first = client.load("one");
+  await waitFor(() => expect(calls).toHaveBeenCalledOnce());
+  // Messages during a read cause one more after it, and not one for each.
+  const later = [client.load("one"), client.load("two"), client.load()];
+  held.resolve();
+  expect((await first).requests).toHaveLength(2);
+  await Promise.all(later);
+  expect(calls).toHaveBeenCalledTimes(2);
+  expect(most).toBe(1);
+  client.close();
+});
+
+it("reads again after a read that failed", async () => {
+  let fails = true;
+  vi.stubGlobal("fetch", async () => (fails ? Response.json({}, { status: 500 }) : Response.json(inbox)));
+  const client = new Identity(
+    { origin, installation: "home", member: "sam", email: person.email },
+    Date.now() + 60000,
+    () => {},
+  );
+  const [one, two] = [client.load(), client.load()];
+  await expect(one).rejects.toThrow();
+  await expect(two).rejects.toThrow();
+  fails = false;
+  expect((await client.load()).requests).toHaveLength(1);
+  client.close();
 });
 
 const verifying = {

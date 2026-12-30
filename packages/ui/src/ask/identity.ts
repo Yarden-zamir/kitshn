@@ -194,6 +194,8 @@ export async function passkeyLogin(signal: AbortSignal) {
   check(ready.ok && !ready.redirected);
 }
 
+type Queue = Awaited<ReturnType<Identity["inbox"]>>;
+
 export class Identity {
   readonly account: Person;
   private expires: number;
@@ -297,7 +299,42 @@ export class Identity {
     this.expires = login.expiresAt;
     this.schedule();
   }
-  load = async (opened?: string) => {
+  private reading: Promise<unknown> = Promise.resolve();
+  private next: { readonly opened: Set<string>; readonly result: Promise<Queue> } | undefined;
+  /**
+   * The queue, from a read that starts after this call. The page never sends two of these at the same moment: whoever
+   * asks during a read shares the one after it. `opened`: one that has to be in the answer, also when it is over.
+   */
+  load = (opened?: string): Promise<Queue> => {
+    if (!this.next) {
+      const wanted = new Set<string>();
+      const result = this.reading.then(() => {
+        this.next = undefined;
+        return this.read(wanted);
+      });
+      this.reading = result.catch(() => {});
+      this.next = { opened: wanted, result };
+    }
+    if (opened) this.next.opened.add(opened);
+    return this.next.result;
+  };
+  /** The requests of the last read that were over, so the next one names them at once. */
+  private closed = new Set<string>();
+  private async read(opened: ReadonlySet<string>): Promise<Queue> {
+    // A read names one that may be over. Only several of them need more than one read.
+    const named = [...opened].find((id) => this.closed.has(id)) ?? [...opened][0];
+    let queue = await this.inbox(named);
+    for (const id of opened) {
+      if (id === named || queue.requests.some((item) => item.id === id)) continue;
+      const { requests } = await this.inbox(id);
+      const over = requests.filter((item) => item.id === id);
+      queue = { ...queue, requests: [...queue.requests, ...over] };
+    }
+    const waits = new Set(queue.requests.flatMap(({ id, state }) => (state === "pending" ? [id] : [])));
+    this.closed = new Set([...opened].filter((id) => !waits.has(id)));
+    return queue;
+  }
+  private async inbox(opened: string | undefined) {
     const data = await this.send("inbox", opened ? { opened } : {}, this.lifetime.signal);
     this.assertAccount(data);
     const { origin, installation, member } = this.account;
@@ -318,7 +355,7 @@ export class Identity {
       /** Where the card or Folder of a request goes, by the request. An older kitshn sends none. */
       moves: isRecord(moves) ? moves : {},
     };
-  };
+  }
   async challenge(purpose: string, response: RequestResponse | null, extra: object, signal: AbortSignal) {
     const data = await this.send("challenge", { purpose, response, ...extra }, signal);
     check(
