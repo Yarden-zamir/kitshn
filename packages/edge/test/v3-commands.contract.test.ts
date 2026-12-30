@@ -43,7 +43,7 @@ interface Row {
   readonly run: (me: Me) => string;
   readonly before?: readonly Before[];
   /** What is there. It is `leaves` after the command went through, and not before. */
-  readonly there?: (sql: SqlStorage, me: Me) => unknown;
+  readonly there?: (sql: SqlStorage, me: Me, id: string) => unknown;
   readonly leaves?: unknown;
   /** Where nothing stays in the database: what the program says. */
   readonly says?: RegExp;
@@ -54,8 +54,6 @@ interface Row {
 }
 const USUAL: Record<Me, Answer> = { owner: "done", jo: "passkey", sam: "approval" };
 const AT_ONCE = { jo: "done", sam: "done" } as const;
-/** A dead end: an owner with a passkey hears no way on, and another command would ask them for the passkey. */
-const NO_WAY_ON = / needs you in person, with your passkey\. Do it in the map\./;
 
 const value = (sql: SqlStorage, query: string, ...args: string[]) =>
   Object.values(sql.exec(query, ...args).toArray()[0] ?? { none: null })[0];
@@ -73,8 +71,9 @@ const live = (name: string) => (sql: SqlStorage, me: Me) =>
     "SELECT count(*) FROM site_releases JOIN cards ON cards.id=card_id WHERE current=1 AND name=?",
     name + me,
   );
-const lastRequest = (sql: SqlStorage) =>
-  value(sql, "SELECT closed FROM request_parents ORDER BY rowid DESC LIMIT 1");
+/** How the request ID ended. */
+const ended = (sql: SqlStorage, _: Me, id: string) =>
+  value(sql, "SELECT closed FROM request_parents WHERE id=?", id);
 /** Whom the app behind the Action heard. */
 const greeted: string[] = [];
 const ASK = /\/ask\/([0-9a-f-]+)/;
@@ -109,8 +108,6 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: (me) => `tool call room.rename {"roomId":"room-${me}","name":"Meadow"}`,
       there: room,
       leaves: "Meadow",
-      // A dead end like NO_WAY_ON, in the words of the door for agents.
-      answers: { jo: /requires a passkey session from a person in the browser/ },
     },
   ],
   usage: [
@@ -170,7 +167,6 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: (me) => `publish hello.html --name hello-${me} --room Garden`,
       there: live("hello-"),
       leaves: 1,
-      answers: { jo: NO_WAY_ON },
     },
     { run: (me) => `publish hello.html --to page-${me}`, there: live("page-"), leaves: 1 },
   ],
@@ -188,9 +184,8 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       who: ["owner", "jo"],
       run: () => "asks cancel ID",
       before: [lee("Barn")],
-      there: lastRequest,
+      there: ended,
       leaves: "cancelled",
-      answers: { jo: NO_WAY_ON },
     },
     // Their own request.
     {
@@ -198,7 +193,7 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: () => "asks cancel ID",
       answers: AT_ONCE,
       before: [asks("Shed")],
-      there: lastRequest,
+      there: ended,
       leaves: "cancelled",
     },
   ],
@@ -208,7 +203,7 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: () => "requests answer ID deny",
       answers: { jo: /Verify and answer this request in your browser at https:/ },
       before: [lee("Pond"), { run: () => "requests read ID", takes: /requests answer (\S+ \S+) approve/ }],
-      there: lastRequest,
+      there: ended,
       leaves: "denied",
     },
     {
@@ -219,11 +214,7 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
         lee("Lake"),
         { run: () => "requests read ID", takes: /requests answer (\S+ \S+ approve --confirm \S+)/ },
       ],
-      there: (sql) =>
-        value(
-          sql,
-          "SELECT count(*) FROM request_answers WHERE parent=(SELECT id FROM request_parents ORDER BY rowid DESC LIMIT 1)",
-        ),
+      there: (sql, _, id) => value(sql, "SELECT count(*) FROM request_answers WHERE parent=?", id),
       leaves: 1,
     },
   ],
@@ -428,8 +419,8 @@ async function check(name: string, row: Row, me: Me) {
   // A passkey counts for ten minutes. Here it counts for no other row.
   f.sql.exec("DELETE FROM verification_proofs");
   const run = terminals.get(me)!;
-  const there = () => row.there?.(f.sql, me);
   let id = "";
+  const there = () => row.there?.(f.sql, me, id.split(" ")[0]!);
   const fill = (args: string) => args.replace("ID", id);
   for (const { by, run: words, takes } of row.before ?? []) {
     const { said } = await terminals.get(by ?? me)!(fill(words(me)));

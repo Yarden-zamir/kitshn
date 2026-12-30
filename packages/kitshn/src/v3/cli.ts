@@ -2466,7 +2466,14 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       if (rest.length > 0) return usage("export takes no argument. It writes to stdout.");
       return await (await import("./export.ts")).exportCopy(server, io, fetcher, store);
     }
-    const mcp: McpTarget = { server, credentials: auth, fetch: fetcher };
+    // `kitshn mcp` runs for days, and each message takes the login of that moment.
+    const mcp: McpTarget = {
+      server,
+      credentials: identity
+        ? () => identityClient(new URL(server!).origin, store, fetcher, io, true).credentials()
+        : auth,
+      fetch: fetcher,
+    };
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
     const flags: remote.RunFlags = {
       cwd: values.cwd ?? null,

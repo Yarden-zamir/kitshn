@@ -49,6 +49,7 @@ export async function postMcp(target: McpTarget, message: unknown, signal?: Abor
       method: "POST",
       headers: {
         ...auth,
+        ...(new Headers(auth).has("Kitshn-Login") ? { "Kitshn-Identity": "1" } : {}),
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
       },

@@ -7022,8 +7022,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (
         request.headers.get("Kitshn-Identity") !== "1" ||
         !runtime?.bindings.dispatch ||
-        !postOp ||
-        url.pathname !== "/op/" + opName ||
+        !(postOp ? url.pathname === "/op/" + opName : mcpBody !== null) ||
         joinToken ||
         forwardedCaller.verifier !== "person" ||
         forwardedCaller.preview ||
@@ -7035,9 +7034,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Verified dispatch unavailable.");
       const hint = askHint(request);
       if (typeof hint === "string") return error(400, "invalid", hint);
-      if (Option.isNone(input)) return error(400, "invalid", NO_JSON);
+      if (postOp && Option.isNone(input)) return error(400, "invalid", NO_JSON);
       if (bytes && unsized(request)) return error(411, "invalid", UNSIZED);
-      try {
+      const dispatch = runtime.bindings.dispatch.bind(runtime.bindings);
+      const asLogin = async (
+        name: string,
+        given: unknown,
+        ask: AskHint,
+        body: ReadableStream<Uint8Array> | null,
+        requestId: string | undefined,
+      ) => {
         const actor = await operationSession(request, runtime, member);
         const pauses = {
           caller: member as MemberId,
@@ -7045,9 +7051,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           requirements: [onTopRoom("pause.set")],
         };
         // A command that waits for its approval asks again and again, and only looks.
-        if (opName === "ask.read") runtime.sessions.lookAhead();
+        if (name === "ask.read") runtime.sessions.lookAhead();
         // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        else if (opName !== "pause.set") await prepareCall(runtime.sessions, opName);
+        else if (name !== "pause.set") await prepareCall(runtime.sessions, name);
         // A verification counts only next to login settings that kitshn read within the last minute.
         else if (
           hasProof(runtime.sessions, actor.id) &&
@@ -7061,22 +7067,46 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           preview: false,
           passkey: false,
           plugin: null,
-          ask: hint,
+          ask,
           ...callView(request),
           ...callPage(request, loadGraph(sql), member as MemberId),
         };
-        const outcome = await runtime.bindings.dispatch(
+        const outcome = await dispatch(
           runtime.sessions,
           actor,
           caller,
-          opName,
-          input.value,
-          bytes ? request.body : null,
-          request.headers.get(REQUEST_HEADER) ?? undefined,
+          name,
+          given,
+          body,
+          requestId,
           parentId,
         );
         runtime.sessions.current(actor.id);
-        const response = answer(outcome);
+        return outcome;
+      };
+      try {
+        if (mcpBody !== null) {
+          const reply = await handleMcp(mcpBody, mcpTools(this.registry()), {
+            discoveryScope: () =>
+              pauseModeOf(sql) === "off"
+                ? discoveryScope(loadGraph(sql), member as MemberId, Date.now())
+                : null,
+            rawBodyTools: () => rawBodyTools(this.registry()),
+            call: (name, given, { requestId, ...ask }) =>
+              asLogin(name, given, { ...ask, labels: null, noAsk: passive }, null, requestId),
+            askUrl: (askId) => askUrl(this.adminHost(url), askId),
+          });
+          return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
+        }
+        const response = answer(
+          await asLogin(
+            opName,
+            Option.getOrNull(input),
+            hint,
+            bytes ? request.body : null,
+            request.headers.get(REQUEST_HEADER) ?? undefined,
+          ),
+        );
         response.headers.set("cache-control", "no-store");
         return response;
       } catch (cause) {

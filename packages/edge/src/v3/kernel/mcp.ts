@@ -245,7 +245,7 @@ function splitArguments(args: unknown): { readonly input: unknown; readonly hint
 function toolResult(result: AnyOpResult, run: McpRun): object {
   let structured: object = result;
   if (!result.ok && "askId" in result) {
-    const url = run.askUrl(result.askId);
+    const url = run.askUrl(result.askId) + ("identityRequest" in result ? "?request=1" : "");
     const message =
       `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.` +
       (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "");

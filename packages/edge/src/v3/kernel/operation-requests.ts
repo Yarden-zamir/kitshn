@@ -1428,7 +1428,7 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
     takeBack(
       caller: Pick<Caller, "memberId" | "passkey" | "plugin" | "preview">,
       id: string,
-    ): true | Refusal | "passkey" | null {
+    ): true | Refusal | { readonly text: string; readonly requirements: readonly Requirement[] } | null {
       const { sql } = sessions;
       const asked = hooks.enabled() ? operationReference(sql, id) : null;
       if (!asked) return null;
@@ -1440,8 +1440,8 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
         app && graph.cards.has(app.cardId) ? cardTarget(app.cardId) : spec.requirements[0]!;
       const target = { targetKind, targetId } as Target;
       // All of the control, alone. A share that needs an approval is not in this map.
-      const owns = (proved: boolean) =>
-        runs(graph, memberId, proved, { ...target, level: "control", op: null }, now);
+      const all: Requirement = { ...target, level: "control", op: null };
+      const owns = (proved: boolean) => runs(graph, memberId, proved, all, now);
       // A pull request and a plugin act with less than their Member.
       const whole = caller.plugin === null && !caller.preview;
       const identity = { memberId, plugin: null, preview: false };
@@ -1460,7 +1460,9 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           // Before the passkey they are no owner yet. They hear of the request only if their map shows what it is about.
           const { cards, rooms } = policyMap(identitySnapshot(sql), memberId, now).visible;
           const sees = [...cards, ...rooms].some((each) => each.id === targetId);
-          return whole && !passkey && sees && !owns(false) && owns(true) ? "passkey" : result;
+          return whole && !passkey && sees && !owns(false) && owns(true)
+            ? { text: `take back the request to ${spec.text}`, requirements: [all] }
+            : result;
         }
       }
       endRestart(sql, id);

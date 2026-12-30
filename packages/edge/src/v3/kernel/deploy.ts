@@ -3313,7 +3313,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             stored && recipeFor(graph, context.caller.memberId, stored, context.now, passkey);
           const recipe = visible(context.caller.passkey);
           if (recipe !== null) return recipe;
-          if (visible(true) !== null) throw new PluginError("passkey", "Confirm with your passkey.");
+          const proved = visible(true);
+          if (proved !== null)
+            throw new PluginError(
+              "passkey",
+              "Confirm with your passkey.",
+              Object.values(proved.current.cards).map((id) => ({
+                ...cardTarget(id as CardId),
+                level: "view",
+                op: "deploy.context",
+              })),
+            );
           // A recipe that the caller may not read answers as one that does not exist.
           throw new PluginError("not-found", "No stored recipe.");
         },
