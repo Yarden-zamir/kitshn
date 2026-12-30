@@ -128,6 +128,9 @@ jobs:
       # As in checks.yml, for the page of a Site.
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/ui exec playwright install --only-shell chromium
+      # The pages of kitshn, for the changes that somebody makes on them.
+      - if: matrix.of == 'whole-way'
+        run: pnpm --filter @kitshn/ui run build
       - if: matrix.of == 'whole-way'
         run: pnpm --filter @kitshn/edge run test --project node src/v3/whole-way
         env:
