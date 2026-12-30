@@ -22,8 +22,11 @@ import { type Fixture, scenario, TWO } from "./two-approvals.ts";
 
 const PAGE: WireRequirement = { kind: "page" };
 /** One more view of kitshn, beside the Map and the List. */
-const view = ({ sql }: Fixture, id = "map", externalId = "kitshn:other") =>
+const view = ({ sql }: Fixture, id = "map", externalId = "kitshn:other") => {
   putMember(sql, { kind: "leaf", id, verifier: "view", externalId, body: { name: `View: ${id}` } });
+  // Every Member may ask for a domain on the card of Cloudflare, so all of them see that card. It is not about views.
+  sql.exec("DELETE FROM wires WHERE who='all:members'");
+};
 const stateOf = ({ sql }: Fixture, who: string) =>
   readState(
     sql,
