@@ -82,9 +82,9 @@ export const httpJobs: JobsSource = {
  * later. The other kinds carry TCP streams (`exec.ssh`, `exec.forward`, `ports.connect`), a plugin Session, or run in
  * the kernel (deploys, backups).
  */
-const OUTPUT_KINDS: ReadonlySet<JobKind> = new Set(["exec.run", "action"]);
+const OUTPUT_KINDS = new Set<JobKind>(["exec.run", "action"]);
 /** The kinds that `jobs.stop` ends. Deploys, backups, restores and teardowns end on their own. */
-const STOP_KINDS: ReadonlySet<JobKind> = new Set([
+const STOP_KINDS = new Set<JobKind>([
   "exec.run",
   "exec.ssh",
   "exec.forward",

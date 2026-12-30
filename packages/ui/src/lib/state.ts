@@ -43,7 +43,7 @@ export interface ScreenInfo extends ScreenSettings {
   readonly id: CardId;
   /** null: the viewer does not see its card. */
   readonly name: string | null;
-  /** The viewer places its tiles for everybody. Else what they move stays in their own tab. */
+  /** The viewer places its tiles, by the rule of the write itself. */
   readonly arranges: boolean;
 }
 

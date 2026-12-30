@@ -155,6 +155,10 @@ interface World {
   readonly answered: string[];
   readonly proved: Set<string>;
   passkeys: number;
+  /** Each call to kitshn takes this much longer. */
+  delay: number;
+  /** Each call that kitshn got, when it left and when its answer was there. */
+  readonly trips: { readonly call: string; readonly from: number; to: number }[];
   /** So many answers get an error of the server. */
   errors: number;
   readonly events: (() => void)[];
@@ -182,6 +186,8 @@ async function open(
     proved: new Set(),
     passkeys: 0,
     errors: 0,
+    delay: 0,
+    trips: [],
     events: [],
     arrive(request) {
       world.requests = [...world.requests, request];
@@ -191,6 +197,7 @@ async function open(
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   const person = { origin, installation: "home", member: "ana", email: "ana@example.com", kind: "person" };
+  const unproved = (nonce: string) => nonce.endsWith("-passkey") && !world.proved.has(nonce);
   await context.routeWebSocket("**/*", (socket) => {
     world.events.push(() => socket.send('{"type":"identity.changed"}'));
   });
@@ -222,6 +229,13 @@ async function open(
       });
     }
     const [, passkey, call] = /^(\/op\/passkey)?(?:\/api)?\/identity\/(\w+)$/.exec(pathname) ?? [];
+    if (call) {
+      const trip = { call, from: Date.now(), to: Infinity };
+      world.trips.push(trip);
+      page.once("close", () => (trip.to = Date.now()));
+      if (world.delay) await new Promise((done) => setTimeout(done, world.delay));
+      trip.to = Date.now();
+    }
     switch (call) {
       case "refresh":
       case "capabilities":
@@ -235,8 +249,7 @@ async function open(
       }
       case "requirements": {
         const { nonce } = body().response;
-        const needs = nonce.endsWith("-passkey") && !world.proved.has(nonce);
-        return json({ requirements: needs ? [{ id: "fresh", methods: ["access-passkey"] }] : [] });
+        return json({ requirements: unproved(nonce) ? [{ id: "fresh", methods: ["access-passkey"] }] : [] });
       }
       case "challenge":
         return json({ purpose: body().purpose, nonce: "n".repeat(43), expires: Date.now() + MINUTE });
@@ -246,6 +259,11 @@ async function open(
         else if (world.errors > 0) {
           world.errors -= 1;
           return json({}, 500);
+        } else if (unproved(nonce)) {
+          return json(
+            { error: { code: "refused", reason: "verify-first", message: "Verify first.", next: null } },
+            409,
+          );
         } else {
           world.answered.push(requestId);
           const state = action === "deny" ? ("denied" as const) : ("consumed" as const);
@@ -494,6 +512,83 @@ for (const [screen, options] of args.shots
   );
 }
 console.table(table);
+
+/** How many of these calls go one after the other: each starts after the one before it was answered. */
+function inARow(trips: World["trips"]) {
+  let end = -Infinity;
+  let count = 0;
+  for (const { from, to } of [...trips].sort((a, b) => a.to - b.to))
+    if (from >= end - 5) {
+      count += 1;
+      end = to;
+    }
+  return count;
+}
+// On a slow line, each call that waits for another one is time in front of the person.
+const TRIP_MS = 300;
+const waits: Record<string, Record<string, number>> = {};
+if (!args.shots)
+  for (const count of [1, 3])
+    for (const passkey of [false, true])
+      for (const again of passkey ? [false, true] : [false]) {
+        const name = `${count} waiting${passkey ? ", with a passkey" : ""}${again ? ", the second time" : ""}`;
+        await open(
+          "/",
+          [requestOf("deploy", "r0", passkey), ...several(3).slice(1, count)],
+          async (page, world) => {
+            await ready(page);
+            // A browser that proved a passkey before knows that it likely has to again.
+            if (again) await page.evaluate(() => localStorage.setItem("kitshn:passkey-way", "access"));
+            await inbox(page).click();
+            const approve = page.getByRole("button", { name: /^Approve/ }).first();
+            await approve.elementHandle().then((element) => element!.waitForElementState("enabled"));
+            await page.waitForTimeout(300);
+            world.delay = TRIP_MS;
+            world.trips.length = 0;
+            const pressed = Date.now();
+            await approve.click();
+            // Each frame, because a locator looks only every half second.
+            await page.waitForFunction(
+              () =>
+                /(You|Everybody) approved/.test(
+                  document.querySelector(".decision-outcome")?.textContent ?? "",
+                ),
+              null,
+              { polling: "raf", timeout: 15_000 },
+            );
+            const said = Date.now();
+            const before = world.trips.filter(({ to }) => to <= said);
+            await page.waitForTimeout(8 * TRIP_MS);
+            const reads = world.trips.filter(({ call }) => call === "inbox");
+            const together = Math.max(
+              0,
+              ...reads.map(
+                ({ from }) => reads.filter((other) => other.from <= from && other.to > from).length,
+              ),
+            );
+            waits[name] = {
+              "calls in a row": inARow(before),
+              "until Approved (ms)": said - pressed,
+              "reads of the Inbox": reads.length,
+              "at the same moment": together,
+            };
+            if (args.measure)
+              console.log(name, world.trips.map(({ call, from }) => `${call} ${from - pressed}`).join(", "));
+          },
+        );
+      }
+console.table(waits);
+if (!args.measure)
+  for (const [name, row] of Object.entries(waits)) {
+    // The answer. With a passkey also: what it needs, the window, the challenge and the proof.
+    const most = !name.includes("passkey") ? 1 : name.includes("second") ? 5 : 6;
+    assert.ok(row["calls in a row"]! <= most, `${name}: no more than ${most} calls one after the other`);
+    assert.ok(
+      row["reads of the Inbox"]! <= 2,
+      `${name}: the Inbox is read once more for the message, and not for each part`,
+    );
+    assert.equal(row["at the same moment"], 1, `${name}: one read of the Inbox at a time`);
+  }
 if (!args.measure)
   for (const [name, row] of Object.entries(table))
     for (const [from, count] of Object.entries(row))

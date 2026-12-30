@@ -4,6 +4,26 @@
   },
   "overrides": [
     {
+      "files": ["packages/*/src/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-syntax": [
+          "error",
+          {
+            "selector": "NewExpression[callee.name='Set']:not([typeArguments]) > ArrayExpression > Literal[value=/^[a-z][a-z-]*\\.[a-z][a-zA-Z_-]*$/]",
+            "message": "A list of operations is operationSet(…) of @kitshn/core, so a wrong name does not compile. For other names write new Set<TheirType>(…)."
+          },
+          {
+            "selector": "MemberExpression[property.name='includes'] > ArrayExpression.object > Literal[value=/^[a-z][a-z-]*\\.[a-z][a-zA-Z_-]*$/]",
+            "message": "A list of operations is operationSet(…) of @kitshn/core, so a wrong name does not compile. For other names write new Set<TheirType>(…)."
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.test.{ts,tsx}", "**/*.generated.ts", "packages/ui/src/ask/**"],
+      "rules": { "no-restricted-syntax": "off" }
+    },
+    {
       "files": ["packages/edge/test/**/*.ts"],
       "rules": {
         "no-restricted-imports": [
