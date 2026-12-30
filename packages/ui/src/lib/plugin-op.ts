@@ -1,7 +1,7 @@
 // The plugin ops of the map: raw bodies, remote execution and the text of a refusal. Kept out of `op.ts` so the
 // `/ask` bundle does not take code it never calls.
 import { ASK_RECOVERY_LIMIT, REQUEST_HEADER } from "@kitshn/core/client";
-import type { ExecOpName, ExecOpOutput, ExecOpRequest } from "@kitshn/core/client";
+import type { ExecOpName, ExecOpOutput, ExecOpRequest, NextStep } from "@kitshn/core/client";
 import {
   fetchWithAuthRedirect,
   isOpResult,
@@ -160,18 +160,28 @@ export class PluginOpRefused extends Error {
   readonly code: string | null;
   /** The request that it waits for. `combined`: the Inbox of this page follows it. */
   readonly request: { readonly askId: string; readonly combined: boolean } | null;
+  /** What has to happen first, so that the same call works. */
+  readonly needs: NextStep | null;
   constructor(
     message: string,
     locked = false,
     code: string | null = null,
     request: PluginOpRefused["request"] = null,
+    needs: NextStep | null = null,
   ) {
     super(message);
     this.locked = locked;
     this.code = code;
     this.request = request;
+    this.needs = needs;
   }
 }
+/** The refusal of a call that did not run, with `text` for people. */
+export const refusedAs = (text: string, result: PluginOpRefusal) =>
+  new PluginOpRefused(text, false, null, null, ("error" in result && result.error.needs) || null);
+/** What has to happen before the refused call can work, or null when the refusal names nothing. */
+export const needsOf = (error: unknown): NextStep | null =>
+  error instanceof PluginOpRefused ? error.needs : null;
 export const isLocked = (error: unknown) => error instanceof PluginOpRefused && error.locked;
 
 export interface UploadNotice {
@@ -208,5 +218,6 @@ export function pluginData(result: PluginOpResult): unknown {
     "askId" in result
       ? { askId: result.askId, combined: "identityRequest" in result && result.identityRequest === true }
       : null;
-  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code, request);
+  const needs = ("error" in result && result.error.needs) || null;
+  throw new PluginOpRefused(refusalText(result), isPasskeyRefusal(result), code, request, needs);
 }

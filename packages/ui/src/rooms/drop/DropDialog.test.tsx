@@ -6,6 +6,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { domainList, failed, fakeOps, storageCheck } from "../../panels/infrastructure.testkit.ts";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { refusedAs } from "../../lib/plugin-op.ts";
 import { DropFailed } from "./deploy.ts";
 import { DropDialog } from "./DropDialog.tsx";
 import type { DropCandidate, DropMachine, DropOps } from "./types.ts";
@@ -243,6 +244,60 @@ describe("DropDialog", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("c7");
     expect(deploy.disabled).toBe(true);
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers the next step of a refusal as a button, and keeps what somebody typed until it can go on", async () => {
+    const needs = {
+      what: "You may not use the domain of lunch.example.org here yet.",
+      where: "https://home.example.com/",
+      next: "Make the same call again.",
+      call: { op: "zones.lend", input: { hostname: "lunch.example.org" } },
+    };
+    const run = vi
+      .fn(async () => ({ cardIds: ["c1" as CardId] }))
+      .mockRejectedValueOnce(refusedAs("Ask for it with zones.lend.", failed("refused", "", needs) as never));
+    const { user, onDone } = setup([choice({ needsInput: ["hostname"], run })]);
+    const { answers, calls } = fakeOps({ "zones.lend": { ok: false, askId: "ask-1" } });
+    await user.type(screen.getByRole("textbox", { name: "Address" }), "lunch.example.org");
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    expect(await screen.findByText(needs.what)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("zones.lend");
+    expect(calls).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Fix this" }));
+    const link = await screen.findByRole("link", { name: /^See the request/ });
+    expect(link.getAttribute("href")).toBe("/ask/ask-1");
+    expect(calls.at(-1)).toMatchObject({ op: "zones.lend", input: needs.call.input, noAsk: false });
+    answers["zones.lend"] = { ok: true, data: {} };
+    await user.click(screen.getByRole("button", { name: "Go on" }));
+    expect(await screen.findByText("Done. You can go on now.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ hostname: "lunch.example.org" }),
+      expect.anything(),
+    );
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("links the place of a step that kitshn cannot do, also of the step that the button runs into", async () => {
+    const elsewhere = {
+      what: "The account has no such domain.",
+      where: "https://dash.cloudflare.com/?to=/:account/domains",
+      next: "Then try again.",
+    };
+    const needs = { ...elsewhere, what: "No domain yet.", call: { op: "zones.lend", input: {} } };
+    const run = vi.fn().mockRejectedValue(refusedAs("No.", failed("refused", "", needs) as never));
+    const { user } = setup([choice({ optionalInput: ["hostname"], run })]);
+    fakeOps({ "zones.lend": failed("refused", "No domain.", elsewhere) });
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    await user.click(await screen.findByRole("button", { name: "Fix this" }));
+    expect(await screen.findByText(elsewhere.what)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /dash\.cloudflare\.com/ }).getAttribute("href")).toBe(
+      elsewhere.where,
+    );
+    expect(screen.queryByRole("button", { name: "Fix this" })).toBeNull();
+    // Another address is another question.
+    await user.type(screen.getByRole("textbox", { name: /^Address/ }), "a");
+    expect(screen.queryByText(elsewhere.what)).toBeNull();
   });
 
   it("refuses a bad address and an out-of-range port", async () => {
