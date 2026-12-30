@@ -159,6 +159,8 @@ interface World {
   delay: number;
   /** Each call that kitshn got, when it left and when its answer was there. */
   readonly trips: { readonly call: string; readonly from: number; to: number }[];
+  /** Cloudflare forgot the passkey login, so its address asks for it again. */
+  loginEnded: boolean;
   /** So many answers get an error of the server. */
   errors: number;
   readonly events: (() => void)[];
@@ -188,6 +190,7 @@ async function open(
     passkeys: 0,
     errors: 0,
     delay: 0,
+    loginEnded: false,
     trips: [],
     events: [],
     arrive(request) {
@@ -223,7 +226,10 @@ async function open(
     if (pathname.startsWith("/api/asks")) return json({ asks: [] });
     if (pathname === "/api/state") return json({ ...stateBody(), viewer: "ana", admin: true });
     if (pathname === "/op/passkey/start") {
-      if (route.request().isNavigationRequest()) world.passkeys += 1;
+      if (route.request().isNavigationRequest()) {
+        world.passkeys += 1;
+        world.loginEnded = false;
+      }
       return route.fulfill({
         contentType: "text/html",
         body: `<script>for (const type of ["kitshn:passkey-ready", "passkey-ready"]) opener.postMessage({ type }, "${origin}"); setTimeout(close, 50)</script>`,
@@ -237,6 +243,8 @@ async function open(
       if (world.delay) await new Promise((done) => setTimeout(done, world.delay));
       trip.to = Date.now();
     }
+    if (passkey && world.loginEnded)
+      return route.fulfill({ status: 302, headers: { location: "https://team.example/login" } });
     switch (call) {
       case "refresh":
       case "capabilities":
@@ -310,6 +318,10 @@ async function open(
   }
 }
 
+async function assertSoon(holds: () => boolean) {
+  for (let step = 0; step < 100 && !holds(); step += 1) await new Promise((done) => setTimeout(done, 100));
+  assert.ok(holds());
+}
 const ready = (page: Page) => page.getByText("Riffle").first().waitFor();
 const inbox = (page: Page) => page.getByRole("button", { name: /^Inbox/ }).first();
 
@@ -535,6 +547,44 @@ function inARow(trips: World["trips"]) {
     }
   return count;
 }
+// A passkey login counts for ten minutes. The next answer opens no window, unless Cloudflare asks for one.
+if (!args.shots && !args.measure)
+  for (const late of ["counts", "ended", "ended, and the browser blocks the window"] as const)
+    await open(
+      "/",
+      ["a", "b"].map((id) => requestOf("deploy", id, true)),
+      async (page, world) => {
+        await ready(page);
+        await inbox(page).click();
+        const approve = async (id: string) => {
+          const button = page.getByRole("button", { name: /^Approve/ }).first();
+          await button.elementHandle().then((element) => element!.waitForElementState("enabled"));
+          await button.click();
+          if (late.endsWith("window") && id === "b")
+            await page
+              .getByRole("dialog", { name: "Verify this request" })
+              .getByRole("button", { name: /passkey/i })
+              .click();
+          await assertSoon(() => world.answered.includes(id));
+        };
+        await approve("a");
+        assert.equal(world.passkeys, 1);
+        world.loginEnded = late !== "counts";
+        world.delay = 1_500;
+        if (late.endsWith("window"))
+          await page.evaluate(() => {
+            const real = window.open.bind(window);
+            let blocks = 1;
+            window.open = (...given) => (blocks-- > 0 ? null : real(...given));
+          });
+        await approve("b");
+        assert.equal(world.passkeys, late === "counts" ? 1 : 2, late);
+        assert.deepEqual(world.answered, ["a", "b"], "each one once");
+        const counted = page.getByText(/Your passkey of .* counted\./);
+        if (late === "counts") await counted.waitFor();
+        else assert.equal(await counted.count(), 0);
+      },
+    );
 // On a slow line, each call that waits for another one is time in front of the person.
 const TRIP_MS = 300;
 const waits: Record<string, Record<string, number>> = {};

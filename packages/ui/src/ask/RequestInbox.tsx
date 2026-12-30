@@ -32,10 +32,11 @@ export interface RequestSource extends Account {
   readonly subscribe: (invalidate: () => void) => () => void;
   /** This request is on screen, so its answer can come at any moment. */
   readonly shows?: (requestId: string) => void;
-  readonly respond: (response: RequestResponse) => Promise<void>;
+  /** Gives what the person should know beside the outcome, in one short sentence, or nothing. */
+  readonly respond: (response: RequestResponse) => Promise<string | void>;
   /** Complete the proof exchange here before recording verification. Reject on cancellation. Never resolve on a local
    * biometric result alone. */
-  readonly verify: (response: RequestResponse) => Promise<void>;
+  readonly verify: (response: RequestResponse) => Promise<string | void>;
   /** The person did not start this request: close it if it is open, and sign its login out. Gives what happened, in words. */
   readonly disown: (requestId: string) => Promise<string>;
   /** Ends a request of this person that did not run yet, with every approval so far. */
@@ -121,13 +122,13 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const [list, setList] = useState<readonly RequestView[]>(standing ? [standing] : []);
   const [notice, setNotice] = useState("");
   /** What the person just did. The request itself says it, together with what happens now. */
-  const [did, setDid] = useState({ words: "", version: "" });
+  const [did, setDid] = useState({ words: "", version: "", note: "" });
   const select = (id: string | undefined) => {
     setSelected(id);
     see(null);
     setMoved(true);
     setNotice("");
-    setDid({ words: "", version: "" });
+    setDid({ words: "", version: "", note: "" });
   };
   /** null: the controls of the account show by themselves when no request waits. */
   const [account, setAccount] = useState<boolean | null>(null);
@@ -255,14 +256,15 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
     setSending(true);
     setNotice("");
     try {
-      await (response.action === "verify" ? source.verify(response) : source.respond(response));
+      const note =
+        (await (response.action === "verify" ? source.verify(response) : source.respond(response))) || "";
       const words = {
         approve: YOU_APPROVED,
         deny: "You denied it.",
         verify: "Verified.",
         attest: "Check sent.",
       }[response.action];
-      setDid({ words, version: readOf(request) });
+      setDid({ words, version: readOf(request), note });
       // Our own answer changed it, and the notice says so.
       see(null);
       setMoved(true);
@@ -363,7 +365,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
               below={again.note}
               onMap
               request={review}
-              {...(did.words && { notice: did.words })}
+              {...(did.words && { notice: did.words, note: did.note })}
               arriving={moved || (seen !== null && seen !== text)}
               next={standing ? null : (next ?? null)}
               onLookAgain={
