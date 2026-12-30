@@ -139,14 +139,14 @@ for (const on of [false, true])
       for (const input of [
         { memberId: null, name: "Lee", ...person, externalId: "lee@example.com" },
         { memberId: "jo", name: "Joanna", ...person },
-        { memberId: "crew", name: "Crew", kind: "set", memberIds: ["kim", "jo"] },
-        { memberId: null, name: "Kim", kind: "identity", leafIds: ["kim", "bot"] },
+        { memberId: "crew", name: "Crew", kind: "set", add: ["kim", "jo"] },
+        { memberId: null, name: "Kim", kind: "identity", add: ["kim", "bot"] },
       ])
         expect(await f.op("kim", "member.set", input), JSON.stringify(input)).toMatchObject({ ok: true });
       await asked(
         f,
         "kim",
-        ["member.set", { memberId: "owners", name: "Owners", kind: "set", memberIds: ["owner", "kim"] }],
+        ["member.set", { memberId: "owners", name: "Owners", kind: "set", add: ["owner", "kim"] }],
         ["An owner decides, because this gives access that kim does not have."],
         () => membersOf(f.sql, "owners").includes("kim"),
       );
@@ -226,7 +226,7 @@ for (const on of [false, true])
       putWire(f.sql, { ...full, id: "jo-garden", who: "jo", targetId: "garden", needsPasskey: true });
       putWire(f.sql, { ...full, id: "bots", who: "bot", ops: ["member.set"], asks: "jo" });
       f.changed();
-      const input = { memberId: "crew", name: "Crew", kind: "set", memberIds: ["kim"] };
+      const input = { memberId: "crew", name: "Crew", kind: "set", add: ["kim"] };
       const { askId } = await f.op("bot", "member.set", input);
       const page = on
         ? (await f.view("jo", askId!))!.decision!.lines.map(({ text }) => text)
@@ -294,7 +294,7 @@ for (const on of [false, true])
         const team = { ...full, ops: ["member.set"] };
         for (const who of ["jo", "kim"]) putWire(f.sql, { ...team, id: who + "-members", who });
         f.share([approval("jo"), approval("kim")], { targetId: "kitshn" });
-        const add = (id: string) => f.op("bot", "member.set", { ...crew, memberIds: [id] });
+        const add = (id: string) => f.op("bot", "member.set", { ...crew, add: [id] });
         // jo holds the garden, and nobody of them the shed.
         expect(await add("bot")).toMatchObject({
           error: { message: expect.stringContaining("do not have all of the access") },

@@ -76,7 +76,7 @@ async function people(name: string) {
   };
   await made(
     "member.set",
-    { memberId: null, name: `Ana ${name}`, kind: "identity", leafIds: [leaves.ana, leaves.anaPhone] },
+    { memberId: null, name: `Ana ${name}`, kind: "identity", add: [leaves.ana, leaves.anaPhone] },
     "memberId",
   );
   return { emails, leaves };

@@ -1,5 +1,6 @@
 // What a share by a call may not do (v3-share-by-call.test.ts): give more than each approver has, run on other approvals
 // than its own, or tell of a share that the caller does not see.
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import type { MemberId } from "@kitshn/core";
 import { describe, expect, vi } from "vitest";
 import { addMemberEdge, putMember } from "../src/v3/db/store.ts";
@@ -222,12 +223,19 @@ describe("wire.set and wire.delete", () => {
         /can control app, with approval from jo, until/,
       );
     }
-    // Nobody gets rid of several approvals this way.
-    for (const [op, call] of [
-      ["wire.delete", { wireId: "strict" }],
-      ["wire.set", { ...input, wireId: "strict" }],
-    ] as const)
-      refused(await f.op("bot", op, call), "strict");
+    // Nobody gets rid of several approvals and keeps the share.
+    refused(await f.op("bot", "wire.set", { ...input, wireId: "strict" }), "strict");
+    // Its end takes all of it away. That asks as for any other share, and the page names what goes.
+    const { askId } = await f.op("bot", "wire.delete", { wireId: "strict" });
+    expect((await f.view("owner", askId!))!.effects.join(" ")).toContain(
+      "shop: can control app, with approval from jo and owner",
+    );
+    const there = () => identitySnapshot(f.sql).wires.some(({ id }) => id === "strict");
+    await f.approve("jo", askId);
+    expect(there()).toBe(true);
+    await f.approve("owner", askId);
+    await f.settle();
+    expect(there()).toBe(false);
   });
   scenario("the last owner stays", async (f) => {
     f.grant("kitshn", "jo");

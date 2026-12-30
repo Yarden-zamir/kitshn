@@ -561,7 +561,7 @@ describe("kernelRequirements", () => {
       targets(
         kernelRequirements(graph, {
           op: "member.set",
-          input: { memberId: null, name: "s", kind: "set", memberIds: [] },
+          input: { memberId: null, name: "s", kind: "set", add: [] },
         }),
       ),
     ).toEqual(["room:kitshn:control:member.set"]);

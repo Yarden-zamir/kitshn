@@ -691,6 +691,7 @@ import {
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
   identityPath,
+  HELD_READ_PREFIX,
   PROOF_PREFIX,
   PLUGINS_PATH,
   STATE_PATH,
@@ -769,6 +770,14 @@ const startsDeliveries = (name: string, data: unknown) =>
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
 export const TAB_TAG = "kitshn:tab";
+/** The held reads of one request. */
+const askTag = (id: string) => "ask:" + id;
+/** So many reads of one request are held at once. Any other one answers at once, and its caller pauses. */
+export const HELD_MOST = 20;
+/** Somebody still has to answer it. */
+const REQUEST_WAITS = `SELECT 1 FROM request_rows r JOIN request_parents p ON p.id=r.parent
+  WHERE r.parent=? AND p.closed IS NULL
+    AND NOT EXISTS (SELECT 1 FROM request_answers a WHERE a.parent=r.parent AND a.row_id=r.id) LIMIT 1`;
 /** The release of the Worker that a tab socket last heard of (`tellTabs`). */
 interface TabAttachment {
   readonly release: string;
@@ -1172,6 +1181,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const requests = [...this.changedRequests];
     this.changedRequests.clear();
     invalidate(this.ctx, runtime, { requests, members });
+    for (const id of requests)
+      for (const socket of this.ctx.getWebSockets(askTag(id))) socket.close(1000, "Changed");
     this.tellHistory(runtime, requests);
     // Who shows it on the Member of the repository.
     if (requests.some((id) => isNo(this.ctx.storage.sql, id)))
@@ -1847,6 +1858,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const kind = actionKindOf(action);
       const byHand = jobExecution(job).origin === "request";
       const told = !byHand ? "by-itself" : kind === "http" ? "by-hand" : null;
+      // Somebody replaced the Action while it ran, so its end says nothing about the new one.
+      const ran = progress["definition"];
+      if (typeof ran === "string" && ran !== definitionOf(action)) return told;
       // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
       if (progress["health"] === true) return told;
       const passed = job.state === "succeeded";
@@ -4239,15 +4253,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (graph, viewer, placeId, now) =>
         this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
-      refusal: async (caller, call, approved) =>
-        refusalOf(
-          this.ctx.storage,
-          caller,
-          call,
-          approved,
-          Date.now(),
-          await this.mapLimits(this.registry()),
-        ),
+      refusal: (caller, call, approved) => this.refusal(caller, call, approved),
       map: (viewer, now) =>
         identitySwitchedOn(this.ctx.storage.sql)
           ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
@@ -6684,6 +6690,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // The Worker says it before every request. Here nothing is stored that could answer one.
     if (this.returns.shut) return error(503, "offline", "This kitshn waits for its copy.");
     const { pathname } = new URL(request.url);
+    if (pathname.startsWith(HELD_READ_PREFIX))
+      return this.holdRead(decodeURIComponent(pathname.slice(HELD_READ_PREFIX.length)));
     return this.usage.run(routeOp(pathname), null, async (tag) => {
       const response = await this.serve(request, tag).catch((cause: unknown) => {
         if (!(cause instanceof CallTooLarge)) throw cause;
@@ -6699,6 +6707,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
       return response;
     });
+  }
+
+  /** The Worker read this request for its caller, and waits here for the next change. */
+  private holdRead(id: string): Response {
+    const held = this.ctx.getWebSockets(askTag(id)).length;
+    // One that everybody answered since that read has nothing to wait for.
+    if (held >= HELD_MOST || !this.ctx.storage.sql.exec(REQUEST_WAITS, id).toArray().length)
+      return error(409, "refused", "Nothing to wait for. Read the request.");
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server, [askTag(id)]);
+    return new Response(null, { status: 101, webSocket: client });
   }
 
   /**
@@ -7502,13 +7521,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, reads, caller, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
-        checkSiteFiles: this.checkSiteFiles,
         sql,
         graph: reads,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
-        capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
+        refusal: (call) => this.refusal({ memberId, passkey: false }, call, true),
         requests: () =>
           pages?.requests?.shown?.(memberId, readingSession(request, pages.sessions, memberId)) ?? null,
       });
@@ -8032,11 +8050,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return error(400, "invalid", `A layout holds at most ${LAYOUT_MAX_CHARS} characters.`);
     // The same places again, such as from a second window, write nothing and wake nobody.
     if (text === JSON.stringify(before)) return Response.json({ ok: true, data: { scope } });
-    if (before === null)
-      store.dropLayouts(
-        sql,
-        [...graph.cards.values()].flatMap((each) => screenTiles(each) ?? []),
-      );
     store.putLayout(sql, scope, layout);
     // Whoever does not see a Screen hears nothing of it, except of the one that everybody starts with.
     const to = startScreen(graph.cards.values())?.id === screen ? "all" : { card: screen };
@@ -8148,6 +8161,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await this.scheduleAlarm(null);
     }
     return outcome;
+  }
+
+  private async refusal(...[caller, call, approved]: Parameters<IntrospectSource["refusal"]>) {
+    const limits = await this.mapLimits(this.registry());
+    return refusalOf(this.ctx.storage, caller, call, approved, Date.now(), limits);
   }
 
   /** For a change of the map, and for the look at what would refuse it (`refusalOf`). */

@@ -380,6 +380,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "card.set_data.notes",
     "github.set_check_run.checkRunId",
     "github.set_check_run.headSha",
+    "member.set.name",
     "member.set.serviceTokenId",
     "site.configure.active",
     "site.configure.again",
