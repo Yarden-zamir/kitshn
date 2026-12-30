@@ -1858,6 +1858,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const kind = actionKindOf(action);
       const byHand = jobExecution(job).origin === "request";
       const told = !byHand ? "by-itself" : kind === "http" ? "by-hand" : null;
+      // Somebody replaced the Action while it ran, so its end says nothing about the new one.
+      const ran = progress["definition"];
+      if (typeof ran === "string" && ran !== definitionOf(action)) return told;
       // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
       if (progress["health"] === true) return told;
       const passed = job.state === "succeeded";
