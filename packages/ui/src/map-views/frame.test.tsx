@@ -47,7 +47,7 @@ async function frame(moves: () => Promise<unknown> = async () => ({ ok: true, da
       removedApps={new Set()}
       onDrop={() => {}}
       layout={snapshot.layout}
-      onLayout={() => {}}
+      onLayout={(_update, _by, heard) => heard?.(true)}
       page={{
         lens: CLEAN,
         setLens: () => {},

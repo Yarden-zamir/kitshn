@@ -652,6 +652,7 @@ import {
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
+  PASSKEY_LAYOUT_PATH,
   PASSKEY_CLI_PATH,
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
@@ -6736,7 +6737,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const joinToken = isJoinTokenPath(path);
     const takeover = takeoverHost(path);
     const opCall =
-      path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
+      path.startsWith("/op/") &&
+      path !== PASSKEY_CLI_PATH &&
+      path !== PASSKEY_LAYOUT_PATH &&
+      !isSignOutPath(path) &&
+      takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || joinToken);
     const bytes =
@@ -6847,9 +6852,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Only these ways look at the view that a call names. Any other one would answer as if no view had asked. On the way of
     // combined approvals, what `runOperation` runs looks at it, and the reads that it answers itself do not.
     const answersItself = [READ_MAP, "state.access"].includes(opName) || isSharing(opName);
+    const placesTiles = path === LAYOUT_PATH || path === PASSKEY_LAYOUT_PATH;
     const ofView =
       (postOp && !(identityDispatch && answersItself) && !automated && !machineEvent) ||
-      path === LAYOUT_PATH ||
+      placesTiles ||
       siteRoute(path) !== null;
     if (request.headers.has(VIEW_HEADER) && !ofView)
       return error(403, "refused", refusalSentence({ reason: "view-cannot-ask" }));
@@ -7155,7 +7161,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The device path takes a service token only.");
       return Response.json({ machines: this.deviceMachines(memberId) });
     }
-    if (path.startsWith("/op/")) {
+    if (path.startsWith("/op/") && !placesTiles) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
       // The body of a retired upload is no JSON, and nobody reads it.
       const retired = retiredOp(opName);
@@ -7247,7 +7253,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (release) server.serializeAttachment({ release } satisfies TabAttachment);
       return new Response(null, { status: 101, webSocket: client });
     }
-    if (path === STATE_PATH || path === LAYOUT_PATH || checkIds) {
+    if (path === STATE_PATH || placesTiles || checkIds) {
       if (!canReadState(graph, memberId))
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (checkIds) return this.storeChecks(sql, graph, memberId, now, checkIds);
