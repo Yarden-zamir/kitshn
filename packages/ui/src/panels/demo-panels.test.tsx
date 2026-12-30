@@ -552,10 +552,10 @@ describe("Copies", () => {
 });
 
 describe("panel menu", () => {
-  it("hides the admin panels and Sign out everywhere from a viewer who is not an admin", async () => {
+  it("hides the panels of an owner and Sign out everywhere from a viewer who is no owner", async () => {
     renderApp((source) => ({
       ...source,
-      load: async () => ({ ...(await source.load()), admin: false }),
+      load: async () => ({ ...(await source.load()), viewer: "dana" as never, admin: false }),
     }));
     await screen.findByRole("region", { name: "Room Games" });
     await userEvent.click(screen.getByRole("button", { name: "Menu" }));

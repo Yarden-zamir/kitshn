@@ -238,6 +238,7 @@ describe("view nav", () => {
     const snapshot = await source.load();
     vi.spyOn(source, "load").mockResolvedValue({
       ...snapshot,
+      viewer: "dana" as never,
       admin: false,
       cardHealth: {},
       connections: {},
