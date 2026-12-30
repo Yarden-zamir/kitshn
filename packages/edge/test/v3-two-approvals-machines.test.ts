@@ -833,7 +833,7 @@ describe("a new app under a share that needs two approvals", () => {
     f.grant("garden", "kim");
     f.share([approval("jo"), approval("kim")]);
     const refused = await ensure(f, "site", { hostnames });
-    expect(refused.error?.message).toContain("needs use on card:zone-example_com");
+    expect(refused.error?.message).toContain("needs use on a domain that you do not see");
     f.grant("zone-example_com", "jo", { targetKind: "card", level: "use" });
     const asked = await ensure(f, "site", { hostnames });
     expect(asked.error).toBeUndefined();
@@ -1557,7 +1557,7 @@ describe("a new app under a share that needs two approvals", () => {
     );
     const refused = await ensure(f, "compose", { hostnames: ["web.example.com"] });
     expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
-    expect(refused.error!.message).toMatch(/card:(box|zone-example_com)/);
+    expect(refused.error!.message).toMatch(/card:box|a domain that you do not see/);
     const wires = [{ who: { kind: "email", email: "new@example.com" }, level: "control" }];
     const asked = await ensure(f, "site", { suggest: { room: "Garden", wires } });
     expect(await effects(f, asked)).toContain("a new Member needs control on kitshn");

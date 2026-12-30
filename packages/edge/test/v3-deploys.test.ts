@@ -553,7 +553,6 @@ describe("the proxies of a Compose app (syncProxyLinks)", () => {
 
 // The refusal of a repo's first deploy to a card that the recipe names: kitshn asks nobody (`deploys/new-app`). It says
 // why the card would land in a default Room, and what helps, without echoing recipe values or hidden Room names.
-const ZONE = "zone-example_com";
 const HIDDEN_ROOM = "Secret Launches";
 /** ana owns kitshn, the zone example.com has its card, and the repo acme/shop holds nothing yet. */
 async function seedFirstDeploy(withDeployRoom: boolean) {
@@ -619,7 +618,7 @@ describe("the refusal of a first deploy", () => {
     expect([status, body.error?.code]).toEqual([403, "refused"]);
     const message = body.error!.message;
     expect(message).toContain("room:private");
-    expect(message).toContain(ZONE);
+    expect(message).toContain("use on a domain that you do not see");
     expect(message).toContain("suggest.room names no Room that exists here");
     expect(message).toContain("default Room Private");
     expect(message).toContain("Everyone is a Member. Choose a Room for placement.");
@@ -654,7 +653,7 @@ describe("the refusal of a first deploy", () => {
     const { body } = await ensure(object, { suggest: { room: "team" } });
     const message = body.error!.message;
     expect(body.error?.code).toBe("refused");
-    expect(message).toContain(ZONE);
+    expect(message).toContain("use on a domain that you do not see");
     expect(message).not.toContain("room:team");
     expect(message).not.toContain("suggest.room");
   });

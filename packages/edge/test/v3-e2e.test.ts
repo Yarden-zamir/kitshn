@@ -6775,7 +6775,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         { ...plan, hostAccess: [], hostnames: ["pr-3b.example.com"] },
         "app-pr-3",
       );
-      expect([answer.status, said(answer)]).toEqual([403, expect.stringContaining("zone-example_com")]);
+      expect([answer.status, said(answer)]).toEqual([
+        403,
+        expect.stringContaining("needs the right to use its domain"),
+      ]);
       expect(await f.asks()).toBe(before);
       await inObject((sql) => sql.exec("DELETE FROM cards WHERE id='app-pr-3'"));
     });
@@ -7186,7 +7189,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           await wireOf("machine", "vps-1", { ops: ["exec.run"] });
           const before = await reached();
           const refused = await deploy[name]("partner", ["free.example.com"]);
-          expect([refused.status, text(refused)]).toEqual([403, expect.stringContaining(zone)]);
+          expect([refused.status, text(refused)]).toEqual([
+            403,
+            expect.stringContaining("a domain that you do not see"),
+          ]);
           expect(await reached()).toEqual(before);
           expect((await deploy[name]("partner", [`${id}.example.com`])).status).toBe(200);
 
