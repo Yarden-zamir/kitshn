@@ -257,7 +257,7 @@ export async function runEventOp(
         : undefined;
     const needs = about === undefined ? [] : [cardTarget(about)];
     const requirements = needs.map((on) => ({ ...on, level: "control", op: name }) as const);
-    checkUngated(loadGraph(sql), caller, name, requirements, now);
+    checkUngated(loadGraph(sql), caller, name, requirements, now, eventOps[name].read && "only looks");
   }
   const sets =
     name === "subscriptions.create" || name === "subscriptions.update" || name === "subscriptions.replace";

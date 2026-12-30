@@ -39,7 +39,7 @@ import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/s
 import { decodeAsk, getJson } from "../lib/kernel.ts";
 import { decodeState, graphOf, isCardIssueList, type KernelState, type ScreenInfo } from "../lib/state.ts";
 import { PAGE_ID, untilYes } from "../lib/page-questions.ts";
-import { callOp, type CallOpOptions } from "../lib/op.ts";
+import { callOp, fetchWithAuthRedirect, opPath, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { hearScreen } from "../lib/screen-calls.ts";
@@ -397,10 +397,10 @@ export const httpRoomsSource: RoomsSource = {
   },
   async saveTiles(tiles, screen, view) {
     const request = crypto.randomUUID();
+    let passkey = false;
     const send = async (yes?: string) => {
-      const response = await fetch("/api/layout", {
+      const init = {
         method: "PUT",
-        credentials: "same-origin",
         headers: {
           "content-type": "application/json",
           [PAGE_HEADER]: PAGE_ID,
@@ -409,7 +409,11 @@ export const httpRoomsSource: RoomsSource = {
           ...(yes === undefined ? {} : { [YES_HEADER]: yes }),
         },
         body: JSON.stringify({ screen, tiles }),
-      });
+      };
+      // As an operation: where a share needs the passkey, the same write goes once more behind its login.
+      const response = passkey
+        ? await fetchWithAuthRedirect(opPath("layout", true), init, true, true)
+        : await fetch("/api/layout", { ...init, credentials: "same-origin" });
       if (response.ok) return null;
       const answer: unknown = await response.json().catch(() => null);
       return {
@@ -417,7 +421,13 @@ export const httpRoomsSource: RoomsSource = {
         error: isRecord(answer) && isRecord(answer.error) ? (answer.error as Partial<OpError>) : null,
       };
     };
-    const refused = await untilYes(send, (answer) => answer?.error?.question);
+    const sendOnce = async (yes?: string) => {
+      const refused = await send(yes);
+      if (passkey || refused?.error?.code !== "passkey") return refused;
+      passkey = true;
+      return send(yes);
+    };
+    const refused = await untilYes(sendOnce, (answer) => answer?.error?.question);
     if (refused) throw new Error(refused.error?.message ?? `HTTP ${refused.status}`);
   },
   async access(input) {

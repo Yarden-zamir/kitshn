@@ -141,6 +141,17 @@ it("turns the questions of a view on and off, for each of its shares", async () 
   expect(setup({ initialMemberId: M("sam") }).inspector.textContent).not.toContain("Ask me first");
 });
 
+it("offers no question for a share that only lets a view look", () => {
+  const demo = demoGraph(NOW);
+  const view = demo.members.find((each) => each.kind === "leaf" && each.verifier === "view")!;
+  const wires = demo.wires.map((each) => (each.who === view.id ? { ...each, level: "view" as const } : each));
+  const { inspector } = setup({ initialMemberId: view.id }, { ...demo, wires });
+  const questions = within(inspector).getByRole("region", { name: "Questions" });
+  expect(questions.textContent).toContain("See everything in kitshn");
+  expect(questions.textContent).toContain("Nothing to ask. It only looks.");
+  expect(within(questions).queryByRole("button", { name: "Ask me first" })).toBeNull();
+});
+
 const names = (list: HTMLElement) =>
   within(list)
     .getAllByRole("option")

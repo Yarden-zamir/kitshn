@@ -83,7 +83,10 @@ function Page({
         removedApps={NONE}
         onDrop={() => {}}
         layout={layout}
-        onLayout={setLayout}
+        onLayout={(update, _by, heard) => {
+          setLayout(update);
+          heard?.(true);
+        }}
         onArranged={(next) => (arranged.current = next)}
         page={page}
       />

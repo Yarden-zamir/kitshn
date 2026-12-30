@@ -154,7 +154,7 @@ describe("a call from outside", () => {
       expect(await call(f)).toMatchObject({ data: { result: "waits", why: expect.stringContaining("yes") } });
       const [{ asks }] = got as [(typeof got)[number]];
       expect(asks!.quiet[0]).toMatchObject({
-        says: [expect.stringMatching(/may open something in front of you on .*without asking/)],
+        says: [expect.stringMatching(/^open something in front of you on /)],
         wires: [{ who: "bot", targetId: SCREEN, ops: ["screen.open"] }],
       });
       // The question is for this call alone. Another operation of the same agent still has no page to ask at.

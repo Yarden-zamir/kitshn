@@ -276,6 +276,14 @@ export const opWords = (op: string): OpWords => {
   return Object.entries(APP_RIGHTS).find(([right]) => op.startsWith(right))?.[1] ?? OTHER;
 };
 
+/** What came of a call, for whoever said yes to it: "Restarted Shop.". `job`: it goes on after the answer. */
+export function doneWords(op: string, name: string, job: boolean): string {
+  if (op.startsWith("action."))
+    return `${job ? "Started" : "Ran"} the Action ${op.slice("action.".length)} on ${name}.`;
+  const [want, did] = opWords(op);
+  return job ? `Started to ${want} ${name}.` : `${did.charAt(0).toUpperCase()}${did.slice(1)} ${name}.`;
+}
+
 /** The card or Room that an approver answers for. */
 export interface RequestTarget {
   readonly kind: "card" | "room";
@@ -296,6 +304,22 @@ export function mayDo(op: string, target: { readonly kind: "card" | "room"; read
   if (target.kind === "card") return `${does} ${target.name}${also}`;
   if (ON_ROOM.test(op)) return `${want} ${target.name}, and each Folder in it`;
   return `${does} each card in ${target.name}${into === undefined ? "" : `, and ${into} it`}${also}`;
+}
+
+/** The same for one choice that covers several places, such as the Room that a card leaves and the one that it goes to. */
+export function mayDoIn(
+  op: string,
+  on: readonly { readonly kind: "card" | "room"; readonly name: string }[],
+): string {
+  const names = (kind: "card" | "room") =>
+    on
+      .filter((each) => each.kind === kind)
+      .map(({ name }) => name)
+      .join(" and ");
+  const [cards, rooms] = [names("card"), names("room")];
+  if (op === "card.move" && on.length > 1 && rooms !== "")
+    return cards === "" ? `move cards between ${rooms}` : `move ${cards} to ${rooms}`;
+  return on.map((target) => mayDo(op, target)).join(", and ");
 }
 
 /** The operations that act on a Room itself. Every other one only puts something into the Room that it names. */

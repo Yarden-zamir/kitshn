@@ -19,11 +19,13 @@ import {
   type MemberId,
   type Room,
   type Target,
+  type Wire,
 } from "./model.ts";
 import { isOwnPage, type Requirement } from "./rule.ts";
-import { OPERATION_LEVELS } from "./levels.generated.ts";
+import { ONLY_LOOKS, OPERATION_LEVELS } from "./levels.generated.ts";
+import { atLeast } from "./levels.ts";
 import { coversScope } from "./rule-scope.ts";
-import { VIEW_LEFT_OUT, VIEW_REQUESTS } from "./view-contract.ts";
+import { SCREEN_LEVELS, VIEW_LEFT_OUT, VIEW_REQUESTS } from "./view-contract.ts";
 
 /** One thing that a view may do. */
 export interface ViewRight {
@@ -46,6 +48,8 @@ const NAMES: readonly string[] = [
     ...Object.keys(OPERATION_LEVELS),
   ]),
 ];
+
+const LEVEL_OF: Readonly<Record<string, Level>> = { ...OPERATION_LEVELS, ...SCREEN_LEVELS };
 
 /** The Actions of these cards, by the names that a Wire uses. */
 const actionsOf = (cards: readonly Card[]) => [
@@ -104,6 +108,26 @@ export function viewRights(
   return [...rights.values()];
 }
 
+/**
+ * Whether a share that asks the person at the page asks them before this operation: before every change, and before
+ * somebody reads a secret. A key or an Action has a name of its own behind the one of its operation.
+ */
+export const asksBefore = (op: string | null): boolean =>
+  op === null || !(isOwnPage({ op }) || ONLY_LOOKS.has(op.split(".").slice(0, 2).join(".")));
+/** Whether a share holds anything that can ask its person. */
+export const holdsQuestions = ({ level, ops }: Pick<Wire, "level" | "ops">): boolean => {
+  const asking = NAMES.filter(
+    (name) => asksBefore(name) && !name.endsWith(".*") && !name.startsWith("event:"),
+  );
+  const reached = asking.filter((name) => atLeast(level, LEVEL_OF[name] ?? "control"));
+  return (ops ?? [null]).some(
+    (mine) =>
+      reached.some((name) => mine === null || opPatternCovers(mine, name)) ||
+      // Only this kitshn knows the name, such as of an Action.
+      (mine !== null && !NAMES.some((name) => opPatternCovers(mine, name)) && asksBefore(mine)),
+  );
+};
+
 const MAY = ["run", "page", "passkey", "ask", "no"] as const satisfies readonly ViewMay[];
 /** The answer of a call is the worst of its parts. */
 const worst = (all: readonly ViewMay[]): ViewMay =>
@@ -125,7 +149,7 @@ export function viewMay(rights: readonly ViewRight[], graph: Graph, needs: reado
         .map(({ needsPasskey, asks }): ViewMay => {
           if (asks === true) return "ask";
           if (needsPasskey) return "passkey";
-          return asks === "page" && !isOwnPage(need) ? "page" : "run";
+          return asks === "page" && asksBefore(need.op) ? "page" : "run";
         });
       return MAY.find((each) => how.includes(each)) ?? "no";
     }),

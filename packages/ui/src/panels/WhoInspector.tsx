@@ -27,6 +27,7 @@ import {
   isView,
   isOwnView,
   isActive,
+  holdsQuestions,
   mayDo,
   screenOf,
 } from "@kitshn/core/client";
@@ -696,7 +697,7 @@ function Questions(props: {
       </div>
       <p className="muted">
         {view
-          ? "kitshn can ask you before this view changes something, and shows what changes."
+          ? "kitshn can ask you before this view changes something or reads a secret, and shows what it is. It never asks before the view only looks."
           : "kitshn can ask whoever is at the page before this Member opens something there."}
       </p>
       {pausedNow && (
@@ -719,7 +720,9 @@ function Questions(props: {
         return (
           <div key={wire.id} className="who-question">
             <span>{may}</span>
-            {approver === null ? (
+            {view && approver === null && wire.asks === null && !holdsQuestions(wire) ? (
+              <span className="muted">Nothing to ask. It only looks.</span>
+            ) : approver === null ? (
               <div className="pick" role="group" aria-label={`Questions for ${may}`}>
                 <Button
                   size="sm"

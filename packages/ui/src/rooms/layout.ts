@@ -16,11 +16,15 @@ export const ECHO_GRACE_MS = 2000;
 /** The JSON of a layout as the server gives it back: decoded, with its keys in the decoder's order. */
 const keyOf = (layout: Layout) => JSON.stringify(decodeLayout(layout));
 
+/** Hears what became of the tiles that somebody placed: whether kitshn keeps them. */
+export type Placed = (kept: boolean) => void;
 /** Tiles that wait for their save, with the view through which somebody placed them. */
 interface Edit {
   readonly layout: Layout;
   readonly by: MemberId | undefined;
+  readonly heard: readonly Placed[];
 }
+const NOBODY: readonly Placed[] = [];
 
 interface Synced {
   /** The Screen that these tiles belong to. */
@@ -42,6 +46,10 @@ interface Synced {
   readonly dirty: boolean;
   /** The view of that edit. undefined: a panel of kitshn. */
   readonly by: MemberId | undefined;
+  /** Who waits for that edit. */
+  readonly heard: readonly Placed[];
+  /** Who placed something that needs no save, so they hear it at once. */
+  readonly kept: readonly Placed[];
 }
 
 const INITIAL: Synced = {
@@ -55,6 +63,8 @@ const INITIAL: Synced = {
   layout: EMPTY_LAYOUT,
   dirty: false,
   by: undefined,
+  heard: NOBODY,
+  kept: NOBODY,
 };
 
 const whyUnsaved = (error: unknown) =>
@@ -116,7 +126,18 @@ export function useSyncedLayout(
       const { synced: left, save: saveLeft, onError: say } = last.current;
       const edit = left.dirty ? { layout: left.layout, by: left.by } : left.outbox.at(-1);
       const patch = edit && tilesPatch(left.base, edit.layout);
-      if (patch && saveLeft) saveLeft(patch, edit.by).catch((error: unknown) => say(whyUnsaved(error)));
+      const waiting = [...left.outbox.flatMap(({ heard }) => heard), ...left.heard];
+      const tell = (kept: boolean) => {
+        for (const hear of waiting) hear(kept);
+      };
+      if (!patch || !saveLeft) return tell(!patch);
+      saveLeft(patch, edit.by).then(
+        () => tell(true),
+        (error: unknown) => {
+          tell(false);
+          say(whyUnsaved(error));
+        },
+      );
     },
     [screen],
   );
@@ -132,8 +153,9 @@ export function useSyncedLayout(
           ? {
               ...current,
               agreed: keyOf(layout),
-              outbox: [...current.outbox, { layout, by: current.by }],
+              outbox: [...current.outbox, { layout, by: current.by, heard: current.heard }],
               dirty: false,
+              heard: NOBODY,
             }
           : current,
       );
@@ -146,12 +168,14 @@ export function useSyncedLayout(
     if (edit === undefined || synced.inFlight > 0) return;
     if (save === null) {
       // The viewer lost the right to save after the timer accepted the layout.
+      for (const each of synced.outbox) for (const hear of each.heard) hear(false);
       setSynced((current) => settle({ ...current, outbox: [] }, false));
       return;
     }
-    const { layout, by } = edit;
+    const { layout, by, heard } = edit;
     const patch = tilesPatch(synced.base, layout);
     if (patch === null) {
+      for (const hear of heard) hear(true);
       setSynced((current) => settle({ ...current, outbox: current.outbox.slice(1) }, true));
       return;
     }
@@ -167,7 +191,11 @@ export function useSyncedLayout(
       awaiting: json,
     }));
     save(patch, by)
+      .then(() => {
+        for (const hear of heard) hear(true);
+      })
       .catch((error: unknown) => {
+        for (const hear of heard) hear(false);
         // No echo comes for a failed save, and the next one has to send this part too.
         answered((current) => ({
           ...current,
@@ -190,17 +218,39 @@ export function useSyncedLayout(
     return () => clearTimeout(timer);
   }, [waitsForEcho, saves]);
 
-  /** `by`: the view through which somebody places the tiles. */
-  const setLayout = (update: (current: Layout) => Layout, by?: MemberId) =>
+  useEffect(() => {
+    if (synced.kept.length === 0) return;
+    for (const hear of synced.kept) hear(true);
+    setSynced((current) => ({
+      ...current,
+      kept: current.kept.filter((hear) => !synced.kept.includes(hear)),
+    }));
+  }, [synced.kept]);
+
+  /** `by`: the view through which somebody places the tiles. `heard` gets the answer once kitshn has it. */
+  const setLayout = (update: (current: Layout) => Layout, by?: MemberId, heard?: Placed) =>
     setSynced((current) => {
       const next = update(current.layout);
-      if (next === current.layout) return current;
+      const more = heard ? [heard] : NOBODY;
+      // Without the right to place them for everybody, they stay in this tab, and nothing more comes.
+      if (next === current.layout) {
+        if (!heard) return current;
+        return current.dirty && saves
+          ? { ...current, heard: [...current.heard, heard] }
+          : { ...current, kept: [...current.kept, heard] };
+      }
+      if (!saves) return { ...current, layout: next, dirty: true, by, kept: [...current.kept, ...more] };
       // Tiles of a view and tiles of a panel are two saves, because kitshn looks at the shares of the view for its own.
-      const outbox =
-        current.dirty && current.by !== by && saves
-          ? [...current.outbox, { layout: current.layout, by: current.by }]
-          : current.outbox;
-      return { ...current, outbox, layout: next, dirty: true, by };
+      const apart = current.dirty && current.by !== by;
+      const { layout: placed, by: whose, heard: waiting } = current;
+      return {
+        ...current,
+        outbox: apart ? [...current.outbox, { layout: placed, by: whose, heard: waiting }] : current.outbox,
+        layout: next,
+        dirty: true,
+        by,
+        heard: apart ? more : [...waiting, ...more],
+      };
     });
 
   return [synced.layout, setLayout] as const;

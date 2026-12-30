@@ -201,7 +201,10 @@ async function page(first: readonly ViewRight[] = [FULL]) {
         removedApps={new Set()}
         onDrop={() => {}}
         layout={snapshot.layout}
-        onLayout={() => seen.opened.push("tiles")}
+        onLayout={(_update, _by, heard) => {
+          seen.opened.push("tiles");
+          heard?.(true);
+        }}
         page={{
           lens: CLEAN,
           setLens: () => {},

@@ -988,7 +988,7 @@ describe("Asks", () => {
     const input = { changeId: moved.body.data?.changeId };
     const asked = await page(object, "change.undo", input);
     expect(asked.says("change")).toContain("Move site.txt → lab");
-    expect(asked.says("public")).toEqual(["Everyone gains view via Everyone on lab"]);
+    expect(asked.says("public")).toEqual(["Everyone can now see site.txt"]);
     expect(asked.access).toBe("forever");
     const again = await page(object, "change.undo", input);
     expect([again.askId, again.access, again.says("public")]).toEqual([
@@ -1018,7 +1018,7 @@ describe("Asks", () => {
     expect(back.says("change")).toEqual(
       expect.arrayContaining(["Bring back site.txt.", "ci can use site.txt, with no end."]),
     );
-    expect(back.says("public")).toEqual(["Everyone inherits view via Everyone on lab"]);
+    expect(back.says("public")).toEqual(["Everyone can see site.txt"]);
     expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
   });
   it("says in the words of the change itself what Undo sets back", async () => {
@@ -1075,7 +1075,7 @@ describe("Asks", () => {
       expect.arrayContaining([
         "Move app.txt → Herbs",
         "ci can view Herbs, with approval from ana, with no end.",
-        "ci loses control via ci on team on app.txt",
+        "ci can no longer control app.txt",
       ]),
     );
   });
@@ -1277,7 +1277,7 @@ describe("Asks", () => {
   it("reviews move access on the server and renews consent after audience changes", async () => {
     const { object, input, askId } = await prepareMove();
     const effects = async (who: Who) => (await op(object, who, "ask.read", { askId })).body.data?.effects;
-    expect(await effects("ana")).toContain("bob gains control with passkey via bob on lab");
+    expect(await effects("ana")).toContain("bob can now control app.txt (with passkey)");
     expect(await effects("agent")).toEqual([]);
     await inDb(object, (sql) =>
       putWire(sql, wire("public", { targetId: "lab", who: "everyone", level: "view" })),

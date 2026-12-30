@@ -45,7 +45,15 @@ import {
   type Ref,
 } from "react";
 import { createPortal } from "react-dom";
-import { endQuestions, isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
+import {
+  confirmedBy,
+  didWords,
+  endQuestions,
+  isPausedView,
+  pauseView,
+  watchQuestions,
+} from "../lib/page-questions.ts";
+import type { Placed } from "../rooms/layout.ts";
 import type { PluginOpName } from "../lib/op.ts";
 import type { AskAnswer, AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
@@ -233,7 +241,7 @@ export interface FrameFacts {
   readonly onFocusRoom?: (roomId: RoomId) => void;
   /** The places of the Screen. */
   readonly layout: ViewTiles;
-  readonly onLayout: (update: (current: ViewTiles) => ViewTiles, view?: MemberId) => void;
+  readonly onLayout: (update: (current: ViewTiles) => ViewTiles, view?: MemberId, heard?: Placed) => void;
   /** Every Room got a new place: the places before, for the Undo of the page, and the new ones. */
   readonly onArranged?: (arranged: Arranged) => void;
   /** The lens and the commands of the page (page.ts). */
@@ -902,11 +910,17 @@ export function ViewFrame({
       case "search":
         facts.onSearch?.(request.text);
         return "done";
-      case "place-tiles":
-        facts.onLayout((current) => patchTiles(current, request.tiles), by);
+      case "place-tiles": {
+        const { tiles } = request;
+        // They show at once, with the Undo of the page. The answer waits for kitshn, because a question or a refusal takes
+        // them back.
+        const kept = new Promise<boolean>((heard) =>
+          facts.onLayout((current) => patchTiles(current, tiles), by, heard),
+        );
         if (request.all === true)
-          facts.onArranged?.({ before: layout, rooms: patchTiles(layout, request.tiles).rooms });
-        return "done";
+          facts.onArranged?.({ before: layout, rooms: patchTiles(layout, tiles).rooms });
+        return (await kept) ? "done" : TOLD;
+      }
       case "read-pages":
         for (const cardId of request.cardIds) {
           const address = addresses.get(cardId);
@@ -1020,6 +1034,8 @@ export function ViewFrame({
         // A view can ask by itself, such as each second. Only somebody who presses something gets a question from it.
         const pressed = navigator.userActivation?.isActive !== false;
         const result = await store.operate(op, input, by, pressed);
+        const question = confirmedBy(result);
+        if (question !== undefined) store.setNotice(didWords(question, result));
         if (result.ok) return { result: result.data };
         return "askId" in result ? "waits" : { why: result.error.message };
       }

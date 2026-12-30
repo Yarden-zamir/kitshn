@@ -24,6 +24,7 @@ import { KernelReadError } from "../lib/kernel.ts";
 import { machineConnected } from "../lib/machine-back.ts";
 import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { isPasskeyRefusal, OpTransportError, PlanLimitError, type PluginOpName } from "../lib/op.ts";
+import { SAID_NO } from "../lib/page-questions.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
@@ -292,8 +293,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const setUndo: typeof rawSetUndo = (value) => {
     if (mounted.current) rawSetUndo(value);
   };
+  /** Whoever said no knows it. So nothing shows, and what stood there before goes too. */
   const setNotice: typeof rawSetNotice = (value) => {
-    if (mounted.current) rawSetNotice(value);
+    if (mounted.current) rawSetNotice(typeof value === "string" && value.includes(SAID_NO) ? null : value);
   };
   const setLive: typeof rawSetLive = (value) => {
     if (mounted.current) rawSetLive(value);
