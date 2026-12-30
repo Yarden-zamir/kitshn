@@ -388,6 +388,18 @@ for (const [screen, options] of args.shots
       world.arrive(requestOf("deploy", "new"));
       await page.getByRole("region", { name: "New request" }).waitFor();
       row("it comes while the map is open")[`${screen}: map`] = await presses(page, world);
+      if (screen === "desktop") {
+        // It never covers an open panel, whose newest lines stand at the bottom.
+        await page.getByRole("button", { name: /^Riffle, / }).click();
+        world.arrive(requestOf("command", "newer"));
+        const boxOf = async (name: string) => (await page.locator(name).first().boundingBox())!;
+        await page.locator(".overlay").first().waitFor();
+        await page.waitForTimeout(700);
+        const [notice, panel] = [await boxOf(".ask-toasts"), await boxOf(".overlay")];
+        assert.ok(notice.x + notice.width <= panel.x, "The request stands beside the open panel");
+        if (args.out) await page.screenshot({ path: resolve(args.out, "arrived-beside-panel.png") });
+        return;
+      }
       // What became of it stays for a moment, and then the map is free again.
       await page.getByRole("region", { name: "New request" }).waitFor({ state: "detached", timeout: 9_000 });
     },
