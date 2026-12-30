@@ -107,6 +107,7 @@ export const inputs: Record<string, object> = {
   "release.cancel": { requestId: ID },
   "release.missing": { cardId: "c1", revision },
   "deploy.preview_remove": { cardId: "c1", pr: 1 },
+  "deploy.ask_again": { request: "none" },
   "deploy.preview_ensure": { cardId: "c1", pr: 1, hostname: "pr-1.example.com" },
   "deploy.ensure_card": { key: "app", cardId: "new", driver: "cf-worker", hostnames: [], envSummary: [] },
   "backup.restore": { cardId: "c1", runId: "b1", paths: ["data"] },

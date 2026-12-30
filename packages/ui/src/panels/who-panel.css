@@ -599,3 +599,18 @@
   text-transform: none;
   letter-spacing: 0;
 }
+.who-no {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.who-no p {
+  flex: 1 1 14rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.who-section > [role="status"] {
+  margin: 0;
+}

@@ -1,3 +1,4 @@
+import { noesFor } from "./noes.ts";
 import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
@@ -446,7 +447,9 @@ export function readStateSummary(
     () => graph.cards.values(),
     source.repos?.() ?? { previewTrust: "same-repo", entries: [] },
   );
+  const noes = noesFor(source.sql, graph, viewer, visible.members, now);
   return {
+    ...(noes.length > 0 ? { noes } : {}),
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,

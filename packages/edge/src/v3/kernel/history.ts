@@ -417,7 +417,7 @@ export function goneNames(
  * One stored row that does not decode (an old shape), or a request that does not read, logs and reads as `fallback`, so
  * it never breaks the whole feed. The change detail still throws on it, where one row is all that the reader asked for.
  */
-function safely<T>(read: () => T, fallback: T, what: string): T {
+export function safely<T>(read: () => T, fallback: T, what: string): T {
   try {
     return read();
   } catch (failure) {

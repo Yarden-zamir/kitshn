@@ -3,6 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { keepsSettings } from "./repo-settings.ts";
+import { endNo, keepNo, noHolds } from "./noes.ts";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
@@ -462,7 +463,6 @@ import {
   newAppRefusal,
   newAppVerdict,
   newerRun,
-  NO_HOLDS,
   openRequests,
   replaceApprovals,
   type FirstDeploy,
@@ -5910,6 +5910,13 @@ async function answer(
       if (store.decideAsk(sql, askId, "denied") === null) throw closed(store.getAsk(sql, askId)!);
       closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+      const { app, newApp } = decodeSpec(ask.spec);
+      if (app && newApp?.owner)
+        keepNo(
+          sql,
+          { key: app, asked: newApp.asked },
+          { caller: ask.caller, request: askId, by: caller.memberId, at: now },
+        );
       keepRepoLine(sql, graph, ask);
       plugins.command?.confirm({});
     });
@@ -6153,6 +6160,7 @@ async function answer(
   let presses = false;
   const { recorded, data, made } = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null) throw closed(store.getAsk(sql, askId)!);
+    if (spec.app) endNo(sql, spec.app);
     if (run !== undefined || spec.client) markUsed(sql, askId, now);
     const writer = new Writer(sql);
     const existing = new Set<string>();
@@ -6375,7 +6383,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
       });
     case "denied":
       if (spec.newApp?.owner && spec.answer !== null)
-        return step(`${NO_HOLDS[0]!.toUpperCase()}${NO_HOLDS.slice(1)}`, { kind: "stop", reason: "denied" });
+        return step(`T${noHolds({ request: ask.id }).slice(1)}`, { kind: "stop", reason: "denied" });
       return spec.answer === null
         ? step("The caller cancelled this Ask.", { kind: "stop", reason: "cancelled" })
         : step("Denied. Do not retry the same call. Ask the approver what to change.", {

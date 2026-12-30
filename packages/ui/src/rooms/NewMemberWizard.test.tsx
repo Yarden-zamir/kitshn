@@ -53,6 +53,7 @@ function setup(
       expiresAt: Date.now() + 60_000,
     })),
     revoke: vi.fn(),
+    askAgain: vi.fn(),
   };
   const onClose = vi.fn();
   const onCreated = vi.fn();

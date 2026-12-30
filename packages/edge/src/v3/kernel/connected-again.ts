@@ -16,7 +16,7 @@ import { buttonsSay, forGood, onceSays, pushersSay, runsSay, severalSay } from "
 import { appWires, lostComputer } from "./app-rights.ts";
 import { repoRunOf } from "./asks.ts";
 import { appOf, ownerSaidNo } from "./first-deploy.ts";
-import { loadGraph } from "./graph.ts";
+import { cardTitle, loadGraph } from "./graph.ts";
 import { clientOf } from "./machine-client.ts";
 import { AskPendingSignal, OpFailure, type Caller, type PluginRun } from "./op.ts";
 import { computerOf } from "./same-computer.ts";
@@ -54,10 +54,9 @@ export async function askForComputer(
   const asked = await askBinding(askKey, "service.publish again", { app, computer });
   const key = run && appOf(run.repoId, `${app} on ${place}`);
   if (run && key) {
-    const held = ownerSaidNo(sql, memberId, {
+    const held = ownerSaidNo(sql, {
       key,
       run,
-      dispatched: caller.oidcEvent === "workflow_dispatch",
       asked,
       creates: app,
       text: app,
@@ -78,7 +77,15 @@ export async function askForComputer(
     after: { undo: "call", access: "forever" },
     ...(run ? { restartsRun: true as const } : {}),
     ...(readers === null ? { asksOwner: true as const } : {}),
-    ...(run && key ? { asked: { key, asked, runId: run.runId, attempt: run.attempt ?? 1 } } : {}),
+    ...(run && key
+      ? {
+          asked: {
+            key,
+            asked,
+            what: `Let ${cardTitle(card)} run on ${cardTitle(graph.cards.get(place)!)} again.`,
+          },
+        }
+      : {}),
     inputs: (names) => {
       const who = names.member(memberId);
       return [
@@ -99,8 +106,6 @@ export async function askForComputer(
   });
   if (!gated) return;
   if (gated.kind === "ask") {
-    const { result } = gated.outcome;
-    if (run && "askId" in result) combined.askedAgain(result.askId, run.attempt ?? 1);
     throw new AskPendingSignal(gated.outcome);
   }
   storage.transactionSync(() => {
