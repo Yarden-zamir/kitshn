@@ -439,8 +439,9 @@ declare global {
     glob<T>(pattern: string, options: object): Record<string, T>;
   }
 }
+// Vite refuses the plain name of a file without an ending here, so this is a pattern.
 const [installer] = Object.values(
-  import.meta.glob<string>("../public/install", { query: "?raw", import: "default", eager: true }),
+  import.meta.glob<string>("../public/instal[l]", { query: "?raw", import: "default", eager: true }),
 );
 /** Every form that kitshn ever wrote, as files. */
 const stored = import.meta.glob<string>("./copies/*.txt", { query: "?raw", import: "default", eager: true });
