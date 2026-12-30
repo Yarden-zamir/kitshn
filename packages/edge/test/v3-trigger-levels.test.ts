@@ -238,8 +238,15 @@ describe.each([
     return { graph: is[0] !== was[0], policy: is[1] !== was[1], pages: getMeta(sql, "pages_dirty") !== null };
   };
   const KEYS = [
-    ...["pause_mode", "signed_out_at", "machine-path-audiences", "publishing_zones"],
-    ...["identity-projection-drain", "identity-switch", "v3_additions", "site-hook-client:a", "something_else"],
+    "pause_mode",
+    "signed_out_at",
+    "machine-path-audiences",
+    "publishing_zones",
+    "identity-projection-drain",
+    "identity-switch",
+    "v3_additions",
+    "site-hook-client:a",
+    "something_else",
   ];
   const META = KEYS.flatMap((key) => [
     `DELETE FROM meta WHERE key='${key}'`,
@@ -301,6 +308,6 @@ it("the first steps of an update make the triggers of meta, before any step that
   const first = ADDITIONS.findIndex(
     (each) => typeof each !== "string" || !/^(DROP|CREATE) TRIGGER/.test(each),
   );
-  const steps = ADDITIONS.slice(0, first).join("\n");
+  const steps = JSON.stringify(ADDITIONS.slice(0, first));
   for (const action of ACTIONS) expect(steps).toContain(`CREATE TRIGGER policy_meta_${action}`);
 });

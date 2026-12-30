@@ -4,7 +4,6 @@ import { defineConfig } from "vitest/config";
 // Default to the production Worker so renaming a test cannot silently drop it from the suite.
 // Only the tests that need a stand-in Worker opt out.
 const dbTests = [
-  "test/v3-db-repro.test.ts",
   "test/v3-trigger-levels.test.ts",
   "test/v3-db.test.ts",
   "test/v3-copy.test.ts",
