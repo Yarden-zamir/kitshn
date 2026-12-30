@@ -4253,15 +4253,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (graph, viewer, placeId, now) =>
         this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
-      refusal: async (caller, call, approved) =>
-        refusalOf(
-          this.ctx.storage,
-          caller,
-          call,
-          approved,
-          Date.now(),
-          await this.mapLimits(this.registry()),
-        ),
+      refusal: (caller, call, approved) => this.refusal(caller, call, approved),
       map: (viewer, now) =>
         identitySwitchedOn(this.ctx.storage.sql)
           ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
@@ -7527,13 +7519,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, reads, caller, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
-        checkSiteFiles: this.checkSiteFiles,
         sql,
         graph: reads,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
-        capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
+        refusal: (call) => this.refusal({ memberId, passkey: false }, call, true),
         requests: () =>
           pages?.requests?.shown?.(memberId, readingSession(request, pages.sessions, memberId)) ?? null,
       });
@@ -8173,6 +8164,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await this.scheduleAlarm(null);
     }
     return outcome;
+  }
+
+  private async refusal(...[caller, call, approved]: Parameters<IntrospectSource["refusal"]>) {
+    const limits = await this.mapLimits(this.registry());
+    return refusalOf(this.ctx.storage, caller, call, approved, Date.now(), limits);
   }
 
   /** For a change of the map, and for the look at what would refuse it (`refusalOf`). */
