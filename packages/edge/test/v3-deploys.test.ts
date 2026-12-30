@@ -553,7 +553,6 @@ describe("the proxies of a Compose app (syncProxyLinks)", () => {
 
 // The refusal of a repo's first deploy to a card that the recipe names: kitshn asks nobody (`deploys/new-app`). It says
 // why the card would land in a default Room, and what helps, without echoing recipe values or hidden Room names.
-const ZONE = "zone-example_com";
 const HIDDEN_ROOM = "Secret Launches";
 /** ana owns kitshn, the zone example.com has its card, and the repo acme/shop holds nothing yet. */
 async function seedFirstDeploy(withDeployRoom: boolean) {
