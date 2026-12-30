@@ -107,6 +107,7 @@ import { cardTitle, combinedRequirements, nameOf, reviewGraph, reviewMember } fr
 import { PluginError } from "../plugins/contract.ts";
 import { endRestart, runView, type Restart } from "./run-restarts.ts";
 import { bindsOf, boundCard } from "./ask-binds.ts";
+import { computerBehind } from "./machine-client.ts";
 import {
   fittingPlaces,
   knownRepo,
@@ -1495,7 +1496,13 @@ export function reviewKey(
   const members = subjects.map((id) => [
     id,
     graph.members.get(id as MemberId)?.kind,
-    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => reviewMember(graph.members.get(leaf))),
+    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => {
+      const member = graph.members.get(leaf);
+      // The Member of a machine stays when the machine goes, and when somebody connects another computer as it.
+      return member?.kind === "leaf" && member.verifier === "place"
+        ? [reviewMember(member), computerBehind(graph, member)]
+        : reviewMember(member);
+    }),
   ]);
   const newRoom = answer?.room && "create" in answer.room ? answer.room.create : null;
   const conflict =
