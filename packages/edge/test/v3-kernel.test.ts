@@ -1001,7 +1001,7 @@ describe("Asks", () => {
     const input = { changeId: moved.body.data?.changeId };
     const asked = await page(object, "change.undo", input);
     expect(asked.says("change")).toContain("Move site.txt → lab");
-    expect(asked.says("public")).toEqual(["Everyone gains view via Everyone on lab"]);
+    expect(asked.says("public")).toEqual(["Everyone can now see site.txt"]);
     expect(asked.access).toBe("forever");
     const again = await page(object, "change.undo", input);
     expect([again.askId, again.access, again.says("public")]).toEqual([
@@ -1031,7 +1031,7 @@ describe("Asks", () => {
     expect(back.says("change")).toEqual(
       expect.arrayContaining(["Bring back site.txt.", "ci can use site.txt, with no end."]),
     );
-    expect(back.says("public")).toEqual(["Everyone inherits view via Everyone on lab"]);
+    expect(back.says("public")).toEqual(["Everyone can see site.txt"]);
     expect(await inDb(object, (sql) => getCard(sql, "site"))).toBeNull();
   });
   it("says in the words of the change itself what Undo sets back", async () => {
@@ -1088,7 +1088,7 @@ describe("Asks", () => {
       expect.arrayContaining([
         "Move app.txt → Herbs",
         "ci can view Herbs, with approval from ana, with no end.",
-        "ci loses control via ci on team on app.txt",
+        "ci can no longer control app.txt",
       ]),
     );
   });
@@ -1126,6 +1126,48 @@ describe("Asks", () => {
       askId: undefined,
       error: expect.stringContaining("holds cards"),
     });
+  });
+  it("says before a deletion what keeps the card, in the words of the deletion, and changes nothing", async () => {
+    const { object } = await prepareMove();
+    const input = { cardId: "app" };
+    const check = async (who: Who) =>
+      (await op(object, who, "state.readiness", { _passive: true, call: { op: "card.delete", input } })).body
+        .data;
+    const counts = () =>
+      inDb(object, (sql) =>
+        ["asks", "cards", "changes", "jobs"].map(
+          (name) => sql.exec(`SELECT COUNT(*) AS n FROM ${name}`).one().n,
+        ),
+      );
+    const before = await counts();
+    expect(await check("ana")).toMatchObject({ decision: "ready" });
+    expect(await check("agent")).toMatchObject({ decision: "approval" });
+    const same = async (who: Who) => {
+      const now = await check(who);
+      expect(now).toMatchObject({ decision: "refused", reason: "card-stays" });
+      expect((await op(object, who, "card.delete", input)).body.error?.message).toBe(now!["message"]);
+      return String(now!["message"]);
+    };
+    // Somebody who may not delete it learns nothing about it.
+    const nothing = await check("bob");
+    await inDb(object, (sql) =>
+      sql.exec(
+        "INSERT INTO \"values\" (card_id, key, value, encrypted, set_at) VALUES ('app', 'KEY', 'x', 0, 1)",
+      ),
+    );
+    expect(await same("ana")).toContain("holds values");
+    // Nobody is asked about a card that has to stay.
+    expect(await same("agent")).toContain("holds values");
+    expect(await check("bob")).toEqual({ ...nothing, checkedAt: expect.any(Number) });
+    await inDb(object, (sql) => {
+      putRoom(sql, { id: "den", parentRoomId: null, name: "Den" });
+      const links = [{ relation: "uses" as const, toCardId: "app", config: {} }];
+      putCard(sql, fixture("payroll", { roomId: "den", links }));
+    });
+    expect(await same("ana")).toContain("payroll (uses)");
+    expect(await same("agent")).toMatch(/^A Card that you do not see still uses app\./);
+    const after = await counts();
+    expect([after[0], after[2], after[3]]).toEqual([before[0], before[2], before[3]]);
   });
   it("names nothing in a reason that the caller may not see", async () => {
     const { object } = await prepareMove();
@@ -1290,7 +1332,7 @@ describe("Asks", () => {
   it("reviews move access on the server and renews consent after audience changes", async () => {
     const { object, input, askId } = await prepareMove();
     const effects = async (who: Who) => (await op(object, who, "ask.read", { askId })).body.data?.effects;
-    expect(await effects("ana")).toContain("bob gains control with passkey via bob on lab");
+    expect(await effects("ana")).toContain("bob can now control app.txt (with passkey)");
     expect(await effects("agent")).toEqual([]);
     await inDb(object, (sql) =>
       putWire(sql, wire("public", { targetId: "lab", who: "everyone", level: "view" })),

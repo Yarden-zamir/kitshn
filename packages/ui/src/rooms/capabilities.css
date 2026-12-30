@@ -173,3 +173,20 @@
   color: var(--muted);
   border-color: var(--hairline);
 }
+.build-cache-size {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 6px;
+}
+.build-cache-size .field-wrap {
+  grid-template-columns: 6rem auto;
+  align-items: center;
+}
+.build-cache-size .label {
+  order: 1;
+}
+.build-cache-size .field-error {
+  order: 2;
+  grid-column: 1 / -1;
+}

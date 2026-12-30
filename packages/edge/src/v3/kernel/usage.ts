@@ -106,6 +106,7 @@ export const normalHost = (host: string | null | undefined): string | null => {
 };
 
 const ROUTE_OPS: readonly (readonly [string, string])[] = [
+  ["/op/passkey/layout", "layout"],
   ["/op/", "op"],
   ["/public/op/", "op"],
   ["/mcp", "mcp"],

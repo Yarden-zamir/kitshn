@@ -2314,7 +2314,7 @@ export type AdapterOperations = {
         readonly inFront?: boolean;
         readonly result: "opened" | "waits" | "refused";
         readonly why?: string;
-        readonly person: string;
+        readonly person?: string;
       }>;
     };
   };
@@ -4306,6 +4306,7 @@ export type AdapterOperations = {
             readonly input: { readonly wireId: string };
             readonly impactId?: string;
           }
+        | { readonly op: "card.delete"; readonly input: { readonly cardId: string } }
         | { readonly op: "exec.run"; readonly input: { readonly cardId: string } }
         | { readonly op: "exec.forward"; readonly input: { readonly cardId: string; readonly port?: number } }
         | {
@@ -4341,6 +4342,8 @@ export type AdapterOperations = {
         | "caller-proof"
         | "approval"
         | "direct"
+        | "deletable"
+        | "card-stays"
         | "storage"
         | "machine"
         | "port"
@@ -4361,6 +4364,7 @@ export type AdapterOperations = {
         | "confirmed";
       readonly message: string;
       readonly action:
+        | "review-card"
         | "review-wire"
         | "review-access"
         | "choose-port"

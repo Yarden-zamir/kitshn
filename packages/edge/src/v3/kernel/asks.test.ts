@@ -104,14 +104,14 @@ describe("the kind of each effect line", () => {
     const after = mapOf([card("first", "work"), card("second", "work")], open);
     const { headline, lines, gained } = proposedEffects(graphOf(open), spec, NOW, undefined, after);
     expect(headline).toBe("Move second → work");
-    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone gains view/)]);
+    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone can now see/)]);
     expect(accessOf(gained)).toBe("forever");
   });
   it("says that a new card in an open Room opens", () => {
     const spec = specOf("card.create", [need(onRoom("work"), "card.create")]);
     const after = mapOf([card("first", "work"), card("second", "private"), card("third", "work")], open);
     const { lines } = proposedEffects(graphOf(open), spec, NOW, undefined, after);
-    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone inherits view/)]);
+    expect(kinds(lines, "public")).toEqual([expect.stringMatching(/^everyone can see/)]);
   });
   it("names no new access when a card moves between Rooms with the same access", () => {
     const both = [wire("a", onRoom("work"), "bob"), wire("b", onRoom("home"), "bob")];
@@ -119,7 +119,7 @@ describe("the kind of each effect line", () => {
     const spec = specOf("card.move", [need(onCard("first"), "card.move"), need(onRoom("home"), "card.move")]);
     const after = mapOf([card("first", "home")], ...both);
     const { lines, gained } = proposedEffects(graph, spec, NOW, undefined, after);
-    expect(lines.map(({ text }) => text)).toContain("bob gains view via bob on home");
+    expect(lines.map(({ text }) => text)).toEqual(["Move first → home"]);
     expect(gained).toEqual([]);
     expect(accessOf(gained)).toBe("none");
     expect(kinds(lines, "public")).toEqual([]);

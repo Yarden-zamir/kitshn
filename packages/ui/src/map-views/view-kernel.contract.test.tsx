@@ -157,12 +157,17 @@ async function pageOf({ owner }: RealKernel, id: string) {
         onInspectMember={() => {}}
         onNewCard={() => {}}
         removedApps={new Set()}
+        onAppRemoved={() => {}}
+        apps={{} as never}
         onDrop={() => {}}
         layout={snapshot.layout}
         // As the App: what the frame places goes to the Screen that is open.
-        onLayout={(update, by) => {
+        onLayout={(update, by, heard) => {
           const next = update(snapshot.layout);
-          void source.saveTiles({ rooms: next.rooms }, snapshot.screen!.id, by);
+          void source.saveTiles({ rooms: next.rooms }, snapshot.screen!.id, by).then(
+            () => heard?.(true),
+            () => heard?.(false),
+          );
         }}
         page={{
           lens: CLEAN,

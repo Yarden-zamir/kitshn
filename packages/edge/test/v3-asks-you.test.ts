@@ -187,6 +187,21 @@ describe("a yes at the page and the approval of somebody else", () => {
     expect(roomOf(f)).toBe("shed");
   });
 
+  scenario("comes first and once too where another share of the view asks somebody", async (f) => {
+    f.shareAll([
+      { id: "kim", targetId: KITSHN_ROOM_ID, who: "kim", requirements: [] },
+      { id: MAP, targetId: "garden", who: MAP, ...page },
+      { id: "map-shed", targetId: "shed", who: MAP, requirements: [approval("kim")] },
+    ]);
+    const request = crypto.randomUUID();
+    const { question } = (await send(f, ...MOVE, { request })).error!;
+    const asked = await send(f, ...MOVE, { request, yes: question!.change });
+    expect(asked, JSON.stringify(asked)).toMatchObject({ askId: expect.any(String) });
+    expect(await send(f, ...MOVE, { request })).toMatchObject({ askId: asked.askId });
+    await f.approve("kim", asked.askId);
+    expect(await send(f, ...MOVE, { request })).toMatchObject({ ok: true });
+  });
+
   scenario("ends with the share of the view, before the approval and after it", async (f) => {
     asks(f);
     kim(f);
@@ -221,9 +236,9 @@ describe("do not ask again", () => {
     asks(f);
     const ways = await quietOf(f, "owner", ["card.set_data", { cardId: "site", notes: "x" }]);
     expect(ways.map(({ says }) => says)).toEqual([
-      ['"View: Map" may edit site, without asking.'],
-      ['"View: Map" may edit each card in Garden, without asking.'],
-      ['"View: Map" may do anything with all of kitshn that the person who uses it may do, without asking.'],
+      ["edit site"],
+      ["edit each card in Garden"],
+      ["do anything with all of kitshn that you may do"],
     ]);
     const [smallest] = ways;
     for (const wire of smallest!.wires)
@@ -256,7 +271,7 @@ describe("do not ask again", () => {
     // jo controls Garden, and may share only that.
     const rename = ["room.rename", { roomId: "folder", name: "New" }] as const;
     expect((await quietOf(f, "jo", rename)).map(({ says }) => says)).toEqual([
-      ['"View: Map" may rename Folder, and each Folder in it, without asking.'],
+      ["rename Folder, and each Folder in it"],
     ]);
     f.shareAll([{ id: "k", targetId: "garden", who: "kim", requirements: [], ops: ["room.rename"] }]);
     expect(await quietOf(f, "kim", rename)).toEqual([]);
@@ -306,6 +321,64 @@ describe("writing a share that asks at the page", () => {
       asks: AT_PAGE,
     });
   });
+});
+
+scenario("asks before a change and before a secret, and never before the view only looks", async (f) => {
+  asks(f);
+  for (const [op, input] of [
+    ["jobs.list", { cardId: "app" }],
+    ["domains.list", {}],
+    ["plugins.list", {}],
+  ] as const) {
+    const { error } = await send(f, op, input);
+    expect(error?.question, JSON.stringify([op, error])).toBeUndefined();
+    expect(error?.message ?? "", op).not.toContain("yes");
+  }
+  const key = { cardId: "api", key: "TOKEN" };
+  const plain = { cardId: "api", key: "REGION" };
+  expect(await f.op("owner", "secrets.set", { ...key, value: "hush", preview: false })).toMatchObject({
+    ok: true,
+  });
+  expect(await f.op("owner", "values.set", { ...plain, value: "eu", preview: false })).toMatchObject({
+    ok: true,
+  });
+  expect(await send(f, "values.read", plain)).toMatchObject({ ok: true, data: { value: "eu" } });
+  expect((await send(f, "secrets.read", key)).error).toMatchObject({ code: "confirm" });
+  // The share of a person is no different, and a program without a page still gets nothing from it.
+  f.sql.exec("DELETE FROM wires WHERE who='kim'");
+  f.shareAll([{ id: "k", targetId: "garden", who: "kim", ...page }]);
+  const read = { cardId: "app" };
+  expect((await send(f, "jobs.list", read, { who: "kim", view: null })).error?.question).toBeUndefined();
+  expect(await f.op("kim", "jobs.list", read)).toMatchObject({ ok: false });
+});
+
+scenario("places tiles with the passkey, where the share of the view needs one", async (f) => {
+  f.shareAll([{ id: MAP, targetId: KITSHN_ROOM_ID, who: MAP, requirements: [] }]);
+  f.sql.exec("UPDATE wires SET needs_passkey=1 WHERE id=?", MAP);
+  f.changed();
+  const screen = f.sql
+    .exec<{ id: string }>("SELECT card_id AS id FROM card_capabilities WHERE capability='screen'")
+    .one().id;
+  const body = { screen, tiles: { rooms: { garden: { x: 7, y: 8, cols: 4 } } } };
+  const place = (path: string, passkey: boolean) =>
+    f.onPage("owner", MAP, path, body, { method: "PUT", passkey });
+  expect(await place("/api/layout", false)).toMatchObject({ status: 403, error: { code: "passkey" } });
+  expect(await place("/op/layout", true)).toMatchObject({ status: 200, ok: true });
+  // Not even with the name of the way: only a login of the passkey application counts.
+  expect((await place("/op/passkey/layout", false)).ok).not.toBe(true);
+});
+
+scenario("says what somebody loses in plain words, and nothing where they keep it", async (f) => {
+  asks(f);
+  f.shareAll([
+    { id: "kim-garden", targetId: "garden", who: "kim", level: "view", requirements: [] },
+    { id: "bot-shed", targetId: "shed", who: "bot", requirements: [approval("owner"), approval("jo")] },
+  ]);
+  const { question } = (await send(f, ...MOVE)).error!;
+  const lines = question!.decision.lines.map(({ text }) => text);
+  expect(lines).toContain("kim can no longer see site");
+  expect(lines).toContain("jo can no longer control site");
+  expect(lines.join()).not.toMatch(/bot|loses| via /);
 });
 
 scenario("asks first where somebody also verifies in place, and once for both", async (f) => {
@@ -445,7 +518,7 @@ describe("a view that asks its person, on their own page", () => {
     const { question } = first.error!;
     expect(question).toMatchObject({ op: "screen.arrange", text: expect.stringContaining("Places 1 tile") });
     expect(JSON.stringify(question!.decision)).toContain("Garden");
-    expect(question!.quiet[0]!.says[0]).toMatch(/may place the tiles of .*, without asking\.$/);
+    expect(question!.quiet[0]!.says[0]).toMatch(/^place the tiles of /);
     expect((await place(f, other!, question!.change, request)).status).toBe(409);
     expect((await place(f, mine!, question!.change, request)).status).toBe(200);
   });

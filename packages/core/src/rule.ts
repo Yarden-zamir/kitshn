@@ -167,8 +167,9 @@ export function portRequires(
 export const cardPort = (card: Card | undefined) => portOf(card && capabilityConfig(card, "workload"));
 
 /**
- * What everybody may do on their own page: select, open and search there. It gives nobody access to anything, so no Wire on
- * the Screen says it. The Wires of a view still say whether it may.
+ * What a person does by hand on the page before them: select, open and search. That never reaches kitshn. Where a view does
+ * it for them, only the Wires of the view say whether it may, because its person acts on the page itself. Whoever calls it
+ * from outside needs a Wire on the Screen, a person too.
  */
 const ON_OWN_PAGE: ReadonlySet<string | null> = new Set([
   "screen.read",
@@ -510,6 +511,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "place.set_ingress":
     case "place.set_mesh":
     case "place.set_local_network":
+    case "place.set_build_cache":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":
     case "room.delete":
@@ -564,4 +566,21 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       // The place card lands in roomId; with none it lands in Private, whose only Wires are those of the top Room.
       return [call.input.roomId === undefined ? admin() : room(call.input.roomId)];
   }
+}
+
+/** What moves, and the Room that it goes to. */
+export interface MoveTargets {
+  readonly what: Target;
+  readonly toRoomId: RoomId;
+}
+/**
+ * The move that a request asks for, read from what the call needs (`requirementsOf`) and never from the words of the
+ * request, which are for people. null: it moves nothing.
+ */
+export function movedBy(op: string, requirements: readonly Target[]): MoveTargets | null {
+  const [what, to] = requirements;
+  if (what === undefined || (op !== "card.move" && op !== "room.move")) return null;
+  // A move into Private needs only the card.
+  if (to === undefined) return op === "card.move" ? { what, toRoomId: PRIVATE_ROOM_ID } : null;
+  return to.targetKind === "room" ? { what, toRoomId: to.targetId as RoomId } : null;
 }

@@ -40,6 +40,9 @@ export const afterOf = <I>(after: After<I>, input: I): Aftermath =>
   typeof after === "function" ? after(input) : after;
 
 export const READS = { undo: "nothing", access: "none" } as const satisfies Aftermath;
+/** The call only looks, and nothing of it stays. Reading a secret is no such call: whoever read it keeps it. */
+export const leavesNothing = ({ undo, access }: Aftermath): boolean =>
+  undo === READS.undo && access === READS.access;
 export const BY_HISTORY = { undo: "history", access: "none" } as const satisfies Aftermath;
 export const BY_CALL = { undo: "call", access: "none" } as const satisfies Aftermath;
 /** An op of an outside plugin, which no code of kitshn vouches for. */

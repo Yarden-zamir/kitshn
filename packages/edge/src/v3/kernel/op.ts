@@ -244,6 +244,7 @@ import {
   UNSTATED,
   workloadDriver,
   afterOf,
+  leavesNothing,
   buildGraph,
   line,
   isPlaceCard,
@@ -271,6 +272,7 @@ import {
   AT_PAGE,
   type CallRequest,
   type PageQuestion,
+  withPlaceSetting,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -1104,7 +1106,7 @@ async function runUnshown(
       if (caller.plugin || caller.siteButton || !plugins.registry.ops.get(name)?.op.passive)
         throw new OpFailure("refused", "This call does not support passive discovery.");
       const call = plugins.registry.prepare(name, rawInput);
-      checkUngated(loadGraph(storage.sql), caller, name, call.requirements, now);
+      checkUngated(loadGraph(storage.sql), caller, name, call.requirements, now, "only looks");
       const { memberId, preview, passkey } = caller;
       const output = await plugins.registry.run(call, {
         caller: {
@@ -2969,7 +2971,9 @@ export function severalOf(
   if (isLook(op) && caller.oidcRunId === undefined) {
     if (notInPerson(caller)) return null;
     return (call: SeveralCall, rule: Rule): Gated | null => {
-      const id = rule.verdict === "run" ? null : combined?.()?.look(caller, call.requirements);
+      // An open look says that the person may read. It says nothing about a view whose share asks somebody.
+      const id =
+        rule.verdict === "run" || call.forView ? null : combined?.()?.look(caller, call.requirements);
       return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
     };
   }
@@ -3188,6 +3192,13 @@ const passkeyRuns = (
     now,
     requestedGrant(call),
   ).verdict === "run";
+
+/**
+ * The call of a request that the share of a view asks for. Its person needs nobody, so the yes is for this view alone, and
+ * another view asks whom its own share names.
+ */
+const hashForView = (call: { readonly hash: string }, { view }: Pick<Caller, "view">): string =>
+  fingerprint(call.hash, ["view", view!]);
 
 /**
  * Who calls, for a look at the view. Where their own shares want a passkey that their page can still ask for, their own rule
@@ -3442,7 +3453,9 @@ function decideCall(
     sayYes();
   }
   if (atPage(graph, caller, call.requirements, viewAsks, now)) {
-    confirmAtPage(storage, graph, caller, call, now, several);
+    // A question comes before a change. A call that only looks needs none, and its contract says so.
+    if (leavesNothing(call.after)) sayYes();
+    else confirmAtPage(storage, graph, caller, call, now, several);
     viewAsks = checkCaller(graph, caller, viewNeeds, now);
   }
   const page = saidYesNow() ? { ...SAID_YES, person: caller.memberId, passkey: caller.passkey } : undefined;
@@ -3507,7 +3520,7 @@ function decideCall(
             ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
             ...(personAsks || owner ? { asksOwner: true as const } : {}),
             ...(nearest ? { nearest } : {}),
-            ...(forView ? { asksOwner: true as const, forView } : {}),
+            ...(forView ? { asksOwner: true as const, forView, hash: hashForView(call, caller) } : {}),
             ...(owner ? { owner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
@@ -3666,11 +3679,17 @@ function confirmAtPage(
   // It cannot work, or it would give more than the view holds, so nobody reads a question about it.
   call.beforeAsk?.(false);
   const finished = asIfSaid(() => call.tryOut?.() ?? call.makes?.map() ?? undefined);
-  if (finished) {
-    const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
-    viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
-  }
-  const plain = { ...call, personPasskey: false };
+  const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
+  if (finished) viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
+  // After the yes, another share of the view can still ask somebody. Then their request is the one to look for.
+  const then = asIfSaid(() => checkCaller(graph, caller, needs, now));
+  const plain = {
+    ...call,
+    personPasskey: false,
+    ...(then && pickApprover(then.pending) !== null
+      ? { asksOwner: true as const, hash: hashForView(call, caller) }
+      : {}),
+  };
   let spec: (AskSpec & Classified) | undefined;
   let open: string | null = null;
   const asks = { verdict: "ask", pending: [] } as const;
@@ -3988,11 +4007,8 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
-  // A script of the Site can press its button too, so that needs the shares of whoever presses and of who set it up.
-  if (op.ownPage && !caller.siteButton && isPerson(loadGraph(storage.sql), caller.memberId)) {
-    if (caller.view) throw refused({ reason: "view-asks-its-page", op: name });
-    call = { ...call, requirements: [] };
-  }
+  // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
+  if (op.reachesPage && caller.view) throw refused({ reason: "view-asks-its-page", op: name });
   /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
   const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
@@ -4401,7 +4417,9 @@ async function runPrepared(
   if (caller.view && (unchecked || started || covered)) {
     // The people who approved the start of this deploy through the same view said yes to all of it.
     const by = started?.approval && ofRequest(started.approval)?.view;
-    checkUngated(graph, caller, name, call.requirements, now, by === caller.view);
+    const looks = call.op.read !== undefined && leavesNothing(after);
+    const nobody = by === caller.view ? "approved" : looks ? "only looks" : undefined;
+    checkUngated(graph, caller, name, call.requirements, now, nobody);
   }
   let asksAtPage = false;
   const gated =
@@ -7205,6 +7223,29 @@ function undoRequirements(
   ];
 }
 
+/** Refuses to delete a card that something still needs. `state.readiness` asks the same before anything happens. */
+export function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
+  if ([...graph.cards.values()].some((each) => each.placeId === cardId))
+    throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
+  if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
+  checkKeepsSettings(graph, caller, cardId, now);
+  const linked = store.linksTo(sql, cardId);
+  if (linked.length > 0) {
+    const seen = linked.filter((link) =>
+      seesTarget(graph, caller, cardTarget(link.fromCardId as CardId), now),
+    );
+    const hidden = seen.length < linked.length;
+    throw invalid(
+      seen.length === 0
+        ? `A Card that you do not see still uses ${cardId}. Ask an owner to remove that link first.`
+        : `Card ${cardId} is linked from ${seen.map((link) => `${link.fromCardId} (${link.relation})`).join(", ")}${hidden ? ", and from a Card that you do not see" : ""}. Remove those links first.`,
+    );
+  }
+  // Values leave no Undo patch (a secret never enters History), so a delete never drops them silently.
+  if (store.valueKeys(sql, cardId).length > 0)
+    throw invalid(`Card ${cardId} holds values. Delete them first.`);
+}
+
 /** A card goes with the settings of its repository only by somebody who may change them (`github.link_repo`). */
 function checkKeepsSettings(graph: Graph, caller: MemberId, cardId: CardId, now: number) {
   if (keepsSettings(graph.cards.values(), cardId) && !holdsTopRoom(graph, caller, "github.link_repo", now))
@@ -7864,25 +7905,7 @@ function execute(
     case "card.delete": {
       const { cardId } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
-      if ([...graph.cards.values()].some((each) => each.placeId === cardId))
-        throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
-      if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
-      checkKeepsSettings(graph, caller, cardId, now);
-      const linked = store.linksTo(sql, cardId);
-      if (linked.length > 0) {
-        const seen = linked.filter((link) =>
-          seesTarget(graph, caller, cardTarget(link.fromCardId as CardId), now),
-        );
-        const hidden = seen.length < linked.length;
-        throw invalid(
-          seen.length === 0
-            ? `A Card that you do not see still uses ${cardId}. Ask an owner to remove that link first.`
-            : `Card ${cardId} is linked from ${seen.map((link) => `${link.fromCardId} (${link.relation})`).join(", ")}${hidden ? ", and from a Card that you do not see" : ""}. Remove those links first.`,
-        );
-      }
-      // Values leave no Undo patch (a secret never enters History), so a delete never drops them silently.
-      if (store.valueKeys(sql, cardId).length > 0)
-        throw invalid(`Card ${cardId} holds values. Delete them first.`);
+      checkCardGoes(sql, graph, caller, cardId, now);
       writer.card(cardId, null);
       return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
     }
@@ -7969,15 +7992,18 @@ function execute(
       return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
     case "place.set_mesh":
-    case "place.set_local_network": {
+    case "place.set_local_network":
+    case "place.set_build_cache": {
       const { placeId, ...setting } = call.input;
       if (placeId === PLACE_EDGE_ID)
-        throw invalid("place-edge is the Cloudflare edge: it has no loopback mesh and no local network.");
+        throw invalid(
+          "place-edge is the Cloudflare edge: it has no loopback mesh, no local network and no build cache.",
+        );
       const card = found(store.getCard(sql, placeId), "card", placeId);
       const place = card.capabilities.place;
       if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
       writer.capability(placeId, "place", {
-        config: { ...place.config, ...setting },
+        config: withPlaceSetting(place.config, setting),
         grantedBy: place.grantedBy,
       });
       return { changeId: done(`${call.op} ${placeId} ${Object.values(setting)[0]}`) };

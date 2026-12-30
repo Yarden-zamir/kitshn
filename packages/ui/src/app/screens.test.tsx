@@ -118,7 +118,10 @@ describe("two Screens", () => {
     expect(document.querySelector(".shell")!.classList.contains("no-bars")).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Show the bars" }));
     expect(document.querySelector(".shell")!.classList.contains("no-bars")).toBe(false);
-    expect(window.location.search).toBe(`?screen=${kitchen}`);
+    // The display hides them again without the link.
+    await userEvent.click(screen.getByRole("button", { name: "Hide the bars" }));
+    expect(document.querySelector(".shell")!.classList.contains("no-bars")).toBe(true);
+    expect(window.location.search).toBe(`?screen=${kitchen}&bars=off`);
   });
 
   it("makes another one with the tiles of the open one, if somebody wants that", async () => {
@@ -132,8 +135,17 @@ describe("two Screens", () => {
     await userEvent.type(dialog.getByLabelText("Name"), "Wall");
     await userEvent.click(dialog.getByRole("button", { name: "Make it" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save.mock.calls[0]).toMatchObject([{ rooms: { games: { x: 700, y: 900 } } }, prefs().screen]);
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New Screen" })).toBeNull());
+    expect(save.mock.calls[0]).toMatchObject([{ rooms: { games: { x: 700, y: 900 } } }, expect.any(String)]);
+    const [[, wall]] = save.mock.calls as unknown as [[unknown, string]];
+    // It is for another device, so this one stays where it is, and the link comes at once.
+    const ready = within(await screen.findByRole("dialog", { name: "Wall is ready" }));
+    expect(prefs().screen ?? null).toBeNull();
+    await userEvent.click(ready.getByRole("button", { name: /^Copy the link that shows Wall/ }));
+    expect(await navigator.clipboard.readText()).toContain(`?screen=${wall}&bars=off`);
+    await userEvent.click(ready.getByRole("button", { name: "Done" }));
+    // With two of them, the first tab says which one this is.
+    const views = within(screen.getByRole("navigation", { name: "Views" }));
+    expect(views.getByRole("button", { name: "Map · Screen, choose a view" })).toBeTruthy();
   });
 
   it("changes its settings on its card, and hands over the start", async () => {
@@ -176,6 +188,24 @@ describe("two Screens", () => {
       ]),
     );
   });
+});
+
+it("shows no status on the panel of a Screen, and goes back to Health after a call from outside", async () => {
+  const { source, kitchen } = await two();
+  window.history.replaceState(null, "", "/#health");
+  render(<App demo source={source} />);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /^Health/ }).getAttribute("aria-current")).toBe("page"),
+  );
+  await screen.findByRole("region", { name: "Room Games", hidden: true });
+  const from = { id: "bot" as MemberId, name: "Helper" };
+  const call = { type: "screen.do", call: "c", screen: DEMO_SCREEN as CardId, from, asks: null };
+  act(() => hearScreen({ ...call, does: { open: { cardId: kitchen } } } as ScreenCall, () => {}));
+  const settings = await screen.findByRole("region", { name: "Screen" });
+  expect(settings.closest(".card-panel")!.textContent).not.toContain("Status unknown");
+  await userEvent.click(screen.getByRole("button", { name: "Back to Health" }));
+  expect(window.location.hash).toBe("#health");
+  expect(screen.queryByRole("region", { name: "Screen" })).toBeNull();
 });
 
 it("opens what an agent sends on this page alone, and names who did", async () => {

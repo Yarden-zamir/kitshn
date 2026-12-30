@@ -387,6 +387,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: [
       "kitshn ready exec.run kitchen",
       "kitshn ready wire.set menu sam --level use --until 2099-01-01T12:00Z",
+      "kitshn ready card.delete old-forum",
       "kitshn ready release.activate menu r1 --json",
     ],
     notes: [

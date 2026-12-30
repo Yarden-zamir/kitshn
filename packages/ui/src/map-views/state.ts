@@ -16,6 +16,7 @@ import {
   type ViewCard,
   type ViewIcon,
   type ViewMain,
+  type ViewMove,
   type ViewPending,
   type ViewRoom,
   type ViewState,
@@ -78,6 +79,10 @@ const KIND_OF_MARK: Readonly<Record<MarkTone, ViewPending["kind"]>> = {
   delete: "delete",
 };
 
+/** The words of a move that waits for somebody. */
+export const moveWords = ({ to, mine, ask }: Pick<ViewMove, "to" | "mine" | "ask">) =>
+  `Moves to ${to.name}${mine ? `, waits for ${ask.approver}` : `, ${ask.caller.name} asks you`}`;
+
 function pendingOf({ graph, actions, pending }: DrawnFacts): {
   readonly byTarget: ReadonlyMap<string, ViewPending>;
   readonly plan: ReturnType<typeof pendingActionPlan>;
@@ -97,28 +102,29 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
     });
   const put = (
     { subject, to }: MovePath,
-    more: Pick<ViewPending, "waits" | "askId" | "mayAnswer">,
-    tail: string,
+    more: Pick<ViewPending, "waits" | "askId" | "mayAnswer" | "label">,
   ) => {
     const key = targetKey(
       subject.kind === "card" ? cardTarget(subject.card.id) : roomTarget(subject.room.id),
     );
     // The first request wins when two move the same card.
     if (byTarget.get(key)?.toRoomId != null) return;
-    byTarget.set(key, { kind: "move", toRoomId: to.id, ...more, label: `Moves to ${to.name}${tail}` });
+    byTarget.set(key, { kind: "move", toRoomId: to.id, ...more });
   };
   for (const move of pending)
-    put(
-      move,
-      { waits: "approval", askId: move.ask.id, mayAnswer: !move.mine },
-      move.mine ? `, waits for ${move.ask.approver}` : `, ${move.ask.caller.name} asks you`,
-    );
+    put(move, {
+      waits: "approval",
+      askId: move.ask.id,
+      mayAnswer: !move.mine,
+      label: moveWords(move),
+    });
   for (const move of flightMoves(graph, actions))
-    put(
-      move,
-      { waits: move.flight.passkey ? "passkey" : "kitshn", askId: null, mayAnswer: false },
-      move.flight.passkey ? ", waits for your passkey" : "…",
-    );
+    put(move, {
+      waits: move.flight.passkey ? "passkey" : "kitshn",
+      askId: null,
+      mayAnswer: false,
+      label: `Moves to ${move.to.name}${move.flight.passkey ? ", waits for your passkey" : "…"}`,
+    });
   return { byTarget, plan };
 }
 
@@ -159,7 +165,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       mayAnswer: false,
     },
   });
-  const rooms: ViewRoom[] = orderedRooms(graph).map((room) => ({
+  const madeRooms: ViewRoom[] = orderedRooms(graph).map((room) => ({
     id: room.id,
     name: room.name,
     parentId: room.parentRoomId,
@@ -169,9 +175,15 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
     pending: byTarget.get(targetKey(roomTarget(room.id))) ?? null,
   }));
   for (const each of plan.arrivals)
-    if (each.kind === "folder") rooms.push(making(each.key, each.name, each.label, each.passkey, each.to.id));
+    if (each.kind === "folder")
+      madeRooms.push(making(each.key, each.name, each.label, each.passkey, each.to.id));
   for (const each of plan.rooms)
-    rooms.push(making(each.room.id, each.room.name, each.label, each.passkey, null));
+    madeRooms.push(making(each.room.id, each.room.name, each.label, each.passkey, null));
+
+  const rooms = [
+    ...madeRooms.filter((room) => !room.isPrivate),
+    ...madeRooms.filter((room) => room.isPrivate),
+  ];
 
   const mainOf = (card: Card, address: string | null): ViewMain | null => {
     const url = address === null ? null : addressUrl(address);

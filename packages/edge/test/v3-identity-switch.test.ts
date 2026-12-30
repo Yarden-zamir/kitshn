@@ -5,6 +5,7 @@ import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v
 import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
+import { testClock } from "./clock.ts";
 import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
@@ -142,9 +143,7 @@ type Answer =
 async function fixture(object: object, state: DurableObjectState, more: Partial<typeof settings> = {}) {
   Object.assign(object, { alarm: async () => {} });
   const live = stubCloudflare();
-  let offset = 0;
-  const clock = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  const clock = testClock();
   const machines = new Map<string, boolean | null>();
   vi.spyOn(ConnectBridge.prototype, "speaksIdentity").mockImplementation((id) => machines.get(id) ?? null);
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -257,7 +256,7 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
     shares: () => identitySnapshot(sql).wires.filter((wire) => "requirements" in wire),
     turnOn: async () => {
       expect(await op("identity.set", { enabled: true })).toMatchObject({ ok: true });
-      offset += DRAIN_MS;
+      clock.passes(DRAIN_MS);
       await map.alarm();
     },
     live,
@@ -267,11 +266,10 @@ async function fixture(object: object, state: DurableObjectState, more: Partial<
     storage: state.storage,
     op,
     status,
+    identity,
     view,
     fetchAs,
-    advance: (ms: number) => {
-      offset += ms;
-    },
+    advance: clock.passes,
     set: (enabled: boolean, extra: object = {}) => op("identity.set", { enabled, ...extra }),
     history: () => recentChanges(sql, 20).map((change) => change.summary),
   };
@@ -1171,10 +1169,26 @@ scenario("an approver reads what a change does to combined access, and approves 
       `garden through Crew: view ${terms}`,
     ],
     ["member.delete", { memberId: "crew" }, `garden through Crew: view ${terms}`],
-    ["card.move", { cardId: "shed", toRoomId: "yard" }, `bob loses view ${terms} via Crew on garden`],
-    ["room.move", { roomId: "yard", toParentRoomId: "garden" }, `bob gains view ${terms} via Crew on garden`],
-    ["card.delete", { cardId: "path" }, `bob loses view ${terms} via Crew on path`],
-    ["room.delete", { roomId: "pond" }, `bob loses view ${terms} via Crew on pond`],
+    [
+      "card.move",
+      { cardId: "shed", toRoomId: "yard" },
+      `bob can no longer see shed (${terms.replace(" with approval", ", with approval")}) through Crew`,
+    ],
+    [
+      "room.move",
+      { roomId: "yard", toParentRoomId: "garden" },
+      `bob can now see yard (${terms.replace(" with approval", ", with approval")}) through Crew`,
+    ],
+    [
+      "card.delete",
+      { cardId: "path" },
+      `bob can no longer see path (${terms.replace(" with approval", ", with approval")}) through Crew`,
+    ],
+    [
+      "room.delete",
+      { roomId: "pond" },
+      `bob can no longer see pond (${terms.replace(" with approval", ", with approval")}) through Crew`,
+    ],
   ] as const;
   const asked = [];
   for (const [name, input, effect] of cases) {
@@ -1497,6 +1511,78 @@ scenario("an owner whose share needs a passkey can still reach the switch once i
   expect(await f.op("identity.status", {}, { passkey: false })).toMatchObject({ error: { code: "passkey" } });
   expect(await f.op("identity.status", {})).toMatchObject({ ok: true, data: { state: "on" } });
   expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+describe("a yes that rests on a passkey, while Cloudflare does not answer", () => {
+  /** Sam says yes with a passkey, and Cloudflare goes away once the last look at it is over. */
+  const approved = async (f: Awaited<ReturnType<typeof fixture>>, approvers: string[]) => {
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putWire(f.sql, { ...admin, id: "sams", targetId: "garden", who: "sam" as MemberId, needsPasskey: true });
+    f.share(combined(approvers, { level: "control" }));
+    const call = () =>
+      f.op("room.rename", { roomId: "garden", name: "Orchard" }, { person: "bot", passkey: false });
+    const asked = await call();
+    const answer = approve(asked);
+    expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+    f.advance(MINUTE);
+    f.live.down = true;
+    const state = async () => (await f.view("sam", answer.askId))?.state;
+    const back = () => {
+      f.live.down = false;
+      f.advance(6000);
+    };
+    return { call, answer, state, back, name: () => getRoom(f.sql, "garden")!.name };
+  };
+  scenario("it waits, runs nothing, and goes on afterwards", async (f) => {
+    const { call, state, back, name } = await approved(f, ["sam"]);
+    expect(await state()).toBe("ready");
+    expect(await call()).toMatchObject({ ok: false, error: { code: "offline" } });
+    expect([await state(), name()]).toEqual(["ready", "Garden"]);
+    back();
+    expect(await call()).toMatchObject({ ok: true });
+    expect(name()).toBe("Orchard");
+  });
+  scenario("another approver can still say no", async (f) => {
+    const { answer, state } = await approved(f, ["sam", "owner"]);
+    const [row] = (await f.view("owner", answer.askId))!.rows.filter(({ nonce }) => nonce !== null);
+    const response = { requestId: answer.askId, rowId: row!.id, nonce: row!.nonce, action: "deny" };
+    expect((await f.identity("owner", "/api/identity/respond", { response })).status).toBe(200);
+    expect(await state()).toBe("denied");
+  });
+  scenario("another approver can say yes once it answers", async (f) => {
+    const { call, answer, state, back } = await approved(f, ["sam", "owner"]);
+    expect(await state()).toBe("pending");
+    const [row] = (await f.view("owner", answer.askId))!.rows.filter(({ nonce }) => nonce !== null);
+    const response = { requestId: answer.askId, rowId: row!.id, nonce: row!.nonce, action: "approve" };
+    const said = await (await f.identity("owner", "/api/identity/respond", { response })).text();
+    expect(said).toContain("An earlier approval waits, because kitshn can't reach Cloudflare");
+    expect(await state()).toBe("pending");
+    back();
+    expect(await f.op("ask.answer", answer, { passkey: false })).toMatchObject({ ok: true });
+    expect(await call()).toMatchObject({ ok: true });
+  });
+  scenario("it still ends when its passkey login does", async (f) => {
+    const { state, back } = await approved(f, ["sam", "owner"]);
+    f.advance(10 * MINUTE);
+    expect(await state()).not.toBe("pending");
+    back();
+    expect(await state()).not.toBe("pending");
+  });
+  scenario("a login that ended takes it along", async (f) => {
+    const { state, name, call } = await approved(f, ["sam", "owner"]);
+    f.sql.exec("DELETE FROM verification_proofs");
+    expect(await state()).toBe("stale");
+    await call();
+    expect(name()).toBe("Garden");
+  });
+  scenario("a setting that Cloudflare names as changed ends it", async (f) => {
+    const { state, back } = await approved(f, ["sam", "owner"]);
+    expect(await state()).toBe("pending");
+    f.live.mfa = { amr_matching_enabled: true, amr_session_duration: "24h" };
+    back();
+    expect(await state()).toBe("stale");
+  });
 });
 
 scenario("a changed passkey policy ends the start, and an outage only delays it", async (f) => {
@@ -2042,13 +2128,27 @@ scenario("a verified Pause gives an answer while Cloudflare hangs, and the map s
   await verify(await terminal("pause.set", { paused: true }));
   f.advance(2 * MINUTE);
   f.live.hangs = true;
-  // kitshn cannot count the verification now, so it says what is left to do, and never that it paused.
+  // kitshn cannot count the verification now, so it names the way that needs none, and never says that it paused.
   expect(await within(8000, terminal("pause.set", { paused: true }))).toMatchObject({
     ok: false,
-    askId: expect.any(String),
+    error: { code: "refused", message: expect.stringMatching(/Do it in the map\.$/) },
   });
   expect(pauseModeOf(f.sql)).toBe("off");
   expect(await within(3000, f.op("pause.set", { paused: true }))).toMatchObject({ ok: true });
+});
+scenario("a verified Pause keeps its verification while Cloudflare does not answer", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  const { terminal, verify } = await devices(f);
+  await verify(await terminal("pause.set", { paused: true }));
+  f.advance(2 * MINUTE);
+  f.live.down = true;
+  expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: false });
+  expect(pauseModeOf(f.sql)).toBe("off");
+  f.live.down = false;
+  f.advance(6000);
+  expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(pauseModeOf(f.sql)).toBe("pause");
 });
 scenario("nobody else resumes through the command line or MCP during a Pause", async (f) => {
   putWire(f.sql, { ...admin, needsPasskey: true });

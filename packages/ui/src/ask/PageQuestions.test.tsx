@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callPluginOp } from "../lib/plugin-op.ts";
 import {
   askPerson,
+  confirmedBy,
+  didWords,
   endQuestions,
   isPausedView,
   openQuestions,
@@ -39,7 +41,7 @@ const question = (change: string, more: Partial<PageQuestion> = {}): PageQuestio
 });
 const quiet = [
   {
-    says: ['"View: Machines" may restart Shop without asking.'],
+    says: ["restart Shop"],
     wires: [
       {
         wireId: null,
@@ -158,6 +160,67 @@ describe("a call whose share asks the person at the page", () => {
     void callPluginOp("jobs.list", { cardId: "shop" }, null, { interactive: false, view: MACHINES });
     await waitFor(() => expect(openQuestions()).toHaveLength(1));
   });
+
+  it("knows after a yes what came of it, and nothing after a no", async () => {
+    render(<PageQuestions />);
+    answers(asks(question("c1")), { ok: true, data: { jobId: "j" } }, asks(question("c2")));
+    const restart = () => callPluginOp("compose.restart", { cardId: "shop" }, null, { view: MACHINES });
+    const first = restart();
+    await press("Yes, do it");
+    const done = await first;
+    expect(didWords(confirmedBy(done)!, done)).toBe("Started to restart Shop.");
+    expect(didWords(question("x"), { ok: true, data: {} })).toBe("Restarted Shop.");
+    expect(didWords(question("x", { op: "action.ring" }), { ok: true, data: {} })).toBe(
+      "Ran the Action ring on Shop.",
+    );
+    const second = restart();
+    await press("No");
+    const refused = await second;
+    expect(confirmedBy(refused)).toBeUndefined();
+  });
+});
+
+describe("a view that asks by itself", () => {
+  const byItself = () =>
+    callPluginOp("compose.restart", { cardId: "shop" }, null, { interactive: false, view: MACHINES });
+  it("waits as a line that takes no focus, and shows its question after a press", async () => {
+    render(
+      <>
+        <input aria-label="Name" />
+        <PageQuestions />
+      </>,
+    );
+    const typing = screen.getByRole("textbox", { name: "Name" });
+    typing.focus();
+    const fetch = answers(
+      asks(question("c1")),
+      asks(question("c2")),
+      { ok: true, data: {} },
+      { ok: true, data: {} },
+    );
+    const sent = [byItself(), byItself()];
+    expect(await screen.findByText(/View: Machines wants to change something, 2 times\./)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(typing);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Look at it" }));
+    await screen.findByRole("dialog");
+    await press("Yes, do it");
+    await press("Yes, do it");
+    expect(await Promise.all(sent)).toMatchObject([{ ok: true }, { ok: true }]);
+  });
+
+  it("gets a no from a line that somebody closes, and can be paused there", async () => {
+    render(<PageQuestions />);
+    answers(asks(question("c1")), asks(question("c2")));
+    const first = byItself();
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    expect(await first).toMatchObject({ ok: false });
+    const second = byItself();
+    fireEvent.click(await screen.findByRole("button", { name: "Pause it" }));
+    expect(await second).toMatchObject({ ok: false });
+    expect(isPausedView(MACHINES)).toBe(true);
+  });
 });
 
 describe("the question", () => {
@@ -218,8 +281,8 @@ describe("do not ask again", () => {
     const heard = ask(question("c1", { quiet }));
     await press("Do not ask again…");
     expect(fetch).not.toHaveBeenCalled();
-    expect(screen.getByText('"View: Machines" may restart Shop without asking.')).toBeTruthy();
-    await press("Allow this, and do it");
+    expect(screen.getByRole("heading", { name: "Without asking, it may:" })).toBeTruthy();
+    await press("Restart Shop");
     await waitFor(() => expect(heard.said).toBe(true));
     // The person shares it, not the view.
     expect(headers(fetch, 0).has(VIEW_HEADER)).toBe(false);
@@ -230,12 +293,38 @@ describe("do not ask again", () => {
     });
   });
 
+  it("runs the waiting calls that the new share covers, and asks for the rest", async () => {
+    render(<PageQuestions />);
+    const other = question("c3", { target: { kind: "card", name: "Away" }, quiet });
+    const fetch = vi.spyOn(globalThis, "fetch");
+    /** Which cards the share covers, and what each call says. */
+    let shared = false;
+    fetch.mockImplementation(async (url, init) => {
+      const { cardId } = JSON.parse(init!.body as string) as { cardId?: string };
+      if ((url as string).endsWith("wire.set")) shared = true;
+      const open = (url as string).endsWith("wire.set") || (shared && cardId !== "away");
+      const one = cardId === "away" ? other : question("c-" + cardId, { quiet });
+      return Response.json(open ? { ok: true, data: { cardId } } : asks(one), { status: open ? 200 : 409 });
+    });
+    const send = (cardId: string) => callPluginOp("compose.restart", { cardId }, null, { view: MACHINES });
+    const [shop, paper, away] = [send("shop"), send("paper"), send("away")];
+    await waitFor(() => expect(openQuestions()).toHaveLength(3));
+    await press("Do not ask again…");
+    await press("Restart Shop");
+    expect(await shop).toMatchObject({ ok: true });
+    expect(await paper).toMatchObject({ ok: true, data: { cardId: "paper" } });
+    await waitFor(() => expect(openQuestions()).toHaveLength(1));
+    expect(openQuestions()[0]).toMatchObject({ again: false, question: { change: "c3" } });
+    await press("No");
+    expect(await away).toMatchObject({ ok: false });
+  });
+
   it("does nothing where the share is refused, and says why", async () => {
     render(<PageQuestions />);
     answers({ ok: false, error: { code: "refused", message: "You may not share this." } });
     const heard = ask(question("c1", { quiet }));
     await press("Do not ask again…");
-    await press("Allow this, and do it");
+    await press("Restart Shop");
     expect((await screen.findByRole("alert")).textContent).toBe("You may not share this.");
     expect(heard.said).toBeUndefined();
     await press("Back");

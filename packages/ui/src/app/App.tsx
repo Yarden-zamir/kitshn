@@ -107,7 +107,7 @@ import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace, lookName, lookOf, placeLabel } from "../rooms/face.ts";
+import { cardTitle as cardTitleOf, cardFace, lookName, lookOf, placeLabel } from "../rooms/face.ts";
 import { HIDDEN_PLACE, NOT_HERE, Placements, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logOps, logsGate } from "../rooms/logs.ts";
@@ -490,6 +490,7 @@ export function App({
   const [spotlight, setSpotlight] = useState<CardId | null>(null);
   /** The app cards whose app this tab removed or tore down, so their delete needs no warning. */
   const [removedApps, setRemovedApps] = useState<ReadonlySet<CardId>>(NO_CARDS);
+  const appRemoved = (cardId: CardId) => setRemovedApps((before) => new Set(before).add(cardId));
   const panelButton = useRef<HTMLButtonElement>(null);
   /** The topbar slot where the map renders its lens menu. */
   const [lensHost, setLensHost] = useState<HTMLSpanElement | null>(null);
@@ -1517,7 +1518,7 @@ export function App({
           ready,
           {
             screen: screen.id,
-            device: !screenAddress.bars
+            device: screenAddress.display
               ? "display"
               : isPhoneDevice()
                 ? "phone"
@@ -1539,6 +1540,24 @@ export function App({
               setCalledSearch(text);
               toMap();
               setSearch(text);
+            },
+            here: () => {
+              if (route.view !== "map")
+                return {
+                  name: VIEWS[route.view].label,
+                  show: () => {
+                    closePanel();
+                    closeCardPanel();
+                    go(route);
+                  },
+                };
+              if (openCard !== null)
+                return {
+                  name: cardTitleOf(ready, openCard),
+                  card: openCard,
+                  show: () => openCardPanel(openCard),
+                };
+              return panel === null ? null : { name: PANELS[panel].label, show: () => openPanel(panel) };
             },
           },
         );
@@ -1705,9 +1724,13 @@ export function App({
         <OpenPrompt show={showInPlace} />
         <PageQuestions />
         <ScreenCalls />
-        {!screenAddress.bars && (
-          <Button size="sm" className="bars-back" onClick={() => setScreenAddress({ bars: true })}>
-            Show the bars
+        {screenAddress.display && (
+          <Button
+            size="sm"
+            className="bars-back"
+            onClick={() => setScreenAddress({ bars: screenAddress.bars ? "hide" : "show" })}
+          >
+            {screenAddress.bars ? "Hide the bars" : "Show the bars"}
           </Button>
         )}
         {snapshot?.pageStop && (
@@ -1824,6 +1847,8 @@ export function App({
                   setActionSelection(selectAction(card, snapshot.viewer as MemberId, action, undefined, view))
                 }
                 removedApps={removedApps}
+                onAppRemoved={appRemoved}
+                apps={source.apps}
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
                 asksToAnswer={asks}
                 myAsks={myAsks}
@@ -2053,7 +2078,7 @@ export function App({
                 onLayout={setLayout}
                 nav={entityNav}
                 onHistory={() => openHistory({ cardId: card.id })}
-                onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
+                onAppRemoved={appRemoved}
                 onConnectAgain={isMachineCard(card) ? connectAgain(card.id) : undefined}
                 onNewMember={newMemberFor}
                 onIntegrate={(target) => {
@@ -2089,7 +2114,8 @@ export function App({
             graph={ready}
             snapshot={snapshot}
             layout={layout}
-            onMade={(id, show) => (show ? showScreen(id) : openCardPanel(id))}
+            onShow={showScreen}
+            onSettings={openCardPanel}
             onClose={() => setNewScreen(false)}
           />
         )}
@@ -2538,7 +2564,7 @@ function TopSearch({
         if (value === "" && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
     >
-      <Tooltip content={shown ? "Clear the search and close it." : "Filter cards on the map."}>
+      <Tooltip content={shown ? "Clear the search and close it." : "Find a card or a Room."}>
         <Button
           ref={toggle}
           size="sm"
@@ -2861,7 +2887,8 @@ function CardPanel({
           {mismatch && mismatch !== HIDDEN_PLACE && !(app && mismatch === NOT_HERE) && (
             <Tag tone="warning">{mismatch}</Tag>
           )}
-          {!machine && !routing && mismatch !== HIDDEN_PLACE && (
+          {/* Nothing runs on a Screen or a note, so there is no status to know. */}
+          {!machine && !routing && mismatch !== HIDDEN_PLACE && (app || site || status !== "unknown") && (
             <>
               <Dot state={status} />
               <span className="muted">{DOT_TEXT[status]}</span>

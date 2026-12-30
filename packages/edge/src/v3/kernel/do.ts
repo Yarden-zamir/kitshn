@@ -44,6 +44,7 @@ import {
   type OperationRequest,
   type DeployRequests,
   newRequestFor,
+  startsLater,
 } from "./operation-requests.ts";
 import {
   hasLoginCookie,
@@ -119,6 +120,7 @@ import {
   type ChangeId,
   type Card,
   type CardId,
+  type JobId,
   type Graph,
   cardHostnames,
   isIncluded,
@@ -226,6 +228,7 @@ import { SiteGoBacks, lastChange, noEarlierTimes, timeout, type GoBackRecord } f
 import {
   claimSitePurge,
   deletedSites,
+  sitesToPurge,
   dueMovedCopies,
   forgetMovedCopy,
   forgetPurgedSite,
@@ -660,6 +663,7 @@ import {
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
+  PASSKEY_LAYOUT_PATH,
   PASSKEY_CLI_PATH,
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
@@ -1816,15 +1820,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (progress["health"] === true) return told;
       const passed = job.state === "succeeded";
       const authError = progress["authError"] === true;
-      const httpError = progress["error"];
+      /** What an `http` call answered, or why a run never started (`endUnheard`). */
+      const said = progress["error"];
       const error = passed
         ? null
         : kind === "http"
-          ? typeof httpError === "string"
-            ? httpError
+          ? typeof said === "string"
+            ? said
             : null
           : job.state === "lost"
-            ? "The machine lost the Job."
+            ? typeof said === "string"
+              ? said
+              : "The machine lost the Job."
             : typeof job.exitCode === "number"
               ? `The command ended with exit code ${job.exitCode}.`
               : "The Job did not start.";
@@ -1846,6 +1853,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (healthError) {
       console.error(`v3 health of the Action of job ${jobId} not written`, healthError);
       return null;
+    }
+  }
+
+  /**
+   * A run by itself that never came to its machine is a missed run, so it counts as a failure of its Action. Not when the
+   * Action started anew at the same connect: then that run decides.
+   */
+  private missedStarts(jobIds: readonly JobId[]): void {
+    const { sql } = this.ctx.storage;
+    for (const id of jobIds) {
+      const job = store.getJob(sql, id);
+      if (job === null || !isRecord(job.progress) || jobExecution(job).origin === "request") continue;
+      const [last] = sql.exec("SELECT 1 FROM action_schedules WHERE last_job_id = ?", id).toArray();
+      if (last === undefined) continue;
+      const { health: _, ...progress } = job.progress;
+      store.putJob(sql, { ...job, progress });
+      this.actionJobEnded(id, true);
     }
   }
 
@@ -3907,9 +3931,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         );
       if (result.error.message === ANOTHER_SHARE) throw end(ANOTHER_SHARE);
       throw new NotStarted(
-        result.error.code === "offline"
-          ? "Its machine is offline. It starts when the machine is back, for up to an hour."
-          : result.error.message,
+        result.error.code === "offline" ? startsLater(result.error.message) : result.error.message,
       );
     };
     return {
@@ -4001,7 +4023,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (result.error.code !== "offline" && result.error.code !== "paused")
         throw over(refusal() ?? result.error.message);
       action.notStarted(request, "ask");
-      throw new NotStarted("Its machine is offline. It starts when the machine is back, for up to an hour.");
+      throw new NotStarted(startsLater(result.error.message));
     };
     return {
       read: async () => ({ attempt: 0, ended: true, succeeded: false, conclusion: null }),
@@ -4521,7 +4543,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               },
               (job) => void this.jobDone(job),
               (cardId, caller) => this.appEnvFor(cardId, caller),
-              (placeId, connected) => this.machineCameOnline(placeId, connected),
+              (placeId, connected, missed) => this.machineCameOnline(placeId, connected, missed),
               (placeId) => this.machineBooted(placeId),
               this.events(),
               (entries) => {
@@ -6106,14 +6128,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * A machine is back: each site with a `queue` hook to one of its cards sends its waiting calls now instead of at their
    * next retry. No other site wakes. `connected`: on a new connection.
    */
-  private machineCameOnline(placeId: CardId, connected: boolean): void {
+  private machineCameOnline(placeId: CardId, connected: boolean, missed: readonly JobId[] = []): void {
     if (hastenCommands(this.ctx.storage.sql, Date.now())) this.restartRuns();
     // The `wake` Actions of the machine's cards run each time it connects again.
     if (connected)
       this.ctx.waitUntil(
-        runTriggers(this.scheduleDeps(), placeId, "wake", Date.now()).catch((error: unknown) => {
-          console.error(`v3 wake Actions of ${placeId} failed`, error);
-        }),
+        runTriggers(this.scheduleDeps(), placeId, "wake", Date.now())
+          .catch((error: unknown) => {
+            console.error(`v3 wake Actions of ${placeId} failed`, error);
+          })
+          .then(() => this.missedStarts(missed)),
       );
     // It asks for runs by itself when it connects.
     else this.wakeForRuns(Date.now());
@@ -6767,7 +6791,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const joinToken = isJoinTokenPath(path);
     const takeover = takeoverHost(path);
     const opCall =
-      path.startsWith("/op/") && path !== PASSKEY_CLI_PATH && !isSignOutPath(path) && takeover === null;
+      path.startsWith("/op/") &&
+      path !== PASSKEY_CLI_PATH &&
+      path !== PASSKEY_LAYOUT_PATH &&
+      !isSignOutPath(path) &&
+      takeover === null;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
     const postOp = request.method === "POST" && (opCall || joinToken);
     const bytes =
@@ -6878,9 +6906,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Only these ways look at the view that a call names. Any other one would answer as if no view had asked. On the way of
     // combined approvals, what `runOperation` runs looks at it, and the reads that it answers itself do not.
     const answersItself = [READ_MAP, "state.access"].includes(opName) || isSharing(opName);
+    const placesTiles = path === LAYOUT_PATH || path === PASSKEY_LAYOUT_PATH;
     const ofView =
       (postOp && !(identityDispatch && answersItself) && !automated && !machineEvent) ||
-      path === LAYOUT_PATH ||
+      placesTiles ||
       siteRoute(path) !== null;
     if (request.headers.has(VIEW_HEADER) && !ofView)
       return error(403, "refused", refusalSentence({ reason: "view-cannot-ask" }));
@@ -7186,7 +7215,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The device path takes a service token only.");
       return Response.json({ machines: this.deviceMachines(memberId) });
     }
-    if (path.startsWith("/op/")) {
+    if (path.startsWith("/op/") && !placesTiles) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
       // The body of a retired upload is no JSON, and nobody reads it.
       const retired = retiredOp(opName);
@@ -7279,7 +7308,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (release) server.serializeAttachment({ release } satisfies TabAttachment);
       return new Response(null, { status: 101, webSocket: client });
     }
-    if (path === STATE_PATH || path === LAYOUT_PATH || checkIds) {
+    if (path === STATE_PATH || placesTiles || checkIds) {
       if (!canReadState(graph, memberId))
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (checkIds) return this.storeChecks(sql, graph, memberId, now, checkIds);
@@ -8409,7 +8438,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         () => forgetMovedCopy(sql, cardId),
         (error: unknown) => console.error(`v3 old copy of ${cardId} not purged; it runs again`, error),
       );
-    for (const { cardId } of deletedSites(sql)) {
+    for (const { cardId } of sitesToPurge(sql, now)) {
       if (this.releaseBucket() && pagesPending(sql, cardId, now)) continue;
       if (!claimSitePurge(sql, cardId, now)) continue;
       try {

@@ -36,11 +36,13 @@ import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
 import {
   identityMigration,
   IMMUTABLE_REQUIREMENTS,
+  IDENTITY_SWITCH_KEY,
   IDENTITY_TABLES,
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
   REQUEST_STANDING,
 } from "./identity-migration.ts";
+import { there } from "./there.ts";
 import { GRAPH_TABLES, graphTriggers, repairGraphTriggers, tellLostTrust } from "./graph-revision.ts";
 import { LOGIN_NAME } from "./identity-schema.ts";
 import {
@@ -689,7 +691,7 @@ const guestsOfGone = (gone: string, asked = "") =>
     AND EXISTS (SELECT 1 FROM wires w WHERE w.who=members.id AND ${gone})
     AND NOT EXISTS (SELECT 1 FROM wires w WHERE members.id IN (w.who,w.asks) AND (${gone}) IS NOT 1)${asked}`;
 const isIdentityTable = (table: string) => IDENTITY_TABLES.some((each) => each === table);
-const COMBINED = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wire_requirements'";
+const COMBINED = `SELECT 1 WHERE ${there("wire_requirements")}`;
 
 /**
  * What accounts left behind (#909). A Wire that named only their rights goes. Another Wire keeps the rest of its list.
@@ -702,7 +704,7 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
   `UPDATE meta SET value=(SELECT json_group_object(m.key,m.value) FROM json_each(meta.value) m
       WHERE m.key NOT GLOB '${ACCOUNTS_GONE}.*')
     WHERE key GLOB 'notify_mutes:*' AND instr(value,'"${ACCOUNTS_GONE}.')>0`,
-  { when: `SELECT 1 WHERE NOT EXISTS (${COMBINED})`, run: [guestsOfGone(onlyGone("w.ops"))] },
+  { when: `SELECT 1 WHERE NOT ${there("wire_requirements")}`, run: [guestsOfGone(onlyGone("w.ops"))] },
   {
     when: COMBINED,
     run: [
@@ -761,7 +763,9 @@ const FIRST_SCREEN: readonly Addition[] = [
   ...MADE_VIEWS.map(({ id, externalId, name }): Addition => {
     const { targetKind, targetId, level } = firstViewWire(id);
     return {
-      when: `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM members WHERE id='${id}')`,
+      // Two Members cannot stand for one view, and an update that fails here would stop kitshn.
+      when: `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM members
+        WHERE id='${id}' OR (verifier='view' AND external_id='${externalId}'))`,
       run: [
         `INSERT INTO members (id, kind, verifier, external_id, body)
           VALUES ('${id}', 'leaf', 'view', '${externalId}', '${JSON.stringify({ name })}')`,
@@ -991,7 +995,7 @@ const META_TRIGGERS: readonly string[] = [
     const either = (condition: (row: string) => string) => `(${rows.map(condition).join(" OR ")})`;
     const policy = either(
       (each) =>
-        `${each}.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR ${each}.key GLOB 'site-hook-client:*'`,
+        `${each}.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','${IDENTITY_SWITCH_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR ${each}.key GLOB 'site-hook-client:*'`,
     );
     const schema = `${row}.key IN ('${V3_VERSION_KEY}','v3_additions')`;
     const signedOut =
@@ -1025,7 +1029,8 @@ export type Addition =
 /**
  * Compatible changes outside the numbered versions, in order. They all run again whenever this list changes, so each
  * one must be safe to repeat. `IF NOT EXISTS` keeps an object that has the name already: to change one, give it a new
- * name or drop it first.
+ * name or drop it first. A trigger that is dropped and made again right after stays if its text is the same
+ * (`runAdditions`).
  */
 export const ADDITIONS: readonly Addition[] = [
   // First, because the statements below are compiled with the triggers that are there.
@@ -1257,14 +1262,14 @@ export const ADDITIONS: readonly Addition[] = [
   REQUEST_HISTORY_ADDITION,
   PAST_REQUESTS_ADDITION,
   {
-    when: "SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_parents'",
+    when: `SELECT 1 WHERE ${there("request_parents")}`,
     run: APP_REQUESTS_OF_SEVERAL,
   },
   REQUEST_HISTORY_REPAIR,
   REQUEST_STANDING,
   // kitshn 2 kept the KV namespaces of an app in a table of its own. The first row of a name is the one that counts.
   {
-    when: "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worker_storage'",
+    when: `SELECT 1 WHERE ${there("worker_storage")}`,
     run: [
       `INSERT OR IGNORE INTO plugin_kv(plugin_kind,scope_key,blob)
         SELECT 'cf-kv', card_id || '/' || name, CAST(cf_id AS BLOB) FROM worker_storage
@@ -1278,11 +1283,63 @@ export const additionsStamp = (additions: readonly Addition[]) =>
   "additions-" + createHash("sha256").update(JSON.stringify(additions)).digest("hex").slice(0, 32);
 const ADDITIONS_STAMP = additionsStamp(ADDITIONS);
 
-function add(sql: SqlStorage, addition: Addition) {
-  if (typeof addition === "string") sql.exec(addition);
-  else if ("sql" in addition) sql.exec(addition.sql, String(Date.now() + addition.inMs));
-  else if (sql.exec(addition.when).toArray().length)
-    for (const statement of addition.run) sql.exec(statement);
+const NEW_TRIGGER = /^\s*CREATE TRIGGER (?:IF NOT EXISTS )?(\w+)\s/;
+const OLD_TRIGGER = /^\s*DROP TRIGGER (?:IF EXISTS )?(\w+)\s*$/;
+/** Only these are known to leave every trigger as it is. */
+const NO_TRIGGER = /^\s*(?:CREATE TABLE|CREATE (?:UNIQUE )?INDEX|DROP INDEX|INSERT|UPDATE|DELETE)\b/;
+/** Another change of the schema behind the start of a statement. */
+const SECOND_CHANGE = /\S\s*\b(?:CREATE|DROP|ALTER)\s/i;
+
+/**
+ * Runs the additions in order. The list drops many triggers and makes each one again right after, so that a changed text
+ * takes the place of the old one. Each drop reads the whole of `sqlite_master`, so a trigger that stands there word for
+ * word as it would be made again stays. Anything else runs: another text, a missing trigger, and one that a statement
+ * before touched or may have touched.
+ */
+export function runAdditions(sql: SqlStorage, additions: readonly Addition[]): void {
+  /** The triggers as SQLite keeps them. null: not read yet, or a table changed since, which can take or rewrite some. */
+  let triggers: Map<string, string> | null = null;
+  const stands = (drop: string, make: string | undefined): boolean => {
+    const name = OLD_TRIGGER.exec(drop)?.[1];
+    if (name === undefined || make === undefined || NEW_TRIGGER.exec(make)?.[1] !== name) return false;
+    triggers ??= new Map(
+      sql
+        .exec<{ name: string; sql: string }>("SELECT name, sql FROM sqlite_master WHERE type='trigger'")
+        .toArray()
+        .map((each) => [each.name, each.sql]),
+    );
+    // SQLite keeps the text from the name on, and nothing around it.
+    return (
+      triggers.get(name) === make.trim().replace(/^CREATE TRIGGER (?:IF NOT EXISTS )?/, "CREATE TRIGGER ")
+    );
+  };
+  const run = (statement: string, ...values: string[]) => {
+    sql.exec(statement, ...values);
+    const name = (NEW_TRIGGER.exec(statement) ?? OLD_TRIGGER.exec(statement))?.[1];
+    if (SECOND_CHANGE.test(statement) || (name === undefined && !NO_TRIGGER.test(statement))) triggers = null;
+    else if (name !== undefined) triggers?.delete(name);
+  };
+  const runAll = (statements: readonly string[]) => {
+    for (let at = 0; at < statements.length; at++)
+      if (stands(statements[at]!, statements[at + 1])) at++;
+      else run(statements[at]!);
+  };
+  /** Plain statements that follow each other, so that a drop finds what makes the trigger again. */
+  let plain: string[] = [];
+  const flush = () => {
+    runAll(plain);
+    plain = [];
+  };
+  for (const addition of additions) {
+    if (typeof addition === "string") {
+      plain.push(addition);
+      continue;
+    }
+    flush();
+    if ("sql" in addition) run(addition.sql, String(Date.now() + addition.inMs));
+    else if (sql.exec(addition.when).toArray().length > 0) runAll(addition.run);
+  }
+  flush();
 }
 
 /**
@@ -1364,7 +1421,7 @@ export function migrateV3(
           .toArray().length
       )
         installed = V3_BASE_SCHEMA_VERSION;
-      for (const addition of ADDITIONS) add(sql, addition);
+      runAdditions(sql, ADDITIONS);
       sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS_STAMP);
       // Only now, because an addition can bring what the check looks for. If it fails, nothing of this update stays.
       if (active) checkIdentitySchema(sql);

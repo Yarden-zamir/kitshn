@@ -1,6 +1,7 @@
 import type { MemberId, ViewTilesPatch } from "@kitshn/core/client";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SaidNo } from "../lib/page-questions.ts";
 import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
 import { ECHO_GRACE_MS, SAVE_DELAY_MS, useSyncedLayout } from "./layout.ts";
 
@@ -34,6 +35,57 @@ describe("useSyncedLayout", () => {
     expect(save).toHaveBeenCalledTimes(1);
     expect(save).toHaveBeenCalledWith(patch(2), undefined);
     expect(x()).toBe(2);
+  });
+
+  it("says whether kitshn keeps the tiles only once it knows, and takes them back otherwise", async () => {
+    const { hook, save, wait, x } = mount(at(0));
+    const heard: string[] = [];
+    const place = (to: number, name: string, by?: string) =>
+      act(() =>
+        hook.result.current[1](
+          () => at(to),
+          by as MemberId,
+          (kept) => heard.push(`${name} ${kept}`),
+        ),
+      );
+    let answer: (() => void) | undefined;
+    save.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    place(1, "one", "view:map");
+    place(2, "two", "view:map");
+    await wait();
+    // A question to the person at the page can stand here for minutes.
+    expect(heard).toEqual([]);
+    await act(async () => answer!());
+    expect(heard).toEqual(["one true", "two true"]);
+    act(() => hook.rerender({ server: at(2) }));
+    save.mockRejectedValueOnce(new SaidNo());
+    place(3, "three", "view:map");
+    expect(x()).toBe(3);
+    await wait();
+    expect(heard.at(-1)).toBe("three false");
+    expect(x()).toBe(2);
+    // Nothing to write is kept at once.
+    act(() =>
+      hook.result.current[1](
+        (current) => current,
+        undefined,
+        (kept) => heard.push(`same ${kept}`),
+      ),
+    );
+    expect(heard.at(-1)).toBe("same true");
+  });
+
+  it("answers at once where the tiles stay in this tab", () => {
+    const { hook } = mount(at(0), false);
+    const heard: boolean[] = [];
+    act(() =>
+      hook.result.current[1](
+        () => at(5),
+        undefined,
+        (kept) => heard.push(kept),
+      ),
+    );
+    expect(heard).toEqual([true]);
   });
 
   it("skips saving when an update returns the current layout unchanged", async () => {

@@ -82,9 +82,14 @@ function Page({
         onSelect={setSelection}
         onOpenCard={() => {}}
         removedApps={NONE}
+        onAppRemoved={() => {}}
+        apps={{} as never}
         onDrop={() => {}}
         layout={layout}
-        onLayout={setLayout}
+        onLayout={(update, _by, heard) => {
+          setLayout(update);
+          heard?.(true);
+        }}
         onArranged={(next) => (arranged.current = next)}
         page={page}
       />

@@ -249,6 +249,10 @@ export function mayAsk(rights: Rights): readonly ViewAsk["ask"][] {
   return [...known.filter((ask) => VIEW_REQUESTS[ask].every(may)), "call"];
 }
 
+/** Whether the view may start this operation on a card or a Room, perhaps after a question. */
+export const viewMayRun = (op: string, on: Target, rights: Rights): boolean =>
+  (saysOf(rights, [{ ...on, level: "control", op }])?.may ?? "run") !== "no";
+
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
 export const refusalOf = (request: ViewAsk, rights: Rights): string | null =>
   unreadBy(request, rights) ?? personRefusalOf(request, rights) ?? viewRefusalOf(request, rights);

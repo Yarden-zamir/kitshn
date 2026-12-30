@@ -14,13 +14,16 @@ import { callOp, OpTransportError } from "../lib/op.ts";
 import {
   askerOf,
   hostQuestions,
+  lookAt,
   openQuestions,
   pauseView,
+  resendLike,
   watchQuestions,
   type OpenQuestion,
 } from "../lib/page-questions.ts";
 import { useHold } from "../lib/reload.ts";
 import { Button } from "../primitives/Button.tsx";
+import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import {
   accessText,
   capital,
@@ -58,13 +61,14 @@ const setWire = ({ wireId, endsAt, needsPasskey, ops, level, who, ...on }: Quiet
 const whyNot = (result: OpResult<"wire.set">) =>
   result.ok ? null : "error" in result ? result.error.message : "Somebody has to approve that first.";
 
-/** Ways to stop the question. Each says all that it allows, before anybody chooses it. */
+/** Ways to stop the question, the smallest first. Each says all that it allows, before anybody chooses it. */
 function QuietWays(props: {
   readonly question: PageQuestion;
   readonly done: () => void;
   readonly back: () => void;
 }) {
   const { question, done, back } = props;
+  const asker = askerOf(question);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const rested = useSettled("quiet", true);
@@ -87,25 +91,20 @@ function QuietWays(props: {
   return (
     <section className="page-quiet" aria-label="Do not ask again">
       <h3 ref={heading} tabIndex={-1}>
-        Do not ask again
+        Without asking, it may:
       </h3>
-      <p className="muted">
-        Each of these is a share that you can change later
-        {question.view && ` under Who → Views → ${question.view.name}`}
-        {question.caller && ` under Who → ${question.caller.name}`}.
-      </p>
-      {question.quiet.map((way) => (
-        <div key={way.says.join()} className="page-quiet-way">
-          <ul>
-            {way.says.map((line) => (
-              <li key={line}>{plain(line)}</li>
-            ))}
-          </ul>
-          <Button size="sm" disabled={busy || !rested} onClick={() => void choose(way)}>
-            Allow this, and do it
+      {question.quiet.map((way) => {
+        const words = capital(plain(way.says.join(", and ")));
+        return (
+          <Button key={words} disabled={busy || !rested} onClick={() => void choose(way)}>
+            {words}
           </Button>
-        </div>
-      ))}
+        );
+      })}
+      <p className="muted">
+        Your choice also does this now. You can change it later under Who
+        {asker && ` → ${question.view ? "Views → " : ""}${plain(asker.name)}`}.
+      </p>
       {failed !== null && <p role="alert">{failed}</p>}
       <Button size="sm" disabled={busy} onClick={back}>
         Back
@@ -149,7 +148,11 @@ function Question({ open, more }: { readonly open: OpenQuestion; readonly more: 
   const details = detailsOf(decision);
   const exact =
     command === undefined && headline === null ? [exactly(op, plain(question.text), decision)] : [];
-  if (quiet) return <QuietWays question={question} done={() => answer(true)} back={() => setQuiet(false)} />;
+  const allowed = () => {
+    answer(true);
+    resendLike(open);
+  };
+  if (quiet) return <QuietWays question={question} done={allowed} back={() => setQuiet(false)} />;
   return (
     <Decision
       arriving
@@ -236,9 +239,55 @@ function Question({ open, more }: { readonly open: OpenQuestion; readonly more: 
   );
 }
 
+/**
+ * What nobody pressed for, such as a change of a view that works by itself. It stands with the other notices and takes no
+ * focus. Its person looks at it when they like, and until then nothing changes.
+ */
+function WaitingLines({ open }: { readonly open: readonly OpenQuestion[] }) {
+  const byAsker = [...Map.groupBy(open, ({ question }) => askerOf(question)?.id).values()];
+  if (byAsker.length === 0) return null;
+  return (
+    <ToastRegion>
+      {byAsker.map((all) => {
+        const [first] = all;
+        const asker = askerOf(first!.question);
+        const name = plain(asker?.name ?? "Your own share");
+        const id = asker?.id;
+        return (
+          <Toast
+            key={id ?? name}
+            action={{ label: "Look at it", onClick: () => lookAt(first!) }}
+            onDismiss={() => all.forEach((each) => each.answer(false))}
+          >
+            <span className="page-question-line">
+              <span>
+                {name} wants to change something{all.length > 1 ? `, ${all.length} times` : ""}.
+              </span>
+              {id && (
+                <Button size="sm" onClick={() => pauseView(id)}>
+                  Pause it
+                </Button>
+              )}
+            </span>
+          </Toast>
+        );
+      })}
+    </ToastRegion>
+  );
+}
+
 /** Draws the questions of this page, over everything else on it. */
 export function PageQuestions() {
-  const open = useSyncExternalStore(watchQuestions, openQuestions);
+  const all = useSyncExternalStore(watchQuestions, openQuestions);
+  return (
+    <>
+      <WaitingLines open={all.filter(({ quiet }) => quiet)} />
+      <Questions open={all.filter(({ quiet }) => !quiet)} />
+    </>
+  );
+}
+
+function Questions({ open }: { readonly open: readonly OpenQuestion[] }) {
   const [first] = open;
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<Element | null>(null);

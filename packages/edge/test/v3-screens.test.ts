@@ -116,6 +116,18 @@ describe("the first start", () => {
       expect(wiresOfViews(sql)).toEqual([{ id: "view:list", who: "view:list", level: "view", ops: null }]);
     }));
 
+  it("starts where another Member stands for one of its views", () =>
+    withEmpty((sql, storage) => {
+      migrateV3(storage);
+      sql.exec("DELETE FROM wires WHERE who='view:map'");
+      sql.exec("DELETE FROM members WHERE id='view:map'");
+      const other = { id: "other", kind: "leaf", verifier: "view", externalId: "kitshn:map" } as const;
+      putMember(sql, { ...other, body: { name: "Mine" } });
+      nextVersion(sql, storage);
+      const views = sql.exec("SELECT id FROM members WHERE verifier='view' ORDER BY id").toArray();
+      expect(views).toEqual([{ id: "other" }, { id: "view:list" }]);
+    }));
+
   it("makes again what an older kitshn deleted", () =>
     withEmpty((sql, storage) => {
       migrateV3(storage);
@@ -312,6 +324,15 @@ describe("a Screen", () => {
       expect(stateOf(f, "kim").screens).toMatchObject([{ id: kitchen, name: null }]);
     },
   );
+
+  scenario("names no view of a card to somebody who does not see that card", async (f) => {
+    const screen = { tiles: "hall", views: ["map", "box"], first: "box" };
+    putCard(f.sql, card("hall", { roomId: "garden", capabilities: { screen } } as never));
+    f.changed();
+    const hall = (who: string) => stateOf(f, who).screens!.find(({ id }) => id === "hall");
+    expect(hall("owner")).toMatchObject({ views: ["map", "box"], first: "box" });
+    expect(hall("jo")).toMatchObject({ views: ["map"], first: null });
+  });
 
   scenario("forgets the tiles of one that is gone only when another one comes", async (f) => {
     const make = async () => {

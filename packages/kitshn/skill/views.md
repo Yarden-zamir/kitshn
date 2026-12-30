@@ -54,7 +54,7 @@ Each need is a share with the view, such as **View: Machines**:
 
 - **What:** a level (`view`, `use` or `control`), an operation (`compose.restart`), several (`place.stats,compose.restart`), or a name of the page (`screen.open`). `kitshn ops` lists the operations.
 - **Where:** a Room or a card, by its name. A Room covers all that is in it, and `kitshn` covers everything. A workflow that does not see the place writes `room:<id>` or `card:<id>`. The names of the page need no place. They are about the Screen that every device starts with, and `screen.open Kitchen` is about another one.
-- **Whether it asks.** A read never asks. Before each change, kitshn asks the person at the page, and shows what changes. `--may-without-asking` or `asks: false` turns that off for one need. Whoever controls the place can change it later, under **Who** → **Views**.
+- **Whether it asks.** Reading asks nothing, except for a secret. Before each change, kitshn asks the person at the page, and shows what changes. `--may-without-asking` or `asks: false` turns that off for one need. Whoever controls the place can change it later, under **Who** → **Views**.
 
 - **People and shares:** a view on a Room shows its cards, and not who else has access. `state.read kitshn` reads the whole map with all people and shares, for a person who may see them.
 

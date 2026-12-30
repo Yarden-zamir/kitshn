@@ -466,6 +466,37 @@ describe("running apps under a share that needs two approvals", () => {
     await once(f, "site.remove", { cardId: "pages" }, /stops answering at: pages\.example\.com/);
   });
 
+  for (const [cardId, remove, stays] of [
+    ["shop", "compose.remove", /containers stay as they are, running or stopped.* images, its volumes/],
+    ["svc", "service.remove", /process stays as it is, running or stopped.* data and its logs/],
+    ["pages", "site.remove", /files, its earlier versions and its data stay/],
+  ] as const)
+    scenario(
+      `says what stays on the machine when the card ${cardId} goes, and removes it after Undo`,
+      async (f) => {
+        running(f);
+        const asked = await f.op("bot", "card.delete", { cardId });
+        const page = (await f.view("jo", asked.askId!))!.effects;
+        expect(page).toContainEqual(expect.stringMatching(stays));
+        expect(page).toContain(`To remove the app too, call ${remove} before the card goes.`);
+        // Only the clean-up at Cloudflare has an end, and it never reaches a machine.
+        expect(page.join()).not.toContain("for good");
+        const gone = await f.op("owner", "card.delete", { cardId });
+        expect(gone, JSON.stringify(gone)).toMatchObject({ ok: true });
+        expect(f.sites.calls).toEqual([]);
+        const input = cardId === "shop" ? { cardId, volumes: false } : { cardId };
+        expect((await f.op("owner", remove, input)).error?.code).toBe("not-found");
+        const { changeId } = gone.data as { changeId: string };
+        const back = await f.op("owner", "change.undo", { changeId });
+        expect(back, JSON.stringify(back)).toMatchObject({ ok: true });
+        // The machine still has the app, and says which release it removed.
+        f.sites.compose = "20261221100000-bbbbbbb";
+        const removed = await f.op("owner", remove, input);
+        expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true });
+        expect(f.sites.calls).toEqual([remove]);
+      },
+    );
+
   scenario("backs up and restores an app, and takes a Worker down", async (f) => {
     running(f);
     await once(f, "backup.run", shop, /shop/);

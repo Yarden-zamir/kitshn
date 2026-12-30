@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { getJson, KernelReadError } from "../lib/kernel.ts";
 import { OpTransportError } from "../lib/op.ts";
+import { SaidNo } from "../lib/page-questions.ts";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -1146,4 +1147,12 @@ describe("a new Room that waits for an approval", () => {
     await tab.show();
     expect(tab.read).not.toHaveBeenCalled();
   });
+});
+
+it("shows nothing after somebody's own no, and takes away what stood there before", async () => {
+  const { hook } = await mountDemo();
+  act(() => hook.result.current.setNotice("Moved Shop."));
+  expect(hook.result.current.notice).toBe("Moved Shop.");
+  act(() => hook.result.current.setNotice(new SaidNo().message));
+  expect(hook.result.current.notice).toBeNull();
 });

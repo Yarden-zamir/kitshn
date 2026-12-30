@@ -5,12 +5,11 @@ import {
   type CardId,
   evaluateRule,
   type Graph,
-  type MemberId,
   grantsOn,
   holdsGrant,
   isActive,
   KITSHN_ROOM_ID,
-  mayDo,
+  mayDoIn,
   PRIVATE_ROOM_ID,
   type QuietWay,
   type Requirement,
@@ -24,7 +23,6 @@ import {
   canonicalJson,
 } from "@kitshn/core";
 import { cardTitle } from "./graph.ts";
-import { viewName } from "./shown-members.ts";
 import { seesTarget } from "./state.ts";
 import type { Through } from "./acting.ts";
 
@@ -40,19 +38,25 @@ export const placeName = (graph: Graph, on: Target): string => {
   return card ? cardTitle(card) : on.targetId;
 };
 
-/** One sentence with all that the share lets the view do. */
-function says(graph: Graph, wire: Quiet, reader: MemberId): string {
-  const target = {
-    kind: wire.targetKind,
-    name: placeName(graph, asTarget(wire)),
-    whole: wire.targetId === KITSHN_ROOM_ID,
-  };
-  const does =
-    wire.ops === null
-      ? `do anything with ${target.name} that ${wire.level === "control" ? "the person who uses it may do" : `the level "${wire.level}" allows`}`
-      : wire.ops.map((op) => mayDo(op, target)).join(", ");
-  const passkey = wire.needsPasskey ? ", with your passkey" : "";
-  return `"${viewName(graph, wire.who, reader)}" may ${does}, without asking${passkey}.`;
+/** All that these shares let it do without asking, in the words that follow "Without asking, it may". */
+function says(graph: Graph, wires: readonly Quiet[]): readonly string[] {
+  const alike = Map.groupBy(wires, ({ level, ops, needsPasskey }) =>
+    canonicalJson([level, ops, needsPasskey]),
+  );
+  return [...alike.values()].map((each) => {
+    const { level, ops, needsPasskey } = each[0]!;
+    const on = each.map((wire) => ({ kind: wire.targetKind, name: placeName(graph, asTarget(wire)) }));
+    const places = on.map(({ name }) => name).join(" and ");
+    const does =
+      ops === null
+        ? {
+            view: `look at ${places}`,
+            use: `use ${places} as you may`,
+            control: `do anything with ${places} that you may do`,
+          }[level]
+        : ops.map((op) => mayDoIn(op, on)).join(", ");
+    return does + (needsPasskey ? ", with your passkey" : "");
+  });
 }
 
 export function quietWays(
@@ -124,6 +128,6 @@ export function quietWays(
     const key = JSON.stringify(unique.map(({ wireId: _wireId, ...wire }) => wire));
     if (all.length < wires.length || seen.has(key) || !unique.every(mayShare)) return [];
     seen.add(key);
-    return [{ says: unique.map((wire) => says(graph, wire, memberId)), wires: unique }];
+    return [{ says: says(graph, unique), wires: unique }];
   });
 }

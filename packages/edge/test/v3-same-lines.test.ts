@@ -50,7 +50,8 @@ describe("who keeps their access does not lose it and get it back", () => {
           : (await f.view("jo", askId!))!.effects;
         expect(effects[0]).toMatch(/^Move /);
         expect(effects.filter((line) => /^(owner|Lee|lee) /.test(line))).toEqual([]);
-        expect(effects.join()).toContain("gains control");
+        // The new place gives the caller what the old one gave, so no line names them either.
+        expect(effects.filter((line) => line.startsWith("bot "))).toEqual([]);
         expect(effects.join()).not.toContain("secret.example");
       });
 });

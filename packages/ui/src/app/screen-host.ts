@@ -1,6 +1,6 @@
 // What this page does with a call from outside (`lib/screen-calls.ts`), in the words that its person reads.
 import type { AskId, CardId, Graph, MemberId, ScreenDoes } from "@kitshn/core/client";
-import type { ScreenHost, ScreenWords } from "../lib/screen-calls.ts";
+import type { ScreenBack, ScreenHost, ScreenWords } from "../lib/screen-calls.ts";
 import type { HistoryFilterInit } from "../panels/HistoryPanel.tsx";
 import { cardFace, memberName } from "../rooms/face.ts";
 import { roomPath } from "../primitives/room-path.tsx";
@@ -14,6 +14,8 @@ export interface ScreenActs {
   readonly openHistory: (init: HistoryFilterInit | null) => void;
   readonly select: (ids: ReadonlySet<CardId>) => void;
   readonly search: (text: string) => void;
+  /** What stands on the page now, such as Health or an open card. null: the Rooms alone. */
+  readonly here: () => ScreenBack | null;
 }
 
 const urlOf = (graph: Graph, id: CardId) => {
@@ -77,17 +79,26 @@ export function screenHost(
     needsPress: (does) => "open" in does && "address" in does.open,
     takesSearch: (does) => "search" in does && search !== "",
     run(does) {
-      if ("search" in does) return acts.search(does.search);
-      if ("select" in does) return acts.select(new Set(does.select));
-      const { open } = does;
-      if ("cardId" in open) acts.openCard(open.cardId);
-      else if ("memberId" in open) acts.openMember(open.memberId);
-      else if ("askId" in open) acts.openRequest(open.askId)?.();
-      else if ("history" in open) acts.openHistory(open.history === "all" ? null : open.history);
-      else {
-        const url = urlOf(graph, open.address);
+      if ("open" in does && "address" in does.open) {
+        const url = urlOf(graph, does.open.address);
+        // A new tab covers nothing of this page.
         if (url !== null) window.open(url, "_blank", "noopener,noreferrer");
+        return null;
       }
+      const covers = acts.here();
+      if ("search" in does) acts.search(does.search);
+      else if ("select" in does) acts.select(new Set(does.select));
+      else {
+        const { open } = does;
+        if ("cardId" in open) {
+          acts.openCard(open.cardId);
+          if (covers?.card === open.cardId) return null;
+        }
+        if ("memberId" in open) acts.openMember(open.memberId);
+        else if ("askId" in open) acts.openRequest(open.askId)?.();
+        else if ("history" in open) acts.openHistory(open.history === "all" ? null : open.history);
+      }
+      return covers;
     },
   };
 }

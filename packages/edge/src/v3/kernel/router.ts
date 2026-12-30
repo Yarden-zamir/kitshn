@@ -149,6 +149,8 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
 export const STORE_CHECKS_PATH = "/api/stores/checks";
 export const STATE_PATH = "/api/state";
 export const LAYOUT_PATH = "/api/layout";
+/** The same write behind the passkey application, for a share that needs one. */
+export const PASSKEY_LAYOUT_PATH = `${PASSKEY_PREFIX}layout`;
 export const ASKS_PREFIX = "/api/asks/";
 /** The Ask route that `@kitshn/ui` reads (`ask/source.ts`); the Durable Object serves it as `ASKS_PREFIX`. */
 export const ASKS_ALIAS_PREFIX = "/asks/";

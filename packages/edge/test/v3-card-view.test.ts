@@ -293,3 +293,14 @@ scenario("gets its shares back only from somebody who has them, after its Member
   expect(await setView(f, [all], { name: "Mine" })).toMatchObject({ ok: true });
   expect(sharesOf(f)).toEqual(["control on kitshn"]);
 });
+
+scenario("a Screen names no view that its reader does not see", async (f) => {
+  const { id } = [...loadGraph(f.sql).cards.values()].find((card) => card.capabilities.screen)!;
+  await setView(f, [sees("garden")]);
+  const screen = { views: ["map", "site"], first: "site", start: true };
+  expect(
+    await f.op("owner", "card.set_capability", { cardId: id, capability: "screen", config: screen }),
+  ).toMatchObject({ ok: true });
+  expect(stateFor(f, "owner").screens).toMatchObject([{ views: ["map", "site"], first: "site" }]);
+  expect(stateFor(f, "kim").screens).toMatchObject([{ views: ["map"], first: null }]);
+});

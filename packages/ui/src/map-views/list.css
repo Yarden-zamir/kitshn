@@ -47,6 +47,7 @@
 .list-tools {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-height: 46px;
@@ -59,17 +60,21 @@
 .columns .list-tools {
   padding: 8px 16px 6px;
 }
+/* A name in another script keeps its own direction, and still stands beside its icon like every other one. */
+.list-view [dir="auto"] {
+  text-align: left;
+}
 .list-jump {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 32px;
-  margin-inline-start: -6px;
-  padding: 0 6px;
+  padding: 0 8px;
   font: inherit;
+  white-space: nowrap;
   color: var(--muted);
-  background: none;
-  border: 0;
+  background: var(--surface);
+  border: var(--bw) solid var(--hairline);
   border-radius: var(--r-ctl);
   cursor: pointer;
   & .icon {
@@ -739,9 +744,23 @@ body:has(.list-bar) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  & .view-tab-name {
+    max-width: 11rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   & .icon {
+    flex: none;
     width: 0.65rem;
     height: 0.65rem;
+  }
+}
+@media (max-width: 720px) {
+  .view-tab-view {
+    display: none;
   }
 }
 .view-menu .create-item {

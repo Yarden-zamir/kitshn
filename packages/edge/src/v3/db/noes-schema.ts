@@ -1,3 +1,5 @@
+import { there } from "./there.ts";
+
 // What a person said, for as long as it counts and not for as long as History goes back: what somebody said no to
 // (`deploys/a-no-holds`, kernel/noes.ts), and that a person turned combined approvals on.
 // `app` starts with the number of the repository at GitHub. A no holds for that number and not for a Member: the next run
@@ -9,7 +11,7 @@ export const APP_NOES = `CREATE TABLE IF NOT EXISTS app_noes (
     PRIMARY KEY (app,asked)
   ) STRICT, WITHOUT ROWID`;
 
-const NO_TABLE = "NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_noes')";
+const NO_TABLE = `NOT ${there("app_noes")}`;
 const INTO = "INSERT OR REPLACE INTO app_noes(app,asked,caller,request,by_member,at,text)";
 /** The last word on each question counts: a yes, or a later request that is open, takes the place of a no. */
 const LAST = "row_number() OVER (PARTITION BY app,asked ORDER BY made DESC, ord DESC)=1 AS last";
@@ -49,7 +51,7 @@ const YES_OF_A_PERSON = `INSERT OR IGNORE INTO meta(key,value) SELECT 'identity-
 /** Before the table is there, so it runs once: a no that ended later must not come back with an update. */
 export const FIRST_NOES = [
   {
-    when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_operation_refs' AND ${NO_TABLE}`,
+    when: `SELECT 1 WHERE ${there("request_operation_refs")} AND ${NO_TABLE}`,
     run: [APP_NOES, FROM_ONE, FROM_SEVERAL, YES_TO_ONE, YES_TO_SEVERAL, YES_OF_A_PERSON],
   },
   { when: `SELECT 1 WHERE ${NO_TABLE}`, run: [APP_NOES, FROM_ONE, YES_TO_ONE, YES_OF_A_PERSON] },

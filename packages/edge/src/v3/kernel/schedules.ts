@@ -12,6 +12,7 @@ import {
   CAPABILITY_CONFIG_MAX_CHARS,
   EVERYONE_MEMBER_ID,
   canonicalJson,
+  isRecord,
   hidesKey,
   cardTarget,
   secretReadOp,
@@ -39,7 +40,6 @@ import {
 } from "../../../../kitshn/src/v3/recipe.ts";
 import { Option, Schema } from "effect";
 import { getCard, getJob, type JobCause } from "../db/store.ts";
-import { digest } from "../identity/session.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
@@ -53,6 +53,11 @@ import {
   stopGotLost,
   observedExit,
   UnconfirmedJobRequest,
+  START_SETTLED_MS,
+  definitionOf,
+  endUnknown,
+  isUnanswered,
+  jobEvent,
   startHttpAction,
   startScheduledAction,
   type ExecRuntime,
@@ -95,6 +100,8 @@ export type ScheduleOutcome =
   | "skipped:ended"
   | "skipped:offline"
   | "skipped:running"
+  /** Its last run has no answer from the machine, so it can still run. */
+  | "skipped:unanswered"
   | "skipped:off";
 
 /**
@@ -820,7 +827,7 @@ export function tellOnce(
     )
     .toArray();
   if (row === undefined) return [];
-  const of = digest(canonicalJson(withoutStamps(action)));
+  const of = definitionOf(action);
   const told = row.told === null ? null : Option.getOrNull(Schema.decodeUnknownOption(Told)(row.told));
   const known = told?.of === of ? told.who : [];
   const fresh = who.filter((each) => !known.includes(each));
@@ -1187,18 +1194,41 @@ async function runOne(
   if (!busy && activeServiceAction(deps.sql, card, actionName, now)) return { outcome: "skipped:running" };
   if (previous !== null && busy) {
     const prevId = previous.id as JobId;
+    const again = () => runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);
+    const waited = Date.now() - previous.createdAt;
+    const unanswered = isUnanswered(previous, Date.now());
+    const ran = isRecord(previous.progress) ? previous.progress["definition"] : undefined;
+    // Nobody waits for it any more. It may still run, so it is stopped first, as with `replace`.
+    const givenUp =
+      unanswered &&
+      ((typeof ran === "string" && ran !== definitionOf(action)) ||
+        (action.timeoutMs !== undefined && waited > action.timeoutMs + START_SETTLED_MS));
+    /** A run without an answer must not hold back the others in silence, whatever keeps it from its stop. */
+    const waits = (): { readonly outcome: ScheduleOutcome } => {
+      if (!unanswered) return { outcome: "skipped:running" };
+      fails(
+        "The machine did not say whether the last run started. Stop that Job, and the next run starts.",
+        false,
+      );
+      return { outcome: "skipped:unanswered" };
+    };
     if (
-      (action.concurrency ?? "forbid") === "forbid" ||
+      (!givenUp && (action.concurrency ?? "forbid") === "forbid") ||
       previous.placeId !== placeId ||
       !(requestJobStop(deps.sql, prevId) || stopGotLost(deps.sql, prevId))
     )
-      return { outcome: "skipped:running" };
+      return waits();
     try {
       await sendJobStop(deps.sql, deps.runtime, placeId, prevId);
     } catch (error) {
+      const ended = endUnknown(deps.sql, prevId, error, Date.now());
+      if (ended !== null) {
+        deps.publish([jobEvent(ended)]);
+        return again();
+      }
       if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(deps.sql, prevId);
       console.warn(`v3 ${origin} run of ${actionName} of ${cardId} could not stop its last run`, error);
-      return { outcome: "skipped:running" };
+      return waits();
     }
     // A signal acknowledgement says nothing about process exit. Recheck the owner and rule after both waits.
     if (
@@ -1209,7 +1239,7 @@ async function runOne(
     const fresh = unattendedGraph(deps.sql).cards.get(cardId);
     if (!fresh || canonicalJson(actionsOf(fresh)[actionName]) !== canonicalJson(action))
       return { outcome: "skipped:running" };
-    return runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);
+    return again();
   }
   options.onStart?.();
   let made = false;

@@ -19,6 +19,7 @@ import {
   SCREEN_RESULTS,
   type ScreenDoes,
   screenOf,
+  startScreen,
   type ScreenThing,
   TARGET,
   type Target,
@@ -92,8 +93,12 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
 
   /** Nobody opens for somebody else what they do not see themselves. What its reader sees is up to their page. */
   function check(caller: MemberId, screen: CardId, does: ScreenDoes): void {
-    const card = config.graph().cards.get(screen);
-    if (!card) throw missing(`card ${screen}`);
+    const { cards } = config.graph();
+    const card = cards.get(screen);
+    // This comes before everything else that could tell a card that the caller does not see from one that is not there.
+    // Everybody has the Screen that a page starts with.
+    if (!card || (startScreen(cards.values()) !== card && !config.seesTarget(caller, cardTarget(screen))))
+      throw missing(`card ${screen}`);
     if (screenOf(card) === null)
       throw new PluginError("invalid", `Card ${screen} is no Screen. A Screen has the capability screen.`);
     const sees = (target: Target) => {
@@ -173,7 +178,7 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
       { ...cardTarget(cardId), level },
     ],
   });
-  const mine = { read: "rule", ownPage: true, reachesPage: true, after: READS, ...onScreen("use") } as const;
+  const mine = { read: "rule", reachesPage: true, after: READS, ...onScreen("use") } as const;
 
   return {
     kind: "screen",
@@ -202,7 +207,10 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
           open: Thing,
         }),
         output: Schema.Struct({
-          pages: Schema.Array(Schema.Struct({ ...Answer.fields, person: MemberIdSchema })),
+          pages: Schema.Array(
+            // `person` is missing where the caller does not see that Member.
+            Schema.Struct({ ...Answer.fields, person: Schema.optionalKey(MemberIdSchema) }),
+          ),
         }),
         ask: { text: "open {open}[ on the Screen {card}] for {on}" },
         shows: {
@@ -225,7 +233,7 @@ export function screenPlugin(config: ScreenPluginConfig): Plugin {
           const need = { ...cardTarget(screen), level: "control", op: "screen.open_any" } as const;
           const pages = await Promise.all(
             there.slice(0, on === "all" ? MOST_PAGES : 1).map(async (page) => ({
-              person: page.person,
+              ...(config.seesMember(memberId, page.person) ? { person: page.person } : {}),
               ...(await show(context, page, screen, { open }, need)),
             })),
           );

@@ -636,6 +636,7 @@ const changes: Record<(typeof mapOperations)[number], object> = {
   "place.set_ingress": { placeId: "box", ingress: "lan" },
   "place.set_mesh": { placeId: "box", mesh: "loopback" },
   "place.set_local_network": { placeId: "box", localNetwork: "off" },
+  "place.set_build_cache": { placeId: "box", buildCache: 20 },
   "room.create": { name: "Pond", parentRoomId: null },
   "room.move": { roomId: "empty", toParentRoomId: "garden" },
   "room.turn_into_room": { roomId: "corner" },
@@ -1132,7 +1133,7 @@ for (const count of [1, 2]) {
       ["card.delete", { cardId: "apple" }],
       ["card.move", { cardId: "apple", toRoomId: "private" }],
     ] as const)
-      expect(page(pending(await send(op, args)))).toContain("Anyone who signs in loses view on Apple");
+      expect(page(pending(await send(op, args)))).toContain("Anyone who signs in can no longer see Apple");
   });
 }
 

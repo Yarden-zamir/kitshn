@@ -349,11 +349,6 @@ interface OpBase<I extends Schema.Top> {
    * for it. The kernel still checks Pause and refuses site buttons; the handler refuses `everyone` and previews.
    */
   ownSlotOnly?(input: I["Type"]): boolean;
-  /**
-   * For a person it reaches only their own page of kitshn, where everybody may do this (`isOwnPage`). So `requires`
-   * counts for anybody else who calls it, such as their agent. A view asks its page itself.
-   */
-  readonly ownPage?: true;
   /** The call reaches a page of kitshn, which draws the question where a share asks the person at the page. */
   readonly reachesPage?: true;
   /**

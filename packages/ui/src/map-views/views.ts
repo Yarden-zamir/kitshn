@@ -19,6 +19,8 @@ const NONE: readonly string[] = [];
 /** One entry of the switch, with the Member whose shares say what the view may do. */
 export interface RoomView extends ViewEntry {
   readonly member: MemberId;
+  /** false: a Screen offers it only where somebody says so. */
+  readonly everywhere?: false;
 }
 
 const own = (id: string, name: string, symbol: string): RoomView => ({
@@ -42,7 +44,7 @@ export const memberOfCardView = ({ views }: Pick<RoomsSnapshot, "views">, cardId
 export function cardRoomView(card: Card, snapshot: Pick<RoomsSnapshot, "views">): RoomView | null {
   const view = cardViewOf(card);
   const member = memberOfCardView(snapshot, card.id);
-  return view && member && { id: card.id, name: view.name, icon: iconOf(card), member };
+  return view && member && { id: card.id, name: view.name, icon: iconOf(card), member, everywhere: false };
 }
 
 /** Every view that a card brings and this person sees, for the settings of a Screen. */

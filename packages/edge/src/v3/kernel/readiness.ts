@@ -8,6 +8,7 @@ import {
   cardTarget,
   checkK105,
   execOps,
+  kernelRequirements,
   isMachineCard,
   kernelOps,
   type MemberId,
@@ -16,7 +17,7 @@ import {
 import { CardIdSchema, callOp } from "../plugins/contract.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import type { IntrospectSource } from "./introspect.ts";
-import { OpFailure, askableVerdict, machineMember, pauseModeOf, pickApprover } from "./op.ts";
+import { OpFailure, askableVerdict, checkCardGoes, machineMember, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "./state.ts";
@@ -41,6 +42,7 @@ const supported = [
     impactId,
   }),
   Schema.Struct({ op: Schema.Literal("wire.delete"), input: kernelOps["wire.delete"].input, impactId }),
+  Schema.Struct({ op: Schema.Literal("card.delete"), input: kernelOps["card.delete"].input }),
   Schema.Struct({ op: Schema.Literal("exec.run"), input: Schema.Struct(card) }),
   Schema.Struct({
     op: Schema.Literal("exec.forward"),
@@ -87,6 +89,7 @@ const Decision = Schema.Literals([
   "complete",
 ]);
 const Action = Schema.Literals([
+  "review-card",
   "review-wire",
   "review-access",
   "choose-port",
@@ -115,6 +118,8 @@ const reasons = {
   "caller-proof": ["passkey", "review-access", "Use a passkey when you request the action."],
   approval: ["approval", "review-access", "Request approval only when you intend to proceed."],
   direct: ["ready", "review-wire", "Review the access change before saving."],
+  deletable: ["ready", "stop", "Nothing keeps this card from being deleted."],
+  "card-stays": ["refused", "review-card", "Something still needs this card."],
   storage: ["owner", "review-storage", "Ask an owner to review Site storage in Settings → Infrastructure."],
   machine: ["refused", "review-machine", "Choose a machine Card."],
   port: ["needs-input", "choose-port", "Choose a TCP port on this machine."],
@@ -285,6 +290,18 @@ export const readiness = (source: IntrospectSource) =>
           ["control"],
         );
       };
+      if (call.op === "card.delete") {
+        const issue = access(kernelRequirements(graph, call));
+        // Whoever may not delete it learns nothing about it. An approval would not help a card that has to stay.
+        if (issue && issue.decision !== "approval") return issue;
+        try {
+          checkCardGoes(sql, graph, memberId, cardId, now);
+        } catch (error) {
+          if (!(error instanceof OpFailure)) throw error;
+          return { ...answer("card-stays", ["control"]), message: error.message };
+        }
+        return issue ?? answer("deletable", ["control"]);
+      }
       if (call.op === "release.activate") {
         if (!call.input.revision) return answer("revision");
         if (!source.inspectRelease) return answer("unsupported");

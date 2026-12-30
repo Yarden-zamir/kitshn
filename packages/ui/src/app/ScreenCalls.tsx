@@ -13,23 +13,32 @@ export function ScreenCalls() {
   if (lines.length === 0) return null;
   return (
     <ToastRegion>
-      {lines.map(({ id, from, what, open }) => {
+      {lines.map(({ id, from, what, state, act }) => {
         const name = plain(from.name);
-        const show = () => {
+        const press = () => {
           dropLine(id);
-          open?.();
+          act?.show();
         };
+        const says = {
+          waits: `wants to ${plain(what.want)}`,
+          opened: plain(what.did),
+          over: `wanted to ${plain(what.want)}. This page shows another Screen now, so nothing opened.`,
+        }[state];
         return (
           <Toast
             key={id}
-            // One that waits stays until somebody answers it, or for as long as `WAITS_MS`.
-            fades={open === null}
-            action={open === null ? undefined : { label: "Yes, show it", onClick: show }}
+            // One with a button stays until somebody presses it, or for as long as `addLine` says.
+            fades={act === null}
+            action={
+              act
+                ? { label: state === "waits" ? "Yes, show it" : `Back to ${plain(act.name)}`, onClick: press }
+                : undefined
+            }
             onDismiss={() => dropLine(id)}
           >
             <span className="screen-call">
               <span>
-                {name} {open === null ? plain(what.did) : `wants to ${plain(what.want)}`}
+                {name} {says}
               </span>
               <Button
                 size="sm"

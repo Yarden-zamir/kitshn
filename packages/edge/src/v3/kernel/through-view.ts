@@ -37,7 +37,7 @@ export const noNeeds = (op: string) =>
 /**
  * For a call that no gate looks at, because its handler checks the person itself or an earlier approval covers it.
  * `requirements`: what the operation says that it needs. One that says nothing has nothing to compare, so no view runs it.
- * `approved`: people said yes to this call through this view already.
+ * `needsNobody`: people said yes to this call through this view already, or it only looks, so no page asks before it.
  */
 export function checkUngated(
   graph: Graph,
@@ -45,12 +45,12 @@ export function checkUngated(
   op: string,
   requirements: readonly Requirement[],
   now: number,
-  approved = false,
+  needsNobody?: "approved" | "only looks",
 ): void {
   if (through.view === undefined) return;
   if (requirements.length === 0) throw noNeeds(op);
   const asks = checkView(graph, through, { requirements }, now);
-  if (asks === null || approved) return;
+  if (asks === null || needsNobody === "approved" || (needsNobody && asks.pending.length === 0)) return;
   const view = viewName(graph, through.view, through.memberId);
   throw refused(
     asks.atPage ? { reason: "view-asks-on-page", view, for: "yes" } : { reason: "view-asks-too", view },

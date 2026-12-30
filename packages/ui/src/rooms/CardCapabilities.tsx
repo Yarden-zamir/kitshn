@@ -1,7 +1,7 @@
 // The capabilities of a card in its panel (docs/v3/architecture.md section 6.2): one row per capability with a summary
 // of its config, Remove where `card.remove_capability` may remove it, `+ Add capability` with the capabilities that the
 // panel can add (`card.set_capability`) under `CAPABILITY_RULES`, the place a workload runs on (`card.set_place`) and the
-// ingress and loopback mesh of a machine (`place.set_ingress`, `place.set_mesh`). The bigger editors of a capability
+// settings of a machine (`place.set_ingress`, `place.set_mesh`, `place.set_local_network`, `place.set_build_cache`). The bigger editors of a capability
 // (Actions, Active Site, proxy, values) stay in their own sections of the panel.
 import {
   BUILT_IN_CAPABILITIES,
@@ -18,6 +18,7 @@ import {
   placeIngress,
   ownWorkloadIngress,
   workloadIngress,
+  buildCacheOf,
   localNetworkOf,
   placeMesh,
   placementProblem,
@@ -41,6 +42,7 @@ import {
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
+import { BuildCacheSetting } from "./BuildCacheSetting.tsx";
 import { DeployRefs } from "./DeployRefs.tsx";
 import { CapabilityPicker, type Setup } from "./CapabilityPicker.tsx";
 import { NOT_HERE } from "./placement.ts";
@@ -439,6 +441,19 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                         : "Copies and commands from the same network go straight to this machine."}
                     </span>
                   </div>
+                )}
+                {key === "place" && machine && (
+                  <BuildCacheSetting
+                    key={buildCacheOf(card)}
+                    title={cardFace(card).title}
+                    set={buildCacheOf(card)}
+                    live={snapshot?.liveMachines?.[card.id]}
+                    now={now}
+                    disabled={!allowed("place.set_build_cache")}
+                    onSet={(buildCache) =>
+                      void store.run("place.set_build_cache", { placeId: card.id, buildCache })
+                    }
+                  />
                 )}
                 {key === "place" && card.id === PLACE_EDGE_ID && (
                   <p className="muted capability-sum">
