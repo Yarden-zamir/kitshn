@@ -1,4 +1,5 @@
 // The answer to a first deploy (#721): what the approver changed holds, also when that approval no longer counts.
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { DEPLOY_SET_ID, NO_ASK_HEADER, type CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
