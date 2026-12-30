@@ -1,8 +1,9 @@
 import type { RequestView } from "@kitshn/core/client";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { NotSent, RequestInbox, type RequestSource } from "./RequestInbox.tsx";
+import { NotSent } from "./identity.ts";
+import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 
 it("names no button that is gone, when another approver left out the shares meanwhile", async () => {
   const row = { kind: "approval" as const, validUntil: null };
@@ -115,7 +116,7 @@ function listed(respond: () => Promise<void>) {
     button(name).focus();
     fireEvent.click(button(name));
   };
-  return { source, load, press, button, message: () => message() };
+  return { source, load, press, button, request, account, message: () => message() };
 }
 
 it.each([
@@ -136,6 +137,31 @@ it.each([
   },
 );
 
+it.each(["denied", "cancelled", "expired", "stale", "consumed", "gone"])(
+  "reads once how a request in a list ended (%s), and keeps that",
+  async (state) => {
+    const { load, press, message, request, account } = listed(async () => {});
+    await press("Deny");
+    const row = { ...request.rows[0]!, answered: true, actions: [], nonce: null };
+    const ended = { ...request, state, rows: [row] } as RequestView;
+    load.mockResolvedValue({ ...account, requests: state === "gone" ? [] : [ended] });
+    message();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Deny" })).toBeNull());
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    const text = document.body.textContent;
+    load.mockClear();
+    load.mockRejectedValue(new Error("offline"));
+    // Neither another message nor a line that is gone takes away what it says.
+    await act(async () => {
+      message();
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(document.body.textContent).toBe(text);
+  },
+);
+
 it("loses no press when kitshn sends a message at that moment", async () => {
   const { source, load, press, message } = listed(async () => {});
   await screen.findByRole("button", { name: /^Approve/ });
@@ -145,4 +171,20 @@ it("loses no press when kitshn sends a message at that moment", async () => {
   expect(screen.queryByText(/^Nothing was sent/)).toBeNull();
   // One for the page, one for the message and one after the answer. None goes before the press.
   await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+});
+
+it("says how a command in a list ended, also when it still ran at the answer", async () => {
+  const { load, press, message, request, account } = listed(async () => {});
+  await press("Deny");
+  const row = { ...request.rows[0]!, answered: true, actions: [], nonce: null };
+  const at = (ran: string) => ({
+    ...account,
+    requests: [{ ...request, state: "consumed", ran, rows: [row] } as RequestView],
+  });
+  load.mockResolvedValue(at("runs"));
+  message();
+  expect(await screen.findByText(/It runs now/)).toBeTruthy();
+  load.mockResolvedValue(at("badly"));
+  message();
+  expect(await screen.findByText(/ended with an error/)).toBeTruthy();
 });

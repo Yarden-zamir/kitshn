@@ -1,6 +1,7 @@
 // A new version of a page: choose or drop a file or a folder, look at it, then publish exactly that.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { storageText } from "@kitshn/core/client";
+import { mapRequestWatcher } from "../lib/map-requests.ts";
 import { uploadNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import { useHold } from "../lib/reload.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -100,6 +101,31 @@ export function FileViewer({ title, live, onUpload }: FileViewerProps) {
       failed(error);
     }
   };
+
+  const waitsFor = paused?.askId;
+  /** The request whose approval this went on with already. If it still waits, only the person tries again. */
+  const tried = useRef<string>(undefined);
+  const goOn = useEffectEvent((askId: string) => {
+    if (tried.current === askId) return;
+    tried.current = askId;
+    void send();
+  });
+  useEffect(() => {
+    if (!waitsFor) return;
+    return mapRequestWatcher()?.(waitsFor, {
+      retry: null,
+      reader: {
+        waits: () => {},
+        ready: () => goOn(waitsFor),
+        closed: () =>
+          setUpload({
+            status: "failed",
+            message: "The request ended without all approvals. Nothing changed.",
+          }),
+        lost: () => {},
+      },
+    });
+  }, [waitsFor]);
 
   const picker = (label: string) =>
     ({

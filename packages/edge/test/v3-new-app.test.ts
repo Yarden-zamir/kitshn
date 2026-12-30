@@ -1,5 +1,6 @@
 // A new app of a trusted repository asks once (`deploys/new-app`, #769): who gets the question, what a yes and a no do,
 // and what the repository learns. `v3-new-app-callers.test.ts` checks who may ask, with signed tokens.
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { PRIVATE_ROOM_ID, type AskId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";

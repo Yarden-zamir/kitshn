@@ -1729,7 +1729,8 @@ export async function requestStatus(
 ): Promise<OpOutput<"ask.read"> | null> {
   const { sessions } = hooks;
   if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
-  await sessions.preparePlanning();
+  // Whoever only looks does not wait for Cloudflare.
+  sessions.lookAhead();
   const identity = { memberId: viewer, plugin: null, preview: false };
   const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }, still).promptView(
     id,

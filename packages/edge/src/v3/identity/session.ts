@@ -241,6 +241,15 @@ export class Sessions {
       if (!(error instanceof Refused) || !this.auth.passkeyPolicyPossible) throw error;
     }
   }
+  /**
+   * Starts the look at the passkey login of Cloudflare, and nobody waits for it. A proof counts only with a look of the
+   * last minute, so whoever needs one waits for `preparePlanning`.
+   */
+  lookAhead() {
+    void this.preparePlanning().catch((error: unknown) =>
+      console.error("v3 no look at the passkey login", error),
+    );
+  }
   canPlanPasskey() {
     return this.auth.passkeyPolicyPossible?.() ?? this.auth.passkeyPolicyConfirmed();
   }
