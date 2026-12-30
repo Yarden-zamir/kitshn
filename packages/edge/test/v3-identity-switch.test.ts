@@ -34,6 +34,7 @@ import {
   getAsk,
   getMeta,
   identityEnabled,
+  LAST_REPORTS_KEY,
   leafIdOf,
   putCard,
   putMember,
@@ -324,6 +325,7 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
     state: "off",
     readyAt: null,
     blockers: [],
+    startNotes: [],
     offEnds: [],
     offConfirm: null,
     moves: true,
@@ -337,6 +339,7 @@ scenario("starts, waits for the machine leases, and turns on by the alarm", asyn
       state: "starting",
       readyAt: expect.any(Number),
       blockers: [],
+      startNotes: [],
       offEnds: [],
       offConfirm: null,
       moves: false,
@@ -1258,6 +1261,71 @@ scenario("an old daemon stops the start, and an offline machine does not", async
   expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting" } });
 });
 
+scenario(
+  "an offline machine that may be old is named in the status and the request, and only then",
+  async (f) => {
+    expect((await f.status()).startNotes).toEqual([]);
+    putCard(f.sql, place("place-gone"));
+    putCard(f.sql, place("place-known"));
+    putMeta(f.sql, LAST_REPORTS_KEY, JSON.stringify({ "place-known": { at: Date.now(), version: "abc" } }));
+    const { startNotes } = await f.status();
+    expect(startNotes).toEqual([
+      expect.stringMatching(/current daemon: place-gone\. .*until it connects again/),
+    ]);
+    putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
+    const asked = approve(await f.op("identity.set", { enabled: true }, { person: "bot", passkey: false }));
+    const page = JSON.stringify(await (await f.fetchAs("owner", `/api/asks/${asked.askId}`)).json());
+    expect(page).toContain("place-gone");
+    expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting", startNotes: [] } });
+  },
+);
+
+for (const before of ["nobody said no", "somebody said no before"])
+  scenario(
+    `a no while the first start by hand keeps its copy ends that start, after ${before}`,
+    async (f) => {
+      if (before !== "nobody said no") await f.set(false);
+      vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+      vi.spyOn(Copies.prototype, "beforeMove").mockImplementationOnce(async () => {
+        expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off", moves: false } });
+      });
+      expect(await f.set(true)).toMatchObject({
+        ok: false,
+        error: { code: "refused", message: "Somebody said no while kitshn got ready. Nothing changed." },
+      });
+      expect(await f.status()).toMatchObject({ state: "off", moves: false });
+      expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting" } });
+    },
+  );
+
+scenario("a passkey login that changes while the first start keeps its copy stops it", async (f) => {
+  vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
+  vi.spyOn(Copies.prototype, "beforeMove").mockImplementationOnce(async () => {
+    f.live.session = "24h";
+    f.advance(MINUTE);
+  });
+  expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect((await f.status()).state).toBe("off");
+});
+
+scenario(
+  "the code changes with every share that ends, also with one that the text only counts",
+  async (f) => {
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    const pair = (at: number, who = "sam") => combined(["owner", "sam"], { id: "pair-" + at, who });
+    f.share(...Array.from({ length: 12 }, (_, at) => pair(at)));
+    const old = await f.status();
+    expect(old.offEnds[0]).toContain("and 2 more");
+    f.share({ id: "pair-0", delete: true }, pair(20));
+    const now = await f.status();
+    expect(now.offEnds).toEqual(old.offEnds);
+    const answer = await f.op("identity.set", { enabled: false, ...confirms(old) });
+    expect(JSON.stringify(answer)).toContain("The shares that end have changed since.");
+    expect(await f.op("identity.set", { enabled: false, ...confirms(now) })).toMatchObject({ ok: true });
+  },
+);
+
 scenario("the first start by hand keeps a copy too, and starts nothing without it", async (f) => {
   vi.spyOn(Copies.prototype, "keeps", "get").mockReturnValue(true);
   const copy = vi.spyOn(Copies.prototype, "beforeMove").mockRejectedValueOnce(new Error("full"));
@@ -1345,6 +1413,8 @@ scenario(
   async (f) => {
     putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
     putCard(f.sql, place("place-gone"));
+    const known = { "place-gone": { at: Date.now(), version: "abc" } };
+    putMeta(f.sql, LAST_REPORTS_KEY, JSON.stringify(known));
     const change = async (input: object) => {
       const call = () => f.op("identity.set", input, { person: "bot", passkey: false });
       const asked = await call();

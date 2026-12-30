@@ -1275,6 +1275,9 @@ export class ConnectBridge {
     return null;
   }
 
+  /** An offline machine of which no daemon that takes rules with an end ever reported. An older one can hold rules without. */
+  maybeOld = (placeId: CardId) => this.speaksIdentity(placeId) === null && this.lastReport(placeId) === null;
+
   /** When kitshn accepted the connection of a machine that is open now, or null. It reads no row. */
   connectedSince(placeId: CardId): number | null {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {

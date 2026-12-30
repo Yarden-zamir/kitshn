@@ -1004,6 +1004,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       passkeyPolicy,
       copy: this.copies.keeps ? () => this.copies.beforeMove() : null,
       machine: (placeId) => this.bridge()?.speaksIdentity(placeId) ?? null,
+      maybeOld: (placeId) => this.bridge()?.maybeOld(placeId) ?? false,
       changed: async () => {
         this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
         this.pushGrants();

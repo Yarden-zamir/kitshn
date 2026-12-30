@@ -18,6 +18,7 @@ const off: IdentityStatus = {
   suspendedWires: 0,
   moves: false,
   movesAt: null,
+  startNotes: [],
   offEnds: [],
   offConfirm: null,
 };
@@ -66,6 +67,30 @@ describe("IdentitySwitch", () => {
     await userEvent.click(await button("Turn on now…"));
     expect(screen.getByText(/can no longer go back to a release from before it/)).toBeTruthy();
     expect(set).not.toHaveBeenCalled();
+    await userEvent.click(await button("Yes, turn on"));
+    expect(set).toHaveBeenCalledWith(true, null);
+  });
+
+  it("shows the new list and sends the new code when other shares end by now", async () => {
+    const on = { ...off, state: "on", offEnds: ["kim in Garden"], offConfirm: "a1" } as const;
+    const { server, set } = open(on, true);
+    await userEvent.click(await button("Turn off…"));
+    set.mockImplementationOnce(async () => {
+      server.status = { ...on, offEnds: ["kim in Garden, lee in Shed"], offConfirm: "b2" };
+      throw new Error('send the same call with "confirm":"b2"');
+    });
+    await userEvent.click(await button("Yes, turn off"));
+    expect(await screen.findByText("kim in Garden, lee in Shed")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("read the list again");
+    expect(document.body.textContent).not.toContain("confirm");
+    await userEvent.click(await button("Yes, turn off"));
+    expect(set).toHaveBeenLastCalledWith(false, "b2");
+  });
+
+  it("names an offline machine that may keep old rules, and starts all the same", async () => {
+    const { set } = open({ ...off, startNotes: ["box may be old."] });
+    await userEvent.click(await button("Turn on…"));
+    expect(screen.getByText("box may be old.")).toBeTruthy();
     await userEvent.click(await button("Yes, turn on"));
     expect(set).toHaveBeenCalledWith(true, null);
   });

@@ -238,6 +238,8 @@ export interface IdentityStatus {
   readonly moves: boolean;
   /** The next try of that, or null. */
   readonly movesAt: number | null;
+  /** What to know before a start. */
+  readonly startNotes: readonly string[];
   /** What turning it off ends, one sentence each. */
   readonly offEnds: readonly string[];
   /** What to send along to turn it off. null unless it is on. */
@@ -665,6 +667,7 @@ export const httpPanelsSource: PanelsSource = {
         typeof data.moves !== "boolean" ||
         !orNull(num)(data.movesAt) ||
         !(Array.isArray(data.offEnds) && data.offEnds.every(str)) ||
+        !(Array.isArray(data.startNotes) && data.startNotes.every(str)) ||
         !orNull(str)(data.offConfirm)
       )
         throw new Error("identity.status: bad answer");

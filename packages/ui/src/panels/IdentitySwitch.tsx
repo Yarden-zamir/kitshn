@@ -11,7 +11,9 @@ import type { IdentityRead, IdentityStatus, PanelsSource } from "./source.ts";
 const POLL_MS = 5000;
 
 type Step =
-  | { readonly status: "idle" | "confirm" | "sending" }
+  | { readonly status: "idle" | "sending" }
+  /** `changed`: something else would end by now, so the person reads the new list. */
+  | { readonly status: "confirm"; readonly changed?: true }
   | { readonly status: "failed"; readonly message: string };
 
 export function IdentitySwitch({
@@ -51,7 +53,16 @@ export function IdentitySwitch({
       setStep({ status: "idle" });
       read.reload();
     } catch (error) {
-      setStep({ status: "failed", message: messageOf(error) });
+      const message = messageOf(error);
+      if (offConfirm === null) return setStep({ status: "failed", message });
+      // The answer is for a terminal. Here the list on the page has to be the current one.
+      const now = await source.identity.status(access.current).catch(() => null);
+      read.reload();
+      setStep(
+        now?.state === "on" && now.offConfirm !== offConfirm
+          ? { status: "confirm", changed: true }
+          : { status: "failed", message },
+      );
     }
   };
   const idle = () => setStep({ status: "idle" });
@@ -76,7 +87,8 @@ export function IdentitySwitch({
           </div>
         </>
       );
-    const { state, blockers, readyAt, suspendedWires, offEnds, offConfirm, moves, movesAt } = data;
+    const { state, blockers, readyAt, suspendedWires, startNotes, offEnds, offConfirm, moves, movesAt } =
+      data;
     if (state === "starting")
       return (
         <>
@@ -101,6 +113,11 @@ export function IdentitySwitch({
           ))}
           {step.status === "confirm" ? (
             <>
+              {step.changed && (
+                <p className="panel-note" role="alert">
+                  Nothing changed. Other shares end by now, so read the list again.
+                </p>
+              )}
               <ul>
                 {offEnds.map((text) => (
                   <li key={text}>{text}</li>
@@ -133,6 +150,11 @@ export function IdentitySwitch({
           back to a release from before it.
         </p>
         <p>{COMBINED_LIMIT}</p>
+        {startNotes.map((text) => (
+          <p className="panel-note" key={text}>
+            {text}
+          </p>
+        ))}
         <div className="ops-row">
           <Button size="sm" variant="primary" onClick={() => void set(true)}>
             Yes, turn on

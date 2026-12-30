@@ -1469,6 +1469,7 @@ export type AdapterOperations = {
           | "old-machines";
         readonly message: string;
       }>;
+      readonly startNotes: globalThis.ReadonlyArray<string>;
       readonly moves: boolean;
       readonly movesAt: number | null;
       readonly offEnds: globalThis.ReadonlyArray<string>;
@@ -1496,6 +1497,7 @@ export type AdapterOperations = {
           | "old-machines";
         readonly message: string;
       }>;
+      readonly startNotes: globalThis.ReadonlyArray<string>;
       readonly moves: boolean;
       readonly movesAt: number | null;
       readonly offEnds: globalThis.ReadonlyArray<string>;

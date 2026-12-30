@@ -117,6 +117,8 @@ export interface IdentitySwitchSource {
   readonly copy: (() => Promise<void>) | null;
   /** Whether the machine takes the new rules; null while it is not connected. */
   machine(placeId: CardId): boolean | null;
+  /** Whether it is offline, and may hold rules from a daemon that is too old to end them (`ConnectBridge.maybeOld`). */
+  maybeOld(placeId: CardId): boolean;
   /** Pushes the machine rules, tells the open tabs and sets the alarm. Runs after the commit. */
   changed(): Promise<void>;
 }
@@ -124,12 +126,22 @@ export interface IdentitySwitchSource {
 export const NO_COPY = "kitshn could not keep a copy of itself. Look at Settings, Copies.";
 const list = (names: readonly string[]) => names.join(", ");
 
-/** The connected machines whose daemon is too old. An offline one stops nothing: its rules end while kitshn waits. */
-function oldMachines(source: IdentitySwitchSource): string[] {
-  return [...loadGraph(source.storage.sql).cards.values()]
-    .filter((card) => isMachineCard(card) && source.machine(card.id) === false)
+const machinesWith = (source: IdentitySwitchSource, which: (id: CardId) => boolean): string[] =>
+  [...loadGraph(source.storage.sql).cards.values()]
+    .filter((card) => isMachineCard(card) && which(card.id))
     .map(cardTitle)
     .sort();
+/** The connected machines whose daemon is too old. An offline one stops nothing (`startNotes`). */
+const oldMachines = (source: IdentitySwitchSource) =>
+  machinesWith(source, (id) => source.machine(id) === false);
+/** What somebody should know before a start, and what stops nothing. */
+function startNotes(source: IdentitySwitchSource): string[] {
+  const names = machinesWith(source, (id) => source.maybeOld(id));
+  return names.length === 0
+    ? []
+    : [
+        `These offline machines never connected with a current daemon: ${list(names)}. One with a daemon from before 4.4 keeps its old rules until it connects again. Every other machine loses them while kitshn waits.`,
+      ];
 }
 
 /** What stops a start or its completion and needs no request to Cloudflare. */
@@ -179,6 +191,7 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
     state: current.state,
     readyAt: current.state === "starting" ? current.readyAt : null,
     blockers: current.state === "off" ? [...blockers, ...machineBlockers(source)] : blockers,
+    startNotes: current.state === "off" ? startNotes(source) : [],
     offEnds: current.state === "on" ? whatEnds(sql) : [],
     offConfirm: current.state === "on" ? confirmation(sql) : null,
     moves,
@@ -191,21 +204,29 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
 const record = (sql: SqlStorage, member: MemberId, summary: string, now: number) =>
   addChange(sql, { at: now, member, summary, patch: [], undoes: null, undoBlocked: null });
 
+/** How often somebody said no. A start that still waits ends with the object, so nothing has to outlast it. */
+const offs = new WeakMap<object, number>();
+
 async function start(source: IdentitySwitchSource, { caller, authorized }: OpContext) {
   const member = caller.memberId;
   const { storage } = source;
   const { sql } = storage;
   if (stored(sql).state !== "off") return;
-  const policy = await source.passkeyPolicy();
+  const said = offs.get(storage);
+  let policy = await source.passkeyPolicy();
   // As kitshn does it by itself. A later start loses nothing, so it needs none.
-  if (!identityEnabled(sql) && moveBlockers(source, Date.now(), policy).length === 0)
-    await source.copy?.().catch((error: unknown) => {
+  if (source.copy && !identityEnabled(sql) && moveBlockers(source, Date.now(), policy).length === 0) {
+    await source.copy().catch((error: unknown) => {
       console.error("v3 no copy before combined approvals", error);
       throw new PluginError("refused", NO_COPY);
     });
+    policy = await source.passkeyPolicy();
+  }
   const began = storage.transactionSync(() => {
     // Another start may have committed while Cloudflare answered.
     if (stored(sql).state !== "off") return false;
+    if (offs.get(storage) !== said)
+      throw new PluginError("refused", "Somebody said no while kitshn got ready. Nothing changed.");
     // So may the end of a share or a revoked approval.
     if (authorized?.() !== true)
       throw new PluginError(
@@ -330,6 +351,8 @@ function stopNow(sql: SqlStorage, member: MemberId, now: number): boolean {
 }
 async function stop(source: IdentitySwitchSource, member: MemberId, now: number) {
   const { storage } = source;
+  // Also while it is off already: a start can be waiting for Cloudflare or its copy.
+  offs.set(storage, (offs.get(storage) ?? 0) + 1);
   if (storage.transactionSync(() => stopNow(storage.sql, member, now))) await source.changed();
 }
 
@@ -409,9 +432,18 @@ function whatEnds(sql: SqlStorage): string[] {
   ];
 }
 
-/** What whoever turns it off sends along, so they read what ends. Another list has another one. */
-const confirmation = (sql: SqlStorage) => fingerprint("identity off", whatEnds(sql)).slice(0, 8);
-/** It ends things for good. So everybody reads them first, on the map, in a terminal or as an agent, and then confirms. */
+/**
+ * What whoever turns it off sends along. Other shares that end give another one, also those that the text only counts. It
+ * says that the caller got the current list, and is no secret and no right.
+ */
+const confirmation = (sql: SqlStorage) =>
+  fingerprint("identity off", {
+    ends: whatEnds(sql),
+    shares: sharesToResume(sql)
+      .map(({ id }) => id)
+      .sort(),
+  }).slice(0, 8);
+/** It ends things for good. So everybody gets the list first, on the map, in a terminal or as an agent, and then confirms. */
 function readsWhatEnds(sql: SqlStorage, enabled: boolean, confirm: string | undefined, reader: MemberId) {
   if (enabled || stored(sql).state !== "on") return;
   const code = confirmation(sql);
@@ -420,7 +452,7 @@ function readsWhatEnds(sql: SqlStorage, enabled: boolean, confirm: string | unde
   const sees = holdsTopRoom(loadGraph(sql), reader, READ_MAP, Date.now());
   throw new PluginError(
     "refused",
-    `Nothing changed. Read what turning it off ends: ${(sees ? whatEnds(sql) : OFF_ENDS).join(" ")} To go on, send the same call with "confirm":"${code}".`,
+    `Nothing changed. ${confirm === undefined ? "" : "The shares that end have changed since. "}Read what turning it off ends: ${(sees ? whatEnds(sql) : OFF_ENDS).join(" ")} To go on, send the same call with "confirm":"${code}".`,
   );
 }
 
@@ -432,6 +464,7 @@ function consequences(source: IdentitySwitchSource, enabled: boolean): AskLine[]
   return [
     ...(identityEnabled(sql) ? [] : [line.final(ONE_WAY)]),
     line.change(COMBINED_LIMIT),
+    ...startNotes(source).map(line.change),
     ...(resumed === 0
       ? []
       : [
@@ -487,13 +520,15 @@ const Status = Schema.Struct({
   readyAt: Schema.NullOr(Schema.Int),
   /** What stops the start now. Empty: ready. */
   blockers: Schema.Array(Blocker),
+  /** What to know before a start, and what does not stop it. Empty unless it is off. */
+  startNotes: Schema.Array(Schema.String),
   /** It is off, and kitshn turns it on by itself. false after somebody turned it off: then only a person does. */
   moves: Schema.Boolean,
   /** The next try of that. null: kitshn has not planned it yet, or `moves` is false. */
   movesAt: Schema.NullOr(Schema.Int),
   /** What turning it off ends, one sentence each. Empty unless it is on. */
   offEnds: Schema.Array(Schema.String),
-  /** What to send as `confirm` to turn it off, after reading `offEnds`. null unless it is on. */
+  /** What to send as `confirm` to turn it off, after reading `offEnds`. Another list has another one. null unless it is on. */
   offConfirm: Schema.NullOr(Schema.String),
   /** The Wires that grant nothing while this is off, because only combined requirements can enforce them. */
   suspendedWires: Schema.Int,

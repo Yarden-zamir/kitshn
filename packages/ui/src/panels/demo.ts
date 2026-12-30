@@ -485,6 +485,7 @@ export function demoPanelsSource({
     suspendedWires: 0,
     moves: false,
     movesAt: null,
+    startNotes: [],
     offEnds: DEMO_OFF_ENDS,
     offConfirm: "demo",
   };
