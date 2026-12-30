@@ -95,6 +95,29 @@ describe("the sign beside a problem", () => {
   });
 });
 
+describe("the icon of a row", () => {
+  const icon = (id: string) => row(id).querySelector<HTMLImageElement>(".list-icon img");
+
+  it("is the one of its website, which the List asks for itself", async () => {
+    await renderApp();
+    await waitFor(() => expect(icon("riffle")?.src ?? "").toMatch(/^data:image/));
+    // A page with no icon of its own, and a machine.
+    expect(icon("studio")).toBeNull();
+    expect(icon("pi")).toBeNull();
+    fireEvent.error(icon("riffle")!);
+    expect(icon("riffle")).toBeNull();
+    expect(row("riffle").querySelector(".list-icon .icon")).not.toBeNull();
+  });
+
+  it("is the one of its kind where this browser hides the icons of websites", async () => {
+    const prefs = { roomsViews: { [DEMO_SCREEN]: "list" }, knowsViews: true, favicons: false };
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+    await renderApp();
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(document.querySelectorAll(".list-view .list-icon img")).toHaveLength(0);
+  });
+});
+
 describe("the switch", () => {
   it("shows the Rooms as Map or List, and keeps the choice on this device", async () => {
     await renderApp();

@@ -137,7 +137,7 @@ import {
   type Rights,
   GONE,
 } from "./rights.ts";
-import { roomsAndCards, searchOf } from "./state.ts";
+import { roomsAndCards, searchOf, withSiteIcons } from "./state.ts";
 import { folderKey, landTiles, patchTiles, slotIsFree, type Coming } from "./tiles.ts";
 
 const media = (query: string) => ({
@@ -478,6 +478,12 @@ export function ViewFrame({
   const drawn = useMemo(
     () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, levels }),
     [graph, snapshot, now, activity, actions, pending, levels],
+  );
+  const { pages } = viewFacts;
+  const { favicons } = settings;
+  const cards = useMemo(
+    () => withSiteIcons(drawn.cards, graph, pages, favicons),
+    [drawn.cards, graph, pages, favicons],
   );
   const isCard = (cardId: CardId | null | undefined) =>
     cardId != null && graph.cards.has(cardId) ? cardId : null;
@@ -1134,6 +1140,7 @@ export function ViewFrame({
     contract: VIEW_CONTRACT,
     screen,
     ...drawn,
+    cards,
     facts: viewFacts,
     tiles: layout,
     selected,
