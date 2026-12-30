@@ -298,18 +298,25 @@ export function sitePlugin(config: SiteConfig): Plugin {
 
   /**
    * The caller of a row or upload rule. The one rule already proved `proven` on the card for this op, so the level is
-   * at least that, even through a Wire with an op list. With several approvals, it is the approved one.
+   * at least that, even through a Wire with an op list. With several approvals, it is the approved one. Through a view,
+   * it is no more than the view holds.
    */
   function ruleCaller(
-    context: { readonly caller: Pick<PluginCaller, "memberId" | "passkey" | "basis"> },
+    context: {
+      readonly caller: Pick<PluginCaller, "memberId" | "passkey" | "basis">;
+      readonly viewHolds?: (level: Level) => boolean;
+    },
     cardId: CardId,
     needs: Level,
   ): RuleCaller {
     const { memberId, basis } = context.caller;
     const proven = basis?.kind === "request" && basis.level ? higherLevel(basis.level, needs) : needs;
     const level = config.levelOf(cardId, memberId, context.caller.passkey === true);
+    const own = level === null ? proven : higherLevel(level, proven);
+    const { viewHolds = () => true } = context;
     return {
-      level: level === null ? proven : higherLevel(level, proven),
+      // The gate asked the view for `needs` already.
+      level: (["control", "use"] as const).find((each) => atLeast(own, each) && viewHolds(each)) ?? needs,
       principalId: config.principalOf(memberId),
     };
   }
