@@ -525,6 +525,9 @@
     background: var(--coral);
   }
 }
+.list-card > .problem-mark {
+  margin-inline-end: 12px;
+}
 .btn.list-main {
   flex: none;
   margin-inline-end: 8px;

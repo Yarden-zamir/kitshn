@@ -352,6 +352,18 @@ for (const engine of args.webkit ? [chromium, webkit] : [chromium]) {
         await frame.locator("tbody tr").nth(1).waitFor();
         await frame.locator("meter").first().waitFor();
         await shot(page, `${name}-table${look.phone ? "-phone" : ""}${look.dark ? "-dark" : ""}`);
+        // The "!" of the page opens the note of kitshn, with the steps and the command.
+        const seen = `${look.phone ? "-phone" : ""}${look.dark ? "-dark" : ""}`;
+        await frame
+          .locator("button.sign")
+          .first()
+          .evaluate((button: HTMLElement) => button.click());
+        const note = page.locator("dialog.problem-note");
+        await note.locator("li").first().waitFor();
+        await page.waitForTimeout(700);
+        await shot(page, `${name}-problem${seen}`);
+        await enter(page, note.getByRole("button", { name: "Close" }));
+        await note.waitFor({ state: "detached" });
         // The page draws its rows again when the load arrives, so this presses what stands there now.
         const studio = frame.getByRole("button", { name: "studio" }).first();
         await studio.evaluate((button: HTMLElement) => button.click());

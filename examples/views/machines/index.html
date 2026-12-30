@@ -144,7 +144,7 @@
       const button = (className, text, onclick) => make("button", { className, onclick, dir: "auto" }, text);
       const link = (card) => button("link", card.name, () => ask({ ask: "open-card", cardId: card.id }));
       /** What is wrong, and the sign that opens what to do about it, with the command to copy. kitshn draws that note. */
-      const state = (card) => {
+      const health = (card) => {
         const text = card.wrong ?? words[card.health];
         if (card.advice === null) return [text];
         const sign = button(`sign ${card.health}`, "!", () => ask({ ask: "what-to-do", cardId: card.id }));
@@ -167,7 +167,7 @@
       }
       const app = (card) => {
         const item = make("li", {}, link(card));
-        const [text, ...sign] = state(card);
+        const [text, ...sign] = health(card);
         if (text) item.append(` · ${text}`, ...sign);
         // kitshn asks the person first, and shows what happens. A no comes back here as `why`.
         if (card.kind === "Compose app")
@@ -193,7 +193,7 @@
             const apps = state.cards.filter((each) => each.on?.cardId === machine.id);
             const cells = [
               [link(machine)],
-              state(machine),
+              health(machine),
               load(machine),
               [apps.length ? make("ul", {}, ...apps.map(app)) : "Nothing that you see"],
             ];
