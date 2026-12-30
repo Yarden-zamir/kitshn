@@ -1,5 +1,6 @@
 // Who is asked for an answer (#829): the rule that refuses an answer also decides who gets the message, the count and the
 // Approve button. Combined approvals are off here. Closing a request is always safe, so who reads it can deny it.
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { expect, it } from "vitest";

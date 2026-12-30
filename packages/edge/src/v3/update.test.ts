@@ -237,6 +237,10 @@ interface Run {
   readonly env?: Record<string, string>;
   /** The oldest reader of its data that the bundle names. */
   readonly needs?: string | null;
+  /** When somebody made the commit of the bundle. null: a bundle that does not say so. */
+  readonly commitTime?: number | null;
+  /** The bundle is the latest release, as for somebody who names none. */
+  readonly latest?: boolean;
   /** The `gh` of this computer. Without one, nobody is signed in. */
   readonly gh?: string;
   /** Another `jq`, which gets the path of the real one. */
@@ -256,7 +260,16 @@ const terminalOf = (command: string) =>
     : ["script", "-qec", command, "/dev/null"];
 async function update(
   cloud: Cloudflare,
-  { env = {}, needs = "19", jq, gh = "#!/bin/sh\nexit 1\n", terminal = false, windows = false }: Run = {},
+  {
+    env = {},
+    needs = "19",
+    commitTime = null,
+    latest = false,
+    jq,
+    gh = "#!/bin/sh\nexit 1\n",
+    terminal = false,
+    windows = false,
+  }: Run = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-update-"));
   const clock = join(dir, "clock");
@@ -289,6 +302,8 @@ async function update(
     request.on("data", (part: string) => (body += part));
     request.on("end", () => {
       const [, host, rest] = /^\/([^/]+)(\/.*)$/.exec(request.url!)!;
+      if (rest === "/Yarden-zamir/kitshn/releases/latest/download/kitshn-edge.tar.gz")
+        return void response.end(readFileSync(join(dir, "bundle.tar.gz")));
       const answer = cloud.answer(host!, request.method!, rest!, request.headers, body);
       if (answer === null) return void request.socket.destroy();
       if (answer.status === HANGS) {
@@ -323,6 +338,7 @@ async function update(
     writeFileSync(join(bundle, "assets", "ab", ASSET), "a");
     writeFileSync(join(bundle, "worker.js"), "export default {};");
     if (needs !== null) writeFileSync(join(bundle, "needs-reader"), needs + "\n");
+    if (commitTime !== null) writeFileSync(join(bundle, "commit-time"), commitTime + "\n");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
     const [command, ...args] = windows
       ? ["bash", "start.sh"]
@@ -340,7 +356,7 @@ async function update(
         CLOUDFLARE_API_TOKEN: TOKEN,
         KITSHN_HOST: HOST,
         KITSHN_OWNER_EMAILS: "owner@example.com",
-        KITSHN_BUNDLE: join(dir, "bundle.tar.gz"),
+        KITSHN_BUNDLE: latest ? "" : join(dir, "bundle.tar.gz"),
         ...env,
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -682,7 +698,7 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
     [false, "curl -fsSL LAST/kitshn-install.sh | KITSHN_BUNDLE=LAST/kitshn-edge.tar.gz sh\n"],
     [
       true,
-      "$env:KITSHN_BUNDLE='LAST/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('LAST/kitshn-install.ps1').Replace('/edge/', '/edge-7cd5d3534c44/'))); $env:KITSHN_BUNDLE=$null\n",
+      "$env:KITSHN_BUNDLE='LAST/kitshn-edge.tar.gz'; & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('LAST/kitshn-install.ps1').Replace('/edge/', '/edge-7cd5d3534c44/').Replace('https://kitshn.com/install.sh', 'LAST/kitshn-install.sh'))); $env:KITSHN_BUNDLE=$null\n",
     ],
   ])(
     "of a kitshn without that key names the two steps and changes nothing (Windows: %s)",
@@ -702,6 +718,72 @@ describe.concurrent("an update", { timeout: 60_000 }, () => {
       expect(cloud.deployed).toEqual([OLD]);
     },
   );
+});
+
+describe.concurrent("the supported version over a build that runs", { timeout: 60_000 }, () => {
+  const build = "0123456789ab";
+  /** Our own kitshn runs each build at once. */
+  const running = (at: number, answers?: Parameters<typeof cloudflare>[0]) => {
+    const cloud = cloudflare(answers);
+    cloud.drop("KITSHN_VERSION");
+    cloud
+      .bindings(OLD)
+      .push(
+        { type: "plain_text", name: "KITSHN_VERSION", text: build },
+        { type: "plain_text", name: "KITSHN_COMMIT_TIME", text: String(at) },
+      );
+    return cloud;
+  };
+  const time = (cloud: Cloudflare) =>
+    cloud.bindings().find(({ name }) => name === "KITSHN_COMMIT_TIME")?.text;
+
+  it.each([
+    [false, 100],
+    [true, 100],
+    // A release from before the time was there.
+    [false, null],
+  ])(
+    "stops before its first change when that build is newer (Windows: %s, its time: %s)",
+    async (windows, at) => {
+      const cloud = running(200);
+      const { status, err } = await update(cloud, { latest: true, commitTime: at, windows });
+      expect(status, err).toBe(1);
+      expect(err).toContain(
+        `this kitshn runs ${build}, a newer build than the supported version release-new. Nothing changed.`,
+      );
+      const release = `https://github.com/Yarden-zamir/kitshn/releases/download/edge-${build}`;
+      expect(err).toContain(
+        windows
+          ? `$env:KITSHN_BUNDLE='${release}/kitshn-edge.tar.gz'; & (`
+          : `  curl -fsSL ${release}/kitshn-install.sh | KITSHN_BUNDLE=${release}/kitshn-edge.tar.gz sh\n`,
+      );
+      if (windows)
+        expect(err).toContain(`.Replace('https://kitshn.com/install.sh', '${release}/kitshn-install.sh')`);
+      expect(cloud.calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/query"))).toEqual(
+        [],
+      );
+      expect(cloud.deployed).toEqual([OLD]);
+    },
+  );
+
+  it.each([200, 300])("goes on when it is the same or the newer one: %s", async (commitTime) => {
+    const cloud = running(200);
+    const { status, err } = await update(cloud, { latest: true, commitTime });
+    expect(status, err).toBe(0);
+    expect(time(cloud)).toBe(String(commitTime));
+  });
+
+  it("installs an older build that somebody names, and goes back when that one cannot read the data", async () => {
+    const good = running(200);
+    expect((await update(good, { commitTime: 100 })).status).toBe(0);
+    expect(time(good)).toBe("100");
+    const cloud = running(200, { fresh: () => ({ map: false }) });
+    const { status, err } = await update(cloud, { commitTime: 100 });
+    expect(status).toBe(3);
+    expect(err).toContain("the check of release-new failed: the map does not load its data.");
+    expect(err).toContain(`went back to ${build}`);
+    expect(cloud.deployed).toEqual([OLD]);
+  });
 });
 
 describe.concurrent("the one write of an update", { timeout: 60_000 }, () => {
