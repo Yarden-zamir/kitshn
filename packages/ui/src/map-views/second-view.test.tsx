@@ -40,8 +40,10 @@ function Page({
   source,
   view: View,
   hear,
+  search = "",
 }: {
   readonly source: RoomsSource;
+  readonly search?: string;
   readonly view: (props: ViewProps) => React.ReactNode;
   readonly hear: (page: { arranged: Arranged | null; notice: unknown }) => void;
 }) {
@@ -67,7 +69,7 @@ function Page({
         view={View}
         graph={graph}
         snapshot={store.snapshot}
-        search=""
+        search={search}
         now={NOW}
         store={store}
         actions={store.actions}
@@ -87,7 +89,7 @@ function Page({
 }
 
 /** The second view: it keeps what it gets, and a test asks through it. */
-async function secondView(source: RoomsSource = demoRoomsSource({ latencyMs: 0, live: false })) {
+async function secondView(source: RoomsSource = demoRoomsSource({ latencyMs: 0, live: false }), search = "") {
   const call = vi.spyOn(source, "call");
   let state!: ViewState;
   let send!: ViewProps["ask"];
@@ -95,6 +97,7 @@ async function secondView(source: RoomsSource = demoRoomsSource({ latencyMs: 0, 
   render(
     <Page
       source={source}
+      search={search}
       hear={(next) => (heard = next)}
       view={({ state: given, ask }) => {
         state = structuredClone(given);
@@ -145,6 +148,26 @@ it("gets plain data only, with the Members and the Wires", async () => {
   expect(structuredClone(state)).toEqual(state);
   expect(state.facts.graph.members.size).toBeGreaterThan(0);
   expect(state.facts.graph.wires.size).toBeGreaterThan(0);
+});
+
+/** Every text in `value`, also in a Map, a Set and the keys of a record. */
+const textsIn = (value: unknown): readonly string[] => {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(textsIn);
+  if (value instanceof Map || value instanceof Set) return [...value].flatMap(textsIn);
+  return typeof value === "object" && value !== null ? Object.entries(value).flatMap(textsIn) : [];
+};
+
+it("names what somebody typed into the search only in searchText", async () => {
+  // Nothing else is written like this, so a text of the state that holds it comes from the search field.
+  const typed = "mINEcRaFT";
+  const view = await secondView(undefined, `  ${typed} `);
+  const { searchText, ...rest } = view.state();
+  expect(searchText).toBe(typed);
+  expect(rest.found).toEqual({ cards: [MINECRAFT], rooms: [] });
+  expect(textsIn(rest).filter((text) => text.includes(typed))).toEqual([]);
+  // The scan reaches the Members and the Wires, which lie in Maps.
+  expect(textsIn(rest)).toEqual(expect.arrayContaining(["dana@example.com", "wiresOn"]));
 });
 
 it("moves a card with a slot and a reason, and the tile lands in its slot", async () => {
