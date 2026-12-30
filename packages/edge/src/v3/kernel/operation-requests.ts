@@ -96,7 +96,7 @@ import { hasStart } from "./starts.ts";
 import { findCardByRepoKey, resolveRunOn } from "./placement.ts";
 import { SERVICE_STARTS, stoppedSince } from "./workload-placement.ts";
 import { lookOpens, openLooks, endOf } from "./looks.ts";
-import { noteNo } from "./noes.ts";
+import { noteNo, noteShares } from "./noes.ts";
 import { keptRequests } from "./standing.ts";
 import { saidYesNow } from "./acting.ts";
 import { viewStillMay } from "./through-view.ts";
@@ -368,6 +368,8 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         noteNo(s.sql, change.requestId);
       }
       const saved = change.ready ? stored(change.requestId) : undefined;
+      if (saved?.shares)
+        noteShares(s.sql, saved.shares, change.requestId, { caller: saved.identity.memberId, at: s.now() });
       if (change.closed) saidNo(s.sql, change.requestId, s.now());
       const run = saved?.run ?? (saved?.start && { ...saved.start, caller: saved.identity });
       if (run) oweRestart(s.sql, change.requestId, run, s.now());
@@ -600,6 +602,7 @@ export type SeveralCall = Describing & {
         readonly gives?: CardId | undefined;
         /** A line that may change after the yes, such as how many apps the repository has here by now. */
         readonly passing?: string | undefined;
+        readonly shares?: string | undefined;
       })
     | undefined;
 };
@@ -950,6 +953,7 @@ export function gateSeveral(
     ...(asks ? { run: run as Omit<Run, "attempt"> } : {}),
     ...(newApp ? { newApp } : {}),
     ...(deploys?.makes ? { makes: deploys.makes } : {}),
+    ...(deploys?.shares ? { shares: deploys.shares } : {}),
     ...(starts
       ? {
           start: {
@@ -1405,19 +1409,6 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           id,
         )
         .toArray().length > 0,
-    /** Whether the newest answer about this new app gave it no shares. That holds when the caller needs nobody any more. */
-    leftOut: (caller: MemberId, cardId: CardId) =>
-      sessions.sql
-        .exec<{ out: number }>(
-          `SELECT coalesce(json_extract(a.decision,'$.without')='shares',0) AS out
-            FROM request_operation_refs r JOIN request_parents p ON p.id=r.parent JOIN request_answers a ON a.parent=p.id
-            WHERE p.caller=? AND json_extract(projection,'$.review.op')=? AND json_extract(projection,'$.review.app.cardId')=?
-            ORDER BY p.expires_at DESC, out DESC LIMIT 1`,
-          caller,
-          MAKES_APP,
-          cardId,
-        )
-        .toArray()[0]?.out === 1,
     /** Where the open request of this caller puts the new app. */
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql
