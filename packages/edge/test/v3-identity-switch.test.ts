@@ -727,33 +727,29 @@ scenario("an approver's passkey counts for ten minutes on a combined Wire", asyn
   expect(await approvedAfter("Hut", 11 * MINUTE)).toMatchObject({ ok: false, askId: expect.any(String) });
 });
 
-scenario(
-  "a request from before, of somebody with a passkey and no login of kitshn, still runs",
-  async (f) => {
-    putCard(f.sql, place("place-a"));
-    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
-    const wire = { ...admin, who: "sam", asks: "owner", needsPasskey: true } as const;
-    putWire(f.sql, { ...wire, id: "room", targetId: "garden" } as never);
-    putWire(f.sql, { ...wire, id: "machine", targetKind: "card", targetId: "place-a" } as never);
-    const online = vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
-    const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockRejectedValue(new Error("stub"));
+scenario("what somebody approved before still runs, and what nobody answered yet ends", async (f) => {
+  putCard(f.sql, place("place-a"));
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const wire = { ...admin, who: "sam", asks: "owner", needsPasskey: true } as const;
+  putWire(f.sql, { ...wire, id: "room", targetId: "garden" } as never);
+  putWire(f.sql, { ...wire, id: "machine", targetKind: "card", targetId: "place-a" } as never);
+  const online = vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
+  const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockRejectedValue(new Error("stub"));
 
-    const create = () => f.op("room.create", { name: "Pond", parentRoomId: "garden" }, { person: "sam" });
-    const run = (command: string) =>
-      f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
-    const [asked, soon] = [await create(), await run("soon")];
-    online.mockReturnValue(false);
-    expect(await f.set(true)).toMatchObject({ ok: true });
-    f.advance(DRAIN_MS);
-    await f.map.alarm();
-    online.mockReturnValue(true);
-    await f.op("ask.answer", approve(soon));
-    expect(start).toHaveBeenCalledTimes(1);
-    f.advance(11 * MINUTE);
-    expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
-    expect(await create()).toMatchObject({ ok: true });
-  },
-);
+  const create = () => f.op("room.create", { name: "Pond", parentRoomId: "garden" }, { person: "sam" });
+  const run = (command: string) =>
+    f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
+  const [asked, soon] = [await create(), await run("soon")];
+  expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+  online.mockReturnValue(false);
+  expect(await f.set(true)).toMatchObject({ ok: true });
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  online.mockReturnValue(true);
+  expect(await f.op("ask.answer", approve(soon))).toMatchObject({ ok: false });
+  expect(start).not.toHaveBeenCalled();
+  expect(await create()).toMatchObject({ ok: true });
+});
 
 scenario("a command runs with a passkey login", async (f) => {
   await f.turnOn();
@@ -1734,19 +1730,7 @@ scenario("shares with a new person the same way, and never on combined control",
   expect(await f.op("wire.share", share("dana"), { passkey: false })).toMatchObject({ ok: true });
   const before = dana()!;
   await f.op("member.delete", { memberId: before });
-  // A request from before, whose caller needs a passkey login of the last minutes too: they send the call again. The
-  // page never promises more.
-  putWire(f.sql, { ...admin, id: "sam-keyed", who: "sam", asks: "owner", needsPasskey: true } as never);
-  const sam = () => f.op("wire.share", share("eli"), { person: "sam" });
-  const keyed = await sam();
-  if (!("askId" in keyed)) throw new Error(JSON.stringify(keyed));
   await f.turnOn();
-  const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-  expect(await f.op("ask.answer", { askId: keyed.askId, ...once })).toMatchObject({ ok: true });
-  expect(leafIdOf(f.sql, "person", "eli@example.com")).toBeNull();
-  expect(await sam()).toMatchObject({ ok: true });
-  expect(leafIdOf(f.sql, "person", "eli@example.com")).not.toBeNull();
-  f.sql.exec("DELETE FROM wires WHERE id='sam-keyed'");
 
   // The bot controls everything, but only with two approvals on each use. One approval must not be enough for a share.
   const bot = () => f.op("wire.share", share("dana"), { person: "bot", passkey: false });
@@ -2311,11 +2295,11 @@ async function pressWaits(f: Awaited<ReturnType<typeof fixture>>) {
     },
   };
 }
-scenario("a press from before the first start runs after its approval", async (f) => {
+scenario("a press from before the first start ends with it, when nobody approved it yet", async (f) => {
   const press = await pressWaits(f);
   await f.turnOn();
   expect((await f.status()).state).toBe("on");
-  expect([await press.yes(), await press.written()]).toEqual([true, true]);
+  expect([await press.yes(), await press.written()]).toEqual([false, false]);
 });
 scenario("a press from before the first start ends with its person, also when they come back", async (f) => {
   const press = await pressWaits(f);
@@ -2957,17 +2941,22 @@ describe("around the move", () => {
         .leavesOf.get("crew" as MemberId)!
         .has("kim" as MemberId);
 
-    scenario("an owner says yes after it to somebody who gives more than they hold", async (f) => {
-      crew(f);
-      await almost(f);
-      const { askId } = approve(await joins(f));
-      await goesOver(f);
-      expect(await joins(f)).toMatchObject({ ok: false, askId });
-      expect(inCrew(f)).toBe(false);
-      expect(await f.op("ask.answer", approve({ ok: false, askId }))).toMatchObject({ ok: true });
-      expect(await joins(f)).toMatchObject({ ok: true });
-      expect(inCrew(f)).toBe(true);
-    });
+    scenario(
+      "whoever asked for more than they hold asks again after it, and an owner says yes",
+      async (f) => {
+        crew(f);
+        await almost(f);
+        const old = await joins(f);
+        await goesOver(f);
+        const asked = await joins(f);
+        expect(approve(asked).askId).not.toBe(approve(old).askId);
+        expect(await f.op("ask.answer", approve(old))).toMatchObject({ ok: false });
+        expect(inCrew(f)).toBe(false);
+        expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+        expect(await joins(f)).toMatchObject({ ok: true });
+        expect(inCrew(f)).toBe(true);
+      },
+    );
     scenario("an owner said yes before it, and the change runs after it", async (f) => {
       crew(f);
       await almost(f);
@@ -3027,13 +3016,15 @@ describe("around the move", () => {
           );
           return sent.json<Answer>();
         };
-        const asked = await push(1);
+        let asked = await push(1);
         const yes = async () =>
           expect(await f.op("ask.answer", approve(asked)), JSON.stringify(asked)).toMatchObject({ ok: true });
         if (first === "before") await yes();
         await goesOver(f);
         if (first === "after") {
-          expect(await push(1)).toMatchObject({ ok: false, askId: approve(asked).askId });
+          const old = approve(asked).askId;
+          asked = await push(1);
+          expect(approve(asked).askId).not.toBe(old);
           await yes();
         }
         expect(await push(1)).toMatchObject({ ok: true });
@@ -3089,41 +3080,46 @@ describe("around the move", () => {
         expect(askId).not.toBe(old);
         expect(getAsk(f.sql, askId as AskId)).toBeNull();
         expect(inCrew(f)).toBe(false);
-        // The page of the old one leads to the new one, and nobody can approve the old one any more.
+        // Nobody can approve the old one any more, and its page leads to the one that takes the place of a yes.
         const page = await (
           await f.fetchAs("owner", "/api/asks/" + old)
-        ).json<{ state: string; newer: string }>();
-        expect(page).toMatchObject({ state: "expired", newer: askId });
+        ).json<{ state: string; newer: string | null }>();
+        expect(page).toMatchObject({ state: "expired", newer: when === "said yes before it" ? askId : null });
         expect(await joins(f)).toMatchObject({ ok: false, askId });
         expect(await f.op("ask.answer", approve(next))).toMatchObject({ ok: true });
         expect(await joins(f)).toMatchObject({ ok: true });
         expect(inCrew(f)).toBe(true);
       });
-    scenario("a repeated call with one request ID finds its request before and after it", async (f) => {
-      crew(f);
-      await almost(f);
-      const input = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] };
-      const send = async (id: string) =>
-        (
-          await f.fetchAs("sam", "/op/member.set", {
-            method: "POST",
-            body: JSON.stringify(input),
-            headers: { "x-kitshn-request-id": id },
-          })
-        ).json<Answer>();
-      const [one, two] = [crypto.randomUUID(), crypto.randomUUID()];
-      const asked = await send(one);
-      const { askId } = approve(asked);
-      expect(await send(one)).toMatchObject({ ok: false, askId });
-      await goesOver(f);
-      expect(await send(one)).toMatchObject({ ok: false, askId });
-      expect(await send(two)).toMatchObject({ ok: false, askId });
-      expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
-      expect(await send(one)).toMatchObject({ ok: true });
-      // It ran once, and its repeat reads the same answer.
-      expect(await send(one)).toMatchObject({ ok: true });
-      expect(f.history().filter((each) => each.startsWith("member.set"))).toHaveLength(1);
-    });
+    scenario(
+      "a repeated call with one request ID finds its request before it, and asks anew after it",
+      async (f) => {
+        crew(f);
+        await almost(f);
+        const input = { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] };
+        const send = async (id: string) =>
+          (
+            await f.fetchAs("sam", "/op/member.set", {
+              method: "POST",
+              body: JSON.stringify(input),
+              headers: { "x-kitshn-request-id": id },
+            })
+          ).json<Answer>();
+        const [one, two] = [crypto.randomUUID(), crypto.randomUUID()];
+        const old = approve(await send(one)).askId;
+        expect(await send(one)).toMatchObject({ ok: false, askId: old });
+        await goesOver(f);
+        const asked = await send(one);
+        const { askId } = approve(asked);
+        expect(askId).not.toBe(old);
+        expect(await send(one)).toMatchObject({ ok: false, askId });
+        expect(await send(two)).toMatchObject({ ok: false, askId });
+        expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+        expect(await send(one)).toMatchObject({ ok: true });
+        // It ran once, and its repeat reads the same answer.
+        expect(await send(one)).toMatchObject({ ok: true });
+        expect(f.history().filter((each) => each.startsWith("member.set"))).toHaveLength(1);
+      },
+    );
     scenario(
       "a repeated call goes on with the new request, where the older one ended after it",
       async (f) => {
