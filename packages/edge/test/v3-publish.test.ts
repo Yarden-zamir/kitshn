@@ -5,8 +5,10 @@ import { env } from "cloudflare:workers";
 import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";
 import { ADDRESS_IN_USE, RELEASE_CHANGED, VERSION_REPLACED } from "@kitshn/core/publish";
 import { describe, expect, it, vi } from "vitest";
+import { pruneAsks } from "../src/v3/kernel/ask-prune.ts";
 import {
   deleteCard,
+  getAsk,
   getCard,
   pendingCapabilitySync,
   putCard,
@@ -385,6 +387,22 @@ describe("the approval of a page", () => {
       );
     },
   );
+
+  it("names who can open a live page since its approval, also when that is older than History", async () => {
+    const object = await seed();
+    const { cardId, askId } = await first(object, "once");
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE site_releases SET state='confirmed' WHERE current=1");
+      sql.exec("DELETE FROM changes");
+      pruneAsks(sql, Date.now() + 400 * 86_400_000);
+      expect(getAsk(sql, askId!)).not.toBeNull();
+      putWire(sql, wire("new", { targetKind: "card", targetId: cardId, who: "cleo", level: "view" }));
+    });
+    const { reply } = await next(object, agent, cardId, { "index.html": "two" });
+    expect(await effects(object, reply.askId)).toEqual(
+      expect.arrayContaining(["New since the live version was approved: Cleo."]),
+    );
+  });
 
   it("never changes the addresses of a page", async () => {
     const object = await seed();

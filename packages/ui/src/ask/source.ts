@@ -44,6 +44,8 @@ export async function answerAsk(source: AskSource, input: AskAnswer, options: An
 }
 
 export interface AskSource {
+  /** Why `load` did not find its request, in the words of kitshn. */
+  readonly noSuch?: () => string | null;
   readonly requests?: import("./RequestInbox.tsx").RequestSource;
   /** The approver's queue of Asks. It holds `askId` when that Ask still exists. */
   readonly load: (askId: AskId) => Promise<readonly AskView[]>;
@@ -208,13 +210,16 @@ async function readPending(): Promise<readonly KernelAsk[]> {
   return body.asks.map(decodeAsk);
 }
 
+/** What kitshn says of a request that it does not have, or not for this viewer. */
+let noSuch: string | null = null;
 /** One Ask, or null when it does not exist for this viewer. */
 async function readAsk(askId: AskId): Promise<KernelAsk | null> {
   try {
     return decodeAsk(await getJson(`/api/asks/${encodeURIComponent(askId)}`));
   } catch (error) {
-    if (error instanceof KernelReadError && error.status === 404) return null;
-    throw error;
+    if (!(error instanceof KernelReadError && error.status === 404)) throw error;
+    noSuch = error.message;
+    return null;
   }
 }
 
@@ -234,6 +239,7 @@ export async function keptAsRequest(askId: AskId): Promise<boolean> {
 }
 
 export const httpSource: AskSource = {
+  noSuch: () => noSuch,
   /** The pending queue, with `askId` in front when it is not pending (answered, expired, or the viewer's own). */
   async load(askId) {
     const [pending, one] = await Promise.all([readPending(), readAsk(askId)]);

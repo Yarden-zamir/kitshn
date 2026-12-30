@@ -155,7 +155,7 @@ const decodeProgress = Schema.decodeUnknownOption(JobProgress);
 /**
  * The restore points of a card, newest first. A succeeded run that the newest report no longer keeps is gone from
  * the repository (K-1817 retention), so it is left out. Job retention keeps the newest successful
- * backup of each card. Other monthly runs can outlive their Job and disappear from this list.
+ * backup of each card and every one that the repository still has.
  */
 export function restorePoints(sql: SqlStorage, cardId: CardId): RestorePoint[] {
   const runs = store

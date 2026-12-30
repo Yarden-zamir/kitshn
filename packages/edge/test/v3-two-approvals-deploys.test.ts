@@ -651,6 +651,32 @@ describe("a page under a share that needs two approvals", () => {
     expect(lines).toContain("New since the live version was approved: Everyone.");
   });
 
+  scenario(
+    "says who can open it since the live version, however long ago people approved that",
+    async (f) => {
+      const { deploy, activate } = await page(f, "one");
+      const { askId } = await deploy();
+      await both(f, askId);
+      const { revision } = (await deploy()).data;
+      await f.upload(revision);
+      expect(await activate(revision)).toMatchObject({ ok: true });
+      f.advance(100 * DAY);
+      f.sweeps();
+      f.shareWith("kim");
+      const two = await page(f, "two", { "index.html": "two" });
+      const next = (await two.deploy()).askId;
+      expect(await says(f, next)).toContain("New since the live version was approved: kim.");
+      // Once the next version is live, the request of the one before goes as every other one.
+      await both(f, next);
+      const { revision: second } = (await two.deploy()).data;
+      await f.upload(second, { "index.html": "two" });
+      expect(await two.activate(second)).toMatchObject({ ok: true });
+      f.sweeps();
+      const left = f.sql.exec<{ id: string }>("SELECT id FROM request_parents").toArray();
+      expect(left).toEqual([{ id: next }]);
+    },
+  );
+
   scenario("keeps its addresses, so new files cannot bring another one", async (f) => {
     const capabilities = { workload: { driver: "site", hostnames: ["site.example.com"] } };
     putCard(f.sql, card("site", { roomId: "garden", capabilities }));
