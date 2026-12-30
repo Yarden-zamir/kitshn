@@ -1,7 +1,8 @@
-// The `?demo=large` map: 21 Rooms with 137 cards, the size and the shape of a real one, with invented names of a
+// The `?demo=large` map: 21 Rooms with 138 cards, the size and the shape of a real one, with invented names of a
 // realistic length. The screenshots, the legibility check and the pan and zoom timings (scripts/map-readable.ts) run
 // on it.
 import {
+  isView,
   PLACE_EDGE_ID,
   type Card,
   type GraphInput,
@@ -11,7 +12,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import { capabilityCard } from "./capability-card.ts";
-import { demoGraph, demoRoomsSource } from "./demo.ts";
+import { DEMO_SCREEN, demoGraph, demoRoomsSource } from "./demo.ts";
 import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import type { RoomsSource } from "./source.ts";
@@ -227,7 +228,8 @@ export function largeDemoGraph(now: number): GraphInput {
     { id: PRIVATE_ROOM_ID, parentRoomId: null, name: "Private" },
     { id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn" },
   ];
-  const cards: Card[] = [];
+  // kitshn itself makes the Screen, and the share of each view below.
+  const cards = base.cards.filter(({ id }) => id === DEMO_SCREEN);
   for (const [name, ...lines] of ROOMS) {
     const roomId = name === "Private" ? PRIVATE_ROOM_ID : (`large-${slug(name)}` as RoomId);
     if (name !== "Private") rooms.push({ id: roomId, parentRoomId: null, name });
@@ -265,6 +267,7 @@ export function largeDemoGraph(now: number): GraphInput {
     cards,
     members: base.members,
     wires: [
+      ...base.wires.filter(({ who }) => isView(base.members.find(({ id }) => id === who))),
       wire("large-owner", "room", KITSHN_ROOM_ID),
       ...rooms
         .filter(
