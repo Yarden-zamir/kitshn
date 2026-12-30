@@ -1098,14 +1098,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     ).verdict === "run";
   /**
    * `sees` for a read of names. Whoever holds the top Room with their passkey needs none here, as for the map
-   * (`access/reads-without-proof`). For the rest, `complete` asks for it: an answer never leaves out quietly what it opens.
+   * (`access/reads-without-proof`). `content`: it reads more than names, so nobody goes without. For the rest, `complete` asks for it: an answer never leaves out quietly what it opens.
    */
-  const readsNames = ({ caller, now }: { readonly caller: PluginCaller; readonly now: number }) => {
+  const readsNames = (
+    { caller, now }: { readonly caller: PluginCaller; readonly now: number },
+    content = false,
+  ) => {
     const all = loadGraph(sql);
     const { memberId } = caller;
     const person = isPerson(all, memberId);
-    const graph = person ? readingGraph(sql, all) : all;
-    const passkey = !!caller.passkey || (person && holdsTopRoom(graph, memberId, READ_MAP, now));
+    const names = person && !content;
+    const graph = names ? readingGraph(sql, all) : all;
+    const passkey = !!caller.passkey || (names && holdsTopRoom(graph, memberId, READ_MAP, now));
     const hidden: Requirement[] = [];
     return {
       graph,
@@ -3322,7 +3326,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               : "repoId" in input
                 ? recipeByRepoId(sql, input.repoId)
                 : recipeByRepo(sql, input.repo);
-          const reads = readsNames(context);
+          const reads = readsNames(context, true);
           const recipe = stored && recipeFor(reads, context.caller.memberId, stored);
           reads.complete();
           if (recipe !== null) return recipe;
