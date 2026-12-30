@@ -11,6 +11,7 @@ interface Answered {
   readonly answer?: string;
   readonly duration?: string;
   readonly wires?: unknown;
+  readonly _passive?: unknown;
 }
 
 /** null: this call is not about a new request, or not from somebody who can open one. */
@@ -24,6 +25,7 @@ export async function answersNew(
   const page = request.method === "GET" ? PAGE.exec(pathname)?.[1] : undefined;
   if (who === null || (page === undefined && !ANSWER.test(pathname))) return null;
   const answered: Answered = page ? { askId: page } : await request.clone().json<Answered>();
+  if (answered._passive) return null;
   const { askId = "", answer = "" } = answered;
   const isNew = await runInDurableObject(
     stub,
