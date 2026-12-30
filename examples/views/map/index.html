@@ -215,14 +215,17 @@
         wires.setAttribute("height", world.scrollHeight);
       }
 
+      // What a drop asks for. Where the shares of this view allow none of it, nothing starts to move.
+      const DROPS = { cardId: ["move-cards", "place-tiles"], roomId: ["move-room", "place-tiles"], memberId: ["give-access"] };
       function start(event, element, id) {
         event.stopPropagation();
+        const lands = DROPS[Object.keys(id)[0]].some((each) => getState().may.includes(each));
         const [x, y] = [event.clientX, event.clientY];
         element.setPointerCapture(event.pointerId);
         drag = { id, element, moved: false };
         element.onpointermove = (move) => {
           const [dx, dy] = [move.clientX - x, move.clientY - y];
-          if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+          if (!lands || (!drag.moved && Math.hypot(dx, dy) < 5)) return;
           drag = { id, element, dx, dy, moved: true };
           Object.assign(element.style, { translate: `${dx}px ${dy}px`, zIndex: 9, pointerEvents: "none" });
         };

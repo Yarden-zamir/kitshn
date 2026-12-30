@@ -69,6 +69,7 @@ function Page({
       <button onClick={() => page.run("fit")}>Fit</button>
       <ViewFrame
         member={viewMemberId(ENTRY.id)}
+        name="the Map"
         view={View}
         graph={graph}
         snapshot={store.snapshot}

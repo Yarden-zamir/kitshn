@@ -40,6 +40,7 @@ async function frame(moves: () => Promise<unknown> = async () => ({ ok: true, da
   render(
     <ViewFrame
       member={viewMemberId("test")}
+      name="the Map"
       view={view}
       shown={{ roomId: null, turn: 0 }}
       graph={buildGraph(snapshot.graph)}

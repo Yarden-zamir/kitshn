@@ -55,26 +55,3 @@
   padding: 0;
   list-style: none;
 }
-/* The view asks for nothing until its person lets it go on (map-views/frame.tsx). */
-.view-paused {
-  position: absolute;
-  z-index: 40;
-  /* Beside the tools of the Map, and away from the notices at the bottom. */
-  top: 12px;
-  left: 12px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
-  font-weight: 700;
-  background: var(--tint);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow-sm);
-}
-@media (max-width: 720px) {
-  .view-paused {
-    top: 58px;
-    right: 12px;
-  }
-}

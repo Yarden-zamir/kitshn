@@ -123,7 +123,7 @@ import { useViewPage } from "../map-views/page.ts";
 import { CardViewSection } from "../map-views/CardViewSection.tsx";
 import { RoomsView } from "../map-views/RoomsView.tsx";
 import { cardRoomViews, LIST_VIEW, MAP_VIEW, useRoomViews, type RoomView } from "../map-views/views.ts";
-import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
+import { showCardView, useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import {
   chooseScreen,
   chooseView as chooseViewOf,
@@ -884,6 +884,13 @@ export function App({
     open: roomsView,
     automatic,
   } = viewsOf(screen ?? null, roomViews, prefs, isPhoneDevice());
+  const moreViews = useMemo(
+    () =>
+      graph === null || graph instanceof GraphError || snapshot === null
+        ? []
+        : cardRoomViews(graph, snapshot).filter(({ id }) => !screenViews.some((each) => each.id === id)),
+    [graph, snapshot, screenViews],
+  );
   const usualView = isPhoneDevice() ? LIST_VIEW.id : MAP_VIEW.id;
   const showScreen = (id: CardId) => {
     toMap();
@@ -896,10 +903,12 @@ export function App({
   if (lastView.id !== showing.id || lastView.name !== showing.name || lastView.on !== showing.on) {
     setLastView(showing);
     const chosen = prefs.roomsViews[screen?.id ?? ""];
+    const goneNotice = (name: string) =>
+      `The view ${name} is gone. Its card is not there any more, or nobody shares it with you.`;
     if (lastView.on === showing.on && chosen === lastView.id && showing.id !== lastView.id)
-      store.setNotice(
-        `The view ${lastView.name} is gone. Its card is not there any more, or nobody shares it with you.`,
-      );
+      store.setNotice(goneNotice(lastView.name));
+    // An Undo brought it back.
+    else if (store.notice === goneNotice(showing.name)) store.setNotice(null);
   }
   /** Where a Member reaches: as the lens of the open view, or in the Who panel when the view knows no lens. */
   const showMember = page.knows("lens") ? page.highlight : inspectMember;
@@ -1585,6 +1594,12 @@ export function App({
               onNewScreen: () => setNewScreen(true),
               current: roomsView,
               choose: chooseView,
+              onAbout: ready?.members.has(roomsView.member) ? () => inspectMember(roomsView.member) : null,
+              more: moreViews,
+              onAdd: (id) => {
+                showCardView(id as CardId, true);
+                chooseView(id);
+              },
               onOffered: () => {
                 if (!knowsViews) writeUiPrefs({ knowsViews: true });
               },
@@ -1781,6 +1796,7 @@ export function App({
                 // Nothing that somebody has open on one Screen shows over another one.
                 key={screen?.id}
                 view={roomsView}
+                onOpen={chooseView}
                 onLeave={() => chooseView(automatic.id === roomsView.id ? usualView : null)}
                 linkedId={linkedId}
                 shown={shownRoom}
@@ -2373,7 +2389,11 @@ export function App({
           <AskToast onOpen={openInbox} onDismiss={identity.dismiss} />
         )}
         {askToast && !inboxOpen && (
-          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
+          <AskToast
+            ask={askToast}
+            onOpen={() => openAsk(askToast.id, false)}
+            onDismiss={() => setToastId(null)}
+          />
         )}
         {loginPrompt && <LoginDialog prompt={loginPrompt} />}
         {linkedId && !linked && ready && store.load.status === "ready" && (
@@ -2414,9 +2434,17 @@ export function App({
                           void store.reload();
                         },
                       }
-                    : typeof notice !== "string" && "undo" in notice && notice.undo.length > 0
-                      ? { label: "Undo", onClick: () => void store.undoChanges(notice.undo) }
-                      : undefined
+                    : typeof notice !== "string" && "view" in notice
+                      ? {
+                          label: notice.change,
+                          onClick: () => {
+                            store.setNotice(null);
+                            inspectMember(notice.view);
+                          },
+                        }
+                      : typeof notice !== "string" && "undo" in notice && notice.undo.length > 0
+                        ? { label: "Undo", onClick: () => void store.undoChanges(notice.undo) }
+                        : undefined
               }
               key={typeof notice !== "string" && "undo" in notice ? notice.message : "notice"}
               onDismiss={closeNotice}
@@ -2426,7 +2454,7 @@ export function App({
             >
               {typeof notice !== "string" && "needs" in notice ? (
                 <NextStepNote key={JSON.stringify(notice.needs)} needs={notice.needs} />
-              ) : typeof notice === "string" || "undo" in notice ? (
+              ) : typeof notice === "string" || "undo" in notice || "view" in notice ? (
                 <EntityText
                   text={typeof notice === "string" ? notice : notice.message}
                   graph={ready}
@@ -2937,6 +2965,18 @@ function CardPanel({
             onNotice={store.setNotice}
           />
         )}
+        <CardViewSection
+          card={card}
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          store={store}
+          onMember={(memberId) => nav?.onInspectMember?.(memberId)}
+          onOpen={() => {
+            onOpenView(card.id);
+            onClose();
+          }}
+        />
         {activity && (
           <p className="card-panel-row" role="status">
             <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
@@ -2954,18 +2994,6 @@ function CardPanel({
           />
         )}
         <CardUsage cardId={card.id} admin={snapshot.admin} read={source.panels.usage} />
-        <CardViewSection
-          card={card}
-          graph={graph}
-          snapshot={snapshot}
-          now={now}
-          store={store}
-          onMember={(memberId) => nav?.onInspectMember?.(memberId)}
-          onOpen={() => {
-            onOpenView(card.id);
-            onClose();
-          }}
-        />
         <CardAbout
           card={card}
           graph={graph}

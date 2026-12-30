@@ -109,7 +109,7 @@
   border-radius: var(--r-card);
   box-shadow: var(--shadow-sm);
 }
-.menu [role="menuitem"] {
+.menu [role^="menuitem"] {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -121,38 +121,38 @@
   border-radius: var(--r-ctl);
 }
 @media (pointer: coarse) {
-  .menu [role="menuitem"] {
+  .menu [role^="menuitem"] {
     min-height: 44px;
   }
 }
-.menu [role="menuitem"]:hover,
-.menu [role="menuitem"]:focus-visible {
+.menu [role^="menuitem"]:hover,
+.menu [role^="menuitem"]:focus-visible {
   background: var(--accent);
   color: var(--accent-fg);
   outline: none;
   box-shadow: none;
 }
-.menu [role="menuitem"].danger {
+.menu [role^="menuitem"].danger {
   color: var(--ink);
 }
-.menu [role="menuitem"].danger:hover,
-.menu [role="menuitem"].danger:focus-visible {
+.menu [role^="menuitem"].danger:hover,
+.menu [role^="menuitem"].danger:focus-visible {
   background: var(--coral);
   color: #19191b;
 }
-.menu [role="menuitem"]:disabled,
-.menu [role="menuitem"]:disabled:hover {
+.menu [role^="menuitem"]:disabled,
+.menu [role^="menuitem"]:disabled:hover {
   opacity: 0.45;
   cursor: not-allowed;
   background: none;
   color: var(--ink);
 }
-.menu [role="menuitem"].has-hint {
+.menu [role^="menuitem"].has-hint {
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
 }
-.menu [role="menuitem"].has-hint:disabled {
+.menu [role^="menuitem"].has-hint:disabled {
   opacity: 1;
   color: var(--muted);
 }

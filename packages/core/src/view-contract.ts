@@ -191,6 +191,11 @@ export interface ViewState {
   /** A Member that somebody drags in from a panel, and what is under it. A drop gives access there. */
   readonly dropMember: { readonly memberId: MemberId; readonly over: ViewSubject | null } | null;
 
+  /**
+   * The requests that the share of this view allows somewhere. A view leaves out what is not here, such as a drag that
+   * could not land. A share can cover a part of the Rooms only, so each request still gets an answer of its own.
+   */
+  readonly may: readonly ViewAsk["ask"][];
   /** The frame takes no change now, and why: a Pause or a Lockdown. */
   readonly paused: "pause" | "lockdown" | null;
   /** How the page looks now, for a view that draws itself: colors, room for a finger, and no motion if somebody asked. */

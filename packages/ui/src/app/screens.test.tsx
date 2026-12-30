@@ -64,16 +64,19 @@ describe("two Screens", () => {
     const screens = screen.getByRole("group", { name: "Screen of this device" });
     expect(
       within(screens)
-        .getAllByRole("menuitem")
-        .map((each) => each.textContent),
-    ).toEqual(["Screen", "Kitchen"]);
-    await userEvent.click(within(screens).getByRole("menuitem", { name: "Kitchen" }));
+        .getAllByRole("menuitemradio")
+        .map((each) => [each.textContent, each.getAttribute("aria-checked")]),
+    ).toEqual([
+      ["Screen", "true"],
+      ["Kitchen", "false"],
+    ]);
+    await userEvent.click(within(screens).getByRole("menuitemradio", { name: "Kitchen" }));
     await waitFor(() => expect(map()).toBeNull());
     expect(prefs().screen).toBe(kitchen);
     // It offers the List alone.
     await chooser();
     const menu = screen.getByRole("menu", { name: "Show the Rooms as" });
-    expect(within(menu).queryByRole("menuitem", { name: "Map" })).toBeNull();
+    expect(within(menu).queryByRole("menuitemradio", { name: "Map" })).toBeNull();
     await userEvent.keyboard("{Escape}");
     unmount();
     await start(source);

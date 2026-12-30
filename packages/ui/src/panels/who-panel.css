@@ -582,7 +582,7 @@
   border: 0;
   border-radius: var(--r-ctl);
   background: none;
-  font: inherit;
+  font-family: inherit;
   text-align: left;
   cursor: pointer;
 }

@@ -139,6 +139,7 @@ async function pageOf({ owner }: RealKernel, id: string) {
     return (
       <ViewFrame
         member={viewMemberId(id)}
+        name="the Map"
         view={View}
         graph={buildGraph(snapshot.graph)}
         snapshot={snapshot}

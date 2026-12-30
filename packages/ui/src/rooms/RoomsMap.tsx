@@ -1481,6 +1481,16 @@ function MapView(props: ViewProps) {
     attachDragListeners();
   };
 
+  /** How many Wires stand here. 0 also where this view may not read them all. */
+  const wiresOn = (target: Target) => (state.facts.moreWires ? 0 : directWires(graph, target).length);
+  /** Whether this view may put down what somebody drags (`may`). */
+  const lands = (kind: Drag["kind"]) =>
+    kind === "pan" ||
+    kind === "pinch" ||
+    kind === "marquee" ||
+    state.may.includes("place-tiles") ||
+    (kind === "card" && state.may.includes("move-cards")) ||
+    (kind === "folder" && state.may.includes("move-room"));
   const press = (event: ReactPointerEvent<HTMLElement>, kind: DragKind) => {
     if (event.button !== 0) return;
     event.stopPropagation();
@@ -1847,13 +1857,15 @@ function MapView(props: ViewProps) {
     const firstMove = !current.moved;
     const hold = touchHold.current;
     cancelLongPress();
-    // A finger that leaves a tile before it lifts pans the map from where it pressed.
-    if (firstMove && hold && !hold.armed && (current.kind === "card" || current.kind === "folder")) {
+    // A finger that leaves a tile before it lifts pans the map from where it pressed. So does a drag that could not land.
+    const early = hold && !hold.armed && (current.kind === "card" || current.kind === "folder");
+    if (firstMove && (early || !lands(current.kind))) {
       const { start, slop } = current;
+      if (current.kind === "room") justDragged.current = true;
       current = {
         kind: "pan",
         origin: viewRef.current,
-        touch: true,
+        touch: event.pointerType === "touch",
         start,
         pointer: start,
         moved: false,
@@ -2077,7 +2089,7 @@ function MapView(props: ViewProps) {
     if (!current) return;
     if (current.moved) nameClick.cancel();
     // A room drag or a toggle click ends on its tab, which then fires a click that must not toggle the Access Matrix.
-    justDragged.current = current.kind === "room" && (current.moved || current.toggle);
+    justDragged.current ||= current.kind === "room" && (current.moved || current.toggle);
     // A release outside the tab fires no click there, so the flag must not wait for one. The click of a release on
     // the tab comes in this same task, before the timer.
     if (justDragged.current)
@@ -2394,7 +2406,7 @@ function MapView(props: ViewProps) {
               drag.intent.folder.id === item.room.id) ||
             dropRoom === item.room.id
           }
-          directWires={directWires(graph, roomTarget(item.room.id)).length}
+          directWires={wiresOn(roomTarget(item.room.id))}
           directPublic={directPublic.has(targetKey(roomTarget(item.room.id)))}
           open={openFolder === item.room.id}
           pendingMove={pendingFrom.get(item.rect.id)}
@@ -2427,7 +2439,7 @@ function MapView(props: ViewProps) {
         target={
           drag?.kind === "card" && drag.intent?.kind === "folder-new" && drag.intent.target.id === card.id
         }
-        directWires={directWires(graph, cardTarget(card.id)).length}
+        directWires={wiresOn(cardTarget(card.id))}
         directPublic={directPublic.has(targetKey(cardTarget(card.id)))}
         lanPort={lanPorts.get(card.id)}
         lit={litCards.has(card.id)}
@@ -2883,6 +2895,7 @@ function MapView(props: ViewProps) {
             );
             const lit = highlight !== null && roomInHighlight(highlight, box);
             const direct = directWires(graph, roomTarget(box.room.id));
+            const accessWords = state.facts.moreWires ? "Access" : tierCounts(direct);
             const isPublic = publicRooms.has(box.room.id);
             const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
             const isRenaming =
@@ -3009,11 +3022,11 @@ function MapView(props: ViewProps) {
                             size="sm"
                             className="public"
                             pressed={matrixRoomId === box.room.id}
-                            aria-label={`${tierCounts(direct)}, public`}
+                            aria-label={`${accessWords}, public`}
                             onClick={() => toggleMatrix(box.room.id)}
                           >
                             <Icon name="globe" />
-                            {tierCounts(direct)}
+                            {accessWords}
                           </Button>
                         </Tooltip>
                       ) : (
@@ -3022,7 +3035,7 @@ function MapView(props: ViewProps) {
                           pressed={matrixRoomId === box.room.id}
                           onClick={() => toggleMatrix(box.room.id)}
                         >
-                          {tierCounts(direct)}
+                          {accessWords}
                         </Button>
                       ))}
                     <Button
@@ -3085,7 +3098,7 @@ function MapView(props: ViewProps) {
               place={windowPlace}
               rows={Math.max(folderPack.rows, folderPreview?.rows ?? 0)}
               cardCount={folderPack.cardCount}
-              directWires={directWires(graph, roomTarget(folder.id)).length}
+              directWires={wiresOn(roomTarget(folder.id))}
               directPublic={directPublic.has(targetKey(roomTarget(folder.id)))}
               hoistRecommended={(recommendedHoistCounts.get(folder.id) ?? 0) > 0}
               over={overRoom(folder.id) || dropRoom === folder.id}

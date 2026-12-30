@@ -101,7 +101,7 @@ describe("the switch", () => {
     expect(screen.queryByRole("application", { name: "Rooms map" })).toBeNull();
     const views = screen.getByRole("navigation", { name: "Views" });
     await userEvent.click(within(views).getByRole("button", { name: /^List/ }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Map" }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Map" }));
     expect(await screen.findByRole("application", { name: "Rooms map" })).toBeTruthy();
     expect(JSON.parse(localStorage.getItem(UI_PREFS_KEY)!).roomsViews[DEMO_SCREEN]).toBe("map");
   });

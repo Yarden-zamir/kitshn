@@ -255,6 +255,14 @@ export interface UndoNotice {
   readonly undo: readonly ChangeId[];
 }
 
+/** A view may not do what it was asked. The message leads whoever may change that to the shares of the view. */
+export interface ViewNotice {
+  readonly message: string;
+  readonly view: MemberId;
+  /** The words of its button. */
+  readonly change: string;
+}
+
 /** A refusal that says what has to happen first. The message has the button for it, whoever sent the call. */
 export interface StepNotice {
   readonly needs: NextStep;
@@ -290,7 +298,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, rawSetLoad] = useState<Load>({ status: "loading" });
   const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
-  const [notice, rawSetNotice] = useState<string | UploadNotice | UndoNotice | StepNotice | null>(null);
+  const [notice, rawSetNotice] = useState<
+    string | UploadNotice | UndoNotice | StepNotice | ViewNotice | null
+  >(null);
   const [live, rawSetLive] = useState<LiveStatus>("connecting");
   /**
    * Whether the hook is still mounted. A batch (`runBatch`), a load (`refresh`) or a socket event (`handle`) that
@@ -978,7 +988,7 @@ export interface RoomsStore {
    */
   readonly snapshot?: RoomsSnapshot | null;
   readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
-  readonly setNotice: (notice: string | UndoNotice | null) => void;
+  readonly setNotice: (notice: string | UndoNotice | ViewNotice | null) => void;
   readonly trackAction: TrackAction;
 }
 

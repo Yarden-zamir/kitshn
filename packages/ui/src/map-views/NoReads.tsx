@@ -8,6 +8,7 @@ import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import type { CardViewOf } from "./card-view.ts";
 import { Lacking } from "./CardViewSection.tsx";
 import type { FrameFacts } from "./frame.tsx";
+import { theView, type RoomView } from "./views.ts";
 
 /** Whether the shares of this view leave it nothing of a map that is not empty. */
 export function readsNothing(
@@ -29,12 +30,17 @@ export function NoReads({
   onOpenCard,
   of,
   onLeave,
+  other,
+  onOther,
 }: Pick<FrameFacts, "graph" | "snapshot" | "now" | "store" | "onOpenCard"> & {
   readonly name: string;
   readonly member: MemberId;
   /** The card that brings the view. null: kitshn brings it. */
   readonly of: CardViewOf | null;
   readonly onLeave: () => void;
+  /** Another view that may read something. */
+  readonly other: RoomView | null;
+  readonly onOther: (id: string) => void;
 }) {
   if (of !== null)
     return (
@@ -62,8 +68,13 @@ export function NoReads({
         <span>
           {may
             ? "Nobody shares your Rooms and cards with it. Its first share lets it do what the person at the page may do."
-            : "Nobody shares your Rooms and cards with it. Ask an owner of this kitshn, or choose another view."}
+            : "Nobody shares your Rooms and cards with it. An owner of this kitshn can."}
         </span>
+        {other && (
+          <Button variant={may ? "default" : "primary"} onClick={() => onOther(other.id)}>
+            Open {theView(other)}
+          </Button>
+        )}
         {may && (
           <Button
             variant="primary"

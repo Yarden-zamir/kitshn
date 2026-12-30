@@ -13,8 +13,9 @@ A view can do whatever the Map can do, and run any operation of kitshn. What it 
    kitshn publish ./machines --view "Machines" --may "view Home lab" --may "compose.restart Home lab" --may "screen.open"
    ```
 
+   The page goes to the Room Private. If you cannot see Private and exactly one other Room is there for you, it goes to that one. Else name the Room with `--room Garden`. An agent should always name it, because a share somewhere else can let it see one more Room. If the Room does not take the page, the refusal names those that do.
 3. If that needs an approval, somebody says yes once, to the page and all of its shares. Then run the same command again, or add `--wait-for-approval` and it goes on by itself.
-4. Open its card on the map and turn on **In my views**. Whoever says yes to the request finds the same switch there. It counts for one person on one device.
+4. Press **Map** or **List** and choose **Machines · Add**, or open its card and turn on **In my views**. Whoever says yes to the request finds the same switch there. It counts for one person on one device.
 
 To see the page before that, run `kitshn try` in a folder with a recipe. It prints an address where the page runs with demo data. It answers each request as kitshn does, and says which need is missing.
 
@@ -120,9 +121,12 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 | `facts` | The rest: `graph` with all fields of the Rooms, cards, Members and Wires (each a `Map` by ID), `viewer`, `machines`, `activity`, `env` and more |
 | `tiles` | Where everything stands on the Map |
 | `selected`, `openCard`, `found`, `searchText`, `show`, `lens` | What the person does now. The first three need `screen.read`, and the text `screen.search`. |
+| `may` | The requests that the shares of the view allow somewhere, such as `move-cards` |
 | `paused`, `look`, `settings` | Whether kitshn takes changes now, and how the page looks |
 
 `health` is `ok`, `attention`, `problem`, `off` or `unknown`. Nothing watches an `unknown` card, so show no state for it. `wrong` says what is wrong, and `advice` what to do about it: up to three `steps` and a `command` to copy. Where `advice` is there, show a small "!" that asks for `what-to-do`. kitshn then opens the same note as on the Map, with the button that repairs it. The [types](https://github.com/Yarden-zamir/kitshn/blob/main/packages/core/src/view-contract.ts) say each field.
+
+**Start nothing that cannot end.** Where `may` has no `move-cards`, let nobody drag a card. Where `facts.moreWires` is true, the view may not read every Wire, so show no number of them.
 
 ### What it can ask for
 
@@ -175,6 +179,7 @@ A page of another website stands behind a border of the browser, so a few things
 - **The keys go to the page** while somebody works in it. The shortcuts of kitshn work again after a press outside.
 - **The picture of a website** (`ogImage`) loads only if its website is in `loads`. Icons of cards work, because kitshn sends the image itself.
 - **After it opened something,** a press on that rests for a moment. The page chose when it opens, and no press meant for the page should land there.
+- **Its name** in the bar opens what it may do, with a button to change it. For the Map and the List, that stands in the switch, below the open one.
 - **Pause** in the bar stops everything that it asks for, until you let it go on.
 
 ## If it does not work

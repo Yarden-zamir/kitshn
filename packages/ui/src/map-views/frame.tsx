@@ -32,6 +32,7 @@ import {
 } from "@kitshn/core/client";
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useImperativeHandle,
@@ -80,7 +81,7 @@ import {
 } from "../rooms/pending-moves.ts";
 import { PendingMoveDialog, answerMove as answerMoveAsk } from "../rooms/PendingMoves.tsx";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
-import { moveCards, undoable, type useRooms } from "../rooms/store.ts";
+import { moveCards, undoable, type useRooms, type ViewNotice } from "../rooms/store.ts";
 import type { NewShare } from "../rooms/WireEditor.tsx";
 import { cardLevels } from "../rooms/card-level.ts";
 import type { EnvChecks } from "../rooms/use-env-checks.ts";
@@ -88,6 +89,7 @@ import { addressUrl } from "../viewers/AddressPill.tsx";
 import { viewAdvice } from "../views/advice.ts";
 import type { Issue } from "../views/health.ts";
 import { useOpenProblem } from "../views/Problems.tsx";
+import { CardViewContext } from "./CardView.tsx";
 import { useCovered } from "./covered.ts";
 import { useCut } from "./cut.ts";
 import { useMemberDrag, type MemberDrop } from "./member-drag.tsx";
@@ -110,6 +112,8 @@ import {
   isHere,
   NO_SCREEN,
   readablePages,
+  mayAsk,
+  mayShareView,
   refusalOf,
   renameCall,
   roomPlan,
@@ -117,6 +121,7 @@ import {
   subjectOf,
   targetOf,
   viewMayPart,
+  viewRefusesOnly,
   viewRefusalOf,
   type Rights,
   GONE,
@@ -334,6 +339,7 @@ function useFacts(facts: FrameFacts, moves: readonly PendingMove[]) {
   const shown = useMemo<ViewFacts>(
     () => ({
       graph,
+      moreWires: false,
       viewer,
       complete,
       now,
@@ -394,6 +400,7 @@ function useSettings(): ViewSettings {
 /** A view that knows only the contract, with all that kitshn shows over it. */
 export function ViewFrame({
   member: by,
+  name,
   view: View,
   ...facts
 }: FrameFacts & {
@@ -402,11 +409,16 @@ export function ViewFrame({
    * does not.
    */
   readonly member: MemberId;
+  /** The view in the middle of a sentence, such as `the Map`. */
+  readonly name: string;
   readonly view: ComponentType<ViewProps>;
 }) {
   const { graph, snapshot, now, store, activity, selection, onOpenCard, requested, page, layout } = facts;
   const screen = snapshot.screen?.id ?? NO_SCREEN;
   const rights: Rights = { graph, snapshot, view: by };
+  /** The view of a card has a bar of kitshn, which says there that it is paused. */
+  const hasBar = useContext(CardViewContext) !== null;
+  const may = useMemo(() => mayAsk({ graph, snapshot, view: by }), [graph, snapshot, by]);
   const pausedHere = useSyncExternalStore(watchQuestions, () => isPausedView(by));
   // Whoever goes to another view answers the questions of this one with no.
   useEffect(() => () => endQuestions((question) => question.view?.id === by), [by]);
@@ -661,6 +673,14 @@ export function ViewFrame({
     facts.onLayout((current) => landTiles(seen, current, roomId, coming), by);
   };
 
+  /** Where the share of the view stands in the way, whoever may change that gets there with one press. */
+  const sayNo = (request: ViewAsk, refused: string): string | ViewNotice => {
+    const message = viewRefusesOnly(request, rights);
+    return message !== null && mayShareView(rights, by)
+      ? { message, view: by, change: `Change what ${name} may do` }
+      : refused;
+  };
+
   // --- deletes ----------------------------------------------------------------------------------------------
   /** The app card whose delete waits for the warning dialog. */
   const [deleting, setDeleting] = useState<{
@@ -680,7 +700,7 @@ export function ViewFrame({
   /** Checks the right again: the dialog can have been open for a while. */
   const confirmDelete = async (card: Card) => {
     const refused = refusalOf({ ask: "delete-card", cardId: card.id }, rights);
-    if (refused !== null) store.setNotice(refused);
+    if (refused !== null) store.setNotice(sayNo({ ask: "delete-card", cardId: card.id }, refused));
     const answered = deleting?.answered;
     setDeleting(null);
     const answer = refused === null ? await deleteCard(card) : TOLD;
@@ -1043,7 +1063,12 @@ export function ViewFrame({
    */
   const serve = async (sent: ViewRequest): Promise<ViewAnswer> => {
     if (!isViewAsk(sent.ask)) return "unknown";
-    if (isPausedView(by) && !BY_ITSELF.has(sent.ask)) return "refused";
+    if (isPausedView(by) && !BY_ITSELF.has(sent.ask)) {
+      // A view can ask by itself all the time. Only somebody who presses something wonders why nothing happens.
+      if (navigator.userActivation?.isActive !== false)
+        store.setNotice(`You paused ${name}, so nothing happened. Press "Let it go on" first.`);
+      return "refused";
+    }
     const request = sent.ask === "read-pages" ? { ...sent, ...readablePages(sent, rights) } : sent;
     const named = request.ask === "rename-card" || request.ask === "rename-room";
     if (named && naming !== null && sameSubject(naming.of, request)) setNaming(null);
@@ -1053,7 +1078,8 @@ export function ViewFrame({
         : "This Screen is not here any more, so nothing changed.";
     const given = refused === null ? await answer(request) : { refused };
     if (typeof given === "string" || !("refused" in given)) return given;
-    if (given.refused !== null && !BY_ITSELF.has(request.ask)) store.setNotice(given.refused);
+    if (given.refused !== null && !BY_ITSELF.has(request.ask))
+      store.setNotice(refused === null ? given.refused : sayNo(request, refused));
     return "refused";
   };
   // Before the layout effects of the view, which can ask already.
@@ -1084,6 +1110,7 @@ export function ViewFrame({
     made,
     dropRoom: outside.dropRoom,
     dropMember,
+    may,
     paused: snapshot.pauseMode === "off" ? null : snapshot.pauseMode === "pause" ? "pause" : "lockdown",
     look: { dark, phone: narrow || isPhoneDevice(), narrow, touch, stillness, covered },
     settings,
@@ -1103,15 +1130,15 @@ export function ViewFrame({
   return (
     // The panel of the drag fades, so a drop reaches what lies under it (who-panel.css).
     <div ref={frame} className={cx("view-frame", carried !== null && "who-drag")} {...outside.handlers}>
-      <View state={cut} ask={ask} />
-      {pausedHere && (
+      {pausedHere && !hasBar && (
         <div className="view-paused" role="status">
-          <span>You paused “{snapshot.views?.[by]?.name ?? by}”. It changes and opens nothing.</span>
+          <span>You paused {name}. It changes and opens nothing.</span>
           <Button size="sm" onClick={() => pauseView(by, false)}>
             Let it go on
           </Button>
         </div>
       )}
+      <View state={cut} ask={ask} />
       {outside.pill}
       {member.pill}
       {menu && (menu.of === null || isHere(graph, menu.of)) && (

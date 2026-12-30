@@ -30,6 +30,10 @@ const own = (id: string, name: string, symbol: string): RoomView => ({
 export const MAP_VIEW = own("map", "Map", "fit");
 export const LIST_VIEW = own("list", "List", "list");
 
+/** A view in the middle of a sentence. A card gives its view any name. */
+export const theView = ({ id, name }: Pick<ViewEntry, "id" | "name">) =>
+  id === MAP_VIEW.id || id === LIST_VIEW.id ? `the ${name}` : name;
+
 /** The Member of the view of this card, or null: the card brings none, or an older kitshn runs here. */
 export const memberOfCardView = ({ views }: Pick<RoomsSnapshot, "views">, cardId: CardId): MemberId | null =>
   (Object.entries(views ?? {}).find(([, says]) => isRecord(says) && says.cardId === cardId)?.[0] as

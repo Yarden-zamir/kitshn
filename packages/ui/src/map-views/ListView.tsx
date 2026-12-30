@@ -621,7 +621,7 @@ export function ListView(props: ViewProps) {
         press.current = { x: event.clientX, y: event.clientY, timer };
         return;
       }
-      if (event.button !== 0 || state.paused !== null) return;
+      if (event.button !== 0 || state.paused !== null || !state.may.includes("move-cards")) return;
       const cardIds = selected.has(card.id) && selected.size > 1 ? [...selected] : [card.id];
       drag.press(event, {
         cardIds,

@@ -6,6 +6,7 @@ import type { ViewReads } from "../lib/state.ts";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { NoReads, readsNothing } from "./NoReads.tsx";
+import { LIST_VIEW } from "./views.ts";
 
 const MAP = viewMemberId("map");
 const NOW = Date.now();
@@ -17,10 +18,13 @@ const nothing = says(none);
 function show(more: Partial<RoomsSnapshot> = {}) {
   const snapshot = { ...base, graph: demoGraph(NOW), views: nothing, ...more };
   const runCall = vi.fn(async () => ({ ok: true }));
+  const onOther = vi.fn();
   render(
     <NoReads
       of={null}
       onLeave={() => {}}
+      other={LIST_VIEW}
+      onOther={onOther}
       onOpenCard={() => {}}
       name="Map"
       member={MAP}
@@ -30,7 +34,7 @@ function show(more: Partial<RoomsSnapshot> = {}) {
       store={{ runCall } as never}
     />,
   );
-  return { runCall };
+  return { runCall, onOther };
 }
 
 describe("a view that may read nothing", () => {
@@ -56,9 +60,10 @@ describe("a view that may read nothing", () => {
     );
   });
 
-  it("offers nothing to somebody else, and nothing in a Pause", () => {
-    show({ viewer: "dana" as MemberId });
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("Ask an owner of this kitshn");
+  it("leads somebody else to another view, and shares nothing for them", async () => {
+    const { onOther } = show({ viewer: "dana" as MemberId });
+    expect(screen.getByRole("status").textContent).toContain("An owner of this kitshn can.");
+    await userEvent.click(screen.getByRole("button"));
+    expect(onOther).toHaveBeenCalledWith("list");
   });
 });

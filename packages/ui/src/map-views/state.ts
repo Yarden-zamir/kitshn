@@ -38,6 +38,7 @@ import {
 import { markWords, pendingMarks, type MarkTone, type PendingAction } from "../rooms/pending-actions.ts";
 import { pendingActionPlan } from "../rooms/PendingActions.tsx";
 import { flightMoves, type MovePath, type PendingMove } from "../rooms/pending-moves.ts";
+import { cardViewOf } from "./card-view.ts";
 import { checksAddress } from "../rooms/site-face.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -186,7 +187,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
     const face = cardFace(card);
     const job = activity.get(card.id);
     const { level, words, advice } = levels.get(card.id) ?? NO_LEVEL;
-    const kind = lookName(lookOf(card));
+    const kind = cardViewOf(card) ? "View" : lookName(lookOf(card));
     const address = checksAddress(snapshot.siteReleases[card.id]) ? null : face.address;
     const place = card.placeId === null ? undefined : graph.cards.get(card.placeId);
     return {

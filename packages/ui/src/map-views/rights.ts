@@ -6,8 +6,11 @@ import {
   SCREEN_LEVELS,
   VIEW_LEFT_OUT,
   VIEW_REQUESTS,
+  atLeast,
+  firstViewWire,
   kernelRequirements,
   organizeRequirements,
+  refusalMessage,
   refusalSentence,
   viewMay,
   viewNames,
@@ -207,9 +210,54 @@ export function viewMayPart<Request extends keyof typeof VIEW_LEFT_OUT>(
   return says === null || says.may !== "no";
 }
 
+/** Whether this person may change what the view may do. Only who sees its Member can know. */
+export function mayShareView(
+  { graph, snapshot }: Pick<Rights, "graph" | "snapshot">,
+  view: MemberId,
+): boolean {
+  if (!graph.members.has(view)) return false;
+  const first = firstViewWire(view);
+  const wires = [...graph.wires.values()]
+    .filter(({ who }) => who === view)
+    .map(({ id: _id, ...wire }) => wire);
+  return [first, ...wires].some((wire) => {
+    const call = kernelCall({ name: "wire.set", input: { wireId: null, ...wire } });
+    return kernelGate(graph, snapshot.viewer, call, Date.now(), gateOptionsOf(snapshot)).kind !== "deny";
+  });
+}
+
+/** The requests that the shares of the view allow somewhere (`may` of the contract). */
+export function mayAsk(rights: Rights): readonly ViewAsk["ask"][] {
+  const { graph, snapshot, view } = rights;
+  const known = Object.keys(VIEW_REQUESTS) as (keyof typeof VIEW_REQUESTS)[];
+  if (view === null || snapshot.views === undefined) return [...known, "call"];
+  const shares = Object.hasOwn(snapshot.views, view) ? snapshot.views[view]!.may : [];
+  const may = (name: string) => {
+    if (isScreenName(name)) {
+      const says = viewMay(shares, graph, onScreen(rights, [name]));
+      // What stays on the page meets nobody who could ask (`viewRefusalOf`).
+      return name === "screen.arrange" ? says !== "no" : says === "run";
+    }
+    const least = name === "state.read" ? "view" : name === "action.*" ? "use" : "control";
+    return shares.some(
+      ({ level, ops }) =>
+        (ops === null ||
+          ops.some((op) => op === name || (name === "action.*" && op.startsWith("action.")))) &&
+        atLeast(level, least),
+    );
+  };
+  return [...known.filter((ask) => VIEW_REQUESTS[ask].every(may)), "call"];
+}
+
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
 export const refusalOf = (request: ViewAsk, rights: Rights): string | null =>
   unreadBy(request, rights) ?? personRefusalOf(request, rights) ?? viewRefusalOf(request, rights);
+
+/** The same without what to do next, where the share of the view is the only thing in the way. Else null. */
+export const viewRefusesOnly = (request: ViewAsk, rights: Rights): string | null =>
+  (unreadBy(request, rights) ?? personRefusalOf(request, rights)) === null
+    ? viewRefusalOf(request, rights, refusalMessage)
+    : null;
 
 /** Every Room, card and Member that a request names. */
 const NAMES = ["cardId", "cardIds", "roomId", "toRoomId", "folderId", "wiresOf", "memberId", "of"] as const;

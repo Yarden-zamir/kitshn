@@ -15,6 +15,7 @@ import {
 import { isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
 import type { ViewSays } from "../lib/state.ts";
 import { Button } from "../primitives/Button.tsx";
+import { Icon } from "../primitives/Icons.tsx";
 import { CardMark } from "../rooms/CardMark.tsx";
 import { carriesDrop } from "../rooms/drop/take.ts";
 import { cardFace } from "../rooms/face.ts";
@@ -40,6 +41,8 @@ export interface CardViewFacts {
   /** All that this person sees, for what the view does not read any more. */
   readonly graph: Graph;
   readonly onOpenCard: (cardId: CardViewOf["card"]["id"]) => void;
+  /** Opens what the view may do. */
+  readonly onAbout: () => void;
   /** Goes to the Map or the List. */
   readonly onLeave: () => void;
 }
@@ -63,7 +66,17 @@ export function CardView(props: ViewProps) {
   return facts && <Framed key={facts.of.card.id} {...props} {...facts} />;
 }
 
-function Framed({ of, member, says, graph, state, ask, onOpenCard, onLeave }: ViewProps & CardViewFacts) {
+function Framed({
+  of,
+  member,
+  says,
+  graph,
+  state,
+  ask,
+  onOpenCard,
+  onAbout,
+  onLeave,
+}: ViewProps & CardViewFacts) {
   const { card, name, url } = of;
   // What the page read once stays in its memory, so it starts anew when it may read less.
   const [[known, life], setLife] = useState<readonly [ViewSays | undefined, number]>([says, 0]);
@@ -77,15 +90,35 @@ function Framed({ of, member, says, graph, state, ask, onOpenCard, onLeave }: Vi
       <header ref={bar} className="card-view-bar">
         <CardMark card={card} />
         <p className="card-view-who">
-          <strong className="clip">{name}</strong>
-          <span className="clip">
-            A view by the card{" "}
-            <button type="button" onClick={() => onOpenCard(card.id)}>
-              {title}
-            </button>
-          </span>
+          <button
+            type="button"
+            className="card-view-name"
+            aria-label={`${name}, what it may do`}
+            onClick={onAbout}
+          >
+            <strong className="clip" dir="auto">
+              {name}
+            </strong>
+            <Icon name="down" />
+          </button>
+          {paused ? (
+            <span className="clip" role="status">
+              Paused. It changes and opens nothing.
+            </span>
+          ) : (
+            <span className="clip">
+              by{" "}
+              <button type="button" onClick={() => onOpenCard(card.id)}>
+                {title}
+              </button>
+            </span>
+          )}
         </p>
-        {!paused && (
+        {paused ? (
+          <Button size="sm" variant="primary" onClick={() => pauseView(member, false)}>
+            Let it go on
+          </Button>
+        ) : (
           <Button size="sm" onClick={() => pauseView(member)}>
             Pause
           </Button>

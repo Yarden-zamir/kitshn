@@ -27,7 +27,7 @@ import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
 import { cutGraph } from "./cut.ts";
 import { ViewFrame } from "./frame.tsx";
-import { GONE, needsOf, refusalOf, viewMayPart, viewRefusalOf } from "./rights.ts";
+import { GONE, mayAsk, mayShareView, needsOf, refusalOf, viewMayPart, viewRefusalOf } from "./rights.ts";
 import { DOCS, GAMES, NOTES, PREVIEWS, REQUESTS, RIFFLE, SITES, withView } from "./view-fixture.ts";
 
 beforeEach(() => {
@@ -157,6 +157,7 @@ async function page(first: readonly ViewRight[] = [FULL]) {
     return (
       <ViewFrame
         member={MAP}
+        name="the Map"
         view={View}
         graph={buildGraph(snapshot.graph)}
         snapshot={snapshot}
@@ -225,10 +226,32 @@ describe("a view that asks its person", () => {
     quiet: [],
   };
 
+  it("leads only whoever may change its shares there", () => {
+    const { graph, snapshot } = rightsOf([]);
+    expect(mayShareView({ graph, snapshot }, MAP)).toBe(true);
+    expect(mayShareView({ graph, snapshot: { ...snapshot, viewer: "dana" as MemberId } }, MAP)).toBe(false);
+    // Who does not see the Member of the view cannot know about its shares.
+    expect(mayShareView({ graph, snapshot }, "gone" as MemberId)).toBe(false);
+  });
+
+  it("says what its share allows somewhere, so a view starts nothing that could not end", async () => {
+    const can = (may: readonly ViewRight[]) => mayAsk(rightsOf(may));
+    expect(new Set(can([FULL]))).toEqual(new Set(ALL.map(({ ask }) => ask)));
+    const reads: ViewRight = { ...FULL, level: "view" };
+    expect(can([reads])).toEqual(expect.arrayContaining(["read-pages", "call"]));
+    for (const ask of ["move-cards", "place-tiles", "open-card", "run-action"] as const)
+      expect(can([reads]), ask).not.toContain(ask);
+    // One Room is enough, and so is a share that asks first.
+    const some: ViewRight = { ...FULL, on: roomTarget(GAMES), ops: ["card.move"], asks: true };
+    expect(can([reads, some])).toContain("move-cards");
+    const { seen } = await page([reads]);
+    expect(seen.state!.may).toEqual(can([reads]));
+  });
+
   it("changes and opens nothing while its person paused it, and says so until they let it go on", async () => {
     const { tell, seen, names } = await page();
     act(() => pauseView(MAP));
-    expect(screen.getByText(/^You paused “View: Map”/)).toBeTruthy();
+    expect(screen.getByText(/^You paused the Map/)).toBeTruthy();
     for (const request of WORKED_OUT.filter(({ ask }) => !["knows", "read-pages"].includes(ask)))
       expect(await tell(request), request.ask).toBe("refused");
     expect([names(), seen.opened]).toEqual([[], []]);
@@ -279,7 +302,12 @@ describe("the frame", () => {
     expect(names()).toEqual([]);
     expect(seen.opened).toEqual([]);
     if (request.ask === "knows" || request.ask === "read-pages") expect(seen.notice).toBeNull();
-    else expect(seen.notice).toMatch(/"View: Map" may not/);
+    else
+      expect(seen.notice).toMatchObject({
+        message: expect.stringMatching(/"View: Map" may not/),
+        view: MAP,
+        change: "Change what the Map may do",
+      });
   });
 
   it("sends each change under the name of the view", async () => {
@@ -387,7 +415,11 @@ describe("a menu of kitshn that a view opens", () => {
     await share([without("room.create")]);
     await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: /^New folder/ })));
     expect(names()).toEqual([]);
-    expect(seen.notice).toMatch(/"View: Map" may not/);
+    expect(seen.notice).toMatchObject({
+      message: expect.stringMatching(/"View: Map" may not/),
+      view: MAP,
+      change: "Change what the Map may do",
+    });
   });
 });
 
@@ -415,7 +447,11 @@ describe("a right that goes away while something is open", () => {
     await act(async () => void fireEvent.click(within(dialog).getByRole("button", { name: /anyway/ })));
     await waitFor(() => expect(heard.answer).toBe("refused"));
     expect(names()).toEqual([]);
-    expect(seen.notice).toMatch(/"View: Map" may not/);
+    expect(seen.notice).toMatchObject({
+      message: expect.stringMatching(/"View: Map" may not/),
+      view: MAP,
+      change: "Change what the Map may do",
+    });
   });
 
   it("fails the new name in the dialog of kitshn", async () => {
@@ -425,7 +461,11 @@ describe("a right that goes away while something is open", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Other" } });
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Rename" })));
     expect(names()).toEqual([]);
-    expect(seen.notice).toMatch(/"View: Map" may not/);
+    expect(seen.notice).toMatchObject({
+      message: expect.stringMatching(/"View: Map" may not/),
+      view: MAP,
+      change: "Change what the Map may do",
+    });
   });
 });
 

@@ -25,18 +25,33 @@
   align-items: baseline;
   gap: 8px;
   margin: 0;
-  & span,
-  & button {
-    color: var(--muted);
-    font: inherit;
-    font-size: 0.8rem;
-  }
   & button {
     padding: 0;
+    font: inherit;
     border: 0;
     background: none;
-    text-decoration: underline;
     cursor: pointer;
+  }
+  & > span,
+  & > span button {
+    color: var(--muted);
+    font-size: 0.8rem;
+    text-decoration: underline;
+  }
+  & > span {
+    text-decoration: none;
+  }
+}
+/* What the view may do stands behind its name, also on a phone. */
+.card-view-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  & .icon {
+    flex: none;
   }
 }
 .card-view-silent {

@@ -18,6 +18,21 @@
   min-height: 0;
   display: flex;
 }
+/* The person paused the view. It says so above the view and covers none of it. */
+.view-frame:has(> .view-paused) {
+  flex-direction: column;
+}
+.view-paused {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 12px;
+  font-weight: 700;
+  background: var(--tint);
+  border-bottom: var(--bw) solid var(--border);
+}
 /* Framed like the Map, Activity and Health. A phone needs the width. */
 .list-view.columns {
   border: var(--bw) solid var(--border);

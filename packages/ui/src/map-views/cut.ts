@@ -83,6 +83,7 @@ function cutFacts(facts: ViewFacts, reads: ViewReads): ViewFacts {
   return {
     ...facts,
     graph,
+    moreWires: graph.wires.size < facts.graph.wires.size,
     // A "no" that the view works out from a part of the map is not final.
     complete: false,
     approvers: Object.fromEntries(Object.entries(facts.approvers).filter(([id]) => wires.has(id))),

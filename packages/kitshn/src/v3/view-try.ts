@@ -11,6 +11,7 @@ import {
   roomTarget,
   SCREEN_LEVELS,
   VIEW_CONTRACT,
+  VIEW_REQUESTS,
   VIEW_SCRIPT,
   VIEW_SCRIPT_PATH,
   viewMay,
@@ -160,6 +161,7 @@ export const SAMPLE_STATE: ViewState = {
         endsAt: null,
       })),
     }),
+    moreWires: false,
     viewer: YOU,
     complete: false,
     now: Date.now(),
@@ -198,6 +200,7 @@ export const SAMPLE_STATE: ViewState = {
   made: null,
   dropRoom: null,
   dropMember: null,
+  may: [...(Object.keys(VIEW_REQUESTS) as (keyof typeof VIEW_REQUESTS)[]), "call"],
   paused: null,
   look: {
     dark: false,

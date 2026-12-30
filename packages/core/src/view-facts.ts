@@ -12,6 +12,8 @@ import type { AskId, Card, CardId, Graph, MemberId, Room, RoomId, Target } from 
 export interface ViewFacts {
   /** The Rooms, cards, Members and Wires, as `buildGraph` makes them. */
   readonly graph: Graph;
+  /** There are more Wires here than the view may read, so it does not say how many a card or a Room has. */
+  readonly moreWires: boolean;
   /** The Member at the page. */
   readonly viewer: MemberId;
   /** The graph holds everything, so a "no" that a view works out from it is final. Else only kitshn knows. */
