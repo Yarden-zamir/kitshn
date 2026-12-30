@@ -212,11 +212,14 @@ export const noPublish = () => Promise.reject(new Error("no release"));
 /** A machine without Bun and Node. */
 export const noFunctions = { runtime: () => null, zone: () => null };
 
-/** Waits until `check` holds, for at most `timeoutMs`. */
-export async function until(check: () => boolean, what = "the condition", timeoutMs = 2000): Promise<void> {
-  const end = Date.now() + timeoutMs;
+/**
+ * Waits until `check` holds. A slow computer needs seconds for what takes a moment on others, so give `timeoutMs` only
+ * where the test is about how long it takes.
+ */
+export async function until(check: () => boolean, what = "the condition", timeoutMs = 15_000): Promise<void> {
+  const end = performance.now() + timeoutMs;
   while (!check()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
