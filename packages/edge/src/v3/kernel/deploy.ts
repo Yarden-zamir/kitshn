@@ -2342,8 +2342,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const hash = await askBinding(key, ENSURE_OP, {
               recipe,
               wires: made.wires,
-              // What the page says about the repository, and what it gets.
-              ...(known ? { known: known.text } : {}),
               keeps,
               builds,
               computers: [placeId, ...(builds?.machines ?? [])].map((id) => clientOf(graph, id) ?? null),
@@ -2355,7 +2353,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               hash,
               requirements,
-              deploys: { cardId, lent, place: placeId, instead, newApp },
+              deploys: { cardId, lent, place: placeId, instead, newApp, passing: known?.text },
               ...(computer ? { computer } : {}),
               typed: suggestion.wires,
               subjects: made.wires.flatMap(({ who, asks }) => [

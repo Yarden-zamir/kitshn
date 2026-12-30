@@ -252,6 +252,12 @@ export const saysOnPage = ({
     shared ?? null,
     effects.flatMap((text, at) => (passing.includes(text) ? [] : [`${kinds[at]} ${text}`])).sort(),
   ]);
+/** A page without the lines that may change after the yes. */
+const lasting = (review: Projection["review"]) => {
+  const { passing = [], effects, kinds, ...spec } = review.spec;
+  const stays = (_: unknown, at: number) => !passing.includes(effects[at]!);
+  return { ...review, spec: { ...spec, effects: effects.filter(stays), kinds: kinds.filter(stays) } };
+};
 /** The run gave another map than the one that people approved. */
 export class OtherMap extends Error {}
 type Start = {
@@ -580,6 +586,8 @@ export type SeveralCall = Describing & {
         readonly cardId: CardId;
         readonly newApp?: AskedApp | undefined;
         readonly gives?: CardId | undefined;
+        /** A line that may change after the yes, such as how many apps the repository has here by now. */
+        readonly passing?: string | undefined;
       })
     | undefined;
 };
@@ -901,7 +909,10 @@ export function gateSeveral(
     ...(caller.asItself && { asItself: true as const }),
     review: {
       op,
-      spec: describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished, titles),
+      spec: {
+        ...describeAsk(sql, graph, everybodyReads(caller), said, readers, op, s.now(), finished, titles),
+        ...(deploys?.passing ? { passing: [deploys.passing] } : {}),
+      },
       readers,
       ...(app ? { app } : {}),
       ...(lent ? { lent } : {}),
@@ -979,7 +990,7 @@ export function gateSeveral(
         {
           op,
           // A deploy asks for its page as well: another live version is another request.
-          argsHash: app ? fingerprint(call.hash, projection.review) : call.hash,
+          argsHash: app ? fingerprint(call.hash, lasting(projection.review)) : call.hash,
           ...(reference ? { command: reference } : {}),
           ...(page === undefined ? {} : { page }),
         },
