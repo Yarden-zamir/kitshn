@@ -37,9 +37,14 @@ jobs:
       - name: Names of another machine for this test
         run: |
           echo "127.0.0.1 far-app.example.com far-t3.example.com" | sudo tee -a /etc/hosts
+      - name: Get the daemon of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download -R Yarden-zamir/kitshn -p kitshn-darwin-arm64.gz -O - | gunzip > "$RUNNER_TEMP/supported"
       - run: pnpm --filter @kitshn/daemon run test src/v3/update-traffic.test.ts src/restart.test.ts src/kept.test.ts
         env:
           KITSHN_UPDATE_TRAFFIC: "1"
+          KITSHN_UPDATE_FROM: ${{ runner.temp }}/supported
       # K-603: never on a computer with kitshn, because it uses the tunnel service of kitshn.
       - run: pnpm --filter @kitshn/daemon run test src/v3/cloudflared-service.test.ts
         env:

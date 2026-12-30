@@ -1,10 +1,8 @@
 // @vitest-environment happy-dom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { dehydrate, hydrate, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSite, type Change, type loadSdk } from "./site.ts";
 import { createHooks } from "./react.ts";
-import { createQueries } from "./tanstack.ts";
 
 afterEach(() => {
   cleanup();
@@ -148,125 +146,12 @@ it("drops all private snapshots and replaces the socket before publishing a chan
   expect(page.result.current.note.data?.value).toBe("bob");
 });
 
-it("invalidates matching TanStack queries, purges inactive private answers and preserves unrelated app data", async () => {
-  const { site, requests, emit, switchUser } = fixture();
-  const client = new QueryClient();
-  const api = createQueries(site);
-  const stop = api.connect(client);
-  const list = api.collection("notes", { limit: 2 });
-  const observer = new QueryObserver(client, list);
-  const unsubscribe = observer.subscribe(() => {});
-  await waitFor(() => expect(requests).toHaveLength(1));
-  emit({ type: "row", collection: "notes" });
-  await waitFor(() => expect(requests).toHaveLength(2));
-  expect(requests[0]!.signal.aborted).toBe(true);
-  requests[1]!.answer({ rows: [], cursor: "next" });
-  await waitFor(() =>
-    expect(client.getQueryData(api.collection("notes", { limit: 2 }).queryKey)?.cursor).toBe("next"),
-  );
-  client.setQueryData(["app"], "other");
-  const privateKey = api.kv("draft", "me").queryKey;
-  client.setQueryData(privateKey, { value: "alice", version: 1, updatedBy: null, updatedAt: null });
-  switchUser();
-  await site.me();
-  expect(client.getQueryData(privateKey)).toBeUndefined();
-  expect(client.getQueryData(list.queryKey)).toBeUndefined();
-  expect(client.getQueryData(["app"])).toBe("other");
-  unsubscribe();
-  stop();
-  client.clear();
-});
-
 it("checks the identity before sending a mutation and refuses an old account's draft", async () => {
   const { site, switchUser } = fixture();
   await site.me();
   switchUser();
   await expect(site.hook("send", { draft: "alice" })).rejects.toThrow("before sending");
 });
-
-it("clears inactive TanStack data on return even without a mounted me query", async () => {
-  const { site, switchUser, emit } = fixture();
-  const client = new QueryClient();
-  const api = createQueries(site);
-  const stop = api.connect(client);
-  await site.me();
-  const key = api.kv("mine", "me").queryKey;
-  client.setQueryData(key, { value: "private", version: 1, updatedAt: 0, updatedBy: null });
-  switchUser();
-  emit({ type: "connected" });
-  await waitFor(() => expect(client.getQueryData(key)).toBeUndefined());
-  stop();
-  client.clear();
-});
-
-it("never exposes a persisted visitor's answers before or after the first identity check", async () => {
-  const prior = new QueryClient();
-  const old = createQueries(fixture().site);
-  prior.setQueryData(old.kv("draft", "me").queryKey, {
-    value: "alice",
-    version: 1,
-    updatedAt: null,
-    updatedBy: null,
-  });
-  const saved = dehydrate(prior);
-  const { site, requests, switchUser, visitor } = fixture();
-  switchUser();
-  const gate = Promise.withResolvers<Response>();
-  visitor.mockReturnValueOnce(gate.promise);
-  const api = createQueries(site);
-  const client = new QueryClient();
-  hydrate(client, saved);
-  const stop = api.connect(client);
-  const draft = api.kv("draft", "me");
-  const observer = new QueryObserver(client, draft);
-  const values: unknown[] = [];
-  const off = observer.subscribe((result) => values.push(result.data?.value));
-  try {
-    expect(observer.getCurrentResult().data).toBeUndefined();
-    // Persistence can also finish restoring after startup.
-    hydrate(client, saved);
-    expect(client.getQueryData(draft.queryKey)).toBeUndefined();
-    gate.resolve(Response.json({ signedIn: true, principalId: "bob", level: "use" }));
-    await waitFor(() => expect(requests).toHaveLength(1));
-    expect(values).not.toContain("alice");
-    requests[0]!.answer({ value: "bob" });
-    await waitFor(() => expect(observer.getCurrentResult().data?.value).toBe("bob"));
-  } finally {
-    off();
-    stop();
-    client.clear();
-    prior.clear();
-  }
-});
-
-it.each(["ensureQueryData", "fetchQuery"] as const)(
-  "keeps an unobserved %s alive across open and row events",
-  async (method) => {
-    const { site, requests, emit } = fixture(false);
-    const api = createQueries(site);
-    const client = new QueryClient();
-    const stop = api.connect(client);
-    const list = api.collection("notes");
-    try {
-      const pending = (
-        method === "fetchQuery" ? client.fetchQuery(list) : client.ensureQueryData(list)
-      ).catch((error: unknown) => error);
-      await Promise.resolve();
-      await act(async () => emit({ type: "connected" }));
-      await waitFor(() => expect(requests).toHaveLength(1));
-      emit({ type: "row", collection: "notes" });
-      expect(requests[0]!.signal.aborted).toBe(false);
-      requests[0]!.answer({ cursor: "old" });
-      await waitFor(() => expect(requests).toHaveLength(2));
-      requests[1]!.answer({ cursor: "fresh" });
-      await expect(pending).resolves.toEqual({ cursor: "fresh" });
-      expect(client.getQueryData(list.queryKey)?.cursor).toBe("fresh");
-    } finally {
-      stop();
-      client.clear();
-    }
-  },
-);
 
 it("last hook cleanup leaves the identity check owned by direct reads and writes running", async () => {
   const { site, hooks, visitor, requests, send } = fixture();
@@ -320,11 +205,6 @@ it("waits for the socket before reading once, ignores ordinary pageshow, and ref
   }
 });
 
-it("uses one focus refresh path in TanStack", () => {
-  const { site } = fixture();
-  expect(createQueries(site).collection("notes").refetchOnWindowFocus).toBe(false);
-});
-
 it("retains the visitor, data, socket and pending write on a transient identity failure", async () => {
   const { hooks, site, requests, visitor, send, close } = fixture();
   const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
@@ -359,28 +239,6 @@ it.each([404, 405, 408, 429])("keeps private data and writes on a %i identity ch
   // The next check answers again and the earlier session goes on, with no reset.
   await expect(site.hook("send", {})).resolves.toMatchObject({ status: "delivered" });
   expect(view.result.current.note.data?.value).toBe("private");
-});
-
-it("checks the visitor when TanStack connects, so a prefetch from another account never shows", async () => {
-  const { site, switchUser, visitor } = fixture();
-  const client = new QueryClient();
-  const api = createQueries(site);
-  const draft = api.kv("draft", "me");
-  // A router loader cached alice's entry before the app connected the adapter.
-  await site.me();
-  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
-  switchUser();
-  const before = visitor.mock.calls.length;
-  const stop = api.connect(client);
-  const observer = new QueryObserver(client, { ...draft, staleTime: 60_000 });
-  const seen: unknown[] = [];
-  const off = observer.subscribe((result) => seen.push(result.data?.value));
-  await waitFor(() => expect(visitor.mock.calls.length).toBeGreaterThan(before));
-  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
-  expect(seen).not.toContain("alice");
-  off();
-  stop();
-  client.clear();
 });
 
 it.each([401, 403])("clears private data on a refused identity check (%i)", async (status) => {
@@ -474,45 +332,6 @@ it("falls back to HTTP while the first socket stalls and refreshes on late open"
     expect(requests).toHaveLength(2);
   } finally {
     vi.useRealTimers();
-  }
-});
-
-it("keeps an observer and a loader started before connect live across reconnects", async () => {
-  const { site, requests, emit } = fixture();
-  const client = new QueryClient();
-  const api = createQueries(site);
-  const list = api.collection("notes");
-  const other = createQueries(site);
-  const draft = api.kv("draft", "me");
-  client.setQueryData(draft.queryKey, { value: "fresh", version: 1, updatedBy: null, updatedAt: null });
-  const observer = new QueryObserver(client, list);
-  const off = observer.subscribe(() => {});
-  const cache = client.getMutationCache();
-  const own = cache.build(client, { mutationKey: api.add("notes").mutationKey });
-  cache.build(client, { mutationKey: other.add("notes").mutationKey });
-  let stop = api.connect(client);
-  try {
-    expect(cache.getAll()).toEqual([own]);
-    expect(client.getQueryData(draft.queryKey)?.value).toBe("fresh");
-    await waitFor(() => expect(requests).toHaveLength(1));
-    requests[0]!.answer({ cursor: "first" });
-    await waitFor(() => expect(observer.getCurrentResult().data?.cursor).toBe("first"));
-    stop();
-    stop = api.connect(client);
-    const end = other.connect(client);
-    await act(async () => {});
-    try {
-      emit({ type: "row", collection: "notes" });
-      await waitFor(() => expect(requests).toHaveLength(2));
-      requests[1]!.answer({ cursor: "second" });
-      await waitFor(() => expect(observer.getCurrentResult().data?.cursor).toBe("second"));
-    } finally {
-      end();
-    }
-  } finally {
-    off();
-    stop();
-    client.clear();
   }
 });
 
@@ -617,34 +436,6 @@ it("times out a stalled visitor check and allows a fresh check", async () => {
   }
 });
 
-it.each([true, false])("settles fetchQuery under continuous events with observer=%s", async (observed) => {
-  const { site, requests, emit } = fixture();
-  const api = createQueries(site);
-  const client = new QueryClient();
-  const stop = api.connect(client);
-  const list = api.collection("notes");
-  const off = observed ? new QueryObserver(client, list).subscribe(() => {}) : undefined;
-  try {
-    const result = vi.fn();
-    const loader = client.fetchQuery(list).then(result, result);
-    for (let n = 0; n < 3 && !result.mock.calls.length; n++) {
-      await waitFor(() => expect(requests[n]).toBeDefined());
-      await act(async () => {
-        emit({ type: "row", collection: "notes" });
-        requests[n]!.answer({ cursor: String(n) });
-      });
-    }
-    expect(result).toHaveBeenCalledWith({ cursor: "2" });
-    await loader;
-    // Edits arrived after the last read: the cached answer is stale even when no reader is mounted.
-    if (!observed) await waitFor(() => expect(client.getQueryState(list.queryKey)?.isInvalidated).toBe(true));
-  } finally {
-    off?.();
-    stop();
-    client.clear();
-  }
-});
-
 it("shows progress during continuous live edits and catches up after the burst", async () => {
   const { hooks, requests, emit } = fixture();
   const view = renderHook(() => hooks.useCollection("notes"));
@@ -659,50 +450,6 @@ it("shows progress during continuous live edits and catches up after the burst",
   await waitFor(() => expect(requests[3]).toBeDefined());
   await act(async () => requests[3]!.answer({ cursor: "latest" }));
   expect(view.result.current.data?.cursor).toBe("latest");
-});
-
-it("delivers a reset missed while nothing watched once TanStack connects", async () => {
-  const { site, switchUser, visitor } = fixture();
-  const client = new QueryClient();
-  const api = createQueries(site);
-  const draft = api.kv("draft", "me");
-  await site.me();
-  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
-  switchUser();
-  // Another unwatched check sees bob first, so the reset happens with no listener.
-  await site.me();
-  const calls = visitor.mock.calls.length;
-  const stop = api.connect(client);
-  const observer = new QueryObserver(client, { ...draft, staleTime: 60_000 });
-  const off = observer.subscribe(() => {});
-  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
-  expect(visitor.mock.calls.length - calls).toBeLessThanOrEqual(1);
-  off();
-  stop();
-  client.clear();
-});
-
-it("keeps the connect check alive when the reader that started it leaves", async () => {
-  const { site, switchUser, visitor } = fixture();
-  const client = new QueryClient();
-  const api = createQueries(site);
-  const draft = api.kv("draft", "me");
-  await site.me();
-  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
-  switchUser();
-  const gate = Promise.withResolvers<Response>();
-  visitor.mockImplementationOnce(() => gate.promise);
-  const reader = new AbortController();
-  const pending = site.me(reader.signal).catch(() => {});
-  const stop = api.connect(client);
-  reader.abort();
-  gate.resolve(Response.json({ signedIn: true, principalId: "bob", level: "use" }));
-  await pending;
-  const off = new QueryObserver(client, { ...draft, staleTime: 60_000 }).subscribe(() => {});
-  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
-  off();
-  stop();
-  client.clear();
 });
 
 it("recovers a lost reply, refreshes on submission and clears private status on identity change", async () => {
@@ -731,42 +478,7 @@ it("recovers a lost reply, refreshes on submission and clears private status on 
   expect(result.current.read.data).toBeUndefined();
 });
 
-it("tracks the selected delivery in TanStack and cancels superseded status reads", async () => {
-  const { site, requests, emit } = fixture();
-  const api = createQueries(site);
-  const client = new QueryClient();
-  const stop = api.connect(client);
-  const opts = api.deliveryStatus("one");
-  const unsubscribe = new QueryObserver(client, opts).subscribe(() => {});
-  await waitFor(() => expect(requests).toHaveLength(1));
-  expect(requests[0]?.path).toBe("/_kitshn/delivery/one");
-  emit({ type: "hook", delivery: { id: "two" } });
-  expect(requests[0]!.signal.aborted).toBe(false);
-  emit({ type: "hook", delivery: { id: "one" } });
-  await waitFor(() => expect(requests).toHaveLength(2));
-  expect(requests[0]!.signal.aborted).toBe(true);
-  requests[1]!.answer({ status: "completed" });
-  await waitFor(() => expect(client.getQueryData(opts.queryKey)?.status).toBe("completed"));
-  expect(api.submitOp("restart").retry).toBe(false);
-  unsubscribe();
-  stop();
-  client.clear();
-});
-
-it("keeps a release prompt through renders and stops watching on unmount", async () => {
-  const { hooks, stop, update } = fixture();
-  const view = renderHook((safe: boolean) => hooks.useRelease(() => safe), { initialProps: false });
-  await waitFor(() => expect(view.result.current.offer?.to).toBe("two"));
-  await view.result.current.offer!.update();
-  expect(update).not.toHaveBeenCalled();
-  view.rerender(true);
-  await view.result.current.offer!.update();
-  expect(update).toHaveBeenCalledOnce();
-  view.unmount();
-  expect(stop).toHaveBeenCalledOnce();
-});
-
-// Compile the same client and adapter calls an app makes with its generated declarations.
+// Compile the same client calls an app makes with its generated declarations.
 export async function typedRecovery() {
   const site = createSite<{
     collections: { notes: { title: string }; tasks: { title: string } };
@@ -776,7 +488,6 @@ export async function typedRecovery() {
     queuedHooks: "send";
     ops: { restart: { delay: number } };
   }>();
-  const api = createQueries(site);
   const h = await site.prepare("patch", "notes");
   const p = await site.status(h);
   if (p.status === "committed") p.id satisfies string;
@@ -786,8 +497,6 @@ export async function typedRecovery() {
   await site.collection("tasks").submitPatch("row", {}, h, { ifRevision: "revision" });
   // @ts-expect-error Only queue hooks have recoverable deliveries.
   await site.prepare("hook", "ping");
-  // @ts-expect-error TanStack also excludes synchronous hooks.
-  api.submitHook("ping");
   // @ts-expect-error An op cannot reuse a patch handle.
   await site.submitOp("restart", { delay: 1 }, h);
   const queued = await site.prepare("hook", "send");
@@ -967,23 +676,4 @@ it("keeps the write, its result and a read when only the level changes, and drop
   uncertain.resolve({ status: "delivered" });
   await expect(lost).rejects.toThrow("Account changed. Check the result before retrying.");
   expect(view.result.current.save.data).toBeUndefined();
-});
-
-it("keeps a TanStack write of the same person through a new session, and drops it for another person", async () => {
-  const { site, visitor, emit } = fixture();
-  const client = new QueryClient();
-  const api = createQueries(site);
-  const stop = api.connect(client);
-  await site.me();
-  const count = () => client.getMutationCache().getAll().length;
-  await client.getMutationCache().build(client, api.hook("send")).execute({});
-  visitor.mockImplementation(async () => visitorIs("alice", "control"));
-  emit({ type: "connected" });
-  await site.me();
-  expect(count()).toBe(1);
-  visitor.mockImplementation(async () => visitorIs("bob"));
-  emit({ type: "connected" });
-  await waitFor(() => expect(count()).toBe(0));
-  stop();
-  client.clear();
 });

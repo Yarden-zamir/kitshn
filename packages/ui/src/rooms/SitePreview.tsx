@@ -1,6 +1,7 @@
 // A card's site, live in a frame or as its social preview. The frame sits under a click shield, so a click opens the
 // card, a drag moves the tile and a pinch zooms the map; a double-click (or Interact) hands the pointer to the site.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag } from "../primitives/Tag.tsx";
@@ -19,10 +20,106 @@ const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-
 const SANDBOX_UNLOCKED = `${SANDBOX} allow-downloads`;
 export const UNLOCK_TIP = "Double-click to use the site here";
 
+const LOOK_MS = 200;
+/**
+ * Whether this website runs. Its page can call `focus()` by itself, in Firefox at any time and in Chromium while somebody
+ * drags. Then what they type goes to the website, and neither `inert` nor a permissions policy stops that. So a locked one
+ * that takes the focus ends, and the focus goes back. Whoever unlocks it starts it again.
+ */
+function useKeepsOff(root: ShadowRoot | null, unlocked: boolean): boolean {
+  const [took, setTook] = useState(false);
+  if (took && unlocked) setTook(false);
+  useEffect(() => {
+    if (root === null || unlocked || took) return;
+    // Somebody just worked in it.
+    if (document.activeElement === root.host) (root.activeElement as HTMLElement | null)?.blur();
+    let before = document.activeElement;
+    const look = () => {
+      if (document.activeElement !== root.host) {
+        before = document.activeElement;
+        return;
+      }
+      flushSync(() => setTook(true));
+      if (before instanceof HTMLElement) before.focus({ preventScroll: true });
+    };
+    window.addEventListener("focusin", look);
+    window.addEventListener("blur", look);
+    // No event says so where the focus was in another frame, such as the page of a view.
+    const timer = setInterval(look, LOOK_MS);
+    return () => {
+      window.removeEventListener("focusin", look);
+      window.removeEventListener("blur", look);
+      clearInterval(timer);
+    };
+  }, [root, unlocked, took]);
+  return !took;
+}
+
+/**
+ * The website itself. Locked, nobody can press anything in it, it does not keep the focus, and it downloads nothing.
+ *
+ * It stands in a shadow tree, because the page of a view that a card brings can reach each other frame of the tab
+ * (`top.frames`). This person is signed in to this website, and a view must not send it anything.
+ */
+export function SitePage({
+  src,
+  title,
+  unlocked = false,
+  onLoad,
+  onStop,
+}: {
+  readonly src: string;
+  readonly title: string;
+  readonly unlocked?: boolean;
+  readonly onLoad?: (() => void) | undefined;
+  /** It took the keyboard and says so, perhaps before it loaded. */
+  readonly onStop?: () => void;
+}) {
+  const [root, setRoot] = useState<ShadowRoot | null>(null);
+  const host = useCallback((element: HTMLElement | null) => {
+    if (element) setRoot(element.shadowRoot ?? element.attachShadow({ mode: "open" }));
+  }, []);
+  const runs = useKeepsOff(root, unlocked);
+  useEffect(() => {
+    if (!runs) onStop?.();
+  }, [runs]);
+  const page = runs ? (
+    <iframe
+      src={src}
+      style={{ display: "block", width: "100%", height: "100%", border: 0 }}
+      onLoad={onLoad}
+      // `aria-label`, not `title`: a native title shows as a browser tooltip (kitshn-ui skill).
+      aria-label={`Live preview of ${title}`}
+      sandbox={unlocked ? SANDBOX_UNLOCKED : SANDBOX}
+      loading="lazy"
+      referrerPolicy="strict-origin-when-cross-origin"
+      tabIndex={unlocked ? 0 : -1}
+    />
+  ) : (
+    <p style={{ margin: 0, padding: 24, font: "600 1.5rem sans-serif", color: "#19191b" }}>
+      This website took the keyboard, so its preview stopped.
+    </p>
+  );
+  return (
+    // Not `inert`: then Firefox does not say that the focus is in here.
+    <div ref={host} className="site-page">
+      {root && createPortal(page, root)}
+    </div>
+  );
+}
+
 /** The social image of a site, or nothing when it fails to load. */
-export function OgImage({ src, className }: { readonly src: string; readonly className: string }) {
+export function OgImage({
+  src,
+  className,
+  instead = null,
+}: {
+  readonly src: string;
+  readonly className: string;
+  readonly instead?: ReactNode;
+}) {
   const [broken, setBroken] = useState<string | null>(null);
-  if (broken === src) return null;
+  if (broken === src) return instead;
   return (
     <img
       className={className}
@@ -117,16 +214,7 @@ export function SiteFrame({ src, title, variant, actions, onAttempt }: SiteFrame
       ref={variant === "tile" ? root : undefined}
       className={cx("site-frame", variant, unlocked && "unlocked")}
     >
-      <iframe
-        src={src}
-        onLoad={onAttempt}
-        // `aria-label`, not `title`: a native title shows as a browser tooltip (kitshn-ui skill).
-        aria-label={`Live preview of ${title}`}
-        sandbox={unlocked ? SANDBOX_UNLOCKED : SANDBOX}
-        loading="lazy"
-        referrerPolicy="strict-origin-when-cross-origin"
-        tabIndex={unlocked ? 0 : -1}
-      />
+      <SitePage src={src} title={title} unlocked={unlocked} onLoad={onAttempt} />
       {unlocked ? (
         <button
           type="button"

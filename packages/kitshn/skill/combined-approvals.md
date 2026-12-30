@@ -38,7 +38,7 @@ Open **Settings → Combined approvals & trusted devices** on the map as an owne
 - A deploy that runs on several approvals stops. It goes on if you turn combined approvals on again within a day.
 - A new app that somebody approved stays with whoever deploys it. So do its buttons, its builds, and what its service runs by itself.
 
-If the map does not open, or your own share needs a passkey and yours does not work, turn it off with the installer. It says what ends and asks you to type `off`. Then it asks what the setup asks: your Cloudflare domain, the email of an owner from the setup, an [account API token](https://kitshn.com/install/) and a yes to the account. It installs the newest release, and kitshn turns combined approvals off when that starts:
+If the map does not open, or your own share needs a passkey and yours does not work, turn it off with the installer. It says what ends and asks you to type `off`. Then it asks what the setup asks: your Cloudflare domain, the email of an owner from the setup, an [account API token](https://kitshn.com/install/) and a yes to the account. It installs the supported version, or stops and names the command for the newer build that you run, and kitshn turns combined approvals off when that starts:
 
 ```sh
 curl -fsSL https://kitshn.com/install.sh | KITSHN_APPROVALS_OFF=1 sh -s -- --interactive

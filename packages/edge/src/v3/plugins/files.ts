@@ -1,5 +1,4 @@
-// The `files` edge plugin: `site` cards on the edge in R2 with an `r2` exposure, the op `delete`, and `drop_offline`
-// (drops.ts), which queues a file for a machine. A release (kernel/release.ts) puts files online. The objects below
+// The `files` edge plugin: `site` cards on the edge in R2 with an `r2` exposure and the op `delete`. A release (kernel/release.ts) puts files online. The objects below
 // `files/<card>/` are from before that, and serve until the first release of their card.
 import { siteFilePrefix } from "../kernel/site-file.ts";
 import { revisionPrefix } from "../kernel/release-store.ts";
@@ -20,7 +19,6 @@ import {
   type Plugin,
   stillAllowed,
 } from "./contract.ts";
-import { dropOfflineOp, type DropQueue } from "./drops.ts";
 
 /** The workload drivers whose bytes live in R2 below `files/<cardId>/` (a `site` on `place-edge`). */
 const FILES_DRIVERS = ["site"] as const;
@@ -98,8 +96,6 @@ export interface FilesConfig {
   readonly revision?: (cardId: CardId) => string | null;
   /** Every file of this card is gone. */
   readonly deleted?: (cardId: CardId) => void;
-  /** The queue of `drop_offline`; missing turns that op off. */
-  readonly drops?: DropQueue;
 }
 
 export function filesPlugin(config: FilesConfig): Plugin {
@@ -199,9 +195,6 @@ export function filesPlugin(config: FilesConfig): Plugin {
           return {};
         },
       }),
-      ...(config.drops === undefined
-        ? {}
-        : { drop_offline: dropOfflineOp(bucket, config.cards, config.drops) }),
     },
   };
 }

@@ -3,7 +3,7 @@
 // the Map. This says nothing about rights.
 import { isRecord } from "./card.ts";
 import { LEVELS } from "./levels.ts";
-import { VIEW_COMMANDS, type ViewAsk, type ViewRequest } from "./view-contract.ts";
+import { VIEW_COMMANDS, type ViewAsk, type ViewBox, type ViewRequest } from "./view-contract.ts";
 
 type Check = (value: unknown) => boolean;
 const text: Check = (value) => typeof value === "string" && value.length <= 10_000;
@@ -42,6 +42,7 @@ const card = fields<{ cardId: never }>({ cardId: id });
 const room = fields<{ roomId: never }>({ roomId: id });
 const subject = some(card, room);
 const spot = fields<{ x: number; y: number }>({ x: number, y: number });
+const box = fields<ViewBox>({ x: number, y: number, width: number, height: number });
 const rect = { col: number, row: number, w: number, h: number };
 /** Menus in menus. A chain that never ends is no menu. */
 const entry =
@@ -152,6 +153,11 @@ const CHECKS: { readonly [Ask in ViewAsk["ask"]]: Check } = {
     all: maybe(flag),
   }),
   "read-pages": fields<Asked<"read-pages">>({ cardIds: list(id) }),
+  "show-previews": fields<Asked<"show-previews">>({
+    previews: list(
+      fields<Asked<"show-previews">["previews"][number]>({ cardId: id, at: box, within: maybe(box) }),
+    ),
+  }),
   "run-action": card,
   "move-cards": fields<Asked<"move-cards">>({
     cardIds: list(id),

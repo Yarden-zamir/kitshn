@@ -431,6 +431,29 @@ describe("panel menu", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("says in the menus what a viewer may not do, and why", async () => {
+    renderApp((source) => ({
+      ...source,
+      load: async () => ({ ...(await source.load()), viewer: "dana" as never, admin: false }),
+    }));
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for riffle" }));
+    const card = within(screen.getByRole("menu", { name: /riffle/ }));
+    for (const name of [/^Rename or edit notes/, /^Move to…/, /^Delete card/]) {
+      const item = card.getByRole("menuitem", { name });
+      expect(item).toHaveProperty("disabled", true);
+      expect(item.textContent).toMatch(/Needs control on/);
+    }
+    expect(card.queryByRole("menuitem", { name: /Change icon/ })).toBeNull();
+    expect(card.getByRole("menuitem", { name: "Open" })).toHaveProperty("disabled", false);
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
+    const room = screen.getByRole("menuitem", { name: /^New Room/ });
+    expect([room.hasAttribute("disabled"), room.textContent]).toEqual([
+      true,
+      expect.stringContaining("Needs control on"),
+    ]);
+  });
+
   it("hides the panels of an owner and Sign out everywhere from a viewer who is no owner", async () => {
     renderApp((source) => ({
       ...source,
@@ -447,7 +470,6 @@ describe("panel menu", () => {
       "Backups",
       "Ports & repos",
       "Settings",
-      "Pause or lock down…",
     ]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     const panel = screen.getByRole("dialog", { name: "Settings" });

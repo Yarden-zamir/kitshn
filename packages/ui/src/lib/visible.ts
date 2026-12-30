@@ -28,6 +28,15 @@ export function onComeBack(callback: () => void): () => void {
   };
 }
 
+/** Calls back when somebody goes to another window. A website in a preview can take the focus too, and that is no reason. */
+export function onLeave(listener: () => void): () => void {
+  const left = () => {
+    if (!document.hasFocus()) listener();
+  };
+  window.addEventListener("blur", left);
+  return () => window.removeEventListener("blur", left);
+}
+
 export interface VisibleWork {
   /** Runs the work now. In a hidden tab: once, when it comes back into view, however often this is called. */
   readonly run: () => void;

@@ -197,6 +197,22 @@ scenario("100 open requests cost state.read no more than they have to", async (f
   expect(first.written).toBe(0);
 });
 
+scenario(
+  "32 requests of one caller are the most, and those that ended by themselves do not count",
+  async (f) => {
+    f.shareAll([{ id: "share", who: "bot", targetId: "garden", requirements: [approval("owner")] }]);
+    f.changed();
+    const FULL = { ok: false, error: { message: expect.stringContaining("Too many requests are open") } };
+    for (let n = 1; n <= 32; n++)
+      expect(await rename(f, "Name " + n)).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(await rename(f, "One more")).toMatchObject(FULL);
+    // Each of them says how the Room is called now, so nobody can answer any of them after this.
+    expect(await rename(f, "Meadow", "owner")).toMatchObject({ ok: true });
+    expect((await read(f, "bot")).myAsks).toEqual([]);
+    expect(await rename(f, "One more")).toMatchObject({ ok: false, askId: expect.any(String) });
+  },
+);
+
 scenario("a request to move a card or a Folder says where it goes, for the map", async (f) => {
   putRoom(f.sql, { id: "bed", name: "Bed", parentRoomId: "garden" });
   f.unshare();
