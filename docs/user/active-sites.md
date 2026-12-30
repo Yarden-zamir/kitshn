@@ -140,7 +140,7 @@ pnpm add https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.
 pnpm exec kitshn types --sites
 ```
 
-pnpm does not check who made this package. To check it, download it and ask GitHub with [`gh`](https://cli.github.com). Then run `pnpm add ./kitshn.tgz`:
+A newer kitshn has [its own](local-cli.md). pnpm does not check who made it. To check, ask GitHub with [`gh`](https://cli.github.com), then run `pnpm add ./kitshn.tgz`:
 
 ```sh
 curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz

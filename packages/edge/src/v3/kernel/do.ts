@@ -7506,6 +7506,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           "refused",
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
+      const newest = path === INSTALLATION_PATH ? await this.newestVersion(now) : null;
       const read =
         path === USAGE_PATH
           ? this.usageRead(now, await planView(sql, this.planBucket()))
@@ -7515,7 +7516,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               copies: this.copies.status(),
               history: historyRead(sql),
               github: await this.githubHook.missing(),
-              newest: await this.newestVersion(now),
+              newest: newest?.version ?? null,
+              ahead: newest !== null && (this.deployment()?.at ?? 0) > newest.at,
               approvalsWait: moveWaits(sql, now),
               passkeyLogin: await this.passkeyLogin(),
               ...this.outdated.read(this.oldHost(), now),
