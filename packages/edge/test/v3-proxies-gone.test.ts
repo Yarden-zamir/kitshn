@@ -7,7 +7,8 @@ import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { stubAccessCerts } from "./access.ts";
 import { copyOf, returnInto } from "./copy.ts";
-import { dev, kernel, made, op, v3Env } from "./worker.ts";
+import worker from "../src/v3/worker.ts";
+import { DEV_ENV, dev, kernel, made, op, v3Env } from "./worker.ts";
 
 beforeEach(() => stubAccessCerts());
 
@@ -116,7 +117,7 @@ describe.each([
       expect(
         storage.sql.exec("SELECT 1 FROM capability_sync WHERE capability='proxy'").toArray(),
       ).toHaveLength(0);
-      // An older kitshn that comes back makes the table wide again, and the note stands there once.
+      // Also when the table is wide again, a second update leaves the note there once.
       widen(storage.sql);
       migrateV3(storage);
       expect(left(storage.sql)).toEqual(LEFT);
@@ -191,4 +192,16 @@ it("says to an older client what to use in place of a proxy", async () => {
       ok: false,
       error: { code: "not-found", message: expect.stringContaining("Give the key to the app as a secret") },
     });
+});
+
+it("answers an app that still calls a proxy with an error, never with the page of the map", async () => {
+  const ASSETS = { fetch: async () => new Response("<html>") };
+  for (const path of ["/proxy/api/v1", "/join/proxy/api/v1"]) {
+    const answer = await worker.fetch(new Request("http://localhost" + path), {
+      ...DEV_ENV,
+      ASSETS,
+    } as never);
+    expect(answer.status, path).toBe(410);
+    expect(await answer.text()).toContain("kitshn has no proxies any more");
+  }
 });

@@ -1165,8 +1165,8 @@ export const ADDITIONS: readonly Addition[] = [
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("a view cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
-  // Accounts left kitshn (#909), and so did proxies. The table no longer takes them, as in a new kitshn, and their rows go. An older
-  // kitshn that comes back widens the table again by itself. The table takes `screen` and `view` too, which came later.
+  // Accounts left kitshn (#909), and so did proxies. The table no longer takes them, as in a new kitshn, and their rows go. An
+  // older kitshn that comes back finds the narrow table, so proxies stay gone there too. The table takes `screen` and `view` too, which came later.
   {
     when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_capabilities'
       AND (${GONE.map((name) => `instr(sql,'''${name}''')>0`).join(" OR ")} OR instr(sql,'''screen''')=0 OR instr(sql,'''view''')=0)`,

@@ -38,6 +38,7 @@ import type { UsageAnalyticsConfig } from "./kernel/usage.ts";
 import type { BucketLister } from "./kernel/backup.ts";
 import { serveRestic } from "./kernel/restic.ts";
 import { CardIdSchema, PluginError } from "./plugins/contract.ts";
+import { PROXIES } from "./plugins/registry.ts";
 import { Option, Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { authorOf, loadGraph } from "./kernel/graph.ts";
@@ -2323,6 +2324,8 @@ const routes = {
     }
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
     if (url.pathname === DEPLOY_SESSION_PATH) return relaySession(request, stub, verify, "deploy");
+    // Proxies are gone. Without this, an app that still calls one gets the page of the map with status 200.
+    if (/^\/(?:join\/)?proxy\//.test(url.pathname)) return new Response(PROXIES + "\n", { status: 410 });
     // The webhook of an Action with trigger webhook, below the public Access path `/join`, so the bootstrap needs no
     // new application: its token, not Access, proves the caller.
     if (url.pathname.startsWith(ACTION_WEBHOOK_PREFIX)) return actionWebhook(request, url, stub);

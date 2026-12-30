@@ -30,7 +30,7 @@ import {
 const PUBLISH = "Update kitshn, then run: kitshn publish <file or folder> --to <card>";
 const WORKER = "Update kitshn on this computer, then deploy again.";
 const ACCOUNTS = "kitshn keeps no accounts any more. Sign in and out on the machine itself.";
-const PROXIES =
+export const PROXIES =
   "kitshn has no proxies any more. Give the key to the app as a secret, or make an http Action that calls the API.";
 const RETIRED = new Map([
   ["files.publish", `files.publish is gone. ${PUBLISH}`],
