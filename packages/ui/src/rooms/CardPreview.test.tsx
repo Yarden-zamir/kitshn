@@ -4,7 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { screenOf } from "../test-setup.ts";
 import { CardPreview, MOST_LIVE } from "./CardPreview.tsx";
 
-beforeEach(() => void vi.useFakeTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  // The clock of each test starts anew, and the last scroll was in the one before.
+  document.body.dispatchEvent(new Event("scroll"));
+  vi.advanceTimersByTime(1000);
+});
 afterEach(() => {
   cleanup();
   vi.runOnlyPendingTimers();
@@ -71,6 +76,17 @@ it("loads nothing for somebody who scrolls past", async () => {
   expect(running()).toEqual([]);
   await wait();
   expect(running()).toEqual([18, 19]);
+});
+
+it("starts nothing while something scrolls", async () => {
+  show(1);
+  for (let at = 0; at < 10; at++) {
+    document.body.dispatchEvent(new Event("scroll"));
+    await wait(100);
+  }
+  expect(running()).toEqual([]);
+  await wait(300);
+  expect(running()).toEqual([0]);
 });
 
 it("starts nothing in a hidden tab, and goes on when somebody comes back", async () => {

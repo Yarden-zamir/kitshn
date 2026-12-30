@@ -2463,6 +2463,12 @@ body:has(.pick-bar) {
   pointer-events: none;
   background: var(--tint);
 }
+/* It is no tile of the Map here. */
+.card-preview > .site-frame {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
 .card-preview-image {
   display: block;
   width: 100%;

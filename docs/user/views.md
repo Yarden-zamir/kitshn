@@ -123,7 +123,7 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 | In the state | What it is |
 | --- | --- |
 | `rooms` | `id`, `name`, `parentId` of a Folder, `isPrivate`, `isPublic`, `color`, `pending` |
-| `cards` | `id`, `roomId`, `name`, `icon`, `kind`, `health`, `wrong`, `advice`, `line`, `on` (its machine), `running`, `main` (its address or first Action), `isPublic`, `isAlone`, `pending` |
+| `cards` | `id`, `roomId`, `name`, `icon`, `kind`, `health`, `wrong`, `advice`, `line`, `on` (its machine), `running`, `main` (its address or first Action), `preview`, `isPublic`, `lan`, `isAlone`, `pending` |
 | `facts` | The rest: `graph` with all fields of the Rooms, cards, Members and Wires (each a `Map` by ID), `viewer`, `machines`, `activity`, `env` and more |
 | `tiles` | Where everything stands on the Map |
 | `selected`, `openCard`, `found`, `searchText`, `show`, `lens` | What the person does now. The first three need `screen.read`, and the text `screen.search`. |
@@ -140,6 +140,7 @@ kitshn publish ./map --view "Second map" --may "view kitshn" --may "state.read k
 
 | Ask for | It needs |
 | --- | --- |
+| `{ ask: "read-pages", cardIds }`, `show-previews` | `state.read`, or `view` on the cards |
 | `{ ask: "open-card", cardId }`, `what-to-do`, `visit`, `menu`, `share`, `new`, `choose-room` | `screen.open` |
 | `{ ask: "select", cardIds }` | `screen.select` |
 | `{ ask: "move-cards", cardIds, roomId }` | `card.move` |
@@ -157,6 +158,27 @@ const { result, why } = await ask({ ask: "call", op: "place.stats", input: { car
 - **A call costs the kitshn something,** and a free Cloudflare account has 100,000 requests a day. Read once a minute at most. In the background, kitshn runs none.
 - **A call that nobody pressed anything for asks nobody.** One that needs a yes then only says so.
 - **Some operations work for no view,** such as `ask.answer` and `state.read`. A view can approve nothing, and finds the map in its state.
+
+### The website of a card
+
+A view can show the website behind a card, as the Map does on a large tile:
+
+1. Ask for `read-pages` once for each card with an address. Its icon then comes too.
+2. Where `preview` of the card is not null, put an empty element with `data-preview="<its ID>"` at the place for it. `view.js` tells kitshn where that is, also while the page scrolls.
+
+```js
+if (card.preview) {
+  const place = document.createElement("div");
+  place.dataset.preview = card.id;
+  place.style.height = "150px";
+  item.append(place);
+}
+```
+
+- **The person chose it once,** with the size of the tile, the display settings of the card and the setting for live previews. `live` is the website itself, and `image` its picture. An app that is off shows its picture or nothing.
+- **kitshn draws it over the page,** because the website can need the login of the person. So nothing of the page can lie over it, and it ends where the scrolling part around the element ends.
+- **A press goes through it** to the page of the view. The view cannot read the website or send it anything.
+- **Six websites run at once** at most, and only those that somebody sees.
 
 ### Files and people that somebody drags over it
 
@@ -183,7 +205,7 @@ A page of another website stands behind a border of the browser, so a few things
 
 - **Its own menus and dialogs end at the edge of the frame.** Those that kitshn opens for it do not.
 - **The keys go to the page** while somebody works in it. The shortcuts of kitshn work again after a press outside.
-- **The picture of a website** (`ogImage`) loads only if its website is in `loads`. Icons of cards work, because kitshn sends the image itself.
+- **The picture of a website** (`ogImage`) loads only if its website is in `loads`. [`data-preview`](#the-website-of-a-card) shows it without that. Icons of cards work, because kitshn sends the image itself.
 - **After it opened something,** a press on that rests for a moment. The page chose when it opens, and no press meant for the page should land there.
 - **Its name** in the bar opens what it may do, with a button to change it. For the Map and the List, that stands in the switch, below the open one.
 - **Pause** in the bar stops everything that it asks for, until you let it go on.

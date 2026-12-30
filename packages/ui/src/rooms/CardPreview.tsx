@@ -14,6 +14,11 @@ const SETTLE_MS = 300;
 /** One that is out of sight for this long gives its memory back. Before that, scrolling back shows it at once. */
 const AWAY_MS = 10_000;
 
+/** A website that starts can hold up a slow phone for a moment, so none does while something scrolls. */
+const REST_MS = 200;
+let scrolled = -REST_MS;
+document.addEventListener("scroll", () => (scrolled = performance.now()), { capture: true, passive: true });
+
 interface Place {
   seen: boolean;
   readonly run: (on: boolean) => void;
@@ -26,10 +31,12 @@ const stop = (place: Place) => {
   if (running.delete(place)) place.run(false);
 };
 /** Once for all that came and went in one scroll. */
-const share = () => {
+const share = (after = 0) => {
   soon ??= setTimeout(() => {
     soon = undefined;
-    if (document.visibilityState === "hidden") return;
+    if (document.visibilityState === "hidden" || waiting.size === 0) return;
+    const rest = scrolled + REST_MS - performance.now();
+    if (rest > 0) return share(rest);
     for (const next of waiting) {
       if (running.size >= MOST_LIVE) {
         const gone = [...running].find(({ seen }) => !seen);
@@ -40,8 +47,9 @@ const share = () => {
       running.add(next);
       next.run(true);
     }
-  });
+  }, after);
 };
+const onVisible = () => share();
 
 /** Whether the page of this element may run now. */
 function useTurn(live: boolean) {
@@ -68,10 +76,10 @@ function useTurn(live: boolean) {
       share();
     });
     observer.observe(box.current!);
-    document.addEventListener("visibilitychange", share);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       observer.disconnect();
-      document.removeEventListener("visibilitychange", share);
+      document.removeEventListener("visibilitychange", onVisible);
       clearTimeout(next);
       waiting.delete(place);
       stop(place);
