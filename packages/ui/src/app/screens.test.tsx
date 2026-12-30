@@ -96,7 +96,7 @@ describe("two Screens", () => {
     await start(source);
     expect(names()).toEqual({ computer: "Map · Screen", phone: "Map" });
     await chooser();
-    await userEvent.click(screen.getByRole("menuitem", { name: "Kitchen" }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Kitchen" }));
     await waitFor(() => expect(names()).toEqual({ computer: "List · Kitchen", phone: "Kitchen" }));
     // The setting decides, and no name.
     await source.call("card.set_capability", {
