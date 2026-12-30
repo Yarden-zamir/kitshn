@@ -1109,13 +1109,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const hidden: Requirement[] = [];
     return {
       graph,
-      seen(target: Target) {
+      seen: (target: Target) => {
         const shown = sees(graph, memberId, target, now, passkey);
         if (!shown && person && sees(graph, memberId, target, now, true))
           hidden.push({ ...target, level: "view", op: "deploy.context" });
         return shown;
       },
-      complete() {
+      complete: () => {
         if (hidden.length > 0)
           throw new PluginError("passkey", "Confirm with your passkey.", hidden.slice(0, 1));
       },
