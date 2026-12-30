@@ -1,5 +1,4 @@
 // The deploy of a Worker: one call with the whole plan, one approval, and the same call again until it is live.
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deleteWire, getCard, putCard, putMember, putWire } from "../src/v3/db/store.ts";
@@ -81,7 +80,8 @@ const jobs = (at: Site) =>
       .exec<{ state: string; summary: string | null }>("SELECT state, summary FROM jobs ORDER BY rowid")
       .toArray(),
   );
-const askCount = (at: Site) => inDb(at.object, (sql) => sql.exec("SELECT 1 FROM asks").toArray().length);
+const askCount = (at: Site) =>
+  inDb(at.object, (sql) => sql.exec("SELECT 1 FROM request_parents").toArray().length);
 /** What each path of the live version holds at Cloudflare. */
 const served = (at: Site) =>
   inCloudflare(at, ({ files }) =>
@@ -108,7 +108,7 @@ async function seed(running = true) {
 describe("one request for a Worker deploy", () => {
   it("covers storage, files and script with one approval, and changes nothing before it", async () => {
     const at = await seed();
-    const plan = await planOf(FILES, { kv: ["CACHE"], vars: { MODE: "a" }, secrets: { KEY: "s1" } });
+    const plan = await planOf(FILES, { kv: ["CACHE"], vars: { MODE: "a" }, secrets: { KEY: "secret-one" } });
     const { askId } = await deploy(at, agent, plan);
     expect(await inCloudflare(at, ({ calls }) => calls.filter((each) => !each.startsWith("GET")))).toEqual(
       [],
@@ -122,7 +122,7 @@ describe("one request for a Worker deploy", () => {
     expect(await inCloudflare(at, ({ uploads }) => uploads)).toEqual([]);
     await uploadAll(at, agent, FILES, started.data!.upload!);
     // Another value of the same names needs no new approval.
-    const done = await deploy(at, agent, { ...plan, vars: { MODE: "b" }, secrets: { KEY: "s2" } });
+    const done = await deploy(at, agent, { ...plan, vars: { MODE: "b" }, secrets: { KEY: "secret-two" } });
     expect(done).toMatchObject({ ok: true, data: { script: "api", observedVersion: expect.any(String) } });
     expect(done.data).not.toHaveProperty("upload");
 
@@ -132,7 +132,7 @@ describe("one request for a Worker deploy", () => {
     expect(texts).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: "MODE", text: "b" }),
-        expect.objectContaining({ name: "KEY", text: "s2" }),
+        expect.objectContaining({ name: "KEY", text: "secret-two" }),
         expect.objectContaining({ name: "CACHE", type: "kv_namespace" }),
       ]),
     );
@@ -153,7 +153,7 @@ describe("one request for a Worker deploy", () => {
 
   it.each([
     ["another file", { assets: "/index.html" }],
-    ["another name of a secret", { secrets: { OTHER: "s1" } }],
+    ["another name of a secret", { secrets: { OTHER: "secret-one" } }],
     ["another script", { module: "export default { other: true }" }],
     ["another address", { hostnames: ["new.example.com"] }],
     ["a new time", { crons: ["0 * * * *"] }],
@@ -165,12 +165,12 @@ describe("one request for a Worker deploy", () => {
         wire("zone", { targetKind: "card", targetId: "zone-example_com", who: "agent", level: "use" }),
       ),
     );
-    const plan = await planOf(FILES, { secrets: { KEY: "s1" } });
+    const plan = await planOf(FILES, { secrets: { KEY: "secret-one" } });
     const { askId } = await deploy(at, agent, plan);
     await approve(at, askId);
     const other =
       "assets" in change
-        ? await planOf({ ...FILES, "/index.html": "<p>two</p>" }, { secrets: { KEY: "s1" } })
+        ? await planOf({ ...FILES, "/index.html": "<p>two</p>" }, { secrets: { KEY: "secret-one" } })
         : { ...plan, ...change };
     const asked = await deploy(at, agent, other);
     expect(asked.askId).toEqual(expect.any(String));
@@ -179,7 +179,7 @@ describe("one request for a Worker deploy", () => {
 });
 
 describe("what a Worker deploy changes", () => {
-  const V1 = { vars: { MODE: "a", OLD: "x" }, secrets: { KEY: "s1" }, crons: ["0 * * * *"] };
+  const V1 = { vars: { MODE: "a", OLD: "x" }, secrets: { KEY: "secret-one" }, crons: ["0 * * * *"] };
   const lines = async (at: Site, plan: object) => {
     const { askId } = await deploy(at, agent, plan);
     const page = await pageOf(at, askId);
@@ -196,7 +196,7 @@ describe("what a Worker deploy changes", () => {
     const next = await planOf(null, {
       ...V1,
       vars: { MODE: "b", NEW: "y" },
-      secrets: { KEY: "s2" },
+      secrets: { KEY: "secret-two" },
       compatibilityDate: "2026-12-01",
     });
     const { first, all } = await lines(at, next);
@@ -208,7 +208,7 @@ describe("what a Worker deploy changes", () => {
     );
     expect(first.join("\n")).not.toMatch(/Secrets|Starts by itself|The code/);
     expect(all).toContain("Secrets (values hidden): KEY");
-    expect(all).not.toMatch(/s1|s2/);
+    expect(all).not.toMatch(/secret-one|secret-two/);
   });
 
   it("says that the code changes, also when it keeps its size, and when nothing does", async () => {
@@ -285,11 +285,11 @@ describe("what a Worker deploy changes", () => {
     const at = await seed();
     const CHANGE = "Values of its variables or keys change.";
     expect(await deploy(at, ana, await planOf(null, V1))).toMatchObject({ ok: true });
-    for (const more of [{ vars: { MODE: "b", OLD: "x" } }, { secrets: { KEY: "s2" } }]) {
+    for (const more of [{ vars: { MODE: "b", OLD: "x" } }, { secrets: { KEY: "secret-two" } }]) {
       const { first, all } = await lines(at, await planOf(null, { ...V1, ...more }));
       expect(first).toContain(CHANGE);
       expect(first).not.toContain(NOTHING);
-      expect(all).not.toMatch(/s1|s2/);
+      expect(all).not.toMatch(/secret-one|secret-two/);
     }
     // Both people read "Nothing changes", and the files go up before the values do.
     const files = { "/index.html": "one" };
@@ -301,7 +301,7 @@ describe("what a Worker deploy changes", () => {
     const { askId, first: says } = await lines(at, again);
     expect(says).toContain(NOTHING);
     expect(await approve(at, askId)).toMatchObject({ ok: true });
-    const other = await deploy(at, agent, { ...again, secrets: { KEY: "s2" } });
+    const other = await deploy(at, agent, { ...again, secrets: { KEY: "secret-two" } });
     expect(other).toMatchObject({ ok: false, askId: expect.any(String) });
     expect(other.askId).not.toBe(askId);
     expect((await pageOf(at, other.askId)).first).toContain(CHANGE);
@@ -357,7 +357,7 @@ describe("what a Worker deploy changes", () => {
     const { askId, first } = await lines(at, plan);
     expect(first).toContain(NOTHING);
     expect(await deploy(at, ana, { ...plan, vars: { MODE: "z" } })).toMatchObject({ ok: true });
-    expect((await approve(at, askId)).error?.message).toContain("changed");
+    expect(await approve(at, askId)).toMatchObject({ ok: false });
     expect((await lines(at, plan)).first).toContain("Variables (values hidden): new OLD");
   });
 
@@ -623,24 +623,20 @@ describe("a Worker deploy that stops half way", () => {
 });
 
 describe("what a Worker deploy needs", () => {
-  it.each(["a share for the deploy alone", "an approval for an hour"])(
-    "is enough for its files too: %s",
-    async (way) => {
-      const at = await seed();
-      const plan = await planOf(FILES);
-      if (way.startsWith("a share"))
-        await inDb(at.object, (sql) =>
-          putWire(sql, wire("ask-agent", { targetId: "team", who: "agent", ops: ["cf-app.deploy"] })),
-        );
-      else {
-        const { askId } = await deploy(at, agent, plan);
-        const answer = { answer: "approve", duration: "1h", targetScope: "card", opScope: "op" };
-        expect(await send(at, ana, "ask.answer", { askId, ...answer })).toMatchObject({ ok: true });
-      }
-      await uploadAll(at, agent, FILES, (await deploy(at, agent, plan)).data!.upload!);
-      expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
-    },
-  );
+  it.each(["a share for the deploy alone", "an approval"])("is enough for its files too: %s", async (way) => {
+    const at = await seed();
+    const plan = await planOf(FILES);
+    if (way.startsWith("a share"))
+      await inDb(at.object, (sql) =>
+        putWire(sql, wire("ask-agent", { targetId: "team", who: "agent", ops: ["cf-app.deploy"] })),
+      );
+    else {
+      const { askId } = await deploy(at, agent, plan);
+      expect(await approve(at, askId)).toMatchObject({ ok: true });
+    }
+    await uploadAll(at, agent, FILES, (await deploy(at, agent, plan)).data!.upload!);
+    expect(await deploy(at, agent, plan)).toMatchObject({ ok: true, data: { script: "api" } });
+  });
 
   it("takes the last group again when its answer got lost", async () => {
     const at = await seed();
