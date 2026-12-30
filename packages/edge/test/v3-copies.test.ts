@@ -3,7 +3,7 @@ import { KITSHN_ROOM_ID, REQUEST_HEADER } from "@kitshn/core";
 import type { WireRequirement } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
-import { migrateV3 } from "../src/v3/db/schema.ts";
+import { DEFAULT_SHARES_KEY, migrateV3 } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { COPIES_PREFIX, COPY_WAIT_MS } from "../src/v3/kernel/copies.ts";
@@ -54,6 +54,8 @@ async function seed(): Promise<string> {
     store.putMember(sql, { id: "owners", kind: "set", body: { name: "Owners" } });
     for (const id of ["ana", "agent", "ci"]) store.addMemberEdge(sql, "owners", id);
     store.putWire(sql, wire("w-owners", { who: "owners" }));
+    // Its first share came with an earlier version, so no start changes the map.
+    store.putMeta(sql, DEFAULT_SHARES_KEY, "made");
     store.putWire(sql, wire("w-bob", { who: "bob", endsAt: Date.now() + DAY }));
     store.putWire(sql, wire("w-bob-copies", { who: "bob", ops: ["copies.*"] }));
     store.putWire(sql, wire("w-eve", { who: "eve", asks: "ana" }));

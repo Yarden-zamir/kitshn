@@ -58,6 +58,16 @@ export interface ViewRoom {
   readonly pending: ViewPending | null;
 }
 
+/** What somebody can do about `wrong`. The note of kitshn (`what-to-do`) has more: the other problems, facts and buttons. */
+export interface ViewAdvice {
+  /** One to three short steps. They never name another card or a person. */
+  readonly steps: readonly string[];
+  /** One command to copy. `machine`: it runs on the machine of the card itself, and not on any computer with kitshn. */
+  readonly command: { readonly text: string; readonly on: "any" | "machine" } | null;
+  /** The plugin that wrote these words, which kitshn did not check. So a view that shows them names it. */
+  readonly plugin: string | null;
+}
+
 export interface ViewCard {
   readonly id: CardId;
   readonly roomId: RoomId;
@@ -68,10 +78,14 @@ export interface ViewCard {
   readonly kind: string;
   /** Whether it is well. The words for it are in `line`, so color is never the only sign. */
   readonly health: ViewHealth;
+  /** What is wrong, in a few words, or null. It never names another card or a person. */
+  readonly wrong: string | null;
+  /** What this viewer can do about it, or null: nothing is wrong, or it is no problem of this card. `what-to-do` opens it. */
+  readonly advice: ViewAdvice | null;
   /** The machine that runs it, or null: none does, or this viewer may not see it. */
   readonly on: { readonly cardId: CardId; readonly name: string } | null;
   /**
-   * One short line: what is wrong, else its address, else what it is. Empty when that would repeat the name. It never
+   * One short line: `wrong`, else its address, else what it is. Empty when that would repeat the name. It never
    * names another card or a person.
    */
   readonly line: string;
@@ -259,6 +273,8 @@ export type ViewAsk =
   | { readonly ask: "open-member"; readonly memberId: MemberId | null }
   | { readonly ask: "open-history"; readonly of: ViewSubject }
   | { readonly ask: "open-icons"; readonly cardId: CardId }
+  /** Opens the note about what is wrong with a card and what to do about it (`advice`). */
+  | { readonly ask: "what-to-do"; readonly cardId: CardId }
   /** Opens the address of a card (its `main`). */
   | { readonly ask: "visit"; readonly cardId: CardId }
   /** Opens the request behind something pending. */
@@ -299,8 +315,6 @@ export type ViewAsk =
   // --- what kitshn has to read first
   /** Reads the page behind the address of these cards, once each (`facts.pages`). */
   | { readonly ask: "read-pages"; readonly cardIds: readonly CardId[] }
-  /** Says whether the view shows the env of apps now. kitshn then checks it, once for each change (`facts.env`). */
-  | { readonly ask: "check-env"; readonly wanted: boolean }
 
   // --- the Rooms, cards and Wires
   /** Starts the Action that is the `main` of a card. One that needs a passkey, a yes or values opens its question first. */
@@ -398,6 +412,7 @@ export const VIEW_REQUESTS = {
   "open-member": ["screen.open"],
   "open-history": ["screen.open"],
   "open-icons": ["screen.open"],
+  "what-to-do": ["screen.open"],
   visit: ["screen.open"],
   "open-request": ["screen.open"],
   menu: ["screen.open"],
@@ -408,7 +423,6 @@ export const VIEW_REQUESTS = {
   search: ["screen.search"],
   "place-tiles": ["screen.arrange"],
   "read-pages": ["state.read"],
-  "check-env": ["stores.check"],
   "run-action": ["action.*"],
   "move-cards": ["card.move"],
   "move-room": ["room.move"],

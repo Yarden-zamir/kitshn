@@ -163,7 +163,9 @@ import {
   previewShows,
 } from "../plugins/deploy-shows.ts";
 import { holdsTopRoom, onTopRoom } from "./state.ts";
+import { NEW_DOMAIN, domainNeed } from "./domain-needs.ts";
 import { type HostClaim, type HostClaimant, seenZones } from "./zones.ts";
+import { cannotAdd, newDomainLines, type InfrastructureManager, within } from "./infrastructure.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -242,6 +244,7 @@ import {
 import { giveTogether, lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
 import {
   AskPendingSignal,
+  HiddenDomain,
   OpFailure,
   PAUSED_MESSAGE,
   canClosedPrTearDown,
@@ -267,7 +270,9 @@ import {
 function titleOf(repo: string | null, key: string): string {
   if (repo === null) return key.slice(0, 120);
   const name = repo.split("/")[1] ?? repo;
-  return (key === "app" ? name : `${name} ${key}`).slice(0, 120);
+  // A key has only small letters.
+  const once = key === "app" || key === name.toLowerCase();
+  return (once ? name : `${name} ${key}`).slice(0, 120);
 }
 
 export const DEPLOY_PLUGIN = "deploy";
@@ -596,7 +601,13 @@ export interface DeployPluginConfig {
     viewer?: MemberId,
     /** kitshn will serve it itself, as a page. Missing: as the card is. */
     edge?: boolean,
+    /** Domains that this call adds itself. */
+    adds?: readonly string[],
   ) => void;
+  /** Adds the domain of a new app together with the app. */
+  readonly domains?: Pick<InfrastructureManager, "missing" | "attach" | "attached">;
+  /** The refusal of an address whose domain kitshn does not have. */
+  readonly unknownDomain?: (hostname: string) => PluginError;
   /** `use` on the zone card of each hostname that the card does not hold yet, for the gate of a first deploy. */
   readonly zoneRequirements?: (claim: HostClaim, op: string) => Requirement[];
   /** The zones and the trusted GitHub owners of this kitshn, for `deploy.context`. */
@@ -1057,10 +1068,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   /** A refusal of a first deploy with `firstDeployHint` appended; every other failure passes as it is. */
   const explained = (error: unknown, hint: string): unknown => {
     if (hint === "") return error;
+    if (error instanceof HiddenDomain) return new HiddenDomain(error.zone, hint);
     if (error instanceof OpFailure && error.code === "refused")
       return new OpFailure("refused", `${error.message}${hint}`);
     if (error instanceof PluginError && error.code === "refused")
-      return new PluginError("refused", `${error.message}${hint}`);
+      return new PluginError("refused", `${error.message}${hint}`, error.verify, error.needs);
     return error;
   };
 
@@ -1339,6 +1351,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           roomId: Schema.NullOr(Schema.String),
           /** The parts of the suggestion that kitshn did not make, and why. */
           skipped: Schema.Array(Schema.String),
+          /** The domains that kitshn did not have before this app. */
+          domains: Schema.optionalKey(Schema.Array(Schema.String)),
           /**
            * A pull request run of a recipe that moves its card to a site, which only the merge does: the driver that the
            * card still runs, and why the run has no preview.
@@ -1526,7 +1540,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "A LAN workload runs only on a machine. Give the app runsOn and a Compose, service or site driver.",
             );
           const edge = onEdge && input.driver === "site";
-          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
           const suggestion = resolveSuggest(
@@ -1539,6 +1552,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const usualRoom = (current: Graph) => (claim ? PRIVATE_ROOM_ID : defaultRoom(current));
           const roomId = suggestion.roomId ?? usualRoom(graph);
           const roomNeed = control(roomTarget(roomId));
+          // Whoever cannot even ask for the Room reads that first, and costs no call to Cloudflare.
+          const mayAsk = repoRun !== undefined || !refused(roomNeed) || severalFor([roomNeed]) !== null;
+          const {
+            zones: newDomains,
+            problem: noDomain,
+            without,
+          } = (!lan && (await config.domains?.missing(input.hostnames, caller, mayAsk))) || {
+            zones: [],
+            problem: null,
+            without: [],
+          };
+          // The address of a domain that kitshn cannot add yet stands on the page, and the run says why.
+          const adds = [...newDomains.map(({ name }) => name), ...without];
+          config.validateHostnames?.(cardId, input.hostnames, undefined, lan, caller.memberId, edge, adds);
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
           const hostAccess = input.driver === "compose" ? (input.hostAccess ?? []) : [];
           const proxies = input.driver === "compose" ? (input.proxies ?? []) : [];
@@ -1591,7 +1618,22 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let answer: AskSpec["answer"] = null;
           let approvalId: AskId | undefined;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
-          const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
+          const zoneNeeds = [
+            ...(config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? []),
+            // Whoever may only ask for a domain lacks this one, as a domain that kitshn has and they may not use.
+            ...(adds.length > 0
+              ? [runs(graph, caller, domainNeed, now).verdict === "run" ? domainNeed : NEW_DOMAIN]
+              : []),
+          ];
+          const domainLines = [
+            ...newDomains.flatMap(({ name }) =>
+              newDomainLines(
+                name,
+                hostnames.filter((host) => within(host, name)),
+              ),
+            ),
+            ...(noDomain ? cannotAdd(noDomain.host, noDomain.why) : []),
+          ];
           // Only an app that kitshn finds itself, for a run whose token the Worker verified as a production run.
           const { releaseDigest: _release, builds: sent, ...rest } = input;
           /** As an older kitshn asked (`askedBefore`). */
@@ -1716,6 +1758,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...zoneNeeds,
             ...(askedPlace === null ? [] : [placeNeed(askedPlace.id)]),
           ];
+          // Nobody has to approve the app itself, so only the domain is asked for.
+          if (
+            adds.length > 0 &&
+            runs(graph, caller, domainNeed, now).verdict !== "run" &&
+            runs(graph, caller, roomNeed, now).verdict === "run" &&
+            (onEdge || direct !== null)
+          )
+            throw config.unknownDomain!(hostnames.find((host) => adds.some((name) => within(host, name)))!);
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
           const ruleWith = (passkey: boolean) =>
             askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);
@@ -2073,7 +2123,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const chosen = placeId === null ? undefined : current.cards.get(placeId);
             if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
               throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
-            config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge);
+            config.validateHostnames?.(cardId, hostnames, undefined, lan, caller.memberId, edge, adds);
+            // Nothing of the approval is used up, so the same call goes on once the domain is there.
+            if (noDomain) throw noDomain.why;
+            for (const domain of newDomains) config.domains!.attach(domain);
             const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
             if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
             const workload: JsonObject = {
@@ -2145,11 +2198,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             return placed;
           };
           const done = async (finalRoomId: RoomId, placeId: CardId | null, skipped: readonly string[]) => {
+            if (adds.length > 0) config.domains!.attached();
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             await config.scheduleReconcile();
             return {
               cardId,
               created: true,
+              ...(adds.length > 0 ? { domains: adds } : {}),
               placeId,
               roomId: finalRoomId,
               skipped,
@@ -2296,6 +2351,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               inputs: (names, _titled, sees) => [
                 line.decides(said`Its name: ${titleOf(repo, input.key)}`.text),
                 line.decides(said`Its Room: ${names.room(roomId)}`.text),
+                ...domainLines,
                 ...(known ? [known] : []),
                 // Nobody hears of a card that they may not see, and with several each of them counts.
                 ...(notUsed?.cards.every(({ id }) => sees(cardTarget(id)))
@@ -2380,7 +2436,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               first: { cardId, placeId: PLACE_EDGE_ID },
               ...(app ? { app } : {}),
               bind,
-              lines: [...claimSaid, ...(suggestsSignedIn(suggestion.wires) ? [SIGNED_IN_LINE] : [])],
+              lines: [
+                ...domainLines,
+                ...claimSaid,
+                ...(suggestsSignedIn(suggestion.wires) ? [SIGNED_IN_LINE] : []),
+              ],
+              ...(adds.length > 0 ? { once: true } : {}),
               ...suggestedUploads,
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
@@ -2405,9 +2466,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               placeCriteria: criteria,
               ...suggestedUploads,
               lines: [
+                ...domainLines,
                 ...claimSaid,
                 ...(input.driver === "site" && !lan ? [line.decides(MACHINE_VISITORS)] : []),
               ],
+              ...(adds.length > 0 ? { once: true } : {}),
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               first: {

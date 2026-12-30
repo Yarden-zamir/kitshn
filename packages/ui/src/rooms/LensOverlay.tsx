@@ -177,7 +177,7 @@ export function LensOverlay({ prepared, resolved, anchors, graph }: LensOverlayP
       {tags.map((tag) => (
         <span
           key={`env ${tag.key}`}
-          className={cx("lens-env-tag tag coral", tag.key.startsWith("folder:") && "on-folder")}
+          className={cx("lens-env-tag tag warning", tag.key.startsWith("folder:") && "on-folder")}
           style={{ left: tag.box.x + tag.box.width - 8, top: tag.box.y - 8 }}
           role="note"
           aria-label={envLabel(tag)}

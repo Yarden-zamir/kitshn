@@ -624,7 +624,11 @@ async function resultOf(name: string, response: Response): Promise<PluginOpResul
       response.status,
       `${name}: the answer is not an op result (HTTP ${response.status})`,
     );
-  return body as PluginOpResult;
+  const result = body as PluginOpResult;
+  // The message also names the operation that helps, for an agent. A person reads what is wrong, and gets a button.
+  if (!result.ok && "error" in result && result.error.needs)
+    return { ...result, error: { ...result.error, message: result.error.needs.what } };
+  return result;
 }
 
 export const jsonBody = (input: unknown) => ({

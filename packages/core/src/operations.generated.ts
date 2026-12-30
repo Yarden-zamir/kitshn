@@ -90,6 +90,10 @@ export type AdapterOperations = {
         readonly lastCheckedAt: number | null;
         readonly consecutiveFailures: number;
         readonly lastError: string | null;
+        readonly tells: {
+          readonly anybody: boolean;
+          readonly you: "hears" | "muted" | "muted-everywhere" | "no";
+        } | null;
         readonly approval: {
           readonly request: string;
           readonly at: number;
@@ -621,6 +625,7 @@ export type AdapterOperations = {
       readonly placeId: string | null;
       readonly roomId: string | null;
       readonly skipped: globalThis.ReadonlyArray<string>;
+      readonly domains?: globalThis.ReadonlyArray<string>;
       readonly pendingMove?: { readonly from: "cf-worker" | "compose"; readonly note: string };
     };
   };
@@ -1305,6 +1310,51 @@ export type AdapterOperations = {
   readonly "diagnostics.set_plan": {
     readonly input: { readonly plan: "free" | "paid" };
     readonly output: { readonly plan: "free" | "paid" };
+  };
+  readonly "domains.add": {
+    readonly input: { readonly name?: string; readonly hostname?: string };
+    readonly output: {
+      readonly name: string;
+      readonly state: "added" | "already";
+      readonly until: number | null;
+    };
+  };
+  readonly "domains.check": {
+    readonly input: { readonly name?: string; readonly hostname?: string };
+    readonly output: {
+      readonly name: string;
+      readonly state: "ready" | "added" | "blocked";
+      readonly needs: {
+        readonly what: string;
+        readonly where: string;
+        readonly next: string;
+        readonly call?: { readonly op: string; readonly input: { readonly [x: string]: string } };
+      } | null;
+    };
+  };
+  readonly "domains.list": {
+    readonly input: {};
+    readonly output: {
+      readonly domains: globalThis.ReadonlyArray<{
+        readonly name: string;
+        readonly installed: boolean;
+        readonly observed: boolean | null;
+        readonly dependents: globalThis.ReadonlyArray<string>;
+      }>;
+      readonly available: globalThis.ReadonlyArray<{ readonly name: string; readonly active: boolean }>;
+      readonly problem:
+        "permission" | "unavailable" | "unsupported" | "opt-in" | "conflict" | "partial" | null;
+      readonly needs: {
+        readonly what: string;
+        readonly where: string;
+        readonly next: string;
+        readonly call?: { readonly op: string; readonly input: { readonly [x: string]: string } };
+      } | null;
+    };
+  };
+  readonly "domains.remove": {
+    readonly input: { readonly name: string };
+    readonly output: { readonly name: string };
   };
   readonly "files.delete": {
     readonly input: { readonly cardId: string; readonly path: string | null };
@@ -4329,6 +4379,48 @@ export type AdapterOperations = {
     };
     readonly passive: true;
   };
+  readonly "storage.check": {
+    readonly input: {};
+    readonly output: {
+      readonly storage:
+        | "permission"
+        | "unavailable"
+        | "unsupported"
+        | "opt-in"
+        | "conflict"
+        | "missing"
+        | "unbound"
+        | "readable"
+        | "verified"
+        | "pending";
+      readonly bucket:
+        "permission" | "unavailable" | "unsupported" | "opt-in" | "conflict" | "present" | "missing";
+      readonly worker: "permission" | "unavailable" | "unsupported" | "opt-in" | "conflict" | "readable";
+      readonly verifiedAt: number | null;
+      readonly bindingVersion: string | null;
+      readonly affected: globalThis.ReadonlyArray<string>;
+      readonly needs: {
+        readonly what: string;
+        readonly where: string;
+        readonly next: string;
+        readonly call?: { readonly op: string; readonly input: { readonly [x: string]: string } };
+      } | null;
+    };
+  };
+  readonly "storage.create_bucket": {
+    readonly input: {};
+    readonly output: {
+      readonly state: "created" | "already";
+      readonly costs: string;
+      readonly needs: {
+        readonly what: string;
+        readonly where: string;
+        readonly next: string;
+        readonly call?: { readonly op: string; readonly input: { readonly [x: string]: string } };
+      } | null;
+    };
+  };
+  readonly "storage.test": { readonly input: {}; readonly output: { readonly verifiedAt: number } };
   readonly "stores.check": {
     readonly input: {
       readonly cardId: string;

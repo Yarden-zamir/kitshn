@@ -1,6 +1,7 @@
 // What crosses the contract of a view: plain data, in one order, with no name of anything else in a line.
 import { buildGraph, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
+import { cardLevels } from "../rooms/card-level.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
 import type { Issue } from "../views/health.ts";
@@ -21,9 +22,7 @@ const drawn = async (
     activity: none,
     actions,
     pending: [],
-    machines: none,
-    issues,
-    checks: none,
+    levels: cardLevels({ graph, snapshot, machines: none, issues, advise: () => null }),
   });
 };
 

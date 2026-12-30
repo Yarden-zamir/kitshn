@@ -67,7 +67,7 @@ import { AppDeleteDialog } from "../rooms/AppOps.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import { cardFace } from "../rooms/face.ts";
 import { MOBILE_BREAKPOINT, toSpan } from "../rooms/grid.ts";
-import { targetName } from "../rooms/impact.ts";
+import { gateOptionsOf, targetName } from "../rooms/impact.ts";
 import { LensMenu } from "../rooms/LensMenu.tsx";
 import { MoveTo } from "../rooms/MoveTo.tsx";
 import { organize, organizeGate } from "../rooms/organize.ts";
@@ -83,10 +83,12 @@ import { PendingMoveDialog, answerMove as answerMoveAsk } from "../rooms/Pending
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import { moveCards, undoable, type useRooms } from "../rooms/store.ts";
 import type { NewShare } from "../rooms/WireEditor.tsx";
-import { useEnvAnswers, useEnvRound } from "../rooms/use-env-checks.ts";
+import { cardLevels } from "../rooms/card-level.ts";
+import type { EnvChecks } from "../rooms/use-env-checks.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
-import type { StoresSource } from "../viewers/stores.ts";
+import { viewAdvice } from "../views/advice.ts";
 import type { Issue } from "../views/health.ts";
+import { useOpenProblem } from "../views/Problems.tsx";
 import { useCovered } from "./covered.ts";
 import { useCut } from "./cut.ts";
 import { useMemberDrag, type MemberDrop } from "./member-drag.tsx";
@@ -215,8 +217,8 @@ export interface FrameFacts {
   readonly onAsksChanged?: () => void;
   /** What Health says now, "Fix now" first. */
   readonly issues?: readonly Issue[];
-  /** One passive read for store connectors and env badges. */
-  readonly checkMany?: StoresSource["checkMany"];
+  /** The env of the apps, which the page reads once for Health and every view (`useEnvChecks`). */
+  readonly checks?: EnvChecks;
   readonly onNewRoom?: () => void;
   /** Opens the dialog of a new card, for this Room or for one that the dialog proposes. */
   readonly onNewCard?: (roomId: RoomId | null) => void;
@@ -256,6 +258,7 @@ const NO_ACTIONS: readonly PendingAction[] = [];
 const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ISSUES: readonly Issue[] = [];
 const NOWHERE = { roomId: null, turn: 0 } as const;
+const NO_CHECKS: EnvChecks = new Map();
 const NO_RECORD = {} as const;
 const NO_LIST = [] as const;
 
@@ -265,7 +268,7 @@ const TOLD: Answer = { refused: null };
 /** The name goes into an address, so nothing else may stand there. */
 const isOperation = (name: string): name is PluginOpName => /^[a-z][a-z0-9-]*(\.[A-Za-z0-9_-]+)+$/.test(name);
 /** What a view asks for by itself, as it draws. Nobody waits for it, so a refusal shows no message each time. */
-const BY_ITSELF: ReadonlySet<ViewAsk["ask"]> = new Set(["knows", "read-pages", "check-env"]);
+const BY_ITSELF: ReadonlySet<ViewAsk["ask"]> = new Set(["knows", "read-pages"]);
 const told = (answer: ViewAnswer): Answer => (answer === "refused" ? TOLD : answer);
 /** The store said already why it refused. */
 const answerOf = (result: OpResult<OpName> | undefined): Answer =>
@@ -301,16 +304,14 @@ const nameOf = (graph: Graph, of: ViewSubject): string | undefined => {
 };
 
 /** The facts of a view (view-facts.ts of core), from what the page holds. */
-function useFacts(facts: FrameFacts, moves: readonly PendingMove[], envWanted: boolean) {
+function useFacts(facts: FrameFacts, moves: readonly PendingMove[]) {
   const { graph, snapshot, now, activity, store } = facts;
   const { admin: complete, viewer, approvers, looks } = snapshot;
   const { cardHealth: health, cardAlerts: alerts, recipeNeeds: needs, placements } = snapshot;
   const { siteReleases: releases, emptySites } = snapshot;
   const changes = facts.actions ?? NO_ACTIONS;
   const machines = useMachineBadges(graph);
-  const answers = useEnvAnswers(graph, snapshot, now);
-  useEnvRound(answers, viewer, facts.checkMany, useUiPrefs().envAlerts || envWanted);
-  const { checks } = answers;
+  const checks = facts.checks ?? NO_CHECKS;
   const env = useMemo(
     () =>
       new Map(
@@ -373,7 +374,7 @@ function useFacts(facts: FrameFacts, moves: readonly PendingMove[], envWanted: b
       changes,
     ],
   );
-  return { shown, checks, addresses };
+  return { shown, addresses };
 }
 
 function useSettings(): ViewSettings {
@@ -415,8 +416,7 @@ export function ViewFrame({
     ],
     [graph, asksToAnswer, myAsks, now, requested?.mine, requested?.toAnswer],
   );
-  const [envWanted, setEnvWanted] = useState(false);
-  const { shown: viewFacts, checks, addresses } = useFacts(facts, pending, envWanted);
+  const { shown: viewFacts, addresses } = useFacts(facts, pending);
   const settings = useSettings();
   const covered = useCovered(frame);
   const narrow = usePhone();
@@ -424,10 +424,23 @@ export function ViewFrame({
   const stillness = useSyncExternalStore(STILL.subscribe, STILL.now);
   const dark = useSyncExternalStore(onTheme, isDark);
   const issues = facts.issues ?? NO_ISSUES;
-  const { machines } = viewFacts;
+  const { machines, env } = viewFacts;
+  const levels = useMemo(
+    () =>
+      cardLevels({
+        graph,
+        snapshot,
+        machines,
+        issues,
+        advise: (issue: Issue) =>
+          viewAdvice(issue, { graph, snapshot, now, gateOptions: gateOptionsOf(snapshot), version: null }),
+      }),
+    [graph, snapshot, machines, issues, now],
+  );
+  const openProblem = useOpenProblem();
   const drawn = useMemo(
-    () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, machines, issues, checks }),
-    [graph, snapshot, now, activity, actions, pending, machines, issues, checks],
+    () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, levels }),
+    [graph, snapshot, now, activity, actions, pending, levels],
   );
   const isCard = (cardId: CardId | null | undefined) =>
     cardId != null && graph.cards.has(cardId) ? cardId : null;
@@ -831,6 +844,12 @@ export function ViewFrame({
         if (!onChangeIcon) return "unknown";
         onChangeIcon(request.cardId);
         return "done";
+      case "what-to-do":
+        if (openProblem === null) return "unknown";
+        if (drawn.cards.find((each) => each.id === request.cardId)?.advice == null)
+          return { refused: "Nothing is wrong with this card any more." };
+        openProblem({ cardId: request.cardId });
+        return "done";
       case "visit": {
         const main = drawn.cards.find((each) => each.id === request.cardId)?.main;
         const url = main?.kind === "visit" ? addressUrl(main.url) : null;
@@ -893,9 +912,6 @@ export function ViewFrame({
           const address = addresses.get(cardId);
           if (address !== undefined) store.siteMeta.load(cardId, address, by);
         }
-        return "done";
-      case "check-env":
-        setEnvWanted(request.wanted);
         return "done";
       case "move-cards": {
         const { cardIds, roomId, reason } = request;
@@ -1063,7 +1079,7 @@ export function ViewFrame({
   const cut = useCut(id, state, snapshot);
   const [firstMoving] = movingCards;
   const envCount =
-    checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
+    env.size === 0 ? null : [...env.values()].filter((each) => each.blocksDeploy.length > 0).length;
   const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
   const knowsLens = page.knows("lens");
   return (

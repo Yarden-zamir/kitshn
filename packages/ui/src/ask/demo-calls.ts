@@ -68,6 +68,12 @@ const CALLS: readonly Call[] = [
           row: 'Title: "Nightly report"',
         },
         {
+          text: "Action nightly_report · Tells people: on-fail",
+          kind: "detail",
+          of: 1,
+          row: "Tells people: on-fail",
+        },
+        {
           text: "Action nightly_report · Stops after: 10 minutes",
           kind: "detail",
           of: 1,
@@ -78,6 +84,12 @@ const CALLS: readonly Call[] = [
           kind: "detail",
           of: 2,
           row: 'Title: "Rebuild the search"',
+        },
+        {
+          text: "Action reindex · Tells people: on-fail",
+          kind: "detail",
+          of: 2,
+          row: "Tells people: on-fail",
         },
         { text: '"nightly_report" gets every key of "Shop keys", also new ones.', kind: "differs" },
         {

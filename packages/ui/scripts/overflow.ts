@@ -1345,6 +1345,18 @@ function measure(): string[] {
   return found;
 }
 
+/** Runs in the page. What stands there when a view did not open: the address, and the text of each layer. */
+function shown(): string {
+  const layers = [...document.querySelectorAll("[role=dialog], dialog[open], [role=menu], .toast")];
+  const text = (el: Element) => (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 300);
+  return [
+    `${location.href} (${document.readyState}, ${document.visibilityState})`,
+    ...(layers.length > 0 ? layers : [document.body]).map(
+      (el) => `${el.tagName.toLowerCase()} ${el.getAttribute("aria-label") ?? el.className}: ${text(el)}`,
+    ),
+  ].join("\n    ");
+}
+
 const { values } = parseArgs({
   options: {
     port: { type: "string" },
@@ -1425,6 +1437,9 @@ try {
             viewport: { width: viewport.width, height: viewport.height },
             deviceScaleFactor: out === null ? 1 : 2,
             colorScheme: theme,
+            // A menu grows for its first 120 ms, and its lower rows move by a whole row. On a busy computer the press
+            // hits "Settings" and the release hits the row above it, so the browser clicks neither.
+            reducedMotion: "reduce",
             ...(viewport.mobile ? { isMobile: true, hasTouch: true } : {}),
           });
           await context.addInitScript(
@@ -1441,6 +1456,8 @@ try {
           );
           const stayingHere = await offline(context);
           const page = await context.newPage();
+          const broken: string[] = [];
+          page.on("pageerror", (error) => broken.push(error.stack ?? error.message));
           const label = `${viewport.name} ${theme} ${check.name}`;
           try {
             const show = async () => {
@@ -1459,7 +1476,16 @@ try {
             if (out !== null)
               await page.screenshot({ path: resolve(out, `${viewport.name}-${check.name}-${theme}.png`) });
           } catch (error) {
-            failures.push(`${label}\n  could not open: ${(error as Error).message.split("\n")[0]}`);
+            // The first line says only "Timeout". The others name what it waited for.
+            const why = (error as Error).message.trim().replaceAll(/\n+/g, "\n  ");
+            failures.push(
+              [
+                label,
+                `could not open: ${why}`,
+                ...broken.map((each) => `the page failed: ${each}`),
+                `the page showed: ${await page.evaluate(shown).catch((gone: Error) => gone.message)}`,
+              ].join("\n  "),
+            );
             if (out !== null)
               await page.screenshot({
                 path: resolve(out, `${viewport.name}-${check.name}-${theme}-failed.png`),
