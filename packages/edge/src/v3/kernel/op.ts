@@ -2903,7 +2903,9 @@ export function severalOf(
   if (isLook(op) && caller.oidcRunId === undefined) {
     if (notInPerson(caller)) return null;
     return (call: SeveralCall, rule: Rule): Gated | null => {
-      const id = rule.verdict === "run" ? null : combined?.()?.look(caller, call.requirements);
+      // An open look says that the person may read. It says nothing about a view whose share asks somebody.
+      const id =
+        rule.verdict === "run" || call.forView ? null : combined?.()?.look(caller, call.requirements);
       return id ? { kind: "run", id, approval: null, page: null, use: () => {}, again: () => null } : null;
     };
   }
@@ -3122,6 +3124,13 @@ const passkeyRuns = (
     now,
     requestedGrant(call),
   ).verdict === "run";
+
+/**
+ * The call of a request that the share of a view asks for. Its person needs nobody, so the yes is for this view alone, and
+ * another view asks whom its own share names.
+ */
+const hashForView = (call: { readonly hash: string }, { view }: Pick<Caller, "view">): string =>
+  fingerprint(call.hash, ["view", view!]);
 
 /**
  * Who calls, for a look at the view. Where their own shares want a passkey that their page can still ask for, their own rule
@@ -3433,7 +3442,7 @@ function decideCall(
             ...(approvers && bare.verdict === "refuse" ? { approvers } : {}),
             ...(personAsks || owner ? { asksOwner: true as const } : {}),
             ...(nearest ? { nearest } : {}),
-            ...(forView ? { asksOwner: true as const, forView } : {}),
+            ...(forView ? { asksOwner: true as const, forView, hash: hashForView(call, caller) } : {}),
             ...(owner ? { owner: true as const } : {}),
             ...(call.sends && !notInPerson(caller) ? { starts: call.sends } : {}),
           },
@@ -3578,11 +3587,17 @@ function confirmAtPage(
   // It cannot work, or it would give more than the view holds, so nobody reads a question about it.
   call.beforeAsk?.(false);
   const finished = asIfSaid(() => call.tryOut?.() ?? call.makes?.map() ?? undefined);
-  if (finished) {
-    const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
-    viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
-  }
-  const plain = { ...call, personPasskey: false };
+  const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
+  if (finished) viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
+  // After the yes, another share of the view can still ask somebody. Then their request is the one to look for.
+  const then = asIfSaid(() => checkCaller(graph, caller, needs, now));
+  const plain = {
+    ...call,
+    personPasskey: false,
+    ...(then && pickApprover(then.pending) !== null
+      ? { asksOwner: true as const, hash: hashForView(call, caller) }
+      : {}),
+  };
   let spec: (AskSpec & Classified) | undefined;
   let open: string | null = null;
   const asks = { verdict: "ask", pending: [] } as const;

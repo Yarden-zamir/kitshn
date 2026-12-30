@@ -376,7 +376,8 @@ export async function prepareCommand(
     caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : requestIdOf(name, input, supplied);
   const [scope, binding] = await Promise.all([
     scopeOf(sql, plugins.askKey, caller, id),
-    askBinding(plugins.askKey, "command.input", { name, input }),
+    // The same call through another view, or through none, is another command: other shares decide it.
+    askBinding(plugins.askKey, "command.input", { name, input, ...(caller.view && { view: caller.view }) }),
   ]);
   const op = plugins.registry.ops.get(name)?.op;
   const hasId =
