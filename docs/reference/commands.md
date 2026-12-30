@@ -381,9 +381,10 @@ kitshn access revoke wire-1 --preview
 ~~~text
 kitshn publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--json]
 kitshn publish <file|folder> --to <page|address>
+kitshn publish <file|folder> --view <name> --may <what> [--may-without-asking <what>] [--loads <website>]
 ~~~
 
-**Flags**  `--to <page>`, `--new`, `--name <name>`, `--room <room>`, `--public`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--to <page>`, `--new`, `--name <name>`, `--room <room>`, `--public`, `--view <name>`, `--may <what>...`, `--may-without-asking <what>...`, `--loads <website>...`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 

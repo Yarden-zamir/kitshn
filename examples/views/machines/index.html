@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Machines</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #fbfbf9;
+      --ink: #19191b;
+      --muted: #606066;
+      --line: #19191b22;
+      --bar: #ffd43b;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --page: #141417;
+      --ink: #f4f4ef;
+      --muted: #a1a1aa;
+      --line: #ffffff1c;
+    }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--page);
+      color: var(--ink);
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+    .scroll {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th,
+    td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th,
+    small {
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    button {
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    .link {
+      padding: 0;
+      border: 0;
+      background: none;
+      text-align: left;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .again {
+      margin-left: 8px;
+      padding: 2px 10px;
+      border: 1.5px solid currentcolor;
+      border-radius: 5px;
+      background: none;
+      font-size: 0.85rem;
+    }
+    meter {
+      display: block;
+      width: 110px;
+    }
+    li {
+      margin: 0 0 6px;
+    }
+    @media (max-width: 600px) {
+      thead {
+        display: none;
+      }
+      tr {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        border-bottom: 1px solid var(--line);
+      }
+      td {
+        border: 0;
+      }
+      td:last-child {
+        grid-column: 1 / -1;
+      }
+    }
+    ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+  </style>
+  <body>
+    <p id="note">Open this page as a view in kitshn. Here it has nothing to show.</p>
+    <div class="scroll">
+      <table id="table" hidden>
+        <thead>
+          <tr>
+            <th scope="col">Machine</th>
+            <th scope="col">State</th>
+            <th scope="col">Load</th>
+            <th scope="col">Runs</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <script type="module">
+      import { ask, getState, onState } from "/_kitshn/view.js";
+
+      const words = { ok: "Well", attention: "Needs a look", problem: "Problem", off: "Off", unknown: "" };
+      const table = document.querySelector("#table");
+      const note = document.querySelector("#note");
+      /** The last load of each machine, or why there is none. */
+      const loads = new Map();
+
+      // Names come from other people, so they go in as text and never as HTML.
+      const make = (tag, more = {}, ...parts) => {
+        const element = Object.assign(document.createElement(tag), more);
+        element.append(...parts);
+        return element;
+      };
+      const button = (className, text, onclick) => make("button", { className, onclick, dir: "auto" }, text);
+      const link = (card) => button("link", card.name, () => ask({ ask: "open-card", cardId: card.id }));
+      const meter = (label, value, max, text) =>
+        make("label", {}, make("small", {}, `${label} ${text}`), make("meter", { value, max, high: max * 0.9 }));
+      const giga = (bytes) => (bytes / 2 ** 30).toFixed(1);
+
+      function load({ id, health }) {
+        if (health === "problem") return [];
+        const { why, last, cores, memory } = loads.get(id) ?? {};
+        if (why) return [make("small", {}, why)];
+        if (!last) return [make("small", {}, "…")];
+        return [
+          meter("CPU", last.cpuPct, cores * 100, `${Math.round(last.cpuPct / cores)}%`),
+          meter("Memory", last.memUsedBytes, memory, `${giga(last.memUsedBytes)} of ${giga(memory)} GB`),
+        ];
+      }
+      const app = (card) => {
+        const item = make("li", {}, link(card));
+        if (words[card.health]) item.append(` · ${words[card.health]}`);
+        // kitshn asks the person first, and shows what happens. A no comes back here as `why`.
+        if (card.kind === "Compose app")
+          item.append(
+            button("again", "Restart", () =>
+              ask({ ask: "call", op: "compose.restart", input: { cardId: card.id } }),
+            ),
+          );
+        return item;
+      };
+
+      const machinesIn = ({ cards }) => {
+        const used = new Set(cards.map((card) => card.on?.cardId));
+        return cards.filter((card) => card.kind === "Machine" || used.has(card.id));
+      };
+      function draw(state) {
+        const machines = machinesIn(state);
+        table.hidden = machines.length === 0;
+        note.hidden = machines.length > 0;
+        note.textContent = "No machine is shared with this view.";
+        table.tBodies[0].replaceChildren(
+          ...machines.map((machine) => {
+            const apps = state.cards.filter((each) => each.on?.cardId === machine.id);
+            const cells = [
+              [link(machine)],
+              [words[machine.health]],
+              load(machine),
+              [apps.length ? make("ul", {}, ...apps.map(app)) : "Nothing that you see"],
+            ];
+            return make("tr", {}, ...cells.map((parts) => make("td", {}, ...parts)));
+          }),
+        );
+      }
+
+      /** Each call costs the kitshn something, so this reads once a minute. In the background kitshn runs none. */
+      async function measure() {
+        const machines = machinesIn(getState()).filter(({ health }) => health !== "problem");
+        await Promise.all(
+          machines.map(async ({ id }) => {
+            const answer = await ask({ ask: "call", op: "place.stats", input: { cardId: id, window: "1h" } });
+            const { samples, cpuCores, memTotalBytes } = answer.result ?? {};
+            loads.set(id, samples ? { last: samples.at(-1), cores: cpuCores, memory: memTotalBytes } : { why: answer.why ?? "" });
+          }),
+        );
+        draw(getState());
+      }
+      let measured = false;
+      onState((state) => {
+        draw(state);
+        if (measured) return;
+        measured = true;
+        void measure();
+        setInterval(measure, 60_000);
+      });
+    </script>
+  </body>
+</html>
