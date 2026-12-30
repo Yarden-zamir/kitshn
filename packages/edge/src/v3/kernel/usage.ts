@@ -105,6 +105,15 @@ export const normalHost = (host: string | null | undefined): string | null => {
   return bare === "" ? null : bare;
 };
 
+/** Routes that only machines call. */
+const SENT_BY_MACHINES = new Set<string>([
+  "ws.message",
+  "backup.authorize",
+  "drops",
+  "copies.machine",
+  "deliveries.file",
+  "join",
+]);
 const ROUTE_OPS: readonly (readonly [string, string])[] = [
   ["/op/passkey/layout", "layout"],
   ["/op/", "op"],
@@ -184,9 +193,7 @@ export class UsageMeter {
     const caller =
       op.startsWith("alarm") || op === "site.cron" || op === "site.wake"
         ? "alarm"
-        : ["ws.message", "backup.authorize", "drops", "copies.machine", "deliveries.file", "join"].includes(
-              op,
-            )
+        : SENT_BY_MACHINES.has(op)
           ? "machine"
           : "visitor";
     const tag: UsageTag = { op, caller, card: target?.card ?? null, host: normalHost(target?.host) };
