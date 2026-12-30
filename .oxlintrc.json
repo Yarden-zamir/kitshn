@@ -1,6 +1,8 @@
 {
   "rules": {
-    "typescript/no-misused-spread": ["warn", { "allow": ["string"] }]
+    "typescript/no-misused-spread": ["warn", { "allow": ["string"] }],
+    "typescript/no-misused-promises": ["error", { "checksVoidReturn": false }],
+    "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }]
   },
   "overrides": [
     {

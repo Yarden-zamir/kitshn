@@ -7453,21 +7453,10 @@ function topLevelRoom(graph: Graph, id: RoomId) {
 
 /** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
 function changesTopRoom(call: AnyCall): boolean {
-  switch (call.op) {
-    case "machine.join":
-    case "card.create":
-    case "room.rename":
-    case "room.delete":
-      return call.input.roomId === KITSHN_ROOM_ID;
-    case "card.move":
-      return call.input.toRoomId === KITSHN_ROOM_ID;
-    case "room.create":
-      return call.input.parentRoomId === KITSHN_ROOM_ID;
-    case "room.move":
-      return call.input.roomId === KITSHN_ROOM_ID || call.input.toParentRoomId === KITSHN_ROOM_ID;
-    default:
-      return false;
-  }
+  const input: Readonly<Record<string, unknown>> = call.input;
+  return ["roomId", "toRoomId", "parentRoomId", "toParentRoomId"].some(
+    (field) => input[field] === KITSHN_ROOM_ID,
+  );
 }
 
 /** Which Rooms take a new page of this caller, when the chosen one is all that stands in the way. Else null. */
