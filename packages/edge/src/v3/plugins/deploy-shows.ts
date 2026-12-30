@@ -1,4 +1,5 @@
 // What a Compose deploy changes about its card besides the app itself, for the page of its request.
+import type { NotUsed } from "../kernel/claims.ts";
 import {
   PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
@@ -20,6 +21,7 @@ import {
   type AskLine,
   type AskNames,
   type CardId,
+  type MemberId,
   type ThingFacts,
   type InputLine,
   type NewApp,
@@ -225,6 +227,105 @@ export function settledAppLines(app: SettledApp, names: AskNames): readonly AskL
   ];
 }
 
+const NOT_USED: Record<NotUsed, Said> = {
+  several: said`because it cannot tell which one the repository means`,
+  repository: said`because another repository has it`,
+  kind: said`because it is another kind of app than this recipe makes`,
+  place: said`because it runs where a new card of this recipe could not go`,
+  approver: said`because whoever approves this app must also control all of that card`,
+};
+/** An older card names the repository, and it still gets a new one. */
+export function notUsedLine(
+  { cards, why }: { readonly cards: readonly { readonly id: CardId }[]; readonly why: NotUsed },
+  repo: Said,
+  names: AskNames,
+): AskLine {
+  const all = cards.map(({ id }) => names.card(id));
+  const [them, one, which] =
+    all.length > 1
+      ? [said`them`, said`one of them`, said`These cards name ${repo} already: ${all}`]
+      : [said`it`, said`it`, said`The card ${all[0]!} names ${repo} already`];
+  // The recipe cannot go to an app of another kind, and two repositories must not deploy to one card.
+  const instead =
+    why === "kind" || why === "repository"
+      ? said``
+      : said` To use ${one} instead, share its control with ${repo} and name it with card in the recipe.`;
+  return line.change(said`${which}. kitshn does not use ${them}, ${NOT_USED[why]}.${instead}`.text);
+}
+
+/** A repository gets the card that a computer made for it, in place of a new one. */
+export function givenCardLines(
+  card: Pick<SettledApp, "placeId" | "deployer" | "repo" | "service" | "commands"> & {
+    readonly cardId: CardId;
+    readonly addresses: readonly string[];
+    readonly controllers: readonly { readonly id: MemberId; readonly limited: boolean }[];
+    readonly openers: readonly MemberId[];
+    /** `onLan`: only the network of its machine reaches it. `joins`: the yes makes that so, for good. `port`: `lanPort`. */
+    readonly network: { readonly onLan: boolean; readonly joins: boolean; readonly port: boolean };
+  },
+  names: AskNames,
+): readonly AskLine[] {
+  const { deployer, addresses: hosts, network } = card;
+  // Whom somebody who reads this may not see only counts.
+  const listed = (all: readonly { readonly id: MemberId; readonly limited?: boolean }[]) => {
+    const known = all.flatMap(({ id, limited }) => {
+      const name = names.member(id);
+      return name.text === id ? [] : [limited ? said`${name} (limited)` : name];
+    });
+    const more = all.length - known.length;
+    return [...known, ...(more > 0 ? [said`${more} more`] : [])];
+  };
+  const people = listed(card.controllers);
+  const openers = listed(card.openers.map((id) => ({ id })));
+  return [
+    line.change(
+      said`A computer made this card and said that it is ${deployer}. kitshn did not check that.`.text,
+    ),
+    line.decides(
+      (card.placeId === PLACE_EDGE_ID
+        ? said`It runs on Cloudflare.`
+        : said`It runs on the machine ${names.card(card.placeId)}.`
+      ).text,
+    ),
+    ...(hosts.length > 0 ? [line.decides(said`Its addresses: ${hosts}`.text)] : []),
+    ...(network.onLan
+      ? [line.decides(said`Only its own network reaches it, and so what ${deployer} deploys to it.`.text)]
+      : []),
+    ...(network.joins
+      ? [
+          line.decides(
+            network.onLan
+              ? "It stays on that network, also if its machine uses the tunnel again."
+              : "After a yes, only its own network reaches it, as the recipe says. Cloudflare stops serving it. Its DNS records, its sign-in and its tunnel routes go.",
+          ),
+        ]
+      : []),
+    ...(network.port && (network.onLan || network.joins)
+      ? [
+          line.open(
+            "An Everyone Wire can open the LAN port on every machine address, including public addresses.",
+          ),
+        ]
+      : []),
+    line.power(
+      said`These control the card, and so what ${deployer} deploys to it and the keys there: ${people}.`.text,
+    ),
+    ...(openers.length > 0
+      ? [line.power(said`These can open what ${deployer} deploys to it: ${openers}.`.text)]
+      : []),
+    ...keepsLines({ ...card, several: false, builds: null }, names),
+    onceSays(
+      said`gives ${deployer} the card and lets one deploy go live within a day. After that, it needs a share of the card${network.joins ? said`. The change to the network of its machine stays` : said``}`
+        .text,
+    ),
+    line.choice(
+      said`Deny: the card does not name ${deployer} any more, so the next deploy from a computer makes another one unless it names this card. The repository then asks for a card of its own${
+        hosts.length > 0 ? said`, and cannot use an address that this card has` : said``
+      }.`.text,
+    ),
+  ];
+}
+
 /** How somebody takes a yes that lasts back. */
 export const forGood = line.choice(
   "Approve: for good. Take it back on the card of the app, under Who has access. What runs already goes on.",
@@ -276,7 +377,15 @@ export function buildLines(
 
 /** What a yes that lasts gives whoever deploys. None of it may fold away, so nobody says yes to what they did not see. */
 function keepsLines(
-  { deployer, several, service, repo, placeId, builds, commands }: SettledApp,
+  {
+    deployer,
+    several,
+    service,
+    repo,
+    placeId,
+    builds,
+    commands,
+  }: Pick<SettledApp, "deployer" | "several" | "service" | "repo" | "placeId" | "builds" | "commands">,
   names: AskNames,
 ): AskLine[] {
   return [

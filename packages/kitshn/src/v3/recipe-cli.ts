@@ -305,10 +305,8 @@ export async function check(
       : await answered(client, "deploy.recipe_read", { repo: `${repo.owner}/${repo.name}` });
   const stored = answer?.ok === true ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : null;
   const current = stored !== null && stored._tag === "Some" ? stored.value.current : null;
-  const preflight = contextPreflight(loaded.apps, context, current?.cards ?? {});
-  for (const line of preflight.errors) io.err(`kitshn: ${line}`);
-  for (const line of preflight.warnings) io.err(`kitshn: warning: ${line}`);
-  if (preflight.errors.length > 0) ok = false;
+  for (const line of contextPreflight(loaded.apps, context, current?.cards ?? {}))
+    io.err(`kitshn: warning: ${line}`);
   for (const [key, app] of Object.entries(loaded.apps)) {
     const cardId = cardOf(key, app) ?? current?.cards[key] ?? null;
     if (app.env === undefined) continue;

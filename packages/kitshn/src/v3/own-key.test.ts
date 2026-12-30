@@ -69,7 +69,7 @@ const SNAPSHOT = {
 async function kitshn({ inActions = true, params = [] as readonly string[] } = {}) {
   const env = { [KEY!]: { kind: "secret" } };
   const ops = storeOps(CARD, env, params);
-  let made = !inActions;
+  let made = false;
   server = await fakeKitshn(async ({ path, input }) => {
     const name = path.replace("/op/", "");
     if (/^(stores|secrets|values)\./.test(name)) return run(await ops(name, input));
@@ -84,7 +84,8 @@ async function kitshn({ inActions = true, params = [] as readonly string[] } = {
         trustedOwners: [],
       });
     if (name === "deploy.ensure_card") {
-      const found = ensuredCard(inActions ? REPO : null, (input as { key: string }).key);
+      const { key, claim } = input as { key: string; claim?: object };
+      const found = claim ? { cardId: CARD, refusal: undefined } : ensuredCard(inActions ? REPO : null, key);
       if (found.refusal !== undefined) return refuse(found.refusal, "invalid");
       const created = !made;
       made = true;
@@ -100,7 +101,7 @@ async function kitshn({ inActions = true, params = [] as readonly string[] } = {
     if (name === "state.read")
       return run({
         places: [],
-        rooms: [],
+        rooms: [{ id: "private", name: "Private" }],
         cards: [{ id: CARD, name: SHOP, placeId: "box", capabilities: {} }],
         myAsks: [],
         asksToAnswer: [],
@@ -120,6 +121,7 @@ async function kitshn({ inActions = true, params = [] as readonly string[] } = {
         KITSHN_SERVER: server.url,
         KITSHN_TOKEN: "id:secret",
         GITHUB_REPOSITORY: REPO.name,
+        XDG_STATE_HOME: join(dir, ".state"),
         ...(inActions ? { GITHUB_ACTIONS: "true" } : {}),
         ...more,
       },
@@ -184,16 +186,13 @@ it("check --server names the card of the app as the place of the key, never the 
   expect(shown()).not.toContain(VALUE);
 });
 
-it("the guide says that a deploy from a laptop needs card, which the server and the CLI say too", async () => {
+it("the guide says that a first deploy from a laptop makes the card, and it does", async () => {
   const cli = await kitshn({ inActions: false });
   recipe();
-  expect(await cli(["deploy"])).toBe(EXIT.failed);
-  const refusal = err.join("\n");
-  expect(refusal).toContain("This deploy runs outside GitHub Actions");
-  expect(refusal).toContain("set card in kitshn.recipe.ts");
-  expect(GUIDE).toContain("From a laptop, `kitshn deploy` needs a Card that exists: name it with `card`");
-  // With it, the first missing key gets the same help, and the command of the guide works with the name of the card.
-  recipe(`card: ${JSON.stringify(CARD)},`);
+  expect(GUIDE).toContain(
+    "The first deploy of a new app makes its Card, from GitHub Actions and from a laptop.",
+  );
+  // The first missing key gets the same help, and the command of the guide works with the name of the card.
   expect(await cli(["deploy"])).toBe(EXIT.failed);
   expect(err.join("\n")).toContain(`kitshn vault set ${CARD} ${KEY}`);
   expect(await cli(["vault", "set", SHOP!, KEY!], VALUE), err.join("\n")).toBe(EXIT.ok);

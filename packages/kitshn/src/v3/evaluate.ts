@@ -254,6 +254,29 @@ export function repoOf(
 }
 
 /**
+ * The repository on github.com of the Git remote `origin`, or null. Another host can have the same `owner/name`, so it
+ * counts for nothing here. A login in the address stays out.
+ */
+export function githubRemoteOf(dir: string): string | null {
+  let remote: string;
+  try {
+    remote = execFileSync("git", ["config", "--get", "remote.origin.url"], {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
+    }).trim();
+  } catch {
+    return null;
+  }
+  const found =
+    /^(?:https?:\/\/(?:[^@/]*@)?(?:www\.)?github\.com(?::443)?\/|ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\/|git@github\.com:\/?)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(
+      remote,
+    );
+  return found ? `${found[1]}/${found[2]}` : null;
+}
+
+/**
  * Whether git can find a repo from `dir`: `GIT_DIR` names one, or a `.git` is in the folder or above it. That is a folder,
  * or a file in a linked worktree. A start of git costs far more than this look.
  */

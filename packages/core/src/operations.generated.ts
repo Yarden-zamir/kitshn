@@ -474,6 +474,7 @@ export type AdapterOperations = {
       readonly driver: "compose" | "cf-worker" | "site" | "service";
       readonly hostnames: globalThis.ReadonlyArray<string>;
       readonly cardId?: string | null;
+      readonly claim?: { readonly repo: string } | { readonly folder: string; readonly name: string };
       readonly runsOn?:
         string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
       readonly suggest?: {
@@ -1100,10 +1101,12 @@ export type AdapterOperations = {
                 readonly why: "open" | "starting" | "unsaid" | "failed";
                 readonly since: number | null;
                 readonly count: number;
+                readonly takesRuns?: boolean;
                 readonly open: globalThis.ReadonlyArray<{
                   readonly jobId: string;
                   readonly what:
                     "terminal" | "command" | "transfer" | "action" | "connection" | "deploy" | "logs" | null;
+                  readonly run?: true;
                   readonly who: string | null;
                 }>;
               };
@@ -1188,6 +1191,7 @@ export type AdapterOperations = {
                   readonly why: "open" | "starting" | "unsaid" | "failed";
                   readonly since: number | null;
                   readonly count: number;
+                  readonly takesRuns?: boolean;
                   readonly open: globalThis.ReadonlyArray<{
                     readonly jobId: string;
                     readonly what:
@@ -1199,6 +1203,7 @@ export type AdapterOperations = {
                       | "deploy"
                       | "logs"
                       | null;
+                    readonly run?: true;
                     readonly who: string | null;
                   }>;
                 };
@@ -1560,10 +1565,12 @@ export type AdapterOperations = {
             readonly why: "open" | "starting" | "unsaid" | "failed";
             readonly since: number | null;
             readonly count: number;
+            readonly takesRuns?: boolean;
             readonly open: globalThis.ReadonlyArray<{
               readonly jobId: string;
               readonly what:
                 "terminal" | "command" | "transfer" | "action" | "connection" | "deploy" | "logs" | null;
+              readonly run?: true;
               readonly who: string | null;
             }>;
           };
@@ -4042,10 +4049,12 @@ export type AdapterOperations = {
             readonly why: "open" | "starting" | "unsaid" | "failed";
             readonly since: number | null;
             readonly count: number;
+            readonly takesRuns?: boolean;
             readonly open: globalThis.ReadonlyArray<{
               readonly jobId: string;
               readonly what:
                 "terminal" | "command" | "transfer" | "action" | "connection" | "deploy" | "logs" | null;
+              readonly run?: true;
               readonly who: string | null;
             }>;
           };

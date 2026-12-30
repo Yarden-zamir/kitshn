@@ -87,12 +87,14 @@ const SYSTEM_BIN = new Set(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "
 /**
  * The command that runs `kitshn ssh install` as root. The join script puts the binary in `~/.local/bin`, which `sudo`
  * does not search (and a fresh Mac has no such folder on its path), so a binary outside the system folders goes by its
- * full path.
+ * full path. With the data folder the command works for each administrator and for root, not only for the user of
+ * kitshn, who may have no `sudo`.
  */
-export function sshInstallCommand(platform: Platform, binary = process.execPath): string {
+export function sshInstallCommand(platform: Platform, binary = process.execPath, data?: string): string {
   if (platform === "win32") return "kitshn ssh install in an administrator PowerShell";
-  const program = SYSTEM_BIN.has(dirname(binary)) ? "kitshn" : binary.includes(" ") ? `"${binary}"` : binary;
-  return `sudo ${program} ssh install`;
+  const word = (path: string) => (path.includes(" ") ? `"${path}"` : path);
+  const program = SYSTEM_BIN.has(dirname(binary)) ? "kitshn" : word(binary);
+  return `sudo ${program} ssh install${data === undefined ? "" : ` --data ${word(data)}`}`;
 }
 
 /** Why `exec.ssh` does not work on this machine, or null when it does. */
@@ -106,7 +108,7 @@ export async function sshProblem(
   const ca = readText(caFileOf(data))?.trim() ?? null;
   if (ca === null) return "kitshn sent no SSH CA yet";
   const installed = readText(installedCa)?.trim() ?? null;
-  const install = sshInstallCommand(platform, binary);
+  const install = sshInstallCommand(platform, binary, data);
   if (installed === null) return `sshd does not trust kitshn yet: run ${install} once`;
   if (installed !== ca) return `the SSH CA of kitshn changed: run ${install} again`;
   if (!(await probe())) return "no sshd listens on 127.0.0.1:22";

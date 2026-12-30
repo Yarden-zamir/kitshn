@@ -135,6 +135,8 @@ export interface EventRuntime {
   readonly canRunRecipes?: IsOnline;
   /** Online machines whose version of kitshn runs a command as a Job (defaults to `isOnline`). */
   readonly takesRuns?: IsOnline;
+  /** Machines whose update comes before the next run, so `takesRuns` says no. */
+  readonly updatesFirst?: IsOnline;
   /** Records whether a claiming machine reported a local recipe runtime (`pinnedRecipes: true | false`). */
   readonly onRecipeCapability?: (placeId: CardId, pinnedRecipes: boolean) => void;
   /** What a run printed, for the check of its commit. No table holds it. */
@@ -916,7 +918,15 @@ export function storable(
 function run(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
-  { engine, isOnline, canRunRecipes, takesRuns = isOnline, onRecipeCapability, onPrinted }: EventRuntime,
+  {
+    engine,
+    isOnline,
+    canRunRecipes,
+    takesRuns = isOnline,
+    updatesFirst = () => false,
+    onRecipeCapability,
+    onPrinted,
+  }: EventRuntime,
   caller: Caller,
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
@@ -1230,7 +1240,16 @@ function run(
           const waits =
             sub === null
               ? null
-              : waitsForMachine(graph, sub, delivery, now, isOnline, takesRuns, approvedOf(storage.sql, sub));
+              : waitsForMachine(
+                  graph,
+                  sub,
+                  delivery,
+                  now,
+                  isOnline,
+                  takesRuns,
+                  approvedOf(storage.sql, sub),
+                  updatesFirst,
+                );
           const check = namesCommit(delivery.event.type) ? checkView(storage.sql, delivery.id) : null;
           return {
             ...delivery,

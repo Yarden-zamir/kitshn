@@ -15,7 +15,7 @@ import { demoGraph } from "../rooms/demo.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import { JoinDialog, mayConnectAgain, type JoinDialogProps } from "./JoinDialog.tsx";
-import { JOIN_BAR, joinStatus, progressAt, SLOW_CONNECT_MS } from "./join-progress.ts";
+import { JOIN_BAR, joinStatus, progressAt, SLOW_CONNECT_MS, sshInstallCommand } from "./join-progress.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
 const PLACE = "p-new" as CardId;
@@ -99,6 +99,24 @@ describe("join progress", () => {
   });
 });
 
+it("takes the SSH command that the machine names, for the first setup and after a changed key", () => {
+  const os = "darwin arm64";
+  const command =
+    'sudo /Users/sam/.local/bin/kitshn ssh install --data "/Users/sam/Library/Application Support/kitshn"';
+  for (const live of [
+    { os, sshFirst: { command } },
+    { os, sshAgain: { command } },
+  ])
+    expect(sshInstallCommand(live)).toEqual({
+      command,
+      where:
+        "Run it once on the machine, as root or as a user with sudo. Turn on Remote Login in System Settings too, if it is off.",
+      own: false,
+    });
+  expect(sshInstallCommand({ os }).command).toBe("sudo ~/.local/bin/kitshn ssh install");
+  expect(sshInstallCommand({ os: "win32 x64", sshAgain: { windows: true } }).command).toContain("kitshn.exe");
+});
+
 describe("JoinDialog", () => {
   it("follows the join live: command, registered, online, and the SSH step that ticks by itself", async () => {
     const onOpenMachine = vi.fn();
@@ -126,6 +144,13 @@ describe("JoinDialog", () => {
     expect(screen.getByLabelText("SSH install command").textContent).toBe(
       "sudo ~/.local/bin/kitshn ssh install",
     );
+    // The command that the machine names wins, because its data folder makes it work for each administrator.
+    const command = "sudo /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn";
+    expect(screen.getByText(/a different administrator/)).toBeTruthy();
+    online({ ...LIVE, sshFirst: { command } });
+    expect(screen.getByLabelText("SSH install command").textContent).toBe(command);
+    expect(screen.getByText(/as root or as a user with sudo/)).toBeTruthy();
+    expect(screen.queryByText(/a different administrator/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Open machine" }));
     expect(onOpenMachine).toHaveBeenCalledWith(PLACE);
 

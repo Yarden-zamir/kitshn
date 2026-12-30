@@ -4392,7 +4392,11 @@ function pluginAskText(
 }
 
 function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
-  if (!seesTarget(graph, viewer, target, now)) return targetKey(target);
+  if (!seesTarget(graph, viewer, target, now)) {
+    const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
+    // The ID of its card is the name of a domain.
+    return card && isZoneCard(card) ? "a domain that you do not see" : targetKey(target);
+  }
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
     return room ? `Room "${room.name}" (${targetKey(target)})` : targetKey(target);
@@ -5767,11 +5771,11 @@ function planOrganization(sql: SqlStorage, input: OpInput<"organize.createRoomAn
   return organizeBinding(graph, organizeEffects(graph, input, now));
 }
 
-/** Events, the next deploy and the page of a request all trust these two to say whose app a card is. */
+/** Events, the next deploy and the page of a request all trust these to say whose app a card is. */
 function keepsDeployer(capability: string, before: JsonObject | null, after: JsonObject) {
   if (capability !== "workload" && externalPluginOf(capability) === null) return;
-  if (["repoId", "appKey"].some((field) => (before?.[field] ?? null) !== (after[field] ?? null)))
-    throw new OpFailure("refused", "Only a deploy sets or changes repoId and appKey.");
+  if (["repoId", "appKey", "claim"].some((field) => (before?.[field] ?? null) !== (after[field] ?? null)))
+    throw new OpFailure("refused", "Only a deploy sets or changes repoId, appKey and claim.");
 }
 
 /** The input of these ops cannot name combined requirements, so an edit here would drop them unseen. */
