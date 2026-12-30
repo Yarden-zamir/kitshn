@@ -558,8 +558,16 @@ const APPS_DELETED = "apps_deleted";
 /** How many apps were deleted here. Each ID that kitshn makes from the name of an app counts on it (kernel/placement.ts). */
 export const appsDeleted = (sql: SqlStorage): string => getMeta(sql, APPS_DELETED) ?? "1";
 
-export const hasScreen = (sql: SqlStorage): boolean =>
-  sql.exec("SELECT 1 FROM card_capabilities WHERE capability = 'screen' LIMIT 1").toArray().length > 0;
+/** The settings of each Screen, by the ID of its card. */
+export const screenConfigs = (sql: SqlStorage): ReadonlyMap<string, JsonObject> =>
+  new Map(
+    sql
+      .exec<{ card_id: string; config: string }>(
+        "SELECT card_id, config FROM card_capabilities WHERE capability = 'screen' ORDER BY card_id",
+      )
+      .toArray()
+      .map((row) => [row.card_id, JSON.parse(row.config) as JsonObject]),
+  );
 
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   // The preview of a pull request has the ID of its app and its number, and comes back as the same one.

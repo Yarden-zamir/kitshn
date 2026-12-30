@@ -87,11 +87,11 @@ Publish the same path again to update its page. Another folder with the same nam
 
 Without a domain of your own, the address is `report.<account>.workers.dev`. See [Publish without a domain](infrastructure.md#publish-without-a-domain).
 
-To choose the address yourself, publish first and then change it. If you may not use that domain yet, the second command [asks for it](infrastructure.md#add-a-publishing-domain) and goes on after the yes:
+To choose the address yourself, publish first and then change it. The first command prints the name of the page, here `report.pdf`. If you may not use that domain yet, the second command [asks for it](infrastructure.md#add-a-publishing-domain) and goes on after the yes:
 
 ```sh
 kitshn publish report.pdf
-kitshn address report trip.example.org
+kitshn address report.pdf trip.example.org
 ```
 
 A folder with `index.html` becomes a site. The address of a folder without it shows a list of its files. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](deploy-app.md) for more, and for headers or an Active Site.
@@ -233,6 +233,7 @@ On the home machine, make a key that its daemon signs with, or point the daemon 
 
 ```sh
 kitshn ssh-agent init                 # prints the public key line and its SHA256 fingerprint
+# with the command line alone (kitshn.mjs), add --data <the data folder of the daemon>, as for list
 # or, for the daemon service: KITSHN_SSH_AGENT_UPSTREAM=/path/to/agent.sock
 # and, to offer only some keys: KITSHN_SSH_AGENT_ALLOW=SHA256:abc...,SHA256:def...
 ```
