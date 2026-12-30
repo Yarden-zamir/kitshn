@@ -12,6 +12,7 @@ import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
 import { joinedMachine } from "./gateway-routes.ts";
 import {
+  targetKey,
   asRow,
   RecipeEventsSchema,
   type RecipeEvents,
@@ -1820,7 +1821,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const runsThere = (id: CardId): readonly Requirement[] =>
             input.driver === "service" ? [{ ...cardTarget(id), level: "control", op: "exec.run" }] : [];
           const lacks = (missing: readonly Requirement[]) => {
-            const parts = missing.map((requirement) => ({ requirement, conferredBy: [] }));
+            // A service needs its machine twice, and one line says it.
+            const once = missing.filter(
+              (need, at) => missing.findIndex((each) => targetKey(each) === targetKey(need)) === at,
+            );
+            const parts = once.map((requirement) => ({ requirement, conferredBy: [] }));
             const rule = {
               verdict: "refuse",
               reason: "missing",
@@ -2082,12 +2087,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   what: app.creates,
                 }
               : undefined;
+          const rule = ruleWith(caller.passkey ?? false);
+          /** The shares ask different people for the parts, and none of them asks several. Nobody can be asked for all of it. */
+          const apart = () =>
+            rule.verdict === "ask" &&
+            pickApprover(rule.pending) === null &&
+            !severalFor([...requirements, ...(direct === null ? machines : [])]);
           const combined =
-            // Nobody is asked where the shares of the caller cover all of it.
-            !one &&
-            !together &&
-            (onEdge || direct !== null) &&
-            ruleWith(caller.passkey ?? false).verdict === "run"
+            // Nor is anybody asked where the shares of the caller cover all of it.
+            !one && !together && ((rule.verdict === "run" && (onEdge || direct !== null)) || apart())
               ? null
               : several;
           const noMachine = () =>

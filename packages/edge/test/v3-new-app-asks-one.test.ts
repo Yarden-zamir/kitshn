@@ -237,16 +237,15 @@ describe("nobody gets a new right to ask", () => {
         f.sql.exec("DELETE FROM wires WHERE id='asks'");
         share(f);
         const more = { driver, ...(driver === "service" ? { hostnames: [] } : {}) };
-        const answers = [];
-        for (const on of [false, true])
-          for (const room of ["Garden", "No such Room"]) {
-            f.flags.enabled = on;
-            f.changed();
-            const answer = await app(f, { ...more, suggest: { room } });
-            expect(answer.askId, JSON.stringify(answer)).toBeUndefined();
-            answers.push([room, answer.error]);
-          }
-        expect(answers.slice(2)).toEqual(answers.slice(0, 2));
+        for (const [room, target] of [
+          ["Garden", "garden"],
+          ["No such Room", "private"],
+        ]) {
+          const { askId, error } = await app(f, { ...more, suggest: { room } });
+          expect(askId, JSON.stringify(error)).toBeUndefined();
+          expect(error!.message).toContain(`needs control on room:${target}`);
+          expect(error!.message.match(/card:attic/g)?.length ?? 0).toBeLessThan(2);
+        }
         expect(f.requests()).toEqual([]);
         expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
       });
