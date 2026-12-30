@@ -92,7 +92,6 @@ export const inputs: Record<string, object> = {
     cards: { app: "c1" },
   },
   "device.invite": { name: "Phone", memberSetId: DEPLOY_SET_ID },
-  "identity.set": { enabled: true },
   "copies.list": {},
   "copies.make": {},
   "copies.recovery_key": {},

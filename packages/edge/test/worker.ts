@@ -5,6 +5,8 @@ import { putMeta } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, devEnv } from "./access.ts";
+import { turnOn } from "./changed-over.ts";
+import { answersNew } from "./new-answers.ts";
 
 /** Calls of the production Worker with its own config. A test file stubs the Access certs itself (`stubAccessCerts`). */
 
@@ -17,9 +19,29 @@ export type OpBody = {
   error?: { code: string; message: string };
 };
 
+/** Everybody has combined approvals, so this kitshn has them too, unless a test file is about one before its update. */
+export const approvals = { on: true };
+export const isOn = async () =>
+  approvals.on && (await runInDurableObject(kernel(), (_, { storage }) => turnOn(storage)));
+
 /** A call of the localhost dev identity (owner@example.com), which seeds the demo map on its first request. */
-export const dev = (path: string, init: RequestInit = {}) =>
-  worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV);
+export async function dev(path: string, init: RequestInit = {}): Promise<Response> {
+  const real = new Request(`https://kit.example.com${path}`, init);
+  return (
+    (await answered(real, v3Env.DEV_IDENTITY!)) ??
+    worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV)
+  );
+}
+const inKernel = <T>(look: (sql: SqlStorage) => T) =>
+  runInDurableObject(kernel(), (_, { storage }) => look(storage.sql)) as Promise<T>;
+/** Reads or answers a new request, as its page does. null: the call is about something else. */
+async function answered(request: Request, email: string) {
+  await isOn();
+  return answersNew(request, { email }, inKernel, (each) => worker.fetch(each, v3Env));
+}
+/** A call on the real host, where `email` signed in. */
+export const signed = async (request: Request, email: string) =>
+  (await answered(request, email)) ?? worker.fetch(request, v3Env);
 
 /** An op as the owner (`email` null), or as a person with an Access token. */
 export async function op(name: string, input: unknown, email: string | null = null): Promise<OpBody> {
@@ -28,20 +50,10 @@ export async function op(name: string, input: unknown, email: string | null = nu
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
   };
-  const response =
-    email === null
-      ? await dev(`/op/${name}`, init)
-      : await worker.fetch(
-          new Request(`https://kit.example.com/op/${name}`, {
-            ...init,
-            headers: {
-              ...init.headers,
-              "cf-access-jwt-assertion": await accessToken("admin-aud", { email }),
-            },
-          }),
-          v3Env,
-        );
-  return (await response.json()) as OpBody;
+  if (email === null) return (await dev(`/op/${name}`, init)).json<OpBody>();
+  const headers = { ...init.headers, "cf-access-jwt-assertion": await accessToken("admin-aud", { email }) };
+  const request = new Request(`https://kit.example.com/op/${name}`, { ...init, headers });
+  return (await signed(request, email)).json<OpBody>();
 }
 
 /** The id that a create op answers in `field`. */

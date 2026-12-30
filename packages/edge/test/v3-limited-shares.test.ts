@@ -21,7 +21,7 @@ import { contracts } from "../scripts/operations.ts";
 import { identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { NO_ASK_HINT, type PluginRun } from "../src/v3/kernel/op.ts";
+import { olderKitshn, NO_ASK_HINT, type PluginRun } from "../src/v3/kernel/op.ts";
 import { deployRequests } from "../src/v3/kernel/operation-requests.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { policyAccess } from "../src/v3/kernel/introspect.ts";
@@ -726,9 +726,7 @@ async function whomEachAsks(by: "an agent" | "a person", on: boolean) {
 }
 
 /** What still asks one approver in the old way. It has to be empty before the old way goes. */
-const OLD_WAY: Record<string, string> = {
-  "identity.set": "it turns the new way on or off",
-};
+const OLD_WAY: Record<string, string> = {};
 /** With a card, they ask for a look at it. Before, they answered with less, or that there is no such Job. */
 const LOOKS = ["card.look", "jobs.output", "subscriptions.list", "deliveries.list"];
 /** What this test never gets to ask for. Another test does, with the real thing. */
@@ -778,7 +776,9 @@ const NOT_REACHED = [
 
 for (const by of ["an agent", "a person"] as const)
   it(`one approver: ${by} asks the same person in the new way as in the old one, for every operation`, async () => {
-    const [off, on] = await Promise.all([whomEachAsks(by, false), whomEachAsks(by, true)]);
+    olderKitshn.asks = true;
+    const off = await whomEachAsks(by, false).finally(() => void (olderKitshn.asks = false));
+    const on = await whomEachAsks(by, true);
     const [before, after] = [Object.fromEntries(off.asked), Object.fromEntries(on.asked)];
     expect(Object.keys(before).filter((name) => before[name] !== "old: owner")).toEqual([]);
     expect(Object.keys(after).filter((name) => after[name] !== "new: owner")).toEqual(

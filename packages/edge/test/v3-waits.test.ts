@@ -621,7 +621,7 @@ describe("Update now", () => {
       if (ops.includes("jobs.list")) await wire("now-d", who, "view", ["jobs.list"]);
       const answer = await op("place.update", { cardId: "now-d", jobIds }, email);
       const { askId } = answer as unknown as { askId: string };
-      return JSON.stringify(await inSql((sql) => store.getAsk(sql, askId)!.spec));
+      return (await dev("/api/asks/" + askId)).text();
     };
     const both = ["now-d-ssh", "now-d-run"];
     expect(await textFor("sees-jobs@example.com", ["place.update", "jobs.list"], both)).toContain(
@@ -738,10 +738,11 @@ describe("an update that one person approves", () => {
     const send = async () =>
       (await op("place.update", { cardId: id, jobIds }, email)) as unknown as { ok: boolean; askId?: string };
     const approve = async (askId: string) => {
-      const spec = await inSql((sql) => store.getAsk(sql, askId)!.spec);
+      const page = (await dev("/api/asks/" + askId)).json<{ text: string }>();
+      const { text } = await page;
       const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
       expect(await op("ask.answer", answer)).toMatchObject({ ok: true });
-      return spec as unknown as { text: string };
+      return { text };
     };
     return { ...box, jobIds, send, approve };
   };

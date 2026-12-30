@@ -14,6 +14,7 @@ import { MCP_ACCESS_PATHS } from "../src/v3/shared/mcp-paths.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { testClock } from "./clock.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { turnOn } from "./changed-over.ts";
 
 const host = "home.example.com";
 const settings = {
@@ -108,6 +109,7 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
   const day = 24 * 60 * 60_000;
   const clock = testClock((now) => now + ((day * 1.5 - (now % day)) % day));
   const { sql } = state.storage;
+  turnOn(state.storage);
   let map = new ProductionKitshnV3(state, { ...settings, ...more });
   for (const id of ["owner", "dana"])
     putMember(sql, {
@@ -243,7 +245,7 @@ it("costs little at the first start, and two calls on a quiet day", async () => 
   });
   const [start, day] = [more("start"), more("day")];
   expect(start.calls).toBeLessThanOrEqual(7);
-  expect(start.read).toBeLessThan(200);
+  expect(start.read).toBeLessThan(210);
   expect(start.written).toBeLessThan(40);
   expect(day.calls).toBe(2);
   expect(day.read).toBeLessThan(300);

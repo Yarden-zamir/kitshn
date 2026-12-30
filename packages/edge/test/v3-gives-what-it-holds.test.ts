@@ -24,7 +24,6 @@ import { card as cardWith } from "../src/v3/db/testkit.ts";
 import { Sessions } from "../src/v3/identity/session.ts";
 import { devicePlugin, exchangeDevice } from "../src/v3/kernel/devices.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { oldRequests } from "../src/v3/kernel/old-requests.ts";
 import { NO_ASK_HINT, runOp } from "../src/v3/kernel/op.ts";
 import { deployRequests } from "../src/v3/kernel/operation-requests.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
@@ -197,8 +196,6 @@ const tried = (several: boolean, from: number, to: number) =>
     vi.spyOn(console, "log").mockImplementation(() => {});
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     migrateV3(storage, "activate-identity");
-    // How it asks is no part of this.
-    oldRequests.unnamed = () => {};
     if (several) store.putMeta(sql, IDENTITY_SWITCH_KEY, JSON.stringify({ state: "on" }));
     const combined = several ? combinedFor(storage) : null;
     let made = 0;

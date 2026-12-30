@@ -18,7 +18,6 @@ const settings = () =>
       source={source}
       admin={false}
       owner={false}
-      canSwitchIdentity={false}
       now={0}
       theme="light"
       onTheme={() => {}}

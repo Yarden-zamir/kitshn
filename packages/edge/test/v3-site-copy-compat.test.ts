@@ -70,12 +70,6 @@ async function ordinary(name: string) {
   return { cardId, email, read };
 }
 
-it("an ordinary one-approver request for a missing file keeps its prior response", async () => {
-  const { read } = await ordinary("copy-missing");
-  const answer = await read(0);
-  expect(answer, JSON.stringify(answer.error)).toMatchObject({ ok: false, askId: expect.any(String) });
-});
-
 it("ordinary one-time approvals keep distinct requests for different parts", async () => {
   const { read, cardId } = await ordinary("copy-offset");
   expect((await add(file(cardId, "cat"), "cat")).ok).toBe(true);
@@ -105,34 +99,14 @@ it("rejects a Site above the export limit before materializing uploads", async (
   expect(selects).toEqual([]);
 });
 
-it("an ordinary approved export keeps its original keys and works with the guide", async () => {
-  const { cardId, email } = await ordinary("copy-guide");
+it("an approved copy lists its files, and each file asks for itself", async () => {
+  const { cardId, email, read } = await ordinary("copy-guide");
   expect((await add(file(cardId, "cat"), "cat")).ok).toBe(true);
   const take = (): Promise<Answer> => op("site.export", { cardId }, email);
-  const asked = await take();
-  expect(asked.askId).toEqual(expect.any(String));
-  expect(
-    await op("ask.answer", {
-      askId: asked.askId,
-      answer: "approve",
-      duration: "once",
-      targetScope: "card",
-      opScope: "op",
-    }),
-  ).toMatchObject({ ok: true });
+  const { askId } = await take();
+  const answer = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  expect(await op("ask.answer", answer)).toMatchObject({ ok: true });
   const copy = await take();
-  expect(copy).toMatchObject({ ok: true });
-  const files = copy.data?.["files"] as Record<string, string> | undefined;
-  expect.soft(Object.keys(copy.data!).sort()).toEqual(["kv", "rows", "uploads", "version"]);
-  const part: Answer = await op(
-    "site.upload_read",
-    {
-      cardId,
-      id: "one",
-      offset: 0,
-      copy: files?.["one"],
-    },
-    email,
-  );
-  expect(part, JSON.stringify(part.error)).toMatchObject({ ok: false, askId: expect.any(String) });
+  expect(copy).toMatchObject({ ok: true, data: { uploads: [{ id: "one" }] } });
+  expect(await read(0)).toMatchObject({ ok: false, askId: expect.any(String) });
 });

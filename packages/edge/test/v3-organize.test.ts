@@ -8,6 +8,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { signed } from "./worker.ts";
 
 const context = env as unknown as V3Env;
 const db = <T>(work: (sql: SqlStorage) => T) =>
@@ -34,17 +35,16 @@ const input = {
 };
 
 async function op<K extends OpName>(name: K, body: unknown, who = "owner") {
-  const response = await worker.fetch(
-    new Request(`https://kit.example.com/op/${name}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "cf-access-jwt-assertion": await accessToken("admin-aud", { email: `${who}@example.com` }),
-      },
-      body: JSON.stringify(body),
-    }),
-    context,
-  );
+  const email = `${who}@example.com`;
+  const request = new Request(`https://kit.example.com/op/${name}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "cf-access-jwt-assertion": await accessToken("admin-aud", { email }),
+    },
+    body: JSON.stringify(body),
+  });
+  const response = await signed(request, email);
   return (await response.json()) as OpResult<K>;
 }
 
