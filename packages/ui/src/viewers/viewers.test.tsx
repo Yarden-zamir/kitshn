@@ -412,6 +412,17 @@ describe("Inbox", () => {
     expect(screen.queryByRole("button", { name: "Take back" })).toBeNull();
   });
 
+  it("rests the buttons of a request that comes by itself, and leaves the focus where it is", async () => {
+    const source = { ...fakeSource([]).source, requests: demoRequests() };
+    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
+    render(<InboxPanel asks={[]} {...props} />);
+    const focused = document.activeElement;
+    const [deny] = await screen.findAllByRole("button", { name: "Deny" });
+    expect(deny).toHaveProperty("disabled", true);
+    await waitFor(() => expect(deny).toHaveProperty("disabled", false));
+    expect(document.activeElement).toBe(focused);
+  });
+
   it("says when no Ask waits", () => {
     render(
       <InboxPanel
