@@ -78,6 +78,11 @@ const coverage: Record<string, Coverage> = {
     "Open the printed address. Check who can open it and which files it left out.",
     "Up to 500 files. No headers, navigation fallback or Active Site.",
   ],
+  "app:domains": [
+    "Lists the domains of kitshn. With an action it checks, adds or removes one. It changes nothing at Cloudflare.",
+    "Run `kitshn domains` again. The new domain stands there, and `kitshn domains check` says why one cannot be added.",
+    "It buys no domain and sets no name servers. Without a share, an owner is asked.",
+  ],
   "app:limits": [
     "Shows how much visitors can write to a Site. With a flag it changes that and keeps the other settings.",
     "Read the three printed values, or `visitorLimits` in `kitshn show <site> --json`.",

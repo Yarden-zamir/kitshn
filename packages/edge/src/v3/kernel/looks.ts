@@ -1,9 +1,21 @@
 // A look inside a Card (`card.look`): its approvals are used up, and for an hour they cover the reads that its page
 // named, for the caller who asked. It is no share, so nobody can pass it on, and nothing brings it back. `until` in the
 // projection of its request is the end: `holds` (operation-requests.ts) says no from then on, to a read as to a Session.
-import { LOOK_MS, TERMINALS, type CardId, type OpenLook } from "@kitshn/core";
+import { LOOK_MS, TERMINALS, type CardId, type Graph, type OpenLook } from "@kitshn/core";
 import { identityEnabled } from "../db/store.ts";
+import { reviewGraph } from "./graph.ts";
 import { changeReference, type Projection } from "./operation-references.ts";
+
+/**
+ * How long something counts that a share or an approval gives: `ms`, or less. It never lasts longer than a share that it
+ * rests on. Each of these ends by its time, so the first end at which it no longer holds is its own end.
+ */
+export function endOf(graph: Graph, now: number, ms: number, holds: (at: number) => boolean): number {
+  const ends = [...reviewGraph(graph).wires.values()].flatMap(({ endsAt }) =>
+    endsAt !== null && endsAt > now && endsAt < now + ms ? [endsAt] : [],
+  );
+  return [...new Set(ends)].sort((a, b) => a - b).find((end) => !holds(end)) ?? now + ms;
+}
 
 /** The looks that kitshn did not end yet, also one whose time ran out just now: its Sessions still have to close. */
 export function looksToEnd(sql: SqlStorage, now: number): readonly OpenLook[] {

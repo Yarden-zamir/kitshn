@@ -9,12 +9,13 @@ import { OWN_RULES } from "./gives.ts";
  */
 const PAST_COMMIT: Readonly<Record<string, readonly [number, string]>> = {
   "db/store.ts": [8, "the tables themselves"],
-  "db/schema.ts": [7, "a new kitshn, and an update of it"],
+  "db/schema.ts": [9, "a new kitshn, and an update of it"],
   "db/identity-store.ts": [
     2,
     "the sharing page, whose policy lets nobody give more than they hold (`canGrant`)",
   ],
   "kernel/changes.ts": [8, "`Writer`, which `commit` reads"],
+  "kernel/default-shares.ts": [1, "kitshn makes it once, and it only lets Members ask the owners"],
   "kernel/owners.ts": [4, "the first owners, as the installer names them"],
   "kernel/return.ts": [3, "a copy comes back, with the owners whom the installer names"],
   "kernel/copy.ts": [1, "a copy comes back as it was, without its tokens of Cloudflare"],
@@ -44,7 +45,15 @@ it("names everything that writes access without the rule", () => {
 
 it("uses each rule of its own that it names", () => {
   const root = import.meta.dirname;
-  const code = ["builds.ts", "client-grants.ts", "deploy.ts", "do.ts", "op.ts", "../oauth/connections.ts"]
+  const code = [
+    "builds.ts",
+    "client-grants.ts",
+    "deploy.ts",
+    "do.ts",
+    "infrastructure.ts",
+    "op.ts",
+    "../oauth/connections.ts",
+  ]
     .map((file) => readFileSync(join(root, file), "utf8"))
     .join("\n");
   const shares = ["wire.set", "wire.share"];

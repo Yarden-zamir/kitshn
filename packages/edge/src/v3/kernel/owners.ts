@@ -2,6 +2,7 @@
 // and its permanent `control` Wire on the top Room (which the schema makes), so K-105 holds from the first request.
 import { KITSHN_ROOM_ID, PLACE_EDGE_ID, checkK105 } from "@kitshn/core";
 import * as store from "../db/store.ts";
+import { makeDefaultShares } from "./default-shares.ts";
 import { loadGraph } from "./graph.ts";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
@@ -61,5 +62,6 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
     });
     const k105 = checkK105(loadGraph(sql), now);
     if (!k105.ok) throw new Error(`The owner bootstrap fails K-105: ${k105.reason}`);
+    makeDefaultShares(sql, now);
   });
 }
