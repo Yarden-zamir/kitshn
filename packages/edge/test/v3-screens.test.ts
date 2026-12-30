@@ -116,6 +116,18 @@ describe("the first start", () => {
       expect(wiresOfViews(sql)).toEqual([{ id: "view:list", who: "view:list", level: "view", ops: null }]);
     }));
 
+  it("starts where another Member stands for one of its views", () =>
+    withEmpty((sql, storage) => {
+      migrateV3(storage);
+      sql.exec("DELETE FROM wires WHERE who='view:map'");
+      sql.exec("DELETE FROM members WHERE id='view:map'");
+      const other = { id: "other", kind: "leaf", verifier: "view", externalId: "kitshn:map" } as const;
+      putMember(sql, { ...other, body: { name: "Mine" } });
+      nextVersion(sql, storage);
+      const views = sql.exec("SELECT id FROM members WHERE verifier='view' ORDER BY id").toArray();
+      expect(views).toEqual([{ id: "other" }, { id: "view:list" }]);
+    }));
+
   it("makes again what an older kitshn deleted", () =>
     withEmpty((sql, storage) => {
       migrateV3(storage);
