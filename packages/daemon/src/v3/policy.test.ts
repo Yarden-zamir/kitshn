@@ -70,7 +70,7 @@ describe("machine policy", () => {
     clock.elapsed += LEASE_MS;
     expect(policy.fresh()).toBe(false);
     expect(policy.extend(1, snapshot.expiresAt + 2 * LEASE_MS)).toBe(false);
-    // A share that ends within the lease, or a gateway, needs the whole policy.
+    // A share that ends within the lease needs the whole policy.
     const ends = setup();
     expect(await ends.policy.apply({ ...ends.snapshot, identityProjection: true }, ends.initial)).toBe(true);
     ends.clock.elapsed += 30000;

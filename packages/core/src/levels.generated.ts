@@ -144,7 +144,6 @@ export const OPERATION_LEVELS: Readonly<Record<string, Level>> = {
   "room.move": "control",
   "room.rename": "control",
   "room.turn_into_room": "control",
-  "routes.configure": "control",
   "screen.open": "use",
   "screen.open_any": "control",
   "screen.search": "use",

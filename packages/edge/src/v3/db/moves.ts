@@ -32,7 +32,6 @@ export const TABLE_FATES = {
   wires: "moves",
   wire_requirements: "moves",
   trust_settings: "moves",
-  gateway_routes: "moves",
   event_subscriptions: "moves",
   ui_layout: "moves",
   // Encrypted as they are stored, with a key from KITSHN_STORES_KEY.
@@ -189,7 +188,6 @@ export const META_FATES = {
   "identity-moved": "never",
   "identity-projection-drain": "never",
   "identity-sharing-sync": "never",
-  "gateway-review:*": "never",
   infrastructure_change: "never",
   storage_probe: "never",
   "event_rows:*": "never",

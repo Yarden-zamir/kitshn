@@ -41,8 +41,6 @@ interface Targets {
   readonly access: Pick<AccessTable, "replace">;
   readonly reach: { authority: () => boolean; replace(peers: PolicyView["peers"]): void };
   readonly close: (ids: readonly JobId[] | null, expired: boolean) => void;
-  readonly gateway?:
-    { expire(): void; apply(view: PolicyView | null, lease: number): Promise<void> } | undefined;
   readonly sync: () => Promise<void>;
   readonly renewDoors?: () => Promise<void>;
   readonly log: (message: string) => void;
@@ -124,7 +122,7 @@ export class MachinePolicy {
   }
 
   /** A renewal proves the existing projection is still current. Never revive an expired
-   * lease or extend a local gateway deadline or a pending client/Wire transition. */
+   * lease or extend a pending client/Wire transition. */
   extend(revision: number, expiresAt: number) {
     const now = this.#now();
     const deadline = Math.min(expiresAt, Math.floor(now + LEASE_MS));
@@ -139,10 +137,8 @@ export class MachinePolicy {
       expiresAt > now + LEASE_MS + CLOCK_SKEW_MS ||
       this.#policy.transitions.length ||
       this.#next !== this.#policy.expiresAt ||
-      this.#view?.tables.some(
-        (t) =>
-          t.gatewayRoutes?.length ||
-          t.clientGrants?.grants.some((g) => g.endsAt !== null && g.endsAt <= expiresAt),
+      this.#view?.tables.some((t) =>
+        t.clientGrants?.grants.some((g) => g.endsAt !== null && g.endsAt <= expiresAt),
       )
     )
       return false;
@@ -220,7 +216,7 @@ export class MachinePolicy {
     const now = this.#now();
     if (!policy) return this.clear();
     // After suspend, an unobserved transition may have revoked even an unlimited route.
-    if (policy.expiresAt <= now) return this.#clear(this.#index === policy.transitions.length);
+    if (policy.expiresAt <= now) return this.clear();
     let view = initial;
     while (this.#index < policy.transitions.length && policy.transitions[this.#index]!.at <= now)
       view = policy.transitions[this.#index++]!.value;
@@ -269,14 +265,10 @@ export class MachinePolicy {
     if (!view) return;
     this.#revoked = view.revoked;
     if (view.revoked === null || view.revoked.length > 0) close(view.revoked, false);
-    this.#sync(this.targets.gateway?.apply(view, policy.expiresAt));
+    this.#sync();
   }
 
   clear() {
-    this.#clear(false);
-  }
-
-  #clear(expired: boolean) {
     clearTimeout(this.#timer);
     this.#policy = null;
     this.#applied = undefined;
@@ -287,14 +279,11 @@ export class MachinePolicy {
     reach.replace([]);
     grants.replace([], "", [], 0);
     close(null, true);
-    if (expired) this.targets.gateway?.expire();
-    this.#sync(expired ? undefined : this.targets.gateway?.apply(null, 0));
+    this.#sync();
   }
 
-  #sync(gateway?: Promise<void>) {
-    this.#application = gateway
-      ? Promise.all([gateway, this.targets.sync()]).then(() => {})
-      : this.targets.sync();
+  #sync() {
+    this.#application = this.targets.sync();
     void this.#application.catch(() =>
       this.targets.log("Machine policy did not apply. The next refresh retries it."),
     );

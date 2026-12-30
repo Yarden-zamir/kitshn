@@ -14,6 +14,8 @@ import {
   type KernelCall,
   type Requirement,
   getLeaf,
+  isJsonObject,
+  isMachineCard,
   hasCapability,
   showValue,
   linksOf,
@@ -466,3 +468,17 @@ export function daemonCaller(graph: Graph, memberId: MemberId) {
 /** Whom a write of a Member records as its author. A person keeps one id on every device. */
 export const authorOf = (graph: Graph, memberId: MemberId): MemberId | null =>
   memberId === EVERYONE_MEMBER_ID ? null : principalOf(graph, memberId).id;
+
+/** A machine that finished its join: it has a client and a place leaf. */
+export function joinedMachine(graph: Graph, id: CardId) {
+  const card = graph.cards.get(id);
+  const machine = card?.capabilities.place?.config["machine"];
+  return Boolean(
+    card &&
+    isMachineCard(card) &&
+    isJsonObject(machine) &&
+    typeof machine["clientId"] === "string" &&
+    machine["clientId"] !== "" &&
+    findLeaf(graph, "place", id) !== null,
+  );
+}

@@ -49,7 +49,6 @@ import {
   ONLY_GAINERS,
   requestedAt,
 } from "./operation-requests.ts";
-import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import {
   memberGains,
   memberHeadline,
@@ -1792,12 +1791,6 @@ async function run(
     );
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
-  if (
-    call.op === "routes.configure" &&
-    (caller.preview || caller.plugin !== null || caller.memberId === EVERYONE_MEMBER_ID)
-  )
-    throw new OpFailure("refused", "Gateway routes need a signed-in caller outside pull request previews.");
-  const route = call.op === "routes.configure" ? routeApproval(storage.sql, call.input) : null;
   let binding = null;
   if (call.op === "organize.createRoomAndMove") {
     binding = planOrganization(storage.sql, call.input, now);
@@ -1837,11 +1830,9 @@ async function run(
     askBinding(
       plugins.askKey,
       text,
-      route
-        ? { input: call.input, generations: route.generations }
-        : (reviewed ??
-            // The request ID in the input of a new Room belongs to the command, so another one is the same change.
-            (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding })),
+      reviewed ??
+        // The request ID in the input of a new Room belongs to the command, so another one is the same change.
+        (binding === null ? call.input : { input: withoutFields(call.input, ["requestId"]), binding }),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
@@ -1880,8 +1871,6 @@ async function run(
   }
   // Before Resume, a named owner takes away what the closed graph does not show (closed.ts).
   const graph = isAccessEdit(call) ? wholeGraph(sql) : loadGraph(sql);
-  if (route && route.revision !== store.getMeta(sql, "graph_revision"))
-    throw invalid("The map changed. Review gateway routes again.");
   if (
     draft &&
     audienceHash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now())
@@ -2119,25 +2108,6 @@ async function run(
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
         ];
-  // Confirm an exact match without requesting gateway control. Never use this narrower
-  // requirement for a write, even after a retry or a change to the graph.
-  if (call.op === "routes.configure") {
-    const workload = [
-      { ...cardTarget(call.input.cardId), level: "control", op: null },
-    ] satisfies Requirement[];
-    if (
-      evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements: workload }, now)
-        .verdict === "run" &&
-      routesMatch(sql, graph, call.input)
-    ) {
-      const scoped = siteButtonRefusal(graph, caller, workload, now);
-      if (scoped !== null) throw scoped;
-      plugins.command?.requireExactAsk(undefined);
-      const data = { changeId: null };
-      plugins.command?.confirm(data);
-      return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
-    }
-  }
   if (share && !caller.preview && !plugins.command?.asked) {
     const wires = sharedAlready(graph, share);
     const verdict = askableVerdict(
@@ -2232,16 +2202,6 @@ async function run(
     beforeAsk: () => checkMetadata(sql, call),
     ...(spots.length > 0 ? { spots } : {}),
     named,
-    ...(call.op === "routes.configure" && route
-      ? {
-          onAsk: route.remember,
-          oneTimeReview: () => {
-            const lines = routeReview(sql, graph, call.input);
-            if (typeof lines === "string") throw invalid(lines);
-            return lines;
-          },
-        }
-      : {}),
     ...(restart
       ? { lines: [line.open("Pages shared with Everyone open to the internet again.")] }
       : call.op === "pause.set" && pauseModeOf(sql) === "lockdown" && !call.input.lockdown
@@ -2409,9 +2369,7 @@ async function run(
     );
     if (save && "cardId" in data) save(data.cardId, used?.id ?? request);
     if (call.op === "pause.set") recordPause(sql, caller.memberId, mode, used, request, now);
-    // Gateway consent is audited with an empty patch. Routes live outside the graph,
-    // so publish unknown impact to push the new bindings.
-    const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
+    const changeId = "changeId" in data ? data.changeId : null;
     // An ordinary approval has an ID too, and keeps nothing.
     if (request && !used && isShareCall(call.op)) plugins.combined!()!.keepMade(request, data);
     const events: Broadcast[] =
@@ -7954,26 +7912,6 @@ function execute(
       // The move is right for the card, so it goes on. Its page and Health say the same.
       const warning = missedIn(sql, graph, { ...getCard(graph, cardId), roomId: toRoomId });
       return { changeId, ...(warning && { warning }) };
-    }
-    case "routes.configure": {
-      const placeId = routeSource(graph, call.input);
-      if (!placeId)
-        throw invalid(
-          "Choose a non-preview LAN workload on a joined machine and a gateway on a joined LAN machine.",
-        );
-      writeRoutes(sql, call.input, placeId);
-      if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
-      return {
-        changeId: commit(
-          sql,
-          writer,
-          caller,
-          `routes.configure ${call.input.cardId} ${call.input.gatewayId}`,
-          now,
-          null,
-          "Configure gateway routes again to change them.",
-        ),
-      };
     }
     case "card.set_place": {
       const { cardId, placeId } = call.input;

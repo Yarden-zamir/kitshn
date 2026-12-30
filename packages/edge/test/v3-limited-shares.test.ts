@@ -734,8 +734,7 @@ const OLD_WAY: Record<string, string> = {
 const LOOKS = ["card.look", "jobs.output", "subscriptions.list", "deliveries.list"];
 /** What this test never gets to ask for. Another test does, with the real thing. */
 const NOT_REACHED = [
-  // It needs an Access application, a LAN gateway, an open look, a Job, an Action, a port or a key of a machine.
-  "routes.configure",
+  // It needs an Access application, an open look, a Job, an Action, a port or a key of a machine.
   "card.look_end",
   "wire.set",
   "exec.ssh",

@@ -26,38 +26,7 @@ Run `bun packages/edge/scripts/generate-contracts.ts` after a schema change. Add
 - **K-723** A PR build of kitshn gets its own prerelease, `pr-<n>-<sha12>`, for the CI of a plugin in another repo. Its tag is never an `edge-<sha12>`, so no deploy, join or daemon update picks it up, and it never becomes the latest release.
 - **K-724** The daemon names its protocol in the challenge answer and status. The [Worker](../../packages/edge/src/v3/kernel/connect.ts) limits a signed daemon from before protocol 4.8, or of another major version, to the update path. Without a key, only legacy daemons report status. The v3 daemon waits until a computer joins again (K-1708). A compatible major version alone does not prove support for [leased policy](machines.md#machine-authority).
 
-## Routing adapters
-
-A [routing adapter](../../packages/core/src/routing.ts) plans a complete set of claims for one operator scope. Its capabilities describe the features the adapter exposes. Planning performs no I/O. The caller checks authority, resolves targets and verifies any later application.
+## Routes at Cloudflare
 
 The [Cloudflare planner](../../packages/edge/src/v3/reconcile/plan.ts) accepts existing exposures and returns the desired DNS, Worker, Access and tunnel objects. It keeps the first hostname claim and reports later conflicts. When a card names an address that its machine does not report and kitshn knows no rule for it, the run reads the live rules of that tunnel before it plans. It keeps the rule of such an address with its settings. A rule that kitshn wrote itself counts more than the answer, because an answer can be older. Every other rule follows the map, also one that a person added by hand. A tunnel that kitshn cannot read stays as it is. The [planner tests](../../packages/edge/src/v3/reconcile/plan.test.ts) and the [run tests](../../packages/edge/test/v3-held-tunnel.test.ts) cover held tunnels and Access checks.
 
-The [daemon renderers](../../packages/daemon/src/v3/routing.ts) accept a local `GatewayConfig` and the full list of `GatewayClaim` values. Validate recipe input with `validateGatewayRoute` before attaching the trusted workload target. Only the operator supplies the bind address, allocated ports, allowed hostnames and certificate paths. Keep DNS and certificate renewal external. One certificate must cover all HTTPS names in the scope.
-
-```ts
-const fragments = renderGateway(
-  {
-    provider: "nginx",
-    bind: "127.0.0.1",
-    dns: "external",
-    hostnames: ["*.example.test"],
-    httpPort: 8080,
-    https: { port: 8443, certificate: "/etc/tls/fullchain.pem", key: "/etc/tls/key.pem" },
-  },
-  [
-    {
-      kind: "http",
-      hostname: "api.example.test",
-      protocols: ["http", "https"],
-      pathPrefix: "/events",
-      stripPrefix: true,
-      streaming: true,
-      target: { host: "127.0.0.1", port: 9000 },
-    },
-  ],
-);
-```
-
-Reserve the names and listeners before including generated text. The renderer cannot detect claims in unrelated configuration. Include nginx `http` output inside the HTTP context and nonempty `stream` output inside the stream context with the stream module loaded. Import Caddy `http` output at Caddyfile top level. Use an operator scope with automatic HTTPS disabled to prevent implicit redirects or certificate issuance. Stock Caddy refuses TCP. Check the assembled configuration before reload and keep the previous fragments on failure.
-
-- **providers/gateway-claims** Reject the entire local plan on conflicting claims, unsupported features or scope violations. A wildcard covers one label and forwards the original Host. An exact hostname owns all paths on its listener, including a 404 for unmatched paths. The longest matching segment prefix wins. Stripping `/events` sends `/events/live` to `/live` and leaves `/events2` unmatched. The [gateway tests](../../packages/daemon/src/v3/routing.test.ts) cover precedence, streaming, external TLS references and refusal.

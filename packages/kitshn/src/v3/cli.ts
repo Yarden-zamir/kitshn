@@ -690,7 +690,6 @@ function lanMachine(state: Awaited<ReturnType<typeof remote.readState>>, placeId
   return isRecord(place) && place["ingress"] === "lan";
 }
 
-/** A gateway verifies ingress before accepting routes. Older servers can prove machine-wide LAN only. */
 async function requireLan(
   client: OpClient,
   key: string,
@@ -704,7 +703,6 @@ async function requireLan(
       `${key} asks for LAN ingress, but deploy.ensure_card reports ${reported} ingress for ${cardId}. kitshn sent no source, secrets or routes.`,
     );
   }
-  if (app.gateway && !app.card) return;
   const state = await remote.readState(client);
   const card = state.cards.find((each) => each.id === cardId);
   // Only a server reporting workload ingress understands an opt-in. Pin explicit
@@ -731,7 +729,6 @@ async function requireLan(
       "The server did not confirm LAN ingress on the selected machine. No source or secrets were sent.",
     );
   }
-  if (app.gateway) return;
   if (
     card?.placeId &&
     card.placeId !== PLACE_EDGE_ID &&
@@ -748,12 +745,6 @@ async function requireLan(
  * straight through `/op`, with no GitHub run. Each app goes to the card that the recipe names, else to the
  * card of the machine whose name is the app key, which apply makes when there is none.
  */
-async function configureGateway(client: OpClient, io: CliIo, app: App, cardId: string, label: string) {
-  if (!app.gateway) return;
-  await callData(client, "routes.configure", { ...app.gateway, cardId });
-  io.out(`kitshn: ${label}gateway configuration accepted. Route availability is unconfirmed.`);
-}
-
 async function apply(
   target: remote.Remote,
   dir: string,
@@ -817,7 +808,6 @@ async function apply(
     const appLabel = title === key ? label : `${key}: ${label}`;
     if (field === "service") {
       if (lan) await requireLan(client, key, cardId, null, app);
-      await configureGateway(client, io, app, cardId, appLabel + ": ");
       const env = await appEnv(client, io, app, cardId, false, params);
       await deployService(
         target,
@@ -1398,10 +1388,9 @@ async function deployApp(
         : fail(`unreachable: ${key} has no card.`)
       : { cardId: ownCardId, pendingMove: null, ingress: null };
   const prodCardId = prod.cardId;
-  // Refuse an unverified LAN card, then an unsupported or unauthorized gateway, before sending source, secrets or
+  // Refuse an unverified LAN card, before sending source, secrets or
   // starting the app. A LAN app has no previews.
   if (ingressOf(app) === "lan") await requireLan(client, key, prodCardId, prod.ingress, app);
-  if (!preview) await configureGateway(client, io, app, prodCardId, label);
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });
   let environment = "prod";

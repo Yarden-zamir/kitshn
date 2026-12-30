@@ -5,7 +5,6 @@ import {
   EMAIL_PATTERN,
   ACTION_NAME,
   ACTION_STAMPS,
-  validateGatewayRoute,
   DeployStrategySchema,
   ExecStores,
   HealthcheckSchema,
@@ -848,34 +847,7 @@ export const CARD_SECRETS_MAX = 10;
 export const secretsCardsOf = (app: { readonly secrets?: true | readonly string[] }): readonly string[] =>
   app.secrets === undefined || app.secrets === true ? [] : app.secrets;
 
-const Route = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("tcp"), port: Port }),
-  Schema.Struct({
-    kind: Schema.Literal("http"),
-    hostname: Schema.String,
-    protocols: Schema.Array(Schema.Literals(["http", "https"])),
-    pathPrefix: Schema.optionalKey(Schema.String),
-    stripPrefix: Schema.optionalKey(Schema.Boolean),
-    streaming: Schema.optionalKey(Schema.Boolean),
-  }),
-]).check(
-  Schema.makeFilter((route) => {
-    try {
-      validateGatewayRoute(route);
-      return true;
-    } catch (error) {
-      return error instanceof Error ? error.message : "Invalid gateway route";
-    }
-  }),
-);
 const App = Schema.Struct({
-  gateway: Schema.optionalKey(
-    Schema.Struct({
-      gatewayId: CardId,
-      routes: Schema.Array(Route),
-      serveOffline: Schema.optionalKey(Schema.Boolean),
-    }),
-  ),
   ...optionalPluginFields,
   /**
    * The card that the app deploys to. Without it, a `compose` or `cf-app` app asks kitshn for its card on deploy
@@ -984,11 +956,9 @@ export const ensuredDriverOf = (field: PluginField): "compose" | "cf-worker" | "
 export const isEnsuredField = (field: PluginField): boolean => ensuredDriverOf(field) !== null;
 
 /**
- * `lan` when the app serves only on the LAN: its plugin field sets `ingress: "lan"`, or it names a gateway, which
- * serves only LAN workloads. Null for the ingress of its place.
+ * `lan` when the app serves only on the LAN: its plugin field sets `ingress: "lan"`. Null for the ingress of its place.
  */
 export function ingressOf(app: App): "lan" | null {
-  if (app.gateway !== undefined) return "lan";
   const config = app.compose ?? app.site ?? app.service;
   return config?.ingress === "lan" ? "lan" : null;
 }
@@ -1094,17 +1064,12 @@ function appIssues(key: string, app: App): RecipeIssue[] {
     issue("", `Set exactly one of ${PLUGIN_FIELDS.join(", ")}; this app sets ${fields.length}.`);
     return issues;
   }
-  if (app.gateway) {
-    if (field !== "compose" && field !== "site" && field !== "service")
-      issue("gateway", "Only machine workloads can use a LAN gateway.");
-    if (app.previews) issue("previews", "Deploy previews separately from a LAN gateway.");
-  }
   if (ingressOf(app) === "lan") {
     // A Site with no machine runs on place-edge, which has no LAN.
     if (field === "site" && !app.card && app.site?.runsOn === undefined)
       issue("site.runsOn", "Choose a LAN machine for this Site.");
     // A preview card gets no LAN ingress, so it would take a Cloudflare address.
-    if (app.previews && !app.gateway) issue("previews", "A LAN app has no previews.");
+    if (app.previews) issue("previews", "A LAN app has no previews.");
   }
   const target = field === "plugin" ? { env: true, backup: true } : FIELD_TARGETS[field];
   // Docker takes only lowercase project names, and the daemon names the project after the card.

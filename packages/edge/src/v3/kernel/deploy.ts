@@ -11,7 +11,6 @@ import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
 import { moveProblem } from "./workload-placement.ts";
-import { joinedMachine } from "./gateway-routes.ts";
 import {
   asRow,
   RecipeEventsSchema,
@@ -189,7 +188,7 @@ import { keepApprovals } from "./ask-keep.ts";
 import { appWires } from "./app-rights.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import type { RunsOn } from "./passes.ts";
-import { cardTitle, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
+import { cardTitle, joinedMachine, loadGraph, daemonCaller, isProxy, proxyLinks } from "./graph.ts";
 import {
   withoutButtons as leavesButtons,
   keepPreview,

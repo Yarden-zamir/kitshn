@@ -1,6 +1,5 @@
 // The typed OpRegistry (docs/v3/architecture.md section 6.1). The Worker decodes every op input with these
 // schemas. The UI imports only the types, through `@kitshn/core/client`.
-import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { operationSet } from "./builtin-client.ts";
 import { REQUEST_ID } from "./commands.ts";
@@ -29,7 +28,6 @@ import {
   parts,
   said,
   sizeText,
-  type Said,
   type Shows,
   stopsAt,
   type AskNames,
@@ -104,27 +102,6 @@ export const SiteDropSchema = Schema.Struct({
     Schema.isMaxLength(SITE_DROP_LIMIT),
   ),
 });
-
-const GatewayRouteInput = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("tcp"), port: Schema.Int }),
-  Schema.Struct({
-    kind: Schema.Literal("http"),
-    hostname: Schema.String,
-    protocols: Schema.Array(Schema.Literals(["http", "https"])),
-    pathPrefix: Schema.optionalKey(Schema.String),
-    stripPrefix: Schema.optionalKey(Schema.Boolean),
-    streaming: Schema.optionalKey(Schema.Boolean),
-  }),
-]).check(
-  Schema.makeFilter((route) => {
-    try {
-      validateGatewayRoute(route);
-      return true;
-    } catch (error) {
-      return error instanceof Error ? error.message : "Invalid gateway route";
-    }
-  }),
-);
 
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 const Level = Schema.Literals(LEVELS);
@@ -398,15 +375,6 @@ function keySettingLines(config: Settings): readonly AskLine[] {
     ...(opened > 0 ? [deciding(said`Pull request previews can get ${many(opened)}.`)] : []),
   ];
 }
-/** One gateway route in words. */
-export function routeWords(route: typeof GatewayRouteInput.Type): Said {
-  if (route.kind === "tcp") return said`TCP port ${route.port}`;
-  const base = said`${route.protocols.map((each) => said`${each.toUpperCase()}`)} for ${route.hostname}`;
-  const path = route.pathPrefix === undefined ? base : said`${base} under ${route.pathPrefix}`;
-  const stripped = route.stripPrefix === true ? said`${path} without that path` : path;
-  return route.streaming === true ? said`${stripped} as a stream` : stripped;
-}
-
 const ApprovalGrants = Schema.Struct({
   wireIds: Schema.Array(WireId),
   active: Schema.Array(WireId),
@@ -627,30 +595,6 @@ export const kernelOps = {
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
     shows: { cardId: TARGET, toRoomId: leftOut(IN_EFFECTS) },
     after: { undo: "history", access: "graph" },
-  }),
-  "routes.configure": defineOp({
-    input: Schema.Struct({
-      cardId: CardId,
-      gatewayId: CardId,
-      routes: Schema.Array(GatewayRouteInput),
-      serveOffline: Schema.optionalKey(Schema.Boolean),
-    }),
-    output: Schema.Struct({ changeId: Schema.NullOr(ChangeId) }),
-    description:
-      "Replace one LAN workload's routes on a joined LAN gateway. Send an empty list to remove them. Changes require full control of both cards. Workload controllers can confirm unchanged routes without a new approval. Only public workloads can be served.",
-    ask: {
-      text: "replace all routes for {cardId} on gateway {gatewayId} with {routes}. Anyone can connect while the app is public.[ If disconnected, keep serving until public access expires, possibly indefinitely. Revocation must wait for reconnection.{serveOffline}]",
-    },
-    shows: {
-      cardId: TARGET,
-      gatewayId: decides("Gateway", (id: string, _input, names) => names.card(id)),
-      routes: decides(
-        "Routes",
-        (routes: readonly (typeof GatewayRouteInput.Type)[]) => said`${routes.map(routeWords)}`,
-      ),
-      serveOffline: decides.when("The gateway goes on while it is offline."),
-    },
-    after: ({ routes }) => (routes.length > 0 ? { undo: "call", access: "forever" } : BY_CALL),
   }),
   "card.set_place": defineOp({
     input: Schema.Struct({ cardId: CardId, placeId: CardId }),
@@ -1279,10 +1223,7 @@ function checkRecipients(input: unknown) {
 export function decodeOpInput<K extends OpName>(name: K, input: unknown): OpInput<K> {
   if (name === "wire.share") checkRecipients(input);
   const schema: Schema.Decoder<OpInput<K>> = kernelOps[name].input;
-  return Schema.decodeUnknownSync(schema)(
-    input,
-    name === "routes.configure" ? { onExcessProperty: "error" } : undefined,
-  );
+  return Schema.decodeUnknownSync(schema)(input);
 }
 
 /** What a `member.set` Ask calls the Member, with its article: the words of the Who panel. */
@@ -1325,8 +1266,6 @@ export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): 
     return {
       look: (input as OpInput<"card.look">).ops.some(looksIntoData) ? DATA_WORDS : "look inside",
     };
-  if (name === "routes.configure")
-    return { routes: said`${(input as OpInput<"routes.configure">).routes.map(routeWords)}`.text };
   if (name === "machine.join") {
     const { placeId, cutOff } = input as OpInput<"machine.join">;
     if (placeId === undefined) return { join: "add a new machine" };

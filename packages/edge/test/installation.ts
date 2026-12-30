@@ -196,7 +196,6 @@ async function decisions(sql: SqlStorage) {
   });
   store.putValue(sql, { cardId: "vault", key: "PORT", value: "8080", encrypted: false });
   store.putLayout(sql, "map", { zoom: 2 });
-  sql.exec("INSERT INTO gateway_routes VALUES ('nas','shop','box','[]',1)");
   for (const [id, owner] of [
     ["on-push", "ana"],
     ["of-connection", "app-connection"],

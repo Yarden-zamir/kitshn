@@ -41,22 +41,21 @@ describe("recipe constructors (K-801, K-804)", () => {
     expect(check(key, "short")).toEqual([]);
   });
 
-  it("compiles LAN ingress on machine apps, implies it with a gateway and keeps hostnames outside the zones", () => {
-    const gateway = { gatewayId: "front", routes: [{ kind: "tcp" as const, port: 9494 }] };
+  it("compiles LAN ingress on machine apps and keeps hostnames outside the zones", () => {
     const apps = compile(
       defineApps({
         web: compose({ ingress: "lan", hostname: "tools.corp.internal" }),
-        docs: site({ output: "dist", runsOn: "office", gateway }),
-        sync: service({ card: "sync", command: ["sync"], gateway }),
+        docs: site({ output: "dist", runsOn: "office", ingress: "lan" }),
+        sync: service({ card: "sync", command: ["sync"], ingress: "lan" }),
         plain: service({ card: "plain", command: ["plain"] }),
       }),
     );
     expect(apps).toMatchObject({
       web: { compose: { ingress: "lan", hostname: "tools.corp.internal" } },
-      docs: { site: { ingress: "lan", runsOn: "office" }, gateway },
-      sync: { service: { ingress: "lan" }, gateway },
+      docs: { site: { ingress: "lan", runsOn: "office" } },
+      sync: { service: { ingress: "lan" } },
     });
-    // A recipe without LAN ingress or a gateway compiles as before.
+    // A recipe without LAN ingress compiles as before.
     expect(apps).toMatchObject({ plain: { service: { command: ["plain"] } } });
     expect((apps as { plain: { service: object } }).plain.service).not.toHaveProperty("ingress");
     expect(validateRecipe(apps)).toEqual([]);
@@ -64,12 +63,11 @@ describe("recipe constructors (K-801, K-804)", () => {
     const issues = (recipe: Recipe) => validateRecipe(compile(recipe)).map((issue) => issue.path);
     // An edge Site, a Worker, a file and a LAN preview have no LAN placement.
     expect(issues(defineApp(site({ output: "dist", ingress: "lan" })))).toEqual(["app.site.runsOn"]);
-    expect(issues(defineApp(site({ output: "dist", gateway })))).toEqual(["app.site.runsOn"]);
     // @ts-expect-error A Worker runs on the Cloudflare edge only.
     const worker = cfApp({ main: "w.ts", compatibilityDate: "2026-11-01", ingress: "lan" });
     expect(issues(defineApp(worker))).toEqual(["app.cf-app.ingress"]);
-    // @ts-expect-error A file card has no ingress or gateway.
-    expect(issues(defineApp(file({ path: "a.pdf", gateway })))).toEqual(["app.gateway"]);
+    // @ts-expect-error A file card has no ingress.
+    expect(issues(defineApp(file({ path: "a.pdf", ingress: "lan" })))).toEqual(["app.file.ingress"]);
     expect(issues(defineApp(compose({ ingress: "lan", previews: true })))).toEqual(["app.previews"]);
   });
 

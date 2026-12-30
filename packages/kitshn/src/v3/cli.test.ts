@@ -552,28 +552,6 @@ export const badMatch = subscribe({ on: "github.pushed", where: { match: { nope:
 });
 
 describe("kitshn apply", () => {
-  it("checks gateway approval before starting a service", async () => {
-    files({
-      "kitshn.recipe.ts":
-        'import { defineApps, service } from "kitshn"; export default defineApps({ sync: service({card:"sync", command:["sync"], gateway:{gatewayId:"front",routes:[{kind:"tcp",port:9494}]}}) });',
-    });
-    const answer = (call: Recorded): Reply =>
-      call.path === "/op/state.read"
-        ? run({
-            places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
-            rooms: [],
-            cards: [{ id: "sync", name: "sync", placeId: "box", capabilities: {} }],
-            myAsks: [],
-            asksToAnswer: [],
-          })
-        : call.path === "/op/routes.configure"
-          ? ask("route-approval")
-          : run({});
-    expect(await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" })).toBe(EXIT.asked);
-    expect(op("routes.configure")?.input).toMatchObject({ cardId: "sync", gatewayId: "front" });
-    expect(op("service.apply")).toBeUndefined();
-  });
-
   it("makes a LAN service card only on a machine with LAN ingress", async () => {
     files({
       "kitshn.recipe.ts":
@@ -895,13 +873,7 @@ describe("kitshn deploy", () => {
       "kitshn.recipe.ts": `import { defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ ${options}, command:["web"], hostname: "tools.corp.internal", env: { TOKEN: secret.string() } }) });`,
     });
     const nothingSent = () => {
-      for (const name of [
-        "stores.env",
-        "secrets.inject",
-        "service.publish",
-        "service.apply",
-        "routes.configure",
-      ])
+      for (const name of ["stores.env", "secrets.inject", "service.publish", "service.apply"])
         expect(op(name), name).toBeUndefined();
     };
 
@@ -995,25 +967,6 @@ describe("kitshn deploy", () => {
         cardId: "placed",
         hostnames: ["tools.corp.internal"],
       });
-    });
-
-    it("asks for LAN ingress with a gateway from the first deploy and lets routes.configure verify it", async () => {
-      const gateway = { gatewayId: "front", routes: [{ kind: "tcp", port: 9494 }] };
-      files({
-        "kitshn.recipe.ts": `import { defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn: "Linux", command:["web"], gateway: ${JSON.stringify(gateway)} }) });`,
-      });
-      expect(
-        await cli(["deploy"], (call) =>
-          call.path === "/op/deploy.ensure_card"
-            ? run({ cardId: "placed" })
-            : call.path === "/op/routes.configure"
-              ? refuse("Choose a non-preview workload and gateway on joined LAN machines.")
-              : run({}),
-        ),
-      ).toBe(EXIT.failed);
-      expect(op("deploy.ensure_card")?.input).toMatchObject({ ingress: "lan" });
-      expect(op("routes.configure")?.input).toEqual({ cardId: "placed", ...gateway });
-      expect(op("service.apply")).toBeUndefined();
     });
 
     it("refuses a LAN Site that release.deploy plans on place-edge before sending files", async () => {
@@ -1292,30 +1245,6 @@ describe("kitshn deploy", () => {
       ),
     ).toBe(EXIT.ok);
     expect(op("service.apply")?.input).toMatchObject({ env: { TOKEN: "fixture" }, secretKeys: ["TOKEN"] });
-  });
-
-  it("checks a LAN gateway before deploying the app and stops on an Ask", async () => {
-    const gateway = {
-      gatewayId: "front",
-      serveOffline: true,
-      routes: [
-        { kind: "http", hostname: "docs.example.test", protocols: ["http", "https"] },
-        { kind: "tcp", port: 9494 },
-      ],
-    };
-    files({
-      "kitshn.recipe.ts": recipe(
-        `{ docs: site({ card:"docs", output:"dist", gateway:${JSON.stringify(gateway)} }) }`,
-      ),
-      "dist/index.html": "hello",
-    });
-    expect(
-      await cli(["deploy"], (call) =>
-        call.path === "/op/routes.configure" ? ask("route-approval") : answer(call),
-      ),
-    ).toBe(EXIT.asked);
-    expect(op("routes.configure")?.input).toEqual({ cardId: "docs", ...gateway });
-    expect(op("release.deploy")).toBeUndefined();
   });
 
   it("deploys only the named folder and saves only its card mapping", async () => {

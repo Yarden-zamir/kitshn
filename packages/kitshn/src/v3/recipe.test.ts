@@ -111,33 +111,6 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ plugin: { config: {} } }))).toEqual(["app.plugin.kind"]);
   });
 
-  it("accepts only scoped LAN route declarations for machine apps", () => {
-    const route = {
-      kind: "http",
-      hostname: "*.example.test",
-      protocols: ["http", "https"],
-      pathPrefix: "/reports",
-      stripPrefix: true,
-    };
-    const gateway = { gatewayId: "front", routes: [route], serveOffline: true };
-    const site = { output: "dist", runsOn: "office" };
-    expect(validateRecipe({ pages: { site, gateway } })).toEqual([]);
-    expect(validateRecipe({ pages: { site, gateway: { ...gateway, routes: [] } } })).toEqual([]);
-    for (const bad of [
-      { site: { output: "dist" }, gateway },
-      { site, gateway, previews: { hostname: "site-pr-{pr}.example.test" } },
-      { file: { path: "file.html" }, gateway },
-      { site, gateway: { ...gateway, cardId: "other" } },
-      ...[
-        { ...route, target: { host: "localhost", port: 80 } },
-        { ...route, pathPrefix: "/../admin" },
-        { ...route, protocols: [] },
-        { kind: "tcp", port: 0 },
-      ].map((item) => ({ site, gateway: { ...gateway, routes: [item] } })),
-    ])
-      expect(validateRecipe({ pages: bad })).not.toEqual([]);
-  });
-
   it("accepts LAN ingress only where a machine serves the card", () => {
     const lan = { ingress: "lan" } as const;
     expect(
@@ -150,10 +123,6 @@ describe("validateRecipe", () => {
     ).toEqual([]);
     expect(ingressOf({ service: { command: ["sync"] } })).toBeNull();
     expect(ingressOf({ service: { command: ["sync"], ...lan } })).toBe("lan");
-    // A stored recipe from before ingress names only its gateway, which still means LAN.
-    expect(ingressOf({ service: { command: ["sync"] }, gateway: { gatewayId: "front", routes: [] } })).toBe(
-      "lan",
-    );
     for (const [app, path] of [
       [{ site: { output: "dist", ...lan } }, "app.site.runsOn"],
       [{ "cf-app": { main: "w.ts", compatibilityDate: "2026-01-01", ...lan } }, "app.cf-app.ingress"],

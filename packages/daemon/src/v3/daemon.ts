@@ -72,7 +72,6 @@ import { ReachTable, serveLinks } from "./link.ts";
 import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
 import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } from "./plugins/compose.ts";
-import { configuredGateway } from "./gateway.ts";
 import { appSocketFolder } from "./apphost.ts";
 import { recoverReleases, setComposeContainment } from "./plugins/compose-release.ts";
 import { sitePlugin } from "./plugins/site.ts";
@@ -584,14 +583,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const runner = options.runner ?? bunRunner;
   const grants = new GrantTable();
   const placeId = identity.machineId as CardId;
-  const gateway = configuredGateway(
-    process.env["KITSHN_GATEWAY_CONFIG"],
-    placeId,
-    data,
-    () => grants.policyTime(),
-    (id) => host.localService(id),
-    log,
-  );
 
   const until = opening(options.openingMs);
   /** Another card of this machine that has the port. The record of a deleted card holds nothing. */
@@ -1177,7 +1168,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
   );
   policy = new MachinePolicy({
-    gateway,
     grants,
     reach,
     access,
@@ -1331,7 +1321,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   endsDaemon("The connection to kitshn", connected, stopping.signal);
   return async () => {
     stopping.abort();
-    gateway?.stop();
     current?.close();
     clearInterval(factsTimer);
     clearInterval(markerTimer);

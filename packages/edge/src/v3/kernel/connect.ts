@@ -216,7 +216,6 @@ import {
   syncCardIssues,
   type StatsRuntime,
 } from "./stats.ts";
-import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
 import type { MachineLive, MachineSays } from "./machine-copies.ts";
 import { endsByItself, type MachineUpdate } from "./waits.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
@@ -2652,7 +2651,6 @@ export class ConnectBridge {
             buildCache: buildCacheOf(placeCard) ?? ("default" as const),
           }
         : {};
-    const bindings = readRoutes(sql, placeId);
     /** The cards with a local port that several people approved, and its end. */
     const approvedPorts = new Map<CardId, number>();
     if (exposures.some(({ approved }) => approved !== undefined)) {
@@ -2702,13 +2700,6 @@ export class ConnectBridge {
               logins: siteLoginApps(graph, projection, table.cardId, at, mode),
             },
           }),
-          ...(table.cardId === placeId && bindings.length
-            ? {
-                gatewayRoutes: projection
-                  ? projection.compileOffline((index) => gatewayRoutes(index, bindings, at, mode))
-                  : gatewayRoutes(graph, bindings, at, mode),
-              }
-            : {}),
           ...(table.capabilities?.some((key) => externalPluginOf(key) !== null) ||
           (mode === "off" && doors.some(({ cardId }) => cardId === table.cardId))
             ? {
@@ -2764,8 +2755,7 @@ export class ConnectBridge {
       revoked: current.revoked ?? [],
     });
     // Retain the first boundary even if it lies beyond this lease. Pending dispatch and
-    // revocation work cannot be acknowledged from RAM after hibernation. Gateway routes
-    // have their own kernel deadlines and require a full application on every renewal.
+    // revocation work cannot be acknowledged from RAM after hibernation.
     let next = projection
       ? projection.nextEnd(now)
       : (permissionChanges(graph, now, Infinity)[0] ?? Infinity);
@@ -2802,7 +2792,6 @@ export class ConnectBridge {
       dispatch.length ||
       current.revoked === null ||
       current.revoked.length ||
-      bindings.length ||
       awaitingEvidence ||
       (requiresObservation && !accessEvidence) ||
       (!requiresObservation && expiresAt < now + LEASE_MS)

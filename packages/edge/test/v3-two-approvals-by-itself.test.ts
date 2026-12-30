@@ -3993,7 +3993,6 @@ describe("what the buttons of a Site keep to", () => {
       entries: { cardId, op: "site.approvals" },
       jobs: { cardId: "app", op: "jobs.list" },
       state: { cardId: "app", op: "state.read" },
-      confirm: { cardId: "app", op: "routes.configure" },
       upload: { cardId: "app", op: "cf-app.assets_upload" },
     })) {
       const asked = await set(f, { ops: { [name]: button } });

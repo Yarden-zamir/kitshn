@@ -1808,8 +1808,6 @@ async function measure(state: DurableObjectState, n: number) {
       () => store.putPluginKv(db, "daemon-exposures", "m0/compose", new TextEncoder().encode("[]").buffer),
       () => db.exec("UPDATE jobs SET progress='{\"sessions\":[]}' WHERE id='live'"),
       () => db.exec("UPDATE cf_objects SET error='offline' WHERE key='app0:app0.example.com'"),
-      () => db.exec("INSERT INTO gateway_routes VALUES('m0','app1','m1','[]',0)"),
-      () => db.exec("DELETE FROM gateway_routes"),
       () => db.exec("INSERT INTO client_connections VALUES('client','app1','owner',0,'pending','{}')"),
       () => store.putMeta(db, "site-hook-client:app0", "hook"),
       () => store.putMeta(db, "machine-path-audiences", "[]"),

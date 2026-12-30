@@ -20,8 +20,7 @@ import {
 import { createHash } from "node:crypto";
 import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
-import { joinedMachine } from "./gateway-routes.ts";
-import { cardTitle, repoNumberOf } from "./graph.ts";
+import { cardTitle, joinedMachine, repoNumberOf } from "./graph.ts";
 
 /** Direct deploys also accept legacy keys starting with a digit or ending in a hyphen. */
 export const DeployAppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/));

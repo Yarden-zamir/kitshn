@@ -93,15 +93,6 @@ const cardCapabilitiesTable = (name: string) =>
 
 /** Each table of section 5 with its definition. `TABLE_FATES` (moves.ts) says what a copy of kitshn takes along. */
 export const TABLES = {
-  // Approval is independent of card state. Copy and Undo can never recreate it.
-  gateway_routes: `CREATE TABLE IF NOT EXISTS gateway_routes (
-        gateway_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-        place_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-        routes TEXT NOT NULL CHECK(json_valid(routes) AND json_type(routes)='array'),
-        serve_offline INTEGER NOT NULL CHECK(serve_offline IN (0,1)),
-        PRIMARY KEY(gateway_id,card_id)
-      ) STRICT`,
   ...OAUTH_TABLES,
   client_connections: `CREATE TABLE IF NOT EXISTS client_connections (
     id TEXT PRIMARY KEY, entry TEXT NOT NULL, initiator TEXT NOT NULL,
@@ -973,7 +964,6 @@ function policyEpoch(): string[] {
   const statements = ["INSERT OR REPLACE INTO meta(key,value) VALUES ('policy_epoch',hex(randomblob(16)))"];
   const filters = {
     cf_objects: "",
-    gateway_routes: "",
     client_connections: "",
     event_subscriptions: "",
     capability_sync: "",
@@ -1178,49 +1168,20 @@ export const ADDITIONS: readonly Addition[] = [
     ],
   },
   ...ACCOUNTS_LEAVE,
-  // Earlier preview databases have route cleanup triggers without review invalidation.
-  // Replace them once, in the same transaction that installs the new guards.
-  {
-    when: "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='gateway_review_delete')",
-    run: ["routes_move", "routes_preview", "routes_DELETE", "routes_UPDATE"].map(
-      (name) => `DROP TRIGGER IF EXISTS ${name}`,
-    ),
-  },
-  `CREATE TRIGGER IF NOT EXISTS gateway_review_delete AFTER DELETE ON cards
-    BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_move AFTER UPDATE OF place_id ON cards
-    WHEN OLD.place_id IS NOT NEW.place_id BEGIN
-      DELETE FROM gateway_routes WHERE card_id=OLD.id;
-      DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_preview AFTER INSERT ON card_links
-    WHEN NEW.relation='preview_of' BEGIN
-      DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id;
-      DELETE FROM meta WHERE key='gateway-review:'||NEW.from_card_id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_DELETE AFTER DELETE ON card_capabilities
-      WHEN OLD.capability IN ('workload','place')
-      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
-      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
-  // A LAN workload of a machine with tunnel ingress keeps its binding when that machine's config changes, also when
-  // another computer takes its place: only an approval that nobody used yet ends then. A gateway that leaves LAN
-  // ingress drops every binding. `routeSource` still checks each delivery.
-  "DROP TRIGGER IF EXISTS routes_UPDATE",
-  "DROP TRIGGER IF EXISTS routes_place_config",
-  `CREATE TRIGGER IF NOT EXISTS routes_workload_config AFTER UPDATE OF config ON card_capabilities
-      WHEN OLD.capability='workload'
-        AND (json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver')
-          OR (json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'))
-      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
-      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_place_ingress AFTER UPDATE OF config ON card_capabilities
-      WHEN OLD.capability='place' AND json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'
-      BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,gateway_id)
-        OR (place_id=OLD.card_id AND NOT EXISTS (SELECT 1 FROM card_capabilities w
-          WHERE w.card_id=gateway_routes.card_id AND w.capability='workload'
-            AND json_extract(w.config,'$.ingress') IS 'lan'));
-      DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
-  `CREATE TRIGGER IF NOT EXISTS routes_place_client AFTER UPDATE OF config ON card_capabilities
-      WHEN OLD.capability='place' AND json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')
-      BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`,
+  // The routes of an own nginx or Caddy (`routes.configure`).
+  ...[
+    "gateway_review_delete",
+    "routes_move",
+    "routes_preview",
+    "routes_DELETE",
+    "routes_UPDATE",
+    "routes_place_config",
+    "routes_workload_config",
+    "routes_place_ingress",
+    "routes_place_client",
+  ].map((name) => `DROP TRIGGER IF EXISTS ${name}`),
+  "DROP TABLE IF EXISTS gateway_routes",
+  "DELETE FROM meta WHERE key GLOB 'gateway-review:*'",
   // `missing-app` says that another computer took over the machine of an app (`markMissing`).
   `CREATE TRIGGER IF NOT EXISTS missing_app_delete AFTER DELETE ON cards
       BEGIN DELETE FROM plugin_kv WHERE plugin_kind='missing-app' AND scope_key=OLD.id; END`,

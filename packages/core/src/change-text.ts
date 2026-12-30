@@ -283,10 +283,6 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
         return keys ? ["Updated ", cardPart(parts[1]!), ` (${keys})`] : ["Updated ", cardPart(parts[1]!)];
       }
       break;
-    case "routes.configure":
-      if (parts.length === 3)
-        return ["Configured routes for ", cardPart(parts[1]!), " on ", cardPart(parts[2]!)];
-      break;
     case "card.set_place":
       if (parts.length === 3) return ["Set place of ", cardPart(parts[1]!), " to ", cardPart(parts[2]!)];
       break;

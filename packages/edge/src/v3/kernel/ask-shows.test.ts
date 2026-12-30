@@ -401,7 +401,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
   "Another line says it: the name of the check, the text of the request, or a line that the Worker adds.": [
     "exec.ssh.user",
     "github.set_check_run.title",
-    "routes.configure.serveOffline",
   ],
   "It counts only together with another input, which brings the line: wait, stdin, a switch between two copies.":
     ["action.run.input", "action.run.timeoutMs", "exec.run.input", "exec.run.timeoutMs"],

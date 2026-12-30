@@ -835,24 +835,6 @@ interface ComposePreviews extends Previews {
   readonly limits?: PreviewLimits;
 }
 
-/** The gateway owner chooses listeners, certificates and upstream addresses. */
-export interface Gateway {
-  readonly gatewayId: string;
-  /** Only anonymous LAN routes can outlive the control connection. Revocation can be delayed until reconnect. */
-  readonly serveOffline?: boolean;
-  /** An empty list removes this Card's routes. */
-  readonly routes: readonly (
-    | {
-        readonly kind: "http";
-        readonly hostname: string;
-        readonly protocols: readonly ("http" | "https")[];
-        readonly pathPrefix?: string;
-        readonly stripPrefix?: boolean;
-        readonly streaming?: boolean;
-      }
-    | { readonly kind: "tcp"; readonly port: number }
-  )[];
-}
 /** A machine app that serves only on the LAN. */
 interface Routed {
   /**
@@ -861,8 +843,6 @@ interface Routed {
    * on the LAN. A LAN app has no previews.
    */
   readonly ingress?: "lan";
-  /** A gateway serves only LAN workloads, so it implies `ingress: "lan"`. */
-  readonly gateway?: Gateway;
 }
 interface AppCommon {
   /** The card id. Leave it out: kitshn then finds or creates the card of this repo and key. */
@@ -1176,7 +1156,6 @@ function compileApps(
       previews,
       backup,
       actions,
-      gateway,
       view,
       ...config
     } = options as Record<string, unknown>;
@@ -1265,12 +1244,6 @@ function compileApps(
     }
     // Also where an app takes none, so that the check says so instead of nobody.
     if (backup !== undefined) out["backup"] ??= backup;
-    if (gateway !== undefined) {
-      out["gateway"] = gateway;
-      // A gateway serves only LAN workloads, so the first deploy already asks for a LAN card.
-      if (field === "compose" || field === "site" || field === "service")
-        (out[field] as Record<string, unknown>)["ingress"] = "lan";
-    }
     if (card !== undefined) out["card"] = card;
     if (branch !== undefined) out["branch"] = branch;
     if (needs !== undefined) {

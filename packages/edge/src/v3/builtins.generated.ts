@@ -142,7 +142,6 @@ export const builtinOperations: ReadonlySet<string> = new Set([
   "room.move",
   "room.rename",
   "room.turn_into_room",
-  "routes.configure",
   "screen.open",
   "screen.open_any",
   "screen.search",

@@ -64,7 +64,6 @@ const askFailed = (item: HistoryAskItem) => FAILED_ASK_STATES.has(item.state) &&
  */
 const CHANGES = {
   "card.move": "map",
-  "routes.configure": "map",
   "card.set_place": "map",
   "card.create": "map",
   "card.delete": "map",

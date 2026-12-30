@@ -162,7 +162,6 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "card.set_tags": ["change the tags of", "changed the tags of"],
   "card.set_capability": SETTINGS,
   "card.remove_capability": SETTINGS,
-  "routes.configure": ["change the addresses of", "changed the addresses of"],
   "actions.configure": SETTINGS,
   "actions.schedules": ["read the schedules of", "read the schedules of"],
   "actions.webhook_token": ["read the webhook key of", "read the webhook key of"],
