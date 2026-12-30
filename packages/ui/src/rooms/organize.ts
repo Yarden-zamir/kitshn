@@ -7,6 +7,8 @@ import {
   type Card,
   type Graph,
   type GraphInput,
+  type OpName,
+  type OpResult,
   type Organization,
   type RoomId,
   type WireId,
@@ -47,6 +49,7 @@ export async function organize(
     gate?: Gate;
     slot?: FlightSlot;
     onCommit?: (roomId: RoomId) => void;
+    onAnswer?: (result: OpResult<OpName> | undefined) => void;
     intent?: string | undefined;
   } = {},
 ): Promise<RoomId | null> {
@@ -66,6 +69,7 @@ export async function organize(
       },
     },
   );
+  options.onAnswer?.(result);
   return result?.ok && "roomId" in result.data ? result.data.roomId : null;
 }
 

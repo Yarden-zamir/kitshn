@@ -1,5 +1,5 @@
-// Makes what a view reads (view-contract.ts of core) from what the page holds. Every view gets the same, so none of them
-// reads the map, its Wires or its Members itself.
+// Makes the Rooms and cards that a view reads (view-contract.ts of core) from what the page holds: in one order, and each
+// in words for a person. `facts` has the same with all fields.
 import {
   PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
@@ -310,10 +310,8 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
   return { rooms, cards: cards.sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
-/** What the search field finds: the same as the search of the Map. */
-export function searchOf(graph: Graph, query: string): ViewState["search"] {
-  const text = query.trim();
-  if (text === "") return null;
+/** What the search field finds. */
+export function searchOf(graph: Graph, text: string): NonNullable<ViewState["found"]> {
   const { cards, rooms } = searchReach(graph, text);
-  return { text, cards: [...cards.keys()], rooms: [...rooms] };
+  return { cards: [...cards.keys()], rooms: [...rooms] };
 }

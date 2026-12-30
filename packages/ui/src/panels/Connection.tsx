@@ -59,7 +59,7 @@ function tileStore() {
         if (!group.size) listeners.delete(id);
       };
     },
-    publish(ids: CardId[], detail: (id: CardId) => Detail | null) {
+    publish(ids: Iterable<CardId>, detail: (id: CardId) => Badge | null | undefined) {
       for (const id of new Set([...values.keys(), ...ids])) {
         const next = detail(id),
           old = values.get(id);
@@ -72,6 +72,22 @@ function tileStore() {
   };
 }
 const Tiles = createContext(tileStore());
+/** The same badges for the tiles of a view, from the state that it got. A tile hears only of its own machine. */
+export function MachineBadges({
+  badges,
+  children,
+}: {
+  readonly badges: ReadonlyMap<CardId, Badge>;
+  readonly children: ReactNode;
+}) {
+  const [tiles] = useState(() => {
+    const store = tileStore();
+    store.publish(badges.keys(), (id) => badges.get(id));
+    return store;
+  });
+  useLayoutEffect(() => tiles.publish(badges.keys(), (id) => badges.get(id)), [tiles, badges]);
+  return <Tiles.Provider value={tiles}>{children}</Tiles.Provider>;
+}
 export function useMachineBadge(id: CardId | null) {
   const tiles = useContext(Tiles);
   return useSyncExternalStore(

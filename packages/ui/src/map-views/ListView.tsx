@@ -3,13 +3,14 @@
 import type {
   CardId,
   RoomId,
+  ViewAsk,
   ViewCard,
   ViewHealth,
   ViewIcon,
   ViewPending,
   ViewProps,
-  ViewRequest,
   ViewRoom,
+  ViewSpot,
 } from "@kitshn/core/client";
 import {
   memo,
@@ -32,6 +33,7 @@ import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { MoveSticker } from "../primitives/MoveSticker.tsx";
 import { useListDrag, type Lift } from "./list-drag.ts";
+import { useAsk } from "./view.ts";
 import "./list.css";
 
 const PLACE = "list";
@@ -137,7 +139,7 @@ function CardIcon({ icon }: { readonly icon: ViewIcon }) {
 }
 
 /** `1 Room, 7 cards found`. */
-function foundWords({ cards, rooms }: NonNullable<ViewProps["state"]["search"]>, top: readonly ViewRoom[]) {
+function foundWords({ cards, rooms }: NonNullable<ViewProps["state"]["found"]>, top: readonly ViewRoom[]) {
   const named = top.filter((room) => rooms.includes(room.id)).length;
   const folders = rooms.length - named;
   const parts = [
@@ -172,7 +174,7 @@ function Waits({
   readonly to: string | null;
   /** Beside the name of a Folder, which needs the room: only the sign, and the words for a screen reader. */
   readonly brief?: boolean | undefined;
-  readonly onOpen: (request: ViewRequest) => void;
+  readonly onOpen: (request: ViewAsk) => void;
 }) {
   const { askId } = pending;
   const sticker =
@@ -218,7 +220,7 @@ function ComingRow({
   readonly icon: ViewIcon;
   readonly name: string;
   readonly pending: ViewPending;
-  readonly onOpen: (request: ViewRequest) => void;
+  readonly onOpen: (request: ViewAsk) => void;
 }) {
   const { askId } = pending;
   const inside = (
@@ -254,7 +256,7 @@ interface RowActs {
   readonly end: () => void;
   readonly click: (card: ViewCard, event: ReactMouseEvent<HTMLElement>) => void;
   readonly menu: (card: ViewCard, event: ReactMouseEvent<HTMLElement>) => void;
-  readonly ask: (request: ViewRequest) => void;
+  readonly ask: (request: ViewAsk) => void;
 }
 
 interface RowProps {
@@ -342,7 +344,7 @@ const Row = memo(function Row(props: RowProps) {
           icon
           className="list-main"
           aria-label={main.kind === "visit" ? `Visit ${card.name}` : `${main.title}, ${card.name}`}
-          onClick={() => acts.ask({ ask: "main", cardId: card.id })}
+          onClick={() => acts.ask({ ask: main.kind === "visit" ? "visit" : "run-action", cardId: card.id })}
         >
           <Icon name={main.kind === "visit" ? "out" : "bolt"} />
         </Button>
@@ -351,8 +353,10 @@ const Row = memo(function Row(props: RowProps) {
   );
 });
 
-export function ListView({ state, ask }: ViewProps) {
-  const { rooms, look, search } = state;
+export function ListView(props: ViewProps) {
+  const { state } = props;
+  const ask = useAsk(props);
+  const { rooms, look, found: search } = state;
   const { covered } = look;
   const root = useRef<HTMLDivElement>(null);
   const [first] = useState(readKept);
@@ -539,6 +543,16 @@ export function ListView({ state, ask }: ViewProps) {
     else void ask({ ask: "open-card", cardId: card.id });
   };
 
+  /** The menu of a card, or of all picked cards when it is one of several. */
+  const menuOf = (cardId: CardId, at: ViewSpot) => {
+    const { selected: all } = state;
+    const several = all.length > 1 && all.includes(cardId);
+    const of = several ? { cardIds: [cardId, ...all.filter((id) => id !== cardId)] } : { cardId };
+    void ask({ ask: "menu", of, at, also: ["main"] });
+  };
+  const roomMenuOf = (roomId: RoomId, at: ViewSpot) =>
+    void ask({ ask: "menu", of: { roomId }, at, also: ["new-card"] });
+
   // --- drag with a mouse: a finger scrolls, and has the menu and Select -------------------------------------
   const ghost = useRef<HTMLDivElement>(null);
   const ghostStack = useRef<HTMLDivElement>(null);
@@ -550,6 +564,12 @@ export function ListView({ state, ask }: ViewProps) {
   );
   const { lift } = drag;
   const lifted = useMemo(() => new Set(lift?.cardIds), [lift?.cardIds]);
+  const member = state.dropMember?.over;
+  /** A drop goes here now: of cards, of a file from outside, or of a Member. */
+  const isOver = (roomId: RoomId) =>
+    lift?.over === roomId ||
+    state.dropRoom === roomId ||
+    (member && "roomId" in member && member.roomId === roomId);
 
   /** A press that became something else, so the click that ends it opens nothing. */
   const spent = useRef(false);
@@ -611,9 +631,9 @@ export function ListView({ state, ask }: ViewProps) {
       event.preventDefault();
       // Android sends it for the press that starts a selection.
       if (press.current !== null || spent.current || picking !== null || !exists(card.id)) return;
-      void ask({ ask: "menu", of: { cardId: card.id }, at: { x: event.clientX, y: event.clientY } });
+      menuOf(card.id, { x: event.clientX, y: event.clientY });
     },
-    ask: (request: ViewRequest) => void ask(request),
+    ask: (request: ViewAsk) => void ask(request),
   } satisfies RowActs;
   const doingRef = useRef(doing);
   useLayoutEffect(() => {
@@ -680,10 +700,11 @@ export function ListView({ state, ask }: ViewProps) {
         const spot = here.getBoundingClientRect();
         const cardId = here.dataset["card"] as CardId | undefined;
         const roomId = here.dataset["head"] as RoomId | undefined;
-        const of = cardId !== undefined ? { cardId } : roomId !== undefined ? { roomId } : null;
-        if (of === null || !exists(cardId ?? roomId ?? "")) return;
+        if (!exists(cardId ?? roomId ?? "")) return;
         event.preventDefault();
-        void ask({ ask: "menu", of, at: { x: spot.left + 12, y: spot.bottom } });
+        const at = { x: spot.left + 12, y: spot.bottom };
+        if (cardId !== undefined) menuOf(cardId, at);
+        else if (roomId !== undefined) roomMenuOf(roomId, at);
         return;
       }
       case " ": {
@@ -734,7 +755,7 @@ export function ListView({ state, ask }: ViewProps) {
   }, [state.openCard, covered.right, covered.bottom]);
 
   // --- drawing ----------------------------------------------------------------------------------------------
-  const find = search?.text ?? null;
+  const find = state.searchText;
   const row = (card: ViewCard) => (
     <Row
       key={card.id}
@@ -760,7 +781,7 @@ export function ListView({ state, ask }: ViewProps) {
     const soon = count("attention");
     const waiting = closed ? [...all, ...foldersIn(room)].filter((each) => each.pending !== null).length : 0;
     const H = isFolder ? "h3" : "h2";
-    const menuAt = (x: number, y: number) => void ask({ ask: "menu", of: { roomId: room.id }, at: { x, y } });
+    const menuAt = (x: number, y: number) => roomMenuOf(room.id, { x, y });
     return (
       <div className={cx("list-head", isFolder && "folder")}>
         <H>
@@ -867,10 +888,7 @@ export function ListView({ state, ask }: ViewProps) {
         {folders.map((folder) => (
           <div
             key={folder.id}
-            className={cx(
-              "list-folder",
-              (lift?.over === folder.id || state.dropRoom === folder.id) && "over",
-            )}
+            className={cx("list-folder", isOver(folder.id) && "over")}
             data-into={exists(folder.id) ? folder.id : undefined}
           >
             {head(folder)}
@@ -996,7 +1014,7 @@ export function ListView({ state, ask }: ViewProps) {
                   "list-section",
                   room.isPrivate && "private",
                   closed && "folded",
-                  (lift?.over === room.id || state.dropRoom === room.id) && "over",
+                  isOver(room.id) && "over",
                 )}
                 style={colorOf(room)}
                 aria-label={`Room ${room.name}`}
@@ -1009,8 +1027,10 @@ export function ListView({ state, ask }: ViewProps) {
           })}
         {search !== null && shown.length === 0 && (
           <div className="list-none" role="status">
-            <strong>{search.text === null ? "Nothing matches." : `Nothing matches “${search.text}”.`}</strong>
-            <Button size="sm" onClick={() => void ask({ ask: "clear-search" })}>
+            <strong>
+              {state.searchText === null ? "Nothing matches." : `Nothing matches “${state.searchText}”.`}
+            </strong>
+            <Button size="sm" onClick={() => void ask({ ask: "search", text: "" })}>
               Clear the search
             </Button>
           </div>
@@ -1043,8 +1063,7 @@ export function ListView({ state, ask }: ViewProps) {
             disabled={picking.size === 0}
             onClick={(event) => {
               const at = event.currentTarget.getBoundingClientRect();
-              if (only !== undefined)
-                void ask({ ask: "menu", of: { cardId: only }, at: { x: at.left, y: at.top } });
+              if (only !== undefined) menuOf(only, { x: at.left, y: at.top });
               else {
                 setGrouped(placesOf(picking));
                 void ask({ ask: "select", cardIds: [...picking] });

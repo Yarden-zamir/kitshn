@@ -9,6 +9,7 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
+  type ViewMove,
 } from "@kitshn/core/client";
 import { useState, type CSSProperties } from "react";
 import { ApprovalCard } from "../ask/ApprovalCard.tsx";
@@ -37,7 +38,7 @@ import {
 } from "./pending-moves.ts";
 
 /** One pending move on the world plane: where it starts, where its ghost sits, and the connector between them. */
-export interface MovePlace<M extends MovePath = PendingMove> {
+export interface MovePlace<M extends MovePath = ViewMove> {
   readonly move: M;
   readonly origin: Box;
   readonly ghost: Box;
@@ -176,7 +177,7 @@ export function placeMoves<M extends MovePath>(
 const at = (box: Box): CSSProperties => ({ left: box.x, top: box.y, width: box.width, height: box.height });
 
 /** `claude-laptop asks you` or `Waits for dana`. */
-const whoLine = (move: PendingMove) =>
+const whoLine = (move: ViewMove) =>
   move.mine ? `Waits for ${move.ask.approver}` : `${move.ask.caller.name} asks ${move.ask.approver}`;
 
 /** The arrowheads: one per direction, because a marker cannot take the color of the line that uses it everywhere. */

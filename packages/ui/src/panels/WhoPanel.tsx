@@ -38,7 +38,7 @@ export interface WhoPanelProps {
   readonly onFocusMember: (memberId: MemberId | null) => void;
   /**
    * A press on a Member row or on the name in the Inspector, which the map turns into a drag-to-wire past its slop
-   * (`RoomsMapHandle.startMemberDrag`). While it drags, who-panel.css lets a Split view panel fade and pass the drop.
+   * (map-views/member-drag.tsx). While it drags, who-panel.css lets a Split view panel fade and pass the drop.
    */
   readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
   readonly onOpenNewMember: (launch: NewMemberLaunch) => void;

@@ -112,7 +112,8 @@ import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.
 import type { NewShare } from "../rooms/WireEditor.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
-import { isPhoneDevice } from "../map-views/frame.tsx";
+import { isPhoneDevice, type Arranged, type DragMember } from "../map-views/frame.tsx";
+import { useViewPage } from "../map-views/page.ts";
 import { RoomsView } from "../map-views/RoomsView.tsx";
 import type { ViewEntry } from "@kitshn/core/client";
 import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
@@ -125,7 +126,6 @@ import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
 import { gateOptionsOf, asksToPublish, cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
-import type { Arranged, RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropPaused } from "../rooms/drop/deploy.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -446,8 +446,6 @@ export function App({
     memberId: null,
     nonce: 0,
   });
-  /** The Member that the map highlights, mirrored from the map for the Who panel lens. */
-  const [mapWho, setMapWho] = useState<MemberId | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [actionSelection, setActionSelection] = useState<ActionSelection | null>(null);
   const [panel, setPanel] = useState<PanelName | null>(left.panel);
@@ -472,31 +470,16 @@ export function App({
   const [lensHost, setLensHost] = useState<HTMLSpanElement | null>(null);
   /** Jobs and uploads by id, the last changed last. */
   const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
-  const map = useRef<RoomsMapHandle>(null);
-  /** What waits for the Map, while another view shows: a lens, a highlight or Fit asks for the Map. */
-  const forMap = useRef<((map: RoomsMapHandle) => void) | null>(null);
-  const mapRef = useCallback((handle: RoomsMapHandle | null) => {
-    map.current = handle;
-    const run = forMap.current;
-    if (handle === null || run === null) return;
-    forMap.current = null;
-    run(handle);
-  }, []);
-  /** Does `run` on the Map, and shows the Map first when another view is open. */
-  const onMap = useCallback((run: (map: RoomsMapHandle) => void) => {
-    if (map.current) return run(map.current);
-    forMap.current = run;
-    writeUiPrefs({ roomsView: "map" });
-  }, []);
-  /** The Room that the page wants in view, for every view but the Map, which glides there itself. */
+  /** The Room that the page wants in view. */
   const [shownRoom, setShownRoom] = useState<{ readonly roomId: RoomId | null; readonly turn: number }>({
     roomId: null,
     turn: 0,
   });
-  const focusRoom = useCallback((roomId: RoomId) => {
-    if (map.current) map.current.focusRoom(roomId);
-    else setShownRoom(({ turn }) => ({ roomId, turn: turn + 1 }));
-  }, []);
+  const focusRoom = useCallback(
+    (roomId: RoomId) => setShownRoom(({ turn }) => ({ roomId, turn: turn + 1 })),
+    [],
+  );
+  const dragMember = useRef<DragMember>(null);
   const now = useNow(CLOCK_MS);
   /** The view that covers the map, from the address hash (`#activity/riffle`), so a link or a reload lands on it. */
   const [route, setRoute] = useState<ViewRoute>(() => routeOfHash(window.location.hash));
@@ -705,7 +688,7 @@ export function App({
     setSelection(NO_CARDS);
     setHistoryInit(null);
     setSettingsAt(null);
-    if (name === "who") setWhoInit((before) => ({ memberId: mapWho, nonce: before.nonce + 1 }));
+    if (name === "who") setWhoInit((before) => ({ memberId: page.who, nonce: before.nonce + 1 }));
     setPanel(name);
   };
   /** Opens the History on one card, Room or Member. */
@@ -767,11 +750,6 @@ export function App({
     },
     [toMap],
   );
-  /** Where a Member reaches: on the Map as its highlight, in another view as the Who panel. */
-  const showMember = useCallback(
-    (memberId: MemberId) => (map.current ? map.current.highlight(memberId) : inspectMember(memberId)),
-    [inspectMember],
-  );
   /** `+ Someone new…` of a Wire editor: the wizard takes over what somebody chose there. */
   const newMemberFor = useCallback((initialShare: NewShare) => setWizard({ initialShare }), []);
   const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
@@ -831,7 +809,6 @@ export function App({
   }, [snapshot, now]);
   const inputGraph = snapshot?.graph;
   const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
-  /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
   const homeTab = useRef<HTMLButtonElement>(null);
   const { roomsView: chosenView, knowsViews } = useUiPrefs();
   const chooseView = (id: string) => {
@@ -840,6 +817,10 @@ export function App({
   };
   const roomsView =
     ROOM_VIEWS.find(({ id }) => id === chosenView) ?? (isPhoneDevice() ? ROOM_VIEWS[1] : ROOM_VIEWS[0]);
+  const page = useViewPage(roomsView, graph instanceof GraphError ? null : graph, store.setNotice);
+  /** Where a Member reaches: as the lens of the open view, or in the Who panel when the view knows no lens. */
+  const showMember = page.knows("lens") ? page.highlight : inspectMember;
+  /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
   const selectView = (view: ViewId) => {
     if (view === "inbox") {
       if (inboxOpen) toMap();
@@ -1282,7 +1263,7 @@ export function App({
       group: "Action",
       label: "Fit map",
       icon: <Icon name="fit" />,
-      run: () => onMap((shown) => shown.fit()),
+      run: () => page.run("fit"),
     },
     {
       id: "arrange",
@@ -1290,7 +1271,7 @@ export function App({
       label: "Arrange Rooms",
       icon: <Icon name="fit" />,
       keywords: "tidy layout order columns",
-      run: () => onMap((shown) => shown.arrange()),
+      run: () => page.run("arrange"),
     },
     ...BASE_LENS_IDS.map((id, index): PaletteEntry => ({
       id: `lens:${id}`,
@@ -1299,7 +1280,9 @@ export function App({
       icon: <Icon name="eye" />,
       hint: String(index + 1),
       keywords: "lens view overlay links access placement",
-      run: () => onMap((shown) => shown.setLens(baseLens(id))),
+      run: () => {
+        if (page.can("lens")) page.setLens(baseLens(id));
+      },
     })),
     {
       id: "theme",
@@ -1466,7 +1449,7 @@ export function App({
               aria-label="Who"
               pressed={panel === "who"}
               disabled={ready === null}
-              onClick={() => (panel === "who" ? closePanel() : inspectMember(mapWho))}
+              onClick={() => (panel === "who" ? closePanel() : inspectMember(page.who))}
             >
               <Icon name="people" /> <span className="top-label">Who</span>
             </Button>
@@ -1618,14 +1601,13 @@ export function App({
                 id={roomsView.id}
                 linkedId={linkedId}
                 shown={shownRoom}
-                map={{
-                  layout,
-                  onLayout: setLayout,
-                  onArranged: setLastArrange,
-                  onHighlightChange: setMapWho,
-                  ref: mapRef,
-                  lensHost,
-                }}
+                onFocusRoom={focusRoom}
+                layout={layout}
+                onLayout={setLayout}
+                onArranged={setLastArrange}
+                page={page}
+                lensHost={lensHost}
+                dragMember={dragMember}
                 graph={ready}
                 snapshot={snapshot}
                 search={deferredSearch}
@@ -1657,7 +1639,7 @@ export function App({
                 checkMany={source.stores.checkMany}
                 issues={issues}
                 onNewCard={startCard}
-                onClearSearch={() => setSearch("")}
+                onSearch={setSearch}
                 onOpenHistory={openHistory}
                 onInspectMember={inspectMember}
                 onNewMember={newMemberFor}
@@ -1729,13 +1711,11 @@ export function App({
                 asks={whoAsks}
                 initialMemberId={whoInit.memberId}
                 initialNonce={whoInit.nonce}
-                focused={mapWho}
-                onFocusMember={(memberId) =>
-                  memberId === null
-                    ? map.current?.highlight(null)
-                    : onMap((shown) => shown.highlight(memberId))
-                }
-                onDragMember={(memberId, event) => map.current?.startMemberDrag(memberId, event)}
+                focused={page.who}
+                onFocusMember={(memberId) => {
+                  if (page.can("lens")) page.highlight(memberId);
+                }}
+                onDragMember={(memberId, event) => dragMember.current?.(memberId, event)}
                 onOpenNewMember={setWizard}
                 onEditMember={setMemberEdit}
                 onOpenInbox={openInbox}

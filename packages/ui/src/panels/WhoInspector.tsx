@@ -135,7 +135,7 @@ export interface WhoInspectorProps {
   readonly onOpenInbox: () => void;
   readonly onJumpRoom: (roomId: RoomId) => void;
   readonly nav: EntityNav;
-  /** A press on the name and icon: a drag of them wires the Member onto the map (`RoomsMapHandle.startMemberDrag`). */
+  /** A press on the name and icon: a drag of them wires the Member onto the map (map-views/member-drag.tsx). */
   readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
 }
 

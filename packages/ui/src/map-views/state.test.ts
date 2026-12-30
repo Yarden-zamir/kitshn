@@ -32,7 +32,7 @@ describe("searchOf", () => {
     const { graph } = await demoRoomsSource({ latencyMs: 0, live: false }).load();
     const attic = { id: "attic-room" as RoomId, name: "Attic things", parentRoomId: null };
     const found = searchOf(buildGraph({ ...graph, rooms: [...graph.rooms, attic] }), " attic THINGS ");
-    expect(found).toEqual({ text: "attic THINGS", cards: [], rooms: ["attic-room"] });
+    expect(found).toEqual({ cards: [], rooms: ["attic-room"] });
   });
 });
 

@@ -8,19 +8,21 @@ import {
   targetKey,
   type Card,
   type CardId,
-  type Level,
   type MemberId,
   type Room,
   type RoomId,
   type Target,
-  isMachineCard,
+  type ViewAsk,
+  type ViewMenuEntry,
+  type ViewMove,
   type ViewProps,
+  type ViewState,
+  isMachineCard,
 } from "@kitshn/core/client";
 import {
   useCallback,
   useEffect,
   useEffectEvent,
-  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -29,21 +31,15 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type Ref,
 } from "react";
-import { createPortal } from "react-dom";
 import { useLater } from "../lib/hooks.ts";
-import { readUiPrefs, useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, retiltIcons, scheduleRetilt } from "../primitives/Icons.tsx";
-import { Menu, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
+import type { MenuAnchor } from "../primitives/Menu.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
-import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
-import { newWireCall } from "./apply.ts";
-import { appKindOf } from "./app-ops.ts";
-import { useEnvAnswers, useEnvRound } from "./use-env-checks.ts";
+import { tierCounts } from "./AccessMatrix.tsx";
 import {
   BASE_LENS_IDS,
   baseLens,
@@ -52,27 +48,20 @@ import {
   endCard,
   escapeLens,
   lensFilterSet,
-  liveLens,
   needsEnvChecks,
   prepareLens,
-  readLens,
-  writeLens,
-  type BaseLens,
   type EdgeEnd,
   type TileLens,
 } from "./lenses.ts";
-import { LensMenu } from "./LensMenu.tsx";
 import { LensOverlay, useFocusLens, useHoverEnd } from "./LensOverlay.tsx";
 import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid, type WorldRect } from "./batch.ts";
 import {
   commitGroupSlots,
   isRoomDrop,
-  cardDrop,
   commitSlots,
   parseDrop,
   planGroupSlots,
-  rebaseSlot,
   resolveCardDrop,
   resolveSlotDrop,
   roomDrop,
@@ -81,13 +70,11 @@ import {
   type Lifted,
   type SlotIntent,
 } from "./drop.ts";
-import {
-  usePhone,
-  useViewFrame,
-  type FrameFacts,
-  type MapMenuExtras,
-  type MapOnlyInput,
-} from "../map-views/frame.tsx";
+import { dropAt, roomAt } from "./drop-at.ts";
+import { Given, gateOptionsIn } from "../map-views/given.tsx";
+import { usePagesStore } from "../map-views/pages.ts";
+import { tilesPatch } from "../map-views/tiles.ts";
+import { useAsk, useTurn } from "../map-views/view.ts";
 import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { lodStep, lodText, lodWords, phoneOverviewBelow, resolveLiveZoom } from "./lod.ts";
@@ -104,7 +91,7 @@ import {
 import { RoomChip } from "./EntityText.tsx";
 import { ImpactBar, type ImpactPreview } from "./Impact.tsx";
 import { MoveHeadline, cardsSubject, memberIcon } from "./MatrixDiff.tsx";
-import { gateOptionsOf, folderMoveDiff, kernelGate, moveDiff, moveGate } from "./impact.ts";
+import { folderMoveDiff, kernelGate, moveDiff, moveGate } from "./impact.ts";
 import {
   CELL_H,
   CELL_W,
@@ -157,7 +144,6 @@ import {
   reachedRooms,
   roomInHighlight,
   savedSpan,
-  sumWires,
   type GhostNeed,
   type GridItem,
   type Highlight,
@@ -166,19 +152,10 @@ import {
 import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from "./display.ts";
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { cardFace, cardTitle } from "./face.ts";
-import { movesOf, organize, organizeGate } from "./organize.ts";
-import { undoable } from "./store.ts";
-import {
-  accessPending,
-  markText,
-  markWords,
-  pendingMarks,
-  type PendingAction,
-  type PendingMark,
-} from "./pending-actions.ts";
+import { markText, markWords, pendingMarks, type PendingMark } from "./pending-actions.ts";
 import { PendingActionLayer, flowLinks, pendingActionPlan } from "./PendingActions.tsx";
 import { FlightMoveLayer, PendingMoveLayer, placeMoves } from "./PendingMoves.tsx";
-import { flightMoves, ghostCounts, type FlightMove, type PendingMove } from "./pending-moves.ts";
+import { flightMoves, ghostCounts, type FlightMove } from "./pending-moves.ts";
 import { alertsOf, healthOf } from "./health.ts";
 
 type Point = { readonly x: number; readonly y: number };
@@ -243,18 +220,6 @@ type DragKind =
       readonly intent: SlotIntent | null;
     }
   | {
-      readonly kind: "who";
-      readonly who: MemberId;
-      readonly over: string | null;
-      /** The pressed row or handle rect: staying inside it acts as a cancel zone so sloppy clicks never wire. */
-      readonly originRect: {
-        readonly left: number;
-        readonly right: number;
-        readonly top: number;
-        readonly bottom: number;
-      } | null;
-    }
-  | {
       readonly kind: "room";
       readonly roomId: RoomId;
       readonly origin: Point;
@@ -298,7 +263,6 @@ const TOUCH_SLOP = 8;
 /** The length of the one-shot `landed`, `bloomed` and `born` keyframes in rooms.css. */
 const LAND_MS = 340;
 const BLOOM_MS = 440;
-const MATRIX_W = 460;
 /** The widest drag ghost card, in screen pixels. */
 const GHOST_MAX_W = 220;
 /** The cards of a selection drag that show behind the lead card. The `.behind-<n>` offsets in rooms.css match. */
@@ -345,7 +309,7 @@ const MODES = [
 type Mode = (typeof MODES)[number]["value"];
 const NO_CARDS: ReadonlySet<CardId> = new Set();
 const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
-const NO_MOVES: readonly PendingMove[] = [];
+const NO_MOVES: readonly ViewMove[] = [];
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
@@ -358,25 +322,6 @@ const toggled = <T,>(set: ReadonlySet<T>, id: T): ReadonlySet<T> => {
 const takesSpace = (target: EventTarget | null) =>
   target instanceof Element &&
   target.closest("input, textarea, button, a, [contenteditable='true']") !== null;
-
-/** The topmost `data-drop` (or card) under the pointer that `accept` takes. */
-function dropAt(point: Point, accept: (value: string) => boolean): string | null {
-  for (const element of document.elementsFromPoint(point.x, point.y)) {
-    if (!(element instanceof HTMLElement)) continue;
-    const value =
-      element.dataset.drop ?? (element.dataset.card ? cardDrop(element.dataset.card as CardId) : undefined);
-    if (value !== undefined && accept(value)) return value;
-  }
-  return null;
-}
-
-/** The room or Folder window under the pointer. */
-function roomAt(point: Point): RoomId | null {
-  const value = dropAt(point, isRoomDrop);
-  if (value === null) return null;
-  const spot = parseDrop(value);
-  return spot.kind === "room" ? spot.roomId : null;
-}
 
 /** The rows that a room needs to show its tiles at the cells that a preview pushes them to, and every slot. */
 function previewRows(
@@ -490,175 +435,147 @@ const freezeRooms = (layout: Layout, boxes: readonly RoomBox[]): Layout => ({
   rooms: Object.fromEntries(boxes.map((box) => [box.room.id, { x: box.x, y: box.y, cols: box.cols }])),
 });
 
-export interface Arranged {
-  readonly before: Layout;
-  readonly rooms: Layout["rooms"];
-}
-
-export interface RoomsMapProps extends FrameFacts {
-  readonly layout: Layout;
-  readonly onLayout: (update: (current: Layout) => Layout) => void;
-  /** Focusing the Room from a card link must not launch app frames as the map zooms in. */
-  readonly passiveLink?: boolean;
-  /** Arrange moved every Room: the layout before it, for its Undo, and the new places. */
-  readonly onArranged?: (arranged: Arranged) => void;
-  /** Hears each change of the highlighted Member, so the Who panel shows its lens. */
-  readonly onHighlightChange?: (who: MemberId | null) => void;
-  readonly ref?: Ref<RoomsMapHandle>;
-  /** The topbar slot of the lens menu (its Eye button); the map renders the menu there through a portal. */
-  readonly lensHost?: HTMLElement | null;
-}
-
-type Given<T, K extends keyof T> = {
-  readonly [Key in K]: T[Key] | undefined extends T[Key] ? T[Key] | undefined : T[Key];
-};
-
-/** The Map as a view: the contract, and what only the Map of kitshn gets besides it. */
-type MapViewProps = ViewProps & {
-  readonly mapOnly: MapOnlyInput;
-} & Given<
-    RoomsMapProps,
-    | "graph"
-    | "snapshot"
-    | "layout"
-    | "onLayout"
-    | "passiveLink"
-    | "now"
-    | "store"
-    | "actions"
-    | "activity"
-    | "onArranged"
-    | "checkMany"
-    | "onNewRoom"
-    | "onHighlightChange"
-    | "onInspectMember"
-    | "onNewMember"
-    | "ref"
-    | "lensHost"
-  >;
-
-const NO_ACTIONS: readonly PendingAction[] = [];
-
-/** What the command palette asks of the map. */
-export interface RoomsMapHandle {
-  readonly fit: () => void;
-  /** Lays every Room out again for this screen. */
-  readonly arrange: () => void;
-  /** Shows a Room; a Folder opens in its parent. */
-  readonly focusRoom: (roomId: RoomId) => void;
-  /** Highlights where a Member reaches. null clears it. */
-  readonly highlight: (memberId: MemberId | null) => void;
-  /** Switches the canvas lens (lenses.ts), as the lens menu of the topbar does. */
-  readonly setLens: (lens: BaseLens) => void;
-  /**
-   * A pointer press on a Member outside the map (a row of the Who panel). Past the drag slop it becomes a drag that
-   * wires the Member onto the Room, card or Access Matrix tier under the release. A release before the slop does
-   * nothing here, so the click of the row still selects it.
-   */
-  readonly startMemberDrag: (memberId: MemberId, event: ReactPointerEvent<HTMLElement>) => void;
-}
-
-/**
- * The lens of this tab, and the lens that a Who pick left: clearing the Member goes back to it, so a pick in the Who
- * panel from another lens is a round trip.
- */
-interface LensSlot {
-  readonly lens: BaseLens;
-  readonly beforeWho: BaseLens | null;
-}
-
 /** Keys of the lens shortcuts are ignored while one of these has the focus. */
 const KEEPS_KEYS = "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']";
 
-export function RoomsMap(props: RoomsMapProps) {
-  const { layout, onLayout, passiveLink, onArranged, onHighlightChange, ref, lensHost, ...facts } = props;
-  // The Access Matrix that was open before a reload. A card link opens its Room with nothing over it.
-  const [initialShare] = useState(() => (passiveLink ? null : readMapPlace().matrix));
-  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { initialShare });
+/** The Map as a view: the state and `ask`, and nothing else. */
+export function RoomsMap(props: ViewProps) {
+  const { facts, settings } = props.state;
   return (
-    <>
-      <MapView
-        state={state}
-        ask={ask}
-        mapOnly={mapOnly}
-        graph={facts.graph}
-        snapshot={facts.snapshot}
-        layout={layout}
-        onLayout={onLayout}
-        passiveLink={passiveLink}
-        now={facts.now}
-        store={facts.store}
-        actions={facts.actions}
-        activity={facts.activity}
-        onArranged={onArranged}
-        checkMany={facts.checkMany}
-        onNewRoom={facts.onNewRoom}
-        onHighlightChange={onHighlightChange}
-        onInspectMember={facts.onInspectMember}
-        onNewMember={facts.onNewMember}
-        ref={ref}
-        lensHost={lensHost}
-      />
-      {overlays}
-    </>
+    <Given facts={facts} settings={settings}>
+      <MapView {...props} />
+    </Given>
   );
 }
 
-function MapView(props: MapViewProps) {
-  const {
-    state,
-    ask,
-    mapOnly,
-    graph,
-    snapshot,
-    layout,
-    onLayout,
-    now,
-    store,
-    actions: actionsGiven,
-    activity,
-    onArranged,
-    checkMany,
-    onNewRoom,
-    onHighlightChange,
-    onInspectMember,
-    onNewMember,
-    ref,
-    lensHost,
-  } = props;
-  const {
-    pending: everyPending,
-    showMove,
-    moveAll,
-    renaming,
-    setRenaming,
-    startRename,
-    commitRename,
-  } = mapOnly;
-  const { listen, cardItems, roomItems, folderItems, openMenu: setMapMenu } = mapOnly;
-  const { dropRoom } = state;
-  const { target: matrix, turn: shareTurn } = mapOnly.share;
-  const setMatrix = mapOnly.setShare;
-  const selection: ReadonlySet<CardId> = useMemo(() => new Set(state.selected), [state.selected]);
-  /** Memoized tiles call these, so they stay the same while the frame renders anew. */
-  const frame = useRef({ ask, openCardMenu: mapOnly.openCardMenu });
-  useLayoutEffect(() => {
-    frame.current = { ask, openCardMenu: mapOnly.openCardMenu };
-  });
-  const onOpenCard = useCallback(
-    (cardId: CardId) => void frame.current.ask({ ask: "open-card", cardId }),
-    [],
+/** What this view does when the page asks for it. */
+const KNOWS = ["fit", "arrange", "lens"] as const;
+
+/** The `...` of a Room and of the card that a finger selected. kitshn draws the menu. */
+function MenuButton({
+  label,
+  onOpen,
+}: {
+  readonly label: string;
+  readonly onOpen: (at: MenuAnchor) => Promise<unknown>;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Button
+      size="sm"
+      icon
+      aria-label={label}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={({ currentTarget }) => {
+        const box = currentTarget.getBoundingClientRect();
+        setOpen(true);
+        void onOpen({ x: box.left, y: box.bottom + 4 }).then(() => setOpen(false));
+      }}
+    >
+      ⋯
+    </Button>
   );
-  const onSelect = (cards: ReadonlySet<CardId>) => void ask({ ask: "select", cardIds: [...cards] });
+}
+
+/** The name of a Room in its title, while somebody changes it. */
+function RoomNameField({
+  name,
+  onRename,
+  onCancel,
+}: {
+  readonly name: string;
+  readonly onRename: (name: string) => void;
+  readonly onCancel: () => void;
+}) {
+  const [value, setValue] = useState(name);
+  const done = useRef(false);
+  /** Enter also takes the focus away, and one of them is enough. */
+  const end = (then: () => void) => {
+    if (done.current) return;
+    done.current = true;
+    then();
+  };
+  return (
+    <input
+      className="field room-rename"
+      aria-label={`Rename ${name}`}
+      value={value}
+      maxLength={80}
+      autoFocus
+      onFocus={(event) => event.currentTarget.select()}
+      onChange={(event) => setValue(event.target.value)}
+      onBlur={() => end(() => onRename(value))}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") end(() => onRename(value));
+        if (event.key === "Escape") end(onCancel);
+      }}
+    />
+  );
+}
+
+/** A slot without its key. */
+const rectOnly = ({ col, row, w, h }: GridRect) => ({ col, row, w, h });
+
+function MapView(props: ViewProps) {
+  const { state } = props;
+  const ask = useAsk(props);
+  const tell = useCallback((request: ViewAsk) => void ask(request), [ask]);
+  const { facts, tiles: layout, dropRoom, lens, settings: uiPrefs, naming } = state;
+  const { graph, now, activity, moves: everyPending, changes: actions, viewer } = facts;
+  const { needs: recipeNeeds, health: cardHealth, placements, env: checks } = facts;
+  useEffect(() => tell({ ask: "knows", things: KNOWS }), [tell]);
+  const siteMeta = usePagesStore(facts.pages, tell);
+  /** What the sharing panel shows, which the Map places beside its Room. */
+  const matrix: Target | null = useMemo(
+    () =>
+      state.share === null
+        ? null
+        : "cardId" in state.share.of
+          ? cardTarget(state.share.of.cardId)
+          : roomTarget(state.share.of.roomId),
+    [state.share],
+  );
+  const setMatrix = (target: Target | null) =>
+    tell({
+      ask: "share",
+      of:
+        target === null
+          ? null
+          : target.targetKind === "card"
+            ? { cardId: target.targetId }
+            : { roomId: target.targetId },
+    });
+  /** The places of now, with what this view asked for since the last render: one press can place tiles twice. */
+  const placedRef = useRef(layout);
+  useLayoutEffect(() => {
+    placedRef.current = layout;
+  }, [layout]);
+  const onLayout = (update: (current: Layout) => Layout, all = false) => {
+    const before = placedRef.current;
+    const after = update(before);
+    const tiles = tilesPatch(before, after);
+    if (tiles === null) return;
+    placedRef.current = after;
+    void ask({ ask: "place-tiles", tiles, ...(all && { all }) }).then((answer) => {
+      if (answer !== "done" && placedRef.current === after) placedRef.current = before;
+    });
+  };
+  const selection: ReadonlySet<CardId> = useMemo(() => new Set(state.selected), [state.selected]);
+  const onOpenCard = useCallback((cardId: CardId) => tell({ ask: "open-card", cardId }), [tell]);
+  const onSelect = (cards: ReadonlySet<CardId>) => tell({ ask: "select", cardIds: [...cards] });
+  const showMove = useCallback(
+    (askId: ViewMove["ask"]["id"]) => tell({ ask: "open-request", askId }),
+    [tell],
+  );
   const viewport = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLSpanElement>(null);
-  const reviewDrop = useRef<((target: Target, call: ReturnType<typeof newWireCall>) => void) | null>(null);
-  const matrixElRef = useRef<HTMLDivElement>(null);
+  const shareRef = useRef<ViewState["share"]>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
   const ghostStackRef = useRef<HTMLDivElement>(null);
   const roomPillRef = useRef<HTMLDivElement>(null);
-  const whoGhostRef = useRef<HTMLDivElement>(null);
   const marqueeRef = useRef<HTMLDivElement>(null);
   const roomElsRef = useRef(new Map<RoomId, HTMLElement>());
   /** Camera state lives in a ref so pan, wheel, pinch and coast update the world transform with zero React renders. */
@@ -709,7 +626,7 @@ function MapView(props: MapViewProps) {
   const fitted = useRef(false);
   /** Where the viewer left the map. A card link opens its Room instead, with nothing over it. */
   const [left] = useState(readMapPlace);
-  const [openFolder, setOpenFolder] = useState<RoomId | null>(props.passiveLink ? null : left.folder);
+  const [openFolder, setOpenFolder] = useState<RoomId | null>(state.linked ? null : left.folder);
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** When the last touch hold lifted a tile (`performance.now()`), so Android's `contextmenu` of that press opens nothing. */
   const longPressAt = useRef(Number.NEGATIVE_INFINITY);
@@ -723,28 +640,10 @@ function MapView(props: MapViewProps) {
    * button, `pointercancel`). Set on the first move of such a drag; a drop that ends it clears it.
    */
   const undoDragLayout = useRef<(() => void) | null>(null);
-  const [lensSlot, setLensSlot] = useState<LensSlot>(() => ({ lens: readLens(), beforeWho: null }));
-  const lens = useMemo(() => liveLens(lensSlot.lens, graph), [lensSlot.lens, graph]);
-  useEffect(() => writeLens(lensSlot.lens), [lensSlot.lens]);
-  const setLens = useCallback((next: BaseLens) => setLensSlot({ lens: next, beforeWho: null }), []);
+  const setLens = (next: ViewState["lens"]) => tell({ ask: "lens", lens: next });
   /** The Member of the Access lens is the Who highlight: the Who panel, its pill and the lens menu set one state. */
   const who = lens.id === "access" ? lens.memberId : null;
-  const setWho = useCallback(
-    (next: MemberId | null | ((current: MemberId | null) => MemberId | null)) =>
-      setLensSlot((slot) => {
-        const current = slot.lens.id === "access" ? slot.lens.memberId : null;
-        const value = typeof next === "function" ? next(current) : next;
-        if (value !== null)
-          return {
-            lens: { id: "access", memberId: value },
-            beforeWho: slot.lens.id === "access" ? slot.beforeWho : slot.lens,
-          };
-        if (slot.lens.id !== "access") return slot;
-        return { lens: slot.beforeWho ?? { id: "access", memberId: null }, beforeWho: null };
-      }),
-    [],
-  );
-  useEffect(() => onHighlightChange?.(who), [who]);
+  const setWho = (memberId: MemberId | null) => tell({ ask: "highlight", memberId });
   const nameClick = useNameClick();
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
@@ -760,8 +659,7 @@ function MapView(props: MapViewProps) {
   const [jump, setJump] = useState(0);
   const jumpBoxRef = useRef<RoomBox | undefined>(undefined);
   /** Select: a left drag on empty canvas draws a marquee. Hand: it pans, for a mouse with one button. */
-  const [mode, setMode] = useState<Mode>(() => readUiPrefs().defaultPanMode);
-  const uiPrefs = useUiPrefs();
+  const [mode, setMode] = useState<Mode>(uiPrefs.defaultPanMode);
   const snapRoomsRef = useRef(uiPrefs.snapRoomsToGrid);
   const liveAboveRef = useRef(uiPrefs.livePreviewsAbove);
   const overviewBelowRef = useRef(0);
@@ -778,7 +676,7 @@ function MapView(props: MapViewProps) {
   const coastFrame = useRef<number | null>(null);
   /** The pan speed of the last moves, in px per ms, and when the last move came. */
   const velocity = useRef({ x: 0, y: 0, at: 0 });
-  const phone = usePhone();
+  const phone = state.look.narrow;
   /** Where a press outside the open Folder window started: a click there (no drag) closes the window. */
   const outsidePress = useRef<Point | null>(null);
 
@@ -801,7 +699,6 @@ function MapView(props: MapViewProps) {
   const { pendingOnMap, envAlerts } = uiPrefs;
   const overlays = useMemo(() => ({ pendingMoves: pendingOnMap, envAlerts }), [pendingOnMap, envAlerts]);
   const moves = pendingOnMap ? everyPending : NO_MOVES;
-  const actions = actionsGiven ?? NO_ACTIONS;
   // The changes under way show even with the pending moves hidden: they end by themselves in a moment.
   const flying = useMemo(() => flightMoves(graph, actions), [graph, actions]);
   const allMoves = useMemo(() => [...moves, ...flying], [moves, flying]);
@@ -857,7 +754,7 @@ function MapView(props: MapViewProps) {
   }, [actions, graph, actionPlan]);
   /** The pending move of each card and Folder that waits to leave. The first Ask wins when two move the same one. */
   const pendingFrom = useMemo(() => {
-    const byTarget = new Map<string, PendingMove | FlightMove>();
+    const byTarget = new Map<string, ViewMove | FlightMove>();
     for (const move of allMoves) {
       const { subject } = move;
       const key = targetKey(
@@ -880,13 +777,10 @@ function MapView(props: MapViewProps) {
     () => directPublicTargetKeys(graph, now, publicRooms),
     [graph, now, publicRooms],
   );
-  const lanPorts = useMemo(
-    () => lanDoors(graph, now, props.snapshot.pauseMode),
-    [graph, now, props.snapshot.pauseMode],
-  );
+  const lanPorts = useMemo(() => lanDoors(graph, now, state.paused ?? "off"), [graph, now, state.paused]);
   const bloomed = useArrivals(litIds, BLOOM_MS);
   /** A spotlight wins over the search, and both win over the lens. */
-  const spotlight = state.show?.cardId ?? null;
+  const { spotlight, found, searchText } = state;
   const override = useMemo<Highlight | null>(
     () =>
       spotlight !== null
@@ -895,20 +789,15 @@ function MapView(props: MapViewProps) {
             cards: new Map([[spotlight, null]]),
             rooms: new Set<RoomId>(),
           }
-        : state.search !== null
+        : found !== null
           ? {
-              label: state.search.text ?? "",
-              cards: new Map(state.search.cards.map((id) => [id, null])),
-              rooms: new Set(state.search.rooms),
+              label: searchText ?? "",
+              cards: new Map(found.cards.map((id) => [id, null])),
+              rooms: new Set(found.rooms),
             }
           : null,
-    [graph, spotlight, state.search],
+    [graph, spotlight, found, searchText],
   );
-  // The server revision covers stored recipes, value edits and the viewer's grants on the sources.
-  // Partial snapshots and the demo can also change the app set or bindings locally.
-  const envAnswers = useEnvAnswers(graph, snapshot, now);
-  const { checks } = envAnswers;
-  const { recipeNeeds, cardHealth, placements } = snapshot;
   const prepared = useMemo(
     () =>
       prepareLens({
@@ -960,10 +849,7 @@ function MapView(props: MapViewProps) {
     overlays,
     focusCard === null ? undefined : graph.cards.get(focusCard),
   );
-  useEnvRound(envAnswers, snapshot.viewer, checkMany, wantChecks);
-  const envCount =
-    checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
-  const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
+  useEffect(() => tell({ ask: "check-env", wanted: wantChecks }), [tell, wantChecks]);
   /** The highlighted Member, which the highlight pill names with the top-level Rooms it reaches. */
   const activeMember = who === null ? undefined : graph.members.get(who);
   // From the Member's own reach, not `highlight`: a search that takes over the highlight leaves the pill count alone.
@@ -1009,16 +895,6 @@ function MapView(props: MapViewProps) {
       map.set(folder.id, { room: folder, cols: folderPack.cols, items: folderPack.items });
     return map;
   }, [boxes, folder, folderPack]);
-  /** The grids of the last render, for a drop that lands after other drops changed its room (`rebaseSlot`). */
-  const gridsRef = useRef(grids);
-  useLayoutEffect(() => {
-    gridsRef.current = grids;
-  }, [grids]);
-
-  const matrixValid =
-    matrix !== null &&
-    (matrix.targetKind === "room" ? graph.rooms.has(matrix.targetId) : graph.cards.has(matrix.targetId));
-  const matrixKey = matrix !== null && matrixValid ? targetKey(matrix) : null;
   /** The Room box (or Folder window) that holds the matrix target, for its place on the canvas. */
   const matrixHome: RoomId | undefined =
     matrix === null
@@ -1069,33 +945,18 @@ function MapView(props: MapViewProps) {
     }, ms);
   }, []);
 
-  const syncMatrixDom = useCallback(
+  /** Keeps the sharing panel beside its Room while the camera moves. The frame places it with no render. */
+  const syncShare = useCallback(
     (next: View) => {
-      const el = matrixElRef.current;
-      if (!el) return;
-      const anchor = matrixAnchorRef.current;
-      const rect = getViewportRect();
-      if (phoneRef.current || anchor === null || !rect) {
-        el.style.left = "";
-        el.style.top = "";
-        el.style.maxHeight = "";
-        return;
-      }
-      const left = Math.max(8, Math.min(rect.width - MATRIX_W - 8, next.x + anchor.x * next.s + 10));
-      const top = Math.max(8, Math.min(Math.max(8, rect.height - 720), next.y + anchor.y * next.s));
-      el.style.left = `${left}px`;
-      el.style.top = `${top}px`;
-      el.style.maxHeight = `${rect.height - top - 8}px`;
+      const [share, anchor, rect] = [shareRef.current, matrixAnchorRef.current, getViewportRect()];
+      if (share === null || anchor === null || !rect) return;
+      const at = {
+        x: rect.left + next.x + anchor.x * next.s + 10,
+        y: rect.top + next.y + anchor.y * next.s,
+      };
+      tell({ ask: "share", of: share.of, at });
     },
-    [getViewportRect],
-  );
-
-  const bindMatrix = useCallback(
-    (element: HTMLDivElement | null) => {
-      matrixElRef.current = element;
-      if (element) syncMatrixDom(viewRef.current);
-    },
-    [syncMatrixDom],
+    [getViewportRect, tell],
   );
 
   /** The zoom below which names are lines now. */
@@ -1158,9 +1019,9 @@ function MapView(props: MapViewProps) {
         liveZoomRef.current = live;
         setLiveZoom(live);
       }
-      syncMatrixDom(next);
+      syncShare(next);
     },
-    [syncMatrixDom, syncLod, overviewZoom],
+    [syncShare, syncLod, overviewZoom],
   );
 
   const applyView = useCallback(
@@ -1185,7 +1046,7 @@ function MapView(props: MapViewProps) {
   const savePlace = useEffectEvent(() => {
     const rect = viewportRectRef.current;
     if (!fitted.current || !rect) return;
-    saveMapPlace(viewRef.current, boxesRef.current, rect, { folder: openFolder, matrix });
+    saveMapPlace(viewRef.current, boxesRef.current, rect, { folder: openFolder });
   });
   useEffect(() => {
     const onHide = () => {
@@ -1260,9 +1121,8 @@ function MapView(props: MapViewProps) {
     const rect = measureViewport();
     if (!rect) return;
     const { rooms, windows } = arrangeRooms(graph, layout, rect);
-    onLayout((current) => ({ ...current, rooms, windows }));
+    onLayout((current) => ({ ...current, rooms, windows }), true);
     glideTo(fitView(layoutRoomsFrom(graph, rooms, layout.slots), rect.width, rect.height));
-    onArranged?.({ before: layout, rooms });
   };
   /** Shows one room: on a phone at full width with its title at the top, on a desktop whole. */
   const focusRoom = (box: RoomBox) => {
@@ -1283,6 +1143,7 @@ function MapView(props: MapViewProps) {
     jumpBoxRef.current = jumpBox;
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
+    shareRef.current = state.share;
     snapRoomsRef.current = uiPrefs.snapRoomsToGrid;
     liveAboveRef.current = uiPrefs.livePreviewsAbove;
     overviewBelowRef.current = uiPrefs.overviewBelow;
@@ -1293,7 +1154,7 @@ function MapView(props: MapViewProps) {
     jumpBox,
     phone,
     matrixAnchor,
-    matrixKey,
+    state.share,
     uiPrefs.livePreviewsAbove,
     uiPrefs.overviewBelow,
     uiPrefs.snapRoomsToGrid,
@@ -1352,7 +1213,7 @@ function MapView(props: MapViewProps) {
       !event.ctrlKey &&
       !event.metaKey &&
       event.target instanceof Element &&
-      event.target.closest(".who-dock, .matrix") !== null
+      event.target.closest(".who-dock") !== null
     )
       return;
     event.preventDefault();
@@ -1395,7 +1256,7 @@ function MapView(props: MapViewProps) {
   }, []);
 
   // --- ops -------------------------------------------------------------------------------------------------
-  const gateOpts = gateOptionsOf(snapshot);
+  const gateOpts = gateOptionsIn(state);
 
   const land = (target: Target) => {
     const key = targetKey(target);
@@ -1412,114 +1273,55 @@ function MapView(props: MapViewProps) {
   const canSum = (from: RoomId, to: RoomId) =>
     from !== to && from !== PRIVATE_ROOM_ID && to !== PRIVATE_ROOM_ID;
 
-  useLayoutEffect(() => {
-    listen({
-      moved: (card) => land(cardTarget(card.id)),
-      dismantled: (folders) => setOpenFolder((id) => (id !== null && folders.includes(id) ? null : id)),
-    });
-    return () => listen({});
+  // A move that somebody chose in a list of Rooms plays here too, and a Folder that a drop made opens.
+  useTurn(state.moved, ({ cardIds: [first] }) => {
+    if (first !== undefined) land(cardTarget(first));
   });
+  useTurn(state.made, ({ roomId }) => {
+    if (graph.rooms.get(roomId)?.parentRoomId != null) setOpenFolder(roomId);
+  });
+  // The window of a Folder that is gone stays closed when an Undo brings the Folder back.
+  if (openFolder !== null && !graph.rooms.has(openFolder)) setOpenFolder(null);
 
-  /** ⌘+Drag creates an independent Room with the union of both Rooms' Wires. */
-  const sum = (card: Card, to: RoomId) => {
-    const now = Date.now();
-    const input = {
-      name: `${roomName(card.roomId)} + ${roomName(to)}`.slice(0, 80),
-      parentRoomId: null,
-      cards: movesOf([card]),
-      wires: sumWires(graph, card.roomId, to, now),
-      promoteWireIds: [],
-    };
-    return organize(store, input, { gate: organizeGate(graph, snapshot, input, now) });
-  };
-
-  /** Save the dropped slot and open the Folder only when the map shows the whole change. */
-  const makeFolder = (cards: readonly Card[], intent: Extract<DropIntent, { kind: "folder-new" }>) => {
-    const { col, row } = intent.slot;
-    const slot = { col, row, w: 1, h: 1 } as const;
-    const input = {
-      name: "New folder",
-      parentRoomId: intent.roomId,
-      cards: movesOf([intent.target, ...cards]),
-      wires: [],
-      promoteWireIds: [],
-    };
-    return organize(store, input, {
-      gate: organizeGate(graph, snapshot, input, Date.now()),
-      slot,
-      onCommit: (folderId) => {
-        const slotKey = targetKey(roomTarget(folderId));
-        onLayout((current) => ({ ...current, slots: { ...current.slots, [slotKey]: slot } }));
-        setOpenFolder(folderId);
-      },
-    });
-  };
-
-  /** Says that the Room under a drop is gone: another tab deleted it while the drag ran. */
-  const roomGone = (roomId: RoomId) => store.setNotice(`${roomName(roomId)} is gone, so nothing moved.`);
-
-  /** Saves the room that a slot drop lands in. False when that Room is gone. */
-  const commitSlot = (intent: SlotIntent): boolean => {
+  /** Saves the room that a slot drop lands in, for a tile that stays in it. */
+  const commitSlot = (intent: SlotIntent) => {
     const grid = grids.get(intent.roomId);
-    if (!grid) {
-      roomGone(intent.roomId);
-      return false;
-    }
-    onLayout((current) => commitSlots(current, grid.items, intent));
-    return true;
-  };
-
-  /**
-   * Saves the room of a slot drop once its move landed, against the room as it shows then: other drops may have
-   * changed it while the move waited for the Worker (`rebaseSlot`).
-   */
-  const landSlot = (intent: SlotIntent) => {
-    const grid = gridsRef.current.get(intent.roomId);
-    if (!grid) return;
-    const landed = rebaseSlot(grid, intent);
-    onLayout((current) => commitSlots(current, grid.items, landed));
+    if (grid) onLayout((current) => commitSlots(current, grid.items, intent));
   };
 
   const dropCard = (card: Card, intent: DropIntent, summing: boolean) => {
     land(cardTarget(card.id));
     if ("roomId" in intent && intent.roomId !== card.roomId) landRooms([intent.roomId]);
+    const cardIds = [card.id];
     switch (intent.kind) {
       case "slot": {
+        const { roomId, slot } = intent;
         // Sum leaves Room B as it is and makes Room C, so the drop slot in B must not save.
-        if (summing && canSum(card.roomId, intent.roomId)) {
-          if (!grids.has(intent.roomId)) {
-            roomGone(intent.roomId);
-            return;
-          }
-          void sum(card, intent.roomId);
-          return;
-        }
-        if (!grids.has(intent.roomId)) {
-          roomGone(intent.roomId);
-          return;
-        }
-        if (intent.roomId === card.roomId) {
-          commitSlot(intent);
-          return;
-        }
-        // Save the destination slot as the move lands, in the same render as the snapshot, so the origin tile stays
-        // put in flight and the card replaces its ghost in place. When the drop pushes an existing tile out of the
-        // way, wait below the grid instead of covering that tile while in flight.
-        void moveAll([card], intent.roomId, undefined, {
-          click: true,
-          slots: intent.pushed.size === 0 ? new Map([[card.id, intent.slot]]) : undefined,
-          onLanded: () => landSlot(intent),
-        });
+        if (summing && canSum(card.roomId, roomId))
+          tell({ ask: "make-room", cardId: card.id, wiresOf: roomId });
+        else if (roomId === card.roomId) commitSlot(intent);
+        else tell({ ask: "move-cards", cardIds, roomId, slots: [{ cardId: card.id, ...rectOnly(slot) }] });
         return;
       }
       case "folder-new":
-        void makeFolder([card], intent);
+        makeFolder(cardIds, intent);
         return;
       case "into-folder":
-        if (card.roomId !== intent.folder.id)
-          void moveAll([card], intent.folder.id, undefined, { click: true });
+        if (card.roomId !== intent.folder.id) tell({ ask: "move-cards", cardIds, roomId: intent.folder.id });
     }
   };
+
+  /** A Folder in the place of the card under the drop, with that card and the dropped ones. */
+  const makeFolder = (
+    cardIds: readonly CardId[],
+    { target, roomId, slot }: Extract<DropIntent, { kind: "folder-new" }>,
+  ) =>
+    tell({
+      ask: "make-folder",
+      cardIds: [target.id, ...cardIds],
+      roomId,
+      slot: { col: slot.col, row: slot.row, w: 1, h: 1 },
+    });
 
   /** The card tile of `card` on its grid now. */
   const rectOf = (card: Card) => {
@@ -1536,48 +1338,37 @@ function MapView(props: MapViewProps) {
     const all = [card, ...group];
     switch (intent.kind) {
       case "slot": {
-        const grid = grids.get(intent.roomId);
-        if (!grid) {
-          roomGone(intent.roomId);
+        const { roomId } = intent;
+        const cardIds = all.map((each) => each.id);
+        const grid = grids.get(roomId);
+        const [lead, rest] = [lifted(card), group.map(lifted)];
+        if (grid && all.every((each) => each.roomId === roomId)) {
+          onLayout((current) => commitGroupSlots(current, grid, intent, lead, rest));
           return;
         }
-        const leaving = all.filter((each) => each.roomId !== intent.roomId);
-        const placed = lifted(card);
-        const rest = group.map(lifted);
-        if (leaving.length === 0) {
-          onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest));
-          return;
-        }
-        landRooms([intent.roomId]);
-        // Limit: only the lead card's ghost waits in its dropped slot (when free); the rest of the selection waits
-        // below the grid. Revisit if group drops need every ghost in place.
-        const carried = new Set(all.map((each) => targetKey(cardTarget(each.id))));
-        void moveAll(leaving, intent.roomId, undefined, {
-          click: true,
-          slots:
-            leaving.includes(card) && intent.pushed.size === 0
-              ? new Map([[card.id, intent.slot]])
-              : undefined,
-          // Against the room as it shows when the moves land, not the room of the drop (`landSlot`).
-          onLanded: () => {
-            const landing = gridsRef.current.get(intent.roomId);
-            if (!landing) return;
-            const landed = rebaseSlot(landing, intent, carried);
-            onLayout((current) => commitGroupSlots(current, landing, landed, placed, rest));
-          },
-        });
+        landRooms([roomId]);
+        const byKey = new Map(all.map((each) => [targetKey(cardTarget(each.id)), each.id]));
+        const slots = grid
+          ? planGroupSlots(layout, grid, intent, lead, rest).moving.map((rect) => ({
+              cardId: byKey.get(rect.id)!,
+              ...rectOnly(rect),
+            }))
+          : [];
+        tell({ ask: "move-cards", cardIds, roomId, slots });
         return;
       }
       case "folder-new":
-        void makeFolder(all, intent);
+        makeFolder(
+          all.map((each) => each.id),
+          intent,
+        );
         return;
       case "into-folder":
-        void moveAll(
-          all.filter((each) => each.roomId !== intent.folder.id),
-          intent.folder.id,
-          undefined,
-          { click: true },
-        );
+        tell({
+          ask: "move-cards",
+          cardIds: all.filter((each) => each.roomId !== intent.folder.id).map((each) => each.id),
+          roomId: intent.folder.id,
+        });
     }
   };
 
@@ -1588,51 +1379,8 @@ function MapView(props: MapViewProps) {
       commitSlot(intent);
       return;
     }
-    if (!grids.has(intent.roomId)) {
-      roomGone(intent.roomId);
-      return;
-    }
     landRooms([intent.roomId]);
-    // Like a card drop, the slot saves once `room.move` lands: a refused move, an Ask or a dismissed passkey leaves the
-    // Folder in its Room and the target Room as it was.
-    void store.runBatch(
-      [{ name: "room.move", input: { roomId: folder.id, toParentRoomId: intent.roomId } }],
-      {
-        click: true,
-        onCommit: ([moved]) => {
-          if (moved?.ok === true) landSlot(intent);
-        },
-      },
-    );
-  };
-
-  /** A drop of a Member from the Who panel: a full Wire for the Member, `everyone` too, never on the Private room. */
-  const wireWho = (who: MemberId, value: string) => {
-    const spot = parseDrop(value);
-    const memberName = graph.members.get(who)?.name ?? who;
-    const targetName = (target: Target) => {
-      if (target.targetKind === "room") return graph.rooms.get(target.targetId)?.name ?? target.targetId;
-      const card = graph.cards.get(target.targetId);
-      return card ? cardFace(card).title : target.targetId;
-    };
-    const at = (target: Target, level: Level) =>
-      void store.runCall(newWireCall(target, who, level), { click: true }).then((result) => {
-        if (result.ok)
-          store.setNotice(undoable(`${memberName} now has ${level} on ${targetName(target)}.`, [result]));
-      });
-    switch (spot.kind) {
-      case "room":
-        if (spot.roomId === PRIVATE_ROOM_ID)
-          store.setNotice("The Private room holds no Wires. Drop on a card instead.");
-        else at(roomTarget(spot.roomId), "view");
-        return;
-      case "card":
-        at(cardTarget(spot.cardId), "view");
-        return;
-      case "tier":
-        if (store.access) reviewDrop.current?.(spot.target, newWireCall(spot.target, who, spot.level));
-        else at(spot.target, spot.level);
-    }
+    tell({ ask: "move-room", roomId: folder.id, toRoomId: intent.roomId, slot: rectOnly(intent.slot) });
   };
 
   // --- drag ------------------------------------------------------------------------------------------------
@@ -1656,11 +1404,6 @@ function MapView(props: MapViewProps) {
     if (current.kind === "room") {
       if (roomPillRef.current)
         roomPillRef.current.style.translate = `${current.pointer.x}px ${current.pointer.y}px`;
-      return;
-    }
-    if (current.kind === "who") {
-      if (whoGhostRef.current)
-        whoGhostRef.current.style.translate = `${current.pointer.x}px ${current.pointer.y}px`;
       return;
     }
     if (current.kind === "marquee" && marqueeRef.current) {
@@ -1739,8 +1482,7 @@ function MapView(props: MapViewProps) {
 
   const press = (event: ReactPointerEvent<HTMLElement>, kind: DragKind) => {
     if (event.button !== 0) return;
-    // Keep pointerdown bubbling for Who rows so an open Menu's outside-click listener still closes it.
-    if (kind.kind !== "who") event.stopPropagation();
+    event.stopPropagation();
     stopMotion();
     const start = { x: event.clientX, y: event.clientY };
     const touch = event.pointerType === "touch";
@@ -1763,32 +1505,20 @@ function MapView(props: MapViewProps) {
     }, TOUCH_DRAG_HOLD_MS);
   };
 
-  useImperativeHandle(ref, () => ({
-    fit,
-    arrange,
-    focusRoom(roomId) {
-      const room = graph.rooms.get(roomId);
-      if (!room) return;
-      const top = room.parentRoomId ?? room.id;
-      const index = boxes.findIndex((box) => box.room.id === top);
-      const box = boxes[index];
-      if (!box) return;
-      focusRoom(box);
-      if (room.parentRoomId !== null) setOpenFolder(room.id);
-    },
-    highlight: (memberId) => setWho(memberId),
-    setLens,
-    startMemberDrag: (memberId, event) => {
-      // Touch devices use the Who panel as a bottom sheet over the map, so skip drag-to-wire on touch.
-      if (event.pointerType === "touch") return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      const originRect =
-        rect.width > 0 && rect.height > 0
-          ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
-          : null;
-      press(event, { kind: "who", who: memberId, over: null, originRect });
-    },
-  }));
+  /** Shows a Room. A Folder opens in its parent. */
+  const focusRoomById = (roomId: RoomId) => {
+    const room = graph.rooms.get(roomId);
+    if (!room) return;
+    const top = room.parentRoomId ?? room.id;
+    const box = boxes.find((each) => each.room.id === top);
+    if (!box) return;
+    focusRoom(box);
+    if (room.parentRoomId !== null) setOpenFolder(room.id);
+  };
+  useTurn(state.show, ({ roomId }) => {
+    if (roomId !== null) focusRoomById(roomId);
+  });
+  useTurn(state.command, ({ run }) => (run === "fit" ? fit() : arrange()));
 
   /** The selection that tiles show: the marquee under way, the touch draft, or the selection. */
   const chosen: ReadonlySet<CardId> =
@@ -2112,14 +1842,7 @@ function MapView(props: MapViewProps) {
     }
     const sx = pointer.x - current.start.x;
     const sy = pointer.y - current.start.y;
-    const inWhoOrigin =
-      current.kind === "who" &&
-      current.originRect !== null &&
-      pointer.x >= current.originRect.left &&
-      pointer.x <= current.originRect.right &&
-      pointer.y >= current.originRect.top &&
-      pointer.y <= current.originRect.bottom;
-    if (!current.moved && (Math.hypot(sx, sy) < current.slop || inWhoOrigin)) return;
+    if (!current.moved && Math.hypot(sx, sy) < current.slop) return;
     const firstMove = !current.moved;
     const hold = touchHold.current;
     cancelLongPress();
@@ -2327,19 +2050,6 @@ function MapView(props: MapViewProps) {
         if (firstMove || !sameIntent(current.intent, intent)) commitDragState(next);
         return;
       }
-      case "who": {
-        // Returning onto the pressed row or onto an open overlay panel cancels the drop target.
-        const top = document.elementsFromPoint(pointer.x, pointer.y)[0];
-        const over =
-          inWhoOrigin || top?.closest(".overlay")
-            ? null
-            : dropAt(pointer, (value) => !top?.closest(".matrix") || value.startsWith("tier|"));
-        const next: Drag = { ...current, ...moved, over };
-        dragRef.current = next;
-        syncDragDom(next);
-        if (firstMove || current.over !== over) commitDragState(next);
-        return;
-      }
     }
   });
 
@@ -2420,12 +2130,7 @@ function MapView(props: MapViewProps) {
         const target = nestTarget(current);
         if (target !== null && nestRefusal(current.roomId, target) === null) {
           landRooms([target]);
-          void store.runBatch(
-            [{ name: "room.move", input: { roomId: current.roomId, toParentRoomId: target } }],
-            {
-              click: true,
-            },
-          );
+          tell({ ask: "move-room", roomId: current.roomId, toRoomId: target });
         } else landRooms([current.roomId, ...current.group.map((each) => each.roomId)]);
         scheduleRetilt();
         return;
@@ -2437,9 +2142,6 @@ function MapView(props: MapViewProps) {
       case "room-size":
       case "window-size":
         scheduleRetilt();
-        return;
-      case "who":
-        if (current.over) wireWho(current.who, current.over);
         return;
       case "tile-size": {
         const grid = grids.get(current.roomId);
@@ -2524,7 +2226,7 @@ function MapView(props: MapViewProps) {
       setSpace(event.type === "keydown");
       return;
     }
-    if (event.type !== "keydown" || mapOnly.busy) return;
+    if (event.type !== "keydown" || state.busy) return;
     const free =
       !event.defaultPrevented &&
       !(event.target instanceof Element && event.target.closest(KEEPS_KEYS) !== null) &&
@@ -2540,18 +2242,17 @@ function MapView(props: MapViewProps) {
         return;
       }
       if (event.shiftKey && event.key.toLowerCase() === "p") {
-        writeUiPrefs({ pendingOnMap: !pendingOnMap });
+        tell({ ask: "lens", show: { pendingOnMap: !pendingOnMap } });
         return;
       }
       if (event.shiftKey && event.key.toLowerCase() === "e") {
-        writeUiPrefs({ envAlerts: !envAlerts });
+        tell({ ask: "lens", show: { envAlerts: !envAlerts } });
         return;
       }
     }
-    if (event.key !== "Escape") return;
-    if (matrix !== null) {
-      if (matrixElRef.current?.getAttribute("aria-busy") !== "true") setMatrix(null);
-    } else if (openFolder !== null) setOpenFolder(null);
+    // The frame closes the sharing panel first.
+    if (event.key !== "Escape" || state.share !== null) return;
+    if (openFolder !== null) setOpenFolder(null);
     // Clearing a Who pick goes back to the lens before it, or to the Access overview when it was picked in Access.
     else if (who !== null) setWho(null);
     else if (picking !== null) setPicking(null);
@@ -2655,8 +2356,8 @@ function MapView(props: MapViewProps) {
     [],
   );
   const onCardMenu = useCallback(
-    (cardId: CardId, anchor: MenuAnchor) => frame.current.openCardMenu(cardId, anchor),
-    [],
+    (cardId: CardId, at: MenuAnchor) => tell({ ask: "menu", of: { cardId }, at }),
+    [tell],
   );
   const onFolderPointerDown = useCallback(
     (item: FolderItem, event: ReactPointerEvent<HTMLElement>) =>
@@ -2667,27 +2368,6 @@ function MapView(props: MapViewProps) {
     (roomId: RoomId) => setOpenFolder((current) => (current === roomId ? null : roomId)),
     [],
   );
-  const focusRoomByIdRef = useRef((_roomId: RoomId) => {});
-  useLayoutEffect(() => {
-    focusRoomByIdRef.current = (roomId: RoomId) => {
-      const room = graph.rooms.get(roomId);
-      if (!room) return;
-      const top = room.parentRoomId ?? room.id;
-      const box = boxes.find((each) => each.room.id === top);
-      if (box) focusRoom(box);
-      if (room.parentRoomId !== null) setOpenFolder(room.id);
-    };
-  });
-  const matrixNav = useMemo(
-    () => ({
-      onOpenCard,
-      onFocusRoom: (roomId: RoomId) => focusRoomByIdRef.current(roomId),
-      onHighlightMember: (memberId: MemberId) => setWho(memberId),
-      ...(onInspectMember ? { onInspectMember } : {}),
-    }),
-    [onInspectMember],
-  );
-
   const renderItem = (item: GridItem, roomId: RoomId, preview: RoomPreview | null) => {
     const pushedTo = preview?.pushed.get(item.rect.id);
     /** The footprint that a corner resize of this tile previews. */
@@ -2700,7 +2380,7 @@ function MapView(props: MapViewProps) {
           item={item}
           room={item.room}
           cards={item.cards}
-          siteMeta={store.siteMeta}
+          siteMeta={siteMeta}
 
           roomId={roomId}
           rect={sized ?? item.rect}
@@ -2763,12 +2443,12 @@ function MapView(props: MapViewProps) {
         landed={landed === item.rect.id}
         activity={activity.get(card.id)}
         health={healthOf(cardHealth, card.id)}
-        alerts={alertsOf(snapshot.cardAlerts, card.id)}
+        alerts={alertsOf(facts.alerts, card.id)}
         envBlocked={resolved.envTags.has(card.id)}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
-        siteMeta={store.siteMeta}
-        liveZoom={liveZoom && !props.passiveLink}
+        siteMeta={siteMeta}
+        liveZoom={liveZoom && !state.linked}
         onPointerDown={onCardPointerDown}
         onResizeStart={onCardResizeStart}
         onOpen={onOpenCard}
@@ -2799,6 +2479,9 @@ function MapView(props: MapViewProps) {
     );
   };
 
+  const memberTarget = state.dropMember?.over;
+  /** The Room under a Member that somebody drags in. */
+  const memberOver = memberTarget && "roomId" in memberTarget ? memberTarget.roomId : null;
   const overRoom = (roomId: RoomId) =>
     (drag?.kind === "card" &&
       drag.moved &&
@@ -2806,7 +2489,7 @@ function MapView(props: MapViewProps) {
       "roomId" in drag.intent &&
       drag.intent.roomId === roomId) ||
     (drag?.kind === "folder" && drag.moved && drag.intent?.roomId === roomId) ||
-    (drag?.kind === "who" && drag.over === roomDrop(roomId));
+    memberOver === roomId;
   const summing = (roomId: RoomId) =>
     drag?.kind === "card" &&
     drag.group.length === 0 &&
@@ -2815,58 +2498,82 @@ function MapView(props: MapViewProps) {
     drag.intent.roomId === roomId &&
     canSum(drag.card.roomId, roomId);
 
-  const dropTier = (target: Target): Level | null => {
-    if (drag?.kind !== "who" || drag.over === null) return null;
-    const spot = parseDrop(drag.over);
-    return spot.kind === "tier" && targetKey(spot.target) === targetKey(target) ? spot.level : null;
+  /** The menu of a Room, with Focus. A new name goes into the title itself. */
+  const openRoomMenu = async ({ room }: RoomBox, at: MenuAnchor) => {
+    const answer = await ask({
+      ask: "menu",
+      of: { roomId: room.id },
+      at,
+      nameHere: true,
+      entries: [{ id: "focus", label: "Focus", before: "history" }],
+    });
+    if (typeof answer === "object" && answer.picked === "focus") focusRoomById(room.id);
   };
-
-  /** The menu of a Room, with what only the Map adds: Focus, and a new name in the title itself. */
-  const roomItemsOf = (box: RoomBox): MenuItem[] => {
-    const items = roomItems(box.room, { renameInline: true });
-    const at = items.findIndex(({ id }) => id === "history" || id === "copy-id");
-    return [
-      ...items.slice(0, at),
-      { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
-      ...items.slice(at),
-    ];
-  };
-  /** The tile sizes of a Folder in its parent Room, like the sizes that the card panel offers for a card. */
-  const folderSizeItems = (folder: Room): MenuItem[] => {
+  /** The menu of a Folder, with its window and the size of its tile. */
+  const openFolderMenu = async (folder: Room, at: MenuAnchor) => {
     const tile = { kind: "folder", folder } as const;
     const now = sizeKey(tileSpan(graph, layout, tile));
-    return FOLDER_SIZE_PRESETS.map((span) => ({
+    const sizes = FOLDER_SIZE_PRESETS.map((span): ViewMenuEntry => ({
       id: sizeKey(span),
       label: `${span.w}×${span.h}`,
       ...(sizeKey(span) === now && { disabled: true, hint: "Current size" }),
-      onSelect: () => onLayout((current) => resizeTile(graph, current, tile, span)),
     }));
+    const answer = await ask({
+      ask: "menu",
+      of: { roomId: folder.id },
+      at,
+      entries: [
+        { id: "open", label: openFolder === folder.id ? "Close" : "Open", before: "access" },
+        {
+          id: "size",
+          label: "Tile size…",
+          before: "room",
+          more: { title: `Tile size of ${folder.name}`, entries: sizes },
+        },
+      ],
+    });
+    if (typeof answer !== "object") return;
+    const span = FOLDER_SIZE_PRESETS.find((each) => sizeKey(each) === answer.picked);
+    if (span) onLayout((current) => resizeTile(graph, current, tile, span));
+    else if (answer.picked === "open") setOpenFolder((id) => (id === folder.id ? null : folder.id));
+    // It is no Folder any more.
+    else if (answer.picked === "room") setOpenFolder((id) => (id === folder.id ? null : id));
   };
-  /** What only the Map adds to the menu of a Folder: its window and the size of its tile. */
-  const folderExtras = (folder: Room): MapMenuExtras => ({
-    window: {
-      open: openFolder === folder.id,
-      toggle: () => setOpenFolder(openFolder === folder.id ? null : folder.id),
-      close: () => setOpenFolder((id) => (id === folder.id ? null : id)),
-    },
-    sizes: () => folderSizeItems(folder),
-  });
-  const canvasItems: MenuItem[] = [
-    ...(onNewRoom ? [{ id: "room", label: "New Room", onSelect: onNewRoom }] : []),
-    { id: "fit", label: "Fit to screen", onSelect: fit },
-    { id: "arrange", label: "Arrange Rooms", onSelect: arrange },
-    { id: "in", label: "Zoom in", onSelect: () => zoomBy(1.2) },
-    { id: "out", label: "Zoom out", onSelect: () => zoomBy(1 / 1.2) },
-    ...(onInspectMember ? [{ id: "who", label: "Who", onSelect: () => onInspectMember(who) }] : []),
-  ];
+  const openCanvasMenu = async (at: MenuAnchor) => {
+    const answer = await ask({
+      ask: "menu",
+      of: { title: "Map actions" },
+      at,
+      entries: [
+        { id: "room", label: "New Room" },
+        { id: "fit", label: "Fit to screen" },
+        { id: "arrange", label: "Arrange Rooms" },
+        { id: "in", label: "Zoom in" },
+        { id: "out", label: "Zoom out" },
+        { id: "who", label: "Who" },
+      ],
+    });
+    switch (typeof answer === "object" ? answer.picked : null) {
+      case "room":
+        return tell({ ask: "new", what: "room", roomId: null });
+      case "fit":
+        return fit();
+      case "arrange":
+        return arrange();
+      case "in":
+        return zoomBy(1.2);
+      case "out":
+        return zoomBy(1 / 1.2);
+      case "who":
+        return tell({ ask: "open-member", memberId: who });
+    }
+  };
   /** Right-click on the map: the menu of the Folder, Room or empty canvas under the pointer. Cards open their own. */
   const onMapContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (event.defaultPrevented) return;
     const target = event.target as Element;
     // Panels, fields and controls over the map keep the browser menu.
-    if (
-      target.closest("input, textarea, a, .matrix, .who-dock, .map-tools, .pick-bar, .pager, [role='dialog']")
-    )
+    if (target.closest("input, textarea, a, .who-dock, .map-tools, .pick-bar, .pager, [role='dialog']"))
       return;
     event.preventDefault();
     const anchor = { x: event.clientX, y: event.clientY };
@@ -2875,24 +2582,10 @@ function MapView(props: MapViewProps) {
     const spot = dropValue === undefined ? null : parseDrop(dropValue);
     const roomId = folderId ?? (spot?.kind === "room" ? spot.roomId : undefined);
     const room = roomId === undefined ? undefined : graph.rooms.get(roomId as RoomId);
-    if (room?.parentRoomId != null) {
-      setMapMenu({
-        label: `Folder ${room.name} actions`,
-        items: folderItems(room, anchor, folderExtras(room)),
-        anchor,
-      });
-      return;
-    }
     const box = room && boxes.find((each) => each.room.id === room.id);
-    if (box) {
-      setMapMenu({
-        label: `Room ${box.room.name} actions`,
-        items: roomItemsOf(box),
-        anchor,
-      });
-      return;
-    }
-    setMapMenu({ label: "Map actions", items: canvasItems, anchor });
+    if (room?.parentRoomId != null) void openFolderMenu(room, anchor);
+    else if (box) void openRoomMenu(box, anchor);
+    else void openCanvasMenu(anchor);
   };
   /** The one card of a touch selection: its menu is also in the bar, away from the small `⋯` of the tile. */
   const pickedCard = picking?.size === 1 ? graph.cards.get([...picking][0]!) : undefined;
@@ -2955,7 +2648,7 @@ function MapView(props: MapViewProps) {
             card={card}
             span={span}
             display={displayOf(layout, card)}
-            siteMeta={store.siteMeta}
+            siteMeta={siteMeta}
             className="lead"
           >
             {group.length > 0 && <span className="ghost-count">{group.length + 1}</span>}
@@ -2979,7 +2672,7 @@ function MapView(props: MapViewProps) {
             className={cx("tile ghost-card lead folder", `s${span.w}x${span.h}`)}
             style={{ width: spanPx(span.w, CELL_W), height: spanPx(span.h, CELL_H) }}
           >
-            <FolderFace room={room} cards={cards} w={span.w} h={span.h} siteMeta={store.siteMeta} />
+            <FolderFace room={room} cards={cards} w={span.w} h={span.h} siteMeta={siteMeta} />
           </div>
         ),
         behind: [],
@@ -3011,7 +2704,7 @@ function MapView(props: MapViewProps) {
           />
         ),
         diff: moveDiff(graph, cards, to, now),
-        gate: moveGate(graph, snapshot.viewer, cards, to, now, gateOpts),
+        gate: moveGate(graph, viewer, cards, to, now, gateOpts),
       };
     }
     if (drag?.kind === "folder" && drag.moved && drag.intent !== null) {
@@ -3036,7 +2729,7 @@ function MapView(props: MapViewProps) {
         diff: folderMoveDiff(graph, room, to.id, now),
         gate: kernelGate(
           graph,
-          snapshot.viewer,
+          viewer,
           { op: "room.move", input: { roomId: room.id, toParentRoomId: to.id } },
           now,
           gateOpts,
@@ -3074,7 +2767,7 @@ function MapView(props: MapViewProps) {
           mode === "hand" && !phone && "hand",
           space && "space",
           // A Member dragged out of the Who panel: who-panel.css lets the drop through a Split view panel.
-          drag?.kind === "who" && drag.moved && "who-drag",
+          state.dropMember !== null && "who-drag",
         )}
         aria-label="Rooms map"
         role="application"
@@ -3110,7 +2803,7 @@ function MapView(props: MapViewProps) {
           const target = event.target as Element;
           if (
             target.closest(
-              "[data-card], [data-folder], button, input, a, .knob, .matrix, .who-dock, .pick-bar, .pager",
+              "[data-card], [data-folder], button, input, a, .knob, .who-dock, .pick-bar, .pager",
             )
           )
             return;
@@ -3141,10 +2834,9 @@ function MapView(props: MapViewProps) {
           });
         }}
         // A drag of the Map itself is a pointer drag: a drag event during it is no drop from outside.
-        onDragEnter={(event) => dragRef.current === null && mapOnly.dropHandlers.onDragEnter(event)}
-        onDragOver={(event) => dragRef.current === null && mapOnly.dropHandlers.onDragOver(event)}
-        onDragLeave={mapOnly.dropHandlers.onDragLeave}
-        onDrop={(event) => dragRef.current === null && mapOnly.dropHandlers.onDrop(event)}
+        onDragEnter={(event) => dragRef.current !== null && event.stopPropagation()}
+        onDragOver={(event) => dragRef.current !== null && event.stopPropagation()}
+        onDrop={(event) => dragRef.current !== null && event.stopPropagation()}
         onContextMenuCapture={(event) => {
           nameClick.cancel();
           // A touch hold lifts a tile and selects a card (`press`): the menu that Android opens for the same press opens
@@ -3166,13 +2858,12 @@ function MapView(props: MapViewProps) {
           const target = event.target as Element;
           const rename = nameClick.doubleClick(event);
           if (rename) {
-            if (picking === null) startRename(rename, target.closest(".room-tab") !== null);
+            const { targetKind, targetId } = rename;
+            const of = targetKind === "card" ? { cardId: targetId } : { roomId: targetId };
+            if (picking === null) tell({ ask: "edit-name", of, here: target.closest(".room-tab") !== null });
             return;
           }
-          if (
-            target.closest("[data-card], [data-folder], button, input, .matrix, .who-dock, .window, .pager")
-          )
-            return;
+          if (target.closest("[data-card], [data-folder], button, input, .who-dock, .window, .pager")) return;
           const roomElement = target.closest<HTMLElement>("[data-drop^='room|']");
           const index = roomElement
             ? boxes.findIndex((each) => roomDrop(each.room.id) === roomElement.dataset.drop)
@@ -3194,8 +2885,8 @@ function MapView(props: MapViewProps) {
             const direct = directWires(graph, roomTarget(box.room.id));
             const isPublic = publicRooms.has(box.room.id);
             const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
-            const isRenaming = renaming?.inline && renaming.target.targetId === box.room.id;
-            const items = roomItemsOf(box);
+            const isRenaming =
+              naming?.here === true && "roomId" in naming.of && naming.of.roomId === box.room.id;
             const mark: PendingMark | undefined = marks.get(targetKey(roomTarget(box.room.id)));
             return (
               <section
@@ -3233,20 +2924,10 @@ function MapView(props: MapViewProps) {
               >
                 <header className="room-head">
                   {isRenaming ? (
-                    <input
-                      className="field room-rename"
-                      aria-label={`Rename ${box.room.name}`}
-                      value={renaming.value}
-                      maxLength={80}
-                      autoFocus
-                      onFocus={(event) => event.currentTarget.select()}
-                      onChange={(event) => setRenaming({ ...renaming, value: event.target.value })}
-                      onBlur={commitRename}
-                      onKeyDown={(event) => {
-                        if (event.nativeEvent.isComposing) return;
-                        if (event.key === "Enter") commitRename();
-                        if (event.key === "Escape") setRenaming(null);
-                      }}
+                    <RoomNameField
+                      name={naming.name}
+                      onRename={(name) => tell({ ask: "rename-room", roomId: box.room.id, name })}
+                      onCancel={() => tell({ ask: "edit-name", of: null })}
                     />
                   ) : (
                     <span className="room-tab-wrap">
@@ -3352,7 +3033,10 @@ function MapView(props: MapViewProps) {
                     >
                       <Icon name="search" />
                     </Button>
-                    <Menu label={`Room ${box.room.name} actions`} items={items} />
+                    <MenuButton
+                      label={`Room ${box.room.name} actions`}
+                      onOpen={(at) => openRoomMenu(box, at)}
+                    />
                   </div>
                 </header>
                 <div
@@ -3419,15 +3103,9 @@ function MapView(props: MapViewProps) {
               onAccess={() => setMatrix(roomTarget(folder.id))}
               onTurnIntoRoom={() => {
                 setOpenFolder(null);
-                void store.run("room.turn_into_room", { roomId: folder.id });
+                tell({ ask: "turn-into-room", folderId: folder.id });
               }}
-              onOpenMenu={(anchor) =>
-                setMapMenu({
-                  label: `Folder ${folder.name} actions`,
-                  items: folderItems(folder, anchor, folderExtras(folder)),
-                  anchor,
-                })
-              }
+              onOpenMenu={(anchor) => void openFolderMenu(folder, anchor)}
               onClose={() => setOpenFolder(null)}
             >
               {folderPack.items.map((item) => renderItem(item, folder.id, folderPreview))}
@@ -3444,7 +3122,7 @@ function MapView(props: MapViewProps) {
                 variant="primary"
                 className="who-pill-main"
                 aria-label={`${activeMember.name}, ${whoRooms} ${whoRooms === 1 ? "room" : "rooms"}: open in Who`}
-                onClick={() => onInspectMember?.(activeMember.id)}
+                onClick={() => tell({ ask: "open-member", memberId: activeMember.id })}
               >
                 <Icon name={memberIcon(activeMember)} />
                 <span className="clip">{activeMember.name}</span>
@@ -3455,27 +3133,6 @@ function MapView(props: MapViewProps) {
               </Button>
             </span>
           </div>
-        )}
-
-        {matrix !== null && matrixValid && (
-          <AccessMatrix
-            ref={bindMatrix}
-            reviewDrop={reviewDrop}
-            key={targetKey(matrix) + shareTurn}
-            graph={graph}
-            snapshot={snapshot}
-            target={matrix}
-            now={now}
-            runCall={store.runCall}
-            runBatch={store.runBatch}
-            store={store}
-            dropTier={dropTier(matrix)}
-            pending={accessPending(actions, matrix)}
-            highlight={who}
-            nav={matrixNav}
-            onNewMember={onNewMember}
-            onClose={() => setMatrix(null)}
-          />
         )}
 
         <div className="map-tools" role="group" aria-label="Zoom">
@@ -3496,9 +3153,9 @@ function MapView(props: MapViewProps) {
         <p className="lens-sr" aria-live="polite">
           {resolved.announce}
         </p>
-        {state.search?.cards.length === 0 && state.search.rooms.length === 0 && graph.cards.size > 0 && (
+        {found?.cards.length === 0 && found.rooms.length === 0 && graph.cards.size > 0 && (
           <p className="map-empty" role="status">
-            Nothing matches “{state.search.text}”.
+            {searchText === null ? "Nothing matches." : `Nothing matches “${searchText}”.`}
           </p>
         )}
         {drag?.kind === "marquee" && drag.moved && (
@@ -3520,16 +3177,13 @@ function MapView(props: MapViewProps) {
             <strong>{picking.size === 1 ? "1 card selected" : `${picking.size} cards selected`}</strong>
             <span className="muted">Tap cards to add or remove</span>
             {pickedCard && (
-              <Menu
+              <MenuButton
                 label={`${cardFace(pickedCard).title} actions`}
-                // A choice acts on this card alone, so it also ends the selection.
-                items={cardItems(pickedCard).map((item) => ({
-                  ...item,
-                  onSelect: () => {
-                    setPicking(null);
-                    item.onSelect();
-                  },
-                }))}
+                onOpen={async (at) => {
+                  const answer = await ask({ ask: "menu", of: { cardId: pickedCard.id }, at });
+                  // A choice acts on this card alone, so it also ends the selection.
+                  if (typeof answer === "object") setPicking(null);
+                }}
               />
             )}
             <Button size="sm" onClick={() => setPicking(null)}>
@@ -3590,7 +3244,7 @@ function MapView(props: MapViewProps) {
                     card={card}
                     span={ghost.span}
                     display={displayOf(layout, card)}
-                    siteMeta={store.siteMeta}
+                    siteMeta={siteMeta}
                     className={`behind behind-${index + 1}`}
                   />
                 ))
@@ -3600,7 +3254,7 @@ function MapView(props: MapViewProps) {
             {impact === null && <span className="ghost-pill">{ghost.text}</span>}
           </div>
         )}
-        {impact && <ImpactBar graph={graph} now={now} partial={!snapshot.admin} {...impact} />}
+        {impact && <ImpactBar graph={graph} now={now} partial={!facts.complete} {...impact} />}
         {roomPill !== null && drag && (
           <div
             ref={roomPillRef}
@@ -3611,45 +3265,7 @@ function MapView(props: MapViewProps) {
             <span className="ghost-pill">{roomPill}</span>
           </div>
         )}
-        {drag?.kind === "who" && drag.moved && (
-          <div
-            ref={whoGhostRef}
-            className="ghost"
-            style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px` }}
-            aria-hidden="true"
-          >
-            {(() => {
-              const member = graph.members.get(drag.who);
-              return (
-                <span className="ghost-pill">
-                  {member && <Icon name={memberIcon(member)} />}
-                  {member ? `${member.name}: drop on a Room, card or tier` : drag.who}
-                </span>
-              );
-            })()}
-          </div>
-        )}
       </div>
-      {/* Outside the map element, so no event of the menu (in the topbar or its popover) bubbles to the map handlers. */}
-      {lensHost &&
-        createPortal(
-          <LensMenu
-            graph={graph}
-            lens={lens}
-            onLens={setLens}
-            overlays={overlays}
-            onOverlays={(patch) =>
-              writeUiPrefs({
-                ...(patch.pendingMoves === undefined ? {} : { pendingOnMap: patch.pendingMoves }),
-                ...(patch.envAlerts === undefined ? {} : { envAlerts: patch.envAlerts }),
-              })
-            }
-            pendingCount={everyPending.length}
-            envCount={envCount}
-            hasApps={hasApps}
-          />,
-          lensHost,
-        )}
     </>
   );
 }

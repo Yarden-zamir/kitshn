@@ -1,8 +1,10 @@
 // What a view hears from the frame: an answer for each request, and never a refusal that the person did not read.
-import { buildGraph, type CardId, type RoomId, type ViewProps, type ViewRequest } from "@kitshn/core/client";
+import { buildGraph, type CardId, type RoomId, type ViewAsk, type ViewProps } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
+import { CLEAN } from "../rooms/lenses.ts";
+import { createSiteMetaStore } from "../rooms/site-meta.ts";
 import { ViewFrame, type FrameFacts } from "./frame.tsx";
 
 const CARD = "minecraft" as CardId;
@@ -20,7 +22,7 @@ async function frame(moves: () => Promise<unknown> = async () => ({ ok: true, da
     runBatch: change,
     setNotice,
     trackAction: vi.fn(),
-    siteMeta: {},
+    siteMeta: createSiteMetaStore(() => new Promise(() => {})),
   } as unknown as FrameFacts["store"];
   let props!: ViewProps;
   const view = (given: ViewProps) => {
@@ -42,21 +44,34 @@ async function frame(moves: () => Promise<unknown> = async () => ({ ok: true, da
       onOpenCard={() => {}}
       removedApps={new Set()}
       onDrop={() => {}}
+      layout={snapshot.layout}
+      onLayout={() => {}}
+      page={{
+        lens: CLEAN,
+        setLens: () => {},
+        highlight: () => {},
+        who: null,
+        knows: () => false,
+        onKnows: () => {},
+        command: null,
+      }}
     />,
   );
-  return { ask: (request: ViewRequest) => props.ask(request), state: () => props.state, setNotice, change };
+  const ask = (request: ViewAsk) => props.ask({ ...request, screen: props.state.screen });
+  return { ask, state: () => props.state, setNotice, change };
 }
 
-it.each<ViewRequest>([
+it.each<ViewAsk>([
   { ask: "open-card", cardId: GONE_CARD },
-  { ask: "main", cardId: GONE_CARD },
+  { ask: "visit", cardId: GONE_CARD },
+  { ask: "run-action", cardId: GONE_CARD },
   { ask: "move-cards", cardIds: [CARD, GONE_CARD], roomId: "machines" as RoomId },
   { ask: "move-cards", cardIds: [CARD], roomId: GONE_ROOM },
   { ask: "choose-room", cardIds: [GONE_CARD] },
-  { ask: "move-folder", folderId: GONE_ROOM, roomId: "games" as RoomId },
+  { ask: "move-room", roomId: GONE_ROOM, toRoomId: "games" as RoomId },
   { ask: "menu", of: { cardId: GONE_CARD }, at: { x: 1, y: 1 } },
   { ask: "menu", of: { roomId: GONE_ROOM }, at: { x: 1, y: 1 } },
-  { ask: "new", what: "folder", roomId: GONE_ROOM },
+  { ask: "new-folder", roomId: GONE_ROOM },
   { ask: "new", what: "card", roomId: GONE_ROOM },
   { ask: "open-request", askId: "gone" as never },
 ])("says why it refuses $ask of something that is gone, and changes nothing", async (request) => {
