@@ -7,6 +7,7 @@ import {
   BUILT_IN_CAPABILITIES,
   PLACE_EDGE_ID,
   capabilityConfig,
+  cardView,
   capabilityKeys,
   capabilitySetProblem,
   externalPluginOf,
@@ -67,7 +68,7 @@ const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], 
   hooks: "Hooks",
   expose: "Exposure",
   screen: "Screen",
-  view: "View",
+  view: "View of kitshn",
 };
 
 export const capabilityName = (key: CapabilityKey): string =>
@@ -154,6 +155,8 @@ function summaryOf(card: Card, key: CapabilityKey): string | null {
       return plural(Object.keys(config).length, "Action");
     case "data":
       return plural(Object.keys(config).length, "part");
+    case "view":
+      return cardView(card)?.name ?? null;
     default:
       return typeof config["type"] === "string" ? config["type"] : null;
   }

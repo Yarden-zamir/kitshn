@@ -1,5 +1,12 @@
 // What a view hears from the frame: an answer for each request, and never a refusal that the person did not read.
-import { buildGraph, type CardId, type RoomId, type ViewAsk, type ViewProps } from "@kitshn/core/client";
+import {
+  buildGraph,
+  viewMemberId,
+  type CardId,
+  type RoomId,
+  type ViewAsk,
+  type ViewProps,
+} from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -32,7 +39,7 @@ async function frame(moves: () => Promise<unknown> = async () => ({ ok: true, da
   };
   render(
     <ViewFrame
-      id="test"
+      member={viewMemberId("test")}
       view={view}
       shown={{ roomId: null, turn: 0 }}
       graph={buildGraph(snapshot.graph)}

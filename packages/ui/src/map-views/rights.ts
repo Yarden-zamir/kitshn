@@ -10,7 +10,6 @@ import {
   organizeRequirements,
   refusalSentence,
   viewMay,
-  viewMemberId,
   viewNames,
   viewRefusal,
   cardTarget,
@@ -38,8 +37,8 @@ import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 export interface Rights {
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
-  /** The entry of the view in the switch (`map`), or null for what somebody does in a panel. */
-  readonly view: string | null;
+  /** The Member of the view, or null for what somebody does in a panel. */
+  readonly view: MemberId | null;
 }
 
 /** Stands for the Screen where a kitshn has none. A request that names it goes on, and its tiles stay in this tab. */
@@ -167,9 +166,7 @@ export function needsOf(request: ViewAsk, rights: Rights): readonly Requirement[
 /** What the shares of the view say to these needs. An older kitshn says nothing of its views. */
 function saysOf({ graph, snapshot, view }: Rights, needs: readonly Requirement[]) {
   if (view === null || snapshot.views === undefined) return null;
-  const says = Object.hasOwn(snapshot.views, viewMemberId(view))
-    ? snapshot.views[viewMemberId(view)]
-    : undefined;
+  const says = Object.hasOwn(snapshot.views, view) ? snapshot.views[view] : undefined;
   if (!says) return { may: "no" as const, name: view };
   return { may: viewMay(says.may, graph, needs), name: says.name };
 }
@@ -212,7 +209,28 @@ export function viewMayPart<Request extends keyof typeof VIEW_LEFT_OUT>(
 
 /** Why `request` does not go on, in words for a person. null: it does. A passkey or an approval is no refusal. */
 export const refusalOf = (request: ViewAsk, rights: Rights): string | null =>
-  personRefusalOf(request, rights) ?? viewRefusalOf(request, rights);
+  unreadBy(request, rights) ?? personRefusalOf(request, rights) ?? viewRefusalOf(request, rights);
+
+/** Every Room, card and Member that a request names. */
+const NAMES = ["cardId", "cardIds", "roomId", "toRoomId", "folderId", "wiresOf", "memberId", "of"] as const;
+function namedBy(request: object): readonly string[] {
+  return Object.entries(request).flatMap(([key, value]: [string, unknown]) => {
+    if (!NAMES.some((each) => each === key) || value === null || value === undefined) return [];
+    if (typeof value === "string") return [value];
+    return Array.isArray(value) ? value.filter((id) => typeof id === "string") : namedBy(value);
+  });
+}
+/**
+ * What the view may not read is not there for it, in the words for what is gone. Otherwise it could try the ID of a card
+ * and learn from the answer whether there is one.
+ */
+function unreadBy(request: ViewAsk, { snapshot, view }: Rights): string | null {
+  if (view === null || snapshot.views === undefined || request.ask === "call") return null;
+  const reads = Object.hasOwn(snapshot.views, view) ? snapshot.views[view]!.reads : null;
+  if (reads === "all" || reads === null) return null;
+  const known = new Set<string>([...reads.rooms, ...reads.cards, ...reads.members, snapshot.viewer]);
+  return namedBy(request).every((id) => known.has(id)) ? null : GONE;
+}
 
 function personRefusalOf(request: ViewAsk, rights: Rights): string | null {
   const { graph, snapshot } = rights;

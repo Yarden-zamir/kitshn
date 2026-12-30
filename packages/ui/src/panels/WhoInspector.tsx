@@ -27,10 +27,8 @@ import {
   isView,
   isOwnView,
   isActive,
-  mayDo,
 } from "@kitshn/core/client";
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode, useSyncExternalStore } from "react";
-import { capital } from "../ask/consequences.ts";
 import { wants, type AskView } from "../ask/model.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { isPausedView, pauseView, watchQuestions } from "../lib/page-questions.ts";
@@ -42,6 +40,7 @@ import { Field } from "../primitives/Field.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { Menu, type MenuItem } from "../primitives/Menu.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
+import { shareWords } from "./share-words.ts";
 import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
@@ -647,22 +646,6 @@ function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
       {notice !== null && <p role="status">{notice}</p>}
     </section>
   );
-}
-
-/** What a share lets a view do, in one short line. */
-function shareWords(graph: Graph, wire: Wire): string {
-  const place = targetLabel(graph, wire);
-  const all = wire.targetKind === "room" && wire.targetId === KITSHN_ROOM_ID;
-  if (wire.ops !== null)
-    return wire.ops
-      .map((op) => capital(mayDo(op, { kind: wire.targetKind, name: all ? "all of kitshn" : place })))
-      .join(", ");
-  const [can, everything] = {
-    view: ["See", "See everything in kitshn"],
-    use: ["Use", "Use everything in kitshn"],
-    control: [wire.targetKind === "room" ? "Everything in" : "Everything with", "Everything in kitshn"],
-  }[wire.level] as [string, string];
-  return all ? everything : `${can} ${place}`;
 }
 
 /**

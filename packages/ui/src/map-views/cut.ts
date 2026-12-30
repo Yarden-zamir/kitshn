@@ -7,7 +7,6 @@ import {
   PLACE_EDGE_ID,
   SCREEN_LEVELS,
   viewMay,
-  viewMemberId,
   withoutHiddenStores,
   type Card,
   type CardId,
@@ -20,7 +19,7 @@ import {
   type ViewState,
 } from "@kitshn/core/client";
 import { useMemo } from "react";
-import type { ViewReads } from "../lib/state.ts";
+import type { ViewReads, ViewSays } from "../lib/state.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 
 const NOTHING: ViewReads = { rooms: [], cards: [], members: [], wires: [] };
@@ -66,6 +65,14 @@ export function cutGraph(graph: Graph, reads: ViewReads, viewer: MemberId): Grap
         (wire.asks === null || !graph.members.has(wire.asks as MemberId) || members.has(wire.asks)),
     ),
   });
+}
+
+/** Which keys an app has and lacks is an answer of `stores.check`, so the view needs that for each app. */
+function withoutEnv(facts: ViewFacts, may: ViewSays["may"]): ViewFacts {
+  const checks = (cardId: CardId) =>
+    viewMay(may, facts.graph, [{ ...cardTarget(cardId), level: "view", op: "stores.check" }]) === "run";
+  const env = [...facts.env].filter(([cardId]) => checks(cardId));
+  return env.length === facts.env.size ? facts : { ...facts, env: new Map(env) };
 }
 
 function cutFacts(facts: ViewFacts, reads: ViewReads): ViewFacts {
@@ -121,15 +128,17 @@ function cutFacts(facts: ViewFacts, reads: ViewReads): ViewFacts {
 
 /** The state that a view gets. */
 export function useCut(
-  view: string,
+  /** The Member of the view. */
+  view: MemberId,
   state: ViewState,
   { views, screen }: Pick<RoomsSnapshot, "views" | "screen">,
 ): ViewState {
-  const id = viewMemberId(view);
-  const says = views && Object.hasOwn(views, id) ? views[id]! : undefined;
+  const says = views && Object.hasOwn(views, view) ? views[view]! : undefined;
   // An older kitshn says nothing of its views. One that names others and not this one gives it nothing.
   const reads = views === undefined ? "all" : (says?.reads ?? NOTHING);
-  const { facts, rooms, cards, tiles } = state;
+  const { facts: all, rooms, cards, tiles } = state;
+  const may = views === undefined ? null : (says?.may ?? NONE);
+  const facts = useMemo(() => (may === null ? all : withoutEnv(all, may)), [all, may]);
   const cutPart = useMemo(() => {
     if (reads === "all") return null;
     const read = cutFacts(facts, reads);
@@ -171,12 +180,13 @@ export function useCut(
         { ...cardTarget(screen.id), level: SCREEN_LEVELS[op], op },
       ]) === "run");
   const [readsPage, readsSearch] = [onScreen("screen.read"), onScreen("screen.search")];
-  if (cutPart === null && readsPage && readsSearch) return state;
+  if (cutPart === null && readsPage && readsSearch) return facts === all ? state : { ...state, facts };
   const { seen, ...part } = cutPart ?? { seen: () => true };
   const known = <T extends object>(of: T | null): T | null =>
     of && Object.values(of).every((each) => typeof each !== "string" || seen(each)) ? of : null;
   return {
     ...state,
+    facts,
     ...part,
     found: state.found && {
       cards: state.found.cards.filter(seen),

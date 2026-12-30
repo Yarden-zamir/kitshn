@@ -38,6 +38,7 @@ import {
   FIRST_TILES,
   firstViewWire,
   MADE_VIEWS,
+  cardOfView,
   cardTarget,
   inheritanceChain,
   isView,
@@ -185,7 +186,9 @@ export const DEMO_SCREEN = "screen-demo";
 export function demoViews(input: GraphInput, now: number): NonNullable<RoomsSnapshot["views"]> {
   const graph = buildGraph(input);
   return Object.fromEntries(
-    input.members.filter(isView).map(({ id, name }) => {
+    input.members.filter(isView).map((member) => {
+      const { id, name } = member;
+      const cardId = cardOfView(member);
       const may = viewRights(graph, id, input, [DEMO_SCREEN as CardId], now);
       const chain = (target: Target) => inheritanceChain(graph, target).map(targetKey);
       const reads = (target: Target) =>
@@ -197,7 +200,7 @@ export function demoViews(input: GraphInput, now: number): NonNullable<RoomsSnap
       ]);
       const all = may.some(({ on }) => on === null);
       const part = { rooms: [...rooms], cards: cards.map((each) => each.id), members: [], wires: [] };
-      return [id, { name, may, reads: all ? ("all" as const) : part }];
+      return [id, { name, ...(cardId && { cardId }), may, reads: all ? ("all" as const) : part }];
     }),
   );
 }

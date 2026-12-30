@@ -8,7 +8,6 @@ import {
   refusalMessage,
   roomTarget,
   targetKey,
-  viewMemberId,
   workloadDriver,
   type AskId,
   type Card,
@@ -376,22 +375,33 @@ function useFacts(facts: FrameFacts, moves: readonly PendingMove[]) {
 function useSettings(): ViewSettings {
   const prefs = useUiPrefs();
   return useMemo(() => {
-    const { roomsView: _view, knowsViews: _knows, ...settings } = prefs;
+    const {
+      roomsView: _view,
+      cardViews: _cards,
+      wantedViews: _wanted,
+      knowsViews: _knows,
+      ...settings
+    } = prefs;
     return settings;
   }, [prefs]);
 }
 
 /** A view that knows only the contract, with all that kitshn shows over it. */
 export function ViewFrame({
-  id,
+  member: by,
   view: View,
   ...facts
-}: FrameFacts & { readonly id: string; readonly view: ComponentType<ViewProps> }) {
+}: FrameFacts & {
+  /**
+   * The Member of the view. What the view asks for goes out under its name, and what somebody does in a panel of kitshn
+   * does not.
+   */
+  readonly member: MemberId;
+  readonly view: ComponentType<ViewProps>;
+}) {
   const { graph, snapshot, now, store, activity, selection, onOpenCard, requested, page, layout } = facts;
   const screen = snapshot.screen?.id ?? NO_SCREEN;
-  /** What the view asks for goes out under its name, and what somebody does in a panel of kitshn does not. */
-  const by = viewMemberId(id);
-  const rights: Rights = { graph, snapshot, view: id };
+  const rights: Rights = { graph, snapshot, view: by };
   const pausedHere = useSyncExternalStore(watchQuestions, () => isPausedView(by));
   // Whoever goes to another view answers the questions of this one with no.
   useEffect(() => () => endQuestions((question) => question.view?.id === by), [by]);
@@ -1057,7 +1067,7 @@ export function ViewFrame({
     look: { dark, phone: narrow || isPhoneDevice(), narrow, touch, stillness, covered },
     settings,
   };
-  const cut = useCut(id, state, snapshot);
+  const cut = useCut(by, state, snapshot);
   const [firstMoving] = movingCards;
   const envCount =
     env.size === 0 ? null : [...env.values()].filter((each) => each.blocksDeploy.length > 0).length;
@@ -1069,7 +1079,7 @@ export function ViewFrame({
       <View state={cut} ask={ask} />
       {pausedHere && (
         <div className="view-paused" role="status">
-          <span>You paused “{snapshot.views?.[by]?.name ?? id}”. It changes and opens nothing.</span>
+          <span>You paused “{snapshot.views?.[by]?.name ?? by}”. It changes and opens nothing.</span>
           <Button size="sm" onClick={() => pauseView(by, false)}>
             Let it go on
           </Button>

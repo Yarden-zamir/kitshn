@@ -5,6 +5,8 @@ import { Button } from "../primitives/Button.tsx";
 import { kernelCall } from "../rooms/apply.ts";
 import { gateOptionsOf, kernelGate } from "../rooms/impact.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
+import type { CardViewOf } from "./card-view.ts";
+import { Lacking } from "./CardViewSection.tsx";
 import type { FrameFacts } from "./frame.tsx";
 
 /** Whether the shares of this view leave it nothing of a map that is not empty. */
@@ -24,10 +26,30 @@ export function NoReads({
   snapshot,
   now,
   store,
-}: Pick<FrameFacts, "graph" | "snapshot" | "now" | "store"> & {
+  onOpenCard,
+  of,
+  onLeave,
+}: Pick<FrameFacts, "graph" | "snapshot" | "now" | "store" | "onOpenCard"> & {
   readonly name: string;
   readonly member: MemberId;
+  /** The card that brings the view. null: kitshn brings it. */
+  readonly of: CardViewOf | null;
+  readonly onLeave: () => void;
 }) {
+  if (of !== null)
+    return (
+      <div className="view-frame">
+        <div className="map-empty view-no-reads" role="status">
+          <strong>{name} may read nothing.</strong>
+          <span>Nobody shares anything with this view that you see too.</span>
+          <Lacking card={of.card} graph={graph} snapshot={snapshot} now={now} store={store} />
+          <div className="card-view-buttons">
+            <Button onClick={() => onOpenCard(of.card.id)}>Open its card</Button>
+            <Button onClick={onLeave}>Leave</Button>
+          </div>
+        </div>
+      </div>
+    );
   const call: Call = { name: "wire.set", input: { wireId: null, ...firstViewWire(member) } };
   // Only who sees the Member of the view can know about its shares.
   const may =

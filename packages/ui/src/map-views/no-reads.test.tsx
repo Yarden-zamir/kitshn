@@ -19,6 +19,9 @@ function show(more: Partial<RoomsSnapshot> = {}) {
   const runCall = vi.fn(async () => ({ ok: true }));
   render(
     <NoReads
+      of={null}
+      onLeave={() => {}}
+      onOpenCard={() => {}}
       name="Map"
       member={MAP}
       graph={buildGraph(snapshot.graph)}

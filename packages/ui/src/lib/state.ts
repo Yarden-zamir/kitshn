@@ -152,6 +152,8 @@ export interface ViewReads {
 export interface ViewSays {
   /** Its name in Who. */
   readonly name: string;
+  /** The card that brings it. Missing for a view of kitshn. */
+  readonly cardId?: CardId;
   /** `all`: whatever is here. */
   readonly reads: ViewReads | "all";
   readonly may: readonly ViewRight[];
@@ -159,6 +161,7 @@ export interface ViewSays {
 const isViewSays = (value: unknown): boolean =>
   isRecord(value) &&
   typeof value.name === "string" &&
+  (value.cardId === undefined || typeof value.cardId === "string") &&
   Array.isArray(value.may) &&
   (value.reads === "all" ||
     (isRecord(value.reads) &&

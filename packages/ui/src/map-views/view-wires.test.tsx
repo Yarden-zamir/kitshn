@@ -9,11 +9,9 @@ import {
   viewMemberId,
   viewNames,
   type AskId,
-  type CardId,
   type Graph,
   type MemberId,
   type PageQuestion,
-  type RoomId,
   type ViewAsk,
   type ViewProps,
   type ViewRight,
@@ -29,8 +27,8 @@ import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
 import { cutGraph } from "./cut.ts";
 import { ViewFrame } from "./frame.tsx";
-import { needsOf, viewMayPart, viewRefusalOf } from "./rights.ts";
-import { withView } from "./view-fixture.ts";
+import { GONE, needsOf, refusalOf, viewMayPart, viewRefusalOf } from "./rights.ts";
+import { DOCS, GAMES, NOTES, PREVIEWS, REQUESTS, RIFFLE, SITES, withView } from "./view-fixture.ts";
 
 beforeEach(() => {
   localStorage.clear();
@@ -44,49 +42,6 @@ const without = (...names: readonly string[]): ViewRight => ({
   ops: NAMES.filter((name) => !names.includes(name)),
 });
 const MAP = viewMemberId("map");
-const [DOCS, NOTES, MINECRAFT, RIFFLE] = ["docs", "notes-page", "minecraft", "riffle"] as CardId[] as [
-  CardId,
-  CardId,
-  CardId,
-  CardId,
-];
-const [GAMES, SITES, PREVIEWS] = ["games", "sites", "previews"] as RoomId[] as [RoomId, RoomId, RoomId];
-const of = { cardId: DOCS };
-
-/** One of each request, on things that the owner of the demo may change. */
-const REQUESTS: { readonly [Request in ViewAsk["ask"]]: Extract<ViewAsk, { ask: Request }> } = {
-  knows: { ask: "knows", things: ["fit"] },
-  select: { ask: "select", cardIds: [DOCS] },
-  lens: { ask: "lens", lens: CLEAN },
-  highlight: { ask: "highlight", memberId: null },
-  "open-card": { ask: "open-card", cardId: DOCS },
-  "open-member": { ask: "open-member", memberId: null },
-  "open-history": { ask: "open-history", of },
-  "open-icons": { ask: "open-icons", cardId: DOCS },
-  visit: { ask: "visit", cardId: DOCS },
-  "open-request": { ask: "open-request", askId: "gone" as never },
-  menu: { ask: "menu", of, at: { x: 1, y: 1 } },
-  share: { ask: "share", of },
-  "edit-name": { ask: "edit-name", of },
-  "choose-room": { ask: "choose-room", cardIds: [DOCS] },
-  new: { ask: "new", what: "card", roomId: null },
-  search: { ask: "search", text: "x" },
-  "place-tiles": { ask: "place-tiles", tiles: { rooms: { games: { x: 1, y: 2, cols: 3 } } } },
-  "read-pages": { ask: "read-pages", cardIds: [DOCS] },
-  "run-action": { ask: "run-action", cardId: RIFFLE },
-  "move-cards": { ask: "move-cards", cardIds: [NOTES], roomId: SITES },
-  "move-room": { ask: "move-room", roomId: PREVIEWS, toRoomId: GAMES },
-  "turn-into-room": { ask: "turn-into-room", folderId: PREVIEWS },
-  "rename-card": { ask: "rename-card", cardId: DOCS, name: "Other" },
-  "rename-room": { ask: "rename-room", roomId: GAMES, name: "Other" },
-  "new-folder": { ask: "new-folder", roomId: GAMES },
-  "make-folder": { ask: "make-folder", cardIds: [DOCS, NOTES], roomId: SITES },
-  "make-room": { ask: "make-room", cardId: MINECRAFT, wiresOf: SITES },
-  "delete-card": { ask: "delete-card", cardId: MINECRAFT },
-  "delete-room": { ask: "delete-room", roomId: GAMES },
-  "give-access": { ask: "give-access", of, memberId: "dana" as MemberId, level: "view" },
-  call: { ask: "call", op: "place.stats", input: { cardId: "homelab" } },
-};
 const ALL = Object.values(REQUESTS);
 /** The kernel alone knows what an operation needs. */
 const WORKED_OUT = ALL.filter(({ ask }) => ask !== "call");
@@ -96,7 +51,7 @@ const withRights = (snapshot: RoomsSnapshot, may: readonly ViewRight[]): RoomsSn
   ...snapshot,
   views: { ...snapshot.views, [MAP]: { name: "View: Map", reads: "all", may } },
 });
-const rightsOf = (may: readonly ViewRight[], view: string | null = "map") => ({
+const rightsOf = (may: readonly ViewRight[], view: MemberId | null = MAP) => ({
   graph: buildGraph(base.graph),
   snapshot: withRights(base, may),
   view,
@@ -118,7 +73,7 @@ describe("what a view may ask for", () => {
       it(`stops ${request.ask} without ${name}, names the view, and leaves the List and the person alone`, () => {
         const rights = rightsOf([without(name)]);
         expect(viewRefusalOf(request, rights)).toMatch(/"View: Map" may not/);
-        expect(viewRefusalOf(request, { ...rights, view: "list" })).toBeNull();
+        expect(viewRefusalOf(request, { ...rights, view: "view:list" as MemberId })).toBeNull();
         expect(viewRefusalOf(request, { ...rights, view: null })).toBeNull();
       });
 
@@ -138,9 +93,28 @@ describe("what a view may ask for", () => {
   });
 
   it("gives nothing to a view that kitshn does not name, and everything where it names none", () => {
-    expect(viewRefusalOf(REQUESTS["open-card"], rightsOf([FULL], "machines"))).toMatch(/may not/);
+    expect(viewRefusalOf(REQUESTS["open-card"], rightsOf([FULL], "view:machines" as MemberId))).toMatch(
+      /may not/,
+    );
     const older = { ...rightsOf([]), snapshot: { ...base, views: undefined } };
     expect(viewRefusalOf(REQUESTS["open-card"], older)).toBeNull();
+  });
+
+  it("says of what the view may not read the same as of what is gone", () => {
+    const rights = rightsOf([FULL]);
+    const reads = { rooms: [], cards: [], members: [], wires: [] };
+    const blind = {
+      ...rights,
+      snapshot: { ...rights.snapshot, views: { [MAP]: { ...rights.snapshot.views![MAP]!, reads } } },
+    };
+    const named = WORKED_OUT.filter((request) =>
+      /[^a-z](cardIds?|roomId|folderId)":[^n]/.test(JSON.stringify(request)),
+    );
+    expect(named.length).toBeGreaterThan(18);
+    for (const request of named) {
+      expect(refusalOf(request, blind), request.ask).toBe(GONE);
+      expect(refusalOf(request, rights), request.ask).toBeNull();
+    }
   });
 
   it("knows the parts that a request goes on without", () => {
@@ -182,7 +156,7 @@ async function page(first: readonly ViewRight[] = [FULL]) {
     if (!snapshot) return null;
     return (
       <ViewFrame
-        id="map"
+        member={MAP}
         view={View}
         graph={buildGraph(snapshot.graph)}
         snapshot={snapshot}

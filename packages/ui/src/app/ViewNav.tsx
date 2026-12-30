@@ -1,5 +1,5 @@
 // The tabs of the app: the Rooms, the Inbox, Activity and Health. The first one has the name of the view that shows the
-// Rooms (Map, List, and later one that a card brings), and a second press on it opens the choice. On a wide screen it sits in the topbar; on a phone it takes its own row at the
+// Rooms (Map, List, or one that a card brings), and a second press on it opens the choice. On a wide screen it sits in the topbar; on a phone it takes its own row at the
 // bottom of the topbar, so every view stays one thumb tap away. The Inbox opens over the map; its count rides on it.
 import { useState, type RefObject } from "react";
 import type { ViewEntry } from "@kitshn/core/client";
@@ -28,6 +28,16 @@ interface ViewNavProps {
   readonly health: number;
   readonly disabled: boolean;
 }
+
+/** The picture of a view of the Rooms: that of its card, or one of kitshn. */
+export const EntryMark = ({ icon }: Pick<ViewEntry, "icon">) =>
+  icon.image ? (
+    <img className="favicon" src={icon.image} alt="" />
+  ) : icon.text ? (
+    <span className="glyph-text">{icon.text}</span>
+  ) : (
+    <Icon name={icon.symbol as IconName} />
+  );
 
 export function ViewNav({ rooms, home, current, onSelect, inbox, health, disabled }: ViewNavProps) {
   const [choice, setChoice] = useState<MenuAnchor | null>(null);
@@ -62,7 +72,7 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
               }}
             >
               <span className="view-tab-mark">
-                <Icon name={rooms.current.icon.symbol as IconName} />
+                <EntryMark icon={rooms.current.icon} />
               </span>
               <span className="view-tab-label">
                 {rooms.current.name}
@@ -103,7 +113,7 @@ export function ViewNav({ rooms, home, current, onSelect, inbox, health, disable
             id: view.id,
             label: (
               <span className="create-item">
-                <Icon name={view.icon.symbol as IconName} />
+                <EntryMark icon={view.icon} />
                 {view.name}
                 {view.id === rooms.current.id && <Icon name="check" />}
               </span>

@@ -25,6 +25,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { plain, RequestText } from "./RequestText.tsx";
 import { SignOut } from "./SignOut.tsx";
 import { endsByCaller, TakeBack } from "./TakeBack.tsx";
+import { ViewOffer } from "./ViewOffer.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
@@ -73,6 +74,7 @@ export interface RequestPromptProps {
   readonly notice?: string;
 }
 
+export const YOU_APPROVED = "You approved.";
 const labels: Record<RequestAction, string> = {
   approve: "Approve once",
   deny: "Deny",
@@ -451,6 +453,7 @@ function Review(props: RequestPromptProps) {
               content: (
                 <>
                   <strong>{text}</strong>
+                  {props.notice === YOU_APPROVED && <ViewOffer view={request.decision?.view} />}
                   {request.state === "denied" && request.app?.ends && (
                     <EndApp memberId={request.caller as MemberId} name={plain(namesOf(request).caller)} />
                   )}

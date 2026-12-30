@@ -119,8 +119,9 @@ import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/m
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { isPhoneDevice, type Arranged, type DragMember } from "../map-views/frame.tsx";
 import { useViewPage } from "../map-views/page.ts";
+import { CardViewSection } from "../map-views/CardViewSection.tsx";
 import { RoomsView } from "../map-views/RoomsView.tsx";
-import type { ViewEntry } from "@kitshn/core/client";
+import { LIST_VIEW, MAP_VIEW, useRoomViews } from "../map-views/views.ts";
 import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { StartDialog, startHeading, type Start } from "../rooms/StartDialog.tsx";
@@ -181,7 +182,7 @@ import { useHealth } from "../views/useHealth.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
 import { CardWaits } from "../rooms/CardWaits.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
-import { ViewHint, ViewNav } from "./ViewNav.tsx";
+import { EntryMark, ViewHint, ViewNav } from "./ViewNav.tsx";
 import {
   MAP_ROUTE,
   VIEWS,
@@ -397,12 +398,6 @@ interface DueReads {
   readonly system: boolean;
 }
 const NOTHING_DUE: DueReads = { inbox: false, announce: null, live: false, system: false };
-
-/** The views of the Rooms that are part of kitshn. A card brings its own later. */
-const ROOM_VIEWS = [
-  { id: "map", name: "Map", icon: { symbol: "fit", tint: null, text: null, image: null } },
-  { id: "list", name: "List", icon: { symbol: "list", tint: null, text: null, image: null } },
-] as const satisfies readonly ViewEntry[];
 
 export function App({
   demo,
@@ -841,9 +836,19 @@ export function App({
     toMap();
     writeUiPrefs({ roomsView: id, knowsViews: true });
   };
-  const roomsView =
-    ROOM_VIEWS.find(({ id }) => id === chosenView) ?? (isPhoneDevice() ? ROOM_VIEWS[1] : ROOM_VIEWS[0]);
+  const roomViews = useRoomViews(graph instanceof GraphError ? null : graph, snapshot);
+  const usualView = isPhoneDevice() ? LIST_VIEW : MAP_VIEW;
+  const roomsView = roomViews.find(({ id }) => id === chosenView) ?? usualView;
   const page = useViewPage(roomsView, graph instanceof GraphError ? null : graph, store.setNotice);
+  // Whoever looks at a view that goes away reads why, because the Map or the List takes its place.
+  const [lastView, setLastView] = useState(roomsView);
+  if (lastView.id !== roomsView.id || lastView.name !== roomsView.name) {
+    setLastView(roomsView);
+    if (chosenView === lastView.id && roomsView.id !== lastView.id)
+      store.setNotice(
+        `The view ${lastView.name} is gone. Its card is not there any more, or nobody shares it with you.`,
+      );
+  }
   /** Where a Member reaches: as the lens of the open view, or in the Who panel when the view knows no lens. */
   const showMember = page.knows("lens") ? page.highlight : inspectMember;
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
@@ -1328,11 +1333,11 @@ export function App({
       keywords: VIEWS[view].question,
       run: () => selectView(view),
     })),
-    ...ROOM_VIEWS.map((view): PaletteEntry => ({
+    ...roomViews.map((view): PaletteEntry => ({
       id: `rooms:${view.id}`,
       group: "View",
       label: `Show the Rooms as ${view.name}`,
-      icon: <Icon name={view.icon.symbol} />,
+      icon: <EntryMark icon={view.icon} />,
       keywords: "switch view map list columns board",
       run: () => chooseView(view.id),
     })),
@@ -1438,7 +1443,7 @@ export function App({
           </Tooltip>
           <ViewNav
             rooms={{
-              views: ROOM_VIEWS,
+              views: roomViews,
               current: roomsView,
               choose: chooseView,
               onOffered: () => {
@@ -1536,7 +1541,7 @@ export function App({
         </header>
         {isPhoneDevice() && !knowsViews && ready !== null && route.view === "map" && (
           <ViewHint
-            views={ROOM_VIEWS}
+            views={roomViews}
             current={roomsView}
             onOpen={() => homeTab.current?.click()}
             onClose={() => writeUiPrefs({ knowsViews: true })}
@@ -1628,8 +1633,8 @@ export function App({
                   </div>
                 )}
               <RoomsView
-                id={roomsView.id}
-                name={roomsView.name}
+                view={roomsView}
+                onLeave={() => writeUiPrefs({ roomsView: usualView.id })}
                 linkedId={linkedId}
                 shown={shownRoom}
                 onFocusRoom={focusRoom}
@@ -1830,7 +1835,7 @@ export function App({
             {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
             {panel === "settings" && (
               <SettingsPanel
-                roomViews={ROOM_VIEWS}
+                roomViews={roomViews}
                 key={snapshot.viewer}
                 demo={demo}
                 source={source.panels}
@@ -2110,16 +2115,18 @@ export function App({
                 ),
                 onSelect: () => setPaletteOpen(true),
               },
-              ...ROOM_VIEWS.filter(({ id }) => id !== roomsView.id).map((view) => ({
-                id: `rooms-${view.id}`,
-                label: (
-                  <>
-                    <Icon name={view.icon.symbol} />
-                    Show as {view.name}
-                  </>
-                ),
-                onSelect: () => chooseView(view.id),
-              })),
+              ...roomViews
+                .filter(({ id }) => id !== roomsView.id)
+                .map((view) => ({
+                  id: `rooms-${view.id}`,
+                  label: (
+                    <>
+                      <EntryMark icon={view.icon} />
+                      Show as {view.name}
+                    </>
+                  ),
+                  onSelect: () => chooseView(view.id),
+                })),
               ...(showUndo
                 ? [
                     {
@@ -2777,6 +2784,18 @@ function CardPanel({
           />
         )}
         <CardUsage cardId={card.id} admin={snapshot.admin} read={source.panels.usage} />
+        <CardViewSection
+          card={card}
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          store={store}
+          onMember={(memberId) => nav?.onInspectMember?.(memberId)}
+          onOpen={() => {
+            writeUiPrefs({ roomsView: card.id });
+            onClose();
+          }}
+        />
         <CardAbout
           card={card}
           graph={graph}

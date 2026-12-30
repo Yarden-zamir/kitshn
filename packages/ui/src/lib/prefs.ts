@@ -1,6 +1,6 @@
 // The UI preferences of this browser: global defaults that each card's display settings can override. They live in
 // `localStorage`, so the Settings panel and the map read and write the same key.
-import { isRecord, type ViewSettings } from "@kitshn/core/client";
+import { isRecord, type ViewOffer, type ViewSettings } from "@kitshn/core/client";
 import { createContext, use, useSyncExternalStore } from "react";
 
 export const PAN_MODES = ["select", "hand"] as const;
@@ -12,9 +12,14 @@ export type OverviewZoom = (typeof OVERVIEW_ZOOM_OPTIONS)[number];
 export const LIVE_PREVIEW_ZOOM_OPTIONS = [0, 0.65, 0.85, 1] as const;
 export type LivePreviewZoom = (typeof LIVE_PREVIEW_ZOOM_OPTIONS)[number];
 
+export type WantedView = Extract<ViewOffer, { readonly roomId: string }>;
 export interface UiPrefs extends ViewSettings {
   /** The view of the Rooms: `map`, `list` or the ID of a card that brings one. null: the List on a phone, else the Map. */
   readonly roomsView: string | null;
+  /** The cards whose views this person added on this device, in the order in which they did. */
+  readonly cardViews: readonly string[];
+  /** Views that this person asked for with their yes, before the card is there (`useRoomViews` finds it). */
+  readonly wantedViews: readonly WantedView[];
   /** Somebody closed the hint of the switch, or used it. */
   readonly knowsViews: boolean;
   /** Card tiles show the favicon of their site in place of the type icon. */
@@ -39,6 +44,8 @@ export interface UiPrefs extends ViewSettings {
 export const UI_PREFS_KEY = "kitshn.ui.prefs";
 export const DEFAULT_UI_PREFS: UiPrefs = {
   roomsView: null,
+  cardViews: [],
+  wantedViews: [],
   knowsViews: false,
   favicons: true,
   livePreviews: true,
@@ -75,6 +82,16 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   if (!isRecord(value)) return DEFAULT_UI_PREFS;
   return {
     roomsView: typeof value.roomsView === "string" ? value.roomsView : null,
+    cardViews: Array.isArray(value.cardViews)
+      ? [...new Set(value.cardViews.filter((id): id is string => typeof id === "string"))]
+      : [],
+    wantedViews: Array.isArray(value.wantedViews)
+      ? value.wantedViews.flatMap((each) =>
+          isRecord(each) && typeof each.name === "string" && typeof each.roomId === "string"
+            ? [{ name: each.name, roomId: each.roomId }]
+            : [],
+        )
+      : [],
     knowsViews: flag(value.knowsViews, DEFAULT_UI_PREFS.knowsViews),
     favicons: flag(value.favicons, DEFAULT_UI_PREFS.favicons),
     livePreviews: flag(value.livePreviews, DEFAULT_UI_PREFS.livePreviews),
@@ -91,6 +108,27 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
     envAlerts: flag(value.envAlerts, DEFAULT_UI_PREFS.envAlerts),
   };
 }
+
+/** Puts the view of a card beside the Map and the List on this device, or takes it away. */
+export const showCardView = (cardId: string, on: boolean): void =>
+  writeUiPrefs({
+    cardViews: [...readUiPrefs().cardViews.filter((id) => id !== cardId), ...(on ? [cardId] : [])],
+  });
+
+const same = (one: WantedView, other: WantedView) => one.name === other.name && one.roomId === other.roomId;
+export const isWanted = ({ cardViews, wantedViews }: UiPrefs, view: ViewOffer): boolean =>
+  "cardId" in view ? cardViews.includes(view.cardId) : wantedViews.some((each) => same(each, view));
+export function wantView(view: ViewOffer, on: boolean): void {
+  if ("cardId" in view) return showCardView(view.cardId, on);
+  const others = readUiPrefs().wantedViews.filter((each) => !same(each, view));
+  // A page that never came does not stay for ever.
+  writeUiPrefs({ wantedViews: [...others, ...(on ? [view] : [])].slice(-10) });
+}
+/** The card of a view that they asked for is there now. */
+export const foundView = (view: WantedView, cardId: string): void => {
+  wantView(view, false);
+  showCardView(cardId, true);
+};
 
 /** The decoded preferences, cached in memory so `useUiPrefs` avoids `localStorage.getItem` on every render. */
 let cached: { readonly raw: string | null; readonly prefs: UiPrefs } = { raw: null, prefs: DEFAULT_UI_PREFS };

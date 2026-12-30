@@ -53,7 +53,7 @@ export interface DrawnFacts {
   readonly levels: ReadonlyMap<CardId, CardLevel>;
 }
 
-function iconOf(card: Card): ViewIcon {
+export function iconOf(card: Card): ViewIcon {
   const choice = parseCardIcon(card.icon);
   const basic = cardFace(card).icon;
   const own = basic.kind === "text" ? basic.text : null;

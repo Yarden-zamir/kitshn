@@ -68,7 +68,7 @@ function Page({
       <button onClick={() => page.run("arrange")}>Arrange</button>
       <button onClick={() => page.run("fit")}>Fit</button>
       <ViewFrame
-        id={ENTRY.id}
+        member={viewMemberId(ENTRY.id)}
         view={View}
         graph={graph}
         snapshot={store.snapshot}

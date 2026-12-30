@@ -14,6 +14,7 @@ import {
   RequestTitle,
   useRequestClock,
   validThrough,
+  YOU_APPROVED,
 } from "./RequestPrompt.tsx";
 import { RequestText } from "./RequestText.tsx";
 
@@ -208,7 +209,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
         setNotice("Verified, and nothing is approved yet. Look at the request once more, and then answer.");
       else
         setDid(
-          { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
+          { approve: YOU_APPROVED, deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
             response.action
           ],
         );
