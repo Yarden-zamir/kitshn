@@ -525,7 +525,8 @@ function severalPeople(
 ): { readonly outcome: OpOutcome } | Given | null {
   const { sql } = storage;
   // `run` refuses these in its own words.
-  if (changes.some(({ spec }) => specProblem(spec) !== null)) return null;
+  if (changes.some(({ spec }) => specProblem(spec) !== null || keylessIn(sql, graph, spec) !== undefined))
+    return null;
   const several = severalOf(sql, name, graph, caller, plugins);
   const combined = plugins.combined?.();
   if (!several || !combined) return null;
@@ -833,6 +834,14 @@ const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
   return `${op} ${id} ${spec.on} ${subject.targetKind}:${subject.targetId}`;
 };
 
+/** Every card may hold its own keys. A vault can be empty, because its keys may come later. One answer for a card that is not there. */
+const keylessIn = (sql: SqlStorage, graph: Graph, { secrets }: SubscriptionSpec) =>
+  secrets?.find((id) => {
+    const card = graph.cards.get(id);
+    if (card === undefined) return true;
+    return capabilityConfig(card, "values_meta") === null && valueKeys(sql, id).length === 0;
+  });
+
 /**
  * Refuses a subscription that nobody may store. `approved`: what several people give. `rule`: `eventProblem` leaves the
  * machines to a request (builds.ts).
@@ -848,12 +857,7 @@ export function validate(
 ) {
   const problem = specProblem(spec);
   if (problem !== null) throw invalid(problem);
-  // Every card may hold its own keys. A vault can be empty, because its keys may come later.
-  const keyless = spec.secrets?.find((id) => {
-    const card = graph.cards.get(id);
-    if (card === undefined) return true;
-    return capabilityConfig(card, "values_meta") === null && valueKeys(sql, id).length === 0;
-  });
+  const keyless = keylessIn(sql, graph, spec);
   const lacks =
     (keyless === undefined ? null : `secrets: ${keyless} holds no keys here.`) ??
     runOnProblem(graph, spec) ??
