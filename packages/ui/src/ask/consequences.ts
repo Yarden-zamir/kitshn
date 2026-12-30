@@ -296,13 +296,19 @@ const USUAL: Readonly<Record<string, string>> = {
   "What it runs": "programs and scripts as they are at that moment",
   Output: "goes to the one who asked",
 };
+/**
+ * Accounts that can do everything on their machine, as `userInfo()` of the daemon names them: root, and on Windows
+ * `SYSTEM`, `Administrator` or the machine itself (`BOX$`), also with a domain in front. A machine says no more than the
+ * name, so an administrator with another name is not among them. One that never said it is unknown, and shows too.
+ */
+const SHOWN_ACCOUNT = /^(?:.*\\)?(?:root|system|administrator|.*\$)$|^the one that kitshn runs as there$/i;
 /** What the sentence says already, or what holds for almost every command. Details keep it. */
 const usualFact = (at: CommandAt | undefined, { label, value }: Command["facts"][number]) =>
   at !== undefined &&
   (USUAL[label] === value ||
     (label === "Machine" && value === at.target) ||
-    // kitshn runs both as the account of its own program on that machine. Whoever is root there can do everything.
-    (label === "As the user" && value !== "root" && ["exec.run", "action.run"].includes(at.op)));
+    // kitshn runs both as the account of its own program on that machine.
+    (label === "As the user" && !SHOWN_ACCOUNT.test(value) && ["exec.run", "action.run"].includes(at.op)));
 export const usualFacts = ({ facts }: Command, at: CommandAt) =>
   facts.filter((fact) => usualFact(at, fact)).map(({ label, value }) => `${label} · ${value}`);
 

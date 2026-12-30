@@ -371,7 +371,11 @@ it("shows only what is unusual about where a command runs, and names root", () =
   };
   expect(lines([])).toBe("");
   expect(lines([{ label: "Machine", value: "Attic" }])).toBe("Machine · Attic");
-  expect(lines([{ label: "As the user", value: "root" }])).toBe("As the user · root");
+  const all = ["root", "SYSTEM", "system", "NT AUTHORITY\\SYSTEM", "BOX\\Administrator", "BOX$"];
+  for (const value of [...all, "the one that kitshn runs as there"])
+    expect(lines([{ label: "As the user", value }])).toBe(`As the user · ${value}`);
+  for (const value of ["rooted", "administrator-of-photos", "system.user"])
+    expect(lines([{ label: "As the user", value }])).toBe("");
   expect(lines([{ label: "Folder", value: "/srv/shop" }])).toBe("Folder · /srv/shop");
   // Over SSH the caller chooses the account.
   expect(lines([], "exec.ssh")).toBe("As the user · ana");

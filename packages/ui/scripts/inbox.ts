@@ -419,10 +419,22 @@ for (const [screen, options] of args.shots
       await ready(page);
       world.arrive(requestOf("deploy", "new"));
       await page.getByRole("region", { name: "New request" }).waitFor();
+      if (!args.measure) {
+        // An answer that does not go out leaves it there with its buttons, and the next one waits.
+        world.arrive(requestOf("command", "newer"));
+        await page.getByText("1 of 2").waitFor();
+        world.errors = 1;
+        await page.getByRole("button", { name: "Deny" }).click();
+        await page.getByText(/^Response unconfirmed/).waitFor();
+        await page.waitForTimeout(2_000);
+        assert.equal(await page.getByText("1 of 2").count(), 1, "The next one waits");
+        assert.ok(await page.getByRole("button", { name: "Deny" }).isEnabled(), "The buttons come back");
+        assert.deepEqual(world.answered, []);
+      }
       row("it comes while the map is open")[`${screen}: map`] = await presses(page, world);
       if (screen === "desktop") {
         // The next one takes the same place, with buttons that rest first.
-        world.arrive(requestOf("command", "newer"));
+        if (args.measure) world.arrive(requestOf("command", "newer"));
         await page.getByText("2 of 2").waitFor({ timeout: 4_000 });
         const deny = page.getByRole("button", { name: "Deny" });
         assert.ok(await deny.isDisabled(), "New buttons rest first");
@@ -436,6 +448,10 @@ for (const [screen, options] of args.shots
         assert.ok(notice.x + notice.width <= panel.x, "The request stands beside the open panel");
         if (args.out) await page.screenshot({ path: resolve(args.out, "arrived-beside-panel.png") });
         return;
+      }
+      if (!args.measure) {
+        await page.getByText("2 of 2").waitFor();
+        await page.getByRole("button", { name: "Deny" }).click();
       }
       // What became of it stays for a moment, and then the map is free again.
       await page.getByRole("region", { name: "New request" }).waitFor({ state: "detached", timeout: 9_000 });
