@@ -125,7 +125,8 @@ export type Asker = Pick<
   Caller,
   "memberId" | "preview" | "oidcRepoId" | "oidcPr" | "oidcEvent" | "oidcHeadRef" | "oidcRunId"
 >;
-/** A yes to a new app is about the app, so a newer run of its workflow uses it too. Else a busy repository never gets one. */
+/** These are about the app and not about one commit, so a newer run uses the yes too. Else a busy repository gets none. */
+const OF_ANY_RUN = ["deploy.ensure_card", "subscriptions.replace"];
 export function projectIdentity(caller: Asker, op?: string): Identity {
   const { memberId, preview, oidcRepoId, oidcPr, oidcEvent, oidcHeadRef, oidcRunId } = caller;
   return {
@@ -136,7 +137,7 @@ export function projectIdentity(caller: Asker, op?: string): Identity {
     ...(oidcPr !== undefined ? { oidcPr } : {}),
     ...(oidcEvent !== undefined ? { oidcEvent } : {}),
     ...(oidcHeadRef !== undefined ? { oidcHeadRef } : {}),
-    ...(oidcRunId !== undefined && op !== "deploy.ensure_card" ? { oidcRunId } : {}),
+    ...(oidcRunId !== undefined && !OF_ANY_RUN.includes(op ?? "") ? { oidcRunId } : {}),
   };
 }
 

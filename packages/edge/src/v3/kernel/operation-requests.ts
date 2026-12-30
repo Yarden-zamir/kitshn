@@ -1056,7 +1056,7 @@ export function gateSeveral(
   if (!same) return again();
   // A yes starts the newest run that asks for exactly this.
   const { run: earlier } = operationReference(sql, id)!;
-  if (op === MAKES_APP && asks && earlier && newerRun(asks, earlier))
+  if ((op === MAKES_APP || op === MAKES_BUILDS) && asks && earlier && newerRun(asks, earlier))
     changeReference(sql, id, "json_set(projection,'$.run',json(?))", JSON.stringify(run));
   // The newer deploy ends the older request, or its approvals would be lost once the older one goes first.
   for (const other of others) s.store.transactionSync(() => maintenance.stale(other));
