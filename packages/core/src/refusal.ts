@@ -318,7 +318,7 @@ const REASONS = {
   // `view`: its name, as Who shows it. The person at the page has it in front of them.
   "view-cannot": own<{ readonly view: string }>(({ view }) => ({
     message: `You may do this, but "${view}" may not.`,
-    next: "Somebody with control can share it with the view, or do it in a panel of kitshn.",
+    next: "Do it in a panel of kitshn, or ask somebody with control to share it with the view.",
   })),
   "view-with-passkey": own<{ readonly view: string }>(({ view }) => ({
     message: `Through "${view}", this needs a passkey login from the last ten minutes.`,

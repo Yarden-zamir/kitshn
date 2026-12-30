@@ -271,6 +271,8 @@ describe("a menu of kitshn that a view opens", () => {
   const items = () => screen.getAllByRole("menuitem") as HTMLButtonElement[];
   it.each([
     ["Delete card", "card.delete", { cardId: NOTES }],
+    ["Move to", "card.move", { cardId: NOTES }],
+    ["Move to", "room.move", { roomId: PREVIEWS }],
     ["Rename", "room.rename", { roomId: GAMES }],
     ["New folder", "room.create", { roomId: GAMES }],
     ["Turn into Room", "room.turn_into_room", { roomId: PREVIEWS }],
