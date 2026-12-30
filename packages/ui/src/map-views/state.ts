@@ -16,6 +16,7 @@ import {
   type ViewCard,
   type ViewIcon,
   type ViewMain,
+  type ViewMove,
   type ViewPending,
   type ViewRoom,
   type ViewState,
@@ -77,6 +78,10 @@ const KIND_OF_MARK: Readonly<Record<MarkTone, ViewPending["kind"]>> = {
   delete: "delete",
 };
 
+/** The words of a move that waits for somebody. */
+export const moveWords = ({ to, mine, ask }: Pick<ViewMove, "to" | "mine" | "ask">) =>
+  `Moves to ${to.name}${mine ? `, waits for ${ask.approver}` : `, ${ask.caller.name} asks you`}`;
+
 function pendingOf({ graph, actions, pending }: DrawnFacts): {
   readonly byTarget: ReadonlyMap<string, ViewPending>;
   readonly plan: ReturnType<typeof pendingActionPlan>;
@@ -96,28 +101,29 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
     });
   const put = (
     { subject, to }: MovePath,
-    more: Pick<ViewPending, "waits" | "askId" | "mayAnswer">,
-    tail: string,
+    more: Pick<ViewPending, "waits" | "askId" | "mayAnswer" | "label">,
   ) => {
     const key = targetKey(
       subject.kind === "card" ? cardTarget(subject.card.id) : roomTarget(subject.room.id),
     );
     // The first request wins when two move the same card.
     if (byTarget.get(key)?.toRoomId != null) return;
-    byTarget.set(key, { kind: "move", toRoomId: to.id, ...more, label: `Moves to ${to.name}${tail}` });
+    byTarget.set(key, { kind: "move", toRoomId: to.id, ...more });
   };
   for (const move of pending)
-    put(
-      move,
-      { waits: "approval", askId: move.ask.id, mayAnswer: !move.mine },
-      move.mine ? `, waits for ${move.ask.approver}` : `, ${move.ask.caller.name} asks you`,
-    );
+    put(move, {
+      waits: "approval",
+      askId: move.ask.id,
+      mayAnswer: !move.mine,
+      label: moveWords(move),
+    });
   for (const move of flightMoves(graph, actions))
-    put(
-      move,
-      { waits: move.flight.passkey ? "passkey" : "kitshn", askId: null, mayAnswer: false },
-      move.flight.passkey ? ", waits for your passkey" : "…",
-    );
+    put(move, {
+      waits: move.flight.passkey ? "passkey" : "kitshn",
+      askId: null,
+      mayAnswer: false,
+      label: `Moves to ${move.to.name}${move.flight.passkey ? ", waits for your passkey" : "…"}`,
+    });
   return { byTarget, plan };
 }
 
