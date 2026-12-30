@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import { withDomains } from "./domains.ts";
+import type { Remote } from "./remote.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Reply } from "./testkit.ts";
 
 const NEEDS = {
@@ -152,9 +153,15 @@ describe("a call with several addresses", () => {
       calls.push(name === "domains.add" ? input.hostname : name);
       if (name === "domains.add") return add(input.hostname, done);
       const hostname = HOSTS.find((host) => !done.has(host));
-      return hostname === undefined ? { ok: true, data: {} } : (missing(hostname) as { json: object }).json;
+      return hostname === undefined
+        ? { ok: true, data: {} }
+        : (missing(hostname) as unknown as { json: object }).json;
     };
-    const { client } = withDomains({ approvalMs: null, io: { err: () => {} }, client: { call } } as never);
+    const { client } = withDomains<Remote>({
+      approvalMs: null,
+      io: { err: () => {} },
+      client: { call },
+    } as never);
     const result = await client.call("cf-app.deploy", { hostnames: HOSTS }).catch(() => "stopped");
     return { ok: typeof result === "object" && result.ok, calls };
   };
