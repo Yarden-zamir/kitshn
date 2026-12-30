@@ -214,7 +214,7 @@ describe("a call whose Wire asks at a page", () => {
   });
 
   scenario("Undo brings such a Wire back as it was", async (f) => {
-    view(f);
+    view(f, "map", "card:site");
     f.share([PAGE], { id: "asks", who: "map" });
     const gone = await f.op("owner", "member.delete", { memberId: "map" });
     expect(gone).toMatchObject({ ok: true });
@@ -261,7 +261,7 @@ describe("what a view may read", () => {
     expect(stateOf(f, "owner").views).toMatchObject({ map: { rooms: [], cards: [] } });
     // Kim sees what everybody sees, and a view with more rights shows no more than that.
     f.shareAll([{ id: "all", ...top, level: "control", who: "map", requirements: [] }]);
-    expect(stateOf(f, "kim").views).toMatchObject({ map: { rooms: ["garden"], cards: ["app"] } });
+    expect(readBy(stateOf(f, "kim"), "map")).toEqual(["app"]);
   });
 
   scenario("follows an end and a Wire that asks as it does for a person", async (f) => {
@@ -410,9 +410,9 @@ describe("what only a later version writes", () => {
       });
     }
     putCard(f.sql, card("display", { roomId: "garden" }));
-    writeLater(f.sql, "display", "screen", CONFIG);
+    writeLater(f.sql, "display", "view", CONFIG);
     expect(
-      await f.op("owner", "card.remove_capability", { cardId: "display", capability: "screen" }),
+      await f.op("owner", "card.remove_capability", { cardId: "display", capability: "view" }),
     ).toMatchObject({ ok: false });
     const gone = await f.op("owner", "card.delete", { cardId: "display" });
     expect(gone).toMatchObject({ ok: true });
@@ -420,9 +420,7 @@ describe("what only a later version writes", () => {
       ok: false,
       error: { message: expect.stringContaining("which this version of kitshn only reads") },
     });
-    expect(
-      f.sql.exec("SELECT 1 FROM card_capabilities WHERE capability IN ('screen','view')").toArray(),
-    ).toEqual([]);
+    expect(f.sql.exec("SELECT 1 FROM card_capabilities WHERE capability='view'").toArray()).toEqual([]);
   });
 
   scenario(

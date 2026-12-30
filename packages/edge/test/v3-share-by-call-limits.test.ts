@@ -242,6 +242,9 @@ describe("wire.set and wire.delete", () => {
     expect(f.sql.exec("SELECT id FROM wires WHERE target_id='kitshn' ORDER BY id").toArray()).toEqual([
       { id: "kitshn-jo" },
       { id: "top" },
+      // A view is no owner, with whatever it may do.
+      { id: "view:list" },
+      { id: "view:map" },
     ]);
   });
   scenario("one that the caller does not see answers as one that is not there", async (f) => {

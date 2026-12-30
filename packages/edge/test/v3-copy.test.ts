@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { createHash } from "node:crypto";
-import type { CardId } from "@kitshn/core";
+import { FIRST_TILES, screenTiles, type CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { fateOfKind, fateOfMeta, isCopied, LEFT_TABLES, TABLE_FATES } from "../src/v3/db/moves.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3, V3_BASE_SCHEMA_VERSION } from "../src/v3/db/schema.ts";
@@ -119,7 +119,7 @@ describe.each([
 
   it("does not come back here with a capability that only a later version writes", async () => {
     const copy = await filled(identity, ({ sql }) => {
-      writeLater(sql, "vault", "screen", {});
+      writeLater(sql, "vault", "view", {});
       return copyOf(sql);
     });
     await inEmpty(async (storage) => {
@@ -450,6 +450,10 @@ describe("a stored copy", () => {
       const { sql } = storage;
       expect(loadGraph(sql).cards.get("shop" as never)?.placeId).toBe("box");
       expect(store.membersOf(sql, "friends")).toEqual(["bob", "eve"]);
+      // One from before the Screen and the views gets them as an update does, once.
+      const { cards, wires } = loadGraph(sql);
+      expect([...cards.values()].map(screenTiles).filter(Boolean)).toEqual([FIRST_TILES]);
+      expect([...wires.keys()].filter((id) => id.startsWith("view:")).sort()).toEqual(["view:list", "view:map"]);
       const { value } = store.getValue(sql, "vault", "TOKEN")!;
       expect(await open(await storeKey(RECOVERY_KEY), "vault", "TOKEN", value)).toBe(SECRET);
       // An approval from before "may approve their own requests" allowed it. A later one says what it says.

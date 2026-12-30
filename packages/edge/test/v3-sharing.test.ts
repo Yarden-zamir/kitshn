@@ -196,19 +196,20 @@ test("rolls back interruption and refuses lockout, duplicate grants and legacy f
   wire,
 }) => {
   const refused = (change: object) => expect(api.review({ ...base(), wires: [change] })).rejects;
+  const before = identitySnapshot(sql).wires;
   await refused({ id: "owner", delete: true }).toMatchObject(because("last-owner"));
   await refused({ ...wire, asks: null }).toMatchObject(because("malformed"));
   const review = await api.review(edit());
   state.fail = true;
   expect(() => api.commit(review)).toThrow("interrupted");
   expect(count()).toBe(0);
-  expect(identitySnapshot(sql).wires).toHaveLength(1);
+  expect(identitySnapshot(sql).wires).toEqual(before);
   state.fail = false;
   expect(api.commit(review).state).toBe("committed");
   await refused({ ...wire, id: crypto.randomUUID() }).toMatchObject(because("already-shared"));
   const remove = await api.review({ ...base(), wires: [{ id: wire.id, delete: true }] });
   expect(api.commit(remove).state).toBe("committed");
-  expect(identitySnapshot(sql).wires).toHaveLength(1);
+  expect(identitySnapshot(sql).wires).toEqual(before);
 });
 test("says in plain words who gets what, and never an internal id", async ({ api, sql, base, wire }) => {
   putRoom(sql, { id: "garden", parentRoomId: null, name: "Garden" });

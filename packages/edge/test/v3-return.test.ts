@@ -6,7 +6,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { appsOn } from "../src/v3/oauth/connections.ts";
 import { awaitsResume, returnedCopy } from "../src/v3/kernel/closed.ts";
 import { COPIES_PREFIX } from "../src/v3/kernel/copies.ts";
-import { openCopy } from "../src/v3/kernel/copy.ts";
+import { COPY_FORM, openCopy } from "../src/v3/kernel/copy.ts";
 import { offByInstaller } from "../src/v3/kernel/identity-switch.ts";
 import { moveAgain, moveNever, movesByItself } from "../src/v3/kernel/identity-move.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
@@ -164,10 +164,11 @@ describe.each([
     expect(await status(object)).toEqual(DONE);
     await quiet(object);
     expect(await inside(object, (sql) => store.getMeta(sql, "pause_mode"))).toBe("lockdown");
-    // Before Resume nobody but the named owner has a right. What comes back is stored, and shown to that owner.
+    // Before Resume nobody but the named owner has a right. What comes back is stored, and shown to that owner. The
+    // views of kitshn keep their Wires, because that owner looks at the map through them.
     const [before, whole] = await inside(object, (sql) => [rights(sql), wholeGraph(sql).wires.size] as const);
     expect(new Set(Object.keys(before).map((key) => key.split(" ")[0]))).toEqual(
-      new Set(["leaves", "acts", "ana"]),
+      new Set(["leaves", "acts", "ana", "view:list", "view:map"]),
     );
     expect(whole).toBeGreaterThan(8);
     // With combined approvals, machines and Cloudflare read another view of the same Wires.
@@ -512,7 +513,8 @@ describe("the owners that the installer names", () => {
         [true, "guest"],
       ]);
       expect(owners[1]!.id).toBe("guest");
-      expect([...loadGraph(sql).wires.values()].map(({ who }) => who)).toEqual(owners.map(({ id }) => id));
+      const people = [...loadGraph(sql).wires.values()].flatMap(({ who }) => (who.startsWith("view:") ? [] : [who]));
+      expect(people).toEqual(owners.map(({ id }) => id));
       expect(wholeGraph(sql).members.get("guest" as never)).not.toHaveProperty("guest");
     });
   });
@@ -632,7 +634,7 @@ describe("a copy that does not come back into an empty kitshn", () => {
     new TextEncoder().encode(change(new TextDecoder().decode(bytes)));
   it.each([
     ["seal", (bytes: Uint8Array) => edited(bytes, (text) => text.replace('"Shop"', '"Shoq"'))],
-    ["newer", (bytes: Uint8Array) => edited(bytes, (text) => text.replace('{"form":1', '{"form":2'))],
+    ["newer", (bytes: Uint8Array) => edited(bytes, (text) => text.replace(`{"form":${COPY_FORM}`, `{"form":${COPY_FORM + 1}`))],
     ["not-a-copy", () => new TextEncoder().encode("hello")],
   ] as const)("stays shut and says %s, and the right file goes on", async (code, change) => {
     vi.spyOn(console, "error").mockImplementation(() => {});

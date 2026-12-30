@@ -10,7 +10,7 @@ export function writeLater(sql: SqlStorage, cardId: string, key: "screen" | "vie
   const { sql: made } = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name=?", table).one();
   if (!made.includes(`'${key}'`)) {
     for (const { name } of triggers) sql.exec(`DROP TRIGGER "${name}"`);
-    sql.exec(made.replace(table, "later").replace("'workload'", "'workload','screen','view'"));
+    sql.exec(made.replace(table, "later").replace("'workload'", `'workload','${key}'`));
     sql.exec(`INSERT INTO later SELECT * FROM ${table}`);
     sql.exec(`DROP TABLE ${table}`);
     sql.exec(`ALTER TABLE later RENAME TO ${table}`);

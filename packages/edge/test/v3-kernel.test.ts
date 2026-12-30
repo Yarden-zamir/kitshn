@@ -68,6 +68,7 @@ import {
 } from "../src/v3/db/store.ts";
 import {
   AUTO_SETS,
+  MADE_VIEWS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   DEPLOY_SET_ID,
@@ -276,6 +277,12 @@ async function op(
 
 const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
+const screenOf = (object: string) =>
+  inDb(
+    object,
+    (sql) =>
+      sql.exec<{ id: string }>("SELECT card_id AS id FROM card_capabilities WHERE capability='screen'").one().id,
+  );
 
 /** `card.set_capability` of the workload of a card, with these keys set in its current config. */
 async function setConfig(object: string, who: Who, cardId: string, patch: Record<string, unknown>) {
@@ -4608,7 +4615,7 @@ describe("Cloudflare reconciler", () => {
 
     const layout = await request(object, "ana", "/api/layout", {
       method: "PUT",
-      body: JSON.stringify({ scope: "map", body: { team: { x: 1, y: 2 } } }),
+      body: JSON.stringify({ screen: await screenOf(object), body: { team: { x: 1, y: 2 } } }),
     });
     expect(layout.status).toBe(200);
     expect(await alarmAt(object)).toBe(await maintenanceAlarm(object));
@@ -4616,7 +4623,7 @@ describe("Cloudflare reconciler", () => {
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
     expect(state.uiLayout).toEqual({ map: { team: { x: 1, y: 2 } } });
     expect(
-      (await request(object, "ana", "/api/layout", { method: "PUT", body: JSON.stringify({ scope: "" }) }))
+      (await request(object, "ana", "/api/layout", { method: "PUT", body: JSON.stringify({ screen: "" }) }))
         .status,
     ).toBe(400);
   });
@@ -4703,6 +4710,7 @@ describe("demo seed and /api/state", () => {
         "storesRevision",
         "recipeNeeds",
         "rooms",
+        "screens",
         "siteMeta",
         "siteReleases",
         "emptySites",
@@ -4712,6 +4720,7 @@ describe("demo seed and /api/state", () => {
         "waits",
         "wires",
         "viewer",
+        "views",
       ].sort(),
     );
     expect(state).toMatchObject({
@@ -5287,15 +5296,23 @@ describe("admin and the Private room", () => {
     expect((await inDb(object, (sql) => getCard(sql, "proxy")))?.roomId).toBe(roomId);
   });
 
-  it("lets only an owner of admin write the shared layout", async () => {
+  it("lets only a Member with control on a Screen place its tiles", async () => {
     const object = await seed();
-    const put = (who: Who) =>
-      request(object, who, "/api/layout", {
-        method: "PUT",
-        body: JSON.stringify({ scope: "map", body: {} }),
-      });
-    expect((await put("bob")).status).toBe(403);
-    expect((await put("ana")).status).toBe(200);
+    const screen = await screenOf(object);
+    const put = async (who: Who, on: string) => {
+      const body = JSON.stringify({ screen: on, body: {} });
+      const response = await request(object, who, "/api/layout", { method: "PUT", body });
+      return { status: response.status, text: await response.text() };
+    };
+    expect((await put("bob", screen)).status).toBe(403);
+    expect((await put("ana", screen)).status).toBe(200);
+    // One answer for another card, for one that is not there and for a Screen that somebody else places.
+    expect(await put("ana", "app")).toEqual(await put("bob", screen));
+    expect(await put("bob", "nothing")).toEqual(await put("bob", screen));
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-tiles", { targetKind: "card", targetId: screen, who: "bob", ops: ["screen.arrange"] })),
+    );
+    expect((await put("bob", screen)).status).toBe(200);
   });
 });
 
@@ -7167,7 +7184,14 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const object = await seed();
     const ana = (await op(object, "ana", "state.read", {})).body.data as unknown as StateSummary;
     expect(ana.admin).toBe(true);
-    expect(ana.cards.map((card) => card.id).sort()).toEqual(["app", "place-edge", "site", "vault", "worker"]);
+    expect(ana.cards.map((card) => card.id).sort()).toEqual([
+      "app",
+      "place-edge",
+      await screenOf(object),
+      "site",
+      "vault",
+      "worker",
+    ]);
     const app = ana.cards.find((card) => card.id === "app")!;
     expect(app).toMatchObject({ look: "file", name: "app.txt", roomId: "team", publicView: false });
     expect(app.status).toEqual({
@@ -7270,6 +7294,8 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       machine: null,
     });
     expect(data.inheritedWires.map((wire) => wire.id).sort()).toEqual([
+      "view:list",
+      "view:map",
       "w-agent",
       "w-ci",
       "w-owner",
@@ -7306,8 +7332,14 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       scope: "system",
       pauseMode: "pause",
       // The members: the five people of `seed` and the built-in `everyone`.
-      // The automated sets and Deploy machines count as Members.
-      counts: { rooms: 5, cards: 5, members: 6 + AUTO_SETS.length + 1, wires: 5, pendingAsks: 0 },
+      // The automated sets, Deploy machines and the views of kitshn count as Members. The Screen is a card.
+      counts: {
+        rooms: 5,
+        cards: 6,
+        members: 6 + AUTO_SETS.length + 1 + MADE_VIEWS.length,
+        wires: 5 + MADE_VIEWS.length,
+        pendingAsks: 0,
+      },
     });
     expect(data.plugins.runtime.version).toBe("3.0.0-test");
     expect(data.changes.map((change) => change.summary)).toEqual([
@@ -10102,6 +10134,8 @@ describe("room.create gives its creator the new top-level Room", () => {
       { who: "agent", level: "control", ops: null, needsPasskey: false, asks: "ana", endsAt: null },
     ]);
     expect((await wiresOn(object, KITSHN_ROOM_ID)).map((each) => each.id).sort()).toEqual([
+      "view:list",
+      "view:map",
       "w-agent-rooms",
       "w-owner",
     ]);
