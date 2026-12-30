@@ -96,7 +96,7 @@
       const wires = document.querySelector("#wires");
       /** The Member whose shares show. */
       let who = null;
-      /** What somebody drags now: `{ id, element, dx, dy }`. The page draws again after the drop. */
+      /** What somebody presses or drags now. The page draws again after it, because a new element would lose the pointer. */
       let drag = null;
 
       /** Rooms, with the Folders and cards in them, each at its tile, or at the next free one. */
@@ -219,18 +219,18 @@
         event.stopPropagation();
         const [x, y] = [event.clientX, event.clientY];
         element.setPointerCapture(event.pointerId);
+        drag = { id, element, moved: false };
         element.onpointermove = (move) => {
           const [dx, dy] = [move.clientX - x, move.clientY - y];
-          if (!drag && Math.hypot(dx, dy) < 5) return;
-          drag = { id, element, dx, dy };
+          if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+          drag = { id, element, dx, dy, moved: true };
           Object.assign(element.style, { translate: `${dx}px ${dy}px`, zIndex: 9, pointerEvents: "none" });
         };
-        element.onpointerup = (up) => {
-          element.onpointermove = element.onpointerup = null;
+        element.onpointerup = element.onpointercancel = (up) => {
+          element.onpointermove = element.onpointerup = element.onpointercancel = null;
           const done = drag;
           drag = null;
-          if (done) drop(done, up);
-          else press(id);
+          if (up.type === "pointerup") done.moved ? drop(done, up) : press(id);
           draw(getState());
         };
       }
