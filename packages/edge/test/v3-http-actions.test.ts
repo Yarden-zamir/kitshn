@@ -1172,6 +1172,36 @@ describe("who hears that an Action fails by itself", () => {
       expect(await heard(object)).toEqual([`ana: ${FAILS}`, `bob: ${FAILS}`]);
     });
 
+    it("says nothing of a run that got lost before a newer one passed", async () => {
+      const object = await command();
+      await runInDurableObject(stub(object), (_, { storage: { sql } }) => {
+        const job = { id: "j-old", placeId: null, cardId: "vault", kind: "action", caller: "agent" } as const;
+        const progress = { action: "verify", origin: "schedule", unconfirmed: true };
+        const createdAt = Date.now() - 25 * HOUR;
+        putJob(sql, { ...job, state: "queued", progress, summary: "scheduled: Test token", createdAt });
+      });
+      expect(await ends(object, "request", "succeeded")).toEqual([]);
+      await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+        sql.exec("DELETE FROM meta WHERE key = 'history_retention_due'");
+        await instance.alarm();
+      });
+      expect(await inDb(object, (sql) => getJob(sql, "j-old")?.state)).toBe("lost");
+      expect(await heard(object)).toEqual([]);
+    });
+
+    it("tells of a new failure after the version before saw the Action pass", async () => {
+      const object = await command();
+      expect(await ends(object, "schedule", "failed")).toHaveLength(2);
+      // That version does not know who heard.
+      await inDb(object, (sql) => {
+        sql.exec(
+          "UPDATE action_schedules SET last_status = 'ok', consecutive_failures = 0, last_error = NULL",
+        );
+        sql.exec("DELETE FROM meta WHERE key = 'notify_quiet'");
+      });
+      expect(await ends(object, "schedule", "failed")).toEqual([`ana: ${FAILS}`, `bob: ${FAILS}`]);
+    });
+
     it("tells of a run by hand as before, also with notify never", async () => {
       const object = await command({ notify: "never" });
       expect(await ends(object, "schedule", "failed")).toEqual([]);

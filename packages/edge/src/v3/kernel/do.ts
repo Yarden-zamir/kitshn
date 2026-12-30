@@ -1721,7 +1721,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Job itself pushes no failure, because people hear of the Action instead (`pushFailingAction`). That also holds for
    * an `http` one that somebody started, so one network blip pushes nothing. It never throws.
    */
-  private actionJobEnded(jobId: string): "by-hand" | "by-itself" | null {
+  private actionJobEnded(jobId: string, givenUp = false): "by-hand" | "by-itself" | null {
     try {
       const sql = this.ctx.storage.sql;
       const job = store.getJob(sql, jobId);
@@ -1764,7 +1764,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         passed,
         authError,
         error,
-        at: job.endedAt ?? Date.now(),
+        // Nobody knows when it ended, so a run that came after it says more.
+        at: givenUp ? job.createdAt : (job.endedAt ?? Date.now()),
       });
       store.putJob(sql, { ...job, progress: { ...progress, health: true } });
       const cause = store.getJobCause(sql, job.id);
@@ -8941,7 +8942,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           };
           store.pruneHistory(this.ctx.storage.sql, now, also, (id) => lost.push(id));
         });
-        for (const id of lost) this.actionJobEnded(id);
+        for (const id of lost) this.actionJobEnded(id, true);
       } catch (error) {
         console.error("v3 History retention failed", error);
         try {

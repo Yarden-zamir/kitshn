@@ -785,7 +785,8 @@ export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthStep {
   const starts = row.last_status !== "failing" && failures >= (end.authError ? 1 : FAILING_AFTER);
   const error = end.error === null ? null : end.error.slice(0, LAST_ERROR_MAX);
   sql.exec(
-    "UPDATE action_schedules SET last_status = ?, consecutive_failures = ?, last_error = ?, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
+    // The first one after a pass forgets who heard, also when an older kitshn, which does not know it, saw that pass.
+    `UPDATE action_schedules SET last_status = ?, consecutive_failures = ?, last_error = ?, last_checked_at = ?${failures === 1 ? ", told = NULL" : ""} WHERE card_id = ? AND action_name = ?`,
     starts ? "failing" : row.last_status,
     failures,
     error,
