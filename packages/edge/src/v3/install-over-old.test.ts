@@ -1,11 +1,12 @@
-// An update from an old release, and from a copy that it made, with everything that people have in it. The releases are
-// the real ones, each with its own installer, and only Cloudflare is a stand-in.
+// An update from an old release, and from a copy that it made, with everything that people have in it, and a new
+// installation from nothing. The releases are the real ones, each with its own installer, and only Cloudflare is a stand-in.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { sendRelease } from "@kitshn/core/publish";
 import { type Fate, fateOfKind, fateOfMeta, isCopied, TABLE_FATES } from "./db/moves.ts";
 import { buildRelease, LocalCloudflare, releaseFolder } from "./local-cloudflare.fixture.ts";
 
@@ -293,5 +294,91 @@ it.each(["fbd084731e73", "22cfa4ad479d"] as const)(
     await op("pause.set", { paused: false }, true);
     // The rows of a Site are in no copy.
     await works(filled, false);
+  },
+);
+
+/** The steps of `site/install/index.html`, up to the first page that somebody else opens. */
+it.each([
+  ["a domain of its own", "example.com", "example.com"],
+  ["a free address", "", "studio.workers.dev"],
+])(
+  "a new installation in an empty account with %s gives a map, and its first page is online",
+  { timeout: 300_000 },
+  async (_, typed, domain) => {
+    cloudflare = await new LocalCloudflare(release.tarball, undefined, `kitshn.${domain}`).start();
+    const { status, text } = await cloudflare.install(
+      { CLOUDFLARE_API_TOKEN: "", KITSHN_HOST: "", KITSHN_OWNER_EMAILS: "" },
+      `${typed}\n${ANA}\ntoken\ny\n`,
+      undefined,
+      "--interactive",
+    );
+    expect(status, text).toBe(0);
+    expect(text).toContain(`Installed kitshn bbbbbbbbbbbb at https://kitshn.${domain}`);
+    // "Look for the Private Room and Cloudflare edge card. Your map is ready."
+    const map = (await (await cloudflare.as(ANA, "/api/state")).json()) as Record<string, { name: string }[]>;
+    expect(map["rooms"]!.map(({ name }) => name)).toContain("Private");
+    expect(map["cards"]!.map(({ name }) => name)).toContain("Cloudflare edge");
+    expect((await cloudflare.as(BOB, "/api/state")).status).toBe(403);
+
+    // "Publish your page", as the map does it for an Active Site (`deployActiveSite`).
+    const page = readFileSync(join(import.meta.dirname, "../../../../site/install/lunch.html"));
+    const address = `https://lunch.${domain}/`;
+    const workload = { driver: "site", hostname: `lunch.${domain}`, name: "Lunch" };
+    const card = { name: "Lunch", roomId: "private", placeId: null, capabilities: { workload } };
+    const { cardId } = await op("card.create", card);
+    await op("site.configure", { cardId, active: { visitorChoices: true } });
+    const files = [
+      {
+        path: "index.html",
+        contentType: "text/html",
+        sha256: createHash("sha256").update(page).digest("hex"),
+      },
+    ];
+    // kitshn looks at the address itself before it says that the release is online.
+    cloudflare.internet = (request) =>
+      request.url.startsWith(address) ? cloudflare.open(request.url) : new Response(null, { status: 404 });
+    const sent = await sendRelease(
+      { cardId, requestId: randomUUID(), manifest: { key: "site", move: false, files } as never },
+      {
+        call: op as never,
+        upload: async (input) => {
+          const login = await cloudflare.login({ email: ANA }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+          const answer = await cloudflare.visit("/op/release.upload", {
+            method: "POST",
+            headers: {
+              "cf-access-jwt-assertion": login,
+              "content-type": "text/html",
+              "content-length": String(page.length),
+              "x-kitshn-input": JSON.stringify(input),
+            },
+            body: page,
+          });
+          const said = await answer.text();
+          return JSON.parse(said).ok ? null : said;
+        },
+      },
+    );
+    expect(sent).toMatchObject({ release: { state: expect.stringMatching(/^(routing|confirmed)$/) } });
+    const online = async () => {
+      const { siteReleases } = (await (await cloudflare.as(ANA, "/api/state")).json()) as any;
+      return siteReleases[cardId]?.state;
+    };
+    await expect.poll(online, { timeout: 30_000, interval: 1000 }).toBe("confirmed");
+
+    // "Choose who can open it."
+    expect((await cloudflare.open(address)).status).not.toBe(200);
+    await op("wire.set", {
+      wireId: null,
+      targetKind: "card",
+      targetId: cardId,
+      who: "everyone",
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+    const seen = await cloudflare.open(address);
+    expect([seen.status, await seen.text()]).toEqual([200, page.toString("utf8")]);
   },
 );

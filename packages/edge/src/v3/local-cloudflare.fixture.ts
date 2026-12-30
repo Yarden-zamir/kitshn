@@ -86,7 +86,9 @@ export class LocalCloudflare {
     private readonly bundle: string,
     readonly account = "acc",
     private readonly host = HOST,
-  ) {}
+  ) {
+    this.ownAddress = `POST /accounts/${account}/workers/scripts/kitshn/subdomain`;
+  }
 
   async start(): Promise<this> {
     this.keys = await generateKeyPair("RS256");
@@ -109,7 +111,8 @@ export class LocalCloudflare {
         if (url.startsWith("/site/")) {
           this.asked.push(url.slice("/site".length));
           // Without an address, no request of the installer reaches kitshn.
-          if (this.silent || !this.lists["domains"]!.some((each) => each["hostname"] === this.host))
+          const free = this.host.endsWith(".workers.dev") && this.writes.includes(this.ownAddress);
+          if (this.silent || !(free || this.lists["domains"]!.some((each) => each["hostname"] === this.host)))
             return void request.socket.destroy();
         }
         const answer = url.startsWith("/site/")
@@ -138,11 +141,15 @@ export class LocalCloudflare {
     rmSync(this.dir, { recursive: true, force: true });
   }
 
+  /** Gives the Worker its address below workers.dev. */
+  private readonly ownAddress: string;
+
   /** Runs the installer, without a terminal or with one on which somebody types `typed`. */
   async install(
     env: Record<string, string>,
     typed?: string,
     script = join(import.meta.dirname, "../../public/install"),
+    ...args: string[]
   ) {
     const real = (process.env["PATH"] ?? "").split(":");
     rmSync(join(this.dir, "stty"), { force: true });
@@ -164,7 +171,7 @@ export class LocalCloudflare {
       for (const [name, text] of Object.entries(CLOCK_PROGRAMS))
         writeFileSync(join(this.dir, name), text, { mode: 0o755 });
     }
-    const child = spawn("sh", [script], {
+    const child = spawn("sh", [script, ...args], {
       // A new session has no terminal, also when a person runs these tests in one.
       detached: true,
       env: {
@@ -206,6 +213,11 @@ export class LocalCloudflare {
   visit(path: string, init: object = {}): Promise<Response> {
     if (this.running === null) return Promise.resolve(new Response("no such host", { status: 502 }));
     return this.running.dispatchFetch(`https://${this.host}${path}`, init) as unknown as Promise<Response>;
+  }
+
+  /** What a visitor without a login gets at any address of this kitshn. */
+  open(url: string): Promise<Response> {
+    return this.running!.dispatchFetch(url, { redirect: "manual" }) as unknown as Promise<Response>;
   }
 
   /** What Access adds to a request that it lets through: the login of a person, or a service token. */
@@ -399,6 +411,11 @@ export class LocalCloudflare {
         return answer([{ id: "pin", type: "onetimepin" }]);
       case `GET /accounts/${this.account}/access/custom_pages`:
         return refuse(403, 10000, "Authentication error");
+      case `GET /accounts/${this.account}/workers/subdomain`:
+        return answer({ subdomain: this.host.split(".")[1] });
+      // The Worker of a page with a free address.
+      case `POST /accounts/${this.account}/workers/workers`:
+        return answer({ id: `worker-${++this.made}` });
       case `GET ${script}`:
         return answer(
           installed ? [{ id: "kitshn", tag: "t", etag: String(this.versions), migration_tag: "v2" }] : [],
