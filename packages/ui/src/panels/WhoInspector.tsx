@@ -15,6 +15,7 @@ import {
   type Level,
   type Member,
   type MemberId,
+  type OwnerNo,
   type RoomId,
   type SetMember,
   type Target,
@@ -135,7 +136,7 @@ export interface WhoInspectorProps {
   readonly onOpenInbox: () => void;
   readonly onJumpRoom: (roomId: RoomId) => void;
   readonly nav: EntityNav;
-  /** A press on the name and icon: a drag of them wires the Member onto the map (`RoomsMapHandle.startMemberDrag`). */
+  /** A press on the name and icon: a drag of them wires the Member onto the map (map-views/member-drag.tsx). */
   readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
 }
 
@@ -377,6 +378,8 @@ export function WhoInspector(props: WhoInspectorProps) {
         </p>
       )}
 
+      <Noes key={member.id} {...props} />
+
       <section className="who-section" aria-label="What they can reach">
         <div className="who-sec-head">
           <span className="label">What they can reach</span>
@@ -572,6 +575,53 @@ export function WhoInspector(props: WhoInspectorProps) {
         }}
       />
     </div>
+  );
+}
+
+/** What people said no to, for the Member of a repository. Each holds until somebody lets it ask again. */
+function Noes({ graph, snapshot, member, devices }: WhoInspectorProps) {
+  const noes = snapshot.noes?.filter(({ memberId }) => memberId === member.id) ?? [];
+  const [sending, setSending] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  if (noes.length === 0 && notice === null) return null;
+  const again = async ({ request }: OwnerNo) => {
+    setSending(request);
+    try {
+      await devices.askAgain(request);
+      setNotice(`${member.name} can ask again. Nothing else changed.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+    setSending(null);
+  };
+  return (
+    <section className="who-section" aria-label="Somebody who may decide said no">
+      <div className="who-sec-head">
+        <span className="label">Somebody who may decide said no</span>
+      </div>
+      {noes.map((no) => (
+        <div key={no.request} className="who-no">
+          <p>
+            {no.text ?? "Something that it asked for."}
+            <span className="muted">{` ${new Date(no.at).toLocaleDateString(undefined, { dateStyle: "medium" })}${no.by === null ? "" : `, ${memberName(graph, no.by)}`}`}</span>
+          </p>
+          {/* kitshn sends the words only to who may take the no back. */}
+          {no.text !== null && (
+            <Button size="sm" disabled={sending !== null} onClick={() => void again(no)}>
+              Let it ask again
+            </Button>
+          )}
+        </div>
+      ))}
+      {noes.length > 0 && (
+        <p className="matrix-note">
+          No run asks for this again until somebody lets it, or until its recipe needs something else.
+          {noes.some(({ text }) => text === null) &&
+            " Ask an owner: they can let it here, or share deploy.ask_again on the Room kitshn with you."}
+        </p>
+      )}
+      {notice !== null && <p role="status">{notice}</p>}
+    </section>
   );
 }
 

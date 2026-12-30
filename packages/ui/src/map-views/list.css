@@ -24,7 +24,8 @@
   border-radius: var(--r-room);
   overflow: clip;
 }
-.view-frame > .matrix {
+/* A view that says where the sharing panel goes gets it there (`placeShare` in frame.tsx). */
+.view-frame > .matrix:not([data-placed]) {
   top: 12px;
   right: 12px;
 }

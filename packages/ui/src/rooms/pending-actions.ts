@@ -11,61 +11,18 @@ import {
   type PauseMode,
   type RoomId,
   type Target,
+  type ViewChange,
+  type ViewChangeStep,
+  type ViewRect,
 } from "@kitshn/core/client";
 import { pauseModeOf } from "./apply.ts";
 import type { Call } from "./source.ts";
 
 /** A grid rectangle of a top-level Room, in cells. */
-export interface FlightSlot {
-  readonly col: number;
-  readonly row: number;
-  readonly w: number;
-  readonly h: number;
-}
-
-/** One part of a pending action, with what the map needs to draw it. */
-export type PendingStep =
-  | {
-      readonly kind: "card.move";
-      readonly cardId: CardId;
-      readonly toRoomId: RoomId;
-      /** The grid slot of the destination Room that the card was dropped on: its ghost waits there. */
-      readonly slot?: FlightSlot | undefined;
-    }
-  | { readonly kind: "room.move"; readonly roomId: RoomId; readonly toRoomId: RoomId }
-  | { readonly kind: "promote"; readonly roomId: RoomId }
-  | {
-      /** A new Room (`parentRoomId` null) or Folder. `cardIds`: the cards that the flow moves into it. */
-      readonly kind: "create-room";
-      readonly name: string;
-      readonly parentRoomId: RoomId | null;
-      readonly cardIds: readonly CardId[];
-      readonly slot?: FlightSlot | undefined;
-    }
-  | { readonly kind: "create-card"; readonly name: string; readonly roomId: RoomId }
-  | { readonly kind: "delete"; readonly target: Target }
-  | { readonly kind: "rename"; readonly target: Target; readonly name: string }
-  | { readonly kind: "place"; readonly cardId: CardId; readonly placeId: CardId }
-  /** A Wire changes on `target`. `who`: its Member, when the map knows it. */
-  | { readonly kind: "access"; readonly target: Target; readonly who: MemberId | null }
-  | { readonly kind: "member"; readonly memberId: MemberId | null; readonly name: string | null }
-  | { readonly kind: "pause"; readonly mode: PauseMode }
-  | { readonly kind: "undo" };
-
-export interface PendingAction {
-  readonly id: number;
-  readonly steps: readonly PendingStep[];
-  /** The action waits for the viewer's passkey (K-1723). */
-  readonly passkey: boolean;
-  /** The Rooms that an earlier batch of a flow already made: the map marks the real Room in place of its ghost. */
-  readonly created: readonly RoomId[];
-  /**
-   * The action landed, but the snapshot that shows it has not loaded yet (a newer load is under way). It keeps
-   * drawing until a snapshot shows it or comes from a load started after `landedAfterLoad`.
-   */
-  readonly landed?: boolean;
-  readonly landedAfterLoad?: number | undefined;
-}
+export type FlightSlot = ViewRect;
+/** One part of a pending action, with what a view needs to draw it. */
+export type PendingStep = ViewChangeStep;
+export type PendingAction = ViewChange;
 
 /**
  * The steps of `calls`, as the map draws them. A call with no step (a capability, a tag, an Ask answer) keeps its

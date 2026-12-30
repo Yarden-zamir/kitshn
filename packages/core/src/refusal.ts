@@ -53,6 +53,11 @@ const CLOSED: Record<Closed, string> = {
   consumed: "This request already ran.",
 };
 
+/** One that never was, one that the reader does not see and one that kitshn deleted all read the same. */
+const NO_REQUEST = "kitshn knows no such request, or you can't see it.";
+/** `days`: how long this kitshn keeps requests (`HistoryKept`). */
+export const noRequest = (days: number) =>
+  `${NO_REQUEST} It keeps requests for ${days} days, so an older one is gone.`;
 /**
  * For each caller, whoever decides them. A request that is there already is no new one. What a page asks for its visitor
  * counts apart, for each page, and so does a Pause: nobody runs out of their own requests by the others.
@@ -82,7 +87,7 @@ const REASONS = {
   ),
   "passkey-unconfirmed": says(
     "The passkey login of this kitshn has other settings than it needs.",
-    "An owner runs the kitshn installer again to repair it.",
+    "An owner runs the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
   ),
   "passkey-too-old": says("Your passkey login is older than ten minutes.", "Use your passkey again."),
   "device-removed": says("This device is no longer trusted.", "Trust it again under Manage access."),
@@ -135,7 +140,7 @@ const REASONS = {
     "Take one of them back, or wait for an answer. Your own requests do not count here.",
   ),
   "too-many-requests": says("Too many requests are open.", "Answer or cancel some, then try again."),
-  "request-gone": says("This request is gone, or you can't see it.", "Go back to the Inbox."),
+  "request-gone": says(`${NO_REQUEST} Old ones go with History.`, "Go back to the Inbox."),
   "request-changed": says("This request changed.", "Look at it again before you answer."),
   "request-closed": own<{ readonly state: Closed }>(({ state }) => ({
     message: CLOSED[state],

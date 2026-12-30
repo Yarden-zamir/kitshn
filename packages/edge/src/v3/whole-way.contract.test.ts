@@ -292,6 +292,18 @@ export default defineApps({
     cloudflare = await new LocalCloudflare(release.tarball, undefined, HOST).start();
     const { status, text } = await cloudflare.install({});
     expect(status, text).toBe(0);
+    // A new kitshn starts with combined approvals. The first tests here are for one without them.
+    const token = await cloudflare.login({ email: ANA }, cloudflare.variable("ACCESS_ADMIN_AUD")!);
+    const off = await cloudflare.visit("/op/identity.set", {
+      method: "POST",
+      headers: {
+        "cf-access-jwt-assertion": token,
+        "content-type": "application/json",
+        origin: `https://${HOST}`,
+      },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(await off.json()).toMatchObject({ ok: true, data: { state: "off", moves: false } });
     map = door(
       // Nothing listens on port 1.
       async () => (away ? 1 : Number((await cloudflare.address()).port)),
@@ -721,10 +733,7 @@ export default defineApps({ cloud: ${siteRecipe("cloud", vaultId, placeId)} });`
       people.ana = viewer;
       people.bob = (Object.values(members) as any[]).find(({ externalId }) => externalId === BOB).id;
       people.box = (Object.values(members) as any[]).find(({ externalId }) => externalId === placeId).id;
-      expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({
-        state: "starting",
-        blockers: [],
-      });
+      expect(await op("identity.set", { enabled: true }, ANA, true)).toMatchObject({ blockers: [] });
       for (
         const end = Date.now() + 20_000;
         (await op("identity.status", {})).state !== "on";

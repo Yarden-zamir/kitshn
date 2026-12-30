@@ -30,7 +30,8 @@
   display: block;
 }
 .map.pan-active > .map-shield,
-.map.drag-active > .map-shield {
+.map.drag-active > .map-shield,
+.map.who-drag > .map-shield {
   display: block;
   cursor: grabbing;
 }

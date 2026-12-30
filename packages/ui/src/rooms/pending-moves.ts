@@ -3,11 +3,12 @@
 // Worker (pending-actions.ts). The map draws each one as a ghost at the destination with a connector from the origin.
 import {
   type AskId,
-  type Card,
   type CardId,
   type Graph,
   type Room,
   type RoomId,
+  type ViewMove,
+  type ViewMovePath,
   isRecord,
 } from "@kitshn/core/client";
 import type { MovingRequest } from "../ask/use-identity.ts";
@@ -16,23 +17,24 @@ import { cardFace } from "./face.ts";
 import type { GhostNeed } from "./model.ts";
 import type { FlightSlot, PendingAction } from "./pending-actions.ts";
 
-export type MoveSubject =
-  { readonly kind: "card"; readonly card: Card } | { readonly kind: "folder"; readonly room: Room };
+export type MoveSubject = ViewMovePath["subject"];
+/** What a view draws of a move: what moves, from where, to where. */
+export type MovePath = ViewMovePath;
 
-/** What the map draws of a move: what moves, from where, to where. */
-export interface MovePath {
-  readonly subject: MoveSubject;
-  readonly from: Room;
-  readonly to: Room;
-}
-
-export interface PendingMove extends MovePath {
-  readonly ask: Pick<AskView, "id" | "approver"> & { readonly caller: Pick<AskView["caller"], "name"> };
-  /** The ordinary request, which the map can answer. null: combined approvals keep it, so its own page does. */
+/** A move with its whole request, which only the frame of a view reads. */
+export interface PendingMove extends ViewMove {
+  /** The ordinary request, which the frame can answer. null: combined approvals keep it, so its own page does. */
   readonly view: AskView | null;
-  /** The viewer made the Ask, so they can cancel it. Else the viewer answers it. */
-  readonly mine: boolean;
 }
+
+/** The part of a move that a view gets: the names of its request, and none of its text. */
+export const shownMove = ({ subject, from, to, mine, ask }: PendingMove): ViewMove => ({
+  subject,
+  from,
+  to,
+  mine,
+  ask: { id: ask.id, approver: ask.approver, caller: { name: ask.caller.name } },
+});
 
 /** A card or Folder move of this tab that waits for the Worker, or for the viewer's passkey. */
 export interface FlightMove extends MovePath {

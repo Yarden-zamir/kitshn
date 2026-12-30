@@ -65,6 +65,7 @@ export interface RoomsSnapshot {
   readonly siteStorageBound?: boolean;
   /** The viewer may turn combined approvals on or off (`identity.set`), perhaps with a passkey. */
   readonly canSwitchIdentity?: boolean;
+  readonly changedOver?: number;
   readonly graph: GraphInput;
   /** The Sites without a file. */
   readonly emptySites?: readonly string[];
@@ -77,6 +78,8 @@ export interface RoomsSnapshot {
   readonly approvers?: Readonly<Record<string, readonly MemberId[]>> | undefined;
   /** The open looks inside (`card.look`) that the viewer has, and those into the cards that they control. */
   readonly looks?: KernelState["looks"] | undefined;
+  /** What owners said no to: Who shows it on the Member of the repository. */
+  readonly noes?: KernelState["noes"] | undefined;
   readonly pageClosures?: readonly { host: string; closed: boolean }[];
   /** kitshn came back from a copy: it waits for the first Resume, or something is left to do after it. */
   readonly returned?: KernelState["returned"];
@@ -201,15 +204,20 @@ export interface RoomsSource {
   readonly sites: SitesSource;
   /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
-  /** `trustedRefs`: the refs that deploy. Without them, the ones that hold stay, or a new link takes the default branch. */
+  /** A setting that is left out stays as it is. A new link takes the default branch of the repository. */
   readonly linkRepo: (
     cardId: CardId,
     repo: string,
-    trustedRefs?: readonly string[],
+    settings?: RepoSettings,
     /** The number of the repository that the card has already, whatever its name is now. */
     expectedRepoId?: string,
   ) => Promise<void>;
 }
+
+/** What `github.link_repo` can set for a repository. */
+export type RepoSettings = Partial<
+  Pick<BuiltinInput<"github.link_repo">, "trustedRefs" | "previewTrust" | "trustedActors" | "blockedActors">
+>;
 
 const EVENT_TYPES = [
   "graph.changed",
@@ -248,12 +256,14 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   pauseMode: state.pauseMode,
   approvers: state.approvers,
   looks: state.looks,
+  noes: state.noes,
   pageClosures: state.pageClosures ?? [],
   ...(state.pageStop ? { pageStop: state.pageStop } : {}),
   ...(state.returned ? { returned: state.returned } : {}),
   viewer: state.viewer,
   admin: state.admin,
   canSwitchIdentity: state.canSwitchIdentity === true,
+  ...(state.changedOver === undefined ? {} : { changedOver: state.changedOver }),
   ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: state.recipeNeeds,
@@ -392,12 +402,12 @@ export const httpRoomsSource: RoomsSource = {
   devices: httpDevices,
   sites: httpSites,
   endpoints: httpEndpoints,
-  async linkRepo(cardId, repo, trustedRefs, expectedRepoId) {
+  async linkRepo(cardId, repo, settings, expectedRepoId) {
     pluginData(
       await callPluginOp("github.link_repo", {
         cardId,
         repo,
-        ...(trustedRefs && { trustedRefs }),
+        ...settings,
         ...(expectedRepoId && { expectedRepoId }),
       }),
     );

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyEndpoint, COPY_COMMAND } from "./send.ts";
 import {
+  existsSync,
   statSync,
   utimesSync,
   readdirSync,
@@ -282,6 +283,8 @@ describe("regular-file copy checkpoints", () => {
       source?: Buffer;
       binding?: string;
       corrupt?: boolean;
+      /** Names the destination as `cp` does. */
+      to?: string;
       change?: () => void;
       quietMs?: number;
     } = {},
@@ -299,7 +302,13 @@ describe("regular-file copy checkpoints", () => {
       if (cut !== null) throw new Error("interrupted");
     }
     await copyEndpoint(
-      [COPY_COMMAND, "write", "out", "file", options.binding ?? binding],
+      [
+        COPY_COMMAND,
+        options.to === undefined ? "write" : "write-to",
+        options.to ?? "out",
+        "file",
+        options.binding ?? binding,
+      ],
       dir,
       input(),
       async (request) => {
@@ -347,6 +356,18 @@ describe("regular-file copy checkpoints", () => {
       expect(statSync(destination()).ino).toBe(inode);
     },
   );
+  it("puts a file where cp does: into a folder that is there, else at this path", async () => {
+    await attempt(null, { to: "out" });
+    expect(hash(readFileSync(destination()))).toBe(hash(bytes));
+    const named = join(dir, "new", "b.txt");
+    await expect(attempt(85, { to: "new/b.txt" })).rejects.toThrow("interrupted");
+    expect(existsSync(named)).toBe(false);
+    // The next try finds the partial file, and one after a lost reply finds the whole one.
+    expect(await attempt(null, { to: "new/b.txt" })).toMatchObject({ offset: 85 });
+    expect((await attempt(null, { to: "new/b.txt" })).sent).toBe(0);
+    expect(hash(readFileSync(named))).toBe(hash(bytes));
+    expect(statSync(named).isFile()).toBe(true);
+  });
   it("rechecks every repeated partial and starts at zero on damaged or oversized data", async () => {
     for (const cut of [5, 8193, 81002]) {
       await expect(attempt(cut)).rejects.toThrow("interrupted");

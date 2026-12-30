@@ -97,7 +97,7 @@ describe("a button of a service that somebody approved for good", () => {
     // Another computer.
     again(f, "second.access");
     expect((await press(f, "owner")).error?.message).toContain(
-      "was connected again. The next deploy asks for it",
+      "was connected again. The next deploy asks for it while combined approvals are on",
     );
     expect(holds(f)).toBe(false);
     const asked = await publish(f, { hello: HELLO }, "b");

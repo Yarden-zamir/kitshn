@@ -17,6 +17,7 @@ import { REFUSED_INSTALLATION, httpPanelsSource as source, type LibraryItem } fr
 
 afterEach(() => vi.unstubAllGlobals());
 
+const KEPT = { days: 30, jobDays: 14, changes: 2000 };
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const graph = buildGraph(demoGraph(NOW));
 const noop = () => {};
@@ -172,6 +173,7 @@ describe("over the Worker", () => {
           return {
             items: [moved, created],
             next: null,
+            kept: KEPT,
             includeChanges: true,
             counts: { running: 0, failed: 0 },
           };
@@ -187,7 +189,13 @@ describe("over the Worker", () => {
     expect(screen.getByRole("listitem", { name: "Moved riffle to Games" })).toBeTruthy();
     expect(screen.queryByRole("listitem", { name: "Created Room Games" })).toBeNull();
 
-    resolveSearch({ items: [moved], next: null, includeChanges: true, counts: { running: 0, failed: 0 } });
+    resolveSearch({
+      items: [moved],
+      next: null,
+      kept: KEPT,
+      includeChanges: true,
+      counts: { running: 0, failed: 0 },
+    });
     await waitFor(() => expect(screen.getByRole("listitem", { name: "Moved riffle to Games" })).toBeTruthy());
     expect(screen.queryByRole("listitem", { name: "Created Room Games" })).toBeNull();
   });
@@ -213,6 +221,7 @@ describe("over the Worker", () => {
     const page = (items: unknown[], next: string | null, includeChanges = true) => ({
       items,
       next,
+      kept: KEPT,
       includeChanges,
       counts: { running: 0, failed: 1 },
     });
@@ -250,7 +259,11 @@ describe("over the Worker", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByRole("listitem", { name: "Created Room Games" })).toBeTruthy();
-    expect(screen.getByText("End of history (30d jobs · 90d changes)")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "End of History. kitshn keeps changes and requests for 30 days, Jobs for 14, and at most the newest 2,000 changes. An owner can change that in Settings.",
+      ),
+    ).toBeTruthy();
 
     await userEvent.click(within(moved).getByRole("button", { name: "Undo this change" }));
     await userEvent.click(within(moved).getByRole("button", { name: "Confirm Undo" }));
@@ -262,6 +275,7 @@ describe("over the Worker", () => {
       "GET /api/history?limit=50": {
         items: [],
         next: null,
+        kept: KEPT,
         includeChanges: false,
         counts: { running: 0, failed: 0 },
       },
@@ -305,6 +319,7 @@ describe("over the Worker", () => {
       "GET /api/history?limit=50": {
         items: [request],
         next: null,
+        kept: KEPT,
         includeChanges: false,
         counts: { running: 99, failed: 0, moreRunning: true },
       },
@@ -357,6 +372,7 @@ describe("over the Worker", () => {
       "GET /api/history?limit=50": {
         items: [ask("mine", true), ask("theirs", false)],
         next: null,
+        kept: KEPT,
         includeChanges: true,
         counts: { running: 2, failed: 0 },
       },
@@ -563,13 +579,18 @@ describe("over the Worker", () => {
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
       "POST /op/identity.status": {
         ok: true,
-        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0 },
+        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0, moves: false, movesAt: null },
       },
       "GET /api/plugins": {
         ...pluginsBody,
         runtime: { ...pluginsBody.runtime, host: "kitshn.studio.workers.dev", zone: null },
       },
-      "GET /api/installation": { version: "3.0.1", newest: "3.0.1", backups: [] },
+      "GET /api/installation": {
+        version: "3.0.1",
+        newest: "3.0.1",
+        backups: [],
+        history: { kept: KEPT, changes: 0, bytes: 0 },
+      },
       "POST /op/oauth.list": {
         ok: true,
         data: { enabled: false, canSwitch: true, address: null, waits: null, apps: [] },

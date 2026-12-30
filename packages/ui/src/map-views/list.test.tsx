@@ -73,6 +73,56 @@ describe("the switch", () => {
   });
 });
 
+describe("what the page asks of the open view", () => {
+  const palette = async (entry: string) => {
+    await userEvent.keyboard("{Meta>}k{/Meta}");
+    await userEvent.keyboard(entry);
+    await userEvent.click((await screen.findAllByRole("option", { name: new RegExp(entry) }))[0]!);
+  };
+
+  it.each([
+    ["Fit map", "Fit"],
+    ["Arrange Rooms", "Arrange Rooms"],
+    ["Lens: Links", "lenses"],
+  ])("stays in the List for %s, and says that it does not know it", async (entry, word) => {
+    await renderApp();
+    await palette(entry);
+    expect(await screen.findByText(`List does not know “${word}”. Choose another view for it.`)).toBeTruthy();
+    expect(row("minecraft")).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(UI_PREFS_KEY)!).roomsView).toBe("list");
+  });
+
+  it("goes to the Map when that is open", async () => {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ roomsView: "map", knowsViews: true }));
+    await renderApp();
+    await palette("Arrange Rooms");
+    expect(await screen.findByText(/^Arranged \d+ Rooms\.$/)).toBeTruthy();
+    await palette("Lens: Links");
+    expect(document.querySelector(".lens-edges")).not.toBeNull();
+  });
+
+  it("gives access to the Room under a Member that somebody drags in from the Who panel", async () => {
+    const { call } = await renderApp();
+    await userEvent.click(screen.getByRole("button", { name: "Who" }));
+    const members = within(await screen.findByRole("listbox", { name: "Members" }));
+    const games = await room("Games");
+    document.elementsFromPoint = () => [games];
+    fireEvent.pointerDown(members.getByRole("option", { name: /^dana/ }), {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+    });
+    fireEvent.pointerMove(window, { clientX: 400, clientY: 400 });
+    expect(games.classList.contains("over")).toBe(true);
+    fireEvent.pointerUp(window, { clientX: 400, clientY: 400 });
+    expect(games.classList.contains("over")).toBe(false);
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ targetKind: "room", targetId: "games", who: "dana", level: "view" }),
+    );
+  });
+});
+
 describe("what a card says", () => {
   it("takes the state and the words from Health", async () => {
     await renderApp();

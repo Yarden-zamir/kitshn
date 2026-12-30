@@ -1,3 +1,4 @@
+import { isNo, noesFor } from "./noes.ts";
 import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
@@ -8,6 +9,8 @@ import { OperationUsage, builtinOperations } from "./operation-usage.ts";
 import { dailyLimit, nextReset, type Notes } from "../plan-limit.ts";
 import { digest, passkeyEnded } from "../identity/session.ts";
 import { hasProof } from "../identity/proof.ts";
+import { noRequest } from "@kitshn/core";
+import { pruneAsks } from "./ask-prune.ts";
 import { onTopRoom } from "./top-room.ts";
 import { SSH_IDENTITIES_OP, type SshIdentity } from "../../../../kitshn/src/ssh-agent.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
@@ -40,6 +43,7 @@ import {
   inTime,
   type OperationRequest,
   type DeployRequests,
+  newRequestFor,
 } from "./operation-requests.ts";
 import {
   hasLoginCookie,
@@ -55,11 +59,13 @@ import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./wor
 import { severalState, SiteAction } from "./site-actions.ts";
 import {
   completeIdentitySwitch,
+  offByInstaller,
   identityPlugin,
   identitySwitchDue,
   type IdentitySwitchSource,
   identitySwitchedOn,
 } from "./identity-switch.ts";
+import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
 import {
@@ -645,7 +651,7 @@ import {
 import { approveTakeover, takeoverHost, TakeoverInput } from "./takeover.ts";
 import { cardIcon } from "./card-icons.ts";
 import { GitHubHook, subscribesToGitHub } from "./github-hook.ts";
-import { lastBackups, newestVersion } from "./installation.ts";
+import { historyRead, lastBackups, newestVersion } from "./installation.ts";
 import { olderProgram, OutdatedCalls } from "./outdated-calls.ts";
 import type { InstallationRead, MachineInfo } from "../shared/reads.ts";
 import {
@@ -1081,6 +1087,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.changedRequests.clear();
     invalidate(this.ctx, runtime, { requests, members });
     this.tellHistory(runtime, requests);
+    // Who shows it on the Member of the repository.
+    if (requests.some((id) => isNo(this.ctx.storage.sql, id)))
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
   private announceRequests(runtime: ReturnType<typeof transport>): void {
     this.tellWindows(runtime);
@@ -1191,6 +1200,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
+  /** A message to every owner about what somebody did. No mute stops it (`ownersPush`). */
+  private tellOwners(memberId: MemberId, did: string): void {
+    this.pushLater("a message to the owners", async () => {
+      const sql = this.ctx.storage.sql;
+      const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
+      await this.deliverPush(targets, message, { urgency: "high", event: message.id });
+    });
+  }
   private readonly infrastructure = new InfrastructureManager();
   /** The copies of the installation itself (copies.ts). */
   protected readonly copies = new Copies({
@@ -1205,12 +1222,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => releaseSites(this.ctx.storage.sql, names, Date.now())),
     background: (work) => this.ctx.waitUntil(work),
     record: (memberId, did) => void this.recordChange(memberId, did),
-    tellOwners: (memberId, did) =>
-      this.pushLater("the use of a copy", async () => {
-        const sql = this.ctx.storage.sql;
-        const { targets, message } = ownersPush(sql, loadGraph(sql), memberId, did, Date.now());
-        await this.deliverPush(targets, message, { urgency: "high", event: message.id });
-      }),
+    tellOwners: (memberId, did) => this.tellOwners(memberId, did),
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
   });
@@ -1255,6 +1267,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   /** The request of the installer to bring a copy back, `KITSHN_IMPORT`. */
   protected importSetting(): string | undefined {
+    return undefined;
+  }
+  /** The installer turns combined approvals off, `KITSHN_APPROVALS_OFF`: another value for each time. */
+  protected offSetting(): string | undefined {
     return undefined;
   }
   /** The recovery key of the kitshn that made that copy, `KITSHN_IMPORT_KEY`. */
@@ -1383,14 +1399,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.returned = returned?.resumedAt === null ? returned : null;
           this.returnOpen = returned?.settled === false;
           syncZoneCards(sql, this.effectiveZones());
+          this.turnedOff = this.offAsked();
         }),
       0,
     );
     return before;
   }
 
+  private turnedOff = false;
+  /** A failure here must not keep kitshn from starting. The next start tries again. */
+  private offAsked(): boolean {
+    try {
+      return offByInstaller(this.ctx.storage, this.offSetting(), Date.now());
+    } catch (offError) {
+      console.error("v3 combined approvals not turned off for the installer", offError);
+      return false;
+    }
+  }
+
   private async arm(before: number): Promise<void> {
     this.tellTabs();
+    // Machines and open tabs hear of it as after the button.
+    if (this.turnedOff)
+      await this.identitySwitch()
+        .changed()
+        .catch(() => this.planInBackground(Date.now()));
     try {
       await this.usage.run("alarm.start", null, () => this.repairAlarm(before), 0);
     } catch (alarmError) {
@@ -3986,6 +4019,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const introspection = introspectionPlugins({
       ...this.introspectSource(),
       inspectRelease: (caller, input) => release.inspect(caller, input),
+      tellOwners: (memberId, did) => this.tellOwners(memberId, did),
+      settingChanged: (memberId, summary) => void this.recordChange(memberId, summary),
       planChanged: (memberId, plan) => {
         this.recordChange(memberId, `diagnostics.set_plan ${plan}`);
         this.ctx.waitUntil(this.scheduleAlarm(Date.now()));
@@ -6181,6 +6216,34 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return accessAudiences(this.ctx.storage.sql, hostname);
   }
 
+  /** Whether a first owner came with this start, so that a new kitshn does not wait a day (`moveAtOnce`). */
+  protected firstOwner = false;
+  /** The first request waits for it, so that nobody sees the map change its rules a moment later. */
+  private async freshOwner(): Promise<void> {
+    if (!this.firstOwner) return;
+    this.firstOwner = false;
+    this.unlessRefused("move of a new kitshn", () => moveAtOnce(this.ctx.storage.sql, Date.now()));
+    await this.moveStep(Date.now());
+    await completeIdentitySwitch(this.identitySwitch(), Date.now()).catch((error: unknown) =>
+      console.error("v3 identity start not completed", error),
+    );
+    this.planInBackground(null);
+  }
+  private async moveStep(now: number): Promise<void> {
+    try {
+      const { storage } = this.ctx;
+      await moveByItself(
+        {
+          ...this.identitySwitch(),
+          copy: this.copies.keeps ? () => this.copies.beforeMove() : null,
+          bookmark: async () => storage.getCurrentBookmark(),
+        },
+        now,
+      );
+    } catch (error) {
+      console.error("v3 move to combined approvals not started", error);
+    }
+  }
   /** Only ordinary requests may bootstrap a fresh installation. */
   protected bootstrap(_request: Request): Promise<void> | undefined {
     return undefined;
@@ -6238,6 +6301,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
         canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
+        ...((noes) => (noes.length > 0 ? { noes } : {}))(noesFor(sql, graph, memberId, state.members, now)),
+        ...((changedOver) => (changedOver === null ? {} : { changedOver }))(movedFor(sql, memberId, now)),
         ...((returned) => (returned === undefined ? {} : { returned }))(this.returnedFor(memberId, now)),
         ...(this.pageStop
           ? { pageStop: { ...this.pageStop, canRestart: holdsTopRoom(graph, memberId, "pause.set", now) } }
@@ -6653,6 +6718,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (seed) {
         await seed;
         this.startPages();
+        await this.freshOwner();
       }
     }
     // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
@@ -7113,7 +7179,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ) {
         const missing = noAsk(sql, askId as AskId, memberId as MemberId);
         return missing.code === "not-found"
-          ? error(404, "not-found", "No such Ask.")
+          ? error(404, "not-found", noRequest(store.historyKept(sql).days))
           : error(410, missing.code, missing.message);
       }
       const newer = newerRequest(sql, ask);
@@ -7129,7 +7195,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           newer:
             newer !== null && (newer.caller === memberId || readsAsk(graph, newer, memberId, now))
               ? newer.id
-              : null,
+              : newRequestFor(sql, ask, memberId),
         }),
       );
     }
@@ -7174,8 +7240,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               version: this.deployment()?.version ?? null,
               backups: lastBackups(sql),
               copies: this.copies.status(),
+              history: historyRead(sql),
               github: await this.githubHook.missing(),
               newest: await this.newestVersion(now),
+              approvalsWait: moveWaits(sql, now),
               ...this.outdated.read(this.oldHost(), now),
             } satisfies InstallationRead);
       const response = Response.json(read);
@@ -8806,6 +8874,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (switchError) {
         console.error("v3 identity start not completed", switchError);
       }
+      await this.moveStep(now);
       try {
         const identity = this.identityRuntime();
         if (identity) {
@@ -8847,6 +8916,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           store.pruneHistory(this.ctx.storage.sql, now, () => {
             prunePresses(this.ctx.storage.sql, now);
             pruneForgotten(this.ctx.storage.sql, now);
+            return pruneAsks(this.ctx.storage.sql, now);
           });
         });
       } catch (error) {

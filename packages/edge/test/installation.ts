@@ -268,6 +268,7 @@ function theRest(sql: SqlStorage) {
     "INSERT INTO run_restarts(request,run,restart) VALUES ('ask', json_object('repo', ?), '{}')",
     LEAK,
   );
+  sql.exec("INSERT INTO app_noes VALUES ('777:app','hash','ana','ask','ana',1,?)", LEAK);
   sql.exec(
     "INSERT INTO deploy_starts(card_id,job,op,caller,plan,state,upload,at) VALUES ('shop','job','op','ana','p','staging',?,1)",
     LEAK,

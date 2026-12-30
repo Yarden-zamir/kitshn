@@ -147,8 +147,10 @@ const CALLS: readonly Call[] = [
         line.decides(
           "If kitshn knows this repository under an older name, the settings that it has there stay.",
         ),
-        line.decides("Previews deploy without a question for: everyone who can push to the repository"),
-        line.decides("Previews also deploy without a question for: dana-example, sam-example"),
+        line.decides(
+          "May start previews of pull requests, and their builds on your machines: everyone who can push to the repository",
+        ),
+        line.decides("May also start previews and builds: dana-example, sam-example"),
         line.decides('Branches and tags that deploy: main, "tag v*"'),
       ],
       undo: "call",

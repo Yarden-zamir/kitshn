@@ -135,7 +135,8 @@
   border-radius: var(--r-ctl);
   box-shadow: var(--shadow-sm);
 }
-.pause-banner.page-closures {
+.pause-banner.page-closures,
+.pause-banner.changed-over {
   background: var(--surface);
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -273,4 +274,16 @@
 }
 .connected-app .ops-item-main {
   overflow-wrap: anywhere;
+}
+.history-kept {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 8px 12px;
+}
+.history-kept > :is(p, .btn) {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+.history-kept p {
+  font-size: 0.9rem;
 }

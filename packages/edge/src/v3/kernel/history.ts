@@ -370,6 +370,11 @@ function laterTouches(sql: SqlStorage) {
   };
 }
 
+/** Who is no Member and changes something: kitshn by itself, and the installer (`KITSHN_APPROVALS_OFF`). */
+export const NO_MEMBERS: ReadonlyMap<string, string> = new Map([
+  ["kitshn", "kitshn"],
+  ["installer", "The installer"],
+]);
 /** The name of whoever nobody can name any more. */
 const GONE = "A deleted Member";
 /**
@@ -387,6 +392,8 @@ export function goneNames(
   /** Newest first, and only as far as somebody looked for a name. */
   let rows: Iterator<{ patch: string }> | undefined;
   return (id) => {
+    const own = NO_MEMBERS.get(id);
+    if (own !== undefined) return own;
     if (!includeChanges) return GONE;
     const app = goneApp(sql, graph, id);
     if (app !== null) return app;
@@ -410,7 +417,7 @@ export function goneNames(
  * One stored row that does not decode (an old shape), or a request that does not read, logs and reads as `fallback`, so
  * it never breaks the whole feed. The change detail still throws on it, where one row is all that the reader asked for.
  */
-function safely<T>(read: () => T, fallback: T, what: string): T {
+export function safely<T>(read: () => T, fallback: T, what: string): T {
   try {
     return read();
   } catch (failure) {
@@ -648,7 +655,7 @@ function jobItems(context: Reading, scope: Scope, filter: Filter, need: number, 
  * Whether the approval of this Ask wrote an `ask.answer` change: that change shows it, once. Its ID ends the summary or
  * stands before a space, and "!" is the next character after the space. An OR would keep SQLite from the index.
  */
-const answeredByChange = (sql: SqlStorage, id: string): boolean =>
+export const answeredByChange = (sql: SqlStorage, id: string): boolean =>
   sql
     .exec(
       "SELECT 1 FROM changes WHERE summary GLOB 'ask.answer *' AND summary >= ?1 AND summary < ?1 || '!' LIMIT 1",
@@ -987,6 +994,7 @@ export function history(request: Request, source: HistoryContext): Response {
       };
     };
     const answer: HistoryResponse = {
+      kept: store.historyKept(sql),
       items,
       next: next === null ? null : cursorText(next),
       includeChanges: context.includeChanges,

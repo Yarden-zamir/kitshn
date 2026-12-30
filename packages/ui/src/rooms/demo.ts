@@ -889,6 +889,15 @@ export function demoRoomsSource({
     viewer: DEMO_VIEWER,
     admin: true,
     canSwitchIdentity: true,
+    noes: [
+      {
+        request: "ask-no-api",
+        memberId: "riffle-repo" as MemberId,
+        by: "dana" as MemberId,
+        at: Date.now() - 20 * 86_400_000,
+        text: 'Create Worker app "api" at api.example.com.',
+      },
+    ],
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
     recipeCards: Object.values(DEMO_RECIPE.current.cards) as CardId[],
@@ -1220,6 +1229,19 @@ export function demoRoomsSource({
       const entry = { summary: `device.revoke ${found.name} ${memberId}`, memberName: "you", cards: [] };
       // The demo has no Access, so it answers as for a token that an invite made and kitshn deleted.
       return { changeId: record(next, entry, null), serviceTokenDeleted: true };
+    },
+    async askAgain(request) {
+      await wait();
+      const no = snapshot.noes?.find((each) => each.request === request);
+      if (!no)
+        throw new PluginOpRefused(
+          "There is no such no any more. The repository can ask.",
+          false,
+          "not-found",
+        );
+      const next = { ...snapshot, noes: snapshot.noes?.filter((each) => each !== no) };
+      const entry = { summary: `deploy.ask_again ${no.memberId} api`, memberName: "you", cards: [] };
+      record(next, entry, null);
     },
   };
 
@@ -1616,7 +1638,7 @@ export function demoRoomsSource({
       record: (cardId, summary) =>
         void record({ ...snapshot }, { summary, memberName: "you", cards: [cardId] }, null),
     }),
-    async linkRepo(cardId, repo, trustedRefs = DEFAULT_DEPLOY_REFS) {
+    async linkRepo(cardId, repo, settings) {
       await wait();
       if (paused()) throw new Error("Kitshn is paused.");
       const cards = snapshot.graph.cards.map((each) =>
@@ -1628,7 +1650,14 @@ export function demoRoomsSource({
                 ...each.capabilities,
                 repo: {
                   version: 1,
-                  config: { repo, repoId: "101", trustedRefs: [...trustedRefs], previewTrust: "same-repo" },
+                  config: {
+                    trustedRefs: DEFAULT_DEPLOY_REFS,
+                    previewTrust: "same-repo",
+                    ...each.capabilities.repo?.config,
+                    ...settings,
+                    repo,
+                    repoId: "101",
+                  } as JsonObject,
                   grantedBy: null,
                 },
               },

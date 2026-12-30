@@ -1,5 +1,5 @@
-// Makes what a view reads (view-contract.ts of core) from what the page holds. Every view gets the same, so none of them
-// reads the map, its Wires or its Members itself.
+// Makes the Rooms and cards that a view reads (view-contract.ts of core) from what the page holds: in one order, and each
+// in words for a person. `facts` has the same with all fields.
 import {
   PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
@@ -102,7 +102,7 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
     const key = targetKey(
       subject.kind === "card" ? cardTarget(subject.card.id) : roomTarget(subject.room.id),
     );
-    // The first request wins when two move the same card, as on the Map.
+    // The first request wins when two move the same card.
     if (byTarget.get(key)?.toRoomId != null) return;
     byTarget.set(key, { kind: "move", toRoomId: to.id, ...more, label: `Moves to ${to.name}${tail}` });
   };
@@ -121,7 +121,7 @@ function pendingOf({ graph, actions, pending }: DrawnFacts): {
   return { byTarget, plan };
 }
 
-/** The Rooms and cards of the state, in the order of the Map. */
+/** The Rooms and cards of the state, in the order of every view. */
 export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "cards"> {
   const { graph, snapshot, now, activity, levels } = facts;
   const { byTarget, plan } = pendingOf(facts);
@@ -196,6 +196,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
       icon: iconOf(card),
       kind,
       health: level,
+      wrong: words,
       // Cloudflare is no machine that somebody could look after.
       on: place && place.id !== PLACE_EDGE_ID ? { cardId: place.id, name: cardFace(place).title } : null,
       line: words ?? [address, kind].find((text) => text !== null && !sameText(text, face.title)) ?? "",
@@ -221,6 +222,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
         icon: { symbol: "card", tint: null, text: null, image: null },
         kind: "Card",
         health: "unknown",
+        wrong: null,
         on: null,
         line: "",
         running: null,
@@ -239,10 +241,8 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
   return { rooms, cards: cards.sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
-/** What the search field finds: the same as the search of the Map. */
-export function searchOf(graph: Graph, query: string): ViewState["search"] {
-  const text = query.trim();
-  if (text === "") return null;
+/** What the search field finds. */
+export function searchOf(graph: Graph, text: string): NonNullable<ViewState["found"]> {
   const { cards, rooms } = searchReach(graph, text);
-  return { text, cards: [...cards.keys()], rooms: [...rooms] };
+  return { cards: [...cards.keys()], rooms: [...rooms] };
 }

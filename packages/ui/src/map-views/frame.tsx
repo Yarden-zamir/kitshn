@@ -2,72 +2,116 @@
 // core). Menus, dialogs, moves, sharing and the drops from outside live here, so each view does them through the same
 // code and none of them holds a right of its own.
 import {
-  PRIVATE_ROOM_ID,
+  VIEW_CONTRACT,
+  VIEW_REQUESTS,
   cardTarget,
-  roomTarget,
   targetKey,
   workloadDriver,
   type AskId,
   type Card,
   type CardId,
   type Graph,
-  type KernelCall,
+  type Level,
   type MemberId,
-  type Room,
+  type OpName,
+  type OpResult,
   type RoomId,
-  type Target,
-  VIEW_CONTRACT,
   type ViewAnswer,
+  type ViewAsk,
+  type ViewFacts,
   type ViewProps,
+  type ViewRect,
   type ViewRequest,
+  type ViewSettings,
+  type ViewSpot,
   type ViewState,
+  type ViewSubject,
+  type ViewTiles,
 } from "@kitshn/core/client";
 import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useImperativeHandle,
+  useInsertionEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ComponentType,
-  type ReactNode,
+  type Ref,
 } from "react";
+import { createPortal } from "react-dom";
 import type { AskAnswer, AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import type { MovingRequest } from "../ask/use-identity.ts";
+import { readPlace, writePlace } from "../lib/place.ts";
+import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { useHold } from "../lib/reload.ts";
 import { useMachineBadges } from "../panels/Connection.tsx";
 import { Button } from "../primitives/Button.tsx";
+import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
-import { GATE_GLYPH, gateSentence } from "../rooms/ActionGate.tsx";
 import type { Activity } from "../rooms/activity.ts";
-import { kernelCall } from "../rooms/apply.ts";
+import { newWireCall } from "../rooms/apply.ts";
 import { appKindOf } from "../rooms/app-ops.ts";
-import { cardLevels, type CardLevel } from "../rooms/card-level.ts";
 import { AppDeleteDialog } from "../rooms/AppOps.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import { cardFace } from "../rooms/face.ts";
-import { MOBILE_BREAKPOINT } from "../rooms/grid.ts";
-import { gateOptionsOf, kernelGate } from "../rooms/impact.ts";
-import { cardDeleteBlock, topRooms } from "../rooms/model.ts";
+import { MOBILE_BREAKPOINT, toSpan } from "../rooms/grid.ts";
+import { targetName } from "../rooms/impact.ts";
+import { LensMenu } from "../rooms/LensMenu.tsx";
 import { MoveTo } from "../rooms/MoveTo.tsx";
+import { organize, organizeGate } from "../rooms/organize.ts";
 import { accessPending, type PendingAction } from "../rooms/pending-actions.ts";
-import { pendingMoves, requestedMoves, subjectName, type PendingMove } from "../rooms/pending-moves.ts";
+import {
+  pendingMoves,
+  requestedMoves,
+  shownMove,
+  subjectName,
+  type PendingMove,
+} from "../rooms/pending-moves.ts";
 import { PendingMoveDialog, answerMove as answerMoveAsk } from "../rooms/PendingMoves.tsx";
-import { checksAddress } from "../rooms/site-face.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
-import { moveCards, undoable, type MoveOptions, type useRooms } from "../rooms/store.ts";
+import { moveCards, undoable, type useRooms } from "../rooms/store.ts";
 import type { NewShare } from "../rooms/WireEditor.tsx";
+import { cardLevels } from "../rooms/card-level.ts";
 import type { EnvChecks } from "../rooms/use-env-checks.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import type { Issue } from "../views/health.ts";
-import { useCovered, type Covered } from "./covered.ts";
-import { useOutsideDrop, type OutsideDropHandlers } from "./outside-drop.tsx";
+import { useCovered } from "./covered.ts";
+import { cutFor } from "./cut.ts";
+import { useMemberDrag, type MemberDrop } from "./member-drag.tsx";
+import {
+  cardItems,
+  folderItems,
+  folderMoveItems,
+  mainItems,
+  pickedItems,
+  roomItems,
+  withEntries,
+  type MenuFacts,
+} from "./menus.ts";
+import { useOutsideDrop } from "./outside-drop.tsx";
+import type { ViewPageState } from "./page.ts";
+import { pageAddresses, useKnownPages } from "./pages.ts";
+import {
+  accessRefusal,
+  folderPlan,
+  isHere,
+  refusalOf,
+  renameCall,
+  roomPlan,
+  sameSubject,
+  subjectOf,
+  targetOf,
+  GONE,
+} from "./rights.ts";
 import { roomsAndCards, searchOf } from "./state.ts";
+import { folderKey, landTiles, patchTiles, slotIsFree, type Coming } from "./tiles.ts";
 
 const media = (query: string) => ({
   subscribe: (onChange: () => void) => {
@@ -101,6 +145,9 @@ const onTheme = (onChange: () => void) => {
   };
 };
 
+/** The one Screen of today. It becomes a card (https://github.com/Yarden-zamir/kitshn/issues/1219). */
+export const SCREEN = "screen" as CardId;
+
 /** What the page gives the frame, for every view. */
 export interface FrameFacts {
   readonly graph: Graph;
@@ -108,15 +155,16 @@ export interface FrameFacts {
   readonly search: string;
   /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
   readonly spotlight?: CardId | null;
+  /** The card of a link that opened the page. */
+  readonly linkedId?: CardId | null;
+  /** A Room that the page wants in view. `turn` rises each time. */
+  readonly shown?: { readonly roomId: RoomId | null; readonly turn: number };
   readonly now: number;
   readonly store: { readonly access?: ReturnType<typeof useRooms>["access"] } & Pick<
     ReturnType<typeof useRooms>,
     "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta" | "trackAction"
   >;
-  /**
-   * The changes of this tab under way (`useRooms().actions`): a move draws as a pending move, a new card, Folder or
-   * Room as a ghost, and a delete, rename or access change as a mark on its tile, until it ends.
-   */
+  /** The changes of this tab under way (`useRooms().actions`). A view shows each one until it ends. */
   readonly actions?: readonly PendingAction[];
   /** The job or upload that runs on each card. */
   readonly activity: ReadonlyMap<CardId, Activity>;
@@ -155,120 +203,185 @@ export interface FrameFacts {
   readonly onAsksChanged?: () => void;
   /** What Health says now, "Fix now" first. */
   readonly issues?: readonly Issue[];
-  /** The env of the apps (`useEnvChecks`), for the links to their stores and the env tags of the Map. */
+  /** The env of the apps, which the page reads once for Health and every view (`useEnvChecks`). */
   readonly checks?: EnvChecks;
   readonly onNewRoom?: () => void;
   /** Opens the dialog of a new card, for this Room or for one that the dialog proposes. */
   readonly onNewCard?: (roomId: RoomId | null) => void;
-  readonly onClearSearch?: () => void;
+  readonly onSearch?: (text: string) => void;
   /** Opens the History on one card or Room ("View history" in their menus). */
   readonly onOpenHistory?: (init: { readonly cardId?: CardId; readonly roomId?: RoomId }) => void;
   /** Opens the Who panel on a Member. */
   readonly onInspectMember?: (memberId: MemberId | null) => void;
   /** Opens the New Member wizard from the Wire editor of the Access Matrix, with its target and level. */
   readonly onNewMember?: (share: NewShare) => void;
+  /** Shows a Room (`shown`). */
+  readonly onFocusRoom?: (roomId: RoomId) => void;
+  /** The places of the Screen. */
+  readonly layout: ViewTiles;
+  readonly onLayout: (update: (current: ViewTiles) => ViewTiles) => void;
+  /** Every Room got a new place: the places before, for the Undo of the page, and the new ones. */
+  readonly onArranged?: (arranged: Arranged) => void;
+  /** The lens and the commands of the page (page.ts). */
+  readonly page: Pick<
+    ViewPageState,
+    "lens" | "setLens" | "highlight" | "who" | "knows" | "onKnows" | "command"
+  >;
+  /** The slot of the topbar for the lens menu, which shows for a view that knows lenses. */
+  readonly lensHost?: HTMLElement | null;
+  /** Starts the drag of a Member from a panel onto the view (member-drag.tsx). */
+  readonly dragMember?: Ref<DragMember>;
 }
 
-/** A name that somebody edits. `inline`: in the title of its Room on the Map, and not in a dialog. */
-export interface Renaming {
-  readonly target: Target;
-  readonly original: string;
-  readonly value: string;
-  readonly inline: boolean;
-}
-
-/** What the Map puts into the menu of a Room or Folder. Another view has no names to edit in place, windows or tiles. */
-export interface MapMenuExtras {
-  readonly renameInline?: boolean;
-  readonly window?: { readonly open: boolean; readonly toggle: () => void; readonly close: () => void };
-  readonly sizes?: () => readonly MenuItem[];
-}
-
-/**
- * NOT part of the contract of a view: what only the Map of kitshn gets besides `state` and `ask`. The Map draws Wires,
- * places tiles and drags them to a slot, so it calls the parts of the frame directly. Never give this to another view.
- */
-export interface MapOnlyInput {
-  /** How each card is, for the tiles: the same that every view gets in the cards of its state. */
-  readonly levels: ReadonlyMap<CardId, CardLevel>;
-  readonly pending: readonly PendingMove[];
-  readonly showMove: (id: AskId) => void;
-  readonly moveAll: (
-    cards: readonly Card[],
-    toRoomId: RoomId,
-    intent?: string,
-    options?: Omit<MoveOptions, "intent">,
-  ) => Promise<ViewAnswer>;
-  /** What the Map wants to hear, to play a landing or to close the window of a Folder that is gone. */
-  readonly listen: (heard: MapHears) => void;
-  readonly renaming: Renaming | null;
-  readonly setRenaming: (next: Renaming | null) => void;
-  readonly startRename: (target: Target, inline?: boolean) => void;
-  readonly commitRename: () => void;
-  /** The target of the Access Matrix, which the Map places beside its Room. `turn` rises with each Share. */
-  readonly share: { readonly target: Target | null; readonly turn: number };
-  readonly setShare: (target: Target | null) => void;
-  readonly cardItems: (card: Card) => MenuItem[];
-  readonly roomItems: (room: Room, extras?: MapMenuExtras) => MenuItem[];
-  readonly folderItems: (folder: Room, anchor: MenuAnchor, extras?: MapMenuExtras) => MenuItem[];
-  readonly openCardMenu: (cardId: CardId, anchor: MenuAnchor) => void;
-  readonly openMenu: (menu: OpenMenu) => void;
-  /** A dialog of the frame has the keys now. */
-  readonly busy: boolean;
-  readonly dropHandlers: OutsideDropHandlers;
-}
-
-export interface MapHears {
-  readonly moved?: (card: Card) => void;
-  readonly dismantled?: (folders: readonly RoomId[]) => void;
-}
-
-interface OpenMenu {
-  readonly label: string;
-  readonly items: readonly MenuItem[];
-  readonly anchor: MenuAnchor;
+export type DragMember = ReturnType<typeof useMemberDrag>["start"];
+export interface Arranged {
+  readonly before: ViewTiles;
+  readonly rooms: ViewTiles["rooms"];
 }
 
 const NO_ASKS: readonly AskView[] = [];
 const NO_ACTIONS: readonly PendingAction[] = [];
 const NO_REQUESTS: readonly MovingRequest[] = [];
 const NO_ISSUES: readonly Issue[] = [];
-const NOT_COVERED: Covered = { right: 0, bottom: 0 };
 const NOWHERE = { roomId: null, turn: 0 } as const;
+const NO_CHECKS: EnvChecks = new Map();
+const NO_RECORD = {} as const;
+const NO_LIST = [] as const;
 
 /** What came of a request. A refusal says why, or null when the person knows already: they said no, or read it. */
 type Answer = Exclude<ViewAnswer, "refused"> | { readonly refused: string | null };
 const TOLD: Answer = { refused: null };
-/** The same words for what is gone and for what this viewer may not see. */
-const GONE: Answer = { refused: "This is not here any more, so nothing changed." };
 const told = (answer: ViewAnswer): Answer => (answer === "refused" ? TOLD : answer);
+/** The store said already why it refused. */
+const answerOf = (result: OpResult<OpName> | undefined): Answer =>
+  result?.ok === true ? "done" : result && "askId" in result ? "waits" : TOLD;
 
 /** Keeps a menu on the page, whatever spot a view names. */
-const inside = ({ x, y }: MenuAnchor): MenuAnchor => ({
+const inside = ({ x, y }: ViewSpot): MenuAnchor => ({
   x: Number.isFinite(x) ? Math.max(0, Math.min(x, window.innerWidth)) : 0,
   y: Number.isFinite(y) ? Math.max(0, Math.min(y, window.innerHeight)) : 0,
 });
 
-/**
- * One view and what it needs. `initialShare`: the Access Matrix that a reload brings back. `shown`: a Room that the page
- * wants in view.
- */
-export function useViewFrame(
-  facts: FrameFacts,
-  given: {
-    readonly covered?: Covered;
-    readonly initialShare?: Target | null;
-    readonly shown?: { readonly roomId: RoomId | null; readonly turn: number };
-  },
-): ViewProps & { readonly mapOnly: MapOnlyInput; readonly overlays: ReactNode } {
-  const shown = given.shown ?? NOWHERE;
-  const covered = given.covered ?? NOT_COVERED;
-  const { graph, snapshot, now, store, activity, selection, onOpenCard, onChangeIcon, requested } = facts;
-  const { askSource, onAsksChanged, onOpenHistory, removedApps } = facts;
+interface OpenMenu {
+  readonly label: string;
+  readonly items: readonly MenuItem[];
+  readonly anchor: MenuAnchor;
+  readonly of: ViewSubject | null;
+  /** It closed: with no choice, the view that opened it hears so. */
+  readonly closed: () => void;
+}
+
+/** The width of the sharing panel, and the space that it keeps to the edge of the view (rooms.css). */
+const SHARE_WIDTH = 460;
+const SHARE_EDGE = 8;
+/** The panel starts high enough to show this much of it. */
+const SHARE_HEIGHT = 720;
+/** Where this tab keeps the sharing panel that was open. */
+const SHARE_PLACE = "share";
+
+const nameOf = (graph: Graph, of: ViewSubject): string | undefined => {
+  if ("roomId" in of) return graph.rooms.get(of.roomId)?.name;
+  const card = graph.cards.get(of.cardId);
+  return card && cardFace(card).title;
+};
+
+/** The facts of a view (view-facts.ts of core), from what the page holds. */
+function useFacts(facts: FrameFacts, moves: readonly PendingMove[]) {
+  const { graph, snapshot, now, activity, store } = facts;
+  const { admin: complete, viewer, approvers, looks } = snapshot;
+  const { cardHealth: health, cardAlerts: alerts, recipeNeeds: needs, placements } = snapshot;
+  const { siteReleases: releases, emptySites } = snapshot;
+  const changes = facts.actions ?? NO_ACTIONS;
+  const machines = useMachineBadges(graph);
+  const checks = facts.checks ?? NO_CHECKS;
+  const env = useMemo(
+    () =>
+      new Map(
+        [...checks].map(([cardId, { keys, blocksDeploy }]) => [
+          cardId,
+          {
+            keys: keys.map(({ key, status, source, candidates }) => ({
+              key,
+              status,
+              source: source && { storeId: source.storeId },
+              candidates,
+            })),
+            blocksDeploy,
+          },
+        ]),
+      ),
+    [checks],
+  );
+  const addresses = useMemo(() => pageAddresses(graph, releases, emptySites), [graph, releases, emptySites]);
+  const pages = useKnownPages(store.siteMeta, addresses);
+  const shown = useMemo<ViewFacts>(
+    () => ({
+      graph,
+      viewer,
+      complete,
+      now,
+      approvers: approvers ?? NO_RECORD,
+      looks: looks ?? NO_LIST,
+      health,
+      alerts,
+      needs,
+      placements: placements ?? NO_RECORD,
+      releases,
+      emptySites: emptySites ?? NO_LIST,
+      machines,
+      activity,
+      env,
+      pages,
+      moves: moves.map(shownMove),
+      changes,
+    }),
+    [
+      graph,
+      viewer,
+      complete,
+      now,
+      approvers,
+      looks,
+      health,
+      alerts,
+      needs,
+      placements,
+      releases,
+      emptySites,
+      machines,
+      activity,
+      env,
+      pages,
+      moves,
+      changes,
+    ],
+  );
+  return { shown, addresses };
+}
+
+function useSettings(): ViewSettings {
+  const prefs = useUiPrefs();
+  return useMemo(() => {
+    const { roomsView: _view, knowsViews: _knows, ...settings } = prefs;
+    return settings;
+  }, [prefs]);
+}
+
+/** A view that knows only the contract, with all that kitshn shows over it. */
+export function ViewFrame({
+  id,
+  view: View,
+  ...facts
+}: FrameFacts & { readonly id: string; readonly view: ComponentType<ViewProps> }) {
+  const { graph, snapshot, now, store, activity, selection, onOpenCard, requested, page, layout } = facts;
+  const { askSource, onAsksChanged, onOpenHistory, onInspectMember, onChangeIcon, removedApps } = facts;
   const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
   const myAsks = facts.myAsks ?? NO_ASKS;
   const actions = facts.actions ?? NO_ACTIONS;
-  const gateOpts = gateOptionsOf(snapshot);
+  const frame = useRef<HTMLDivElement>(null);
+  /** A view can hold `ask` for as long as it likes: it always works with what the last render knew (`serve`). */
+  const serving = useRef<ViewProps["ask"]>(async () => "unknown");
+  const ask = useCallback((request: ViewRequest) => serving.current(request), []);
 
   // --- what a view reads ------------------------------------------------------------------------------------
   const pending = useMemo(
@@ -278,12 +391,15 @@ export function useViewFrame(
     ],
     [graph, asksToAnswer, myAsks, now, requested?.mine, requested?.toAnswer],
   );
-  const machines = useMachineBadges(graph);
+  const { shown: viewFacts, addresses } = useFacts(facts, pending);
+  const settings = useSettings();
+  const covered = useCovered(frame);
   const narrow = usePhone();
   const touch = useSyncExternalStore(TOUCH.subscribe, TOUCH.now);
   const stillness = useSyncExternalStore(STILL.subscribe, STILL.now);
   const dark = useSyncExternalStore(onTheme, isDark);
   const issues = facts.issues ?? NO_ISSUES;
+  const { machines, env } = viewFacts;
   const levels = useMemo(
     () => cardLevels({ graph, snapshot, machines, issues }),
     [graph, snapshot, machines, issues],
@@ -292,22 +408,24 @@ export function useViewFrame(
     () => roomsAndCards({ graph, snapshot, now, activity, actions, pending, levels }),
     [graph, snapshot, now, activity, actions, pending, levels],
   );
-  const spotlight = facts.spotlight ?? null;
-  const search = useMemo(
-    () => (spotlight !== null && graph.cards.has(spotlight) ? null : searchOf(graph, facts.search)),
-    [graph, facts.search, spotlight],
+  const isCard = (cardId: CardId | null | undefined) =>
+    cardId != null && graph.cards.has(cardId) ? cardId : null;
+  const spotlight = isCard(facts.spotlight);
+  const pointed = spotlight ?? isCard(facts.linkedId);
+  const searchText = facts.search.trim() === "" ? null : facts.search.trim();
+  const found = useMemo(
+    () => (searchText === null ? null : searchOf(graph, searchText)),
+    [graph, searchText],
   );
   const selected = useMemo(() => [...selection], [selection]);
+  const shown = facts.shown ?? NOWHERE;
   const show = useMemo(
     () =>
-      spotlight !== null && graph.cards.has(spotlight)
-        ? { cardId: spotlight, roomId: null, turn: shown.turn }
-        : shown.roomId === null
-          ? null
-          : { cardId: null, roomId: shown.roomId, turn: shown.turn },
-    [graph, spotlight, shown.roomId, shown.turn],
+      pointed === null && shown.roomId === null
+        ? null
+        : { cardId: pointed, roomId: shown.roomId, turn: shown.turn },
+    [pointed, shown.roomId, shown.turn],
   );
-  // --- drops from outside the page --------------------------------------------------------------------------
   const outside = useOutsideDrop({
     graph,
     snapshot,
@@ -315,50 +433,162 @@ export function useViewFrame(
     setNotice: store.setNotice,
     onDrop: facts.onDrop,
   });
+  const [naming, setNaming] = useState<ViewState["naming"]>(null);
+  useHold(naming !== null);
+  const [moved, setMoved] = useState<ViewState["moved"]>(null);
+  const [made, setMade] = useState<ViewState["made"]>(null);
 
-  const state: ViewState = {
-    contract: VIEW_CONTRACT,
-    ...drawn,
-    selected,
-    openCard: facts.openCard ?? null,
-    search,
-    show,
-    dropRoom: outside.dropRoom,
-    paused: snapshot.pauseMode === "off" ? null : snapshot.pauseMode === "pause" ? "pause" : "lockdown",
-    look: { dark, phone: narrow || isPhoneDevice(), touch, stillness, covered },
+  // --- the sharing panel ------------------------------------------------------------------------------------
+  // The one that was open before a reload. A link opens its card with nothing over it.
+  const [share, setShare] = useState<ViewState["share"]>(() => {
+    const { of } = facts.linkedId == null ? (readPlace(SHARE_PLACE) as { of?: ViewSubject | null }) : {};
+    return of ? { of, turn: 0 } : null;
+  });
+  const isLinked = facts.linkedId != null;
+  useEffect(() => {
+    if (!isLinked || share !== null) writePlace(SHARE_PLACE, { of: share?.of ?? null });
+  }, [share, isLinked]);
+  const shared = share !== null && isHere(graph, share.of) ? share : null;
+  const sharedTarget = shared && targetOf(shared.of);
+  const matrix = useRef<HTMLDivElement>(null);
+  const spot = useRef<ViewSpot | null>(null);
+  /** On a phone the panel is a sheet at the bottom. */
+  const isSheet = useRef(narrow);
+  /** The box of the view, measured once until it moves: a view can place the panel on every frame of a pan. */
+  const viewBox = useRef<{
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+    /** Inside its border, which a screen draws in whole pixels. */
+    readonly margin: string;
+  } | null>(null);
+  const placeShare = useCallback(() => {
+    const [panel, view] = [matrix.current, frame.current?.firstElementChild];
+    if (!panel || !view) return;
+    const at = spot.current;
+    panel.toggleAttribute("data-placed", at !== null);
+    if (viewBox.current === null) {
+      const { left, top, width, height } = view.getBoundingClientRect();
+      viewBox.current = {
+        left,
+        top,
+        width: width || view.clientWidth,
+        height: height || view.clientHeight,
+        margin: `${view.clientTop}px ${view.clientLeft}px`,
+      };
+    }
+    const { width, height, margin, ...box } = viewBox.current;
+    panel.style.margin = at === null ? "" : margin;
+    if (at === null || isSheet.current) {
+      panel.style.left = panel.style.top = panel.style.maxHeight = "";
+      return;
+    }
+    const left = Math.max(SHARE_EDGE, Math.min(width - SHARE_WIDTH - SHARE_EDGE, at.x - box.left));
+    const top = Math.max(SHARE_EDGE, Math.min(Math.max(SHARE_EDGE, height - SHARE_HEIGHT), at.y - box.top));
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+    panel.style.maxHeight = `${height - top - SHARE_EDGE}px`;
+  }, []);
+  const bindShare = useCallback(
+    (element: HTMLDivElement | null) => {
+      matrix.current = element;
+      if (element === null) return;
+      viewBox.current = null;
+      placeShare();
+      // A pinch over the panel would zoom the whole page.
+      const onWheel = (event: WheelEvent) => {
+        if (event.ctrlKey || event.metaKey) event.preventDefault();
+      };
+      element.addEventListener("wheel", onWheel, { passive: false });
+      return () => {
+        matrix.current = null;
+        element.removeEventListener("wheel", onWheel);
+      };
+    },
+    [placeShare],
+  );
+  useEffect(() => {
+    const forget = () => (viewBox.current = null);
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(forget);
+    if (frame.current) sizes?.observe(frame.current);
+    window.addEventListener("resize", forget);
+    window.addEventListener("scroll", forget, true);
+    return () => {
+      sizes?.disconnect();
+      window.removeEventListener("resize", forget);
+      window.removeEventListener("scroll", forget, true);
+    };
+  }, []);
+  useInsertionEffect(() => {
+    isSheet.current = narrow;
+  }, [narrow]);
+  useEffect(placeShare, [placeShare, narrow]);
+  const onEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || shared === null) return;
+    // The sharing panel is a dialog too, and has the focus when it opens.
+    const over =
+      event.target instanceof Element && event.target.closest("dialog, [role='dialog'], [role='menu']");
+    if (over && over !== matrix.current) return;
+    if (matrix.current?.getAttribute("aria-busy") !== "true") setShare(null);
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, []);
+
+  // --- a Member that somebody drags in ----------------------------------------------------------------------
+  const reviewDrop = useRef<((target: MemberDrop["target"], call: Call) => void) | null>(null);
+  /** Gives a Member a full Wire. */
+  const giveAccess = async (of: ViewSubject, memberId: MemberId, level: Level): Promise<Answer> => {
+    const target = targetOf(of);
+    const result = await store.runCall(newWireCall(target, memberId, level), { click: true });
+    if (result.ok) {
+      const name = graph.members.get(memberId)?.name ?? memberId;
+      store.setNotice(undoable(`${name} now has ${level} on ${targetName(graph, target)}.`, [result]));
+    }
+    return answerOf(result);
   };
+  // The drag starts in a panel of kitshn, so it is the person who gives access here, and not the view.
+  const member = useMemberDrag(graph, ({ memberId, target, tier }) => {
+    if (tier !== null && store.access) {
+      reviewDrop.current?.(target, newWireCall(target, memberId, tier));
+      return;
+    }
+    const of = subjectOf(target);
+    const level = tier ?? "view";
+    const refused = accessRefusal({ graph, snapshot }, of, memberId, level);
+    if (refused === null) void giveAccess(of, memberId, level);
+    else store.setNotice(refused);
+  });
+  useImperativeHandle(facts.dragMember, () => member.start);
+  const dropTier =
+    member.over !== null && sharedTarget && targetKey(member.over.target) === targetKey(sharedTarget)
+      ? member.over.tier
+      : null;
+  const { memberId: carried, over: carriedOver } = member;
+  const dropMember = useMemo<ViewState["dropMember"]>(() => {
+    if (carried === null) return null;
+    const over = carriedOver === null || carriedOver.tier !== null ? null : subjectOf(carriedOver.target);
+    return { memberId: carried, over };
+  }, [carried, carriedOver]);
 
   // --- moves ------------------------------------------------------------------------------------------------
-  const hears = useRef<MapHears>({});
-  const listen = useCallback((heard: MapHears) => {
-    hears.current = heard;
-  }, []);
-  /**
-   * Moves cards; a Folder that they leave empty goes. When the rule preview already says the move needs a passkey, the
-   * store sends the first call through the passkey app, so it never shows `Moving…` first.
-   */
-  const moveAll: MapOnlyInput["moveAll"] = async (cards, toRoomId, intent, options) => {
-    const { ok, waits, dismantled } = await moveCards(store, graph, cards, toRoomId, { ...options, intent });
-    if (dismantled.length > 0) hears.current.dismantled?.(dismantled);
-    return ok ? "done" : waits ? "waits" : "refused";
-  };
   /** The cards whose "Move to…" is open, and the view that waits for the choice. */
   const [moving, setMoving] = useState<{
     readonly cardIds: readonly CardId[];
-    readonly chosen?: (answer: ViewAnswer) => void;
+    readonly chosen: (answer: ViewAnswer) => void;
   } | null>(null);
-  const movingCards = (moving?.cardIds ?? []).flatMap((id) => graph.cards.get(id) ?? []);
-  const closeMoving = () => {
-    moving?.chosen?.("refused");
+  const movingCards = (moving?.cardIds ?? []).flatMap((cardId) => graph.cards.get(cardId) ?? []);
+  // Somebody else can delete or hide the cards meanwhile. Then nothing is left to choose for.
+  const nothingToMove = moving !== null && movingCards.length === 0;
+  useEffect(() => {
+    if (!nothingToMove) return;
+    moving?.chosen("refused");
     setMoving(null);
-  };
-
+  }, [nothingToMove, moving]);
   /** The Ask of the pending move whose dialog is open. */
   const [openMoveId, setOpenMoveId] = useState<AskId | null>(null);
-  const showMove = (id: AskId) =>
-    pending.some((move) => move.ask.id === id && move.view === null)
-      ? requested?.open(id)
-      : setOpenMoveId(id);
   const openMove = pending.find((move) => move.ask.id === openMoveId);
   const answerMove = async (move: PendingMove, input: AskAnswer) => {
     if (!askSource) return;
@@ -370,89 +600,60 @@ export function useViewFrame(
     if (result.ok) store.setNotice(`Cancelled the move of ${subjectName(move.subject)}.`);
     onAsksChanged?.();
   };
+  /** The places as the last render drew them, for tiles that land later. */
+  const drawnTiles = useRef({ graph, layout });
+  useInsertionEffect(() => {
+    drawnTiles.current = { graph, layout };
+  });
+  /** Saves the places of tiles that came into a Room, in the render that shows them there. */
+  const land = (roomId: RoomId, coming: readonly Coming[]) => {
+    const { graph: seen } = drawnTiles.current;
+    facts.onLayout((current) => landTiles(seen, current, roomId, coming));
+  };
 
-  // --- names, deletes and sharing ---------------------------------------------------------------------------
-  const [renaming, setRenaming] = useState<Renaming | null>(null);
-  useHold(renaming !== null);
-  const currentName = (target: Target) => {
-    if (target.targetKind === "card") {
-      const card = graph.cards.get(target.targetId);
-      return card && cardFace(card).title;
-    }
-    return graph.rooms.get(target.targetId)?.name;
-  };
-  const checkedRename = (target: Target, name: string): Call | null => {
-    const call: Call =
-      target.targetKind === "card"
-        ? { name: "card.set_data", input: { cardId: target.targetId, name } }
-        : { name: "room.rename", input: { roomId: target.targetId, name } };
-    const gate = kernelGate(graph, snapshot.viewer, kernelCall(call), now, gateOpts);
-    if (gate.kind !== "deny") return call;
-    store.setNotice(gate.reason);
-    return null;
-  };
-  const startRename = (target: Target, inline = false) => {
-    if (target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID) return;
-    const original = currentName(target);
-    if (original === undefined || !checkedRename(target, original)) return;
-    setRenaming({ target, original, value: original, inline });
-  };
-  const commitRename = () => {
-    if (!renaming) return;
-    const { target, original } = renaming;
-    const name = renaming.value.trim();
-    setRenaming(null);
-    if (name === "" || name === original) return;
-    if (currentName(target) !== original) {
-      store.setNotice("The name changed or disappeared. Look at it again and try once more.");
-      return;
-    }
-    const call = checkedRename(target, name);
-    if (call) void store.runCall(call);
-  };
-  const deleteRoom = async (room: Room) => {
-    const deleted = await store.run("room.delete", { roomId: room.id });
-    if (deleted.ok) store.setNotice(undoable(`Deleted ${room.name}.`, [deleted]));
-  };
+  // --- deletes ----------------------------------------------------------------------------------------------
   /** The app card whose delete waits for the warning dialog. */
-  const [deleting, setDeleting] = useState<CardId | null>(null);
-  const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
-  const deleteCard = async (card: Card) => {
+  const [deleting, setDeleting] = useState<{
+    readonly cardId: CardId;
+    readonly answered: (answer: ViewAnswer) => void;
+  } | null>(null);
+  const deletingCard = deleting === null ? undefined : graph.cards.get(deleting.cardId);
+  const endDeleting = (answer: ViewAnswer) => {
+    deleting?.answered(answer);
     setDeleting(null);
+  };
+  const deleteCard = async (card: Card): Promise<Answer> => {
     const deleted = await store.run("card.delete", { cardId: card.id });
     if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
+    return answerOf(deleted);
   };
-  /** Share in a menu always starts at the list of who has access, and not in an editor that was left open. */
-  const [share, setShareState] = useState<MapOnlyInput["share"]>({
-    target: given.initialShare ?? null,
-    turn: 0,
-  });
-  const setShare = (target: Target | null) => setShareState(({ turn }) => ({ target, turn }));
+  /** Checks the right again: the dialog can have been open for a while. */
+  const confirmDelete = async (card: Card) => {
+    const refused = refusalOf({ ask: "delete-card", cardId: card.id }, { graph, snapshot });
+    if (refused !== null) store.setNotice(refused);
+    const answered = deleting?.answered;
+    setDeleting(null);
+    const answer = refused === null ? await deleteCard(card) : TOLD;
+    answered?.(typeof answer === "object" && "refused" in answer ? "refused" : answer);
+  };
 
   // --- menus ------------------------------------------------------------------------------------------------
-  const [cardMenu, setCardMenu] = useState<{
-    readonly cardId: CardId;
-    readonly anchor: MenuAnchor;
-    /** The view shows the main action of a card, so its menu has it too. */
-    readonly withMain?: boolean;
-  } | null>(null);
-  const mainItem = (cardId: CardId): MenuItem[] => {
-    const main = state.cards.find((each) => each.id === cardId)?.main;
-    return main
-      ? [
-          {
-            id: "main",
-            label: main.kind === "visit" ? "Visit" : main.title,
-            onSelect: () => void ask({ ask: "main", cardId }),
-          },
-        ]
-      : [];
-  };
-  /** The menu of a Room, a Folder or the empty canvas, with its items as they were at the click. */
   const [menu, setMenu] = useState<OpenMenu | null>(null);
+  /** What the open menu is about, as `JSON`. */
+  const menuKey = useRef("");
   /** What had the focus when a view opened a menu: the focus goes back there. */
   const menuOpener = useRef<HTMLElement | null>(null);
-  const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
+  /** The same when it is the button of the menu. A press on it closes the menu, and not once more by itself. */
+  const menuButton = useRef<HTMLElement | null>(null);
+  const closeMenu = (refocus: boolean) => {
+    menu?.closed();
+    setMenu(null);
+    if (!refocus || menu === null) return;
+    const { of } = menu;
+    if (of !== null && "cardId" in of)
+      document.querySelector<HTMLElement>(`[data-card="${CSS.escape(of.cardId)}"]`)?.focus();
+    else menuOpener.current?.focus();
+  };
   const copy = (text: string) => {
     if (!navigator.clipboard) {
       store.setNotice("This browser gives no clipboard to the page.");
@@ -463,330 +664,375 @@ export function useViewFrame(
       (error: unknown) => store.setNotice(`Could not copy ${text}: ${String(error)}`),
     );
   };
-  const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>
-    onOpenHistory ? [{ id: "history", label: "View history", onSelect: () => onOpenHistory(init) }] : [];
-  const shareItem = (target: Target): MenuItem => ({
-    id: "access",
-    label: store.access ? "Share" : "Access Matrix",
-    onSelect: () => setShareState(({ turn }) => ({ target, turn: turn + 1 })),
-  });
-  const cardItems = (card: Card): MenuItem[] => {
-    const address = checksAddress(snapshot.siteReleases[card.id]) ? null : cardFace(card).address;
-    return [
-      { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
-      // The card panel holds the name and notes (`CardAbout`).
-      { id: "rename", label: "Rename or edit notes", onSelect: () => onOpenCard(card.id) },
-      ...(onChangeIcon &&
-      kernelGate(graph, snapshot.viewer, { op: "card.set_data", input: { cardId: card.id } }, now, gateOpts)
-        .kind !== "deny"
-        ? [{ id: "icon", label: "Change icon…", onSelect: () => onChangeIcon(card.id) }]
-        : []),
-      shareItem(cardTarget(card.id)),
-      { id: "move", label: "Move to…", onSelect: () => setMoving({ cardIds: [card.id] }) },
-      ...historyItem({ cardId: card.id }),
-      { id: "copy-id", label: "Copy card ID", onSelect: () => copy(card.id) },
-      {
-        id: "copy",
-        label: "Copy address",
-        disabled: address === null,
-        onSelect: () => {
-          if (address !== null) copy(addressUrl(address) ?? address);
-        },
-      },
-      {
-        id: "delete",
-        label: "Delete card",
-        danger: true,
-        ...cardDeleteBlock(graph, card),
-        onSelect: () => {
-          // `card.delete` alone leaves an app running, so an app card asks first.
-          const known = appKindOf(card) !== null && !removedApps.has(card.id);
-          if (known || workloadDriver(card) === "unknown") setDeleting(card.id);
-          else void deleteCard(card);
-        },
-      },
-    ];
-  };
-  /** The Rooms and Folders with something in them. */
-  const filled = useMemo(
-    () =>
-      new Set([
-        ...[...graph.cards.values()].map((card) => card.roomId),
-        ...[...graph.rooms.values()].flatMap((room) => room.parentRoomId ?? []),
-      ]),
-    [graph],
-  );
-  const deleteItem = (room: Room, label: string): MenuItem => {
-    const isPrivate = room.id === PRIVATE_ROOM_ID;
-    const stays = isPrivate || filled.has(room.id);
-    return {
-      id: "delete",
-      label,
-      danger: true,
-      disabled: stays,
-      ...(stays
-        ? { hint: isPrivate ? "The Private room stays." : "Move its cards and folders out first." }
-        : {}),
-      onSelect: () => void deleteRoom(room),
-    };
-  };
-  const newFolder = (roomId: RoomId) =>
-    store.run("room.create", { name: "New folder", parentRoomId: roomId });
-  /** The actions of a top-level Room. */
-  const roomItems: MapOnlyInput["roomItems"] = (room, extras) => {
-    const isPrivate = room.id === PRIVATE_ROOM_ID;
-    return [
-      ...(isPrivate && store.access ? [shareItem(roomTarget(room.id))] : []),
-      // The kernel never wires or renames Private.
-      ...(isPrivate
-        ? []
-        : [
-            shareItem(roomTarget(room.id)),
-            {
-              id: "rename",
-              label: "Rename",
-              onSelect: () => startRename(roomTarget(room.id), extras?.renameInline === true),
+  /** Opens a menu, and one after the other when an entry opens the next. */
+  const openMenu = (
+    first: Omit<OpenMenu, "closed" | "items">,
+    itemsOf: (next: (label: string, items: readonly MenuItem[]) => void) => readonly MenuItem[],
+  ) =>
+    new Promise<ViewAnswer>((answer) => {
+      const open = (label: string, items: readonly MenuItem[]) => {
+        let chosen = false;
+        setMenu({
+          ...first,
+          label,
+          items: items.map((item) => ({
+            ...item,
+            onSelect: () => {
+              chosen = true;
+              followed = false;
+              item.onSelect();
+              if (!followed) answer({ picked: item.id });
             },
-          ]),
-      ...historyItem({ roomId: room.id }),
-      { id: "copy-id", label: "Copy Room ID", onSelect: () => copy(room.id) },
-      { id: "folder", label: "New folder", onSelect: () => void newFolder(room.id) },
-      deleteItem(room, "Delete room"),
-    ];
-  };
-  /** The Rooms that a Folder can move into, with the gate of each move under its name. */
-  const folderMoveItems = (folder: Room): MenuItem[] =>
-    topRooms(graph)
-      .filter((room) => room.id !== PRIVATE_ROOM_ID && room.id !== folder.parentRoomId)
-      .map((room) => {
-        const call: KernelCall = {
-          op: "room.move",
-          input: { roomId: folder.id, toParentRoomId: room.id },
-        };
-        const gate = kernelGate(graph, snapshot.viewer, call, now, gateOpts);
-        return {
-          id: `move-${room.id}`,
-          label: gate.kind === "allow" ? room.name : `${room.name} ${GATE_GLYPH[gate.kind]}`,
-          disabled: gate.kind === "deny",
-          ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
-          onSelect: () => void store.run("room.move", { roomId: folder.id, toParentRoomId: room.id }),
-        };
+          })),
+          // The menu closes right before it runs a choice.
+          closed: () => queueMicrotask(() => !chosen && answer("refused")),
+        });
+      };
+      let followed = false;
+      open(
+        first.label,
+        itemsOf((label, items) => {
+          followed = true;
+          open(label, items);
+        }),
+      );
+    });
+  const showMenu = (request: Extract<ViewAsk, { ask: "menu" }>): Promise<ViewAnswer> | "refused" => {
+    const { of } = request;
+    const entries = request.entries ?? NO_LIST;
+    const also = request.also ?? NO_LIST;
+    const nameHere = request.nameHere === true;
+    const key = JSON.stringify(of);
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // A second press on the button of the open menu closes it.
+    const button = focused?.getAttribute("aria-haspopup") === "menu" ? focused : null;
+    const again = menu !== null && menuKey.current === key && button !== null;
+    menu?.closed();
+    if (again) {
+      setMenu(null);
+      return "refused";
+    }
+    menuKey.current = key;
+    menuOpener.current = focused;
+    menuButton.current = button;
+    const menuFacts: MenuFacts = {
+      graph,
+      snapshot,
+      now,
+      shares: store.access !== undefined,
+      history: onOpenHistory !== undefined,
+      icons: onChangeIcon !== undefined,
+      ask: (each) => void ask({ ...each, screen: SCREEN }),
+      copy,
+    };
+    const anchor = inside(request.at);
+    const start = (
+      label: string,
+      subject: ViewSubject | null,
+      items:
+        readonly MenuItem[] | ((next: (label: string, items: readonly MenuItem[]) => void) => MenuItem[]),
+    ) =>
+      openMenu({ label, anchor, of: subject }, (next) => {
+        const more = (after: NonNullable<(typeof entries)[number]["more"]>) =>
+          next(after.title, withEntries(NO_LIST, after.entries, more));
+        return withEntries(typeof items === "function" ? items(next) : items, entries, more);
       });
-  /** The actions of a Folder: on its tile, on its open window and on its title in the List. */
-  const folderItems: MapOnlyInput["folderItems"] = (folder, anchor, extras) => {
-    const { window: opened, sizes } = extras ?? {};
-    return [
-      ...(opened ? [{ id: "open", label: opened.open ? "Close" : "Open", onSelect: opened.toggle }] : []),
-      shareItem(roomTarget(folder.id)),
-      { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(folder.id)) },
-      ...historyItem({ roomId: folder.id }),
-      { id: "copy-id", label: "Copy Folder ID", onSelect: () => copy(folder.id) },
-      {
-        id: "move",
-        label: "Move to…",
-        onSelect: () => setMenu({ label: `Move ${folder.name} to`, items: folderMoveItems(folder), anchor }),
-      },
-      ...(sizes
+    if ("title" in of) return start(of.title, null, NO_LIST);
+    if ("cardIds" in of) {
+      const cardIds = of.cardIds.filter((cardId) => graph.cards.has(cardId));
+      const card = graph.cards.get(cardIds[0]!)!;
+      return start(`${cardIds.length} cards`, null, pickedItems(menuFacts, cardIds, card));
+    }
+    if ("cardId" in of) {
+      const card = graph.cards.get(of.cardId)!;
+      const main = drawn.cards.find((each) => each.id === of.cardId)?.main ?? null;
+      return start(`${cardFace(card).title} actions`, of, [
+        ...(also.includes("main") ? mainItems(menuFacts, of.cardId, main) : []),
+        ...cardItems(menuFacts, card),
+      ]);
+    }
+    const room = graph.rooms.get(of.roomId)!;
+    const here: MenuItem[] =
+      also.includes("new-card") && facts.onNewCard
         ? [
             {
-              id: "size",
-              label: "Tile size…",
-              onSelect: () => setMenu({ label: `Tile size of ${folder.name}`, items: sizes(), anchor }),
+              id: "new",
+              label: "New card here",
+              onSelect: () => menuFacts.ask({ ask: "new", what: "card", roomId: room.id }),
             },
           ]
-        : []),
-      {
-        id: "room",
-        label: "Turn into Room",
-        onSelect: () => {
-          opened?.close();
-          void store.run("room.turn_into_room", { roomId: folder.id });
-        },
-      },
-      deleteItem(folder, "Delete folder"),
-    ];
+        : [];
+    if (room.parentRoomId === null)
+      return start(`Room ${room.name} actions`, of, [...here, ...roomItems(menuFacts, room, nameHere)]);
+    return start(`Folder ${room.name} actions`, of, (next) => [
+      ...here,
+      ...folderItems(menuFacts, room, nameHere, () =>
+        next(`Move ${room.name} to`, folderMoveItems(menuFacts, room)),
+      ),
+    ]);
   };
 
   // --- what a view asks for ---------------------------------------------------------------------------------
-  const answer = async (request: ViewRequest): Promise<Answer> => {
+  /** Does a request that `refusalOf` let through, so what it names is there. */
+  const answer = async (request: ViewAsk): Promise<Answer> => {
     switch (request.ask) {
-      case "open-card":
-        if (!graph.cards.has(request.cardId)) return GONE;
-        onOpenCard(request.cardId);
+      case "knows":
+        page.onKnows(request.things);
         return "done";
       case "select":
-        facts.onSelect(new Set(request.cardIds.filter((id) => graph.cards.has(id))));
+        facts.onSelect(new Set(request.cardIds.filter((cardId) => graph.cards.has(cardId))));
         return "done";
-      case "main": {
+      case "lens":
+        if (request.lens) page.setLens(request.lens);
+        if (request.show) writeUiPrefs(request.show);
+        return "done";
+      case "highlight":
+        page.highlight(request.memberId);
+        return "done";
+      case "open-card":
+        onOpenCard(request.cardId);
+        return "done";
+      case "open-member":
+        if (!onInspectMember) return "unknown";
+        onInspectMember(request.memberId);
+        return "done";
+      case "open-history":
+        if (!onOpenHistory) return "unknown";
+        onOpenHistory(request.of);
+        return "done";
+      case "open-icons":
+        if (!onChangeIcon) return "unknown";
+        onChangeIcon(request.cardId);
+        return "done";
+      case "visit": {
+        const main = drawn.cards.find((each) => each.id === request.cardId)?.main;
+        const url = main?.kind === "visit" ? addressUrl(main.url) : null;
+        if (url === null) return { refused: "This address does not open in a browser." };
+        window.open(url, "_blank", "noopener,noreferrer");
+        return "done";
+      }
+      case "run-action": {
         const card = graph.cards.get(request.cardId);
-        const main = state.cards.find((each) => each.id === request.cardId)?.main;
-        if (!card || !main) return GONE;
-        if (main.kind === "visit") {
-          const url = addressUrl(main.url);
-          if (url === null) return { refused: "This address does not open in a browser." };
-          window.open(url, "_blank", "noopener,noreferrer");
-          return "done";
-        }
+        const main = drawn.cards.find((each) => each.id === request.cardId)?.main;
+        if (!card || main?.kind !== "action") return { refused: GONE };
         if (!facts.onRunAction) return "unknown";
         facts.onRunAction(card, main.name);
         return "done";
       }
-      case "move-cards": {
-        const cards = request.cardIds.flatMap((id) => graph.cards.get(id) ?? []);
-        if (cards.length !== request.cardIds.length || !graph.rooms.has(request.roomId)) return GONE;
-        if (cards.every((card) => card.roomId === request.roomId)) return "done";
-        return told(await moveAll(cards, request.roomId, undefined, { click: true }));
-      }
-      case "choose-room":
-        if (!request.cardIds.some((id) => graph.cards.has(id))) return GONE;
-        // The list opens once: a second request takes the place of the first.
-        moving?.chosen?.("refused");
-        return new Promise<ViewAnswer>((chosen) => setMoving({ cardIds: request.cardIds, chosen })).then(
-          told,
-        );
-      case "move-folder": {
-        const folder = graph.rooms.get(request.folderId);
-        if (folder?.parentRoomId == null || !graph.rooms.has(request.roomId)) return GONE;
-        if (folder.parentRoomId === request.roomId) return "done";
-        const [moved] = await store.runBatch(
-          [{ name: "room.move", input: { roomId: folder.id, toParentRoomId: request.roomId } }],
-          { click: true },
-        );
-        return moved?.ok === true ? "done" : moved && "askId" in moved ? "waits" : TOLD;
-      }
-      case "menu": {
-        const anchor = inside(request.at);
-        menuOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        if ("cardId" in request.of) {
-          if (!graph.cards.has(request.of.cardId)) return GONE;
-          const { cardId } = request.of;
-          if (selection.size > 1 && selection.has(cardId)) {
-            const cardIds = [...selection];
-            setMenu({
-              label: `${cardIds.length} cards`,
-              items: [
-                {
-                  id: "move",
-                  label: `Move ${cardIds.length} cards to…`,
-                  onSelect: () => setMoving({ cardIds }),
-                },
-                {
-                  id: "one",
-                  label: `Open ${cardFace(graph.cards.get(cardId)!).title}`,
-                  onSelect: () => onOpenCard(cardId),
-                },
-                { id: "clear", label: "Clear the selection", onSelect: () => facts.onSelect(new Set()) },
-              ],
-              anchor,
-            });
-            return "done";
-          }
-          setCardMenu({ cardId, anchor, withMain: true });
-          return "done";
-        }
-        const room = graph.rooms.get(request.of.roomId);
-        if (!room) return GONE;
-        const here: MenuItem[] = facts.onNewCard
-          ? [{ id: "new", label: "New card here", onSelect: () => facts.onNewCard?.(room.id) }]
-          : [];
-        setMenu(
-          room.parentRoomId === null
-            ? { label: `Room ${room.name} actions`, items: [...here, ...roomItems(room)], anchor }
-            : {
-                label: `Folder ${room.name} actions`,
-                items: [...here, ...folderItems(room, anchor)],
-                anchor,
-              },
-        );
+      case "open-request": {
+        const move = pending.find((each) => each.ask.id === request.askId);
+        if (!move) return { refused: GONE };
+        if (move.view === null) requested?.open(request.askId);
+        else setOpenMoveId(request.askId);
         return "done";
       }
+      case "menu":
+        return told(await showMenu(request));
+      case "share": {
+        const { of } = request;
+        const at = request.at ?? null;
+        spot.current = at;
+        if (of === null) setShare(null);
+        else if (at !== null && share !== null && sameSubject(share.of, of)) placeShare();
+        // Sharing always starts at the list of who has access, and not in an editor that was left open.
+        else setShare({ of, turn: (share?.turn ?? 0) + 1 });
+        return "done";
+      }
+      case "edit-name": {
+        const { of } = request;
+        setNaming(of === null ? null : { of, name: nameOf(graph, of) ?? "", here: request.here === true });
+        return "done";
+      }
+      case "choose-room":
+        // The list opens once: a second request takes the place of the first.
+        moving?.chosen("refused");
+        return told(
+          await new Promise<ViewAnswer>((chosen) => setMoving({ cardIds: request.cardIds, chosen })),
+        );
       case "new":
-        if (request.what === "folder") {
-          const room = request.roomId === null ? undefined : graph.rooms.get(request.roomId);
-          if (!room || room.parentRoomId !== null) return GONE;
-          return (await newFolder(room.id)).ok ? "done" : TOLD;
-        }
-        if (request.roomId !== null && !graph.rooms.has(request.roomId)) return GONE;
         if (request.what === "room") facts.onNewRoom?.();
         else facts.onNewCard?.(request.roomId);
         return "done";
-      case "open-request":
-        if (!pending.some((move) => move.ask.id === request.askId)) return GONE;
-        showMove(request.askId);
+      case "search":
+        facts.onSearch?.(request.text);
         return "done";
-      case "clear-search":
-        facts.onClearSearch?.();
+      case "place-tiles":
+        facts.onLayout((current) => patchTiles(current, request.tiles));
+        if (request.all === true)
+          facts.onArranged?.({ before: layout, rooms: patchTiles(layout, request.tiles).rooms });
         return "done";
-      default:
-        return "unknown";
+      case "read-pages":
+        for (const cardId of request.cardIds) {
+          const address = addresses.get(cardId);
+          if (address !== undefined) store.siteMeta.load(cardId, address);
+        }
+        return "done";
+      case "move-cards": {
+        const { cardIds, roomId, reason, slots } = request;
+        const cards = cardIds.flatMap((cardId) => graph.cards.get(cardId) ?? []);
+        const leaving = cards.filter((card) => card.roomId !== roomId);
+        if (leaving.length === 0) return "done";
+        const coming = slots?.map(({ cardId, ...rect }) => ({ ...rect, key: targetKey(cardTarget(cardId)) }));
+        const [first] = slots ?? NO_LIST;
+        const waitsThere =
+          coming !== undefined &&
+          first !== undefined &&
+          leaving.some((card) => card.id === first.cardId) &&
+          slotIsFree(graph, layout, roomId, coming);
+        setMoved((before) => ({ cardIds, turn: (before?.turn ?? 0) + 1 }));
+        const { ok, waits } = await moveCards(store, graph, cards, roomId, {
+          click: true,
+          intent: reason,
+          slots: waitsThere ? new Map([[first.cardId, rectIn(first)]]) : undefined,
+          onLanded: coming && (() => land(roomId, coming)),
+        });
+        return ok ? "done" : waits ? "waits" : TOLD;
+      }
+      case "move-room": {
+        const { roomId, toRoomId, slot } = request;
+        if (graph.rooms.get(roomId)?.parentRoomId === toRoomId) return "done";
+        const [result] = await store.runBatch(
+          [{ name: "room.move", input: { roomId, toParentRoomId: toRoomId } }],
+          {
+            click: true,
+            onCommit: ([done]) => {
+              if (done?.ok === true && slot) land(toRoomId, [{ ...rectIn(slot), key: folderKey(roomId) }]);
+            },
+          },
+        );
+        return answerOf(result);
+      }
+      case "turn-into-room":
+        return answerOf(await store.run("room.turn_into_room", { roomId: request.folderId }));
+      case "rename-card":
+      case "rename-room": {
+        const name = request.name.trim();
+        const current = nameOf(graph, request);
+        const started = naming !== null && sameSubject(naming.of, request) ? naming.name : current;
+        if (name === "" || name === started) return "done";
+        if (current !== started)
+          return { refused: "The name changed or disappeared. Look at it again and try once more." };
+        return answerOf(await store.runCall(renameCall(request, name)));
+      }
+      case "new-folder":
+        return answerOf(await store.run("room.create", { name: "New folder", parentRoomId: request.roomId }));
+      case "make-folder":
+      case "make-room": {
+        const cards =
+          request.ask === "make-room"
+            ? [graph.cards.get(request.cardId)!]
+            : request.cardIds.flatMap((cardId) => graph.cards.get(cardId) ?? []);
+        const slot = request.ask === "make-folder" && request.slot ? rectIn(request.slot) : undefined;
+        const plan =
+          request.ask === "make-room"
+            ? roomPlan(graph, cards[0]!, request.wiresOf, Date.now())
+            : folderPlan(cards, request.roomId);
+        let result: OpResult<OpName> | undefined;
+        await organize(store, plan, {
+          gate: organizeGate(graph, snapshot, plan, Date.now()),
+          ...(slot && { slot }),
+          onAnswer: (given) => (result = given),
+          onCommit: (roomId) => {
+            const key = folderKey(roomId);
+            if (slot) facts.onLayout((current) => patchTiles(current, { slots: { [key]: slot } }));
+            setMade((before) => ({ roomId, turn: (before?.turn ?? 0) + 1 }));
+          },
+        });
+        return answerOf(result);
+      }
+      case "delete-card": {
+        const card = graph.cards.get(request.cardId)!;
+        // `card.delete` alone leaves an app running, so an app card asks first.
+        const known = appKindOf(card) !== null && !removedApps.has(card.id);
+        if (!known && workloadDriver(card) !== "unknown") return deleteCard(card);
+        deleting?.answered("refused");
+        return told(await new Promise<ViewAnswer>((answered) => setDeleting({ cardId: card.id, answered })));
+      }
+      case "delete-room": {
+        const deleted = await store.run("room.delete", { roomId: request.roomId });
+        const name = graph.rooms.get(request.roomId)?.name;
+        if (deleted.ok) store.setNotice(undoable(`Deleted ${name}.`, [deleted]));
+        return answerOf(deleted);
+      }
+      case "give-access":
+        return giveAccess(request.of, request.memberId, request.level);
     }
   };
-  /** The one way out for every answer, so a request is never refused without a word. */
-  const ask = async (request: ViewRequest): Promise<ViewAnswer> => {
-    const given = await answer(request);
-    if (typeof given === "string") return given;
+  /**
+   * The one way in and out for every request of every view. It looks at the right now, with the graph of now, also when
+   * the request comes from a menu or a dialog that was open for a while. And nothing is refused without a word.
+   */
+  const serve = async (request: ViewRequest): Promise<ViewAnswer> => {
+    if (!Object.hasOwn(VIEW_REQUESTS, request.ask)) return "unknown";
+    const named = request.ask === "rename-card" || request.ask === "rename-room";
+    if (named && naming !== null && sameSubject(naming.of, request)) setNaming(null);
+    const refused =
+      request.screen === SCREEN
+        ? refusalOf(request, { graph, snapshot })
+        : "This Screen is not here any more, so nothing changed.";
+    const given = refused === null ? await answer(request) : { refused };
+    if (typeof given === "string" || "picked" in given) return given;
     if (given.refused !== null) store.setNotice(given.refused);
     return "refused";
   };
+  // Before the layout effects of the view, which can ask already.
+  useInsertionEffect(() => {
+    serving.current = serve;
+  });
 
+  const state: ViewState = {
+    contract: VIEW_CONTRACT,
+    screen: SCREEN,
+    ...drawn,
+    facts: viewFacts,
+    tiles: layout,
+    selected,
+    openCard: facts.openCard ?? null,
+    spotlight,
+    linked: isLinked,
+    searchText,
+    found,
+    lens: page.lens,
+    show,
+    command: page.command,
+    share: shared,
+    naming,
+    // A card can go while its list of Rooms is open, and then nothing is open any more.
+    busy: naming !== null || movingCards.length > 0,
+    moved,
+    made,
+    dropRoom: outside.dropRoom,
+    dropMember,
+    paused: snapshot.pauseMode === "off" ? null : snapshot.pauseMode === "pause" ? "pause" : "lockdown",
+    look: { dark, phone: narrow || isPhoneDevice(), narrow, touch, stillness, covered },
+    settings,
+  };
   const [firstMoving] = movingCards;
-  const overlays = (
-    <>
+  const envCount =
+    env.size === 0 ? null : [...env.values()].filter((each) => each.blocksDeploy.length > 0).length;
+  const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
+  const knowsLens = page.knows("lens");
+  return (
+    // The panel of the drag fades, so a drop reaches what lies under it (who-panel.css).
+    <div ref={frame} className={cx("view-frame", carried !== null && "who-drag")} {...outside.handlers}>
+      <View state={cutFor(id, state)} ask={ask} />
       {outside.pill}
-      {cardMenu && menuCard && (
+      {member.pill}
+      {menu && (menu.of === null || isHere(graph, menu.of)) && (
         <MenuPopover
-          label={`${cardFace(menuCard).title} actions`}
-          items={[...(cardMenu.withMain ? mainItem(menuCard.id) : []), ...cardItems(menuCard)]}
-          anchor={cardMenu.anchor}
-          onClose={(refocus) => {
-            setCardMenu(null);
-            if (refocus)
-              document.querySelector<HTMLElement>(`[data-card="${CSS.escape(menuCard.id)}"]`)?.focus();
-          }}
-        />
-      )}
-      {renaming && !renaming.inline && (
-        <Dialog
-          open
-          onClose={() => setRenaming(null)}
-          className="rename-dialog"
-          heading={`Rename ${renaming.original}`}
-          footer={
-            <>
-              <Button onClick={() => setRenaming(null)}>Cancel</Button>
-              <Button variant="primary" disabled={renaming.value.trim() === ""} onClick={commitRename}>
-                Rename
-              </Button>
-            </>
-          }
-        >
-          <form
-            className="form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              commitRename();
-            }}
-          >
-            <Field
-              label="Name"
-              value={renaming.value}
-              maxLength={renaming.target.targetKind === "card" ? 120 : 80}
-              autoFocus
-              onFocus={(event) => event.currentTarget.select()}
-              onChange={(event) => setRenaming({ ...renaming, value: event.target.value })}
-            />
-          </form>
-        </Dialog>
-      )}
-      {menu && (
-        <MenuPopover
+          key={menu.label}
           label={menu.label}
           items={menu.items}
           anchor={menu.anchor}
-          onClose={(refocus) => {
-            setMenu(null);
-            if (refocus) menuOpener.current?.focus();
-          }}
+          onClose={closeMenu}
+          opener={menuButton}
+        />
+      )}
+      {naming && !naming.here && (
+        <NameDialog
+          naming={naming}
+          onRename={(name) => void ask({ ...renameOf(naming.of, name), screen: SCREEN })}
+          onClose={() => setNaming(null)}
         />
       )}
       {openMove && (
@@ -802,10 +1048,13 @@ export function useViewFrame(
           onClose={() => setOpenMoveId(null)}
         />
       )}
-      {firstMoving && (
+      {moving && firstMoving && (
         <Dialog
           open
-          onClose={closeMoving}
+          onClose={() => {
+            moving.chosen("refused");
+            setMoving(null);
+          }}
           heading={`Move ${movingCards.length === 1 ? cardFace(firstMoving).title : `${movingCards.length} cards`} to…`}
         >
           <MoveTo
@@ -817,10 +1066,11 @@ export function useViewFrame(
             pauseMode={snapshot.pauseMode}
             always
             foot="Read only here. Open the card to edit Wires."
-            onMove={(toRoomId, intent) => {
+            onMove={(roomId, reason) => {
               setMoving(null);
-              hears.current.moved?.(firstMoving);
-              void moveAll(movingCards, toRoomId, intent).then((answer) => moving?.chosen?.(answer));
+              const cardIds = movingCards.map((card) => card.id);
+              const move = { ask: "move-cards", cardIds, roomId, screen: SCREEN } as const;
+              void ask(reason === undefined ? move : { ...move, reason }).then(moving.chosen);
             }}
           />
         </Dialog>
@@ -830,107 +1080,119 @@ export function useViewFrame(
           card={deletingCard}
           app={appKindOf(deletingCard)}
           onOpenCard={() => {
-            setDeleting(null);
+            endDeleting("refused");
             onOpenCard(deletingCard.id);
           }}
-          onDelete={() => void deleteCard(deletingCard)}
-          onClose={() => setDeleting(null)}
+          onDelete={() => void confirmDelete(deletingCard)}
+          onClose={() => endDeleting("refused")}
         />
       )}
-    </>
-  );
-  return {
-    state,
-    ask,
-    overlays,
-    mapOnly: {
-      pending,
-      showMove,
-      moveAll,
-      listen,
-      renaming,
-      setRenaming,
-      startRename,
-      commitRename,
-      share,
-      setShare,
-      cardItems,
-      roomItems,
-      folderItems,
-      openCardMenu: (cardId, anchor) => setCardMenu({ cardId, anchor }),
-      openMenu: setMenu,
-      // A card can go while its list of Rooms is open, and then nothing is open any more.
-      busy: renaming !== null || movingCards.length > 0,
-      levels,
-      dropHandlers: outside.handlers,
-    },
-  };
-}
-
-/** A view that knows only the contract, such as the List, with all that the frame shows over it. */
-export function ViewFrame({
-  view: View,
-  shown,
-  ...facts
-}: FrameFacts & {
-  readonly view: ComponentType<ViewProps>;
-  readonly shown: { readonly roomId: RoomId | null; readonly turn: number };
-}) {
-  const frame = useRef<HTMLDivElement>(null);
-  const covered = useCovered(frame);
-  const { state, ask, mapOnly, overlays } = useViewFrame(facts, { shown, covered });
-  const { share, setShare } = mapOnly;
-  const { graph, snapshot, now, store, onInspectMember } = facts;
-  const matrix = useRef<HTMLDivElement>(null);
-  const target = share.target;
-  const known =
-    target !== null &&
-    (target.targetKind === "room" ? graph.rooms.has(target.targetId) : graph.cards.has(target.targetId));
-  const onEscape = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !known) return;
-    // The Access Matrix is a dialog too, and has the focus when it opens.
-    const over =
-      event.target instanceof Element && event.target.closest("dialog, [role='dialog'], [role='menu']");
-    if (over && over !== matrix.current) return;
-    if (matrix.current?.getAttribute("aria-busy") !== "true") setShare(null);
-  });
-  useEffect(() => {
-    window.addEventListener("keydown", onEscape);
-    return () => window.removeEventListener("keydown", onEscape);
-  }, []);
-  return (
-    <div
-      ref={frame}
-      className="view-frame"
-      onDragEnter={mapOnly.dropHandlers.onDragEnter}
-      onDragOver={mapOnly.dropHandlers.onDragOver}
-      onDragLeave={mapOnly.dropHandlers.onDragLeave}
-      onDrop={mapOnly.dropHandlers.onDrop}
-    >
-      <View state={state} ask={ask} />
-      {overlays}
-      {target !== null && known && (
+      {shared !== null && sharedTarget !== null && (
         <AccessMatrix
-          ref={matrix}
-          key={targetKey(target) + share.turn}
+          ref={bindShare}
+          reviewDrop={reviewDrop}
+          key={targetKey(sharedTarget) + shared.turn}
           graph={graph}
           snapshot={snapshot}
-          target={target}
+          target={sharedTarget}
           now={now}
           runCall={store.runCall}
           runBatch={store.runBatch}
           store={store}
-          dropTier={null}
-          pending={accessPending(facts.actions ?? NO_ACTIONS, target)}
-          highlight={null}
+          dropTier={dropTier}
+          pending={accessPending(actions, sharedTarget)}
+          highlight={page.who}
           nav={{
-            onOpenCard: facts.onOpenCard,
-            ...(onInspectMember ? { onHighlightMember: onInspectMember, onInspectMember } : {}),
+            onOpenCard,
+            ...(facts.onFocusRoom ? { onFocusRoom: facts.onFocusRoom } : {}),
+            ...(knowsLens
+              ? { onHighlightMember: page.highlight }
+              : onInspectMember
+                ? { onHighlightMember: onInspectMember }
+                : {}),
+            ...(onInspectMember ? { onInspectMember } : {}),
           }}
           onNewMember={facts.onNewMember}
           onClose={() => setShare(null)}
         />
       )}
+      {/* In a portal, so no event of the lens menu bubbles to the view. */}
+      {knowsLens &&
+        facts.lensHost &&
+        createPortal(
+          <LensMenu
+            graph={graph}
+            lens={page.lens}
+            onLens={page.setLens}
+            overlays={{ pendingMoves: settings.pendingOnMap, envAlerts: settings.envAlerts }}
+            onOverlays={({ pendingMoves: pendingOnMap, envAlerts }) =>
+              writeUiPrefs({
+                ...(pendingOnMap === undefined ? {} : { pendingOnMap }),
+                ...(envAlerts === undefined ? {} : { envAlerts }),
+              })
+            }
+            pendingCount={pending.length}
+            envCount={envCount}
+            hasApps={hasApps}
+          />,
+          facts.lensHost,
+        )}
     </div>
+  );
+}
+
+/** A slot without what else its sender put into it. */
+const rectIn = ({ col, row, w, h }: ViewRect) => {
+  const span = toSpan(w, h);
+  return { col, row, w: span.w, h: span.h };
+};
+
+const renameOf = (of: ViewSubject, name: string) =>
+  "cardId" in of
+    ? ({ ask: "rename-card", cardId: of.cardId, name } as const)
+    : ({ ask: "rename-room", roomId: of.roomId, name } as const);
+
+function NameDialog({
+  naming,
+  onRename,
+  onClose,
+}: {
+  readonly naming: NonNullable<ViewState["naming"]>;
+  readonly onRename: (name: string) => void;
+  readonly onClose: () => void;
+}) {
+  const [name, setName] = useState(naming.name);
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      className="rename-dialog"
+      heading={`Rename ${naming.name}`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={name.trim() === ""} onClick={() => onRename(name)}>
+            Rename
+          </Button>
+        </>
+      }
+    >
+      <form
+        className="form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onRename(name);
+        }}
+      >
+        <Field
+          label="Name"
+          value={name}
+          maxLength={"cardId" in naming.of ? 120 : 80}
+          autoFocus
+          onFocus={(event) => event.currentTarget.select()}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </form>
+    </Dialog>
   );
 }

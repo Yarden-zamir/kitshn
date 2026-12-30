@@ -22,12 +22,14 @@ import {
   type MemberId,
   type RoomId,
   type Target,
+  type ViewEnv,
+  type ViewLens,
   cardLook,
   machinePlace,
   isMachineCard,
   isRecord,
 } from "@kitshn/core/client";
-import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
+import { conventionStore } from "@kitshn/edge/store-env";
 import { bindingsOf, isVault } from "../viewers/stores.ts";
 import type { Activity } from "./activity.ts";
 import { appKindOf } from "./app-ops.ts";
@@ -54,13 +56,8 @@ export type LinkKind = (typeof LINK_KINDS)[number];
 /** `edge`: the cards that run on no machine (the Worker, Cloudflare, stores). A card id: one machine. */
 const isMachineOf = (card: Card | undefined) => card !== undefined && isMachineCard(card);
 
-export type PlaceFilter = "all" | "edge" | CardId;
-
-export type BaseLens =
-  | { readonly id: "clean" }
-  | { readonly id: "links"; readonly kinds: Readonly<Record<LinkKind, boolean>> }
-  | { readonly id: "access"; readonly memberId: MemberId | null }
-  | { readonly id: "placement"; readonly placeFilter: PlaceFilter; readonly problemsOnly: boolean };
+export type BaseLens = ViewLens;
+export type PlaceFilter = Extract<ViewLens, { id: "placement" }>["placeFilter"];
 
 export interface LensOverlays {
   /** Ghost cards, connectors and stickers of the moves that wait for an Ask (`UiPrefs.pendingOnMap`). */
@@ -213,7 +210,7 @@ export function storeLinks(graph: Graph): StoreLink[] {
 }
 
 /** What a check says of one link: the keys that the app takes from the store, and whether one fails or clashes. */
-export function linkState(check: AppEnvCheck | undefined, storeId: string) {
+export function linkState(check: ViewEnv | undefined, storeId: string) {
   if (check === undefined) return { keys: null, bad: false, amb: false };
   const mine = check.keys.filter((key) => key.source?.storeId === storeId);
   return {
@@ -380,7 +377,7 @@ export interface LensInput {
   readonly placements?: PlacementRecords;
   /** How each card is (card-level.ts). */
   readonly levels: ReadonlyMap<CardId, CardLevel>;
-  readonly checks: ReadonlyMap<CardId, AppEnvCheck>;
+  readonly checks: ReadonlyMap<CardId, ViewEnv>;
   readonly activity: ReadonlyMap<CardId, Activity>;
 }
 

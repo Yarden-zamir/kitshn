@@ -202,6 +202,8 @@ export interface Approvers {
    * `commit` checks it in the end.
    */
   readonly enough: (asked: readonly MemberId[], needs: readonly Requirement[]) => boolean;
+  /** Whose yes counts only with a passkey, because their own access to a part of it needs one. Empty where it is enough without. */
+  readonly provers: (asked: readonly MemberId[], needs: readonly Requirement[]) => readonly MemberId[];
 }
 /** null: its caller holds all that it gives. */
 export function approversOfGifts(
@@ -220,18 +222,26 @@ export function approversOfGifts(
     needs.some(({ level, op, ...on }) =>
       coversGrant(before, id, { ...on, level, ops: op === null ? null : [op], endsAt: now }, now, () => true),
     );
+  const groupsOf = (asked: readonly MemberId[], needs: readonly Requirement[]) =>
+    [...new Set(asked)].map((id) =>
+      [...leavesOf(before, id)].filter(
+        (leaf) => isApprover(before, leaf, id, caller.memberId, true) && answers(leaf, needs),
+      ),
+    );
+  const enough = (groups: readonly (readonly MemberId[])[], proved: boolean) =>
+    open.every(({ wire, at }) =>
+      groups.some((group) => group.length > 0 && group.every((id) => holds(id, wire, at, proved))),
+    );
   return {
     tooLittle: logins
       .filter((id) => !open.every(({ wire, at }) => holds(id, wire, at, true)))
       .map(loginAlone),
-    enough: (asked, needs) => {
-      const groups = [...new Set(asked)].map((id) =>
-        [...leavesOf(before, id)].filter(
-          (leaf) => isApprover(before, leaf, id, caller.memberId, true) && answers(leaf, needs),
-        ),
-      );
-      return open.every(({ wire, at }) =>
-        groups.some((group) => group.length > 0 && group.every((id) => holds(id, wire, at, true))),
+    enough: (asked, needs) => enough(groupsOf(asked, needs), true),
+    provers: (asked, needs) => {
+      const groups = groupsOf(asked, needs);
+      if (enough(groups, false)) return [];
+      return [...new Set(groups.flat())].filter((id) =>
+        open.some(({ wire, at }) => holds(id, wire, at, true) && !holds(id, wire, at, false)),
       );
     },
   };
