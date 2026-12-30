@@ -48,11 +48,10 @@ interface Row {
   /** Where nothing stays in the database: what the program says. */
   readonly says?: RegExp;
   readonly answers?: Partial<Record<Me, Answer>>;
-  /** A fault: the change went through, and the program still ends with 1 and says this. */
-  readonly fails?: Partial<Record<Me, RegExp>>;
   readonly who?: readonly Me[];
 }
 const USUAL: Record<Me, Answer> = { owner: "done", jo: "passkey", sam: "approval" };
+const NEEDS_REVIEW = /takes effect only after somebody read what it does\. Change it with kitshn access/;
 const AT_ONCE = { jo: "done", sam: "done" } as const;
 /** A dead end: an owner with a passkey hears no way on, and another command would ask them for the passkey. */
 const NO_WAY_ON = / needs you in person, with your passkey\. Do it in the map\./;
@@ -103,6 +102,13 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       there: room,
       leaves: "Orchard",
     },
+    // A change of a share goes only through its review.
+    {
+      run: (me) => `op wire.delete {"wireId":"hidden-${me}"}`,
+      there: level("hidden"),
+      leaves: null,
+      answers: { owner: NEEDS_REVIEW, jo: NEEDS_REVIEW, sam: NEEDS_REVIEW },
+    },
   ],
   "tool call": [
     {
@@ -143,14 +149,15 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
       run: (me) => `access revoke revoke-${me}`,
       there: level("revoke"),
       leaves: null,
-      fails: { sam: /Committed\. Could not verify the current Wire\./ },
     },
     // Somebody whose changes need a yes does not see the shares of others.
     {
       run: (me) => `access revoke hidden-${me}`,
       there: level("hidden"),
       leaves: null,
-      answers: { sam: /Choose an exact visible card Wire ID\./ },
+      answers: {
+        sam: /You see no share with this ID on a card\. kitshn access <card> lists the ones that you see\./,
+      },
     },
   ],
   "vault set": [{ run: (me) => `vault set box-${me} KEY`, there: holdsKey, leaves: 1 }],
@@ -457,9 +464,7 @@ async function check(name: string, row: Row, me: Me) {
     // The same command again goes on with the answer.
     last = await run(args);
   }
-  const fails = row.fails?.[me];
-  expect(last.code, `${name}, ${me}: ${last.said}`).toBe(fails ? 1 : 0);
-  if (fails) expect(last.said).toMatch(fails);
+  expect(last.code, `${name}, ${me}: ${last.said}`).toBe(0);
   if (row.there) expect(there(), what).toEqual(row.leaves);
   if (row.says) expect(last.said).toMatch(row.says);
 }
