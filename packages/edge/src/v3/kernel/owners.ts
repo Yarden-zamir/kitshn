@@ -1,18 +1,9 @@
 // The first-owner bootstrap of a fresh v3 Durable Object: one person leaf per `OWNER_EMAILS` entry, the `owners` set
 // and its permanent `control` Wire on the top Room (which the schema makes), so K-105 holds from the first request.
-import {
-  ACCESS_WINDOW_MS,
-  KITSHN_ROOM_ID,
-  PLACE_EDGE_ID,
-  checkK105,
-  leavesOf,
-  type Graph,
-  type MemberId,
-} from "@kitshn/core";
-import { trustSettings } from "../db/identity-store.ts";
+import { KITSHN_ROOM_ID, PLACE_EDGE_ID, checkK105, type MemberId } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { makeDefaultShares } from "./default-shares.ts";
-import { combinedRequirements, loadGraph, readingGraph } from "./graph.ts";
+import { loadGraph, readingGraph } from "./graph.ts";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 
@@ -76,29 +67,8 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
   });
 }
 
-const isOwnerIn = (graph: Graph, memberId: MemberId, now: number) => {
-  const owners = checkK105(graph, now);
-  return owners.ok && owners.owners.includes(memberId);
-};
 /** Whether the pages speak to them as an owner, also where their share asks for their own passkey first. */
-export const readsAsOwner = (sql: SqlStorage, memberId: MemberId, now: number) =>
-  isOwnerIn(readingGraph(sql, loadGraph(sql)), memberId, now);
-
-/**
- * How old the passkey login of an owner may be for what only an owner does in person, or null for nobody of them. A share
- * with a shorter time for the passkey keeps its own, and one that takes no passkey login at Cloudflare opens nothing here.
- */
-export function ownerProofAge(sql: SqlStorage, memberId: MemberId, now: number): number | null {
-  const graph = loadGraph(sql);
-  if (isOwnerIn(graph, memberId, now)) return ACCESS_WINDOW_MS;
-  if (!readsAsOwner(sql, memberId, now)) return null;
-  const ages = [...readingGraph(sql, graph).wires.values()].flatMap(({ id, who, endsAt }) => {
-    const rows = graph.wires.has(id) || endsAt !== null ? undefined : combinedRequirements(graph, id);
-    if (!rows || !leavesOf(graph, who).has(memberId)) return [];
-    const proofs = rows.filter((row) => row.kind === "verification");
-    if (!proofs.every(({ methods }) => methods.includes("access-passkey"))) return [];
-    const usual = trustSettings(sql).defaultAgeMs;
-    return [Math.min(ACCESS_WINDOW_MS, ...proofs.map(({ maxAgeMs }) => maxAgeMs ?? usual))];
-  });
-  return ages.length === 0 ? null : Math.max(...ages);
+export function readsAsOwner(sql: SqlStorage, memberId: MemberId, now: number): boolean {
+  const owners = checkK105(readingGraph(sql, loadGraph(sql)), now);
+  return owners.ok && owners.owners.includes(memberId);
 }

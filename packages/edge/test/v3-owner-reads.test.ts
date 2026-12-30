@@ -229,7 +229,7 @@ describe.each([
   );
 
   it.each(SHAPES)(
-    "the copies ask an owner whose passkey share is %s for the passkey, and nobody else",
+    "the copies open for an owner whose passkey share is %s only with a login that proves enough",
     (shape) =>
       inside(on, PASSKEY[shape]!, async (f) => {
         app(f);
@@ -240,18 +240,24 @@ describe.each([
             name,
             {},
           );
-          return result.ok ? "ok" : (result.error?.code ?? "asks");
+          return result.ok ? "ok" : result.error ? `${result.error.code}: ${result.error.message}` : "asks";
         };
         expect(await error("owner", "copies.machines")).toBe("ok");
         for (const name of ["copies.list", "copies.recovery_key"]) {
-          expect(await error("owner", name), name).toBe("passkey");
-          expect(await error("owner", name, 1), name).not.toMatch(/^(passkey|refused)$/);
-          // A share keeps its own time for the passkey.
-          expect((await error("owner", name, 7)) === "passkey", name).toBe(shape === TIMED);
-          expect(await error("owner", name, 11), name).toBe("passkey");
-          for (const minutes of [null, 1]) expect(await error("jo", name, minutes), name).toBe("refused");
+          // Cloudflare keeps a passkey login for ten minutes, so no login there proves one of the last five.
+          for (const minutes of shape === TIMED ? [null, 1, 11] : [])
+            expect(await error("owner", name, minutes), name).toMatch(
+              /^refused: Your share asks for a passkey/,
+            );
+          if (shape !== TIMED) {
+            for (const minutes of [null, 11])
+              expect(await error("owner", name, minutes), name).toMatch(/^passkey:/);
+            expect(await error("owner", name, 1), name).not.toMatch(/^(passkey|refused):/);
+          }
+          for (const minutes of [null, 1])
+            expect(await error("jo", name, minutes), name).toMatch(/^refused: Only an owner/);
         }
-        expect(await error("jo", "copies.machines")).toBe("refused");
+        expect(await error("jo", "copies.machines")).toMatch(/^refused:/);
       }),
   );
 });
