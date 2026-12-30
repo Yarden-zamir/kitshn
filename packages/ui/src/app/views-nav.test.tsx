@@ -75,7 +75,7 @@ describe("view nav", () => {
     const selected = () => document.querySelector(".tile.selected")?.getAttribute("data-card");
     expect(selected()).toBe("riffle");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.querySelector("[data-card=riffle] iframe")).toBeNull();
+    expect(document.querySelector("[data-card=riffle] .site-page")).toBeNull();
     const visit = (hash: string) => {
       window.history.replaceState(null, "", "/" + hash);
       fireEvent(window, new Event("hashchange"));
@@ -87,7 +87,7 @@ describe("view nav", () => {
     expect(selected()).toBe("riffle");
     visit("");
     expect(selected()).toBeUndefined();
-    expect(document.querySelector("[data-card=riffle] iframe")).toBeTruthy();
+    expect(document.querySelector("[data-card=riffle] .site-page")).toBeTruthy();
     for (const call of calls) expect(call).not.toHaveBeenCalled();
   });
   it("returns to the map from a deep link with the Kitshn title", async () => {

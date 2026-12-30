@@ -48,7 +48,7 @@ it("skips oversized reads and recovers from read failures", async () => {
   rerender(<DropPreview preview={{ source: { ...source, file: new File(["x"], "page.html") } }} />);
   await screen.findByText(/Local preview unavailable/);
   expect(readTextHead).toHaveBeenCalledTimes(1);
-  expect(document.querySelector("iframe")).toBeNull();
+  expect(document.querySelector("iframe, .site-page")).toBeNull();
 });
 
 it("keeps a local preview when storage is off and refuses both upload choices", async () => {

@@ -140,7 +140,7 @@ pnpm add https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.
 pnpm exec kitshn types --sites
 ```
 
-pnpm does not check who made this package. To check it, download it and ask GitHub with [`gh`](https://cli.github.com/). Then run `pnpm add ./kitshn.tgz`:
+A newer kitshn has [its own](local-cli.md). pnpm does not check who made it. To check, ask GitHub with [`gh`](https://cli.github.com/), then run `pnpm add ./kitshn.tgz`:
 
 ```sh
 curl -fsSLO https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz
@@ -194,28 +194,6 @@ Prepare and save the handle before the first submission, as in [the recovery exa
 `useSubmitDelete(name)` takes `{ id, handle, ifRevision }`, `useSubmitUpload()` takes `{ file, handle, filename? }` and `useCleanupUpload()` takes an upload ID. Use `useSubmitHook(name)` with `{ payload, handle, headers? }` or `useSubmitOp(name)` with `{ input, handle }`. Generated `queuedHooks` limits recoverable calls to queue hooks. `KitshnSites["board"]["compoundIndexes"]["notes"]` describes the declared filter fields and sort keys.
 
 `useRelease(preserve)` returns `offer`, `error` and `check()`. Show a button for `offer.update()` when `offer` is present. The hook stops watching on unmount. [Confirm the draft is safe](active-sites.md#offer-an-update-to-a-stale-tab) in `preserve`.
-
-## TanStack Query
-
-With an existing React Query v5 client, install `@tanstack/react-query` 5.108.7 or later in v5. Use the same `site` instance and connect once for the lifetime of the app's `queryClient`.
-
-```tsx
-import { createQueries } from "kitshn/tanstack";
-import { useMutation, useQuery } from "@tanstack/react-query";
-
-const api = createQueries(site);
-const disconnect = api.connect(queryClient);
-
-function useNotes() {
-  const page = useQuery(api.collection("notes", { limit: 10 }));
-  const add = useMutation(api.add("notes"));
-  return { page, add };
-}
-```
-
-Call `disconnect()` when disposing of that client. Query factories also cover `me`, `row`, `kv`, `state` and `query`. Use `api.hook(name)` and `api.op(name)` with `useMutation`. Live events invalidate matching reads. Each adapter uses a fresh key namespace so a restored cache cannot supply another visitor's results during startup. Account changes reset Site queries and remove Site mutations from the cache. Keep the `["kitshn", "site"]` key prefix out of persistence and use a principal key for forms that hold mutation results.
-
-Pass `api.status(handle)` or `api.deliveryStatus(id)` to `useQuery`. The `submitPatch`, `submitDelete`, `submitUpload`, `cleanupUpload`, `submitHook` and `submitOp` mutation factories take the same names and mutation arguments as their React hooks. Automatic mutation retries are off. Save handles separately from the query cache. Use `site.watchRelease(offer, preserve)` for updates and call `stop()` on the returned watcher after awaiting it.
 
 ## The client: `/_kitshn/sdk.js`
 

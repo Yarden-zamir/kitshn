@@ -31,7 +31,6 @@ const cli = (server: string, argv: readonly string[], extra: Partial<CliIo> = {}
     out: (line) => out.push(line),
     err: (line) => err.push(line),
     write: () => {},
-    vaultKeychain: null,
     ...extra,
   });
 

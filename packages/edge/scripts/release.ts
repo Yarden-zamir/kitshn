@@ -74,9 +74,11 @@ export function packRelease({ worker, assets, out, tarball }: Release): void {
   archive(out, tarball, version, version);
 }
 
-export function stampRelease(out: string, tarball: string, version: string, daemon: string) {
+/** `at`: when somebody made the commit, in seconds. It tells which of two builds is newer. */
+export function stampRelease(out: string, tarball: string, version: string, daemon: string, at: number) {
   if (!/^[0-9a-f]{12}$/.test(daemon)) throw new Error("Invalid daemon version");
   stamp(out, DAEMON_STAMP, daemon, "daemon stamp");
+  writeFileSync(join(out, "commit-time"), `${at}\n`);
   archive(out, tarball, version, daemon);
 }
 

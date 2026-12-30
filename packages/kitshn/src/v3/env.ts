@@ -1,6 +1,7 @@
 // The typed `env` of a compiled recipe (docs/internals/deploys.md K-808): each key is a sealed secret of a card, a
 // plain value of a card with a typed default, or a literal. The CLI (`check`, `try`, `deploy`) and the Worker
 // (`stores.check`, `stores.env`) check a value with these same functions, so they never disagree. Pure.
+import { REQUEST_ID } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { ENV_KEY, envValueProblem, patternProblem } from "./env-rules.ts";
 
@@ -14,7 +15,8 @@ export {
 } from "./env-rules.ts";
 
 const EnvKey = Schema.String.check(Schema.isPattern(ENV_KEY));
-const StoreId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/));
+/** The id of a card, as the Worker makes and takes it. */
+const StoreId = Schema.String.check(Schema.isPattern(REQUEST_ID));
 const Description = Schema.String.check(Schema.isMaxLength(500));
 const Pattern = Schema.String.check(
   Schema.isMinLength(1),

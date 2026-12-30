@@ -563,6 +563,8 @@ export interface Caller {
   readonly passkeyAt?: number;
   /** The passkey is one of the last minutes (`provedLately`). It opens shares, and nothing that needs the person here. */
   readonly lately?: true;
+  /** The trusted device that gave that passkey. Missing: Cloudflare took it. */
+  readonly device?: string;
   /** The page of this login verifies its person in place, where the call needs a passkey. */
   readonly verifies?: true;
   /** The passkey login was not checked, so that Pause and the turn off of identity work without that check. */
@@ -634,6 +636,7 @@ const NARROWER = {
   unnamed: false,
   passkey: false,
   passkeyAt: false,
+  device: false,
   lately: false,
   verifies: false,
   passkeyUnchecked: false,
@@ -1223,7 +1226,12 @@ async function runUnshown(
       caller = {
         ...caller,
         ...(identity.login && { verifies: true as const }),
-        ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
+        ...(identity.parentId || command?.asked
+          ? { passkey: false }
+          : // The request that kitshn sends again says itself what its caller proved.
+            caller.onlyOn && caller.passkey
+            ? {}
+            : byPasskey(identity, name)),
       };
     let outcome = await run(caller);
     const { result } = outcome;
@@ -1353,7 +1361,7 @@ async function lookFirst(
   // Most reads need nobody, and the rest of this costs rows.
   if (reads(before) === "run") return null;
   // Until this ran, a share that needs a verification counts as not there.
-  await combined.prepare();
+  await combined.prepare(name);
   const graph = loadGraph(storage.sql);
   const card = graph.cards.get(cardId as CardId);
   if (!card || !mayLook(graph, caller.memberId)) return null;
@@ -1475,8 +1483,14 @@ function byPasskey({ sessions, login }: OperationRequest, name: string) {
       (row) => row.kind === "verification" && !row.methods.includes(methods[proof.method]),
     );
   if ([...reviewGraph(graph).wires].some(refuses)) return { passkey: false };
-  return { passkey: true, passkeyAt: proof.at, lately: true as const };
+  return latelyBy(proof);
 }
+const latelyBy = ({ at, device }: NonNullable<ReturnType<typeof provedLately>>) => ({
+  passkey: true,
+  passkeyAt: at,
+  lately: true as const,
+  ...(device !== null && { device }),
+});
 
 /**
  * A call of a person that needs a passkey, from a program that has none. The person verifies on a device of theirs, and
@@ -1534,7 +1548,7 @@ async function verifyFirst(
   if (!gated?.id || !proof) return refusal;
   storage.transactionSync(() => gated.use(now));
   command?.startAnew();
-  return run({ ...caller, passkey: true, passkeyAt: proof.at, lately: true });
+  return run({ ...caller, ...latelyBy(proof) });
 }
 
 async function dispatch(
@@ -1847,7 +1861,7 @@ async function run(
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
     (isLocalCall(call) && !pausesAlone(loadGraph(storage.sql), call, caller, now)) ||
     call.op === "machine.join"
-      ? plugins.combined?.()?.prepare()
+      ? plugins.combined?.()?.prepare(call.op)
       : null,
   ]);
   const replay = plugins.command?.replay();
@@ -4098,7 +4112,7 @@ async function runPlugin(
   if (keepsPasskey) {
     if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
     if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
-    const { passkeyAt: _at, lately: _lately, ...rest } = caller;
+    const { passkeyAt: _at, lately: _lately, device: _device, ...rest } = caller;
     caller = { ...rest, passkey: false };
   }
   // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
@@ -4112,13 +4126,13 @@ async function runPlugin(
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
     // Until this ran, a share that needs a verification counts as not there.
-    await combined?.prepare();
+    await combined?.prepare(name);
     return { rule, combined };
   };
   const several =
     op.asksFor && !call.requirements.length && !asksNobody(name, caller) ? plugins.combined?.() : null;
   if (several) {
-    await several.prepare();
+    await several.prepare(name);
     const requirements = op.asksFor!(call.input, pluginCaller(caller)).map((need) => ({
       ...need,
       op: need.op ?? name,
@@ -4134,7 +4148,7 @@ async function runPlugin(
   // A workflow run asks for each read by itself, so it reads the data at the level of its share as well.
   if (isLook(name) && looksIntoData(name) && caller.oidcRunId !== undefined) {
     const combined = plugins.combined?.();
-    await combined?.prepare();
+    await combined?.prepare(name);
     const graph = loadGraph(storage.sql);
     const [need] = call.requirements;
     const card = need && graph.cards.get(need.targetId as CardId);

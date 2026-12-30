@@ -308,17 +308,34 @@ describe("matrix diffs", () => {
     expect(diffWidens(stays) || diffNarrows(stays)).toBe(false);
   });
 
-  it("relaxes local deny when the graph is partial (non-admin visibleGraph), while still surfacing passkey/ask", () => {
+  it("denies on a partial map what no Wire there can give, and still surfaces a passkey and an Ask", () => {
     const g = graph();
     const dana = "dana" as MemberId;
     const you = "you" as MemberId;
-    expect(moveGate(g, dana, [card(g, "jellyfin")], room("sites"), NOW, { complete: false }).kind).toBe(
-      "allow",
-    );
-    expect(moveGate(g, you, [card(g, "riffle")], room("games"), NOW, { complete: false }).kind).toBe("ask");
-    expect(moveGate(g, you, [card(g, "riffle")], room("machines"), NOW, { complete: false }).kind).toBe(
-      "passkey",
-    );
+    const partial = { complete: false };
+    const cards = [card(g, "jellyfin")];
+    expect(moveGate(g, dana, cards, room("sites"), NOW, partial).kind).toBe("deny");
+    // The map of somebody who is no owner leaves out who is in a group, so only kitshn knows whether they are.
+    const input = demoGraph(NOW);
+    const crew = { id: "crew" as MemberId, kind: "set" as const, name: "Crew", memberIds: [] };
+    const full = { ...input.wires[0]!, asks: null, needsPasskey: false, endsAt: null, ops: null };
+    const onRoom = (targetId: RoomId) => ({
+      ...full,
+      id: `crew-${targetId}` as WireId,
+      targetKind: "room" as const,
+      targetId,
+      who: crew.id,
+      level: "control" as const,
+    });
+    const grouped = buildGraph({
+      ...input,
+      members: [...input.members, crew],
+      wires: [...input.wires, onRoom(g.cards.get("jellyfin" as CardId)!.roomId), onRoom(room("sites"))],
+    });
+    expect(moveGate(grouped, dana, cards, room("sites"), NOW, partial).kind).toBe("allow");
+    expect(moveGate(grouped, dana, cards, room("sites"), NOW, { complete: true }).kind).toBe("deny");
+    expect(moveGate(g, you, [card(g, "riffle")], room("games"), NOW, partial).kind).toBe("ask");
+    expect(moveGate(g, you, [card(g, "riffle")], room("machines"), NOW, partial).kind).toBe("passkey");
   });
 
   it("blocks widening moves, public-on, and new asks while paused, but still allows moving to Private and public-off", () => {
