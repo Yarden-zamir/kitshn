@@ -127,6 +127,8 @@ export const META_FATES = {
   copies_machine: "moves",
   /** How long an owner wants to keep History. */
   history_kept: "moves",
+  /** A machine keeps the data of a deleted app, so its ID never comes again, also after a return. */
+  apps_deleted: "moves",
   /** A daemon refuses rules that are older than its own, so the count goes on (kernel/copy.ts). */
   "machine-policy:*": "moves",
   /** What an owner said about the plan of the account. */

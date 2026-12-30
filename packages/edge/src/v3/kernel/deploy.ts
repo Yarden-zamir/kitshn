@@ -1014,7 +1014,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const [cardId, another] = [...new Set(all.filter(shown))];
     if (cardId === undefined)
       return claimedCardId(
-        { caller: memberId, claim: said, name: claimedName(claim), key },
+        { caller: memberId, claim: said, name: claimedName(claim), key, deleted: store.appsDeleted(sql) },
         (id) => graph.cards.has(id) || reservedSiteId(sql, id),
       );
     const names = [...new Set(all.filter(shown))].map((id) => `${cardTitle(graph.cards.get(id)!)} (${id})`);
@@ -1411,7 +1411,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (!caller.oidcRepoId || repo === null) throw new PluginError("invalid", NO_REPO_CARD);
             cardId =
               findCardByRepoKey(graph, caller.oidcRepoId, input.key) ??
-              deriveAppCardId(caller.oidcRepoId, repo, input.key);
+              deriveAppCardId(caller.oidcRepoId, repo, input.key, store.appsDeleted(sql));
           }
 
           /** Refused by the ordinary rule, which leaves out a share that needs several approvals. */
@@ -2469,7 +2469,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...offers,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
-              first: { cardId, placeId: PLACE_EDGE_ID },
+              first: { cardId, placeId: PLACE_EDGE_ID, app: app?.key },
               ...(app ? { app } : {}),
               bind,
               lines: [
@@ -2514,6 +2514,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               deploy,
               first: {
                 cardId,
+                app: app?.key,
                 placeId: direct?.id ?? null,
                 machines,
               },
