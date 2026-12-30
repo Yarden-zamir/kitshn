@@ -364,7 +364,10 @@ it("shows only what is unusual about where a command runs, and names root", () =
     const byLabel = new Map([...facts, ...more].map(({ label, value }) => [label, { label, value }]));
     const command = { argv: ["ls"], facts: [...byLabel.values()], variables: [], input: "none" } as const;
     const musts = commandMusts(command, "Kim", 0, { target: "Studio", op });
-    return musts.find(({ title }) => title === "Where and with what")!.lines.join().replace(/[\u2068\u2069]/g, "");
+    return musts
+      .find(({ title }) => title === "Where and with what")!
+      .lines.join()
+      .replace(/[\u2068\u2069]/g, "");
   };
   expect(lines([])).toBe("");
   expect(lines([{ label: "Machine", value: "Attic" }])).toBe("Machine · Attic");

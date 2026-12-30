@@ -256,6 +256,11 @@
   font-weight: 700;
 }
 
+/* A hint waits until nothing asks. It keeps its row, so the list below it does not move under a finger. */
+body:has(.ask-arrived) .view-hint {
+  visibility: hidden;
+}
+
 /* In the corner of a wide screen, with the other toasts above it in one stack, so none covers another. */
 @media (min-width: 721px) {
   body:has(.ask-toasts) .toasts {
