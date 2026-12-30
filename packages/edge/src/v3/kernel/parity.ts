@@ -51,7 +51,7 @@ import { notChecked } from "./commit-checks.ts";
 import { signOutEverybody } from "./content.ts";
 import { encodePatch } from "./changes.ts";
 import { endCodes } from "./join.ts";
-import { cardTitle, loadGraph, nameOf, reviewGraph } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf, readingGraph, reviewGraph } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import {
   changeDetail,
@@ -853,7 +853,7 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
   const named = new Set<MemberId>();
   const asked = notifyOf(job) === "never" ? null : notifiedMember(graph, job.caller as MemberId);
   // As `liveAudience`: no push of a Job that the list does not show.
-  const graphs = [graph, loadGraph(sql)];
+  const graphs = [graph, readingGraph(sql, loadGraph(sql))];
   const targets = reachPushTargets(sql, graph, "job", now, (reach, viewer) => {
     if (card !== undefined && reach.has(card.id)) named.add(viewer);
     return asked === viewer || graphs.every((each) => showsJob(each, job, viewer, now));

@@ -1,7 +1,7 @@
 // The copies of the installation (copy.ts) that kitshn keeps in its own bucket: one a day if something changed, and one
 // before a new version changes the form of the stored data. Copies older than 30 days go, but never the newest.
 // Nothing here may stop a start or the alarm: a bucket that fails or hangs only leaves a note for Settings.
-import { ACCESS_WINDOW_MS, checkK105, utcTime, type CardId, type MemberId } from "@kitshn/core";
+import { utcTime, type CardId, type MemberId } from "@kitshn/core";
 import { COPIES_ON_MACHINE, type CopiesForMachine, type ReturnedCopy } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { createHash } from "node:crypto";
@@ -10,6 +10,7 @@ import { callOp, CardIdSchema, PluginError, type OpContext, type Plugin } from "
 import { ReturnedCopyView, type InstallationRead } from "../shared/reads.ts";
 import { captureCopy, CopyError, sealCopy, type Captured, type CopyOrigin } from "./copy.ts";
 import { loadGraph } from "./graph.ts";
+import { ownerProofAge, readsAsOwner } from "./owners.ts";
 import {
   choose,
   copiesMachine,
@@ -455,22 +456,21 @@ export class Copies {
     const owner = (context: OpContext) => {
       const { caller } = context;
       const now = Date.now();
-      // Each of them is a person with full control for good that asks nobody.
-      const owners = checkK105(loadGraph(sql), now);
-      if (context.authorized?.() === false || !owners.ok || !owners.owners.includes(caller.memberId))
+      // Each of them is a person with full control for good that asks nobody else.
+      const age = ownerProofAge(sql, caller.memberId, now);
+      if (context.authorized?.() === false || age === null)
         throw new PluginError(
           "refused",
           "Only an owner of kitshn does this, in person. Nobody can share or approve it.",
         );
       // Only a call that came with a passkey login has this time.
-      if (caller.lately || Math.abs(now - (caller.passkeyAt ?? 0)) > ACCESS_WINDOW_MS)
+      if (caller.lately || Math.abs(now - (caller.passkeyAt ?? 0)) > age)
         throw new PluginError("passkey", "Confirm with your passkey first. This works only on /op/passkey/.");
       return caller.memberId;
     };
     /** Only an owner, on the plain login: it opens no copy. */
     const reader = ({ caller, authorized }: OpContext) => {
-      const owners = checkK105(loadGraph(sql), Date.now());
-      if (authorized?.() === false || !owners.ok || !owners.owners.includes(caller.memberId))
+      if (authorized?.() === false || !readsAsOwner(sql, caller.memberId, Date.now()))
         throw new PluginError("refused", "Only an owner of kitshn reads this.");
     };
     const bucket = () => {
