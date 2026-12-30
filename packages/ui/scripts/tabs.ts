@@ -264,9 +264,9 @@ const DRAFTS = {
   },
 } as const;
 
-const newRoom = async (page: Page) => {
+const newScreen = async (page: Page) => {
   await page.keyboard.press("Control+k");
-  await page.keyboard.type("New Room");
+  await page.keyboard.type("New Screen");
   await page.keyboard.press("Enter");
   const field = page.getByRole("dialog").getByRole("textbox").first();
   await field.fill("Attic");
@@ -287,7 +287,7 @@ const MAP: typeof BOTH = {
     tab,
   ) {
     const { page, build, loads, pass, world, prompt } = tab;
-    const field = await newRoom(page);
+    const field = await newScreen(page);
     await changeRules(tab);
     await pass(IDLE_MS * 2);
     assert.equal(loads(), 1);
@@ -305,7 +305,7 @@ const MAP: typeof BOTH = {
   },
   async "a draft survives the deploy, two idle minutes and a hidden tab, and the tab reloads after it"(tab) {
     const { page, show, deploy, build, loads, pass } = tab;
-    const field = await newRoom(page);
+    const field = await newScreen(page);
     await deploy();
     await pass(IDLE_MS * 2);
     await show(false);
@@ -319,7 +319,7 @@ const MAP: typeof BOTH = {
   },
   async "an expired login keeps a draft, then signs in once and does not loop"(tab) {
     const { page, world, send, loads, pass, prompt } = tab;
-    const field = await newRoom(page);
+    const field = await newScreen(page);
     world.login = false;
     send({ type: "graph.changed", changeId: null });
     await pass(IDLE_MS * 2);

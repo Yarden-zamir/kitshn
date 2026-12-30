@@ -69,7 +69,7 @@ const BACK: Readonly<Record<string, (f: Fixture) => Promise<readonly [op: string
     f.shareAll([{ id: "bots", who: "bot", targetId: "kitshn", requirements: [approval("owner")] }]);
     putWire(f.sql, { ...access, endsAt: null, id: "gone", who: "crew" } as never);
     f.changed();
-    const crew = { memberId: "crew", kind: "set", name: "Crew", memberIds: [] };
+    const crew = { memberId: "crew", kind: "set", remove: ["studio"] };
     const { data } = await f.op("owner", "member.set", crew);
     return ["change.undo", { changeId: data.changeId }];
   },

@@ -342,9 +342,9 @@ it("shows the named owner everything, and lets them only take access and people 
       "wire.set",
       { ...friends, wireId: "w-ci", who: "ci", targetKind: "card", targetId: "shop", level: "control" },
     ],
-    ["member.set", { ...group, memberIds: ["bob", "agent"] }],
-    ["member.set", { ...group, name: "Others", memberIds: ["bob"] }],
-    ["member.set", { ...group, memberId: null, memberIds: [] }],
+    ["member.set", { ...group, add: ["agent"] }],
+    ["member.set", { ...group, name: "Others" }],
+    ["member.set", { ...group, memberId: null }],
     [
       "member.set",
       { memberId: "bob", kind: "leaf", name: "bob", verifier: "person", externalId: "x@example.com" },
@@ -356,7 +356,7 @@ it("shows the named owner everything, and lets them only take access and people 
     });
   for (const [name, input] of [
     ["wire.set", { ...friends, ops: ["card.read"], needsPasskey: true, endsAt: 4102444800000 }],
-    ["member.set", { ...group, memberIds: ["bob"] }],
+    ["member.set", { ...group, remove: ["eve"] }],
     ["device.revoke", { memberId: "phone" }],
   ] as const) {
     const answer = await op(object, "ana", name, input);
@@ -364,7 +364,7 @@ it("shows the named owner everything, and lets them only take access and people 
   }
   // An approval that nobody could give any more is refused as always, although its Wire gives nothing before Resume.
   for (const [name, input] of [
-    ["member.set", { ...group, memberIds: [] }],
+    ["member.set", { ...group, remove: ["bob"] }],
     ["member.delete", { memberId: "bob" }],
   ] as const)
     expect((await op(object, "ana", name, input)).error?.message, name).toContain("give every approval");
@@ -935,7 +935,7 @@ describe("a kitshn with data", () => {
       "keeps an off that only History knows",
       (sql) => {
         store.putMeta(sql, "identity-switch", JSON.stringify({ state: "off" }));
-        const summary = "Turned off combined approvals and trusted devices";
+        const summary = { says: "Turned off combined approvals and trusted devices" };
         const none = { patch: [], undoes: null, undoBlocked: null };
         store.addChange(sql, { at: Date.now(), member: "ana", summary, ...none });
       },
@@ -970,7 +970,7 @@ describe("a kitshn with data", () => {
     store.addChange(sql, {
       at: Date.now(),
       member,
-      summary: "Turned on combined approvals and trusted devices",
+      summary: { says: "Turned on combined approvals and trusted devices" },
       patch: [],
       undoes: null,
       undoBlocked: null,
@@ -1579,7 +1579,7 @@ describe("a kitshn in which nobody did anything yet", () => {
         store.addChange(sql, {
           at: Date.now(),
           member: "kitshn",
-          summary: summary + " combined approvals and trusted devices",
+          summary: { says: `${summary} combined approvals and trusted devices` },
           patch: [],
           undoes: null,
           undoBlocked: null,
@@ -1706,7 +1706,7 @@ describe("a kitshn in which nobody did anything yet", () => {
         void store.addChange(sql, {
           at: 1,
           member: "ana",
-          summary: "x",
+          summary: "card.move",
           patch: [],
           undoes: null,
           undoBlocked: null,

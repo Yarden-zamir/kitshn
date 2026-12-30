@@ -49,7 +49,7 @@ function versionState(version: string | null, read: Load<InstallationRead>): Sta
     text: version ?? "Unknown version",
     facts: [
       ["Version", version ?? "unknown"],
-      ["Newest version", newest ?? "unknown"],
+      ["Supported version", newest ?? "unknown"],
     ],
   } as const;
   if (read.status === "loading") return { ...base, tone: "stone", name: "Checking for a newer version…" };
@@ -57,6 +57,8 @@ function versionState(version: string | null, read: Load<InstallationRead>): Sta
   if (version === null || newest === null)
     return { ...base, tone: "stone", name: "Could not check for a newer version" };
   if (!PUBLISHED.test(version)) return { ...base, tone: "stone", name: "Your own build" };
+  if (read.status === "ready" && read.data.ahead)
+    return { ...base, tone: "green", name: "Newer than the supported version" };
   return {
     ...base,
     tone: "info",
@@ -64,7 +66,7 @@ function versionState(version: string | null, read: Load<InstallationRead>): Sta
     action: (
       <a
         className="btn sm"
-        href={`https://github.com/Yarden-zamir/kitshn/compare/${version}...${newest}`}
+        href="https://github.com/Yarden-zamir/kitshn/blob/main/CHANGELOG.md"
         target="_blank"
         rel="noreferrer"
       >

@@ -234,8 +234,8 @@ describe("sharing with an address that nobody has", () => {
     const guest = (await idOf(object, "dana"))!;
     const refused = { ok: false, error: { code: "invalid", message: expect.stringContaining("is a guest") } };
     for (const input of [
-      { memberId: "crew", kind: "set", name: "Crew", memberIds: ["bob", guest] },
-      { memberId: null, kind: "identity", name: "Dana", leafIds: [guest] },
+      { memberId: "crew", kind: "set", name: "Crew", add: ["bob", guest] },
+      { memberId: null, kind: "identity", name: "Dana", add: [guest] },
     ])
       expect(await op(object, ana, "member.set", input)).toMatchObject(refused);
     expect(
@@ -1162,7 +1162,7 @@ describe("a guest leaves with the last share", () => {
       memberId: "crew",
       kind: "set",
       name: "Crew",
-      memberIds: ["bob", guest],
+      add: ["bob", guest],
     });
     expect(await op(object, ana, "change.undo", { changeId: promoted.changeId })).toMatchObject({
       ok: false,

@@ -40,10 +40,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`send`](#send-npm-and-daemon) | npm and daemon | Delivers a file to a machine inbox or queues it for delivery. | Verify the file and contents in the receiving inbox. | A queued drop can expire before delivery. |
 | [`jobs`](#jobs-npm-and-daemon) | npm and daemon | Reads Job state or output, attaches to a process, sends input or requests a stop. | Read the same card and Job ID for the final state and exit status. | A stop request alone cannot confirm termination. |
 | [`vault`](#vault-npm-and-daemon) | npm and daemon | Lists stores, reads, sets or deletes keys, or starts a local process with their values. | Check key names and the intended consumer. Keep values out of logs. | Deleting a key cannot recall copies already read. |
-| [`clip`](#clip-npm-and-daemon) | npm and daemon | Writes or clears shared clipboard text. | Check the destination and write or clear result. | Reading a single-use clip to verify it consumes it. |
-| [`paste`](#paste-npm-and-daemon) | npm and daemon | Reads shared text and can consume it or copy it locally. | Check the exit status and the intended recipient of the text. | Expired or consumed text cannot be read again. |
 | [`ssh-agent`](#ssh-agent-npm-and-daemon) | npm and daemon | Creates or replaces a signing key, lists keys or serves signing requests. | Compare the public key fingerprint and check the requesting client's result. | The agent does not export private keys. |
-| [`git-cred`](#git-cred-npm-and-daemon) | npm and daemon | Answers Git with a short-lived GitHub token for a matching repository. | Check Git access to the intended repository without printing credentials. | The helper skips unmatched repositories. Git setup alone requests no token. |
 | [`login`](#login-npm-and-daemon) | npm and daemon | Opens browser sign-in and stores local login state. | Check the viewer returned by `state.read` on the intended server. | Login grants no additional card permissions. |
 | [`export`](#export-npm-and-daemon) | npm and daemon | Makes a copy of the whole installation and writes it to stdout. Changes no setting. | Check the exit code and that the file ends with its seal. | Only an owner in person with a fresh passkey. No files of pages and no data of apps. |
 | [`op`](#op-npm-and-daemon) | npm and daemon | Calls a named operation with its declared effects. | Inspect the typed result and check the affected target or returned work ID. | A receipt alone cannot prove the target applied a change. |
@@ -591,10 +588,10 @@ kitshn cp notes.txt my-box:/tmp/today.txt
 ### `send` (npm and daemon)
 
 ~~~text
-kitshn send <path> <machine> [--name <file>] [--offline [--ttl <dur>]]
+kitshn send <path> <machine> [--name <file>]
 ~~~
 
-**Flags**  `--name <file>`, `--offline`, `--ttl <dur>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
+**Flags**  `--name <file>`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -602,7 +599,6 @@ kitshn send <path> <machine> [--name <file>] [--offline [--ttl <dur>]]
 
 ~~~text
 kitshn send report.pdf laptop
-kitshn send build.zip my-box --offline --ttl 2d
 ~~~
 
 ### `jobs` (npm and daemon)
@@ -657,43 +653,6 @@ kitshn vault run personal,work -- npm test
 printf %s "$TOKEN" | kitshn vault set personal GITHUB_TOKEN
 ~~~
 
-### `clip` (npm and daemon)
-
-~~~text
-kitshn clip [--ttl <dur>] [--once] [--to <machine> | --card <id>] [--json]
-kitshn clip --clear
-~~~
-
-**Flags**  `--ttl <dur>`, `--once`, `--to <machine>`, `--card <id>`, `--clear`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
-
-**Daemon only**  `--as-machine`
-
-**Examples**
-
-~~~text
-echo hello | kitshn clip
-kitshn clip --to laptop --once
-kitshn clip --clear
-~~~
-
-### `paste` (npm and daemon)
-
-~~~text
-kitshn paste [--from <machine> | --card <id>] [--clear] [--copy|-c] [--json]
-~~~
-
-**Flags**  `--from <machine>`, `--card <id>`, `--clear`, `-c, --copy`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
-
-**Daemon only**  `--as-machine`
-
-**Examples**
-
-~~~text
-kitshn paste
-kitshn paste | gh auth login --with-token
-kitshn paste --from laptop -c
-~~~
-
 ### `ssh-agent` (npm and daemon)
 
 ~~~text
@@ -715,28 +674,6 @@ kitshn ssh-agent list [--target <machine> | --data <dir>] [--json]
 kitshn ssh-agent --target my-box -- git push
 eval "$(kitshn ssh-agent --target my-box --env)"
 kitshn ssh-agent init
-~~~
-
-### `git-cred` (npm and daemon)
-
-~~~text
-kitshn git-cred [--write] get
-kitshn git-cred store|erase
-~~~
-
-**Flags**  `--write`, `--server <url>`, `--passkey`, `--intent <text>`, `--wait-for-approval [s]`, `-h, --help`
-
-**Daemon only**  `--as-machine`
-
-- `get` — answer git's credential request on stdin
-- `store` — ignore storage requests
-- `erase` — ignore removal requests
-
-**Examples**
-
-~~~text
-git config --global credential.https://github.com.helper '!kitshn git-cred'
-git config --global credential.https://github.com.useHttpPath true
 ~~~
 
 ### `login` (npm and daemon)

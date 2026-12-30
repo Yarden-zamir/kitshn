@@ -43,6 +43,42 @@ function under({ x, y }) {
   return null;
 }
 
+/**
+ * An element with data-preview="<ID of a card>" gets the website of that card. kitshn draws it over the page, so this says
+ * where the element is, and in which scrolling part of the page it stays.
+ */
+let asked = "[]";
+let looks = false;
+const boxOf = ({ left, top, right, bottom }) => ({ x: left, y: top, width: right - left, height: bottom - top });
+function placePreviews() {
+  looks = false;
+  const previews = [];
+  for (const element of document.querySelectorAll("[data-preview]")) {
+    const at = element.getBoundingClientRect();
+    const within = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    for (let box = element.parentElement; box && box !== document.body; box = box.parentElement) {
+      if (getComputedStyle(box).overflow === "visible") continue;
+      const edge = box.getBoundingClientRect();
+      for (const side of ["left", "top"]) within[side] = Math.max(within[side], edge[side]);
+      for (const side of ["right", "bottom"]) within[side] = Math.min(within[side], edge[side]);
+    }
+    const sees =
+      Math.min(at.right, within.right) > Math.max(at.left, within.left) &&
+      Math.min(at.bottom, within.bottom) > Math.max(at.top, within.top);
+    if (sees) previews.push({ cardId: element.dataset.preview, at: boxOf(at), within: boxOf(within) });
+  }
+  const now = JSON.stringify(previews);
+  if (now === asked) return;
+  asked = now;
+  ask({ ask: "show-previews", previews });
+}
+const lookAgain = () => {
+  if (port && !looks) looks = requestAnimationFrame(placePreviews) > 0;
+};
+addEventListener("scroll", lookAgain, { capture: true, passive: true });
+addEventListener("resize", lookAgain);
+new MutationObserver(lookAgain).observe(document, { subtree: true, childList: true, attributes: true });
+
 let pressed = false;
 let changed = false;
 let end;
@@ -94,6 +130,7 @@ addEventListener("message", (event) => {
   if (event.source !== top || window === top || event.data?.kitshn !== "view" || !event.ports[0]) return;
   port = event.ports[0];
   state = null;
+  asked = "[]";
   port.onmessage = hear;
 });
 

@@ -276,9 +276,8 @@ export const TABLES = {
   // Kernel-only secrets (SSH CA key and session relay token, sealed with KITSHN_STORES_KEY) plus short-lived unsealed
   // `passkey-cli:*` handoff rows (swept on expiry and deleted on redeem).
   secrets: "CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
-  // `files.drop_offline` (plugins/drops.ts): one row per file that waits in R2 under `_drops/<place_id>/<id>` for the
-  // daemon of its machine. No foreign key: the alarm deletes the rows of a deleted place card with their R2 objects.
-  // `uploading` holds a quota slot while the bytes stream in; only `ready` reaches the daemon.
+  // The files that somebody queued for a machine that was offline. None comes new since `kitshn send --offline` went, so
+  // the table can go 14 days after that (kernel/drops.ts).
   offline_drops: `CREATE TABLE IF NOT EXISTS offline_drops (
     id TEXT PRIMARY KEY,
     place_id TEXT NOT NULL,
@@ -797,6 +796,7 @@ const automatedSet = ({ id, name, managedBy }: (typeof AUTO_SETS)[number]) =>
 
 /** What every kitshn holds from the start. */
 const FIRST_ROWS = [
+  "INSERT INTO meta (key, value) VALUES ('apps_deleted', '0')",
   `INSERT INTO rooms (id, name) VALUES ('${PRIVATE_ROOM_ID}', 'Private'), ('${KITSHN_ROOM_ID}', 'kitshn')`,
   `INSERT INTO members (id, kind, verifier, external_id, body)
    VALUES ('${EVERYONE_MEMBER_ID}', 'leaf', 'everyone', 'everyone', '{"name":"Everyone"}')`,
@@ -1062,6 +1062,8 @@ export const ADDITIONS: readonly Addition[] = [
   OLD_OAUTH_TABLES,
   ...FIRST_NOES,
   ...Object.values(TABLES),
+  // Nobody counted before, so some app can be gone.
+  "INSERT OR IGNORE INTO meta (key, value) VALUES ('apps_deleted', '1')",
   `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
     VALUES ('${KERNEL_SETS.signedIn.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.signedIn.name })}',
       '${JSON.stringify(KERNEL_SETS.signedIn.managedBy)}')`,

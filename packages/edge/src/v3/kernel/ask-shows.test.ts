@@ -9,6 +9,7 @@ import {
   type AskNames,
   type AskTemplate,
 } from "@kitshn/core";
+import { OP_WORDS } from "@kitshn/core/client";
 import { Schema, SchemaAST } from "effect";
 import { describe, expect, it } from "vitest";
 import { pauseHeadline, pauseLines } from "./pause-page.ts";
@@ -23,7 +24,7 @@ interface Contract {
   readonly gate?: string;
 }
 const all = contracts({} as never).all as unknown as Readonly<Record<string, Contract>>;
-/** Each operation that can raise a request, as in `op-words.test.ts`. The gate of a stats op says that it only reads. */
+/** Each operation that can raise a request. The gate of a stats op says that it only reads. */
 const asking = Object.entries(all).filter(
   ([name, op]) => op.after !== undefined || op.gate === "handler" || Object.hasOwn(statsOps, name),
 );
@@ -132,6 +133,10 @@ describe("the page of a request", () => {
     expect(wrong).toEqual([]);
   });
 
+  it("says what each operation that can ask wants", () => {
+    expect(asking.map(([name]) => name).filter((op) => !Object.hasOwn(OP_WORDS, op))).toEqual([]);
+  });
+
   it("leaves an input out, or a whole operation, only with a reason", () => {
     for (const [name, op] of asking) {
       if (op.gate === "handler") expect(op.ownScreen, name).toMatch(/\.$/);
@@ -226,10 +231,6 @@ describe("the page of a request", () => {
         "cf-app.deploy.secrets{}.value",
         "cf-app.deploy.vars{}.value",
         "cf-app.teardown.cardId",
-        "clipboard.clear.cardId",
-        "clipboard.read.cardId",
-        "clipboard.write.cardId",
-        "clipboard.write.text",
         "compose.remove.cardId",
         "compose.rollback.env{}.value",
         "deploy.recipe_save.apps{}.value",
@@ -340,8 +341,6 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "action.run.stdin",
     "action.run.wait",
     "actions.webhook_token.rotate",
-    "clipboard.read.clear",
-    "clipboard.write.once",
     "exec.run.detach",
     "exec.run.notify",
     "exec.run.stdin",
@@ -375,6 +374,7 @@ const SILENT: Readonly<Record<string, readonly string[]>> = {
     "card.set_data.notes",
     "github.set_check_run.checkRunId",
     "github.set_check_run.headSha",
+    "member.set.name",
     "member.set.serviceTokenId",
     "site.configure.active",
     "site.configure.again",

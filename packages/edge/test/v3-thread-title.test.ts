@@ -13,10 +13,7 @@ const access = { level: "view", ops: null, asks: null, needsPasskey: false, ends
 const SHARE = { ...access, targetKind: "card", targetId: "app", who: [{ memberId: "thread" }] };
 const CALLS: Readonly<Record<string, readonly [op: string, input: object]>> = {
   "a share with it": ["wire.share", SHARE],
-  "its place in a group": [
-    "member.set",
-    { memberId: "crew", kind: "set", name: "Crew", memberIds: ["thread"] },
-  ],
+  "its place in a group": ["member.set", { memberId: "crew", kind: "set", add: ["thread"] }],
 };
 const setUp = (f: Fixture) => {
   f.unshare();

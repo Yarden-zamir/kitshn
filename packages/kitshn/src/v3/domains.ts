@@ -44,24 +44,31 @@ const useText = (domain: string, until: unknown) =>
 
 /**
  * The same target, for a command that gives something an address. Where its caller may not use the domain, it asks for
- * that and sends the same call once more. Without a wait, the command ends with the link of that request.
+ * that and sends the same call again, once for each address that needs one. Without a wait, the command ends with the
+ * link of that request.
  */
 export function withDomains<R extends Remote>(remote: R): R {
   const { client, io } = remote;
   const adding = withApprovals(remote).client;
   const call = async (name: string, input: unknown, options?: CallOptions): Promise<OpAnswer> => {
-    const answer = await client.call(name, input, options);
-    if (answer.ok || !("error" in answer)) return answer;
-    const add = answer.error.needs?.call;
-    if (add?.op !== ADD) return answer;
-    io.err(`kitshn: ${safeText(answer.error.needs!.what)}`);
-    const added = dataOf(client, ADD, await adding.call(ADD, add.input, options));
-    if (isRecord(added))
-      io.err(
-        `kitshn: ${added["state"] === "added" ? "added the domain" : "you may use"} ${safeText(String(added["name"]))}.${useText(safeText(String(added["name"])), added["until"])}`,
-      );
     const { requestId: _, ...rest } = options ?? {};
-    return client.call(name, input, rest);
+    const asked = new Set<string>();
+    let answer = await client.call(name, input, options);
+    while (!answer.ok && "error" in answer) {
+      const add = answer.error.needs?.call;
+      const wanted = JSON.stringify(add?.input);
+      // The same one again: the addition did not help.
+      if (add?.op !== ADD || asked.has(wanted)) break;
+      asked.add(wanted);
+      io.err(`kitshn: ${safeText(answer.error.needs!.what)}`);
+      const added = dataOf(client, ADD, await adding.call(ADD, add.input, rest));
+      if (isRecord(added))
+        io.err(
+          `kitshn: ${added["state"] === "added" ? "added the domain" : "you may use"} ${safeText(String(added["name"]))}.${useText(safeText(String(added["name"])), added["until"])}`,
+        );
+      answer = await client.call(name, input, rest);
+    }
+    return answer;
   };
   return { ...remote, client: { ...client, call: call as OpClient["call"] } };
 }

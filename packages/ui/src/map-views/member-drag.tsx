@@ -1,5 +1,6 @@
 // A Member that somebody drags out of the Who panel onto a view: a Room, a card, or a tier of the sharing panel. The page
 // holds the drag, and the view only marks what is under it (`dropMember`).
+import { onLeave } from "../lib/visible.ts";
 import type { Graph, Level, MemberId, Target } from "@kitshn/core/client";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Icon } from "../primitives/Icons.tsx";
@@ -64,7 +65,7 @@ export function useMemberDrag(graph: Graph, onDrop: (drop: MemberDrop) => void) 
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", stop);
-      window.removeEventListener("blur", stop);
+      stay();
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("selectstart", hold);
       cancel.current = null;
@@ -97,7 +98,7 @@ export function useMemberDrag(graph: Graph, onDrop: (drop: MemberDrop) => void) 
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", stop);
-    window.addEventListener("blur", stop);
+    const stay = onLeave(stop);
     window.addEventListener("keydown", escape, true);
     window.addEventListener("selectstart", hold);
     cancel.current = stop;

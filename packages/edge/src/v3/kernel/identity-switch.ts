@@ -190,7 +190,7 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
 
 /** Without `commit`: its K-105 check must never keep a start from ending. */
 const record = (sql: SqlStorage, member: MemberId, summary: string, now: number) =>
-  addChange(sql, { at: now, member, summary, patch: [], undoes: null, undoBlocked: null });
+  addChange(sql, { at: now, member, summary: { says: summary }, patch: [], undoes: null, undoBlocked: null });
 
 /** How often somebody said no. A start that still waits ends with the object, so nothing has to outlast it. */
 const offs = new WeakMap<object, number>();

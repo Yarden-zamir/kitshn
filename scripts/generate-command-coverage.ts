@@ -143,25 +143,10 @@ const coverage: Record<string, Coverage> = {
     "Check key names and the intended consumer. Keep values out of logs.",
     "Deleting a key cannot recall copies already read.",
   ],
-  "app:clip": [
-    "Writes or clears shared clipboard text.",
-    "Check the destination and write or clear result.",
-    "Reading a single-use clip to verify it consumes it.",
-  ],
-  "app:paste": [
-    "Reads shared text and can consume it or copy it locally.",
-    "Check the exit status and the intended recipient of the text.",
-    "Expired or consumed text cannot be read again.",
-  ],
   "app:ssh-agent": [
     "Creates or replaces a signing key, lists keys or serves signing requests.",
     "Compare the public key fingerprint and check the requesting client's result.",
     "The agent does not export private keys.",
-  ],
-  "app:git-cred": [
-    "Answers Git with a short-lived GitHub token for a matching repository.",
-    "Check Git access to the intended repository without printing credentials.",
-    "The helper skips unmatched repositories. Git setup alone requests no token.",
   ],
   "app:login": [
     "Opens browser sign-in and stores local login state.",

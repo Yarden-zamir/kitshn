@@ -36,6 +36,7 @@ import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { bindMetricsPort, isTunnelRemoved } from "../tunnel.ts";
 import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
+import { endsDaemon } from "../boot.ts";
 import { skillUpdates } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
 import { CloudflaredRenewal } from "./cloudflared.ts";
@@ -82,6 +83,7 @@ import { opening } from "./opening.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { copiesRoot, copyKeeper } from "./copies.ts";
 import { dropDrainer } from "./drops.ts";
+import { deleteVaultCopies } from "./vault-copies.ts";
 import { DeliveryWorker } from "./deliveries.ts";
 import { checkouts } from "./event-checkout.ts";
 import { CommandPath } from "./command-path.ts";
@@ -1256,7 +1258,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
 
   const updates = new UpdateHub(recovery, log, sessions, options.updateConfirmed);
   metrics.start(options.metricsMs ?? METRICS_INTERVAL_MS);
-  void connectLoop(
+  const connected = connectLoop(
     {
       identity,
       version: options.version,
@@ -1313,7 +1315,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         machine.accept(handshake);
         keepCaKey(data, handshake.sshCaPublicKey);
         reportSoon();
-        void refreshVaultCache(identity, log);
         options.onAccepted?.();
       },
     },
@@ -1327,6 +1328,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     },
     options.fastRetryUntil,
   );
+  endsDaemon("The connection to kitshn", connected, stopping.signal);
   return async () => {
     stopping.abort();
     gateway?.stop();
@@ -1473,7 +1475,12 @@ export async function startMachine(
   // Only touch the installed user tunnel service when running against the machine's default data folder, so a
   // dev `kitshn run --data <dir>` with a copied folder never restarts the real tunnel service.
   const ownsTunnel = resolve(config.data) === resolve(paths.data);
-  if (ownsTunnel) void dropPin(config.os, paths, ownUid(), bunRunner, log);
+  if (ownsTunnel) {
+    void dropPin(config.os, paths, ownUid(), bunRunner, log);
+    void import("kitshn/v3").then(({ configDir }) =>
+      deleteVaultCopies(join(configDir(process.env), "vault-cache"), bunRunner, log),
+    );
+  }
   let stopAll = async () => {};
   const io = nodeUpdateIo(config.data, config.os, log, () => stopAll());
   const watch = new UpdateWatch(io.watch, version);
@@ -1543,31 +1550,6 @@ function osUser(): { readonly user?: string } {
     return username === "" ? {} : { user: username };
   } catch {
     return {};
-  }
-}
-
-/**
- * The offline vault cache of this machine's own identity (`kitshn vault` run as the machine) follows kitshn at each
- * accepted connection: an entry is read again online, so a revoked Wire, a deleted card or an `offlineCacheTtl` that was
- * turned off drops it. Known limit: entries of a `kitshn login` of a person refresh only at that person's next online
- * read, since the daemon never holds their login; revisit if a machine keeps person logins that stay offline long.
- */
-async function refreshVaultCache(identity: MachineIdentity, log: (text: string) => void): Promise<void> {
-  try {
-    const { opClient, refreshVaultCache: refresh } = await import("kitshn/v3");
-    const client = opClient(identity.server, async () => ({
-      "cf-access-client-id": identity.clientId,
-      "cf-access-client-secret": identity.clientSecret,
-    }));
-    const { dropped } = await refresh({
-      client,
-      identity: `token:${identity.clientId}`,
-      env: process.env,
-      warn: log,
-    });
-    if (dropped > 0) log(`dropped ${dropped} entries of the offline vault cache that kitshn no longer gives`);
-  } catch (error) {
-    log(`the offline vault cache was not refreshed: ${errorText(error)}`);
   }
 }
 

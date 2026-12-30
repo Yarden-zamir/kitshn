@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import { noesFor } from "./noes.ts";
 import { decodeError, ingressHosts, quietUntil } from "../reconcile/engine.ts";
 import { readiness } from "./readiness.ts";
@@ -113,6 +114,8 @@ export interface Deployment {
   readonly version: string;
   /** The id that Cloudflare gave this version of the Worker. Each upload and each changed secret makes a new one. */
   readonly id?: string;
+  /** When somebody made the commit of this version, in seconds. 0: a build that does not say so. */
+  readonly at?: number;
   readonly host: string;
   readonly zone: string | null;
 }
@@ -123,7 +126,7 @@ export interface IntrospectSource {
   readonly repos?: () => RepoDefaults;
   /** A push to every owner. */
   readonly tellOwners?: (memberId: MemberId, did: string) => void;
-  readonly settingChanged?: (memberId: MemberId, summary: string) => void;
+  readonly settingChanged?: (memberId: MemberId, summary: ChangeSummary) => void;
   readonly planChanged?: (memberId: MemberId, plan: CloudflarePlan) => void;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */

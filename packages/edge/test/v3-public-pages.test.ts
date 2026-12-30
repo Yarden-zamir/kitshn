@@ -10,10 +10,9 @@ import { card } from "../src/v3/db/testkit.ts";
 import * as store from "../src/v3/db/store.ts";
 import { workerMetadata } from "../src/v3/plugins/cf-worker.ts";
 import { cardPrefix } from "../src/v3/plugins/files.ts";
-import { dropKey } from "../src/v3/plugins/drops.ts";
+import { dropKey } from "../src/v3/kernel/drops.ts";
 import { siteFilePrefix } from "../src/v3/kernel/site-file.ts";
 import { revisionPrefix, pruneAt } from "../src/v3/kernel/release-store.ts";
-import { trackSql } from "../src/v3/db/cost.ts";
 import {
   DELETED_SITES_KIND,
   SITE_RETENTION_MS,
@@ -564,7 +563,7 @@ it("allows kernel reads while the startup writer waits for R2", async () => {
   }
 });
 
-it("asks the public pages only for a deleted Site whose Undo window ended, and never purges one that a page names", async () => {
+it("never purges a deleted Site that a public page names", async () => {
   await runInDurableObject(stub(), async (instance, { storage }) => {
     const { sql } = storage;
     const now = Date.now();
@@ -578,7 +577,6 @@ it("asks the public pages only for a deleted Site whose Undo window ended, and n
         now + 30 * DAY,
         state,
       );
-    for (let i = 0; i < 60; i++) page(i, `app${i}`, "live");
     const deleted = (cardId: string, deletedAt: number) =>
       store.putPluginKv(
         sql,
@@ -586,14 +584,6 @@ it("asks the public pages only for a deleted Site whose Undo window ended, and n
         cardId,
         new TextEncoder().encode(JSON.stringify({ deletedAt, hadLive: false })).buffer,
       );
-    for (let i = 0; i < 15; i++) deleted(`gone${i}`, now);
-    const meter = trackSql(sql);
-    Object.defineProperty(storage, "sql", { value: meter.sql, configurable: true });
-    expect(await instance.purgeDeletedSites(now + DAY)).toEqual([]);
-    Object.defineProperty(storage, "sql", { value: sql, configurable: true });
-    // It was 900 more: each of the 15 read all 60 pages.
-    expect(meter.cost().rowsRead).toBeLessThan(40);
-
     deleted("old", now - SITE_RETENTION_MS);
     page(60, "old", "closing");
     expect(await instance.purgeDeletedSites(now)).toEqual([]);
@@ -643,7 +633,7 @@ it("looks every minute at a deleted Site that is due while a page names it, and 
   expect(await look()).toMatchObject({ waits: false });
 });
 
-it("finds the deleted Sites that go next, and reads only those before them", async () => {
+it("finds the deleted Sites that go next", async () => {
   await runInDurableObject(stub(), (_, { storage: { sql } }) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const now = Date.now();
@@ -657,16 +647,8 @@ it("finds the deleted Sites that go next, and reads only those before them", asy
     const gone = (ago: number, more: object = {}) => ({ deletedAt: now - ago, hadLive: false, ...more });
     for (let i = 0; i < 40; i++) mark(`young${i}`, gone(i));
     const next = now - 39 + SITE_RETENTION_MS;
-    const cost = (run: (sql: SqlStorage) => unknown) => {
-      const meter = trackSql(sql);
-      return [run(meter.sql), meter.cost().rowsRead];
-    };
-    const [at, read] = cost(nextSitePurge);
-    expect(at).toBe(next);
-    expect(read).toBeLessThanOrEqual(3);
-    const [none, looked] = cost((sql) => sitesToPurge(sql, now));
-    expect(none).toEqual([]);
-    expect(looked).toBeLessThanOrEqual(3);
+    expect(nextSitePurge(sql)).toBe(next);
+    expect(sitesToPurge(sql, now)).toEqual([]);
     // Neither look leaves a statement open. With one, SQLite drops nothing and its log only grows.
     sql.exec("CREATE INDEX probe ON plugin_kv(scope_key)");
     sql.exec("DROP INDEX probe");

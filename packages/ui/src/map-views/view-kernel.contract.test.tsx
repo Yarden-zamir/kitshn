@@ -19,7 +19,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PageQuestions } from "../ask/PageQuestions.tsx";
 import { identityEnabled } from "../lib/identity-enabled.ts";
 import { CLEAN } from "../rooms/lenses.ts";
-import { httpRoomsSource, type RoomsSource } from "../rooms/source.ts";
+import { gateOptionsOf, kernelGate } from "../rooms/impact.ts";
+import { httpRoomsSource, type RoomsSnapshot, type RoomsSource } from "../rooms/source.ts";
 import { createSiteMetaStore, httpFetchMeta } from "../rooms/site-meta.ts";
 import { useRooms } from "../rooms/store.ts";
 import { ViewFrame } from "./frame.tsx";
@@ -30,6 +31,11 @@ export interface RealKernel {
   readonly owner: (path: string, init: RequestInit) => Promise<Response>;
   /** The share of this view asks the person at the page. */
   readonly asksFirst: (view: MemberId) => void;
+  /** The browser of Kim, who holds nothing but this share, and control where it does not say. */
+  readonly kimHolds: (
+    targetId: RoomId,
+    share: { readonly level?: "use"; readonly requirements?: readonly object[] },
+  ) => Promise<RealKernel["owner"]>;
 }
 const REAL_KERNEL = "./real-kernel.ts";
 const { realKernel } = (await import(REAL_KERNEL)) as { readonly realKernel: () => Promise<RealKernel> };
@@ -70,6 +76,10 @@ const ROWS: { readonly [Ask in keyof typeof VIEW_REQUESTS]: Row<Ask> } = {
     { ask: "place-tiles", tiles: { rooms: { garden: { x: 1, y: 2, cols: 4 } } } },
     ["PUT /api/layout"],
   ],
+  "show-previews": [
+    { ask: "show-previews", previews: [{ cardId: APP, at: { x: 0, y: 0, width: 160, height: 90 } }] },
+    PAGE,
+  ],
   "read-pages": [{ ask: "read-pages", cardIds: [APP] }, ["GET /api/cards/app/meta"]],
   "run-action": [{ ask: "run-action", cardId: BELL }, PAGE],
   "move-cards": [{ ask: "move-cards", cardIds: [SITE], roomId: SHED }, ["POST /op/card.move"]],
@@ -95,11 +105,10 @@ interface Sent {
   readonly to: string;
   readonly status: number;
   readonly view: string | null;
-  readonly inPlace: boolean;
   readonly said: string;
 }
 /** The page of the owner in front of this kitshn: each call goes to the Worker with the cookie and login of a browser. */
-async function pageOf({ owner }: RealKernel, id: string) {
+async function pageOf({ owner }: Pick<RealKernel, "owner">, id: string) {
   const sent: Sent[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation((async (
     input: string | URL | Request,
@@ -114,7 +123,6 @@ async function pageOf({ owner }: RealKernel, id: string) {
       to: `${init.method ?? "GET"} ${url.pathname}`,
       status: answer.status,
       view: headers.get(VIEW_HEADER),
-      inPlace: headers.has("Kitshn-Identity"),
       said: (await answer.clone().text()).slice(0, 300),
     });
     return answer;
@@ -125,7 +133,7 @@ async function pageOf({ owner }: RealKernel, id: string) {
     // The page keeps the title of an address for as long as it is open.
     siteMeta: createSiteMetaStore(httpFetchMeta),
   };
-  const seen: { state?: ViewState; ask?: ViewProps["ask"]; notice?: unknown } = {};
+  const seen: { snapshot?: RoomsSnapshot; state?: ViewState; ask?: ViewProps["ask"]; notice?: unknown } = {};
   const View = ({ state, ask }: ViewProps) => {
     seen.state = state;
     seen.ask = ask;
@@ -136,6 +144,7 @@ async function pageOf({ owner }: RealKernel, id: string) {
     const { snapshot } = store;
     seen.notice = store.notice;
     if (!snapshot) return null;
+    seen.snapshot = snapshot;
     return (
       <ViewFrame
         member={viewMemberId(id)}
@@ -156,8 +165,6 @@ async function pageOf({ owner }: RealKernel, id: string) {
         onOpenHistory={() => {}}
         onInspectMember={() => {}}
         onNewCard={() => {}}
-        removedApps={new Set()}
-        onAppRemoved={() => {}}
         apps={{} as never}
         onDrop={() => {}}
         layout={snapshot.layout}
@@ -204,6 +211,69 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   document.head.innerHTML = "";
+});
+
+/** Each kind of condition that a share can have. The rule of the page checks none of them, and only kitshn can. */
+const approval = (memberId: string) => ({ kind: "approval", memberId, self: true });
+const proof = (methods: readonly string[], maxAgeMs: number | null) => ({
+  kind: "verification",
+  methods,
+  maxAgeMs,
+});
+const CONDITIONS = {
+  none: [],
+  "one approver": [approval("jo")],
+  "two approvers": [approval("owner"), approval("jo")],
+  "a passkey": [proof(["access-passkey"], null)],
+  "a passkey of five minutes": [proof(["access-passkey", "trusted-device"], 300_000)],
+  "a trusted device": [proof(["trusted-device"], null)],
+  "an approver and a passkey": [approval("owner"), proof(["access-passkey"], 300_000)],
+};
+/** What the page would keep off for this person, by its own rule. */
+async function off(kernel: RealKernel, on: RoomId, share: Parameters<RealKernel["kimHolds"]>[1]) {
+  const { seen } = await pageOf({ owner: await kernel.kimHolds(on, share) }, "map");
+  const snapshot = seen.snapshot!;
+  const input = { cardId: NOTE };
+  const wire = {
+    wireId: null,
+    targetKind: "card",
+    targetId: NOTE,
+    who: "jo" as MemberId,
+    level: "view",
+  } as const;
+  const calls = {
+    rename: { op: "card.set_data", input },
+    move: { op: "card.move", input: { ...input, toRoomId: GARDEN } },
+    delete: { op: "card.delete", input },
+    share: {
+      op: "wire.set",
+      input: { ...wire, ops: null, needsPasskey: false, asks: null, endsAt: null },
+    },
+    "new Room": { op: "room.create", input: { name: "New", parentRoomId: null } },
+  } as const;
+  const graph = buildGraph(snapshot.graph);
+  return Object.entries(calls)
+    .filter(([, call]) => {
+      const options = gateOptionsOf(snapshot);
+      return kernelGate(graph, snapshot.viewer, call as never, Date.now(), options).kind === "deny";
+    })
+    .map(([name]) => name);
+}
+describe("the page of somebody whose only share", () => {
+  for (const [what, requirements] of Object.entries(CONDITIONS)) {
+    it(`gives control of a Room with ${what}: it leaves the answer to kitshn`, async () =>
+      expect(await off(await realKernel(), GARDEN, { requirements })).toEqual(["new Room"]));
+    it(`gives control of the whole map with ${what}: nothing is off`, async () =>
+      expect(await off(await realKernel(), "kitshn" as RoomId, { requirements })).toEqual([]));
+  }
+  it("gives use of a Room: all of it is off", async () =>
+    expect(await off(await realKernel(), GARDEN, { level: "use" })).toEqual([
+      "rename",
+      "move",
+      "delete",
+      "share",
+      "new Room",
+    ]));
 });
 
 it("has a row for each request of the contract", () => {
@@ -276,8 +346,6 @@ describe.each(["map", "list"])("the view %s, with combined approvals on", (id) =
         ).toContain(call);
       expect(new Set(ofView.map(({ view }) => view)).size, why).toBeLessThan(2);
       if (ofView.length > 0) expect(ofView[0]!.view).toBe(viewMemberId(id));
-      // These verify in place, so they go another way than the rest.
-      if (ask.startsWith("rename-")) expect(ofView[0]!.inPlace, why).toBe(true);
       if (calls.some((call) => call.includes("/op/")))
         await waitFor(() => expect(heard.answer, why).toBe("done"));
     });

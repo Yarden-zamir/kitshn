@@ -111,6 +111,8 @@ describe("httpRoomsSource.logs", () => {
       ["stderr", "web-1  | WARN slow"],
       ["stdout", "web-1  | hello"],
       ["stdout", "web-1  | ready"],
+      // A blank line of the program is a line too.
+      ["stdout", ""],
     ]);
     expect(end).toEqual({ kind: "exit", code: 0, signal: null, error: null });
   });

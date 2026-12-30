@@ -14,6 +14,7 @@ import {
   evaluateProxyTokenRule,
   evaluateRule,
   evaluateWireSet,
+  keepRequirements,
   kernelRequirements,
   movedBy,
   type AnswerRequest,
@@ -21,6 +22,7 @@ import {
   type Requirement,
   type WireGrant,
 } from "./rule.ts";
+import type { WireRequirement } from "./wire-requirements.ts";
 import { C, M, R, W, card, leaf, onCard, onRoom, set, wire, world, type WireOptions } from "./testkit.ts";
 
 const need = (
@@ -171,6 +173,51 @@ describe("evaluateRule", () => {
   it("throws on a set caller and on a call with no requirement", () => {
     expect(() => verdict([], "team", [need(onCard("doc"), "view")])).toThrow();
     expect(() => verdict([], "alice", [])).toThrow();
+  });
+});
+
+describe("a share with conditions that this answer cannot say", () => {
+  const app = [need(onCard("app"), "control")];
+  const person = (memberId: string) => ({ kind: "approval", memberId: M(memberId), self: true }) as const;
+  /** Bob holds these shares, each with these conditions. */
+  const answer = (shares: readonly (readonly WireRequirement[])[], passkey = false) => {
+    const wires = shares.map((_, i) => wire("w" + i, onRoom("work"), "bob", { level: "control" }));
+    const graph = buildGraph(world(wires));
+    keepRequirements(graph, new Map(shares.map((rows, i) => ["w" + i, rows])));
+    return evaluateRule(graph, { caller: M("bob"), passkey, requirements: app }, 0);
+  };
+  const two = [person("alice"), person("ci")];
+  const verification = (maxAgeMs: number, ...methods: string[]) =>
+    [{ kind: "verification", methods, maxAgeMs }] as const;
+  const signed = [
+    { kind: "signed-check", predicate: "tested", subject: "revision", issuers: ["ci"], parameters: {} },
+  ] as const;
+
+  it("asks nobody where two have to approve, because whoever reads the answer asks one of them", () => {
+    expect(answer([two])).toMatchObject({ verdict: "refuse", reason: "missing", passkeyHelps: false });
+  });
+  it("judges each share alone, in either order", () => {
+    for (const shares of [
+      [two, [person("alice")]],
+      [[person("alice")], two],
+    ])
+      expect(answer(shares)).toMatchObject({ verdict: "ask", pending: [{ approvers: ["alice"] }] });
+    expect(answer([two, []])).toEqual({ verdict: "run" });
+  });
+  it("runs on no passkey that this login cannot prove, and on no check that nobody looks at", () => {
+    for (const rows of [
+      verification(300_000, "access-passkey"),
+      verification(600_000, "trusted-device"),
+      signed,
+      [...signed, person("alice")],
+    ])
+      expect(answer([rows], true), JSON.stringify(rows)).toMatchObject({
+        verdict: "refuse",
+        passkeyHelps: false,
+      });
+    const hour = verification(3_600_000, "access-passkey");
+    expect(answer([hour])).toMatchObject({ verdict: "refuse", passkeyHelps: true });
+    expect(answer([hour], true)).toEqual({ verdict: "run" });
   });
 });
 
@@ -561,7 +608,7 @@ describe("kernelRequirements", () => {
       targets(
         kernelRequirements(graph, {
           op: "member.set",
-          input: { memberId: null, name: "s", kind: "set", memberIds: [] },
+          input: { memberId: null, name: "s", kind: "set", add: [] },
         }),
       ),
     ).toEqual(["room:kitshn:control:member.set"]);

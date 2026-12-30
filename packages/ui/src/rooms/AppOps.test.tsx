@@ -150,7 +150,6 @@ function renderOps(props: Partial<CardOpsProps> = {}) {
     now: Date.UTC(2026, 11, 1, 12),
     gateOptions: { complete: true, pauseMode: "off" },
     refreshKey: "",
-    onRemoved: vi.fn(),
     ...props,
   };
   const view = render(<CardOps {...all} />);
@@ -511,7 +510,7 @@ describe("CardOps", () => {
   });
 
   it("removes a Compose app with its volumes only after the confirm", async () => {
-    const { source, onRemoved } = renderOps();
+    const { source } = renderOps();
     await userEvent.click(screen.getByRole("button", { name: "Remove app…" }));
     const confirm = await screen.findByRole("dialog", { name: "Remove riffle?" });
     expect(source.remove).not.toHaveBeenCalled();
@@ -519,7 +518,6 @@ describe("CardOps", () => {
     await userEvent.click(within(confirm).getByRole("button", { name: "Remove app and data" }));
     expect(source.remove).toHaveBeenCalledWith("riffle", true);
     expect((await screen.findByText(/Removed the app/)).textContent).not.toMatch(/data stay/);
-    expect(onRemoved).toHaveBeenCalledWith("riffle");
   });
 
   it("removes a service from its card, and a Site only with the tick for its data", async () => {
@@ -556,14 +554,13 @@ describe("CardOps", () => {
   it("tears down a Worker, and links the Ask when the teardown waits on one", async () => {
     const source = fakeSource();
     source.teardown.mockResolvedValueOnce({ ok: false, askId: "ask-3" as AskId });
-    const { onRemoved } = renderOps({ card: card("docs", { workload: { driver: "cf-worker" } }), source });
+    renderOps({ card: card("docs", { workload: { driver: "cf-worker" } }), source });
     await userEvent.click(screen.getByRole("button", { name: "Tear down Worker…" }));
     const confirm = await screen.findByRole("dialog", { name: "Tear down docs?" });
     await userEvent.click(within(confirm).getByRole("button", { name: "Tear down" }));
     expect(source.teardown).toHaveBeenCalledWith("docs");
     const link = await screen.findByRole("link", { name: "Open the request ↗" });
     expect(link.getAttribute("href")).toBe("/ask/ask-3");
-    expect(onRemoved).not.toHaveBeenCalled();
   });
 
   it("shows the refusal text of a Remove", async () => {
@@ -680,6 +677,23 @@ describe("scheduled Actions", () => {
     await userEvent.click(within(nightly).getByRole("button", { name: "Ask again" }));
     // kitshn takes what it stored. The map can hide the name of a key in it.
     expect(sentTo(sent, "/op/actions.configure")).toEqual({ cardId: "nas", again: "nightly" });
+  });
+
+  it("says that it rests on a passkey, where nobody else was asked", async () => {
+    const approval = { request: "req-1", at: Date.UTC(2026, 10, 25, 12), by: [], people: 0, ended: null };
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
+    const nightly = await screen.findByRole("listitem", { name: "Back up" });
+    expect(await within(nightly).findByText(/^Runs by itself, with the passkey given on .*25/)).toBeTruthy();
+    expect(within(nightly).getByRole("button", { name: "End" })).toBeTruthy();
+  });
+
+  it("offers one button for an Action that stopped without a request", async () => {
+    const approval = { request: "", at: 0, by: [], people: 0, ended: { at: 0, why: "share", by: null } };
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules: async () => [row({ approval })] });
+    const nightly = await screen.findByRole("listitem", { name: "Back up" });
+    expect(await within(nightly).findByText(/^It does not run by itself.*only with a passkey/)).toBeTruthy();
+    expect(within(nightly).queryByText(/1970|^Next run/)).toBeNull();
+    expect(within(nightly).getByRole("button", { name: "Ask again" })).toBeTruthy();
   });
 
   it("says after a return from a copy that the approvals are not in it", async () => {
@@ -912,7 +926,7 @@ describe("card.delete of an app card", () => {
     [
       "waits for an approval",
       { ok: false, askId: "ask-7", identityRequest: true },
-      /waits for an approval.*Delete the card once the app is gone/,
+      /asked for an approval.*Delete the card once the app is gone/,
     ],
     ["gets no answer", new Error("fetch failed"), /the app can be gone or not.*fetch failed/],
   ])("keeps the card when the removal %s", async (_name, answer, says) => {
@@ -1095,7 +1109,7 @@ describe("card.delete of an app card", () => {
     );
   });
 
-  it("deletes at once after this tab removed the app", async () => {
+  it("asks before it deletes the card, also after this tab removed the app, because it can run again", async () => {
     const { call, remove } = renderApp();
     await screen.findByRole("region", { name: "Room Home lab" });
     fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
@@ -1111,7 +1125,7 @@ describe("card.delete of an app card", () => {
 
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
-    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "riffle" }, BY_MAP);
-    expect(screen.queryByRole("dialog", { name: "Delete riffle?" })).toBeNull();
+    expect(await screen.findByRole("dialog", { name: "Delete riffle?" })).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything(), expect.anything());
   });
 });

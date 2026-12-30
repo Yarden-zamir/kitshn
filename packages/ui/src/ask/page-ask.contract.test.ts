@@ -159,7 +159,7 @@ it("says that a group opens its Wires to the internet when Everyone joins it", a
     ops: ["member.set"],
     asks: "ana",
   });
-  show(await ask("member.set", { memberId: "crew", kind: "set", name: "crew", memberIds: ["everyone"] }));
+  show(await ask("member.set", { memberId: "crew", kind: "set", name: "crew", add: ["everyone"] }));
   expect(open()).toMatch(/gets: Team \(view\)/);
   expect(pill("Access forever")).toBe(true);
 });

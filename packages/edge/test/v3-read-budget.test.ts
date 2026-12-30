@@ -18,7 +18,6 @@ import {
 } from "@kitshn/core";
 import { USAGE_QUOTAS, type UsageTotals } from "@kitshn/core/usage";
 import { MACHINE_OFFLINE_GRACE_MS, noteMachineOffline } from "../src/v3/kernel/parity.ts";
-import { DROP_UPLOAD_STALE_MS } from "../src/v3/kernel/drops.ts";
 import { IDLE_USAGE_MS, USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { trackSql } from "../src/v3/db/cost.ts";
@@ -44,7 +43,8 @@ import { publishSeed } from "./kernel.ts";
 import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
 import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
 
-const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 const machines = 5;
 /** `connect.ts` of the daemon, which does not load here. */
 const ASK_BEFORE_MS = KEEPALIVE_MS + 20_000;
@@ -1167,20 +1167,15 @@ class AlarmInstallation extends Installation {
   protected override dropBucket() {
     return { delete: async () => {} };
   }
-  reserve(now: number) {
-    this.dropQueue(this.ctx.storage.sql).reserve(
-      {
-        id: "drop",
-        placeId: "m0" as CardId,
-        filename: "file",
-        size: 1,
-        sha256: "a".repeat(64),
-        sender: "owner",
-        createdAt: now,
-        expiresAt: now + DAY,
-      },
+  /** A file that waits for a machine, and the plan that a new due time gets. */
+  waitsForMachine(now: number) {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO offline_drops (id, place_id, filename, size, sha256, sender, state, created_at, expires_at)
+       VALUES ('drop', 'm0', 'file', 1, '', 'owner', 'ready', ?, ?)`,
       now,
+      now + HOUR,
     );
+    (this as unknown as { planInBackground(due: null): void }).planInBackground(null);
   }
 }
 
@@ -1344,8 +1339,8 @@ it("keeps an interrupted sweep due when another request arms a later alarm", () 
     let before: number | null = null;
     let after: number | null = null;
     vi.spyOn(app, "pushOfflineMachines").mockImplementationOnce(async () => {
-      // While the alarm is awaiting I/O another request takes a drop slot.
-      app.reserve(Date.now());
+      // While the alarm is awaiting I/O another request makes something due.
+      app.waitsForMachine(Date.now());
       await drain();
       before = armed();
       // The sweep then commits an earlier deadline and stops before the final scheduling pass.
@@ -1355,16 +1350,8 @@ it("keeps an interrupted sweep due when another request arms a later alarm", () 
     });
     advance(0);
     await app.alarm();
-    expect(before).toBe(Date.now() + DROP_UPLOAD_STALE_MS);
+    expect(before).toBe(Date.now() + HOUR);
     expect(after).toBeLessThanOrEqual(Date.now() + MACHINE_OFFLINE_GRACE_MS);
-  }));
-
-it("arms stale upload cleanup as soon as a drop reserves a slot", () =>
-  alarmTest(async ({ wake, armed, drain }) => {
-    const app = await wake();
-    app.reserve(Date.now());
-    await drain();
-    expect(armed()).toBe(Date.now() + DROP_UPLOAD_STALE_MS);
   }));
 
 it("schedules the active tick during the first mutation of a cold object", () =>
@@ -1455,7 +1442,7 @@ const failing: Record<
   "that is always due now": [
     "sweepDrops",
     (app, sql) => {
-      app.reserve(Date.now());
+      app.waitsForMachine(Date.now());
       sql.exec("UPDATE offline_drops SET place_id='app'");
     },
   ],
@@ -2062,7 +2049,7 @@ it("rolls back failed retention and backs off across unrelated alarms", () =>
     sql.exec(
       "INSERT INTO jobs(id,kind,caller,state,created_at) VALUES('finished','session','owner','succeeded',0)",
     );
-    store.addChange(sql, { at: 0, member: "owner", summary: "audit", patch: [], undoes: null });
+    store.addChange(sql, { at: 0, member: "owner", summary: "card.move", patch: [], undoes: null });
     store.putMeta(sql, "history_retention_due", "0");
     sql.exec(
       "CREATE TRIGGER fail_retention BEFORE DELETE ON changes BEGIN SELECT RAISE(ABORT,'retry later'); END",
@@ -2102,7 +2089,13 @@ it("runs due retention in the alarm, preserves a live Pass and skips a second sw
       "INSERT INTO passes VALUES('p','held','host','owner','op','key','{}','hash','{}',?,NULL)",
       Date.now() + DAY,
     );
-    const id = store.addChange(sql, { at: 0, member: "owner", summary: "audit", patch: [], undoes: null });
+    const id = store.addChange(sql, {
+      at: 0,
+      member: "owner",
+      summary: "card.move",
+      patch: [],
+      undoes: null,
+    });
     expect(projectionImpact(sql, String(id))).toEqual({
       sites: new Set(),
       previouslyLive: new Set(),
@@ -2291,7 +2284,7 @@ it("reads nothing more for guests in a change that ends no share, and two rows b
       storage.transactionSync(() => {
         const writer = new Writer(meter.sql);
         edit(writer);
-        commit(meter.sql, writer, "owner" as MemberId, "test", Date.now(), null);
+        commit(meter.sql, writer, "owner" as MemberId, "card.move", Date.now(), null);
       });
       return meter.cost().rowsRead;
     };

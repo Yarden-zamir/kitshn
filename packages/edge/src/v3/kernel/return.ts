@@ -278,7 +278,7 @@ export class Returns {
       store.addChange(sql, {
         at: now,
         member: named[0]!.id,
-        summary: `Came back from the copy of ${utcTime(Date.parse(copy.at))}`,
+        summary: { says: `Came back from the copy of ${utcTime(Date.parse(copy.at))}` },
         patch: [],
         undoes: null,
         undoBlocked: "To go back, bring back another copy.",

@@ -247,8 +247,8 @@ describe("universal secrets and values", () => {
     ).rejects.toMatchObject({ code: "refused" });
   });
 
-  it("inject gives every key with the keychain cache time of the card, or refuses the whole preview call when one key is blocked", async () => {
-    const { set, call } = setup({ keys: { PROD: { allowInPreviews: false } }, offlineCacheTtl: "2h" });
+  it("inject gives every key, or refuses the whole preview call when one key is blocked", async () => {
+    const { set, call } = setup({ keys: { PROD: { allowInPreviews: false } } });
     await set("A", "1");
     await set("PROD", "2");
     await set("PLAIN", "3", false);
@@ -256,13 +256,7 @@ describe("universal secrets and values", () => {
       values: { A: "1", PROD: "2", PLAIN: "3" },
       // Only the encrypted keys: a plain value is never masked in output (K-1834).
       secretKeys: ["A", "PROD"],
-      offlineCacheTtlMs: 2 * 60 * 60_000,
     });
-    // A read that needed a passkey or an approved Ask is never cached for keyless offline reads.
-    for (const options of [{ memberId: "step", passkey: true }, { memberId: "asker" }])
-      expect(await call("secrets.inject", { cardId: "app", keys: null }, options)).toMatchObject({
-        offlineCacheTtlMs: null,
-      });
     await expect(
       call("secrets.inject", { cardId: "app", keys: null }, { preview: true }),
     ).rejects.toMatchObject({
@@ -307,22 +301,5 @@ describe("universal secrets and values", () => {
     await call("values.delete", { cardId: "app", key: "A", preview: false });
     expect([...rows.keys()]).toEqual([]);
     await expect(set("preview:A", "x")).rejects.toMatchObject({ code: "invalid" });
-  });
-});
-
-it("caps each cached key at the last independent no-Ask grant and its own expiry", async () => {
-  const { set, call } = setup({ offlineCacheTtl: "2h", keys: { B: { expiresAt: 40 } } }, [
-    { ...wire("timed", "viewer", ["secrets.read.*"]), endsAt: 10 },
-    { ...wire("longer", "viewer", ["secrets.read.B"]), endsAt: 50 },
-    { ...wire("ask", "viewer", null), asks: "owner" as MemberId },
-    { ...wire("step", "viewer", null), needsPasskey: true },
-  ]);
-  await set("A", "1");
-  await set("B", "2");
-  expect(
-    await call("secrets.inject", { cardId: "app", keys: ["A", "B"] }, { memberId: "viewer" }),
-  ).toMatchObject({
-    offlineCacheTtlMs: 9,
-    offlineCacheUntil: { A: 10, B: 40 },
   });
 });

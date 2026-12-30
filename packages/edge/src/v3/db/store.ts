@@ -1,5 +1,7 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import {
   CARD_TAGS,
+  FIRST_TILES,
   INITIAL_VERIFICATION_AGE_MS,
   ordinaryConditions,
   firstAsked,
@@ -552,7 +554,17 @@ export const linksTo = (
     .toArray()
     .map((row) => ({ fromCardId: row.from_card_id, relation: oneOf(LINK_RELATIONS, row.relation) }));
 
+const APPS_DELETED = "apps_deleted";
+/** How many apps were deleted here. Each ID that kitshn makes from the name of an app counts on it (kernel/placement.ts). */
+export const appsDeleted = (sql: SqlStorage): string => getMeta(sql, APPS_DELETED) ?? "1";
+
+export const hasScreen = (sql: SqlStorage): boolean =>
+  sql.exec("SELECT 1 FROM card_capabilities WHERE capability = 'screen' LIMIT 1").toArray().length > 0;
+
 export const deleteCard = (sql: SqlStorage, id: string): void => {
+  // The preview of a pull request has the ID of its app and its number, and comes back as the same one.
+  if (id.startsWith("app-") && !/-pr-\d+$/.test(id))
+    putMeta(sql, APPS_DELETED, String(Number(appsDeleted(sql)) + 1));
   sql.exec("DELETE FROM cards WHERE id = ?", id);
   forgetWaiting(sql);
   // A machine takes its last report with it, and a card with values their revision.
@@ -1119,10 +1131,13 @@ export const getLayout = (sql: SqlStorage, scope: string): Json | null =>
       null,
   );
 
-/** Takes away the tiles of Screens that are gone. They stay until another one comes, so an Undo brings them back. */
-export const dropLayouts = (sql: SqlStorage, keep: readonly string[]): void => {
-  sql.exec("DELETE FROM ui_layout WHERE scope NOT IN (SELECT value FROM json_each(?))", JSON.stringify(keep));
-};
+/** The tiles of a deleted Screen stay as long as History can bring it back. Those of the first one always stay. */
+const forgetLayouts = (sql: SqlStorage) =>
+  sql.exec(
+    `DELETE FROM ui_layout WHERE scope <> ? AND scope NOT IN (SELECT id FROM cards)
+      AND NOT EXISTS (SELECT 1 FROM changes WHERE instr(patch, scope) > 0)`,
+    FIRST_TILES,
+  );
 
 export const putLayout = (sql: SqlStorage, scope: string, body: Json): void => {
   sql.exec(
@@ -1155,14 +1170,17 @@ const change = (row: ChangeRow): Change => ({ ...row, patch: parse(row.patch) })
 /** Returns the id of the new change. */
 export const addChange = (
   sql: SqlStorage,
-  value: Omit<Change, "id"> & { undoBlocked?: string | null },
+  value: Omit<Change, "id" | "summary"> & {
+    readonly summary: ChangeSummary;
+    readonly undoBlocked?: string | null;
+  },
 ): number => {
   const row = sql
     .exec<{ id: number }>(
       "INSERT INTO changes (at, member, summary, patch, undoes,undo_blocked) VALUES (?, ?, ?, ?, ?,?) RETURNING id",
       value.at,
       value.member,
-      value.summary,
+      typeof value.summary === "string" ? value.summary : value.summary.says,
       JSON.stringify(value.patch),
       value.undoes,
       value.undoBlocked ?? null,
@@ -1229,6 +1247,7 @@ export function pruneHistory(
   const kept = historyKept(sql);
   const jobs = pruneJobs(sql, now, kept);
   const changes = pruneChanges(sql, now, kept);
+  if (changes > 0) forgetLayouts(sql);
   const requests = identityEnabled(sql) ? prunePastRequests(sql, now, kept) : 0;
   if (more || jobs === BATCH || changes === BATCH || requests === BATCH) deferRetention(sql, now);
   else putMeta(sql, RETENTION, String(now + DAY));

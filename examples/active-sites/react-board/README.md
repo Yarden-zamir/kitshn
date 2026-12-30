@@ -20,7 +20,7 @@ In another terminal in this example folder, run `pnpm preview`. Open [the local 
 
 Stop the preview and run `KITSHN_TRY_AS=view pnpm preview` to see a read-only board. Each restart creates a fresh local database. Stop both processes when you finish.
 
-For a separate project, replace the local `file:` dependency in [package.json](package.json) with the [package of the latest release](https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz). Include the generated declarations in your TypeScript project. The [recipe](kitshn.recipe.ts) defines the row shape. The [client](client.ts) reads its type from the generated declarations.
+For a separate project, replace the local `file:` dependency in [package.json](package.json) with the [package of the supported version](https://github.com/Yarden-zamir/kitshn/releases/latest/download/kitshn.tgz). If your kitshn runs a newer build, take the package of that [release](https://github.com/Yarden-zamir/kitshn/releases). Include the generated declarations in your TypeScript project. The [recipe](kitshn.recipe.ts) defines the row shape. The [client](client.ts) reads its type from the generated declarations.
 
 ## Check the app
 

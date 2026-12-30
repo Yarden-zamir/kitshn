@@ -417,7 +417,6 @@ describe("names on a command line", () => {
     [["redeploy"], "deploy.redeploy"],
     [["jobs"], "jobs.list"],
     [["logs", "--plugin", "compose"], "compose.logs"],
-    [["clip", "--clear", "--card"], "clipboard.clear"],
     [["share", "localhost:3000", "--hostname", "h.example.com", "--card"], "localhost.share"],
   ])("%s takes the name of a card, and an id makes no other call", async ([command, ...flags], name) => {
     const line = (word: string) =>
@@ -2048,6 +2047,60 @@ describe("kitshn jobs and asks", () => {
     expect(waited).toBe(86_400_000);
     // Before, a day took about 8,640 reads.
     expect(sleeps.length).toBeLessThan(1_500);
+  });
+
+  it("lets kitshn hold its reads where it can, and never sleeps then", async () => {
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const sleeps: number[] = [];
+    const sleep = async (ms: number) => {
+      sleeps.push(ms);
+      now += ms;
+    };
+    const inputs = () =>
+      server!.calls
+        .filter((call) => call.path === "/op/ask.read")
+        .map((call) => call.input as { waitMs?: number });
+    /** `after`: how long each held read takes, in order. Then somebody approves. */
+    const held = async (after: number[], holds = true) => {
+      sleeps.length = 0;
+      let first = true;
+      const read = () => {
+        if (!first) now += after.shift() ?? 0;
+        first = false;
+        const over = after.length === 0;
+        return run({
+          askId: "a1",
+          state: over ? "approved" : "pending",
+          next: "",
+          ...(holds && !over && { holds }),
+        });
+      };
+      return cli(["asks", "wait", "a1"], read, null, { sleep });
+    };
+    try {
+      expect(await held([60_000, 60_000, 100])).toBe(EXIT.ok);
+      expect([inputs().map(({ waitMs }) => waitMs), sleeps]).toEqual([
+        [undefined, 60_000, 60_000, 60_000],
+        [],
+      ]);
+      // One that comes back early, such as after the first of two answers, is held again after a short pause. It gets
+      // longer, so a kitshn that cannot hold a read is never asked again and again.
+      expect(await held([5, 5, 5, 5])).toBe(EXIT.ok);
+      expect([inputs().map(({ waitMs }) => waitMs), sleeps]).toEqual([
+        [undefined, 60_000, 60_000, 60_000, 60_000],
+        [2000, 4000, 6000],
+      ]);
+      // An older kitshn does not say that it can.
+      expect(await held([0, 0, 0], false)).toBe(EXIT.ok);
+      expect([inputs().map(({ waitMs }) => waitMs), sleeps]).toEqual([
+        [undefined, undefined, undefined, undefined],
+        [2000, 4000, 8000],
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   const answered = (state: string) => run({ askId: "a1", state, next: "" });
