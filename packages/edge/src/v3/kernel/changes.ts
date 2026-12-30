@@ -12,7 +12,9 @@ import {
   getLeaf,
   isJsonObject,
   isGoneOp,
+  isLaterCapability,
   isStandardVerifier,
+  normalizeWireRequirements,
   principalOf,
   type JsonValue,
 } from "@kitshn/core";
@@ -578,7 +580,7 @@ export function approvedWires(sql: SqlStorage, graph: Graph) {
     ...[...graph.wires.values()].flatMap((wire) =>
       wire.asks === null || ids.has(wire.id)
         ? []
-        : [{ ...wire, approvals: [{ memberId: wire.asks, self: wire.self !== false }] }],
+        : [{ ...wire, approvals: normalizeWireRequirements(wire).filter((row) => row.kind === "approval") }],
     ),
     ...extended,
   ];
@@ -672,6 +674,8 @@ function capabilityUndoProblem(
   const current = store.getCapability(sql, entry.cardId, key);
   const same = JSON.stringify(current?.config ?? null) === JSON.stringify(entry.before?.config ?? null);
   if (same && (current?.grantedBy ?? null) === (entry.before?.grantedBy ?? null)) return null;
+  if (isLaterCapability(key) && entry.before !== null)
+    return `it restores the ${key} capability, which this version of kitshn only reads`;
   const rules = rulesFor(key);
   if (rules.undoable) return null;
   const ops = rules.ops.join(", ") || "kitshn itself";

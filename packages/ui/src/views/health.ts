@@ -29,6 +29,7 @@ import {
   parseIssueMuteKey,
   roomTarget,
   secretReadOp,
+  sshAgainSteps,
   storageText,
   unknownEffect,
   workloadDriver,
@@ -330,6 +331,40 @@ function offlineMachines(input: HealthInput): ReadonlyMap<CardId, Card> {
       return offline && !restarts ? [[card.id, card] as const] : [];
     }),
   );
+}
+
+/** All of them in one place, so that somebody can go through them at once. */
+function sshIssues({ graph, liveMachines }: HealthInput): Issue[] {
+  const waiting = Object.entries(liveMachines ?? {}).flatMap(([placeId, { sshAgain }]) => {
+    const machine = graph.cards.get(placeId as CardId);
+    return machine && sshAgain ? [{ machine, ...sshAgainSteps(machine.id, sshAgain) }] : [];
+  });
+  const [first] = waiting;
+  if (!first) return [];
+  const one = waiting.length === 1;
+  return [
+    issue({
+      id: "ssh-again",
+      kind: "machine_ssh",
+      when: "now",
+      icon: "machine",
+      name: names(waiting.map(({ machine }) => machine)),
+      text: `SSH waits for one command${one ? "" : " on each of them"}.`,
+      detail:
+        "Each machine trusts an SSH key of its own. Run its first command on any computer with kitshn. If that asks for a password, run the second one in a terminal of the machine, as root or as a user with sudo. This entry goes within a minute after it.",
+      facts: waiting.flatMap(({ machine, anywhere, there }): Fact[] => {
+        const { title: name } = cardFace(machine);
+        return anywhere === null
+          ? [[`${name}, in an administrator PowerShell there`, there]]
+          : [
+              [name, anywhere],
+              [`${name}, in a terminal there`, there],
+            ];
+      }),
+      cardId: one ? first.machine.id : null,
+      fix: { kind: "card", cardId: first.machine.id, ...(one ? {} : { label: "Show the first" }) },
+    }),
+  ];
 }
 
 function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
@@ -1336,6 +1371,7 @@ export function healthIssues(input: HealthInput): Issue[] {
   const all = [
     // First, because it explains much of what follows.
     ...returnIssues(input),
+    ...sshIssues(input),
     ...machineIssues(input, offline),
     ...waitIssues(input),
     ...apps.filter(current),

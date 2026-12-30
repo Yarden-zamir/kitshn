@@ -79,10 +79,12 @@ export const MachineInfo = Schema.Struct({
           why: Schema.Literals(UPDATE_WAITS),
           since: Schema.NullOr(Schema.Number),
           count: Schema.Int,
+          takesRuns: Schema.optionalKey(Schema.Boolean),
           open: Schema.Array(
             Schema.Struct({
               jobId: Schema.String,
               what: Schema.NullOr(Schema.Literals(OPEN_WORK)),
+              run: Schema.optionalKey(Schema.Literal(true)),
               who: Schema.NullOr(Schema.String),
             }),
           ),
@@ -239,6 +241,7 @@ export const PolicyFields = {
           memberId: Schema.String,
           self: Schema.Boolean,
         }),
+        Schema.Struct({ kind: Schema.Literal("page") }),
         Schema.Struct({
           kind: Schema.Literal("verification"),
           methods: Schema.Array(Schema.String),

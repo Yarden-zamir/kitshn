@@ -34,7 +34,7 @@ import {
   stoppedActions,
   type Actions,
 } from "./schedules.ts";
-import { SERVICE_WORKS, type StartRow } from "./starts.ts";
+import { SERVICE_WORKS, startOnce, type StartRow } from "./starts.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import {
@@ -103,6 +103,9 @@ import {
   type PlaceLive,
   type PlaceMeshMode,
   type UidCheckMode,
+  type SshAgain,
+  sshAgainOf,
+  sshFirstOf,
   UNSTATED,
   afterOf,
   isRecord,
@@ -201,7 +204,7 @@ import {
 } from "./stats.ts";
 import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
 import type { MachineLive, MachineSays } from "./machine-copies.ts";
-import type { MachineUpdate } from "./waits.ts";
+import { endsByItself, type MachineUpdate } from "./waits.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import { COMPOSE_BUNDLE_OP } from "./starts.ts";
 import {
@@ -568,12 +571,23 @@ const SESSION_HOST_REPORT_MS = 10_000;
 
 export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: null, plugins: [] };
 
+const sshAgainView = (again: Attachment["sshAgain"]) =>
+  typeof again === "object" && again !== null ? { sshAgain: again } : {};
+
 /** What a daemon socket keeps across hibernation. */
 interface Attachment {
   readonly generation?: string;
   readonly tunnel?: TunnelReport;
   /** The update that the daemon said to wait with. null: it waits with none. Missing: it is too old to say. */
-  readonly update?: (Pick<MachineUpdate, "count" | "open"> & { readonly since: number }) | null;
+  readonly update?:
+    | (Pick<MachineUpdate, "count" | "open"> & {
+        readonly since: number;
+        /** `endsByItself`, when the daemon said it. */
+        readonly ends?: boolean;
+      })
+    | null;
+  /** The daemon has an update, and did not say yet what is open there. Its next report ends this. */
+  readonly updateTold?: true;
   readonly lastSeen?: number;
   /** The silence that kitshn noted (`lookForSilent`): when the machine last spoke before it. */
   readonly silent?: number;
@@ -597,7 +611,10 @@ interface Attachment {
   /** K-638: the OS user of the daemon, from its `status`. */
   readonly user?: string | null;
   readonly sshReady?: boolean | null;
-  readonly sshAgain?: boolean;
+  /** What its SSH server needs before kitshn can log in again. Before 28 Dec 2026 only whether it needs it. */
+  readonly sshAgain?: SshAgain | boolean | null;
+  /** What it needs before the first login. */
+  readonly sshFirst?: SshAgain | null;
   readonly mesh?: PlaceMeshMode;
   /** Where the machine takes direct Sessions. Only `invite` tells it, together with a Pass. */
   readonly local?: LocalDoorAt | null;
@@ -667,6 +684,13 @@ const largeSince = (
   ...(lostMs === undefined ? {} : { lostSince: now - lostMs }),
   ...(changedMs === undefined ? {} : { changedAt: now - changedMs }),
 });
+/**
+ * An update waits, and all that is open there ends by itself. With a terminal open, holding runs back would not bring it
+ * any closer.
+ */
+const updatesFirst = (attachment: Attachment | undefined): boolean =>
+  attachment?.updateTold === true || attachment?.update?.ends === true;
+
 const waitingSince = ({ waitedMs, count, open }: WaitingUpdate, now: number) => ({
   since: now - waitedMs,
   count,
@@ -862,8 +886,8 @@ export interface SessionHooks {
     message: Extract<DaemonV3Message, { type: "session-redeem" }>,
     protocol: string,
   ) => Promise<RedeemResult>;
-  /** The OpenSSH public key line of the SSH CA, made once; null when kitshn keeps no secret. */
-  readonly sshCaPublicKey: () => Promise<string | null>;
+  /** The OpenSSH public key line of the SSH CA of this machine; null when kitshn keeps no secret. */
+  readonly sshCaPublicKey: (placeId: CardId) => Promise<string | null>;
 }
 
 /** The short name of the bundle deploy of a machine driver, which only `deploy.start` or `release.bundle` opens. */
@@ -1148,6 +1172,8 @@ export class ConnectBridge {
       os: attachment.os ?? "unknown",
       plugins: attachment.plugins.map((plugin) => plugin.plugin),
       sshReady: attachment.sshReady ?? null,
+      ...sshAgainView(attachment.sshAgain),
+      ...(attachment.sshFirst ? { sshFirst: attachment.sshFirst } : {}),
       ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
       ...(attachment.mesh === undefined ? {} : { mesh: attachment.mesh }),
       ...(attachment.uidCheck === undefined ? {} : { uidCheck: attachment.uidCheck }),
@@ -1178,8 +1204,7 @@ export class ConnectBridge {
   /** What the machine last said, if it connected after `since`: whether SSH needs its command again. Else null. */
   heardSince(placeId: CardId, since: number): { readonly sshAgain: boolean } | null {
     const found = this.socketOf(placeId);
-    if (found !== null && found.attachment.version !== null)
-      return { sshAgain: found.attachment.sshAgain === true };
+    if (found !== null && found.attachment.version !== null) return { sshAgain: !!found.attachment.sshAgain };
     const last = this.lastReport(placeId);
     return last !== null && last.at >= since ? { sshAgain: last.sshAgain === true } : null;
   }
@@ -1195,7 +1220,12 @@ export class ConnectBridge {
     const attachment = this.socketOf(placeId)?.attachment;
     if (!attachment || !older(attachment)) return null;
     const { update, updateFailed, protocol = "" } = attachment;
-    if (update) return { why: update.count > 0 ? "open" : "starting", ...update };
+    if (update) {
+      const { ends, ...rest } = update;
+      return rest.count > 0
+        ? { why: "open", ...rest, ...(ends === undefined ? {} : { takesRuns: !ends }) }
+        : { why: "starting", ...rest };
+    }
     const failed = { why: "failed", since: null, count: 0, open: [] } as const;
     if (updateFailed === release) return failed;
     const sent = readUpdateAttempt(this.ctx.storage.sql, placeId);
@@ -1222,7 +1252,8 @@ export class ConnectBridge {
     if (attachment.update) {
       const open = attachment.update.open.filter(({ jobId }) => !jobIds.includes(jobId));
       const count = attachment.update.count - (attachment.update.open.length - open.length);
-      const next = { ...attachment, update: { ...attachment.update, count, open } };
+      const ends = endsByItself(this.ctx.storage.sql, placeId, { count, open });
+      const next = { ...attachment, update: { ...attachment.update, count, open, ends } };
       socket.serializeAttachment(next);
       this.publishConnection(next);
     }
@@ -1277,6 +1308,11 @@ export class ConnectBridge {
     if (os?.startsWith("win32"))
       return "A script needs Linux or macOS, and this machine runs Windows. Copy the file with kitshn cp, then run the program that starts it.";
     return speaksScripts(protocol) ? null : SCRIPT_UPDATE;
+  }
+
+  /** What the SSH server of the connected machine needs before kitshn can log in there again, or null. */
+  sshAgain(placeId: CardId): SshAgain | null {
+    return sshAgainView(this.socketOf(placeId)?.attachment.sshAgain).sshAgain ?? null;
   }
 
   /** K-638: the OS user that the connected daemon of the place runs as, or null. */
@@ -1466,10 +1502,12 @@ export class ConnectBridge {
     this.publishConnection(accepted);
     const handshake = { type: "accepted", fingerprint, protocol: V3_PROTOCOL } as const;
     if (accepted.phase !== "v3" || this.withheld(accepted)) return send(socket, handshake);
-    const sshCaPublicKey = await this.sessions.sshCaPublicKey().catch((caError: unknown) => {
-      console.error("v3 SSH CA not read; exec.ssh stays off for this connection", caError);
-      return null;
-    });
+    const sshCaPublicKey = await this.sessions
+      .sshCaPublicKey(attachment.placeId)
+      .catch((caError: unknown) => {
+        console.error("v3 SSH CA not read; exec.ssh stays off for this connection", caError);
+        return null;
+      });
     if (socket.readyState !== WebSocket.OPEN) return;
     if (this.withheld(accepted)) return send(socket, handshake);
     const current = graph();
@@ -1550,9 +1588,10 @@ export class ConnectBridge {
       case "session-health": {
         if (this.socketOf(attachment.placeId)?.socket !== socket || !attachment.generation) return;
         const now = Date.now();
+        const { updateTold: _told, ...known } = attachment;
         // The accepted socket orders frames even when the daemon clock steps back.
         const next = keep(socket, {
-          ...attachment,
+          ...known,
           lastSeen: now,
           ...this.heardBy(),
           tunnel: {
@@ -1563,10 +1602,17 @@ export class ConnectBridge {
           },
           ...(message.update === undefined
             ? {}
-            : { update: message.update && waitingSince(message.update, now) }),
+            : {
+                update: message.update && {
+                  ...waitingSince(message.update, now),
+                  ends: endsByItself(this.ctx.storage.sql, attachment.placeId, message.update),
+                },
+              }),
           ...(message.copies === undefined ? {} : { copies: message.copies }),
         });
         this.publishConnection(next);
+        // What waited in line for its update can start here again.
+        if (updatesFirst(attachment) && !updatesFirst(next)) this.wakeDeliveries(attachment.placeId);
         this.lookForSilent();
         // The daemon says it each minute, so only something new reads a row.
         const { copies: said } = attachment;
@@ -1579,8 +1625,9 @@ export class ConnectBridge {
       }
       case "status": {
         const sshReady = message.sshProblem === undefined ? null : message.sshProblem === null;
-        // `sshProblem` of the daemon (ssh.ts) says "changed" only on a machine that trusted kitshn before.
-        const sshAgain = message.sshProblem?.startsWith("the SSH CA of kitshn changed") === true;
+        // The daemon (ssh.ts) says "changed" only on a machine that trusted kitshn before.
+        const sshAgain = sshAgainOf(message.sshProblem);
+        const sshFirst = sshFirstOf(message.sshProblem);
         const nextBase = {
           ...attachment,
           lastSeen: Date.now(),
@@ -1591,6 +1638,7 @@ export class ConnectBridge {
           user: message.user ?? null,
           sshReady,
           sshAgain,
+          sshFirst,
           ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
           ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
           ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
@@ -1620,6 +1668,8 @@ export class ConnectBridge {
                 os: message.os,
                 plugins: message.plugins.map((plugin) => plugin.plugin),
                 sshReady,
+                ...sshAgainView(sshAgain),
+                ...(sshFirst === null ? {} : { sshFirst }),
                 // The effective containment states, as the daemon reports them (never the desired ones).
                 ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
                 ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
@@ -1646,7 +1696,7 @@ export class ConnectBridge {
       case "state-set":
         return this.setState(socket, attachment.placeId, message);
       case "jobProgress":
-        return this.jobProgress(attachment, message);
+        return this.jobProgress(socket, attachment, message);
       case "jobResult": {
         const attempt = readUpdateAttempt(this.ctx.storage.sql, attachment.placeId);
         if (message.updateVersion !== undefined) {
@@ -2045,9 +2095,16 @@ export class ConnectBridge {
     if (gone.length > 0) this.publish(gone.map(jobEvent));
   }
 
-  private jobProgress(attachment: Attachment, message: Extract<DaemonV3Message, { type: "jobProgress" }>) {
-    if (message.updateVersion !== undefined)
-      this.updateReceived(attachment.placeId, message.updateVersion, message.id);
+  private jobProgress(
+    socket: WebSocket,
+    attachment: Attachment,
+    message: Extract<DaemonV3Message, { type: "jobProgress" }>,
+  ) {
+    if (message.updateVersion === undefined) return;
+    this.updateReceived(attachment.placeId, message.updateVersion, message.id);
+    // Else one more run could start before its next report.
+    if (!attachment.update && message.updateVersion === this.config.release)
+      keep(socket, { ...attachment, updateTold: true });
   }
 
   /**
@@ -2110,9 +2167,10 @@ export class ConnectBridge {
     if (result.ok) return;
     store.deleteMeta(this.ctx.storage.sql, installedKey(attachment.placeId));
     // Nothing waits any more, so from here on nobody closes their work for it.
-    const { update: _ended, ...rest } = attachment;
+    const { update: _ended, updateTold: _told, ...rest } = attachment;
     this.publishConnection(keep(socket, { ...rest, updateFailed: release }));
     this.sendUpdate(socket);
+    this.wakeDeliveries(attachment.placeId);
   }
 
   /**
@@ -2973,6 +3031,15 @@ export class ConnectBridge {
       this.config.brings.begin({ card_id: cardId, job, op: name, caller: memberId, approval }, sets, events);
       return { actions: sets !== null, functions: events.length > 0 };
     };
+    /** Whether this start rests on a yes for one deploy. Then it throws while another one works. */
+    const startsOnce = (memberId: MemberId): boolean => {
+      const { sql } = this.ctx.storage;
+      const now = Date.now();
+      if (plugin.external || !withoutButtons(loadGraph(sql), memberId, cardId, now)) return false;
+      if (this.applying.has(cardId)) throw new PluginError("refused", SERVICE_WORKS);
+      startOnce(sql, cardId, memberId, now);
+      return true;
+    };
     /** Tells the caller that `actions.configure` has nothing left to do. */
     const says = (answer: unknown, brings: ReturnType<typeof bring>) => {
       if (!isRecord(answer)) return answer;
@@ -3187,8 +3254,9 @@ export class ConnectBridge {
                 return { ...(opened as object), endsAt: approved.until };
               }
               const start = crypto.randomUUID();
+              const once = name === SERVICE_APPLY_OP && startsOnce(memberId);
               const brings = bring(context.caller, start);
-              if (brings) this.applying.add(cardId);
+              if (brings || once) this.applying.add(cardId);
               const done = await this.call(placeId, {
                 ...message(memberId),
                 // An ordinary share opens a local port with no end.
@@ -3210,7 +3278,7 @@ export class ConnectBridge {
                     error.message += ` Its ${[...(brings.actions ? ["Actions"] : []), ...(brings.functions ? ["functions"] : [])].join(" and ")} are not set up. Deploy it again for that.`;
                   throw error;
                 })
-                .finally(() => void (brings && this.applying.delete(cardId)));
+                .finally(() => void ((brings || once) && this.applying.delete(cardId)));
               if (brings) {
                 this.config.brings!.land(start);
                 return says(done, brings);
@@ -3264,6 +3332,7 @@ export class ConnectBridge {
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
                     // As `deploy.start` does: the bundle carries no addresses, so the card takes them with the Pass.
                     withPass: (job) => {
+                      if (name === SERVICE_PUBLISH_OP) startsOnce(context.caller.memberId);
                       takeAddresses(context.caller.memberId);
                       brings = bring(context.caller, job);
                     },
@@ -3486,9 +3555,15 @@ export class ConnectBridge {
       );
   }
 
-  /** Whether the connected daemon of the place runs the command of an event as a Job. */
+  /** Whether events may start something on this machine now: its daemon runs a command as a Job, and no update comes first. */
   takesRuns(placeId: CardId): boolean {
-    return speaksEventJobs(this.socketOf(placeId)?.attachment.protocol ?? "");
+    const attachment = this.socketOf(placeId)?.attachment;
+    return speaksEventJobs(attachment?.protocol ?? "") && !updatesFirst(attachment);
+  }
+
+  /** Whether this machine gets its update before the next run (`machines/update-turn`). */
+  updatesFirst(placeId: CardId): boolean {
+    return updatesFirst(this.socketOf(placeId)?.attachment);
   }
 
   /** Whether a connected daemon explicitly declined pinned recipe deliveries (`pinnedRecipes: false`). */

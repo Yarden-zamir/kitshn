@@ -1,14 +1,7 @@
-// What `kitshn check --server` can tell before a deploy from the facts of `deploy.context`: hostnames that the server
-// refuses because they lie outside its zones, and a suggested Room that the caller does not see.
+// What `kitshn check --server` can tell before a deploy from the facts of `deploy.context`: hostnames in a domain that the
+// caller does not see, and a suggested Room that they do not see. The deploy itself knows more, so these are warnings.
 import type { DeployContext } from "./context.ts";
 import { PLUGIN_FIELDS, cardOf, hostnamesOf, ingressOf, type Apps } from "./recipe.ts";
-
-export interface Preflight {
-  /** What the deploy refuses: `check` fails. */
-  readonly errors: readonly string[];
-  /** What may go another way than the recipe says, or fail, depending on facts the caller cannot see. */
-  readonly warnings: readonly string[];
-}
 
 /** A hostname that a zone of this kitshn holds: the zone itself or a name under it, in any case. */
 export const insideZones = (host: string, zones: readonly string[]) => {
@@ -41,8 +34,7 @@ export function contextPreflight(
   apps: Apps,
   context: DeployContext,
   storedCards: Readonly<Record<string, string>>,
-): Preflight {
-  const errors: string[] = [];
+): readonly string[] {
   const warnings: string[] = [];
   const zones = context.zones;
   for (const [key, app] of Object.entries(apps)) {
@@ -51,10 +43,11 @@ export function contextPreflight(
     if (zones.length > 0 && ingressOf(app) !== "lan")
       for (const { field, host } of hostnames(app)) {
         if (insideZones(host.replaceAll("{pr}", "1"), zones)) continue;
-        const text = `${key}.${field}: ${host} is outside the zones of this kitshn (${zones.join(", ")}). Add its domain under Settings → Infrastructure, use a name in one of these zones, or set ingress: "lan" on a machine app whose DNS lives elsewhere.`;
-        // A preview always makes a new card. An existing card may already serve only on the LAN.
-        if (cardId === null || field === "previews.hostname") errors.push(text);
-        else warnings.push(`${text} The deploy refuses it unless ${cardId} already serves only on the LAN.`);
+        // An existing card may already serve only on the LAN. A preview always makes a new card.
+        const lan = cardId !== null && field !== "previews.hostname";
+        warnings.push(
+          `${key}.${field}: ${host} is in no domain that you see on this kitshn (${zones.join(", ")}). The deploy says whether you may use it${lan ? `, and takes it if ${cardId} already serves only on the LAN` : ""}. An owner can add a domain under Settings → Infrastructure or share its card. For a machine app with DNS elsewhere, set ingress: "lan".`,
+        );
       }
     const room = app.suggest?.room;
     if (cardId !== null || room === undefined) continue;
@@ -67,5 +60,5 @@ export function contextPreflight(
       `${key}.suggest.room: you see no Room "${room}". On a first deploy the approver of the Ask can create it. A deploy without an Ask creates it only for a caller with control on kitshn; otherwise the card goes to ${fallback}.`,
     );
   }
-  return { errors, warnings };
+  return warnings;
 }

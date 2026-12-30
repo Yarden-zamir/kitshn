@@ -31,13 +31,14 @@ import {
   type WireRequirement,
   getLeaf,
   childrenOf,
-  type OpInput,
   effectiveAudience,
   wantWords,
   effectiveWires,
   isActive,
   endText,
   mayHoldDuty,
+  AT_PAGE_NAME,
+  normalizeWireRequirements,
   isRestrictedVerifier,
   opPatternCovers,
   asTarget,
@@ -1298,10 +1299,16 @@ export const requirementsOf = (graph: Graph, grant: Permission) => {
   const id = grant.source?.wireId ?? grant.id;
   return id === undefined ? undefined : combinedRequirements(graph, id);
 };
+const rowsOfGrant = (graph: Graph, grant: Permission) => {
+  const { asks, needsPasskey, self } = grant;
+  return (
+    requirementsOf(graph, grant) ??
+    normalizeWireRequirements({ asks, needsPasskey, ...(self === false ? { self } : {}) })
+  );
+};
 /** Every approval that a Wire needs. A combined Wire can need several. */
 export const approvalsOf = (graph: Graph, wire: Permission): readonly Approval[] =>
-  requirementsOf(graph, wire)?.filter((row) => row.kind === "approval") ??
-  (wire.asks === null ? [] : [{ memberId: wire.asks, self: wire.self !== false }]);
+  rowsOfGrant(graph, wire).filter((row) => row.kind === "approval");
 const approversOf = (graph: Graph, wire: Permission) =>
   approvalsOf(graph, wire).map(({ memberId }) => memberId);
 const ageText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`);
@@ -1314,6 +1321,7 @@ const termsOf = (graph: Graph, grant: Permission) => {
   return [
     ...(requirementsOf(graph, grant)?.map((row) => {
       if (row.kind === "approval") return null;
+      if (row.kind === "page") return `after a yes of ${AT_PAGE_NAME}`;
       if (row.kind === "signed-check") return `with the signed check ${showValue(row.predicate)}`;
       if (row.maxAgeMs === null) return "with passkey";
       return row.maxAgeMs === 0
@@ -1508,7 +1516,7 @@ export const previousWireEffect = (graph: Graph, wire: Wire, verb: "Replace" | "
 /** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
 export function requestedWireEffects(
   graph: Graph,
-  wire: OpInput<"wire.set">,
+  wire: Target & Pick<Wire, "who" | "level" | "ops" | "needsPasskey" | "asks" | "endsAt">,
   sees: Sees,
   /** Of a combined Wire that the graph does not hold, such as one that Undo brings back. */
   requirements?: readonly WireRequirement[],
@@ -1552,7 +1560,9 @@ function asksNoMore(before: Graph, held: Grant, after: Graph, grant: Grant) {
   const requirements = requirementsOf(before, held);
   return requirements
     ? canonicalJson(requirements) === canonicalJson(requirementsOf(after, grant) ?? null)
-    : (held.asks === null || approversOf(after, grant).includes(held.asks)) &&
+    : (held.asks === null ||
+        held.asks === grant.asks ||
+        approversOf(after, grant).some((id) => id === held.asks)) &&
         (!held.needsPasskey || grant.needsPasskey);
 }
 

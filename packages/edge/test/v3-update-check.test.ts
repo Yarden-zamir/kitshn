@@ -1,12 +1,7 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  IDENTITY_SCHEMA_VERSION,
-  NEEDS_READER,
-  V3_BASE_SCHEMA_VERSION,
-  V3_VERSION_KEY,
-} from "../src/v3/db/schema.ts";
+import { NEEDS_READER, READS_DATA, V3_BASE_SCHEMA_VERSION, V3_VERSION_KEY } from "../src/v3/db/schema.ts";
 import { getMeta, putCard, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
@@ -85,7 +80,7 @@ it("reports the map, the files, the alarm and the live public pages of the versi
   expect(await check()).toEqual({
     worker: version,
     kernel: version,
-    reads: IDENTITY_SCHEMA_VERSION,
+    reads: READS_DATA,
     map: true,
     files: true,
     alarm: true,

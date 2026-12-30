@@ -7,7 +7,8 @@ import {
   GraphError,
   KITSHN_ROOM_ID,
   childrenOf,
-  isRestrictedVerifier,
+  AT_PAGE,
+  joinsNoSet,
   isStandardVerifier,
   targetKey,
   unseenPlace,
@@ -93,9 +94,7 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
       if (member.kind === "set" && !child) missing("member", member.id, "memberIds", ref);
       const alone =
         child?.kind === "leaf" &&
-        (member.kind === "identity"
-          ? !isStandardVerifier(child.verifier)
-          : isRestrictedVerifier(child.verifier));
+        (member.kind === "identity" ? !isStandardVerifier(child.verifier) : joinsNoSet(child.verifier));
       if (alone) issues.push({ issue: "oauth-membership", memberId: member.id, leafId: ref });
       if (isGuest(child)) issues.push({ issue: "guest-membership", memberId: member.id, leafId: ref });
     }
@@ -122,7 +121,8 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     const targetExists = wire.targetKind === "room" ? rooms.has(wire.targetId) : cards.has(wire.targetId);
     if (!targetExists) missing("wire", wire.id, "targetId", wire.targetId);
     if (!members.has(wire.who)) missing("wire", wire.id, "who", wire.who);
-    if (wire.asks !== null && !members.has(wire.asks)) missing("wire", wire.id, "asks", wire.asks);
+    if (wire.asks !== null && wire.asks !== AT_PAGE && !members.has(wire.asks))
+      missing("wire", wire.id, "asks", wire.asks);
     if (wire.ops !== null && wire.ops.length === 0) issues.push({ issue: "empty-ops", wireId: wire.id });
     if (wire.endsAt !== null && !Number.isFinite(wire.endsAt))
       issues.push({ issue: "bad-ends-at", wireId: wire.id });

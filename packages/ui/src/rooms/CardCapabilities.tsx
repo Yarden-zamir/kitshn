@@ -25,6 +25,7 @@ import {
   workloadDriver,
   workloadPlaceProblem,
   type CapabilityKey,
+  type OpInput,
   type Card,
   type CardId,
   type Graph,
@@ -65,6 +66,8 @@ const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], 
   data: "Active Site data",
   hooks: "Hooks",
   expose: "Exposure",
+  screen: "Screen",
+  view: "View",
 };
 
 export const capabilityName = (key: CapabilityKey): string =>
@@ -251,8 +254,12 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
       "values.set",
     ].some(allowed);
   const canRemove = allowed("card.remove_capability");
+  // Only for a `removable` one, so the operation knows its name.
   const remove = (key: CapabilityKey) =>
-    void store.run("card.remove_capability", { cardId: card.id, capability: key });
+    void store.run("card.remove_capability", {
+      cardId: card.id,
+      capability: key as OpInput<"card.remove_capability">["capability"],
+    });
   const removable = (key: CapabilityKey) =>
     canRemove &&
     !(key === "workload" && ownWorkloadIngress(card) === "lan") &&

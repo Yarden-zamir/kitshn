@@ -6182,6 +6182,33 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       // The same CA on the next connection.
       const again = await execDaemon([], "deploy");
       expect(again.accepted["sshCaPublicKey"]).toBe(caLine);
+      // A machine whose SSH server still trusts another key says so, and no request, Job or certificate starts.
+      const jobs = () =>
+        runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, { storage }) =>
+          Number(storage.sql.exec("SELECT count(*) AS n FROM jobs").one()["n"]),
+        );
+      const before = await jobs();
+      again.send({
+        type: "status",
+        version: "3.0.0",
+        os: "linux",
+        user: "deploy",
+        plugins: [],
+        sshProblem:
+          "the SSH CA of kitshn changed: run sudo /home/deploy/.local/bin/kitshn ssh install --data /home/deploy/.local/share/kitshn again",
+      });
+      await vi.waitFor(async () => {
+        const waits = await op("owner", "exec.ssh", {
+          cardId: "vps-1",
+          sshPublicKey: userKey,
+          key: thumbprint,
+        });
+        expect(waits.status).toBe(403);
+        expect(JSON.stringify(waits.body)).toContain(
+          "kitshn run vps-1 -- sudo -n /home/deploy/.local/bin/kitshn ssh install --data /home/deploy/.local/share/kitshn",
+        );
+      });
+      expect(await jobs()).toBe(before);
       again.socket.close();
     } finally {
       daemon.socket.close();
@@ -6748,7 +6775,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         { ...plan, hostAccess: [], hostnames: ["pr-3b.example.com"] },
         "app-pr-3",
       );
-      expect([answer.status, said(answer)]).toEqual([403, expect.stringContaining("zone-example_com")]);
+      expect([answer.status, said(answer)]).toEqual([
+        403,
+        expect.stringContaining("needs the right to use its domain"),
+      ]);
       expect(await f.asks()).toBe(before);
       await inObject((sql) => sql.exec("DELETE FROM cards WHERE id='app-pr-3'"));
     });
@@ -7159,7 +7189,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           await wireOf("machine", "vps-1", { ops: ["exec.run"] });
           const before = await reached();
           const refused = await deploy[name]("partner", ["free.example.com"]);
-          expect([refused.status, text(refused)]).toEqual([403, expect.stringContaining(zone)]);
+          expect([refused.status, text(refused)]).toEqual([
+            403,
+            expect.stringContaining("a domain that you do not see"),
+          ]);
           expect(await reached()).toEqual(before);
           expect((await deploy[name]("partner", [`${id}.example.com`])).status).toBe(200);
 
@@ -8879,14 +8912,21 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       version: "3.1.0",
       os: "linux x64",
       plugins: [],
-      sshProblem: null,
+      sshProblem: "sshd does not trust kitshn yet: run sudo kitshn ssh install --data /srv/kitshn once",
       mesh: "off",
       uidCheck: "enforced",
       composeGuard: true,
     });
     await until(() => statuses(owner.events).length === 2, "a second place.status event");
     expect(statuses(owner.events)[1]).toMatchObject({
-      status: { protocol: V3_PROTOCOL, mesh: "off", uidCheck: "enforced", composeGuard: true },
+      status: {
+        protocol: V3_PROTOCOL,
+        mesh: "off",
+        uidCheck: "enforced",
+        composeGuard: true,
+        sshReady: false,
+        sshFirst: { command: "sudo kitshn ssh install --data /srv/kitshn" },
+      },
     });
     daemon.socket.close();
     await until(() => statuses(owner.events).length === 3, "the offline place.status");

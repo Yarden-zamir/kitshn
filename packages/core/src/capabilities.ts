@@ -174,6 +174,8 @@ const SCHEMAS: { readonly [K in BuiltInCapability]: Schema.Decoder<unknown> } = 
   data: ActiveConfigSchema,
   hooks: CapabilityConfig,
   expose: CapabilityConfig,
+  screen: CapabilityConfig,
+  view: CapabilityConfig,
 };
 
 export const CAPABILITY_SPECS: ReadonlyMap<BuiltInCapability, CapabilitySpec> = new Map(

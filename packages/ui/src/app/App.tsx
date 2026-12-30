@@ -2021,7 +2021,7 @@ export function App({
             setPause={setPause}
             takeOut={(member, whole) => takeOut(ready, snapshot, member, now, whole)}
             onTakeOut={takeOutNow}
-            osOf={(cardId) => snapshot.liveMachines?.[cardId]?.os}
+            liveOf={(cardId) => snapshot.liveMachines?.[cardId]}
             onConnectAgain={(cardId) => {
               const again = connectAgain(cardId);
               return again && leaving(again);

@@ -6,12 +6,14 @@ import { isActive } from "./audience.ts";
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
+  askedMember,
   cardTarget,
   effectiveWires,
   getCard,
   getMember,
   getRoom,
   getWire,
+  isView,
   leavesOf,
   roomTarget,
   targetKey,
@@ -21,11 +23,13 @@ import {
   type WireId,
 } from "./model.ts";
 import { SIGNED_IN_TARGET_MESSAGE } from "./signed-in.ts";
+import { askedName } from "./wire-text.ts";
 import type { OpInput } from "./ops.ts";
 import type { Ask, Requirement } from "./rule.ts";
 
 export type Organization = Omit<OpInput<"organize.createRoomAndMove">, "requestId">;
 type Fields = Organization["wires"][number];
+type Given = Omit<Fields, "asks"> & Pick<Wire, "asks">;
 
 export class OrganizeError extends Error {}
 
@@ -59,7 +63,7 @@ export function organizeRequirements(graph: Graph, input: Organization): Require
 }
 
 // A new Wire here cannot name `self`, so a Wire that says no never matches one.
-const key = ({ who, level, ops, needsPasskey, asks, endsAt, self = true }: Fields & { self?: boolean }) =>
+const key = ({ who, level, ops, needsPasskey, asks, endsAt, self = true }: Given & { self?: boolean }) =>
   canonicalJson({ who, level, ops, needsPasskey, asks, endsAt, self });
 
 /** Bind the actual access paths and set memberships, without card contents, credentials or generated ids. */
@@ -85,6 +89,7 @@ export function organizeEffects(graph: Graph, input: Organization, now: number) 
       if (isSelfReportedSet(member)) throw new OrganizeError(`${id} ${SELF_REPORTED_SET_MESSAGE}.`);
       if (id === wire.asks && member.kind === "leaf" && member.verifier === "oauth")
         throw new OrganizeError("A connected app cannot approve requests.");
+      if (id === wire.asks && isView(member)) throw new OrganizeError("A view cannot approve requests.");
       if (member.kind === "leaf" && member.verifier === "proxy_token")
         throw new OrganizeError("A proxy token cannot receive or approve a Room Wire.");
     }
@@ -123,9 +128,7 @@ export function organizeEffects(graph: Graph, input: Organization, now: number) 
   for (const id of folders)
     for (const wire of graph.wiresOn.get(targetKey(roomTarget(id))) ?? []) remove.add(wire.id);
   const before = [...affected].sort().map((id) => getWire(graph, id));
-  const members = new Set(
-    [...before, ...wires].flatMap((w) => (w.asks === null ? [w.who] : [w.who, w.asks])),
-  );
+  const members = new Set([...before, ...wires].flatMap((w) => [w.who, askedMember(w.asks) ?? []].flat()));
   const subjects = [...members].sort().map((id) => ({ id, leaves: [...leavesOf(graph, id)].sort() }));
   return {
     name,
@@ -146,10 +149,10 @@ export type OrganizeEffects = ReturnType<typeof organizeEffects>;
 export const organizeApprover = (pending: Ask["pending"]) =>
   pending[0]?.approvers.find((id) => pending.every((entry) => entry.approvers.includes(id)));
 
-function grantText(wire: Fields) {
+function grantText(wire: Given) {
   const scope = wire.ops === null ? "" : ` for ${showValue(wire.ops)}`;
   const passkey = wire.needsPasskey ? " with a passkey" : "";
-  const approval = wire.asks === null ? "" : ` after approval by ${showValue(wire.asks)}`;
+  const approval = wire.asks === null ? "" : ` after approval by ${askedName(wire.asks, showValue)}`;
   const end = wire.endsAt === null ? "" : ` until ${wire.endsAt}`;
   return `${showValue(wire.who)} ${wire.level}${scope}${passkey}${approval}${end}`;
 }

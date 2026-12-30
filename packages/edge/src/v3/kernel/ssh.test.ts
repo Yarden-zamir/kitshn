@@ -1,10 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-import { caPublicLine, newSshCa, parsePublicKey, signUserCertificate } from "./ssh.ts";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { caPublicLine, machineCa, newSshCa, parsePublicKey, signUserCertificate } from "./ssh.ts";
 
 // OpenSSH itself reads the certificate: `ssh-keygen -L` parses it and checks the CA signature.
 const dir = mkdtempSync(join(tmpdir(), "kitshn-ssh-"));
@@ -23,6 +24,92 @@ const listed = (cert: string) => {
   writeFileSync(path, `${cert}\n`);
   return execFileSync("ssh-keygen", ["-L", "-f", path], { encoding: "utf8" });
 };
+
+/** An SSH server of this test alone, which trusts one CA. It ends with the test. */
+async function sshServer(sshd: string, ca: string) {
+  const folder = mkdtempSync(join(dir, "sshd-"));
+  const file = (name: string) => join(folder, name);
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", file("host")]);
+  writeFileSync(file("ca.pub"), `${ca}\n`);
+  const port = await new Promise<number>((resolve) => {
+    const free = createServer();
+    free.listen(0, "127.0.0.1", () => {
+      const { port } = free.address() as AddressInfo;
+      free.close(() => resolve(port));
+    });
+  });
+  const config = [
+    `Port ${port}`,
+    "ListenAddress 127.0.0.1",
+    `HostKey ${file("host")}`,
+    `TrustedUserCAKeys ${file("ca.pub")}`,
+    `PidFile ${file("pid")}`,
+    "AuthorizedKeysFile none",
+    "PasswordAuthentication no",
+    "KbdInteractiveAuthentication no",
+    "UsePAM no",
+    "StrictModes no",
+    "ForceCommand echo in",
+  ];
+  writeFileSync(file("config"), config.join("\n") + "\n");
+  const server = spawn(sshd, ["-D", "-e", "-f", file("config")], { stdio: ["ignore", "ignore", "pipe"] });
+  onTestFinished(() => void server.kill());
+  let log = "";
+  server.stderr.on("data", (text) => (log += text));
+  await vi.waitFor(() => expect(log).toContain("Server listening"), 10_000);
+  return (key: string, cert: string) => {
+    writeFileSync(`${key}-cert.pub`, `${cert}\n`);
+    const options = ["IdentitiesOnly=yes", "IdentityAgent=none", "BatchMode=yes", "StrictHostKeyChecking=no"];
+    const files = [
+      "UserKnownHostsFile=/dev/null",
+      "GlobalKnownHostsFile=/dev/null",
+      `CertificateFile=${key}-cert.pub`,
+    ];
+    const flags = [...options, ...files].flatMap((option) => ["-o", option]);
+    const args = ["-F", "none", "-p", String(port), "-i", key, ...flags, "127.0.0.1", "x"];
+    const { stdout, stderr } = spawnSync("ssh", args, { encoding: "utf8", timeout: 15_000 });
+    return stdout.trim() || (/Permission denied/.exec(stderr)?.[0] ?? stderr);
+  };
+}
+const SSHD = ["/usr/sbin/sshd", "/usr/local/sbin/sshd"].find((path) => existsSync(path));
+
+describe("the SSH user CA of each machine (K-638)", () => {
+  it("is always the same for one machine, and another one for each other", async () => {
+    const stored = await newSshCa();
+    const lines = await Promise.all(
+      [stored, stored, await newSshCa()].map(async (ca) =>
+        Promise.all(["a", "b"].map(async (place) => caPublicLine(await machineCa(ca, place)))),
+      ),
+    );
+    expect(lines[0]).toEqual(lines[1]);
+    expect(new Set([caPublicLine(stored), ...lines.flat()]).size).toBe(5);
+  });
+
+  // On GitHub the server must be there, so that this never passes without a login. A real sshd makes a fence of its own for
+  // each login, and macOS allows none inside the fence of scripts/checks.sh. GitHub runs this for each pull request.
+  it.skipIf(process.env["KITSHN_FENCED"] === "1" || (SSHD === undefined && !process.env["CI"]))(
+    "a real SSH server lets a certificate for its machine in, and none for another machine",
+    async () => {
+      const stored = await newSshCa();
+      const key = join(dir, "login");
+      execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]);
+      const publicKey = readFileSync(`${key}.pub`, "utf8").trim();
+      const now = Date.now();
+      const certificate = async (place: string) =>
+        signUserCertificate(await machineCa(stored, place), {
+          publicKey,
+          principal: userInfo().username,
+          keyId: "kitshn job-3",
+          validAfter: now - 60_000,
+          validBefore: now + 5 * 60_000,
+        });
+      const login = await sshServer(SSHD!, caPublicLine(await machineCa(stored, "a")));
+      expect(login(key, await certificate("a"))).toBe("in");
+      expect(login(key, await certificate("b"))).toBe("Permission denied");
+    },
+    40_000,
+  );
+});
 
 describe("the SSH user CA of exec.ssh", () => {
   it("signs a user certificate that OpenSSH reads, for one principal and the loopback addresses, with pty and port forwarding only", async () => {

@@ -22,6 +22,7 @@ import { block, blockedVisitors, isBlocked } from "../src/v3/kernel/visitors.ts"
 import { open, storeKey } from "../src/v3/plugins/stores.ts";
 import { COPIED_AT, copiedRows, copyOf, joined, ORIGIN, RECOVERY_KEY, returnInto, rowsOf } from "./copy.ts";
 import { fillInstallation, LEAK, OLD, rights, SECRET, tablesOf } from "./installation.ts";
+import { writeLater } from "./later.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 
 /** A copy of the whole installation (kernel/copy.ts), in real SQLite Durable Objects. */
@@ -113,6 +114,18 @@ describe.each([
       expect(sql.exec("SELECT revision, state FROM site_releases").toArray()).toEqual([
         { revision: "r-site", state: "confirmed" },
       ]);
+    });
+  });
+
+  it("does not come back here with a capability that only a later version writes", async () => {
+    const copy = await filled(identity, ({ sql }) => {
+      writeLater(sql, "vault", "screen", {});
+      return copyOf(sql);
+    });
+    await inEmpty(async (storage) => {
+      await expect(returnInto(storage, copy)).rejects.toThrow("This copy comes from a newer kitshn.");
+      // The empty kitshn stays empty, so the copy still fits after an update.
+      expect(store.hasTable(storage.sql, "cards")).toBe(false);
     });
   });
 

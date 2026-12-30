@@ -15,6 +15,8 @@ import {
   isUnseenApprover,
   type CardId,
   type Wire,
+  AT_PAGE,
+  AT_PAGE_NAME,
 } from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
 import {
@@ -106,6 +108,8 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
                 "approval by " +
                 approverText(isUnseenApprover(row.memberId) ? UNSEEN_PERSON : row.memberId, row.self)
               );
+            case "page":
+              return "asks " + AT_PAGE_NAME;
             case "signed-check":
               return `signed check ${row.predicate} for ${row.subject} by ${row.issuers.join(" or ")} ${canonicalJson(row.parameters)}`;
             case "verification": {
@@ -121,9 +125,11 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
           }
         })
       : [
-          w.asks
-            ? "approval by " + approverText(w.asks, "self" in w && w.self === false ? false : undefined)
-            : "no approver",
+          w.asks === AT_PAGE
+            ? "asks " + AT_PAGE_NAME
+            : w.asks
+              ? "approval by " + approverText(w.asks, "self" in w && w.self === false ? false : undefined)
+              : "no approver",
           w.needsPasskey ? "passkey required" : "no passkey required",
         ];
   return [

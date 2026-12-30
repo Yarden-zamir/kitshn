@@ -40,7 +40,10 @@ export interface State {
   /** Everyone, and the groups that hold Everyone. */
   readonly everyone: ReadonlySet<string>;
   /** Each login by what it proves, so another address is another login. Its groups and its account, and Everyone. */
-  readonly logins: ReadonlyMap<string, { readonly in: ReadonlySet<string>; readonly person: boolean }>;
+  readonly logins: ReadonlyMap<
+    string,
+    { readonly in: ReadonlySet<string>; readonly person: boolean; readonly view?: true }
+  >;
   /** The Sites that `Anyone who signs in` can open. A share of that group does nothing anywhere else. */
   readonly sites: ReadonlySet<string>;
   /** The machine that runs a card. Whoever may run commands there reaches the card. */
@@ -87,6 +90,7 @@ export function read(sql: SqlStorage): State {
                 {
                   in: new Set(holders(row.id)),
                   person: row.verifier === "person",
+                  ...(row.verifier === "view" && { view: true as const }),
                 },
               ],
             ] as const)
@@ -142,7 +146,10 @@ function sharesOf(state: State, login: string, place: string): Row[] {
     if (wire.who === KERNEL_SETS.signedIn.id && !state.sites.has(place)) return false;
     // Only a person verifies, and Everyone is no person.
     const verifies = needsOf(wire).some((row) => row.kind === "verification");
-    return (who.in.has(wire.who) && (who.person || !verifies)) || (state.everyone.has(wire.who) && !verifies);
+    return (
+      (who.in.has(wire.who) && (who.person || who.view || !verifies)) ||
+      (!who.view && state.everyone.has(wire.who) && !verifies)
+    );
   });
 }
 /** Whether what `mine` still waits for is no more than what `theirs` waits for. */
@@ -154,10 +161,12 @@ const noStricter = (
   mine.every((row) =>
     row.kind === "verification"
       ? proved || theirs.some((each) => each.kind === "verification")
-      : row.kind === "approval" &&
-        theirs.some(
-          (each) => each.kind === "approval" && each.memberId === row.memberId && (row.self || !each.self),
-        ),
+      : row.kind === "page"
+        ? theirs.some((each) => each.kind === "page")
+        : row.kind === "approval" &&
+          theirs.some(
+            (each) => each.kind === "approval" && each.memberId === row.memberId && (row.self || !each.self),
+          ),
   );
 
 /** What a login can do after a change that it could not do before, and that none of `givers` could do. */

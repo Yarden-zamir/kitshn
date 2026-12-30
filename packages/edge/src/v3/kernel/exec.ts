@@ -65,6 +65,8 @@ import {
   programText,
   scriptLines,
   scriptProgram,
+  type SshAgain,
+  sshAgainSteps,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -175,6 +177,8 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "
   ) => Promise<JobOutput>;
   /** K-638: the OS user of the daemon of a place, the only principal of `exec.ssh`; null when it reported none. */
   readonly osUser: (placeId: CardId) => string | null;
+  /** What the SSH server of the machine needs before kitshn can log in there again, or null. */
+  readonly sshAgain: (placeId: CardId) => SshAgain | null;
   /** Whether the machine checks an input before it starts a command (`speaksExactInput`). */
   readonly checksInput: (placeId: CardId) => boolean;
   /** Why the connected machine takes no script, or null. */
@@ -193,6 +197,8 @@ export interface ExecRuntime extends SessionHosts, Pick<RedeemDeps, "inject" | "
 export class UnconfirmedJobRequest extends Error {}
 
 export interface SshCertRequest {
+  /** The machine whose CA signs. No other one accepts it. */
+  readonly placeId: CardId;
   readonly publicKey: string;
   readonly principal: string;
   readonly keyId: string;
@@ -950,7 +956,10 @@ function planOf(
         summary = `ssh as ${ssh.user}`;
         terminal = page({ user: ssh.user });
         check = () => void sshUser(runtime, placeId, ssh);
-        extra = async (jobId) => ({ cert: await sshCertificate(runtime, ssh, jobId, now), user: ssh.user });
+        extra = async (jobId) => ({
+          cert: await sshCertificate(runtime, placeId, ssh, jobId, now),
+          user: ssh.user,
+        });
       } else if (op === "exec.forward") {
         const port = (input as ExecOpInput<"exec.forward">).port;
         spec = { kind: "forward", ports: [port] };
@@ -2165,6 +2174,8 @@ function sshUser(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exec
     throw invalid(keyError instanceof Error ? keyError.message : String(keyError));
   }
   if (!runtime.connected(placeId)) throw offline(placeId);
+  const again = runtime.sshAgain(placeId);
+  if (again !== null) throw new OpFailure("refused", sshAgainText(placeId, again));
   const own = runtime.osUser(placeId);
   if (own === null)
     throw new OpFailure("refused", `The daemon of ${placeId} reports no OS user, so exec.ssh is off.`);
@@ -2175,14 +2186,30 @@ function sshUser(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exec
   return user;
 }
 
+function sshAgainText(placeId: CardId, again: SshAgain) {
+  const { anywhere, there } = sshAgainSteps(placeId, again);
+  return [
+    `SSH to ${placeId} waits for one command, because each machine trusts a key of its own.`,
+    ...(anywhere === null
+      ? [`Run this there in an administrator PowerShell: ${there}`]
+      : [
+          `Run this from here: ${anywhere}`,
+          `If that asks for a password, run this in a terminal of the machine, as root or as a user with sudo: ${there}`,
+        ]),
+    "Then wait up to a minute.",
+  ].join("\n");
+}
+
 async function sshCertificate(
   runtime: ExecRuntime,
+  placeId: CardId,
   input: ExecOpInput<"exec.ssh"> & { readonly user: string },
   jobId: JobId,
   now: number,
 ): Promise<string> {
   if (runtime.sshCertificate === null) throw new OpFailure("refused", "This kitshn has no SSH CA.");
   return runtime.sshCertificate({
+    placeId,
     publicKey: input.sshPublicKey,
     principal: input.user,
     keyId: `kitshn ${jobId}`,

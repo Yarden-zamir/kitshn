@@ -27,6 +27,7 @@ import {
   type VerificationMethod,
   type VerificationRow,
   type WireConditions,
+  type RequestRow,
   type WireRequirement,
 } from "./wire-requirements.ts";
 
@@ -69,20 +70,21 @@ export interface PolicyCall {
 }
 export interface WirePath {
   readonly wireId: WireId;
-  readonly rows: readonly WireRequirement[];
-  readonly pending: readonly WireRequirement[];
+  readonly rows: readonly RequestRow[];
+  readonly pending: readonly RequestRow[];
 }
 export type PolicyDecision =
   | {
       readonly verdict: "refuse";
-      readonly reason: "missing" | "grant-above-caller" | "infeasible" | "search-limit";
+      /** `no-page`: a share of the caller covers it, and asks the person at a page. */
+      readonly reason: "missing" | "no-page" | "grant-above-caller" | "infeasible" | "search-limit";
     }
   | {
       readonly verdict: "run" | "pending";
       readonly selected: readonly WirePath[];
       readonly alternatives: readonly (readonly WirePath[])[];
-      readonly rows: readonly WireRequirement[];
-      readonly pending: readonly WireRequirement[];
+      readonly rows: readonly RequestRow[];
+      readonly pending: readonly RequestRow[];
       readonly eligible: ReadonlyMap<MemberId, readonly MemberId[]>;
       readonly deniers: ReadonlyMap<MemberId, readonly MemberId[]>;
       readonly singleApproval: boolean;
@@ -119,6 +121,7 @@ export function buildWirePolicy(
       : [];
   const verifiedBy = (leaf: MemberId, row: VerificationRow, proof: PolicyCall["verified"]) =>
     capable(leaf, row).some((method) => proof(leaf, row, method));
+  const asksPage = (id: WireId) => conditions.get(id)!.some((row) => row.kind === "page");
   const viable = (leaf: MemberId, id: WireId, proof: PolicyCall["verified"] = () => true) =>
     conditions.get(id)!.every((row) => row.kind === "verification" && verifiedBy(leaf, row, proof));
 
@@ -149,10 +152,12 @@ export function buildWirePolicy(
     const paths = (ids: Set<WireId>) => {
       const choices: WirePath[] = [];
       for (const wireId of ids) {
-        const rows = unionRequirements(conditions.get(wireId)!);
+        // The person at the page says yes there, and no page waits with a request (`PageOfCall`).
+        if (asksPage(wireId)) continue;
+        const rows = unionRequirements(conditions.get(wireId)!.filter((row) => row.kind !== "page"));
         if (call.alone && ordinaryConditions({ requirements: rows }, settings.defaultAgeMs)?.asks !== null)
           continue;
-        const pending: WireRequirement[] = [];
+        const pending: RequestRow[] = [];
         let available = true;
         for (const row of rows) {
           if (row.kind === "verification") {
@@ -264,13 +269,18 @@ export function buildWirePolicy(
       };
     }
 
-    const alternatives: WirePath[][] = scope
-      .candidates(caller)
-      .map((list) => paths(new Set(list.map((grant) => grant.source.wireId))));
+    const mine = scope.candidates(caller).map((list) => new Set(list.map((grant) => grant.source.wireId)));
+    const alternatives: WirePath[][] = mine.map(paths);
     const candidates = alternatives.map((choices, i) =>
       frozen ? choices.filter((path) => path.wireId === frozen[i]) : choices,
     );
-    if (candidates.some((list) => !list.length)) return { verdict: "refuse", reason: "missing" };
+    if (candidates.some((list) => !list.length)) {
+      const none = mine.filter((_, i) => !candidates[i]!.length);
+      return {
+        verdict: "refuse",
+        reason: none.every((ids) => [...ids].some(asksPage)) ? "no-page" : "missing",
+      };
+    }
     // Prune impossible assignments before expanding unrelated later targets. An open request keeps its own shares.
     for (const [need, list] of frozen ? [] : alternatives.entries()) {
       for (let i = list.length - 1; i >= 0; i--) if (!decide([list[i]!], true, need)) list.splice(i, 1);
