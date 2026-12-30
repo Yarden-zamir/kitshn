@@ -37,6 +37,7 @@ import {
   type CardId,
   type CardProblem,
   type Graph,
+  type JobView,
   type Level,
   type MemberId,
   type ReturnedCopy,
@@ -70,7 +71,9 @@ import { NOT_HERE, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { cardFace } from "../rooms/face.ts";
 import { alertBadge, alertsOf, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
+import { hasOutput } from "../rooms/jobs.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
+import { command, type Advice } from "./advice.ts";
 import { missedFilesText } from "@kitshn/core/client";
 import { canUpdate, RESTART_TUNNEL, clock, runsFor, runsText } from "../rooms/waits.ts";
 
@@ -176,6 +179,8 @@ export interface Issue {
   /** More about the cause and the way out, in Details. */
   readonly detail: string | null;
   readonly facts: readonly Fact[];
+  /** What to do, for the note behind "!". null: nobody wrote it yet, and then there is no "!". */
+  readonly advice: Advice | null;
   readonly cardId: CardId | null;
   /** Where the responsibility is read from: the card or Room, or null for what an owner of kitshn fixes. */
   readonly target: Target | null;
@@ -189,6 +194,7 @@ const issue = (draft: Draft): Issue => ({
   since: null,
   detail: null,
   facts: [],
+  advice: null,
   target: draft.cardId === null ? null : cardTarget(draft.cardId),
   ...draft,
 });
@@ -350,6 +356,14 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
         since,
         detail: `${apps.length > 0 && waiting !== null ? `${waiting} also wait${waiting === "1 run" ? "s" : ""} for it. ` : ""}It connects by itself once it is on.`,
         facts: ran === null ? [] : [["Version", ran]],
+        advice: {
+          steps: [
+            "Turn it on, and check its internet connection.",
+            "If it is on, run this on it. It says what is missing.",
+            "If its service does not run there, start it with kitshn service restart.",
+          ],
+          command: command(["status"], null, { on: machine.id }),
+        },
         cardId: machine.id,
         fix: { kind: "card", cardId: machine.id },
       }),
@@ -460,6 +474,41 @@ export const APP_TEXT: Readonly<Record<CardProblem, string>> = {
   unhealthy: "Runs, but fails its health check.",
   restarting: "Starting again.",
 };
+/** What to do about a sick app. The command of each reads only. */
+const appAdvice = (state: CardProblem, cardId: CardId): Advice => {
+  const logs = command(["logs", cardId, "--tail", "100"], { level: "use", op: "compose.logs" });
+  switch (state) {
+    case "oom-killed":
+      return {
+        steps: [
+          "Look how its memory grew.",
+          "Raise the memory limit in its Compose file, or find what fills it.",
+          "Restart it to bring it back until then.",
+        ],
+        command: command(["stats", cardId], { level: "view", op: "compose.stats" }),
+      };
+    case "crash-loop":
+      return {
+        steps: [
+          "Read the last lines before each start. They often say why it ends.",
+          "If it began with a deploy, go back to the version before on its card.",
+        ],
+        command: logs,
+      };
+    case "stopped":
+      return {
+        steps: ["Read its log, in case nobody stopped it on purpose.", "Restart it if it should run."],
+        command: logs,
+      };
+    case "unhealthy":
+      return {
+        steps: ["Read the last lines of its log for an error.", "Restart it if the log names nothing."],
+        command: logs,
+      };
+    case "restarting":
+      return { steps: ["Give it a minute.", "Read its log if it does not stay up."], command: logs };
+  }
+};
 export const APP_DOWN: readonly CardProblem[] = ["oom-killed", "crash-loop", "stopped"];
 
 function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issue[] {
@@ -481,6 +530,7 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
           ...(health.restarts > 0 ? [["Restarts", String(health.restarts)] as const] : []),
           ...(health.exitCode === null ? [] : [["Exit code", String(health.exitCode)] as const]),
         ],
+        advice: appAdvice(health.state, card.id),
         cardId: card.id,
         fix: { kind: "restart", cardId: card.id },
       }),
@@ -502,6 +552,10 @@ function appIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): Issu
         name: cardFace(card).title,
         text: `Still runs with old ${stores.length === 0 ? "settings" : stores.map((store) => `“${store}”`).join(", ")}.`,
         since: drift.since,
+        advice: {
+          steps: ["Deploy it again. It then takes the new values, and builds nothing."],
+          command: command(["redeploy", card.id], { level: "control", op: "deploy.redeploy" }),
+        },
         cardId: card.id,
         fix: { kind: "redeploy", cardId: card.id },
       }),
@@ -535,6 +589,7 @@ function permissionIssues(input: HealthInput): Issue[] {
     const card = graph.cards.get(cardId as CardId);
     if (card === undefined) return [];
     const { expired, expiring, failing } = alerts;
+    const titles = failingTitles(input, cardId);
     const base = {
       when: "later",
       name: cardFace(card).title,
@@ -564,6 +619,14 @@ function permissionIssues(input: HealthInput): Issue[] {
                 failing === 1
                   ? "An Action that runs by itself is failing."
                   : `${failing} Actions that run by themselves are failing.`,
+              advice: {
+                steps: [
+                  `Look for the newest run that failed${titles.length === 0 ? "" : ` of ${titles.map((name) => `“${name}”`).join(", ")}`}.`,
+                  "Read its output on the card, under Deploys / Jobs.",
+                  "Run the Action by hand once you changed something.",
+                ],
+                command: command(["jobs", cardId], { level: "view", op: "jobs.list" }),
+              },
             }),
           ]
         : []),
@@ -789,6 +852,47 @@ function failingTitles({ graph, cardAlerts }: HealthInput, cardId: string): stri
     : actionsOf(card).flatMap(({ name, title }) => (names.includes(name) ? [title] : []));
 }
 
+/** One failed or lost Job, for Health and for its row on the card. null: no kind that Health lists. */
+export function jobIssue(graph: Graph, job: JobView, at: number): Issue | null {
+  const { cardId, state } = job;
+  const what = JOB_NAME[job.kind];
+  if (cardId === null || what === undefined || (state !== "failed" && state !== "lost")) return null;
+  const lost = state === "lost";
+  return issue({
+    id: `job:${job.jobId}`,
+    kind: job.kind === "action" ? "action_failing" : "job_failed",
+    when: "later",
+    icon: job.kind === "backup" ? "database" : "command",
+    name: title(graph, cardId),
+    text: lost ? `${what} lost its machine.` : `${what} failed.`,
+    since: at,
+    facts: [
+      ...(job.summary === null ? [] : [["Result", job.summary] as const]),
+      ...(job.exitCode === null ? [] : [["Exit code", String(job.exitCode)] as const]),
+    ],
+    advice: {
+      steps: lost
+        ? [
+            "Check that its machine is back.",
+            "Nobody knows how far it came, so look before you run it again.",
+          ]
+        : [
+            hasOutput(job) ? "Read the end of its output." : "Read why in the list of its runs.",
+            "Run it again once you changed something.",
+          ],
+      command: hasOutput(job)
+        ? command(
+            ["jobs", "logs", cardId, job.jobId],
+            { level: "control", op: "jobs.output" },
+            { caller: job.caller },
+          )
+        : command(["jobs", cardId], { level: "view", op: "jobs.list" }),
+    },
+    cardId,
+    fix: { kind: "activity", cardId },
+  });
+}
+
 function actionIssues(input: HealthInput): Issue[] {
   const { graph } = input;
   /** The newest failure of each card and kind: one broken Action is one issue, however often it ran. */
@@ -802,28 +906,11 @@ function actionIssues(input: HealthInput): Issue[] {
       const byItself = job.kind === "action" && (job.execution?.origin ?? "request") !== "request";
       if (byItself && failingTitles(input, item.cardId).some((name) => job.summary?.includes(`: ${name}`)))
         return [];
-      const what = JOB_NAME[job.kind];
       const key = `${item.cardId} ${job.kind}`;
-      if (what === undefined || seen.has(key)) return [];
+      const found = jobIssue(graph, { ...job, cardId: item.cardId as CardId }, item.at);
+      if (found === null || seen.has(key)) return [];
       seen.add(key);
-      const cardId = item.cardId as CardId;
-      return [
-        issue({
-          id: `job:${job.jobId}`,
-          kind: job.kind === "action" ? "action_failing" : "job_failed",
-          when: "later",
-          icon: job.kind === "backup" ? "database" : "command",
-          name: title(graph, cardId),
-          text: job.state === "lost" ? `${what} lost its machine.` : `${what} failed.`,
-          since: item.at,
-          facts: [
-            ...(job.summary === null ? [] : [["Result", job.summary] as const]),
-            ...(job.exitCode === null ? [] : [["Exit code", String(job.exitCode)] as const]),
-          ],
-          cardId,
-          fix: { kind: "activity", cardId },
-        }),
-      ];
+      return [found];
     });
   const runs = input.waitingRuns.map((run) =>
     issue({
