@@ -1058,6 +1058,8 @@ describe("Asks", () => {
     expect(asked.says("detail")).toEqual([settings]);
     expect(await undone("card.set_capability", keys(false))).toEqual([
       "Set the values_meta capability of the card vault to (hidden)",
+      // The Undo lets previews have them again.
+      "Pull request previews can get each key of the card that has no setting of its own for them.",
       settings,
     ]);
     expect(await undone("card.set_data", { cardId: "app", name: "Notes", notes: "x" })).toEqual([
