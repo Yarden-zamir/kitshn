@@ -4063,7 +4063,10 @@ describe("settings and Site data under a share that needs two approvals", () => 
     },
     "combined approvals that went off and on": async (f, { read }) => {
       const headers = { origin };
-      const off = await f.post("owner", "/op/identity.set", JSON.stringify({ enabled: false }), headers);
+      const status = await f.post("owner", "/op/identity.status", "{}", headers);
+      const { data } = await status.json<{ data: { offConfirm: string } }>();
+      const input = { enabled: false, confirm: data.offConfirm };
+      const off = await f.post("owner", "/op/identity.set", JSON.stringify(input), headers);
       expect(await off.json()).toMatchObject({ ok: true });
       f.flags.enabled = true;
       return read("one");
