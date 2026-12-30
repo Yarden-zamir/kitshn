@@ -2,7 +2,7 @@
 // whoever joined meanwhile.
 import type { MemberId } from "@kitshn/core";
 import { describe, expect } from "vitest";
-import { addMemberEdge, getMember, membersOf, putMember } from "../src/v3/db/store.ts";
+import { addMemberEdge, getMember, membersOf, putMember, removeMemberEdge } from "../src/v3/db/store.ts";
 import { type Fixture, asks, both, plainScenario as scenario } from "./two-approvals.ts";
 
 const PEOPLE = ["ada", "sam", "ben", "cat"];
@@ -196,12 +196,18 @@ scenario("the request of a whole list says what it really changes, and the run d
 
 scenario("an approved list takes nobody out whom its caller only sees later", async (f) => {
   askers(f);
-  const input = family({ name: "Clan", memberIds: ["bot", "new"] });
+  // Otherwise its own new share would end the request already.
+  removeMemberEdge(f.sql, "family", "bot");
+  f.changed();
+  const input = family({ name: "Clan", memberIds: ["new"] });
   const { askId } = await asked(f, input);
   await both(f, askId);
   // The agent now reads the whole map, so the same list would take everybody else out.
   f.grant("kitshn", "bot", { id: "reads", level: "view" });
   f.changed();
-  expect(await f.op("bot", "member.set", input)).not.toMatchObject({ ok: true });
-  expect(inside(f)).toEqual(ALL);
+  const again = await f.op("bot", "member.set", input);
+  expect(again, JSON.stringify(again)).toMatchObject(asks);
+  expect(again.askId).not.toBe(askId);
+  expect(inside(f)).toEqual(without("bot"));
+  expect((await f.view("owner", again.askId!))!.decision!.headline).toBe("Change who is in Family");
 });

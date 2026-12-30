@@ -2936,12 +2936,10 @@ describe("around the move", () => {
       wire("manages", { who: "sam", ops: ["member.set", "change.undo"] });
       wire("crew", { who: "crew", targetId: "garden", level: "view" });
     };
-    const joins = (f: F, memberIds = ["kim"]) =>
-      f.op(
-        "member.set",
-        { kind: "set", memberId: "crew", name: "Crew", memberIds },
-        { person: "sam", passkey: false },
-      );
+    const change = (f: F, more: object) =>
+      f.op("member.set", { kind: "set", memberId: "crew", ...more }, { person: "sam", passkey: false });
+    const joins = (f: F) => change(f, { name: "Crew", memberIds: ["kim"] });
+    const leaves = (f: F) => change(f, { remove: ["kim"] });
     /** Five minutes before the move. A request ends after a day. */
     const almost = async (f: F) => {
       await step(f);
@@ -2978,7 +2976,7 @@ describe("around the move", () => {
       expect(await joins(f)).toMatchObject({ ok: true });
       expect(inCrew(f)).toBe(true);
       // The yes was for one time.
-      expect(await joins(f, [])).toMatchObject({ ok: true });
+      expect(await leaves(f)).toMatchObject({ ok: true });
       expect(await joins(f)).toMatchObject({ ok: false, askId: expect.any(String) });
     });
     for (const first of ["before", "after"])
@@ -3169,7 +3167,7 @@ describe("around the move", () => {
       expect(
         await f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["kim"] }),
       ).toMatchObject({ ok: true });
-      const gone = (await joins(f, [])) as unknown as { data: { changeId: string } };
+      const gone = (await leaves(f)) as unknown as { data: { changeId: string } };
       await moves(f);
       const undo = () =>
         f.op("change.undo", { changeId: gone.data.changeId }, { person: "sam", passkey: false });

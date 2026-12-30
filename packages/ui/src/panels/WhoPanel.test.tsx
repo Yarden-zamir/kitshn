@@ -672,12 +672,12 @@ describe("WhoPanel", () => {
   });
 
   it("renames a group and an account without a list, because the page can miss some of them", async () => {
-    const { inspector, open, store } = setup();
+    const { list, inspector, store } = setup();
     for (const [name, call] of [
-      ["family", { memberId: "family", name: "Clan", kind: "set" }],
-      ["Dana", { memberId: "dana-account", name: "Clan", kind: "identity" }],
+      [/^family/, { memberId: "family", name: "Clan", kind: "set" }],
+      [/^Dana(?!'s)/, { memberId: "dana-account", name: "Clan", kind: "identity" }],
     ] as const) {
-      await open(name);
+      await userEvent.click(within(list).getByRole("option", { name }));
       await userEvent.click(within(inspector).getByRole("button", { name: "Rename" }));
       await userEvent.clear(within(inspector).getByLabelText("Name"));
       await userEvent.type(within(inspector).getByLabelText("Name"), "Clan{Enter}");
