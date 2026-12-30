@@ -234,7 +234,7 @@ it("asks the owners by the default share, and whoever asked then has the address
     expect((await op("bot", "domains.add", input)).askId).not.toBe(asked.askId);
   }));
 
-it("the default share asks for the list and for a domain, and an owner can let it ask for more", () =>
+it("the default share asks for a domain, the list and the storage, and an owner can let it ask for more", () =>
   fixture(async (ctx) => {
     const share = () =>
       [...loadGraph(ctx.sql).wires.values()].filter(({ who }) => who === KERNEL_SETS.members.id);
@@ -242,7 +242,7 @@ it("the default share asks for the list and for a domain, and an owner can let i
       {
         targetId: PLACE_EDGE_ID,
         level: "control",
-        ops: ["domains.add", "domains.list"],
+        ops: ["domains.add", "domains.list", "storage.check", "storage.create_bucket", "storage.test"],
         asks: "owners",
         endsAt: null,
         needsPasskey: false,
@@ -252,10 +252,8 @@ it("the default share asks for the list and for a domain, and an owner can let i
     expect(await ctx.page("owner", list.askId!)).toContain("with every address in them");
     expect((await ctx.approve(list.askId!)).ok).toBe(true);
     expect((await ctx.op("bot", "domains.list")).data).toMatchObject({ available: [{ name: NAME }] });
-    expect((await ctx.op("bot", "storage.create_bucket")).error?.code).toBe("refused");
-    putWire(ctx.sql, { ...share()[0]!, ops: ["domains.*", "storage.*"] });
+    expect((await ctx.op("bot", "domains.check", { name: NAME })).error?.code).toBe("refused");
     for (const [name, input, text] of [
-      ["domains.check", { name: NAME }, NAME],
       ["storage.check", {}, "with the names of the apps"],
       ["storage.create_bucket", {}, "can cost money. Free each month: 10 GB"],
       ["storage.test", {}, "deletes one small object"],
@@ -266,6 +264,9 @@ it("the default share asks for the list and for a domain, and an owner can let i
     }
     expect((await ctx.op("bot", "storage.create_bucket")).data).toMatchObject({ state: "created" });
     expect(ctx.status.creates).toBe(1);
+    putWire(ctx.sql, { ...share()[0]!, ops: ["domains.*"] });
+    const { askId } = await ctx.op("bot", "domains.check", { name: NAME });
+    expect(await ctx.page("owner", askId!)).toContain(NAME);
   }));
 
 it("makes the default share once, also for an older kitshn, and never again after somebody removed it", () =>

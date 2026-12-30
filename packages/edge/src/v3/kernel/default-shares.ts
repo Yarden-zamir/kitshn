@@ -18,14 +18,20 @@ import { loadGraph, reviewGraph } from "./graph.ts";
 import { pickApprover } from "./op.ts";
 import { askOwner } from "./person-gate.ts";
 
-/** Whoever knows the name of a domain can ask for it, and asking for the list is a request of its own. */
-export const DOMAIN_ASKS = ["domains.add", "domains.list"] as const;
+/** What every Member can ask for. Asking for the list of domains is a request of its own, so nobody needs a name. */
+export const MEMBER_ASKS = [
+  "domains.add",
+  "domains.list",
+  "storage.check",
+  "storage.create_bucket",
+  "storage.test",
+] as const;
 
 /** Inside the transaction that made the owners, or that found the update. */
 export function makeDefaultShares(sql: SqlStorage, now: number): void {
   store.putMeta(sql, DEFAULT_SHARES_KEY, "made");
   const graph = loadGraph(sql);
-  const needs = DOMAIN_ASKS.map((op): Requirement => ({
+  const needs = MEMBER_ASKS.map((op): Requirement => ({
     ...cardTarget(PLACE_EDGE_ID),
     level: "control",
     op,
@@ -44,7 +50,7 @@ export function makeDefaultShares(sql: SqlStorage, now: number): void {
     ...cardTarget(PLACE_EDGE_ID),
     who: KERNEL_SETS.members.id as MemberId,
     level: "control",
-    ops: [...DOMAIN_ASKS],
+    ops: [...MEMBER_ASKS],
     needsPasskey: false,
     asks,
     endsAt: null,

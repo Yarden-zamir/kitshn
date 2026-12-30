@@ -129,6 +129,21 @@ describe.each([
       expect((await deploy()).data).toMatchObject({ created: true });
     }));
 
+  it("a yes for the bucket counts that came after the owner turned R2 on, and only the owner read about it", () =>
+    inside(combined, async (f) => {
+      f.cloudflare.error = 400;
+      const create = () => f.op("bot", "storage.create_bucket", {});
+      const asked = await create();
+      expect(asked).toMatchObject({ ok: false, askId: expect.any(String) });
+      expect(JSON.stringify(asked)).not.toMatch(/R2|cloudflare/i);
+      const text = await lines(f, combined, asked.askId!);
+      for (const part of ["kitshn cannot create the bucket yet", "Cloudflare R2 can cost money"])
+        expect(text).toContain(part);
+      f.cloudflare.error = 0;
+      await yes(f, combined, asked.askId!);
+      expect((await create()).data).toMatchObject({ state: "created" });
+    }));
+
   it("a first deploy from a computer asks once for the app and its domain", () =>
     inside(combined, async (f) => {
       room(f, { asks: "owner" });
@@ -220,4 +235,22 @@ it("whoever asks reads the same for every name, also on their own page", () =>
       );
     }
     expect([...told]).toHaveLength(1);
+  }));
+
+it("whoever asks for the storage reads the same in every state of it, also on their own page", () =>
+  inside(true, async (f) => {
+    for (const op of ["storage.check", "storage.create_bucket", "storage.test"]) {
+      const told = new Set<string>();
+      for (const state of [{}, { exists: true }, { error: 400 }, { error: 403 }, { error: 503 }]) {
+        Object.assign(f.cloudflare, { exists: false, error: 0, ...state });
+        // kitshn keeps an answer of Cloudflare for a minute.
+        vi.setSystemTime(Date.now() + 61_000);
+        const asked = await f.op("bot", op, {});
+        expect(asked.askId, op).toEqual(expect.any(String));
+        const { data } = await f.op("bot", "ask.read", { askId: asked.askId });
+        const said = JSON.stringify([asked, data]);
+        told.add(said.replaceAll(asked.askId!, "ID").replaceAll(/\d{13}/g, "TIME"));
+      }
+      expect([...told], op).toHaveLength(1);
+    }
   }));

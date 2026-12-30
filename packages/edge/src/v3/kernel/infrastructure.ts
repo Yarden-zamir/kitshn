@@ -199,9 +199,11 @@ function factLines(facts: Facts | undefined, { name, hostname }: Wanted): AskLin
   if ("zone" in facts) return newDomainLines(facts.zone.name);
   return cannotAdd(name ?? hostname!, facts.problem);
 }
-export const cannotAdd = (host: string, { message, needs }: PluginError): AskLine[] => [
-  line.power(said`kitshn cannot add the domain of ${host} yet. ${message}`.text),
-  ...(needs ? [line.change(said`Do it here, and approve after that: ${needs.where}`.text)] : []),
+const whereToRepair = ({ needs }: PluginError): AskLine[] =>
+  needs ? [line.change(said`Do it here, and approve after that: ${needs.where}`.text)] : [];
+export const cannotAdd = (host: string, why: PluginError): AskLine[] => [
+  line.power(said`kitshn cannot add the domain of ${host} yet. ${why.message}`.text),
+  ...whereToRepair(why),
 ];
 
 export interface InfrastructureSource {
@@ -230,6 +232,8 @@ export class InfrastructureManager {
   private readonly kept = new Map<string, { readonly at: number; readonly answer: Promise<unknown> }>();
   /** What each call found, for its page. */
   private readonly found = new Map<string, Facts>();
+  /** What kitshn found about the bucket, for the page of a request. */
+  private bucketLines: readonly AskLine[] = [];
   constructor(private readonly source: InfrastructureSource) {}
 
   private get sql() {
@@ -734,21 +738,31 @@ export class InfrastructureManager {
           ...EDGE,
           ready: async (_input, caller) => {
             if (!this.looksFor(caller, "storage.create_bucket")) return;
-            const cf = provider(this.installation());
-            await this.keep("bucket", () => Promise.all([cf.worker(), cf.bucketState()])).catch(
-              (error: unknown) => {
-                throw this.stopped(error);
-              },
-            );
+            try {
+              const cf = provider(this.installation());
+              const [, state] = await this.keep("bucket", () => Promise.all([cf.worker(), cf.bucketState()]));
+              this.bucketLines =
+                state === "present" ? [line.change("The bucket is there already, so nothing changes.")] : [];
+            } catch (error) {
+              const why = this.stopped(error);
+              // Whoever has to ask reads nothing about the Cloudflare account. It stands on the page.
+              if (this.mayDo(caller, "storage.create_bucket")) throw why;
+              this.bucketLines = [
+                line.power(`kitshn cannot create the bucket yet. ${why.message}`),
+                ...whereToRepair(why),
+              ];
+            }
           },
           ask: { text: "create the storage bucket of this kitshn at Cloudflare" },
           oneTimeReview: () => [
+            ...this.bucketLines,
             line.power(COSTS),
             line.change("The bucket is empty and gets the name kitshn. It brings no lost files back."),
             line.change("Sites, files and the backups of kitshn use it once the Worker is connected to it."),
           ],
           shows: {},
           after: { undo: { lost: "Only a person can delete the bucket, at Cloudflare." }, access: "none" },
+          several: { find: () => Promise.resolve({ now: this.bucketLines }) },
           run: (context) =>
             this.alone(async () => {
               const installation = this.installation();

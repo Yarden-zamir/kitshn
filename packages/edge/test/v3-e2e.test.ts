@@ -2650,7 +2650,7 @@ describe("first-owner bootstrap", () => {
         targetId: "place-edge",
         who: "all:members",
         level: "control",
-        ops: ["domains.add", "domains.list"],
+        ops: ["domains.add", "domains.list", "storage.check", "storage.create_bucket", "storage.test"],
         asks: "owners",
         endsAt: null,
       },
