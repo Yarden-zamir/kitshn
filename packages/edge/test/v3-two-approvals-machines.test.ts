@@ -6222,7 +6222,8 @@ describe("a look into the data of a Site", () => {
     for (const op of DATA.slice(2)) expect(await f.op("bot", op, { cardId }), op).toMatchObject({ ok: true });
     expect(f.requests()).toEqual(["consumed"]);
     // Only reads, and nothing of the inside: that is another request.
-    const row = { cardId, collection: "open", action: "delete", id: "open" };
+    const [{ revision: ifVersion }] = (await rows(f, "open")).data.rows;
+    const row = { cardId, collection: "open", action: "delete", id: "open", ifVersion };
     expect(await f.op("bot", "site.rows_mutate", row)).toMatchObject(asks);
     expect(await f.op("bot", "site.export", { cardId })).toMatchObject(asks);
     expect(await f.op("bot", "jobs.list", { cardId })).toMatchObject(asks);
