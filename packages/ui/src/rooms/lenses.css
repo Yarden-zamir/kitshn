@@ -356,6 +356,12 @@
 .lens-overlay {
   font-size: 0.8rem;
 }
+.lens-hint {
+  max-width: 260px;
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
 .lens-overlay > span {
   display: inline-flex;
   flex: 1;

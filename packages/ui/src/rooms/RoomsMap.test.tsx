@@ -1,4 +1,4 @@
-import type { CardId } from "@kitshn/core/client";
+import type { CardId, RoomId } from "@kitshn/core/client";
 import { Profiler } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1255,7 +1255,13 @@ describe("canvas lenses", () => {
     await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
   });
 
-  it("defers the latest batch until the tab becomes visible and refreshes env badges after value and secret edits", async () => {
+  /** How many env keys the tile of a card says that its next deploy waits for. */
+  const envOf = (id: string) => {
+    const words = document.querySelector(`.world [data-card="${id}"]`)?.getAttribute("aria-label") ?? "";
+    return Number(/(\d+) env keys? stops? the next deploy/.exec(words)?.[1] ?? 0);
+  };
+
+  it("defers the latest batch until the tab becomes visible and refreshes the env after value and secret edits", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const check = vi.spyOn(source.stores, "checkMany");
@@ -1268,30 +1274,47 @@ describe("canvas lenses", () => {
     expect(check).not.toHaveBeenCalled();
     visibility.mockReturnValue("visible");
     act(() => void document.dispatchEvent(new Event("visibilitychange")));
-    const label = /^notes: \d+ env keys? block/;
-    const badge = await screen.findByLabelText(label);
+    await waitFor(() => expect(envOf("notes")).toBeGreaterThan(0));
     expect(check).toHaveBeenCalledTimes(1);
-    const count = Number(badge.textContent?.match(/\d+/)?.[0]);
-    expect(screen.queryByLabelText(/^notes-api: .* env/)).toBeNull();
+    const count = envOf("notes");
+    expect(envOf("notes-api")).toBe(0);
     await act(() => source.stores.set(vault, "MAIL_PASS", "long-enough", false, true));
-    await waitFor(() => expect(screen.getByLabelText(label).textContent).toContain(count - 1 + " env"));
+    await waitFor(() => expect(envOf("notes")).toBe(count - 1));
     await act(() => source.stores.delete(vault, "MAIL_PASS", false, true));
-    await waitFor(() => expect(screen.getByLabelText(label).textContent).toContain(count + " env"));
+    await waitFor(() => expect(envOf("notes")).toBe(count));
     await act(() => source.stores.set(api, "CACHE_TTL", "86400", false, false));
-    expect(await screen.findByLabelText(/^notes-api: 1 env key blocks/)).toBeTruthy();
+    await waitFor(() => expect(envOf("notes-api")).toBe(1));
     expect(check).toHaveBeenCalledTimes(4);
   });
 
-  it("keeps the previous badge until the refresh settles", async () => {
+  it("tags the env on a Folder, and leaves a card to its one sign", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const { load } = source;
+    // Previews is a Folder of Sites.
+    vi.spyOn(source, "load").mockImplementation(async () => {
+      const snapshot = await load();
+      const cards = snapshot.graph.cards.map((card) =>
+        card.id === "notes-api" ? { ...card, roomId: "previews" as RoomId } : card,
+      );
+      return { ...snapshot, graph: { ...snapshot.graph, cards } };
+    });
+    renderApp(source);
+    expect(await screen.findByLabelText("notes-api: 1 env key blocks the next deploy")).toBeTruthy();
+    expect(envOf("notes")).toBeGreaterThan(0);
+    expect(screen.queryByLabelText(/^notes: \d+ env/)).toBeNull();
+    await userEvent.keyboard("{Shift>}E{/Shift}");
+    expect(screen.queryByLabelText(/env keys? blocks? the next deploy/)).toBeNull();
+  });
+
+  it("keeps the previous words until the refresh settles", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const check = vi.spyOn(source.stores, "checkMany");
     renderApp(source);
-    const label = /^notes-api: 1 env key blocks/;
-    await screen.findByLabelText(label);
+    await waitFor(() => expect(envOf("notes-api")).toBe(1));
     const held = Promise.withResolvers<Awaited<ReturnType<typeof source.stores.checkMany>>>();
     check.mockReturnValueOnce(held.promise);
-    // The other badge loses passive access in the same snapshot and must disappear immediately.
-    expect(screen.getByLabelText(/^notes: \d+ env keys? block/)).toBeTruthy();
+    // The other card loses passive access in the same snapshot, and its words must go immediately.
+    expect(envOf("notes")).toBeGreaterThan(0);
     const load = source.load;
     vi.spyOn(source, "load").mockImplementation(async () => ({
       ...(await load()),
@@ -1299,13 +1322,13 @@ describe("canvas lenses", () => {
     }));
     await act(() => source.stores.set("notes-api-values" as CardId, "CACHE_TTL", "12", false, false));
     await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
-    expect(screen.getByLabelText(label)).toBeTruthy();
-    expect(screen.queryByLabelText(/^notes: \d+ env keys? block/)).toBeNull();
+    expect(envOf("notes-api")).toBe(1);
+    expect(envOf("notes")).toBe(0);
     await act(async () => {
       held.resolve([]);
       await held.promise;
     });
-    expect(screen.queryByLabelText(label)).toBeNull();
+    expect(envOf("notes-api")).toBe(0);
   });
 
   it("checks all apps in one batch and reuses the result across lens changes", async () => {
