@@ -202,15 +202,20 @@ export interface RoomsSource {
   readonly sites: SitesSource;
   /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
-  /** `trustedRefs`: the refs that deploy. Without them, the ones that hold stay, or a new link takes the default branch. */
+  /** A setting that is left out stays as it is. A new link takes the default branch of the repository. */
   readonly linkRepo: (
     cardId: CardId,
     repo: string,
-    trustedRefs?: readonly string[],
+    settings?: RepoSettings,
     /** The number of the repository that the card has already, whatever its name is now. */
     expectedRepoId?: string,
   ) => Promise<void>;
 }
+
+/** What `github.link_repo` can set for a repository. */
+export type RepoSettings = Partial<
+  Pick<BuiltinInput<"github.link_repo">, "trustedRefs" | "previewTrust" | "trustedActors" | "blockedActors">
+>;
 
 const EVENT_TYPES = [
   "graph.changed",
@@ -394,12 +399,12 @@ export const httpRoomsSource: RoomsSource = {
   devices: httpDevices,
   sites: httpSites,
   endpoints: httpEndpoints,
-  async linkRepo(cardId, repo, trustedRefs, expectedRepoId) {
+  async linkRepo(cardId, repo, settings, expectedRepoId) {
     pluginData(
       await callPluginOp("github.link_repo", {
         cardId,
         repo,
-        ...(trustedRefs && { trustedRefs }),
+        ...settings,
         ...(expectedRepoId && { expectedRepoId }),
       }),
     );
