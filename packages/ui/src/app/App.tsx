@@ -131,7 +131,7 @@ import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { keptAsRequest } from "../ask/source.ts";
-import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
+import { AskToast, InboxPanel, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
@@ -2110,9 +2110,7 @@ export function App({
           />
         )}
 
-        {identity?.announce && !askToast && !inboxOpen && (
-          <AskToast onOpen={openInbox} onDismiss={identity.dismiss} />
-        )}
+        {identity && !askToast && !inboxOpen && <RequestArrived identity={identity} onOpen={openInbox} />}
         {askToast && !inboxOpen && (
           <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
         )}

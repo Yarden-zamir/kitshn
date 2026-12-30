@@ -10,7 +10,12 @@ import { type BrowserContextOptions, type Page, chromium } from "playwright";
 import { stateBody } from "../src/lib/kernel-fixture.ts";
 
 const { values: args } = parseArgs({
-  options: { out: { type: "string" }, dist: { type: "string" }, measure: { type: "boolean" }, shots: { type: "boolean" } },
+  options: {
+    out: { type: "string" },
+    dist: { type: "string" },
+    measure: { type: "boolean" },
+    shots: { type: "boolean" },
+  },
 });
 if (args.out) mkdirSync(args.out, { recursive: true });
 const origin = "https://home.example";
@@ -76,7 +81,10 @@ function requestOf(kind: Kind, id: string, passkey = false): RequestView {
           argv: ["brew", "upgrade", "ffmpeg"],
           facts: [
             { label: "Machine", value: "Studio" },
-            { label: "Folder", value: "/Users/ana" },
+            { label: "As the user", value: "ana" },
+            { label: "Folder", value: "the home folder" },
+            { label: "What it runs", value: "programs and scripts as they are at that moment" },
+            { label: "Input", value: "none" },
           ],
           variables: [],
           input: "none",
@@ -147,6 +155,7 @@ interface World {
   readonly proved: Set<string>;
   passkeys: number;
   readonly events: (() => void)[];
+  readonly arrive: (request: RequestView) => void;
 }
 const PHONE: BrowserContextOptions = {
   viewport: { width: 390, height: 844 },
@@ -164,7 +173,17 @@ async function open(
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, ...options });
   const page = await context.newPage();
   page.setDefaultTimeout(6_000);
-  const world: World = { requests, answered: [], proved: new Set(), passkeys: 0, events: [] };
+  const world: World = {
+    requests,
+    answered: [],
+    proved: new Set(),
+    passkeys: 0,
+    events: [],
+    arrive(request) {
+      world.requests = [...world.requests, request];
+      world.events.forEach((send) => send());
+    },
+  };
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   const person = { origin, installation: "home", member: "ana", email: "ana@example.com", kind: "person" };
@@ -275,9 +294,13 @@ async function presses(page: Page, world: World) {
       count += 1;
       if (on) await approve.click();
       else await page.getByRole("button", { name: "Read on" }).first().click();
-    } else if (await next.isVisible()) {
-      count += 1;
-      await next.click();
+    } else {
+      const review = page.getByRole("button", { name: "Review" }).first();
+      const way = (await next.isVisible()) ? next : (await review.isVisible()) ? review : null;
+      if (way) {
+        count += 1;
+        await way.click();
+      }
     }
     await page.waitForTimeout(700);
   }
@@ -313,12 +336,87 @@ for (const [screen, options] of [
         options,
       );
     }
+/** The buttons of these stay under the finger: what happens to one moves no other. */
+const topOf = (page: Page, at: number) =>
+  page
+    .getByRole("button", { name: /^Approve/ })
+    .nth(at)
+    .evaluate((element) => element.getBoundingClientRect().top);
+for (const [screen, options] of args.shots
+  ? []
+  : ([
+      ["desktop", {}],
+      ["phone", PHONE],
+    ] as const)) {
+  const row = (name: string) => (table[name] ??= {});
+  await open(
+    "/",
+    [],
+    async (page, world) => {
+      await ready(page);
+      await inbox(page).click();
+      await page.getByText("Nothing waits for your answer.").waitFor();
+      world.arrive(requestOf("deploy", "late"));
+      row("it comes while the Inbox is open")[`${screen}: map`] = 1 + (await presses(page, world));
+    },
+    options,
+  );
+  await open(
+    "/",
+    several(3),
+    async (page, world) => {
+      await ready(page);
+      await inbox(page).click();
+      if (args.measure)
+        return void (row("the first of three")[`${screen}: map`] = 1 + (await presses(page, world)));
+      const before = await topOf(page, 1);
+      row("the first of three")[`${screen}: map`] = 1 + (await presses(page, world));
+      // The first one has no buttons any more.
+      assert.ok(Math.abs((await topOf(page, 0)) - before) < 1, "The second request stays where it was");
+      world.arrive(requestOf("share", "later"));
+      await page.waitForTimeout(700);
+      assert.ok(Math.abs((await topOf(page, 0)) - before) < 1, "A new one comes last");
+    },
+    options,
+  );
+  await open(
+    "/",
+    [],
+    async (page, world) => {
+      await ready(page);
+      world.arrive(requestOf("deploy", "new"));
+      row("it comes while the map is open")[`${screen}: map`] = await presses(page, world);
+    },
+    options,
+  );
+}
 console.table(table);
 if (!args.measure)
   for (const [name, row] of Object.entries(table))
     for (const [from, count] of Object.entries(row))
-      assert.equal(count, 2, `${name}, from ${from}: open it, and Approve`);
+      assert.equal(
+        count,
+        name === "it comes while the map is open" ? 1 : 2,
+        `${name}, from ${from}: open it, and Approve`,
+      );
 
+if (args.out)
+  for (const colorScheme of ["light", "dark"] as const)
+    for (const [screen, options] of [
+      ["desktop", {}],
+      ["phone", PHONE],
+    ] as const)
+      await open(
+        "/",
+        [],
+        async (page, world) => {
+          await ready(page);
+          world.arrive(requestOf("deploy", "new"));
+          await page.waitForTimeout(1_500);
+          await page.screenshot({ path: resolve(args.out!, `arrived-${screen}-${colorScheme}.png`) });
+        },
+        { ...options, colorScheme },
+      );
 if (args.out)
   for (const colorScheme of ["light", "dark"] as const)
     for (const [screen, options] of [
@@ -337,7 +435,10 @@ if (args.out)
               page.screenshot({ path: resolve(args.out!, `${count}-${screen}-${colorScheme}${name}.png`) });
             await shot("");
             if (count === 1) return;
-            await page.getByRole("button", { name: /^Approve/ }).first().click();
+            await page
+              .getByRole("button", { name: /^Approve/ })
+              .first()
+              .click();
             await page.waitForTimeout(900);
             await shot("-answered");
           },

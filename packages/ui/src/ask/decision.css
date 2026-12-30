@@ -74,6 +74,11 @@
   text-overflow: ellipsis;
   font-size: 0.85em;
 }
+/* The whole command, on as many lines as it needs. */
+.command-whole {
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
 /* The caller's words, two lines at most. Details hold all of them. */
 .decision-why {
   margin: 0;

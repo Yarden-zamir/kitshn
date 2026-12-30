@@ -1,6 +1,6 @@
 import { reasonFor } from "./identity.ts";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useHold } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -83,6 +83,20 @@ export function RequestInbox({ source, opened, only, onClose, onEmpty, standing,
   );
 }
 
+/** Whether it was on screen. In a long list, the ones below need nothing more before that. */
+function useLooked(frame: RefObject<HTMLElement | null>, from: boolean) {
+  const [looked, setLooked] = useState(from);
+  useEffect(() => {
+    if (looked) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setLooked(true);
+    });
+    observer.observe(frame.current!);
+    return () => observer.disconnect();
+  }, [looked]);
+  return looked;
+}
+
 type Status = "loading" | "offline" | "mismatch" | "read";
 
 function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: Props) {
@@ -115,6 +129,10 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   // Always reread after submission unless this connection has been discarded.
   const connection = useRef(0);
   const now = useRequestClock();
+  const frame = useRef<HTMLElement>(null);
+  /** An answered one keeps the height that it had at the press, so the ones below it do not move. */
+  const [height, setHeight] = useState<number | null>(null);
+  const looked = useLooked(frame, standing === undefined);
 
   async function read(token: number, reconnect = false) {
     try {
@@ -188,7 +206,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const text = review && readOf(review);
   if (status === "read" && text && seen === null) see(text);
   const others = pending.filter((item) => item.id !== selected);
-  const again = useAccessForAWhile(source.forAWhile, review, (done) => {
+  const again = useAccessForAWhile(looked ? source.forAWhile : undefined, review, (done) => {
     setNotice(done);
     see(null);
     setMoved(true);
@@ -207,6 +225,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
     const session = connection.current;
     const token = ++generation.current;
     setSending(true);
+    if (standing) setHeight(frame.current!.offsetHeight);
     let attempted = false;
     setNotice("");
     try {
@@ -255,8 +274,14 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
       <span className="mono">{source.origin}</span>
     </span>
   );
+  const answered = sending || status === "loading" || !review?.rows.some(({ actions }) => actions.length > 0);
   return (
-    <section className="request-inbox" aria-label="Requests">
+    <section
+      ref={frame}
+      className="request-inbox"
+      aria-label="Requests"
+      style={height !== null && answered ? { height } : undefined}
+    >
       {only === "request" ? null : children ? (
         <details
           className="request-account"

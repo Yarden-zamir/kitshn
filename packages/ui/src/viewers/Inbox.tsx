@@ -204,12 +204,57 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav, opened
 
 export const askLine = (ask: AskView) => `${ask.caller.name} wants to ${wants(ask)}`;
 
+/** What became of an answered request stays this long. */
+const RESULT_MS = 6_000;
+/** A new request shows its decision right where it announces itself. With several at once, this leads to the Inbox. */
+export function RequestArrived(props: { readonly identity: IdentityState; readonly onOpen: () => void }) {
+  const { identity, onOpen } = props;
+  const { fresh, requests } = identity;
+  const [shown, show] = useState<RequestView | null>(null);
+  if (!shown && fresh.length === 1) show(fresh[0]!);
+  const over = shown !== null && !requests.some(({ id }) => id === shown.id);
+  useEffect(() => {
+    if (!over) return;
+    const timer = setTimeout(() => show(null), RESULT_MS);
+    return () => clearTimeout(timer);
+  }, [over]);
+  const more = shown ? fresh.filter(({ id }) => id !== shown.id).length : fresh.length;
+  if (!shown && more === 0) return null;
+  const close = () => {
+    identity.dismiss();
+    show(null);
+  };
+  return (
+    <ToastRegion>
+      <div className="ask-toasts">
+        {shown && (
+          <section className="ask-arrived inbox-list" aria-label="New request">
+            <Button size="sm" icon aria-label="Dismiss" onClick={close}>
+              ✕
+            </Button>
+            <Listed value={true}>
+              <WebInbox connection={identity} standing={[shown]} />
+            </Listed>
+          </section>
+        )}
+        {more > 0 && (
+          <Toast action={{ label: "Open the Inbox", onClick: onOpen }} onDismiss={close}>
+            {shown
+              ? `${more} more ${more === 1 ? "request waits" : "requests wait"} for you.`
+              : `${more} requests wait for you.`}
+          </Toast>
+        )}
+      </div>
+    </ToastRegion>
+  );
+}
+
 export function AskToast({
   ask,
   onOpen,
   onDismiss,
 }: {
-  readonly ask?: AskView;
+  readonly ask: AskView;
   readonly onOpen: () => void;
   readonly onDismiss: () => void;
 }) {
@@ -217,13 +262,7 @@ export function AskToast({
     <ToastRegion>
       <div className="ask-toasts">
         <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
-          {ask ? (
-            <>
-              <span className="label">New request</span> {askLine(ask)}
-            </>
-          ) : (
-            "A request needs your review."
-          )}
+          <span className="label">New request</span> {askLine(ask)}
         </Toast>
       </div>
     </ToastRegion>

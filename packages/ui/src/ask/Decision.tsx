@@ -156,6 +156,14 @@ function MustLine({ must, index }: { readonly must: Must; readonly index: number
   ));
 }
 
+/** A text that Approve waits for, as a part of the title. */
+export const TitleMust = ({ must }: { readonly must: Must }) => (
+  <>
+    <MustLine must={must} index={0} />
+    <span data-must={endOf(must)} />
+  </>
+);
+
 /** What a request is about, one short row for each thing. Approve waits for the rows, and not for what they open. */
 const rowId = (must: Must, index: number, what: "name" | "news" | "command" | "cut" | "full", at = 0) =>
   JSON.stringify([must.title, index, what, at]);
@@ -516,7 +524,7 @@ export function Decision(props: DecisionProps) {
           </blockquote>
         )}
         <div className="decision-pills">{pills}</div>
-        {musts.map(block)}
+        {musts.filter(({ inTitle }) => !inTitle).map(block)}
         {props.children}
         {changes.length > 0 && (
           <ul className="decision-changes" aria-label="What changes">

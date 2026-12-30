@@ -45,9 +45,11 @@ import {
   exactly,
   inputsOf,
   undoable,
+  usualFacts,
   warningsOf,
+  type Must,
 } from "./consequences.ts";
-import { Decision, Pill } from "./Decision.tsx";
+import { Decision, Pill, TitleMust } from "./Decision.tsx";
 import { countdown, runNeedsYou } from "./model.ts";
 import "./request.css";
 
@@ -165,8 +167,13 @@ export function RequestTitle({ request }: { readonly request: RequestView }) {
   );
 }
 
-/** The start of a command in the title, or the name of an `http` Action. The page shows all of it below. */
-function CommandTitle(props: { readonly command: NonNullable<RequestView["command"]>; readonly on: string }) {
+/** The command in the title, or its start, or the name of an `http` Action. The page shows all of a longer one below. */
+function CommandTitle(props: {
+  readonly command: NonNullable<RequestView["command"]>;
+  /** The command, where the title shows all of it. */
+  readonly whole: Must | undefined;
+  readonly on: string;
+}) {
   const { argv, script, http, facts } = props.command;
   const on = <RequestText value={props.on} />;
   const action = http && facts.find(({ label }) => label === "Action")?.value;
@@ -187,6 +194,16 @@ function CommandTitle(props: { readonly command: NonNullable<RequestView["comman
       </>
     );
   }
+  if (props.whole)
+    return (
+      <>
+        Run{" "}
+        <span className="mono command-whole">
+          <TitleMust must={props.whole} />
+        </span>{" "}
+        on {on}
+      </>
+    );
   return (
     <span className="command-title">
       Run <span className="mono">{commandLines(argv)[0]}</span>
@@ -279,7 +296,11 @@ function Review(props: RequestPromptProps) {
       : request.op === "deploy.preview_ensure" && lasts
         ? "Until the preview goes"
         : accessText(bare ? "none" : decision.access, request.op);
-  const more = detailsOf(decision);
+  const { target } = namesOf(request);
+  const command = request.command
+    ? commandMusts(request.command, plain(namesOf(request).caller), now, plain(target))
+    : [];
+  const more = [...detailsOf(decision), ...(request.command ? usualFacts(request.command, target) : [])];
   const whole = aboutAll(request.op, request.target.replace(/^room:/, ""));
   const rows = request.rows.map((row) => ({
     ...row,
@@ -347,7 +368,11 @@ function Review(props: RequestPromptProps) {
       onClose={text ? undefined : onClose}
       title={
         request.command && !request.command.query && !request.command.service ? (
-          <CommandTitle command={request.command} on={namesOf(request).target} />
+          <CommandTitle
+            command={request.command}
+            whole={command.find((must) => must.inTitle)}
+            on={namesOf(request).target}
+          />
         ) : sent.headline === null ? (
           <RequestTitle request={request} />
         ) : (
@@ -399,7 +424,7 @@ function Review(props: RequestPromptProps) {
         ...(hasRows(decision)
           ? [
               inputsOf(decision),
-              ...(request.command ? commandMusts(request.command, plain(namesOf(request).caller)) : []),
+              ...command,
               ...rowsOf(
                 decision,
                 request.op,
@@ -414,7 +439,7 @@ function Review(props: RequestPromptProps) {
               differsOf(decision),
               ...warningsOf(decision),
               ...(request.command
-                ? commandMusts(request.command, plain(namesOf(request).caller))
+                ? command
                 : sent.headline === null
                   ? [exactly(request.op, plain(request.text), decision)]
                   : []),
