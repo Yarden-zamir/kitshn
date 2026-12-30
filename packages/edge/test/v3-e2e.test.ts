@@ -95,6 +95,7 @@ import { runAlarm } from "./alarm.ts";
 import { received, watchBackground } from "./background.ts";
 import { card as storeCard, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
+import { until } from "./wait.ts";
 
 /** WP5.2A: the production v3 Worker end to end, with the demo map, real Access tokens and a fake daemon. */
 
@@ -156,14 +157,6 @@ const state = async (who: Who) => {
   expect(response.status).toBe(200);
   return (await response.json()) as V3State;
 };
-
-async function until(check: () => boolean, what: string) {
-  for (let i = 0; i < 200; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(`timed out waiting for ${what}`);
-}
 
 /**
  * Seeds the demo map through a localhost request, then gives the place `vps-1` a machine: its service token and a new
@@ -401,8 +394,7 @@ describe("/connect", () => {
       await daemon.next("pong");
       expect(await applied()).toBeNull();
       daemon.send({ type: "policy-applied", revision: fresh.revision });
-      for (let i = 0; i < 40 && (await applied()) === null; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await applied()) !== null);
       expect(await applied()).toBe(1);
     } finally {
       daemon.socket.close();
@@ -1523,7 +1515,7 @@ describe("K-627 daemon update", () => {
           .map((socket) => socket.deserializeAttachment() as { phase: string; version: string; os?: string })
           .some((kept) => (kept.phase === "legacy" ? kept.version === version : kept.os === os)),
       );
-    for (let i = 0; i < 200 && !(await kept()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(kept);
     expect(await kept()).toBe(true);
   }
 
@@ -1829,8 +1821,7 @@ describe("K-627 daemon update", () => {
             .getWebSockets(DAEMON_TAG)
             .map((socket) => (socket.deserializeAttachment() as { version: string | null }).version),
         );
-      for (let i = 0; i < 200 && (await version())[0] !== OLD; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await version())[0] === OLD);
       expect(await version()).toEqual([OLD]);
       expect(jobsOf(daemon)).toHaveLength(0);
       daemon.socket.close();
@@ -4703,7 +4694,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
           const blob = getPluginKv(sql, DAEMON_EXPOSURES_KIND, "vps-1/t3");
           return blob === null ? null : (JSON.parse(new TextDecoder().decode(blob)) as unknown);
         });
-      for (let i = 0; i < 100 && (await stored()) === null; i++) await new Promise((r) => setTimeout(r, 10));
+      await until(async () => (await stored()) !== null);
       expect(await stored()).toEqual([
         { cardId: "t3-app", hostname: "app.example.com", service: { kind: "port", port: 3773 } },
         {
@@ -4854,8 +4845,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     const stored = (scope: string) =>
       inDurable((sql) => getPluginKv(sql, DAEMON_EXPOSURES_KIND, scope) !== null);
     const waitStored = async (scope: string, present: boolean) => {
-      for (let i = 0; i < 100 && (await stored(scope)) !== present; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await stored(scope)) === present);
       expect(await stored(scope)).toBe(present);
     };
     // Another machine holds the hostname first.
@@ -5646,8 +5636,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
 
       daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
       await until(() => true, "");
-      for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state !== "running"; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await jobRow(grant.jobId))?.state === "running");
       expect((await jobRow(grant.jobId))?.state).toBe("running");
       daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 0, signal: null } });
       expect(await daemon.next("job-ack")).toEqual({ type: "job-ack", jobId: grant.jobId });
@@ -5656,8 +5645,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 2, signal: null } });
       expect(await daemon.next("job-ack", seen)).toEqual({ type: "job-ack", jobId: grant.jobId });
       expect(await jobRow(grant.jobId)).toEqual(winner);
-      for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state === "running"; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await jobRow(grant.jobId))?.state !== "running");
       expect(await jobRow(grant.jobId)).toMatchObject({
         state: "succeeded",
         exitCode: 0,
@@ -5989,8 +5977,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const grant = ran.body.data as { pass: string; jobId: string; placeId: string };
       expect((await redeem(daemon, grant, pair, "n")).ok).toBe(true);
       daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
-      for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state !== "running"; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await jobRow(grant.jobId))?.state === "running");
       const seen = daemon.messages.length;
       expect((await op("owner", "wire.delete", { wireId: "w-partner-asks" })).status).toBe(200);
       expect(await daemon.next("sessions-close", seen)).toEqual({
@@ -6046,8 +6033,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         signal: "TERM",
       });
       daemon.send({ type: "job-report", jobId, event: { kind: "exit", code: null, signal: "TERM" } });
-      for (let i = 0; i < 50 && (await jobRow(jobId))?.state === "running"; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await jobRow(jobId))?.state !== "running");
       expect(await jobRow(jobId)).toMatchObject({ state: "canceled", exitCode: null, signal: "TERM" });
       // A lost Job of another machine stays as it is.
       daemon.send({ type: "job-report", jobId: "not-a-job", event: { kind: "lost" } });
@@ -6105,8 +6091,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect((await as("builder", "jobs.get", { ...job, cardId: "groceries" })).ok).toBe(false);
       expect((await as("builder", "jobs.list", { cardId: "vps-1" })).ok).toBe(false);
       daemon.send({ type: "job-report", jobId: job.jobId, event: { kind: "exit", code: 2, signal: null } });
-      for (let i = 0; i < 50 && (await jobRow(job.jobId))?.state === "running"; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await jobRow(job.jobId))?.state !== "running");
       expect((await as("builder", "jobs.get", job)).data).toMatchObject({ state: "failed", exitCode: 2 });
 
       // Nobody recorded joined vps-1, so nobody gets the push, and the answer says so.
@@ -7738,8 +7723,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     });
   /** Waits until the Job row of `jobId` is in `state`. */
   const jobIn = async (jobId: string, state: string) => {
-    for (let i = 0; i < 100 && (await jobRow(jobId))?.state !== state; i++)
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(async () => (await jobRow(jobId))?.state === state);
     return jobRow(jobId);
   };
 

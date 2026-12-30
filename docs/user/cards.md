@@ -127,7 +127,7 @@ kitshn access grant models machine:attic machine:cellar --level use --permanent
 
 Open the Site or file Card and use **New version**. Choose a file or a folder, or drop it there. Then select **Publish new version**. A new version holds exactly the files that you choose. Files that you leave out go offline. The address and the access stay.
 
-If you may only ask, one request covers exactly these files. Select **Check approval** after somebody approves it. To go back to an earlier version, publish its files again.
+If you may only ask, one request covers exactly these files. After the approval it goes online by itself while the card stays open. Later, choose the same files again. To go back to an earlier version, publish its files again.
 
 ## Continue an interrupted Site drop
 

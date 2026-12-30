@@ -25,7 +25,7 @@ const ASKED_BEFORE = 2;
  */
 function offerFor(s: Sessions, actor: Session, requests: RequestTransport, snapshot: Snapshot, id: string) {
   const now = s.now();
-  const view = requests.list(actor, id).find((each) => each.id === id);
+  const view = requests.list(actor, [id]).find((each) => each.id === id);
   const row = view?.rows.find(({ actions }) => actions.includes("approve"));
   const asked = operationReference(s.sql, id);
   const spec = (asked?.asItself || asked?.review.op === PREVIEW_OP) && asked?.review.spec;

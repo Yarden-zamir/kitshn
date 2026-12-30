@@ -1,5 +1,6 @@
 // An approval starts the workflow run again that asked for it (`deploys/run-restart`, #769): when GitHub refuses that for
 // now, when an answer of GitHub is lost, across an eviction, and until when kitshn goes on.
+import "./old-approvals.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { nextRestart, RESTART_FOR_MS, runRestarts } from "../src/v3/kernel/run-restarts.ts";

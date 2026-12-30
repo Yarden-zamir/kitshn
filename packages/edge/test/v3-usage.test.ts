@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { noteRefusal } from "../src/v3/plan-limit.ts";
 import { publishSeed } from "./kernel.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
