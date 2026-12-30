@@ -319,6 +319,14 @@ const REASONS = {
     "You may do this, but this view may not.",
     "Somebody with control can share it with the view.",
   ),
+  "view-with-passkey": says(
+    "Through this view, this needs a passkey login from the last ten minutes.",
+    "Sign in with your passkey, then try again.",
+  ),
+  "view-takes-less": says(
+    "A view can ask for one approval and for a passkey login at Cloudflare, and kitshn cannot check more for it yet.",
+    "Leave the rest out. For a passkey, allow the one at Cloudflare and choose ten minutes or more.",
+  ),
   "only-view-can": says("This view may do this, but you may not.", "Ask somebody with control for it."),
   "neither-can": says("Neither you nor this view may do this.", "Ask somebody with control for it."),
   "no-access": says("You don't have the access that this needs.", "Ask somebody with control for it."),

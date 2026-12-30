@@ -41,9 +41,12 @@ export interface Audience {
 export const isActive = (wire: Pick<Wire, "endsAt">, now: number) =>
   wire.endsAt === null || now < wire.endsAt;
 
-/** A `proxy_token` is checked separately. Only people receive a passkey Wire, even in a set. */
+/**
+ * A `proxy_token` is checked separately. Only people receive a passkey Wire, even in a set, and a view, whose person
+ * proves the passkey (`provesPasskey`).
+ */
 export const receivesWire = (wire: Pick<Wire, "needsPasskey">, verifier: Verifier) =>
-  !isRestrictedVerifier(verifier) && (!wire.needsPasskey || canUsePasskey(verifier));
+  !isRestrictedVerifier(verifier) && (!wire.needsPasskey || canUsePasskey(verifier) || verifier === "view");
 
 /** Every ordinary leaf grant on the target at `now`: expired Wires drop out, and so do non-person leaves of passkey Wires. */
 export function effectiveAudience(graph: Graph, target: Target, now: number): Audience {

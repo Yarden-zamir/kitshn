@@ -15,7 +15,7 @@ import {
   type Requirement,
 } from "./rule.ts";
 import { C, M, card, identity, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
-import { evaluateViewRule, viewRefusal } from "./view-rule.ts";
+import { evaluateViewRule, viewRefusal, type ViewRefuse } from "./view-rule.ts";
 import { buildWirePolicy } from "./wire-policy.ts";
 import { firstAsked, ordinaryConditions, parseWireRequirements } from "./wire-requirements.ts";
 
@@ -34,16 +34,17 @@ type ViewPage = Omit<PageOfCall, "person" | "passkey">;
 interface Setup extends Partial<GraphInput> {
   readonly page?: ViewPage;
   readonly now?: number;
+  readonly passkey?: boolean;
   readonly needs?: readonly Requirement[];
 }
 const through = (
   wires: readonly Wire[],
   caller = "alice",
-  { page = PAGE, now = 0, needs = [need("control")], ...more }: Setup = {},
+  { page = PAGE, now = 0, passkey = false, needs = [need("control")], ...more }: Setup = {},
 ) =>
   evaluateViewRule(
     graphOf(wires, more),
-    { caller: M(caller), passkey: false, requirements: needs, view: M("map"), page },
+    { caller: M(caller), passkey, requirements: needs, view: M("map"), page },
     now,
   );
 const control = (id: string, who: string, options = {}) =>
@@ -88,7 +89,7 @@ describe("access/view: the Member of a view", () => {
     });
   });
 
-  it("proves no passkey and opens no address, also in a Pause", () => {
+  it("proves no passkey itself and opens no address, also in a Pause", () => {
     const site = card("site", "work", { placeId: "place-edge" });
     const edge = card("place-edge", "home", {
       capabilities: { place: { version: 1, config: { kind: "edge" }, grantedBy: null } },
@@ -100,9 +101,14 @@ describe("access/view: the Member of a view", () => {
       expect(daemonGrants(graph, C("app"), 0, mode).rows).toEqual([]);
     }
     const locked = graphOf([control("k", "map", { needsPasskey: true })]);
-    expect(
-      evaluateRule(locked, { caller: M("map"), passkey: true, requirements: [need("control")] }, 0),
-    ).toMatchObject({ verdict: "refuse", passkeyHelps: false });
+    // Without a person at a page there is no passkey, whatever the call says.
+    const alone = { caller: M("map"), passkey: true, requirements: [need("control")] };
+    expect(evaluateRule(locked, alone, 0)).toMatchObject({ verdict: "refuse", passkeyHelps: false });
+    const at = { ...PAGE, person: M("ci"), passkey: true };
+    expect(evaluateRule(locked, { ...alone, page: at }, 0)).toMatchObject({
+      verdict: "refuse",
+      passkeyHelps: false,
+    });
   });
 
   it("comes from no call of member.set or wire.share", () => {
@@ -132,6 +138,7 @@ describe("access/view: the smaller of two", () => {
       lacks: "view",
       person: null,
       view: [need("control")],
+      passkeyHelps: false,
     });
     expect(through([])).toMatchObject({ verdict: "refuse", lacks: "both" });
     const levels = [control("a", "alice", { level: "use" }), control("v", "map")];
@@ -147,13 +154,19 @@ describe("access/view: the smaller of two", () => {
       { caller: M("alice"), passkey: false, requirements: [need("control")] },
       0,
     );
-    expect(refused).toEqual({ verdict: "refuse", lacks: "both", person: alone, view: [need("control")] });
+    expect(refused).toEqual({
+      verdict: "refuse",
+      lacks: "both",
+      person: alone,
+      view: [need("control")],
+      passkeyHelps: false,
+    });
     for (const [lacks, says] of [
       ["person", "This view may do this, but you may not."],
       ["view", "You may do this, but this view may not."],
       ["both", "Neither you nor this view may do this."],
     ] as const)
-      expect(refusalSentence(viewRefusal({ lacks }))).toContain(says);
+      expect(refusalSentence(viewRefusal({ lacks, passkeyHelps: false }))).toContain(says);
   });
 
   it("looks at each need, and lets an expired Wire count for neither", () => {
@@ -184,7 +197,35 @@ describe("access/view: the smaller of two", () => {
           { caller: M("alice"), passkey: false, requirements: [need("control")], view: M(view), page: YES },
           0,
         ),
-      ).toEqual({ verdict: "refuse", lacks: "view", person: null, view: [need("control")] });
+      ).toEqual({
+        verdict: "refuse",
+        lacks: "view",
+        person: null,
+        view: [need("control")],
+        passkeyHelps: false,
+      });
+  });
+
+  it("counts the passkey of the person for a Wire of the view that needs one", () => {
+    const wires = [control("a", "alice"), control("v", "map", { needsPasskey: true })];
+    expect(through(wires, "alice", { passkey: true })).toEqual({ verdict: "run" });
+    const without = through(wires);
+    expect(without).toMatchObject({ verdict: "refuse", lacks: "view", person: null, passkeyHelps: true });
+    expect(refusalSentence(viewRefusal(without as ViewRefuse))).toContain("needs a passkey login");
+    // The reverse: only the Wire of the person needs it.
+    const theirs = [control("a", "alice", { needsPasskey: true }), control("v", "map")];
+    expect(through(theirs)).toMatchObject({ lacks: "person", passkeyHelps: true });
+    expect(through(theirs, "alice", { passkey: true })).toEqual({ verdict: "run" });
+    // A passkey opens nothing that nobody holds, and no token has one.
+    expect(through([wires[1]!], "alice", { passkey: true })).toMatchObject({ lacks: "person" });
+    expect(through([wires[0]!])).toMatchObject({ lacks: "view", passkeyHelps: false });
+    const token = [control("c", "ci"), control("v", "map", { needsPasskey: true })];
+    expect(through(token, "ci", { passkey: true })).toMatchObject({ lacks: "view", passkeyHelps: false });
+    // Together with the question at the page, both count.
+    const both = [control("a", "alice"), control("v", "map", { needsPasskey: true, asks: AT_PAGE })];
+    expect(through(both, "alice", { page: YES })).toMatchObject({ lacks: "view", passkeyHelps: true });
+    expect(through(both, "alice", { passkey: true })).toMatchObject({ verdict: "ask", pending: [] });
+    expect(through(both, "alice", { passkey: true, page: YES })).toEqual({ verdict: "run" });
   });
 
   it("keeps the approvers of each apart, and the person of a view never approves where they may not", () => {

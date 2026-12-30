@@ -147,7 +147,7 @@ function sharesOf(state: State, login: string, place: string): Row[] {
     // Only a person verifies, and Everyone is no person.
     const verifies = needsOf(wire).some((row) => row.kind === "verification");
     return (
-      (who.in.has(wire.who) && (who.person || !verifies)) ||
+      (who.in.has(wire.who) && (who.person || who.view || !verifies)) ||
       (!who.view && state.everyone.has(wire.who) && !verifies)
     );
   });

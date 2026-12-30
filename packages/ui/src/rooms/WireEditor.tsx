@@ -16,7 +16,7 @@ import {
   wireLimit,
   type WireId,
   type WireRequirement,
-  canUsePasskey,
+  receivesWire,
   getLeaf,
   leavesOf,
   type Graph,
@@ -108,7 +108,9 @@ export function opSuggestions(graph: Graph): string[] {
 
 /** Whether any leaf of `who` can prove a passkey (guardrail 1: only a person can). */
 export const passkeyHelps = (graph: Graph, who: MemberId) =>
-  [...leavesOf(graph, who)].some((leaf) => canUsePasskey(getLeaf(graph, leaf).verifier));
+  [...leavesOf(graph, who)].some((leaf) =>
+    receivesWire({ needsPasskey: true }, getLeaf(graph, leaf).verifier),
+  );
 
 const endsAtOf = (expiry: Expiry, current: number | null, now: number): number | null => {
   if (expiry === "keep") return current;

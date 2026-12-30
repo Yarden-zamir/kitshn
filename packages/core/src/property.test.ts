@@ -65,12 +65,20 @@ function oracle(input: GraphInput) {
    * A Wire reaches a caller through its own leaf, or through `everyone` unless `ownOnly`. Only a person proves a
    * passkey, and `everyone` is no person. What everybody holds makes no view stronger.
    */
-  const covering = (leaf: MemberId, need: Requirement, passkey: boolean, now: number, ownOnly: boolean) =>
+  const covering = (
+    leaf: MemberId,
+    need: Requirement,
+    passkey: boolean,
+    now: number,
+    ownOnly: boolean,
+    /** Whose passkey counts: a view has the one of its person. */
+    prover = leaf,
+  ) =>
     input.wires.filter(
       (w: Wire) =>
         chain(need).includes(`${w.targetKind}:${w.targetId}`) &&
         (w.endsAt === null || now < w.endsAt) &&
-        ((leaves(w.who).includes(leaf) && (!w.needsPasskey || (passkey && isPerson(leaf)))) ||
+        ((leaves(w.who).includes(leaf) && (!w.needsPasskey || (passkey && isPerson(prover)))) ||
           (!ownOnly &&
             verifierOf(leaf) !== "view" &&
             leaves(w.who).includes(EVERYONE_MEMBER_ID) &&
@@ -115,7 +123,7 @@ function oracle(input: GraphInput) {
   ): Asked | null => {
     if (isRestrictedVerifier(verifierOf(leaf))) return null;
     const isView = verifierOf(leaf) === "view";
-    const wires = covering(leaf, need, passkey && !isView, now, false);
+    const wires = covering(leaf, need, passkey, now, false, isView ? person : leaf);
     if (wires.some((w) => w.asks === null)) return { page: false, member: false };
     if (wires.some((w) => w.asks === AT_PAGE) && isPerson(person)) {
       const theirs =

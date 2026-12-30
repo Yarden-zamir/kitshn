@@ -6,6 +6,7 @@ import {
   EVERYONE_MEMBER_ID,
   evaluateViewRule,
   type MemberId,
+  unionRequirements,
   type WireRequirement,
 } from "@kitshn/core";
 import { describe, expect } from "vitest";
@@ -15,7 +16,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import { loadGraph, reviewGraph } from "../src/v3/kernel/graph.ts";
 import { readState } from "../src/v3/kernel/state.ts";
 import { policyMap } from "../src/v3/sharing/map.ts";
-import { type Fixture, scenario } from "./two-approvals.ts";
+import { type Fixture, scenario, TWO } from "./two-approvals.ts";
 
 const PAGE: WireRequirement = { kind: "page" };
 const view = ({ sql }: Fixture, id = "map", externalId = "kitshn:map") =>
@@ -162,8 +163,27 @@ describe("a map with views", () => {
         },
       ],
     };
-    const review = await f.identity("owner", "sharing/review", proposal);
-    expect(JSON.stringify(review)).toContain("page-not-yet");
+    const review = async (more: object = {}) =>
+      JSON.stringify(
+        await f.identity("owner", "sharing/review", {
+          ...proposal,
+          requestId: crypto.randomUUID(),
+          wires: [{ ...proposal.wires[0], ...more }],
+        }),
+      );
+    expect(await review()).toContain("page-not-yet");
+    // A view takes a passkey, which its person proves, and says so where kitshn could never check the condition.
+    const verify = (methods: string[], maxAgeMs: number | null) => ({
+      requirements: [{ kind: "verification", methods, maxAgeMs }],
+    });
+    const asView = { who: "map" };
+    expect(await review({ ...asView, ...verify(["access-passkey"], null) })).not.toContain('"error"');
+    for (const more of [
+      verify(["trusted-device"], null),
+      verify(["access-passkey"], 60_000),
+      { requirements: unionRequirements(TWO) },
+    ])
+      expect(await review({ ...asView, ...more }), JSON.stringify(more)).toContain("view-takes-less");
   });
 });
 
@@ -261,6 +281,35 @@ describe("what a view may read", () => {
     setSystemTime(ends);
     expect(seen().view).toEqual(seen().person);
     expect(seen().person.cards).not.toContain("site");
+  });
+
+  scenario("shows what a Wire with a passkey reaches, as for a person", async (f) => {
+    view(f);
+    const locked = {
+      targetId: "garden",
+      level: "view",
+      ops: null,
+      needsPasskey: true,
+      asks: null,
+      endsAt: null,
+    };
+    for (const [id, who] of [
+      ["v", "map"],
+      ["k", "kim"],
+    ] as const)
+      putWire(f.sql, { ...locked, targetKind: "room", id, who } as never);
+    const { cards, views } = stateOf(f, "kim");
+    expect(cards.length).toBeGreaterThan(0);
+    expect(views!["map"]!.cards).toEqual(cards.map(({ id }) => id));
+    const call = {
+      caller: "jo" as MemberId,
+      requirements: [{ targetKind: "room", targetId: "garden", level: "view", op: "card.read" } as never],
+      view: "map" as MemberId,
+      page: { id: "tab", change: "x", yes: null },
+    };
+    const rule = (passkey: boolean) => evaluateViewRule(loadGraph(f.sql), { ...call, passkey }, Date.now());
+    expect(rule(true)).toEqual({ verdict: "run" });
+    expect(rule(false)).toMatchObject({ lacks: "view", passkeyHelps: true });
   });
 
   scenario("a view of a card is not named to whoever does not see that card", async (f) => {

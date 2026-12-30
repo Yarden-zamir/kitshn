@@ -10,6 +10,7 @@ import {
   type CallRequest,
   type PageOfCall,
   type Refuse,
+  provesPasskey,
   saidYes,
   type Requirement,
   type Run,
@@ -35,6 +36,8 @@ export interface ViewRefuse {
    * may not see them.
    */
   readonly view: readonly Requirement[];
+  /** The same call with a passkey session of the person would not refuse, whichever of the two needs it. */
+  readonly passkeyHelps: boolean;
 }
 
 export function evaluateViewRule(graph: Graph, call: ViewCall, now: number): Run | Ask | ViewRefuse {
@@ -45,8 +48,8 @@ export function evaluateViewRule(graph: Graph, call: ViewCall, now: number): Run
     return grant && rule.verdict !== "refuse" ? giving(graph, one, grant, page, rule, now) : rule;
   };
   const theirs = of(request);
-  // A view that went meanwhile, or that never was one, may do nothing.
-  const its = isView(graph.members.get(view)) ? of({ caller: view, passkey: false }) : null;
+  // A view that went meanwhile, or that never was one, may do nothing. The passkey of its person counts for its Wires.
+  const its = isView(graph.members.get(view)) ? of({ caller: view, passkey: request.passkey }) : null;
   if (theirs.verdict !== "refuse" && its && its.verdict !== "refuse") return both(theirs, its);
   const person = theirs.verdict === "refuse" ? theirs : null;
   const lacking = its === null ? request.requirements : its.verdict === "refuse" ? missingOf(its, call) : [];
@@ -55,6 +58,8 @@ export function evaluateViewRule(graph: Graph, call: ViewCall, now: number): Run
     lacks: person === null ? "view" : lacking.length > 0 ? "both" : "person",
     person,
     view: lacking,
+    passkeyHelps:
+      !call.passkey && evaluateViewRule(graph, { ...call, passkey: true }, now).verdict !== "refuse",
   };
 }
 
@@ -73,12 +78,14 @@ function both(...verdicts: readonly (Run | Ask)[]): Run | Ask {
 /** The same verdict for a call that also makes a Wire: `caller` holds all of it, at once or after a yes at the page. */
 function giving(
   graph: Graph,
-  { caller, passkey }: Pick<CallRequest, "caller" | "passkey">,
+  one: Pick<CallRequest, "caller" | "passkey">,
   grant: WireGrant,
   page: PageOfCall,
   rule: Run | Ask,
   now: number,
 ): Run | Ask | Refuse {
+  const { caller } = one;
+  const passkey = provesPasskey(graph, { ...one, page });
   if (holdsGrant(graph, caller, passkey, grant, now)) return rule;
   // What they hold only through a Wire that asks at the page, they pass on with that yes.
   if (!holdsGrant(graph, caller, passkey, { ...grant, asks: AT_PAGE }, now))
@@ -99,6 +106,11 @@ const unique = <T>(items: readonly T[]): T[] => [
 ];
 
 /** Which of the two lacks the right. It names neither what the call is about nor a Wire: the person may not see them. */
-export const viewRefusal = ({ lacks }: Pick<ViewRefuse, "lacks">): Refusal => ({
-  reason: ({ person: "only-view-can", view: "view-cannot", both: "neither-can" } as const)[lacks],
+export const viewRefusal = ({
+  lacks,
+  passkeyHelps,
+}: Pick<ViewRefuse, "lacks" | "passkeyHelps">): Refusal => ({
+  reason: passkeyHelps
+    ? "view-with-passkey"
+    : ({ person: "only-view-can", view: "view-cannot", both: "neither-can" } as const)[lacks],
 });

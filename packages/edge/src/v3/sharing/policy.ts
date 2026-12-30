@@ -17,6 +17,7 @@ import {
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   isStandardVerifier,
+  isView,
   isGuest,
   isSelfReportedSet,
   newStarts,
@@ -139,9 +140,14 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
   const leaves = eligible(w.who, "cannot-hold");
   const approvals: Approval[] = [];
   const { settings } = next.source;
+  const view = isView(graph.members.get(w.who));
+  // `evaluateViewRule` reads the ordinary graph, which leaves out what it cannot check.
+  allow(!view || ordinaryConditions(w, settings.defaultAgeMs) !== null, { reason: "view-takes-less" });
   for (const row of conditions) {
     switch (row.kind) {
       case "verification":
+        // Whoever uses the view verifies, and nobody knows yet who that is.
+        if (view) break;
         allow(leaves.length, { reason: "not-a-person", who: w.who });
         for (const who of leaves) {
           const leaf = graph.members.get(who);

@@ -772,7 +772,10 @@ if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
  * 22 is no version of the schema: since then kitshn reads a map with a view, or with a Wire that asks the person at the
  * page (`access/view`). An older one refuses such a whole map. The first version that writes one needs a reader of 22.
  */
-export const READS_DATA = 22;
+const VIEWS_DATA: number = 22;
+export const READS_DATA = Math.max(VIEWS_DATA, IDENTITY_SCHEMA_VERSION);
+if (IDENTITY_SCHEMA_VERSION === VIEWS_DATA)
+  throw new Error("22 names the data with views, so the next schema version is 23");
 export const NEEDS_READER = V3_BASE_SCHEMA_VERSION;
 export const V3_VERSION_KEY = "v3_schema_version";
 

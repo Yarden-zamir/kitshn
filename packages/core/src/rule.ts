@@ -164,6 +164,28 @@ export function portRequires(
 /** The port that the settings of this card open. */
 export const cardPort = (card: Card | undefined) => portOf(card && capabilityConfig(card, "workload"));
 
+const isPersonLeaf = (graph: Graph, id: MemberId) => {
+  const member = graph.members.get(id);
+  return member?.kind === "leaf" && member.verifier === "person";
+};
+
+/**
+ * Whether a passkey counts for this call. A view proves nothing itself, so the passkey of the person at the page counts
+ * for its Wires, and without a person there is none.
+ */
+export const provesPasskey = (
+  graph: Graph,
+  { caller, passkey, page }: Pick<CallRequest, "caller" | "passkey" | "page">,
+): boolean =>
+  isView(graph.members.get(caller))
+    ? page !== undefined && page.passkey && isPersonLeaf(graph, page.person)
+    : passkey;
+/** The same call from a session with a passkey. */
+const withPasskey = (graph: Graph, request: CallRequest): CallRequest =>
+  request.page && isView(graph.members.get(request.caller))
+    ? { ...request, page: { ...request.page, passkey: true } }
+    : { ...request, passkey: true };
+
 /** Run, Ask or Refuse for one call. */
 export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
   getLeaf(graph, request.caller);
@@ -174,10 +196,11 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   const atPage: Requirement[] = [];
   const missing: Missing[] = [];
   const { page } = request;
+  const passkey = provesPasskey(graph, request);
   // Whoever uses a view is the one who asks, so a Wire of the view can keep them from approving their own request.
   const asker = page && isView(graph.members.get(request.caller)) ? page.person : request.caller;
 
-  for (const [i, asks] of askable(graph, request, now).entries()) {
+  for (const [i, asks] of askable(graph, { ...request, passkey }, now).entries()) {
     if (asks === null) continue;
     const requirement = request.requirements[i]!;
     // The person at the page comes first: they are there, and nobody has to wait.
@@ -203,8 +226,9 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   }
 
   if (missing.length > 0) {
+    const stronger = withPasskey(graph, request);
     const passkeyHelps =
-      !request.passkey && evaluateRule(graph, { ...request, passkey: true }, now).verdict !== "refuse";
+      !passkey && provesPasskey(graph, stronger) && evaluateRule(graph, stronger, now).verdict !== "refuse";
     return { verdict: "refuse", reason: "missing", missing, passkeyHelps };
   }
   if (pending.length > 0 || atPage.length > 0)
@@ -224,8 +248,7 @@ function confirms(
   requirement: Requirement,
   now: number,
 ): Ask["pending"] | null {
-  const member = graph.members.get(page.person);
-  if (member?.kind !== "leaf" || member.verifier !== "person") return null;
+  if (!isPersonLeaf(graph, page.person)) return null;
   // Their own Wire asks them to confirm what they do.
   if (caller === page.person) return [];
   const { passkey } = page;
