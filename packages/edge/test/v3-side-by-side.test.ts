@@ -639,7 +639,7 @@ describe("a page and a share of its Room", () => {
     });
   };
 
-  it("ends the approval of a page that has no file yet, and never an upload that began", async () => {
+  it("a share ends no upload that began", async () => {
     const site = await seed();
     const shared = async (email: string) => {
       await answer(site, (await shareRoom(site, agent, email)).askId);

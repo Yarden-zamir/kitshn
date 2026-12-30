@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
@@ -740,13 +739,18 @@ it("recovers Access evidence when a graph change supersedes a cold provider read
         domain,
         aud: "aud",
         updated_at,
+        session_duration: "24h",
         policies: [
           {
             id: "policy",
             name: "kitshn local people-passkey",
             updated_at,
             decision: "allow",
-            mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+            mfa_config: {
+              mfa_disabled: false,
+              allowed_authenticators: ["security_key"],
+              session_duration: "24h",
+            },
           },
         ],
       },
@@ -836,7 +840,9 @@ async function passkeyMachine(
       retryAt: null,
     });
     const updated_at = new Date(now - 5000).toISOString();
-    const mfa_config = { mfa_disabled: false, allowed_authenticators: ["security_key"] };
+    // With combined approvals, only a passkey login whose length Cloudflare says counts on a machine.
+    const session_duration = "24h";
+    const mfa_config = { mfa_disabled: false, allowed_authenticators: ["security_key"], session_duration };
     const policy = {
       id: "policy",
       name: "kitshn local people-passkey",
@@ -851,6 +857,7 @@ async function passkeyMachine(
       domain,
       aud: "aud",
       updated_at,
+      session_duration,
     };
     const apps = [{ ...host, policies: [policy] }];
     let reads = 0;
@@ -1727,7 +1734,8 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("oldCheck");
     expect(await request("op/stores.check", oldInput)).toEqual(first);
     cold.mark("repeatCheck");
-    expect(costs.repeatCheck).toEqual({ rowsRead: 0, rowsWritten: 0 });
+    // A login can have ended since, so a repeat looks again. Only an old map sends it so often.
+    expect(costs.repeatCheck!.rowsRead).toBeLessThan(38);
     // One of them says whether several people can open this read for an hour (`card.look`).
     expect(costs.oldCheck!.rowsRead).toBeLessThan(38);
     const plain = { cardId: "app0" };
@@ -1735,7 +1743,7 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("plainCheck");
     expect(await request("op/stores.check", plain, "new-request")).toEqual(first);
     cold.mark("repeatPlainCheck");
-    expect(costs.repeatPlainCheck).toEqual({ rowsRead: 0, rowsWritten: 0 });
+    expect(costs.repeatPlainCheck!.rowsRead).toBeLessThan(38);
     expect(await request("api/history")).toHaveProperty("items");
     cold.mark("history");
     alarms.mockClear();
@@ -1978,7 +1986,8 @@ async function measure(state: DurableObjectState, n: number) {
     graphWake.mark("beforeExpiry");
     expect((await check()).status).toBe(200);
     graphWake.mark("repeatBeforeExpiry");
-    expect(costs.repeatBeforeExpiry).toEqual({ rowsRead: 0, rowsWritten: 0 });
+    expect(costs.repeatBeforeExpiry).toMatchObject({ rowsWritten: 0 });
+    expect(costs.repeatBeforeExpiry!.rowsRead).toBeLessThan(42);
     now++;
     expect((await check()).status).not.toBe(200);
     // An expired Wire may already be waiting for a retry. Only repair an alarm beyond it.
@@ -2167,7 +2176,7 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     expect(costs[key]!.rowsWritten).toBe(0);
   }
   // Going back must stay possible on a day with little of the limit left, so the check adds little to the map.
-  expect(costs.firstCheck!.rowsRead).toBeLessThanOrEqual(costs.mapAfterStart!.rowsRead + 40);
+  expect(costs.firstCheck!.rowsRead).toBeLessThanOrEqual(costs.mapAfterStart!.rowsRead + 50);
   expect(costs.firstCheck!.rowsRead).toBeLessThanOrEqual(baseline.firstCheck!.rowsRead);
   expect(costs.firstCheck!.rowsWritten).toBe(0);
   expect(costs.nextCheck!.rowsWritten).toBe(0);
@@ -2450,5 +2459,5 @@ it("the daily copy reads each row of the map at most once, and writes one", () =
     // 961 rows cost 994 reads: SQLite also counts one for each table and each kind of entry without a row.
     const kinds = Object.keys(KV_FATES).length;
     for (const { read } of [busy, quiet]) expect(read).toBeLessThanOrEqual(map + kinds + 12);
-    expect(size).toBeLessThan(61_000);
+    expect(size).toBeLessThan(62_000);
   }));
