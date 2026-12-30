@@ -145,12 +145,13 @@ const threadTitles = new WeakMap<Member, string>();
 /** Those of the threads that this page names. */
 export const titlesIn = (graph: Graph, page: unknown): Titles => {
   const text = JSON.stringify(page);
+  // Most lines put quotes around a name, and then its own quotes and line breaks are escaped once more.
+  const inside = (name: string) => JSON.stringify(name).slice(1, -1);
+  const names = (name: string) => text.includes(inside(name)) || text.includes(inside(inside(name)));
   return Object.fromEntries(
     [...graph.members.values()].flatMap((member) => {
       const title = threadTitles.get(member);
-      return title === undefined || !text.includes(JSON.stringify(member.name).slice(1, -1))
-        ? []
-        : [[member.id, title]];
+      return title === undefined || !names(member.name) ? [] : [[member.id, title]];
     }),
   );
 };

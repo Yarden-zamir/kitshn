@@ -34,6 +34,18 @@ const requests = (f: Fixture) => f.sql.exec("SELECT 1 FROM request_parents").toA
 
 for (const [what, [op, input]] of Object.entries(CALLS))
   describe(what, () => {
+    // Such as a title that quotes a path, or one of two lines.
+    for (const title of ['Say "hi"', "Clean C:\\temp\\new", "Fix the map\nand the list", '\\"\n'])
+      scenario(`keeps its request when the title ${JSON.stringify(title)} changes`, async (f) => {
+        setUp(f);
+        thread(f, title);
+        const askId = (await f.op("bot", op, input)).askId!;
+        thread(f, "Fix the map");
+        expect((await f.op("bot", op, input)).askId).toBe(askId);
+        thread(f, title + "!");
+        expect(await f.approve("owner", askId)).toEqual({ accepted: true });
+        expect(await f.op("bot", op, input)).toMatchObject({ ok: true });
+      });
     scenario("goes on with one request when its title comes and changes", async (f) => {
       setUp(f);
       const askId = (await f.op("bot", op, input)).askId!;
