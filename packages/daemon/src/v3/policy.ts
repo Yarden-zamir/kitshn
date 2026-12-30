@@ -1,4 +1,10 @@
-import { LEASE_MS, type JobId, type LocalNetworkMode, type PlaceMeshMode } from "@kitshn/core/client";
+import {
+  LEASE_MS,
+  type BuildCache,
+  type JobId,
+  type LocalNetworkMode,
+  type PlaceMeshMode,
+} from "@kitshn/core/client";
 import type { AccessTable, GrantTable } from "./grants.ts";
 import type { Policy, PolicyView } from "./protocol.ts";
 
@@ -59,6 +65,7 @@ export class MachinePolicy {
   /** K-701: the loopback mesh mode of the place in the lease, or null when no lease names one. */
   #mesh: PlaceMeshMode | null = null;
   #localNetwork: LocalNetworkMode = "off";
+  #buildCache: BuildCache | null | undefined = undefined;
 
   constructor(
     private readonly targets: Targets,
@@ -100,6 +107,12 @@ export class MachinePolicy {
   /** Whether the lease lets this machine take Sessions on its local network. Without a lease it takes none. */
   localNetwork(): LocalNetworkMode {
     return this.fresh() ? this.#localNetwork : "off";
+  }
+
+  /** What the card says about the build cache; null when nobody set it, undefined before kitshn said anything. */
+  buildCache(): BuildCache | null | undefined {
+    this.fresh();
+    return this.#buildCache;
   }
 
   allowsSession(id: JobId | null) {
@@ -231,6 +244,8 @@ export class MachinePolicy {
     // A transition names the mode at its time; a view with none keeps the mode of the lease.
     this.#mesh = current.mesh ?? policy.mesh ?? null;
     this.#localNetwork = current.localNetwork ?? policy.localNetwork ?? "off";
+    const buildCache = current.buildCache ?? policy.buildCache;
+    if (buildCache !== undefined) this.#buildCache = buildCache === "default" ? null : buildCache;
     this.#timer = setTimeout(() => this.#advance(), Math.ceil(this.#next - now));
     this.#timer.unref?.();
     const { grants, access, reach, close } = this.targets;

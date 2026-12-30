@@ -16,7 +16,9 @@ import {
   ISSUE_KIND_PATTERN,
   ISSUE_SEVERITIES,
   LEVELS,
+  BUILD_CACHE_GB,
   LOCAL_NETWORK_MODES,
+  MACHINE_DOCKERS,
   PLACE_MESH_MODES,
   RELEASE_TAG,
   STANDARD_VERIFIERS,
@@ -788,6 +790,14 @@ const LocalDoorAt = Schema.Struct({
 });
 export type LocalDoorAt = typeof LocalDoorAt.Type;
 
+const Whole = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** How many GB of build cache the machine keeps (`place.set_build_cache`). `default`: nobody set it. */
+const BuildCacheSetting = Schema.Union([
+  Schema.Literals(["off", "default"]),
+  Schema.Int.check(Schema.isBetween({ minimum: BUILD_CACHE_GB.min, maximum: BUILD_CACHE_GB.max })),
+]);
+
 /** Messages from the Worker to the daemon. */
 const PolicyView = Schema.Struct({
   tables: Schema.Array(CardGrants),
@@ -796,6 +806,7 @@ const PolicyView = Schema.Struct({
   revoked: Schema.NullOr(Schema.Array(JobId)),
   mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
   localNetwork: Schema.optionalKey(Schema.Literals(LOCAL_NETWORK_MODES)),
+  buildCache: Schema.optionalKey(BuildCacheSetting),
 });
 export type PolicyView = typeof PolicyView.Type;
 
@@ -810,6 +821,7 @@ const Policy = Schema.Struct({
   revoked: Schema.NullOr(Schema.Array(JobId)),
   mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
   localNetwork: Schema.optionalKey(Schema.Literals(LOCAL_NETWORK_MODES)),
+  buildCache: Schema.optionalKey(BuildCacheSetting),
   transitions: Schema.Array(Schema.Struct({ at: Schema.Int, value: PolicyView })),
 });
 export type Policy = typeof Policy.Type;
@@ -1192,6 +1204,14 @@ export const DaemonV3Message = Schema.Union([
     uidCheck: Schema.optionalKey(Schema.Literals(UID_CHECK_MODES)),
     /** Whether this daemon enforces the Compose containment guard (`K-818`). */
     composeGuard: Schema.optionalKey(Schema.Boolean),
+    /** The build cache of its Docker (build-cache.ts). */
+    buildCache: Schema.optionalKey(
+      Schema.Struct({
+        docker: Schema.Literals(MACHINE_DOCKERS),
+        old: Schema.optionalKey(Schema.Boolean),
+        last: Schema.optionalKey(Schema.Struct({ at: Whole, freed: Schema.NullOr(Whole) })),
+      }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),

@@ -244,6 +244,34 @@ export type LocalNetworkMode = (typeof LOCAL_NETWORK_MODES)[number];
 export const localNetworkOf = (place: HasCapabilities): LocalNetworkMode =>
   capabilityConfig(place, "place")?.["localNetwork"] === "off" ? "off" : "direct";
 
+/** How many GB (10^9 bytes) of build cache of Docker a machine keeps at most. `off`: kitshn removes none. */
+export type BuildCache = number | "off";
+export const BUILD_CACHE_GB = { min: 1, max: 10_000, default: 10 } as const;
+export const isBuildCache = (value: unknown): value is BuildCache =>
+  value === "off" ||
+  (Number.isInteger(value) &&
+    (value as number) >= BUILD_CACHE_GB.min &&
+    (value as number) <= BUILD_CACHE_GB.max);
+/** What somebody set on the card of a machine. Null: nobody did, so `buildCacheFor` starts it by its Docker. */
+export function buildCacheOf(place: HasCapabilities): BuildCache | null {
+  const value = capabilityConfig(place, "place")?.["buildCache"];
+  return isBuildCache(value) ? value : null;
+}
+/** The config of a place with this setting. `default` takes the value away, so the machine starts by its Docker again. */
+export function withPlaceSetting(config: JsonObject, setting: JsonObject): JsonObject {
+  const { buildCache, ...rest } = { ...config, ...setting };
+  return buildCache === undefined || buildCache === "default" ? rest : { ...rest, buildCache };
+}
+/**
+ * Whose Docker a machine has: `own` runs without root and keeps its data in the home of the user of the daemon, `shared`
+ * can be of others too (one of the whole computer, Docker Desktop), and `none` does not answer.
+ */
+export const MACHINE_DOCKERS = ["own", "shared", "none"] as const;
+export type MachineDocker = (typeof MACHINE_DOCKERS)[number];
+/** What a machine does: what the card says, else 10 GB, and `off` on a Docker that others may use. */
+export const buildCacheFor = (set: BuildCache | null, docker: MachineDocker): BuildCache =>
+  set ?? (docker === "own" ? BUILD_CACHE_GB.default : "off");
+
 export const isZoneCard = (card: HasCapabilities) => hasCapability(card, "zone");
 
 /** The external plugins whose capability the card holds. */
