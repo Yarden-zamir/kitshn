@@ -31,7 +31,7 @@ const names = (sql: SqlStorage, where: string) =>
 
 /** The triggers of `meta` until 30 December 2026. Each write in one of them could start all others. */
 const POLICY =
-  "row.key IN ('identity-projection-drain','v3_schema_version','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR row.key GLOB 'site-hook-client:*'";
+  "row.key IN ('identity-projection-drain','v3_schema_version','identity-switch','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR row.key GLOB 'site-hook-client:*'";
 const PAGES =
   "NOT EXISTS(SELECT 1 FROM meta WHERE key='pages_dirty') BEGIN INSERT INTO meta(key,value) VALUES('pages_dirty','1'); END";
 const ACTIONS = ["INSERT", "UPDATE", "DELETE"] as const;
@@ -243,6 +243,7 @@ describe.each([
     "machine-path-audiences",
     "publishing_zones",
     "identity-projection-drain",
+    "identity-switch",
     "v3_additions",
     "site-hook-client:a",
     "something_else",

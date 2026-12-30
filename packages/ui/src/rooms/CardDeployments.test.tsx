@@ -81,6 +81,9 @@ function source() {
   return {
     diagnostics: vi.fn(),
     remove: vi.fn(),
+    cardStays: vi.fn(),
+    removeService: vi.fn(),
+    removeSite: vi.fn(),
     teardown: vi.fn(),
     restart: vi.fn<AppOpsSource["restart"]>(async () => ({ ok: true, data: {} })),
     rollback: vi.fn<AppOpsSource["rollback"]>(async () => ({ ok: true, data: {} })),

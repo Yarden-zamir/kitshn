@@ -44,6 +44,7 @@ import {
   type OperationRequest,
   type DeployRequests,
   newRequestFor,
+  startsLater,
 } from "./operation-requests.ts";
 import {
   hasLoginCookie,
@@ -215,6 +216,7 @@ import { SiteGoBacks, lastChange, noEarlierTimes, timeout, type GoBackRecord } f
 import {
   claimSitePurge,
   deletedSites,
+  sitesToPurge,
   dueMovedCopies,
   forgetMovedCopy,
   forgetPurgedSite,
@@ -3860,9 +3862,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         );
       if (result.error.message === ANOTHER_SHARE) throw end(ANOTHER_SHARE);
       throw new NotStarted(
-        result.error.code === "offline"
-          ? "Its machine is offline. It starts when the machine is back, for up to an hour."
-          : result.error.message,
+        result.error.code === "offline" ? startsLater(result.error.message) : result.error.message,
       );
     };
     return {
@@ -3954,7 +3954,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (result.error.code !== "offline" && result.error.code !== "paused")
         throw over(refusal() ?? result.error.message);
       action.notStarted(request, "ask");
-      throw new NotStarted("Its machine is offline. It starts when the machine is back, for up to an hour.");
+      throw new NotStarted(startsLater(result.error.message));
     };
     return {
       read: async () => ({ attempt: 0, ended: true, succeeded: false, conclusion: null }),
@@ -8289,7 +8289,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         () => forgetMovedCopy(sql, cardId),
         (error: unknown) => console.error(`v3 old copy of ${cardId} not purged; it runs again`, error),
       );
-    for (const { cardId } of deletedSites(sql)) {
+    for (const { cardId } of sitesToPurge(sql, now)) {
       if (this.releaseBucket() && pagesPending(sql, cardId, now)) continue;
       if (!claimSitePurge(sql, cardId, now)) continue;
       try {

@@ -112,7 +112,7 @@ A machine updates itself, but only while nothing is open there. Until then its c
 - A call from one machine to an app on another ends with `504` after about 20 seconds when that machine gives no answer through Cloudflare at all. An app that only takes its time is not cut.
 
 - **A backup or a restore stopped in the middle**, and the machine cannot read its note any more. kitshn does not guess: Health and your phone say what to look at and which file in the data folder of kitshn to delete then.
-- **The disk is nearly full** when less than 10 % is free. Health says so before a deploy fails for it, and takes it back once 15 % are free again. `docker system df` on the machine says what Docker holds, and [Build cache](#limit-the-build-cache-of-docker) limits a part of it.
+- **The disk is nearly full** when less than 10 % is free. Health says so before a deploy fails for it, and takes it back once 15 % are free again. `docker system df` on the machine says what Docker holds, and [Build cache](#limit-the-build-cache-of-docker) limits a part of it. Apps whose card is gone take space too: see [what a deleted card leaves](cards.md#delete-a-card).
 
 A short wait is no news. Health names an update after 24 hours and the one connection after an hour.
 

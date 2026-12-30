@@ -6812,6 +6812,29 @@ function undoRequirements(
   ];
 }
 
+/** Refuses to delete a card that something still needs. `state.readiness` asks the same before anything happens. */
+export function checkCardGoes(sql: SqlStorage, graph: Graph, caller: MemberId, cardId: CardId, now: number) {
+  if ([...graph.cards.values()].some((each) => each.placeId === cardId))
+    throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
+  if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
+  checkKeepsSettings(graph, caller, cardId, now);
+  const linked = store.linksTo(sql, cardId);
+  if (linked.length > 0) {
+    const seen = linked.filter((link) =>
+      seesTarget(graph, caller, cardTarget(link.fromCardId as CardId), now),
+    );
+    const hidden = seen.length < linked.length;
+    throw invalid(
+      seen.length === 0
+        ? `A Card that you do not see still uses ${cardId}. Ask an owner to remove that link first.`
+        : `Card ${cardId} is linked from ${seen.map((link) => `${link.fromCardId} (${link.relation})`).join(", ")}${hidden ? ", and from a Card that you do not see" : ""}. Remove those links first.`,
+    );
+  }
+  // Values leave no Undo patch (a secret never enters History), so a delete never drops them silently.
+  if (store.valueKeys(sql, cardId).length > 0)
+    throw invalid(`Card ${cardId} holds values. Delete them first.`);
+}
+
 /** A card goes with the settings of its repository only by somebody who may change them (`github.link_repo`). */
 function checkKeepsSettings(graph: Graph, caller: MemberId, cardId: CardId, now: number) {
   if (keepsSettings(graph.cards.values(), cardId) && !holdsTopRoom(graph, caller, "github.link_repo", now))
@@ -7414,25 +7437,7 @@ function execute(
     case "card.delete": {
       const { cardId } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
-      if ([...graph.cards.values()].some((each) => each.placeId === cardId))
-        throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
-      if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
-      checkKeepsSettings(graph, caller, cardId, now);
-      const linked = store.linksTo(sql, cardId);
-      if (linked.length > 0) {
-        const seen = linked.filter((link) =>
-          seesTarget(graph, caller, cardTarget(link.fromCardId as CardId), now),
-        );
-        const hidden = seen.length < linked.length;
-        throw invalid(
-          seen.length === 0
-            ? `A Card that you do not see still uses ${cardId}. Ask an owner to remove that link first.`
-            : `Card ${cardId} is linked from ${seen.map((link) => `${link.fromCardId} (${link.relation})`).join(", ")}${hidden ? ", and from a Card that you do not see" : ""}. Remove those links first.`,
-        );
-      }
-      // Values leave no Undo patch (a secret never enters History), so a delete never drops them silently.
-      if (store.valueKeys(sql, cardId).length > 0)
-        throw invalid(`Card ${cardId} holds values. Delete them first.`);
+      checkCardGoes(sql, graph, caller, cardId, now);
       writer.card(cardId, null);
       return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
     }

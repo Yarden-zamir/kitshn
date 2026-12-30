@@ -131,7 +131,6 @@ export class MachinePolicy {
     if (
       !this.fresh() ||
       !this.#policy ||
-      this.#policy.identityProjection ||
       this.#applied !== revision ||
       this.#policy.revision !== revision ||
       !Number.isSafeInteger(expiresAt) ||

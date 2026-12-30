@@ -994,6 +994,13 @@ export const dropExtendedWire = (sql: SqlStorage, id: string): void => {
 
 export type StoredPolicyWire = Omit<Wire, "needsPasskey" | "asks"> & WireConditions;
 
+/**
+ * For a change that the rules of a machine rest on and that no trigger sees (`policyEpoch` of schema.ts): each machine
+ * then gets its whole policy with its next renewal, also when the push of the change got lost.
+ */
+export const renewPolicyEpoch = (sql: SqlStorage): void =>
+  void sql.exec("UPDATE meta SET value=hex(randomblob(16)) WHERE key='policy_epoch'");
+
 /** Whether combined approvals are installed. Whether an owner turned them on is `identitySwitchedOn`. */
 export function identityEnabled(sql: SqlStorage) {
   return startedActivated(sql) || getMeta(sql, V3_VERSION_KEY) === String(IDENTITY_SCHEMA_VERSION);

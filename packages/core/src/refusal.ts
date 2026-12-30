@@ -85,6 +85,10 @@ const REASONS = {
     "kitshn can't reach Cloudflare to check your passkey login.",
     "Try again in a minute.",
   ),
+  "approval-waits": says(
+    "An earlier approval waits, because kitshn can't reach Cloudflare to check its passkey login.",
+    "Try again in a minute.",
+  ),
   "passkey-unconfirmed": says(
     "A passkey can't count here now, because of a setting at Cloudflare.",
     "An owner reads in Health what to do.",

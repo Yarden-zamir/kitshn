@@ -148,11 +148,7 @@ function untouched(sql: SqlStorage, card: store.Card): boolean {
  * Card and every approval counts, whoever asked. The approval of the page itself counts to its end, also after its
  * publisher dropped the files of that request, because the next ones follow.
  */
-function pageEnds(
-  sql: SqlStorage,
-  { card, drafts }: NonNullable<ReturnType<typeof releasesOf>>,
-  now: number,
-): number | null {
+function pageEnds(sql: SqlStorage, { card, drafts }: Site, now: number): number | null {
   if (!isEmptySite(sql, card.id) || !untouched(sql, card)) return null;
   // A publisher that needs no approval can go on at any time.
   if (drafts.some(({ row, ends }) => !row.cancelled && ends === Infinity)) return null;
@@ -192,7 +188,11 @@ const pageRequests = (sql: SqlStorage, cardId: string): { readonly made: number;
     )
     .toArray();
 
+type Site = NonNullable<ReturnType<typeof releasesOf>>;
+
 interface Choice {
+  /** null: its Card is gone. */
+  readonly site: Site | null;
   readonly files: readonly string[];
   readonly rows: readonly string[];
   /** Whether a draft ended just now, or waits for its upload. A file of it can still arrive, or be missing in `stored`. */
@@ -211,7 +211,7 @@ function choose(
   now: number,
 ): Choice {
   const site = releasesOf(sql, cardId, stored);
-  if (site === null) return { files: [], rows: [], open: false };
+  if (site === null) return { site, files: [], rows: [], open: false };
   const { live, wentLive, versions, drafts } = site;
   const gone: string[] = [];
   if (live && live.state !== "routing" && wentLive + VIEW_MS <= now) {
@@ -256,6 +256,7 @@ function choose(
   const moves = versions.filter(({ moved, state }) => moved && state !== "confirmed");
   const kept = new Set([...keptVersions(sql, cardId), ...moves.map(({ revision }) => revision)]);
   return {
+    site,
     files: gone.filter((revision) => stored.has(revision) && !kept.has(revision)),
     rows: gone.filter((revision) => stagedAt(revision) + ROW_MS <= now && !kept.has(revision)),
     open,
@@ -263,9 +264,7 @@ function choose(
 }
 
 /** When the next pass over a Site can find something by itself, also in a draft that was staged during the last one. */
-function nextDue(sql: SqlStorage, cardId: string, now: number): number | null {
-  const site = releasesOf(sql, cardId);
-  if (site === null) return null;
+function nextDue(sql: SqlStorage, site: Site, now: number): number | null {
   const times = site.drafts.filter(({ row }) => !row.cancelled).map(({ ends }) => ends);
   // A version that is not confirmed yet asks for its own pass.
   if (site.live && site.live.state !== "routing") times.push(site.wentLive + VIEW_MS);
@@ -313,17 +312,17 @@ export async function pruneSites(
         sql.exec("SELECT 1 FROM site_releases WHERE revision=? AND card_id=?", revision, cardId).toArray()
           .length,
     );
-  /** Whether this Site is done. */
-  const prune = async (cardId: string): Promise<boolean> => {
+  const prune = async (cardId: string, settle: (at: number | null) => void): Promise<void> => {
+    const later = () => settle(now + RETRY_MS);
     const arriving = uploading(cardId);
     // List before the rows are read: each file comes after its row, so a new draft is never taken for a leftover.
     const stored = await versionsIn(revisionPrefix(cardId, "").slice(0, -1));
-    if (pagesPending(sql, cardId, now)) return false;
-    const { files, rows, open } = choose(sql, cardId, stored, uploads, now);
+    if (pagesPending(sql, cardId, now)) return later();
+    const { site, files, rows, open } = choose(sql, cardId, stored, uploads, now);
     for (const revision of files)
       // Without a cursor: each round deletes what it listed.
       for (let more = true; more;) {
-        if (calls < 2) return false;
+        if (calls < 2) return later();
         calls -= 2;
         const page = await bucket.list({ prefix: revisionPrefix(cardId, revision) });
         const keys = page.objects.map((object) => object.key);
@@ -332,7 +331,12 @@ export async function pruneSites(
       }
     for (const revision of rows)
       sql.exec("DELETE FROM site_releases WHERE revision=? AND card_id=? AND current=0", revision, cardId);
-    return !files.length && !rows.length && !open && !arriving;
+    if (files.length || rows.length || open || arriving) return later();
+    // This Site is done. Nothing waited since `choose` read its releases, so they are still true.
+    if (site === null) return settle(null);
+    if ((pageEnds(sql, site, now) ?? Infinity) > now) return settle(nextDue(sql, site, now));
+    remove(site.card);
+    settle(null);
   };
   for (const { id } of due) {
     if (calls < 1) return;
@@ -346,10 +350,7 @@ export async function pruneSites(
       else set(id, at);
     };
     try {
-      const done = await prune(id);
-      const site = done ? releasesOf(sql, id) : null;
-      if (site && (pageEnds(sql, site, now) ?? Infinity) <= now) remove(site.card);
-      settle(done ? nextDue(sql, id, now) : now + RETRY_MS);
+      await prune(id, settle);
     } catch (error) {
       if (error instanceof Unexpected) {
         console.error(`v3 no versions of ${id} removed: ${error.message}`);

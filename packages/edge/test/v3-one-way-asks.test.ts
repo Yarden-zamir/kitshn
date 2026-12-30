@@ -1,5 +1,7 @@
 // Which way a call asks, and whom: the same with combined approvals off and on.
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
+import { Refused } from "../src/v3/identity/session.ts";
+import { Requests } from "../src/v3/requests/lifecycle.ts";
 import { IDENTITY_SWITCH_KEY } from "../src/v3/db/identity-migration.ts";
 import { getAsk, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -202,6 +204,26 @@ for (const [way, requirements] of [
       expect(await says()).toEqual(over);
     },
   );
+
+scenario("a command that waits for Cloudflare says so, and starts once it answers", async (f) => {
+  machineOf(f);
+  f.share([approval("owner")], { who: "kim" });
+  f.changed();
+  const { askId } = await f.own("kim", "action.run", { cardId: "tool", action: "x", detach: true });
+  const take = vi.spyOn(Requests.prototype, "take").mockImplementation(() => {
+    throw new Refused({ reason: "approval-waits" });
+  });
+  await f.approve("owner", askId!);
+  await f.settle();
+  const says = async () => requestEnd((await f.view("owner", askId!))!, Date.now());
+  expect(await says()).toMatch(
+    /^It could not start yet\. kitshn can't reach Cloudflare to check an approval\./,
+  );
+  take.mockRestore();
+  f.advance(120_000);
+  await f.settle();
+  expect((await f.view("owner", askId!))!.state).toBe("consumed");
+});
 
 scenario("a button of a page asks for no look, and one from before still answers it", async (f) => {
   f.unshare();

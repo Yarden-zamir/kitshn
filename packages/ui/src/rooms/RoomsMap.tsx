@@ -17,6 +17,7 @@ import {
   type RoomId,
   type Target,
   isMachineCard,
+  leftOnMachine,
   workloadDriver,
 } from "@kitshn/core/client";
 import type { MovingRequest } from "../ask/use-identity.ts";
@@ -51,7 +52,8 @@ import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { kernelCall, newWireCall } from "./apply.ts";
-import { appKindOf } from "./app-ops.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
+import { appKindOf, mayRemoveWithCard, type AppOpsSource } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import type { AppEnvCheck } from "@kitshn/edge/store-env";
 import { bindingsOf, canCheckEnv, type StoresSource } from "../viewers/stores.ts";
@@ -607,6 +609,9 @@ export interface RoomsMapProps {
   readonly onChangeIcon?: (cardId: CardId) => void;
   /** The app cards whose app this tab removed: their delete needs no warning. */
   readonly removedApps: ReadonlySet<CardId>;
+  readonly onAppRemoved: (cardId: CardId) => void;
+  /** Removes the app of a card before the card goes. */
+  readonly apps: AppOpsSource;
   /**
    * Files, a folder, links or text from outside the page. An explicit drop picks its Room or Folder.
    * The open canvas only takes drops for Private. Pause and the card creation gate apply to both.
@@ -3067,10 +3072,23 @@ export function RoomsMap(props: RoomsMapProps) {
     const deleted = await store.run("room.delete", { roomId: room.id });
     if (deleted.ok) store.setNotice(undoable(`Deleted ${room.name}.`, [deleted]));
   };
-  const deleteCard = async (card: Card) => {
+  /** `removed`: its app went just before, so nobody may think that nothing happened when the card stays. */
+  const deleteCard = async (card: Card, removed = false) => {
     setDeleting(null);
+    if (removed) props.onAppRemoved(card.id);
     const deleted = await store.run("card.delete", { cardId: card.id });
-    if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
+    const { title } = cardFace(card);
+    if (deleted.ok)
+      store.setNotice(
+        undoable(
+          removed
+            ? `Removed the app and deleted ${title}. Undo brings back only the card.`
+            : `Deleted ${title}.`,
+          [deleted],
+        ),
+      );
+    else if (removed)
+      store.setNotice(`Removed the app of ${title}. The card is still there: ${resultNotice(deleted)}`);
   };
 
   const commitRename = () => {
@@ -3195,8 +3213,9 @@ export function RoomsMap(props: RoomsMapProps) {
         danger: true,
         ...cardDeleteBlock(graph, card),
         onSelect: () => {
-          // `card.delete` alone leaves an app running, so an app card asks first.
-          const known = appKindOf(card) !== null && !removedApps.has(card.id);
+          // `card.delete` alone leaves an app where it runs, so an app card asks first.
+          const known =
+            (appKindOf(card) !== null || leftOnMachine(card) !== null) && !removedApps.has(card.id);
           if (known || workloadDriver(card) === "unknown") setDeleting(card.id);
           else void deleteCard(card);
         },
@@ -3338,6 +3357,8 @@ export function RoomsMap(props: RoomsMapProps) {
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
+  const deletingPlace = deletingCard && graph.cards.get(leftOnMachine(deletingCard)?.placeId as CardId);
+  const deletingMachine = deletingPlace ? cardFace(deletingPlace).title : "its machine";
   const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard);
 
   /** What a drop of several cards does, in words, for the pill under the drag ghost. */
@@ -4211,11 +4232,14 @@ export function RoomsMap(props: RoomsMapProps) {
           <AppDeleteDialog
             card={deletingCard}
             app={deletingApp}
+            machine={deletingMachine}
             onOpenCard={() => {
               setDeleting(null);
               onOpenCard(deletingCard.id);
             }}
-            onDelete={() => void deleteCard(deletingCard)}
+            source={props.apps}
+            mayRemove={mayRemoveWithCard(graph, snapshot.viewer, deletingCard, now, gateOpts)}
+            onDelete={(removed) => void deleteCard(deletingCard, removed)}
             onClose={() => setDeleting(null)}
           />
         )}

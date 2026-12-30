@@ -1,3 +1,5 @@
+import { there } from "./there.ts";
+
 /**
  * Who may read which request in History (`requests/history-index.ts`). `request_history` has one row for each request, in
  * the order of the list, below the people it is for. `failed`: it ended without a run. The triggers keep it right
@@ -25,8 +27,7 @@ const REQUEST_HISTORY = [
 ] as const;
 /** For a kitshn that has combined approvals already. */
 export const REQUEST_HISTORY_ADDITION = {
-  when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_parents'
-    AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_history')`,
+  when: `SELECT 1 WHERE ${there("request_parents")} AND NOT ${there("request_history")}`,
   run: REQUEST_HISTORY,
 } as const;
 /**
@@ -47,13 +48,11 @@ const PAST_REQUESTS = [
       WHERE audience=${AUDIENCE("OLD")} AND expires_at=OLD.expires_at AND id=OLD.id; END`,
 ] as const;
 export const PAST_REQUESTS_ADDITION = {
-  when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_history'
-    AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='past_requests')`,
+  when: `SELECT 1 WHERE ${there("request_history")} AND NOT ${there("past_requests")}`,
   run: PAST_REQUESTS,
 } as const;
 export const REQUEST_HISTORY_REPAIR = {
-  when: `SELECT 1 WHERE 2=(SELECT count(*) FROM sqlite_master
-    WHERE type='table' AND name IN ('request_parents','request_history'))`,
+  when: `SELECT 1 WHERE ${there("request_parents")} AND ${there("request_history")}`,
   run: [REQUEST_HISTORY_ROWS],
 } as const;
 

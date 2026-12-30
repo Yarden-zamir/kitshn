@@ -1,8 +1,10 @@
+import { there } from "./there.ts";
+
 // Private, installation-local authority state. Exclude every table from export and restore.
 // The migration owner installs these only after the compatible reader release.
 /** What a login calls itself. An activation adds it, and `ADDITIONS` gives it to a kitshn that activated before. */
 export const LOGIN_NAME = {
-  when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_sessions'
+  when: `SELECT 1 WHERE ${there("auth_sessions")}
     AND NOT EXISTS (SELECT 1 FROM pragma_table_info('auth_sessions') WHERE name='name')`,
   run: ["ALTER TABLE auth_sessions ADD COLUMN name TEXT NOT NULL DEFAULT 'Unknown device'"],
 } as const;
