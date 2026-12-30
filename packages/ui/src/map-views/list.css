@@ -525,10 +525,22 @@
     background: var(--coral);
   }
 }
+.list-card > .problem-mark {
+  margin-inline-end: 12px;
+}
+/* A move that waits has its own, and the name needs the room. */
+.list-card > .problem-mark:has(+ .list-waits) {
+  margin-inline-end: 0;
+}
 .btn.list-main {
   flex: none;
   margin-inline-end: 8px;
   box-shadow: none;
+}
+.stacked .list-card > .problem-mark {
+  width: 44px;
+  height: 44px;
+  margin-inline-end: 4px;
 }
 .stacked .btn.list-main {
   width: 44px;
