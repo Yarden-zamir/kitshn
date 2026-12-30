@@ -553,7 +553,14 @@ export const linksTo = (
     .toArray()
     .map((row) => ({ fromCardId: row.from_card_id, relation: oneOf(LINK_RELATIONS, row.relation) }));
 
+const APPS_DELETED = "apps_deleted";
+/** How many apps were deleted here. Each ID that kitshn makes from the name of an app counts on it (kernel/placement.ts). */
+export const appsDeleted = (sql: SqlStorage): string => getMeta(sql, APPS_DELETED) ?? "1";
+
 export const deleteCard = (sql: SqlStorage, id: string): void => {
+  // The preview of a pull request has the ID of its app and its number, and comes back as the same one.
+  if (id.startsWith("app-") && !/-pr-\d+$/.test(id))
+    putMeta(sql, APPS_DELETED, String(Number(appsDeleted(sql)) + 1));
   sql.exec("DELETE FROM cards WHERE id = ?", id);
   forgetWaiting(sql);
   // A machine takes its last report with it, and a card with values their revision.
