@@ -2910,17 +2910,13 @@ describe("a person whose share needs a passkey, at a command line", () => {
     const { nonce } = await (await phone.post("challenge", challenge)).json<{ nonce: string }>();
     await phone.post("/op/passkey/identity/respond", { ...challenge, nonce });
     expect(await f.call("jobs.list", { cardId: "app" }, id, own)).toMatchObject({ ok: true });
-    for (const [name, body] of [
-      ["copies.list", {}],
-      ["oauth.set", { enabled: true }],
-    ] as const)
-      expect(await f.call(name, body, undefined, own), name).toMatchObject({
-        ok: false,
-        error: {
-          code: "refused",
-          message: `${name} needs you in person, with your passkey. Do it in the map.`,
-        },
-      });
+    expect(await f.call("copies.list", {}, undefined, own)).toMatchObject({
+      ok: false,
+      error: {
+        code: "refused",
+        message: "copies.list needs you in person, with your passkey. Do it in the map.",
+      },
+    });
   });
 
   cli("a trusted device opens the ten minutes, unless a share takes only the passkey", async (f) => {

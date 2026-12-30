@@ -13,7 +13,7 @@ async function seed() {
   const object = crypto.randomUUID();
   await inDb(object, (sql) => {
     putRoom(sql, { id: "work", parentRoomId: null, name: "Work" });
-    for (const id of ["ana", "eli", "kim"])
+    for (const id of ["ana", "eli", "kim", "lou"])
       putMember(sql, { id, kind: "leaf", ...person(id), body: { name: id === "kim" ? "Kim" : id } } as never);
     putWire(sql, wire("w-ana", { targetId: KITSHN_ROOM_ID }));
     // eli sees one Room and its Jobs, and no change.
@@ -111,6 +111,8 @@ it("names somebody who was deleted, and only to whoever reads the changes", asyn
       endedAt: Date.now(),
     }),
   );
+  // An older change of Members, which the look for Kim never reaches.
+  await op("ana", "member.delete", { memberId: "lou" });
   await op("ana", "member.delete", { memberId: "kim" });
   const names = (items: readonly HistoryItem[]) =>
     items.flatMap((item) => (item.actorId === "kim" ? [`${item.kind}: ${item.actorName}`] : []));
@@ -120,4 +122,10 @@ it("names somebody who was deleted, and only to whoever reads the changes", asyn
   expect(await jobs("eli")).toEqual(["A deleted Member"]);
   // eli sees the Job of the card, and never could read who deleted whom.
   expect(names(await history("eli"))).toEqual(["job: A deleted Member"]);
+  // Nothing stays open from the look for the name, or SQLite would drop no table and no index.
+  await op("ana", "card.set_data", { cardId: "trip", notes: "more" });
+  await inDb(object, (sql) => {
+    sql.exec("CREATE INDEX probe ON changes (at)");
+    sql.exec("DROP INDEX probe");
+  });
 });
