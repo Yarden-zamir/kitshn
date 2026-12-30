@@ -15,6 +15,7 @@ import {
   identitySwitchState,
   moveBlockers,
   namesOfShares,
+  NO_COPY,
   offBefore,
   startNow,
   turnedOnByPerson,
@@ -167,10 +168,7 @@ export function movedFor(sql: SqlStorage, viewer: MemberId, now: number): number
  * and moves without one. `bookmark` answers the point in the history of now.
  */
 export async function moveByItself(
-  source: IdentitySwitchSource & {
-    readonly copy: (() => Promise<void>) | null;
-    bookmark(): Promise<string>;
-  },
+  source: IdentitySwitchSource & { bookmark(): Promise<string> },
   now: number,
 ): Promise<void> {
   const { sql } = source.storage;
@@ -225,7 +223,7 @@ export async function moveByItself(
     if (!fresh) await source.copy?.();
   } catch (error) {
     console.error("v3 no copy before the move to combined approvals", error);
-    return void wait("copy", "kitshn could not keep a copy of itself. Look at Settings, Copies.");
+    return void wait("copy", NO_COPY);
   }
   const policy = await source.passkeyPolicy();
   // The last wait before the start, so nothing but this lies between the two. Without it kitshn moves as well.
@@ -243,7 +241,7 @@ export async function moveByItself(
     // A start that ends without success tries again the next day.
     write(sql, { ...kept, due: now + MOVE_DAY_MS });
     if (bookmark !== null) putMeta(sql, BOOKMARK_KEY, JSON.stringify({ at: Date.now(), bookmark }));
-    return startNow(source, BY, policy, null, fresh);
+    return startNow(source, BY, policy, fresh);
   });
   if (began) await source.changed();
 }
