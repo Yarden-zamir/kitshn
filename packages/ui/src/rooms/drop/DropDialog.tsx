@@ -288,7 +288,7 @@ export function DropDialog({
   return (
     <Dialog
       open
-      goesOn
+      goesOn={() => void (approval && deploy())}
       busy={sending && (progress ?? true)}
       onClose={onClose}
       heading={heading}

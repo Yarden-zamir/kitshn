@@ -7036,8 +7036,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           passkey: false,
           requirements: [onTopRoom("pause.set")],
         };
+        // A command that waits for its approval asks again and again, and only looks.
+        if (opName === "ask.read") runtime.sessions.lookAhead();
         // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        if (opName !== "pause.set") await runtime.sessions.preparePlanning();
+        else if (opName !== "pause.set") await runtime.sessions.preparePlanning();
         // A verification counts only next to login settings that kitshn read within the last minute.
         else if (
           hasProof(runtime.sessions, actor.id) &&
