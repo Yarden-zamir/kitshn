@@ -56,7 +56,7 @@ export function buildCacheStatus(
           ? "Off, because others may use this Docker too, and their cache would go as well. Choose a size to turn it on."
           : "kitshn removes no build cache here."
         : said.old
-          ? "This Docker is too old: a limit needs Docker 28 with Buildx. Until then kitshn removes nothing."
+          ? "This Docker is too old: a limit needs Buildx 0.18 and BuildKit 0.17 or later. Until then kitshn removes nothing."
           : `After a build, what was used longest ago goes first.${shared ? " Cache of others who use this Docker goes too." : ""}`;
   return { value, note, last: lastText };
 }

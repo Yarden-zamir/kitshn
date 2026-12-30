@@ -130,12 +130,15 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
   }, 120_000);
 
   it("removes the build cache that was used longest ago until the rest fits, and nothing before somebody says so", async () => {
-    // 600 MB each, and no image keeps them.
-    const build = (name: string) =>
-      sh(
+    // 600 MB each. The image goes at once, as an old release does: what an image uses stays and does not count.
+    const build = async (name: string) => {
+      const said = await sh(
         `printf 'FROM ${IMAGE}\\nRUN ["/busybox", "dd", "if=/dev/zero", "of=/${name}", "bs=1M", "count=600"]\\n' | ` +
-          "docker build --progress plain --output type=cacheonly - 2>&1",
+          `docker build --progress plain -t kitshn-test-cache:${name} - 2>&1`,
       );
+      await sh(`docker image rm kitshn-test-cache:${name}`);
+      return said;
+    };
     for (const name of ["one", "two", "three"]) await build(name);
     const keep = async (set: 1 | null) => {
       const keeper = new BuildCacheKeeper({

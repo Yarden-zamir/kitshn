@@ -86,7 +86,7 @@ describe("the build cache of a machine", () => {
 
   it.each<[string, unknown, object | undefined, string]>([
     ["the clean-up of others", 20, { docker: "shared" }, "Cache of others who use this Docker goes too."],
-    ["an old Docker", 20, { docker: "own", old: true }, "This Docker is too old: a limit needs Docker 28"],
+    ["an old Docker", 20, { docker: "own", old: true }, "This Docker is too old: a limit needs Buildx 0.18"],
     ["no Docker", null, { docker: "none" }, "No Docker answers"],
     ["no clean-up yet", 20, { docker: "own" }, "No clean-up yet"],
     ["a failure", 20, { docker: "own", last: { ...last, freed: null } }, "The clean-up 2d ago did not work"],

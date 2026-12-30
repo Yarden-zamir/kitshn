@@ -16,10 +16,10 @@ import { errorText } from "./run.ts";
 
 const LOOK_MS = 10_000;
 const PRUNE_MS = 10 * 60_000;
-/** The option for a size. Docker without Buildx has none. */
+/** The option for a size, since Buildx 0.18. */
 const OPTION = "--max-used-space";
-/** The API of Docker 28. An older Docker ignores the option of a newer Buildx, and would remove the whole cache. */
-const API = [1, 48] as const;
+/** How Buildx refuses the option for a BuildKit older than 0.17. It removes nothing then. */
+const REFUSED = "is required for max-used-space";
 
 type Last = NonNullable<BuildCacheReport["last"]>;
 
@@ -30,11 +30,6 @@ function freedBytes(output: string): number | null {
   const bytes = Math.round(Number(found[1]) * 1000 ** ["", "k", "M", "G", "T"].indexOf(found[2]!));
   return Number.isSafeInteger(bytes) ? bytes : null;
 }
-
-const newEnough = (version: string) => {
-  const [major = 0, minor = 0] = version.trim().split(".").map(Number);
-  return major > API[0] || (major === API[0] && minor >= API[1]);
-};
 
 /** A broken file only means that the card names no clean-up until the next one. */
 function readLast(file: string): Last | null {
@@ -59,7 +54,10 @@ export interface BuildCacheDeps {
 export class BuildCacheKeeper {
   readonly #file: string;
   #docker: MachineDocker | null = null;
-  #old = false;
+  /** This Docker has no such option. */
+  #without = false;
+  /** Its BuildKit refused the option at the last clean-up. */
+  #refused = false;
   #last: Last | null;
   #cleaning: Promise<void> | null = null;
   #again = false;
@@ -74,7 +72,7 @@ export class BuildCacheKeeper {
     if (this.#docker === null) return null;
     return {
       docker: this.#docker,
-      ...(this.#old && { old: true }),
+      ...((this.#without || this.#refused) && { old: true }),
       ...(this.#last !== null && { last: this.#last }),
     };
   }
@@ -88,13 +86,9 @@ export class BuildCacheKeeper {
     const info = await run("info", "--format", format);
     if (info?.code !== 0) {
       this.#docker = "none";
-      this.#old = false;
+      this.#without = false;
     } else {
-      const [api, help] = await Promise.all([
-        run("version", "--format", "{{.Server.APIVersion}}"),
-        run("builder", "prune", "--help"),
-      ]);
-      this.#old = !newEnough(api?.stdout ?? "") || !help?.stdout.includes(OPTION);
+      this.#without = !(await run("builder", "prune", "--help"))?.stdout.includes(OPTION);
       this.#docker = this.#owner(info.stdout);
     }
     if (JSON.stringify(this.report()) !== before) this.deps.onChanged();
@@ -133,7 +127,7 @@ export class BuildCacheKeeper {
   async #clean() {
     await this.look();
     const set = this.deps.set();
-    if (set === undefined || this.#docker === null || this.#docker === "none" || this.#old) return;
+    if (set === undefined || this.#docker === null || this.#docker === "none" || this.#without) return;
     const keep = buildCacheFor(set, this.#docker);
     if (keep === "off") return;
     // In bytes, because Docker reads `10GB` here as 10 GiB. What a running build or an image uses stays.
@@ -141,6 +135,8 @@ export class BuildCacheKeeper {
     const ran = await this.deps.runner
       .run(argv, { timeoutMs: PRUNE_MS })
       .catch((error: unknown) => ({ code: 1, stdout: "", stderr: errorText(error) }));
+    this.#refused = ran.code !== 0 && ran.stderr.includes(REFUSED);
+    if (this.#refused) return this.deps.onChanged();
     const freed = ran.code === 0 ? freedBytes(ran.stdout) : null;
     this.deps.log(
       freed === null

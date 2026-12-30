@@ -14,7 +14,6 @@ function machine(
     options?: string[] | null;
     root?: (home: string) => string;
     info?: Partial<Ran>;
-    api?: string;
     help?: string;
     prune?: () => Partial<Ran> | Promise<Partial<Ran>>;
   } = {},
@@ -32,7 +31,6 @@ function machine(
     const ok = { code: 0, stdout: "", stderr: "" };
     if (command.endsWith("--help"))
       return { ...ok, stdout: answer.help ?? "      --max-used-space bytes   Maximum" };
-    if (argv[1] === "version") return { ...ok, stdout: `${answer.api ?? "1.52"}\n` };
     if (argv[1] === "builder") {
       commands.push(command);
       return { ...ok, stdout: "ID\nabc\nTotal:\t14.25GB\n", ...(await answer.prune?.()) };
@@ -93,7 +91,6 @@ describe("the build cache of a machine", () => {
     ["the card says off", "off", {}, { docker: "own" }],
     ["kitshn did not say anything yet", undefined, {}, { docker: "own" }],
     ["no Docker answers", 10, { info: { code: 1 } }, { docker: "none" }],
-    ["Docker is older than 28, with a newer Buildx", 10, { api: "1.47" }, { docker: "own", old: true }],
     [
       "Docker has no option for a size",
       10,
@@ -131,6 +128,25 @@ describe("the build cache of a machine", () => {
     await keeper.clean();
     expect(keeper.report()).toEqual({ docker: "own", last: { at: expect.any(Number), freed: null } });
     expect(box.logs).toEqual(["the clean-up of the build cache failed: no space left on device"]);
+  });
+
+  it("says that Docker is too old when BuildKit refuses the size, and tries again after the next build", async () => {
+    const refused = {
+      code: 1,
+      stderr: "ERROR: buildkit v0.17.0+ is required for max-used-space and min-free-space filters",
+    };
+    const answers = [refused, {}];
+    const box = machine({ prune: () => answers.shift()! });
+    const keeper = box.keeper(5);
+    await keeper.clean();
+    expect(keeper.report()).toEqual({ docker: "own", old: true });
+    await keeper.look();
+    expect(keeper.report()).toEqual({ docker: "own", old: true });
+    await keeper.clean();
+    expect(keeper.report()).toEqual({
+      docker: "own",
+      last: { at: expect.any(Number), freed: 14_250_000_000 },
+    });
   });
 
   it("runs once at a time, and once more for all builds that end meanwhile", async () => {
