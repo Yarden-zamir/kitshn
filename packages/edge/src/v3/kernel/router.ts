@@ -7,13 +7,14 @@ import {
   type CallerVerifier,
   type OpError,
 } from "@kitshn/core";
-import { ATTEST_HEADER } from "@kitshn/core/attest";
 import { Option, Schema } from "effect";
 import { limitedRequest } from "../shared/read-limited.ts";
 import { cfAccessPlugin, type CfAccessConfig } from "../plugins/cf-access.ts";
 import type { IdentityVerifier, VerifiedIdentity } from "../plugins/contract.ts";
 import { githubVerifier, type GithubVerifyConfig } from "../plugins/github.ts";
 
+/** Only `holdRead` calls this path of the Durable Object. No request from outside gets there (`isKernelPath`). */
+export const HELD_READ_PREFIX = "/held-read/";
 /** An ID and a number. */
 const ASK_READ_BYTES = 4096;
 export const CALLER_HEADER = "x-kitshn-v3-caller";
@@ -354,12 +355,15 @@ export async function routeKernel(
   return forwardCaller(request, stub, caller);
 }
 
+const holdsIn = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ holds: Schema.Literal(true) }) })),
+);
 const waitOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ askId: Schema.String, waitMs: Schema.Finite })),
 );
 /**
- * A read that waits for the next change of its request: the Worker waits, over a socket that lets the Durable Object
- * sleep, so nobody pays for the time. It only says when to read. The read itself decides who sees what, as ever.
+ * A read that waits: a request that is still open is read once more after its next change, and not at all without one.
+ * The Worker waits, over a socket that lets the Durable Object sleep, so nobody pays for the time.
  */
 async function holdRead(
   request: Request,
@@ -369,23 +373,22 @@ async function holdRead(
   const read = await limitedRequest(request, ASK_READ_BYTES);
   if (read === null) return error(413, "invalid", "The input of this call is too large.");
   const wait = Option.getOrNull(waitOf(await read.clone().text()));
-  if (wait !== null && wait.waitMs > 0) {
-    const headers = new Headers({ upgrade: "websocket" });
-    const attest = request.headers.get(ATTEST_HEADER);
-    if (attest !== null) headers.set(ATTEST_HEADER, attest);
-    const url = new URL(ASKS_PREFIX + encodeURIComponent(wait.askId), request.url);
-    const { webSocket } = await forwardCaller(new Request(url, { headers }), stub, caller);
-    if (webSocket) {
-      webSocket.accept();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await new Promise<void>((done) => {
-        webSocket.addEventListener("close", () => done());
-        webSocket.addEventListener("error", () => done());
-        timer = setTimeout(done, Math.min(wait.waitMs, ASK_WAIT_MOST_MS));
-      });
-      clearTimeout(timer);
-      webSocket.close(1000);
-    }
+  const first = await forwardCaller(read.clone(), stub, caller);
+  // Only this answer says that the caller may read the request, so nothing is held before it.
+  if (!wait?.waitMs || !first.ok || Option.isNone(holdsIn(await first.clone().text()))) return first;
+  const url = new URL(HELD_READ_PREFIX + encodeURIComponent(wait.askId), request.url);
+  const { webSocket } = await stub.fetch(new Request(url, { headers: { upgrade: "websocket" } }));
+  if (webSocket) {
+    webSocket.accept();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = await new Promise<boolean>((done) => {
+      webSocket.addEventListener("close", () => done(true));
+      webSocket.addEventListener("error", () => done(true));
+      timer = setTimeout(() => done(false), Math.min(wait.waitMs, ASK_WAIT_MOST_MS));
+    });
+    clearTimeout(timer);
+    webSocket.close(1000);
+    if (!changed) return first;
   }
   return forwardCaller(read, stub, caller);
 }

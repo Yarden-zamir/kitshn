@@ -2081,13 +2081,16 @@ describe("kitshn jobs and asks", () => {
       return cli(["asks", "wait", "a1"], read, null, { sleep });
     };
     try {
-      expect(await held([2000, 4000, 100])).toBe(EXIT.ok);
-      expect([inputs().map(({ waitMs }) => waitMs), sleeps]).toEqual([[undefined, 2000, 4000, 8000], []]);
+      expect(await held([60_000, 60_000, 100])).toBe(EXIT.ok);
+      expect([inputs().map(({ waitMs }) => waitMs), sleeps]).toEqual([
+        [undefined, 60_000, 60_000, 60_000],
+        [],
+      ]);
       // One that comes back early, such as after the first of two answers, is held again after a short pause. It gets
       // longer, so a kitshn that cannot hold a read is never asked again and again.
       expect(await held([5, 5, 5, 5])).toBe(EXIT.ok);
       expect([inputs().map(({ waitMs }) => waitMs), sleeps]).toEqual([
-        [undefined, 2000, 4000, 8000, 10_000],
+        [undefined, 60_000, 60_000, 60_000, 60_000],
         [2000, 4000, 6000],
       ]);
       // An older kitshn does not say that it can.

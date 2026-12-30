@@ -2,7 +2,10 @@
 import { ASK_WAIT_MOST_MS } from "@kitshn/core";
 import { fingerprintOf, newMachineKey } from "@kitshn/core/machine";
 import { ATTEST_HEADER, signAttestation } from "@kitshn/core/attest";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
+import { trackSql } from "../src/v3/db/cost.ts";
+import { HELD_MOST } from "../src/v3/kernel/do.ts";
+import { HELD_READ_PREFIX } from "../src/v3/kernel/router.ts";
 import { putCard, putMember, putWire } from "../src/v3/db/store.ts";
 import { card, withCapability } from "../src/v3/db/testkit.ts";
 import worker from "../src/v3/worker.ts";
@@ -81,6 +84,44 @@ scenario("nobody can wait for a request that is not for them", async (f) => {
   expect(hidden).toMatchObject({ ok: false, error: { code: "not-found" } });
   expect((await read(jo, crypto.randomUUID(), LONG).said).error).toMatchObject({ code: "not-found" });
   expect(sockets(f, askId)).toBe(0);
+  // The path of the Worker opens for nobody from outside, whatever they send.
+  for (const headers of [{}, { upgrade: "websocket" }])
+    expect((await f.admin.reach("/held-read/" + askId, headers)).webSocket ?? null).toBeNull();
+  expect(sockets(f, askId)).toBe(0);
+});
+
+scenario(
+  "only so many reads of one request are held, and a request that is taken back ends them",
+  async (f) => {
+    const { sam, askId } = await asked(f);
+    const all = Array.from({ length: HELD_MOST }, () => read(sam, askId, LONG));
+    await expect.poll(() => sockets(f, askId)).toBe(HELD_MOST);
+    expect((await read(sam, askId, LONG).said).data).toMatchObject({ state: "pending" });
+    expect(all.some(({ held }) => held.ended)).toBe(false);
+    expect((await sam.op("ask.cancel", { askId }, undefined, "back")).status).toBe(200);
+    for (const { said } of all) expect((await said).data?.state).not.toBe("pending");
+  },
+);
+
+scenario("a wait reads the request once, and holding it costs fewer than ten rows", async (f) => {
+  const { sam, askId } = await asked(f);
+  const plain = Object.getOwnPropertyDescriptor(f.storage, "sql");
+  const { sql: value, cost } = trackSql(f.storage.sql);
+  Object.defineProperty(f.storage, "sql", { value, configurable: true, enumerable: true });
+  const reads = vi.spyOn(f.map, "fetch");
+  expect((await read(sam, askId, 50).said).data).toMatchObject({ state: "pending" });
+  expect(reads.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
+    "/op/ask.read",
+    HELD_READ_PREFIX + askId,
+  ]);
+  const before = cost().rowsRead;
+  const { webSocket } = await f.map.fetch(new Request(origin + HELD_READ_PREFIX + askId));
+  const rows = cost().rowsRead - before;
+  if (plain) Object.defineProperty(f.storage, "sql", plain);
+  else Reflect.deleteProperty(f.storage, "sql");
+  webSocket!.accept();
+  webSocket!.close();
+  expect(rows).toBeLessThan(10);
 });
 
 scenario("a change of another request ends no read", async (f) => {

@@ -2355,8 +2355,9 @@ export async function pollAsk(
     // One of several approvers answered, or kitshn could not hold it. So each time that comes back early waits longer.
     const early = hold > 0 && Date.now() - asked < hold;
     if (early) returned += 1;
-    hold = last["holds"] === true && !failing ? delay : 0;
     // kitshn waits in place of this command, and answers as soon as somebody did.
+    hold =
+      last["holds"] === true && !failing ? Math.min(LONG_WAIT_MOST_MS, Math.max(0, until - Date.now())) : 0;
     if (hold > 0) delay = early ? Math.min(delay, returned * POLL_MS) : 0;
     if (delay === 0 && hold > 0) continue;
     if (signal === undefined) {

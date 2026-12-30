@@ -677,6 +677,7 @@ import {
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
   identityPath,
+  HELD_READ_PREFIX,
   PROOF_PREFIX,
   PLUGINS_PATH,
   STATE_PATH,
@@ -757,6 +758,8 @@ const startsDeliveries = (name: string, data: unknown) =>
 export const TAB_TAG = "kitshn:tab";
 /** The held reads of one request. */
 const askTag = (id: string) => "ask:" + id;
+/** So many reads of one request are held at once. Any other one answers at once, and its caller pauses. */
+export const HELD_MOST = 20;
 /** Somebody still has to answer it. */
 const REQUEST_WAITS = `SELECT 1 FROM request_rows r JOIN request_parents p ON p.id=r.parent
   WHERE r.parent=? AND p.closed IS NULL
@@ -6650,6 +6653,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // The Worker says it before every request. Here nothing is stored that could answer one.
     if (this.returns.shut) return error(503, "offline", "This kitshn waits for its copy.");
     const { pathname } = new URL(request.url);
+    if (pathname.startsWith(HELD_READ_PREFIX))
+      return this.holdRead(decodeURIComponent(pathname.slice(HELD_READ_PREFIX.length)));
     return this.usage.run(routeOp(pathname), null, async (tag) => {
       const response = await this.serve(request, tag).catch((cause: unknown) => {
         if (!(cause instanceof CallTooLarge)) throw cause;
@@ -6665,6 +6670,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
       return response;
     });
+  }
+
+  /** The Worker read this request for its caller, and waits here for the next change. */
+  private holdRead(id: string): Response {
+    const held = this.ctx.getWebSockets(askTag(id)).length;
+    // One that everybody answered since that read has nothing to wait for.
+    if (held >= HELD_MOST || !this.ctx.storage.sql.exec(REQUEST_WAITS, id).toArray().length)
+      return error(409, "refused", "Nothing to wait for. Read the request.");
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server, [askTag(id)]);
+    return new Response(null, { status: 101, webSocket: client });
   }
 
   /**
@@ -7370,19 +7386,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const asks = callerAsks(sql, graph, memberId, now);
       const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
-    }
-    if (path.startsWith(ASKS_PREFIX) && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-      // The Worker holds a read of this request (`holdRead`). Nobody hears about one that is not for them, and one that
-      // everybody answered since has nothing to wait for.
-      const id = path.slice(ASKS_PREFIX.length);
-      const waits =
-        this.combined() !== null &&
-        sql.exec(REQUEST_WAITS, id).toArray().length > 0 &&
-        isFor(sql, id, audiencesFor(sql, graph, memberId));
-      if (!waits) return error(409, "refused", "Nothing to wait for. Read the request.");
-      const { 0: client, 1: server } = new WebSocketPair();
-      this.ctx.acceptWebSocket(server, [askTag(id)]);
-      return new Response(null, { status: 101, webSocket: client });
     }
     if (path.startsWith(ASKS_PREFIX) && request.method === "GET") {
       const askId = path.slice(ASKS_PREFIX.length);
