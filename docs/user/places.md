@@ -134,10 +134,10 @@ After the move, `_headers` and `_redirects` have no effect. Somebody who edits a
 A static app that runs as a Worker (`cfApp`) or a Compose app moves to `site()` with one recipe change:
 
 1. Change the app in `kitshn.recipe.ts` to `site({ output: "dist", hostname: ... })`, with the same app key.
-2. Merge the change. The deploy of a GitHub Actions run of the repo moves the card: a local deploy cannot find the card of an app without `card`, so it cannot move one. If the deploy needs approval, it exits with code 3 and prints an `/ask` link.
+2. Merge the change. The next run of GitHub Actions moves a card that the repository deploys. A card that you deployed from your computer moves with your next `kitshn deploy`. If the deploy needs approval, it exits with code 3 and prints an `/ask` link.
 3. Approve on `/ask`. The page shows the driver and place before and after, what kitshn retires, what it deletes for good, and the hostnames. If a long list of deletions does not fit, read it to the end to turn on **Approve**. Approve it in the card's own Room: the approver picks no other Room and adds no Wires.
 
-After approval, kitshn reruns the workflow. The card keeps its id, Room, Wires, links and keys.
+After approval, kitshn reruns the workflow. From your computer, run the same command again. The card keeps its id, Room, Wires, links and keys.
 
 1. The CLI builds the Site before requesting approval. The approval covers the files, configuration, destination and resources to retire. A different build needs a new decision.
 2. The CLI stages the files in a new R2 revision on `place-edge`, or on the current Compose machine if you set `runsOn`. A failed build or upload leaves the old app running. On `place-edge`, the CLI uploads up to eight files at a time. It tries a file up to four times after a dropped connection, HTTP 429 or 5xx without an op answer, or an `internal` error. A retry writes nothing new if the file is already staged. A denial, Ask, invalid or changed release stops the upload at once. After the first final failure, the CLI starts no new upload, waits for uploads in progress and does not activate. Run the deploy again.

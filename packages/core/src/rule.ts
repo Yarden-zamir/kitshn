@@ -39,11 +39,19 @@ import { policyOn } from "./wire-policy.ts";
 import { organizeRequirements } from "./organize.ts";
 import type { ScreenName } from "./view-contract.ts";
 import { viewBefore, viewRequirements } from "./card-view.ts";
+import { startScreenId } from "./views.ts";
 
 export { covers, coversScope, isApprover, loginAlone, mayAskThemselves } from "./rule-scope.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
-export type Requirement = Target & { readonly level: Level; readonly op: string | null };
+export type Requirement = Target & {
+  readonly level: Level;
+  readonly op: string | null;
+  /** The caller did not name this target. So whoever does not see it hears these words, and never its ID. */
+  readonly unnamed?: string;
+  /** What happens to this target besides, for whoever approves the call. */
+  readonly why?: string;
+};
 
 export interface CallRequest {
   /** The leaf that a verifier proved. */
@@ -299,6 +307,26 @@ function conferringWires(graph: Graph, requirement: Requirement, now: number): W
     .map((wire) => wire.id);
 }
 
+/** Another Screen becomes the start, so the one of now loses that, and it needs control of both. */
+export function startRequires(
+  graph: Graph,
+  cardId: CardId | null,
+  config: JsonObject | undefined,
+): Requirement[] {
+  const now = config?.["start"] === true ? startScreenId(graph.cards.values()) : null;
+  return now === null || now === cardId
+    ? []
+    : [
+        {
+          ...cardTarget(now),
+          level: "control",
+          op: "card.set_capability",
+          unnamed: "a Screen that you do not see",
+          why: "Devices that chose no Screen show it no longer.",
+        },
+      ];
+}
+
 /** What a Wire gives, without its id and its Member: what `wire.set` writes and what an approval grants. */
 export type WireGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "asks" | "endsAt">;
 
@@ -477,6 +505,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
           ? []
           : [control(cardTarget(placeId)), ...portRequires(placeId, portOf(capabilities["workload"]), [])]),
         ...viewRequirements(graph.cards, undefined, capabilities["view"]),
+        ...startRequires(graph, null, capabilities["screen"]),
       ];
     }
     // The rights that it opens and no other, so whoever may only read the logs with approvals can ask for them.
@@ -499,6 +528,8 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
           base,
           ...viewRequirements(graph.cards, viewBefore(graph, call.input.cardId), call.input.config),
         ];
+      if (call.input.capability === "screen")
+        return [base, ...startRequires(graph, call.input.cardId, call.input.config)];
       if (call.input.capability !== "workload") return [base];
       const card = graph.cards.get(call.input.cardId);
       const opens =

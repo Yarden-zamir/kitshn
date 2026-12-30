@@ -161,6 +161,30 @@ async function cli(
   });
 }
 
+it.each([
+  ["a machine", STATE, "to sign in to the machine Session as yourself."],
+  [
+    "no machine",
+    { ...STATE, places: [], cards: [] },
+    "This needs a machine, and you reach none that can take it.",
+  ],
+])("sends somebody who reaches %s to the step that helps", async (_, reached, said) => {
+  state = reached;
+  const claims = Buffer.from(JSON.stringify({ exp: Date.now() / 1000 + 3600 })).toString("base64url");
+  const login: LoginStore = {
+    read: async () => ({ kitshn: `e30.${claims}.sig`, sessions: null, passkey: null }),
+    write: async () => "memory",
+  };
+  writeFileSync(join(dir, "report.pdf"), "pdf");
+  for (const words of ["do nas backup", "send report.pdf box"]) {
+    expect(await cli(words.split(" "), () => run({}), null, { env: { KITSHN_TOKEN: "" }, login })).toBe(
+      EXIT.failed,
+    );
+    expect(lines.at(-1)).toContain(said);
+    await server?.close();
+  }
+});
+
 describe("kitshn run", () => {
   it("streams stdin, stdout and stderr byte-exact over a Session with credit, and exits with the remote code", async () => {
     const machine = fakeMachine(echoJob(7));

@@ -320,7 +320,8 @@ The map importer and `try` use the same file syntax. Quote a value to keep a lit
 
 - For an Active Site, [`--upstream http://127.0.0.1:5173`](active-sites.md#try-it-locally) skips the Site build and serves Vite with the local API.
 - Otherwise a `site` or `cfApp` with `build` runs that command first. The run stops if the command fails. `--no-build` skips it. Compose always builds and rejects this flag before starting Docker.
-- A `cfApp` runs in `wrangler dev`. When a deploy bundles the Worker (a `.ts` entry, a `build`, `assets`, `kv` or `durableObjects`), `try` bundles it with the same esbuild and checks. So TypeScript and npm imports work as in production.
+- A `site` or `cfApp` runs in `wrangler dev`. The first run downloads wrangler, which can take minutes, and pages wait for it.
+- When a deploy bundles the Worker (a `.ts` entry, a `build`, `assets`, `kv` or `durableObjects`), `try` does too, with the same esbuild and checks.
 - The Worker gets the bindings of its deploy: `ASSETS` for the assets folder (with `runWorkerFirst`), each `kv` namespace, and each Durable Object class on SQLite. Every env value is a secret binding, so wrangler does not print it.
 
 Known limits of a `cfApp` in `try`: KV and Durable Object data goes when `try` stops. Crons do not fire. No Access stands in front, so the Worker gets no `KITSHN_ACCESS_*` values. An env value that holds all of `'`, `` ` `` and `"` fails, because wrangler cannot read it.
@@ -354,7 +355,7 @@ To give a local MCP client (an editor or coding agent) the same tools, add one s
 
 `kitshn mcp` uses your `kitshn login` or `KITSHN_TOKEN` and reads it on each call. When your login expires, tool calls fail until you run `kitshn login` again in a terminal; the client needs no restart.
 
-On a joined machine, `kitshn mcp` is the one MCP server that an agent needs. Its catalog holds every tool of kitshn and two tools of the machine: `local_mesh_list` lists the cards of the loopback mesh, and `local_mesh_fetch` sends one HTTP request to one of them. `KITSHN_MESH_PORT=off` leaves the local tools out.
+On a joined machine, `kitshn mcp` is the one MCP server that an agent needs. Its catalog holds every tool of kitshn and two tools of the machine: `local_mesh_list` lists the cards of the loopback mesh, and `local_mesh_fetch` sends one HTTP request to one of them. Both use a socket of the daemon, so they also work with `KITSHN_MESH_PORT=off`. Only where that socket is missing, as on Windows, do they need the mesh.
 
 ## Actions of this machine from your dotfiles
 
@@ -466,11 +467,11 @@ Publish the same path again to update its page. Another folder with the same nam
 
 Without a domain of your own, the address is `report.<account>.workers.dev`. See [Publish without a domain](infrastructure.md#publish-without-a-domain).
 
-To choose the address yourself, publish first and then change it. If you may not use that domain yet, the second command [asks for it](infrastructure.md#add-a-publishing-domain) and goes on after the yes:
+To choose the address yourself, publish first and then change it. The first command prints the name of the page, here `report.pdf`. If you may not use that domain yet, the second command [asks for it](infrastructure.md#add-a-publishing-domain) and goes on after the yes:
 
 ```sh
 kitshn publish report.pdf
-kitshn address report trip.example.org
+kitshn address report.pdf trip.example.org
 ```
 
 A folder with `index.html` becomes a site. The address of a folder without it shows a list of its files. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](deploy-app.md) for more, and for headers or an Active Site.
@@ -612,6 +613,7 @@ On the home machine, make a key that its daemon signs with, or point the daemon 
 
 ```sh
 kitshn ssh-agent init                 # prints the public key line and its SHA256 fingerprint
+# with the command line alone (kitshn.mjs), add --data <the data folder of the daemon>, as for list
 # or, for the daemon service: KITSHN_SSH_AGENT_UPSTREAM=/path/to/agent.sock
 # and, to offer only some keys: KITSHN_SSH_AGENT_ALLOW=SHA256:abc...,SHA256:def...
 ```

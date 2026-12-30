@@ -1284,9 +1284,10 @@ const title = (graph: Graph, target: Target) =>
     : graph.cards.get(target.targetId)?.name || target.targetId;
 const label = (graph: Graph, target: Target) => showValue(title(graph, target));
 const needWords = (graph: Graph, need: Requirement) =>
-  need.op === null
+  (need.op === null
     ? `Needs ${need.level} on ${label(graph, need)}.`
-    : `Needs the right to ${wantWords(need.op, { kind: need.targetKind })} ${label(graph, need)}.`;
+    : `Needs the right to ${wantWords(need.op, { kind: need.targetKind })} ${label(graph, need)}.`) +
+  (need.why === undefined ? "" : ` ${need.why}`);
 type Permission = Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "self" | "endsAt"> & {
   readonly id?: WireId;
   readonly source?: Grant["source"];
