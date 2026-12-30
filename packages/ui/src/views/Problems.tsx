@@ -8,7 +8,7 @@ import { CopyButton } from "../primitives/CopyButton.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { cardFace } from "../rooms/face.ts";
-import { adviceFor, problemText, type AdviceReader } from "./advice.ts";
+import { adviceFor, pluginOf, problemText, type AdviceReader } from "./advice.ts";
 import { kindLabel, type Issue } from "./health.ts";
 import { IssueAction, type FixProps, type IssuePage } from "./IssueAction.tsx";
 import "./problems.css";
@@ -110,6 +110,17 @@ export function Problems({
   );
 }
 
+/** What is wrong. The words of a plugin come with its name, so nobody takes them for those of kitshn. */
+function ProblemText({ issue }: { readonly issue: Issue }) {
+  const plugin = pluginOf(issue);
+  return (
+    <p>
+      {plugin !== null && <span className="problem-stranger">The plugin {plugin} reports: </span>}
+      <bdi>{issue.text}</bdi>
+    </p>
+  );
+}
+
 function Note({
   issue,
   others,
@@ -175,17 +186,27 @@ function Note({
         </>
       }
     >
-      <p>
-        <strong>{issue.text}</strong>
-      </p>
+      <div className="problem-text">
+        <ProblemText issue={issue} />
+      </div>
+      {advice.plugin !== undefined && (
+        <p className="problem-stranger">
+          The plugin <strong>{advice.plugin}</strong> says this, and not kitshn:
+        </p>
+      )}
       <ol>
-        {advice.steps.map((step) => (
-          <li key={step}>{step}</li>
+        {advice.steps.map((step, index) => (
+          <li key={`${index} ${step}`} dir="auto">
+            {step}
+          </li>
         ))}
       </ol>
       {run && (
         <div>
           {there && <span className="label">On {cardFace(there).title} itself</span>}
+          {advice.plugin !== undefined && (
+            <span className="label">Command of the plugin. Check it before you run it</span>
+          )}
           <div className="problem-command">
             <code>{run.text}</code>
             <CopyButton text={run.text} label="Copy the command" icon />
@@ -197,7 +218,9 @@ function Note({
           <span className="label">Also</span>
           <ul>
             {others.map((each) => (
-              <li key={each.id}>{each.text}</li>
+              <li key={each.id}>
+                <ProblemText issue={each} />
+              </li>
             ))}
           </ul>
         </div>

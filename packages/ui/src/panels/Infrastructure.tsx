@@ -10,6 +10,7 @@ import "./infrastructure.css";
 import { useHold } from "../lib/reload.ts";
 import { plural } from "../lib/format.ts";
 import { Loaded, messageOf, useLoad } from "./load.tsx";
+import { NextStepNote } from "./NextStep.tsx";
 
 const messages: Record<StorageState, string> = {
   permission: "Cloudflare denied access. Review the permissions below.",
@@ -47,19 +48,6 @@ const open = (path: string, text: string) => (
   </a>
 );
 
-/** What a person has to do outside of kitshn. */
-const Step = ({ needs }: { readonly needs: NextStep }) => (
-  <div className="infra-note" role="status">
-    <p>{needs.what}</p>
-    <p>
-      <a href={needs.where} target="_blank" rel="noreferrer">
-        Open {new URL(needs.where).hostname} ↗
-      </a>
-    </p>
-    <p className="muted">{needs.next}</p>
-  </div>
-);
-
 /** How the last change ended, where it was started. */
 interface Outcome {
   readonly at: "domains" | "storage";
@@ -69,9 +57,9 @@ interface Outcome {
   /** The page of the request that it waits for. */
   readonly ask?: string;
 }
-const Ended = ({ outcome }: { readonly outcome: Outcome }) =>
+const Ended = ({ outcome, onDone }: { readonly outcome: Outcome; readonly onDone: () => void }) =>
   outcome.needs ? (
-    <Step needs={outcome.needs} />
+    <NextStepNote needs={outcome.needs} onDone={onDone} />
   ) : (
     <p role={outcome.failed ? "alert" : "status"}>
       {outcome.text}{" "}
@@ -147,7 +135,7 @@ export function Infrastructure({
   };
   const add = (input: { readonly name: string } | { readonly hostname: string }) =>
     send("domains", "domains.add", input, "The domain is added.");
-  const ended = (at: Outcome["at"]) => outcome?.at === at && <Ended outcome={outcome} />;
+  const ended = (at: Outcome["at"]) => outcome?.at === at && <Ended outcome={outcome} onDone={refresh} />;
 
   const domains = (
     <section className="infra-section" aria-label="Publishing domains">
@@ -278,7 +266,7 @@ function Domains({
           Cloudflare returned the first 50 domains. Type the name of any other one below.
         </p>
       )}
-      {data.needs && <Step needs={data.needs} />}
+      {data.needs && <NextStepNote needs={data.needs} />}
       {data.available.length > 0 && (
         <div className="infra-sub">
           <h4>Available in Cloudflare</h4>

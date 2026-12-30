@@ -845,7 +845,7 @@ export class InfrastructureManager {
                   .catch(() => "unknown");
                 if (state !== "present")
                   throw new UnconfirmedCall(
-                    "Cloudflare did not confirm the new bucket. Check again with storage.check before another try.",
+                    "Cloudflare did not confirm the new bucket. Check the storage again before another try.",
                   );
               }
               return {
