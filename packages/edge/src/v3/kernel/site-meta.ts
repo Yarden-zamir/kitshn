@@ -1,16 +1,20 @@
 // The metadata of a card's own web address (`GET /api/cards/<cardId>/meta`) and its favicon (`.../favicon`): title,
 // description, preview image, favicon and whether the admin host may show it in a frame. kitshn fetches only the
 // address that the card holds, never a URL of the request, and each hop must pass `urlProblem` (no SSRF).
-import {
-  CARD_ICON_MAX_BYTES,
-  addressConfigs,
-  configAddress,
-  urlProblem,
-  type Card,
-  type CardId,
-} from "@kitshn/core";
-import { iconType } from "kitshn/icon";
+import { addressConfigs, configAddress, urlProblem, type Card, type CardId } from "@kitshn/core";
 import { Option, Schema } from "effect";
+import {
+  asIcon,
+  dataBytes,
+  FAVICON_MAX_BYTES,
+  FETCH_TIMEOUT_MS,
+  findIcon,
+  HTML_MAX_BYTES,
+  iconAnswer,
+  iconLinks,
+  readCapped,
+  type IconAnswer,
+} from "../shared/page-icon.ts";
 import { SiteMeta } from "../shared/reads.ts";
 import { VISITOR_PAGE_HEADER } from "../shared/visitor-page.ts";
 import * as store from "../db/store.ts";
@@ -20,16 +24,9 @@ export const SITE_META_KIND = "site_meta";
 export const META_TTL_MS = 6 * 60 * 60 * 1000;
 /** A site that did not answer is asked again sooner than one that did. */
 export const META_FAILURE_TTL_MS = 10 * 60 * 1000;
-export const FETCH_TIMEOUT_MS = 4000;
 export const MAX_REDIRECTS = 3;
-/** kitshn reads the head of a page only; the rest of a larger page is cut off. */
-export const HTML_MAX_BYTES = 256 * 1024;
-/** The `blobs` table holds a favicon like a card icon, so it has the same limit. */
-export const FAVICON_MAX_BYTES = CARD_ICON_MAX_BYTES;
 
 const TEXT_MAX_CHARS = 1000;
-/** kitshn tries at most this many favicon addresses of one page, so a page cannot make it fetch without end. */
-export const MAX_ICON_CANDIDATES = 5;
 
 /** The web address of a card (`configAddress`). A bare hostname means https. */
 export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp: boolean } | string {
@@ -50,6 +47,8 @@ export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp
 
 const CachedMeta = Schema.Struct({
   iconsChecked: Schema.Literal(true),
+  /** Missing in an entry from before kitshn read `data:` icons and its own files: one without an icon is read again once. */
+  iconsRead: Schema.optionalKey(Schema.Literal(2)),
   /** The card address that the entry is for: a new address misses the cache. */
   source: Schema.String,
   expiresAt: Schema.Number,
@@ -67,6 +66,24 @@ export const faviconPath = (cardId: CardId) => `/api/cards/${encodeURIComponent(
 export function deleteCardSiteMeta(sql: SqlStorage, cardId: string): void {
   store.deletePluginKv(sql, SITE_META_KIND, cardId);
   store.deleteBlob(sql, faviconBlobId(cardId as CardId));
+  store.deleteBlob(sql, machineIconId(cardId));
+}
+
+/** The icon that the machine of a card read from its app, for a website that asks a stranger for a login. */
+const machineIconId = (cardId: string) => `machine-icon:${cardId}`;
+/**
+ * Keeps the icon that a machine sent for a card that runs on it, as a `data:` address, or null for an app without one. The
+ * same one again writes nothing. The next read of the website uses it.
+ */
+export function recordMachineIcon(sql: SqlStorage, cardId: CardId, data: string | null): void {
+  const icon = data === null ? null : asIcon(dataBytes(data));
+  if (data !== null && icon === null) return;
+  const id = machineIconId(cardId);
+  const stored = store.getBlob(sql, id);
+  if (icon ? stored !== null && sameBytes(stored.bytes, icon.bytes) : stored === null) return;
+  if (icon) store.putBlob(sql, { id, ...icon });
+  else store.deleteBlob(sql, id);
+  store.deletePluginKv(sql, SITE_META_KIND, cardId);
 }
 
 /** The cached metadata of a card, or null when it is missing, expired or for another address. */
@@ -75,7 +92,7 @@ export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now:
   if (blob === null) return null;
   const cached = decodeCached(new TextDecoder().decode(blob));
   if (Option.isNone(cached) || cached.value.source !== source || cached.value.expiresAt <= now) return null;
-  if (cached.value.meta.faviconUrl && !cached.value.meta.faviconSource) return null;
+  if (cached.value.meta.faviconUrl ? !cached.value.meta.faviconSource : !cached.value.iconsRead) return null;
   return cached.value.meta;
 }
 
@@ -144,38 +161,6 @@ async function fetchSafe(
   return { kind: "failed", reason: `The site redirects more than ${MAX_REDIRECTS} times.` };
 }
 
-/** The first `max` bytes of a body; `reject` gives null for a larger body, `truncate` cuts it. */
-async function readCapped(
-  response: Response,
-  max: number,
-  overflow: "truncate" | "reject",
-): Promise<Uint8Array | null> {
-  if (response.body === null) return new Uint8Array();
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel();
-      if (overflow === "reject") return null;
-      break;
-    }
-  }
-  const bytes = new Uint8Array(Math.min(size, max));
-  let offset = 0;
-  for (const chunk of chunks) {
-    const part = chunk.subarray(0, bytes.length - offset);
-    bytes.set(part, offset);
-    offset += part.byteLength;
-    if (offset >= bytes.length) break;
-  }
-  return bytes;
-}
-
 /** The words of a text, split at any whitespace. */
 const words = (text: string) => text.split(/\s+/).filter((word) => word !== "");
 
@@ -192,16 +177,15 @@ interface ParsedHtml {
   readonly icons: readonly string[];
 }
 
-const ICON_RELS = ["icon", "shortcut icon", "apple-touch-icon"] as const;
-
 /** The title, description, preview image and favicons of a page head, read with the Workers HTMLRewriter. */
 export async function parseHtml(html: Uint8Array): Promise<ParsedHtml> {
   let title: string | null = null;
   let titleText = "";
   let titles = 0;
   const meta = new Map<string, string>();
-  const icons: Array<{ rank: number; href: string }> = [];
-  await new HTMLRewriter()
+  const rewriter = new HTMLRewriter();
+  const icons = iconLinks(rewriter);
+  await rewriter
     .on("title", {
       element: () => void titles++,
       text(chunk) {
@@ -217,21 +201,13 @@ export async function parseHtml(html: Uint8Array): Promise<ParsedHtml> {
         if (key !== undefined && content !== null && !meta.has(key)) meta.set(key, content);
       },
     })
-    .on("link", {
-      element(element) {
-        const rel = element.getAttribute("rel")?.toLowerCase().trim();
-        const href = element.getAttribute("href");
-        const rank = ICON_RELS.findIndex((each) => each === rel);
-        if (rank >= 0 && href !== null && href.trim() !== "") icons.push({ rank, href: href.trim() });
-      },
-    })
     .transform(new Response(html))
     .arrayBuffer();
   return {
     title: clean(meta.get("og:title") ?? title),
     description: clean(meta.get("og:description") ?? meta.get("description") ?? null),
     image: meta.get("og:image")?.trim() || null,
-    icons: icons.sort((a, b) => a.rank - b.rank).map((icon) => icon.href),
+    icons: icons(),
   };
 }
 
@@ -327,47 +303,43 @@ export interface MetaContext {
    * cannot read the type behind an Access login, so this is the one source of it there.
    */
   readonly servedType?: () => Promise<string | null>;
-  readonly icons?: Pick<R2Bucket, "get"> | null;
+  readonly files?: Pick<R2Bucket, "get"> | null;
+  /** Where R2 keeps the files of a Site that this kitshn hosts, for one that asks a stranger for a login. */
+  readonly own?: () => OwnFiles | null;
 }
 
-/** Prefer the site's own icon. Only the deployment can supply a fallback for a card. */
-async function findFavicon(
-  context: MetaContext,
-  cardId: CardId,
-  candidates: readonly URL[],
-  allowHttp: boolean,
-  signal: AbortSignal,
-): Promise<(Pick<store.StoredBlob, "contentType" | "bytes"> & { source: "site" | "fallback" }) | null> {
-  for (const candidate of candidates.slice(0, MAX_ICON_CANDIDATES)) {
-    if (signal.aborted) break;
-    if (urlProblem(candidate, allowHttp) !== null) continue;
-    const fetched = await fetchSafe(context.fetcher, candidate, allowHttp, signal);
-    if (fetched.kind !== "ok") continue;
-    if (!fetched.response.ok) {
-      await fetched.response.body?.cancel();
-      continue;
-    }
-    const bytes = await readCapped(fetched.response, FAVICON_MAX_BYTES, "reject").catch(() => null);
-    // The bytes name their type: a server's content type is not trusted.
-    const type = bytes === null ? null : iconType(bytes);
-    if (bytes === null || type === null) continue;
-    return { contentType: type, bytes: bytes.slice().buffer, source: "site" };
-  }
-  const fallback = await context.icons?.get(`map-icons/${cardId}`).catch(() => null);
-  if (!fallback) return null;
-  if (fallback.size > FAVICON_MAX_BYTES) {
-    await fallback.body.cancel();
-    return null;
-  }
-  const bytes = await fallback.arrayBuffer().catch(() => null);
-  if (!bytes) return null;
-  const contentType = iconType(new Uint8Array(bytes));
-  return contentType ? { contentType, bytes, source: "fallback" } : null;
+/** The R2 keys of a card, best first. Only for its icon: no text of a page behind a login leaves here. */
+export interface OwnFiles {
+  readonly page: readonly string[];
+  readonly at: (pathname: string) => readonly string[];
 }
+
+/** The first object that is there, or null. A larger one than `max` is cut or skipped. */
+async function readObject(
+  bucket: Pick<R2Bucket, "get"> | null | undefined,
+  keys: readonly string[],
+  max: number,
+  overflow: "truncate" | "reject",
+): Promise<{ readonly bytes: Uint8Array; readonly html: boolean } | null> {
+  for (const key of keys) {
+    const object = await bucket?.get(key).catch(() => null);
+    if (!object) continue;
+    const bytes = await readCapped(new Response(object.body), max, overflow).catch(() => null);
+    const type = object.httpMetadata?.contentType?.toLowerCase() ?? "";
+    return bytes && { bytes, html: type.includes("html") || /\.html?(\.1)?$/i.test(key) };
+  }
+  return null;
+}
+
+const sameBytes = (a: ArrayBuffer, b: ArrayBuffer) => {
+  const [left, right] = [new Uint8Array(a), new Uint8Array(b)];
+  return left.length === right.length && left.every((byte, index) => byte === right[index]);
+};
 
 /**
  * Fetches the metadata of the card's address, stores it with its favicon while the card still exists, and returns it.
  * Never throws for a site that fails: the answer then says why in `frameReason`. Deleting the card removes both rows.
+ * The last good icon of the same address stays until the site answers without one.
  */
 export async function refreshMeta(
   context: MetaContext,
@@ -375,7 +347,6 @@ export async function refreshMeta(
   address: { readonly url: URL; readonly allowHttp: boolean },
 ): Promise<SiteMeta> {
   const { url: start, allowHttp } = address;
-  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
   const base = {
     cardId,
     url: start.href,
@@ -386,9 +357,12 @@ export async function refreshMeta(
     checkedAt: context.now,
   };
   let meta: SiteMeta;
-  let candidates: URL[] = [];
+  let icons: readonly string[] = [];
+  let page = start;
+  /** The Site itself answered, and no login, error or page of kitshn in its place. */
+  let answered = false;
   let ttl = META_TTL_MS;
-  const fetched = await fetchSafe(context.fetcher, start, allowHttp, signal);
+  const fetched = await fetchSafe(context.fetcher, start, allowHttp, AbortSignal.timeout(FETCH_TIMEOUT_MS));
   if (fetched.kind === "access") {
     const servedType = (await context.servedType?.().catch(() => null)) ?? null;
     meta = {
@@ -407,15 +381,15 @@ export async function refreshMeta(
     const frame = frameCheck(response.headers, context.adminHost);
     const download = downloadReason(response.headers);
     // A page that kitshn wrote has neither the title nor the icon of the Site.
-    const isHtml =
-      !response.headers.has(VISITOR_PAGE_HEADER) &&
-      (response.headers.get("content-type") ?? "").toLowerCase().includes("html");
+    const written = response.headers.has(VISITOR_PAGE_HEADER);
+    const isHtml = !written && (response.headers.get("content-type") ?? "").toLowerCase().includes("html");
     const html = isHtml ? await readCapped(response, HTML_MAX_BYTES, "truncate").catch(() => null) : null;
     if (!isHtml) await response.body?.cancel();
     const parsed = html === null ? null : await parseHtml(html);
-    const resolve = (href: string) => (URL.canParse(href, url.href) ? new URL(href, url) : null);
-    const image = parsed === null || parsed.image === null ? null : resolve(parsed.image);
-    candidates = [...(parsed?.icons ?? []), "/favicon.ico"].flatMap((href) => resolve(href) ?? []);
+    const image = parsed?.image && URL.canParse(parsed.image, url.href) ? new URL(parsed.image, url) : null;
+    page = url;
+    answered = response.ok && !written && (!isHtml || html !== null);
+    if (!written) icons = [...(parsed?.icons ?? []), "/favicon.ico"];
     // A page that answers an error is no page to show, whatever its frame headers say.
     if (!response.ok) ttl = META_FAILURE_TTL_MS;
     meta = {
@@ -432,17 +406,50 @@ export async function refreshMeta(
       frameReason: frame.reason ?? (response.ok ? download : `It answered HTTP ${response.status}.`),
     };
   }
-  const icon = await findFavicon(context, cardId, candidates, allowHttp, signal);
+  let own: OwnFiles | null = null;
+  if (!answered) {
+    const files = context.own?.() ?? null;
+    const file = files && (await readObject(context.files, files.page, HTML_MAX_BYTES, "truncate"));
+    if (file?.html) {
+      own = files;
+      page = start;
+      icons = [...(await parseHtml(file.bytes)).icons, "/favicon.ico"];
+      answered = true;
+    }
+  }
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const found = await findIcon(icons, page, async (url): Promise<IconAnswer> => {
+    if (urlProblem(url, allowHttp) !== null) return "none";
+    if (own && url.host === page.host)
+      return (
+        (await readObject(context.files, own.at(url.pathname), FAVICON_MAX_BYTES, "reject"))?.bytes ?? "none"
+      );
+    const icon = await fetchSafe(context.fetcher, url, allowHttp, signal);
+    return icon.kind === "ok" ? iconAnswer(icon.response) : icon.kind === "failed" ? "failed" : "none";
+  });
+  const settled = answered && found.settled;
+  // A login or an error says nothing about the icon, and the machine of the app may know it.
+  const icon = found.icon ?? (settled ? null : store.getBlob(context.sql, machineIconId(cardId)));
+  const old = store.getPluginKv(context.sql, SITE_META_KIND, cardId);
+  const before = old && Option.getOrNull(decodeCached(new TextDecoder().decode(old)));
+  const kept =
+    !icon && !settled && before?.source === start.href && before.meta.faviconSource === "site"
+      ? store.getBlob(context.sql, faviconBlobId(cardId))
+      : null;
   if (store.getCard(context.sql, cardId) === null) {
     deleteCardSiteMeta(context.sql, cardId);
     return meta;
   }
   if (icon) {
-    store.putBlob(context.sql, { id: faviconBlobId(cardId), ...icon });
-    meta = { ...meta, faviconUrl: faviconPath(cardId), faviconSource: icon.source };
-  } else store.deleteBlob(context.sql, faviconBlobId(cardId));
+    const stored = before?.meta.faviconUrl ? store.getBlob(context.sql, faviconBlobId(cardId)) : null;
+    if (stored?.contentType !== icon.contentType || !sameBytes(stored.bytes, icon.bytes))
+      store.putBlob(context.sql, { ...icon, id: faviconBlobId(cardId) });
+  }
+  if (icon || kept) meta = { ...meta, faviconUrl: faviconPath(cardId), faviconSource: "site" };
+  else store.deleteBlob(context.sql, faviconBlobId(cardId));
   const cached: typeof CachedMeta.Type = {
     iconsChecked: true,
+    iconsRead: 2,
     source: start.href,
     expiresAt: context.now + ttl,
     meta,

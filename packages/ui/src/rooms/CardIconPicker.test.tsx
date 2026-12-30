@@ -32,8 +32,8 @@ function open(icon: string | null = null, withSite = false, gate: Gate = ALLOW, 
     ogImage: null,
     frameable: true,
     frameReason: null,
-    faviconUrl: "/api/cards/a%2Fb/favicon",
-    faviconSource: refresh ? ("site" as const) : ("fallback" as const),
+    faviconUrl: refresh ? "/api/cards/a%2Fb/favicon" : null,
+    ...(refresh ? { faviconSource: "site" as const } : {}),
     checkedAt: refresh ? 2 : 1,
   }));
   const onSave = vi.fn(async (_choice: string | null | File) => {});
@@ -96,7 +96,7 @@ describe("CardIconPicker", () => {
   });
   it("keeps automatic, built-in and website choices distinct and refreshes the same favicon path", async () => {
     const { onSave, fetchMeta } = open(null, true);
-    await screen.findByText("Kitshn · Deployment artwork");
+    await screen.findByText("Website favicon · Favicon unavailable");
     expect((button("Save icon") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("From capabilities")).toBeTruthy();
     expect(screen.getByText("Website favicon · Favicon unavailable")).toBeTruthy();
@@ -138,11 +138,11 @@ describe("CardIconPicker", () => {
 
   it("keeps the current icon on a failed refresh and lets the viewer retry", async () => {
     const { fetchMeta } = open(null, true);
-    await screen.findByText("Kitshn · Deployment artwork");
+    await screen.findByText("Website favicon · Favicon unavailable");
     fetchMeta.mockRejectedValueOnce(new Error("Site offline."));
     await userEvent.click(button("Refresh"));
     expect((await screen.findByRole("alert")).textContent).toBe("Site offline.");
-    expect(screen.getByText("Kitshn · Deployment artwork")).toBeTruthy();
+    expect(screen.getByText("Website favicon · Favicon unavailable")).toBeTruthy();
     await userEvent.click(button("Refresh"));
     await screen.findByText("Static site · Website favicon", { selector: "small" });
     expect(screen.queryByRole("alert")).toBeNull();

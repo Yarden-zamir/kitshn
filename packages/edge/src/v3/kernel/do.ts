@@ -328,6 +328,7 @@ import { openJobs, updateWait } from "./waits.ts";
 import { caPublicLine, machineCa, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
+  ownFiles,
   resolveActiveSite,
   siteHolds,
   siteVisit,
@@ -7827,7 +7828,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           sql,
           fetcher: this.siteFetch(),
-          icons: this.releaseBucket(),
+          files: this.releaseBucket(),
+          own: () => ownFiles(sql, card, address.url.pathname),
           adminHost: this.deployment()?.host ?? null,
           now,
           ...(fileName === undefined

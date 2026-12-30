@@ -223,9 +223,9 @@ While an app is in use, kitshn keeps its last five versions with their images (`
 
 Open a card and click the icon beside its name, or choose **Change icon…** in its menu. The two previews show how the icon looks at different sizes. **Save icon** changes the shared map for everyone who can see the card. The website and its browser tab keep their own favicon.
 
-- **Automatic → Best available** follows the site favicon, then existing map artwork, then the card symbol. Settings can hide automatic favicons in this browser.
+- **Automatic → Best available** follows the site favicon, then the card symbol. For an app behind a login, the machine that runs it reads the favicon after a start or a deployment. Settings can hide automatic favicons in this browser.
 - **From capabilities** lists each supplied icon under its provider’s name. In the demo, open **trek-site** to see the website favicon, Camera 📷 and Journal 📔 together. Choose Journal to follow its icon. If Journal disappears, the map uses the card default until Journal returns or you choose another source.
-- **Website favicon** follows the first web address on the card, even if automatic favicons are off. Kitshn checks the workload first, then connected plugins. **Refresh** checks that address again. Deployment artwork appears separately. **Built-in symbol** uses the Kitshn default.
+- **Website favicon** follows the first web address on the card, even if automatic favicons are off. Kitshn checks the workload first, then connected plugins. **Refresh** checks that address again. **Built-in symbol** uses the Kitshn default.
 - **Custom** lets you choose a symbol and color, paste one emoji or upload a PNG, JPEG or WebP up to 100 KB. This works on cards without a site too.
 
 You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or use History to undo the change.

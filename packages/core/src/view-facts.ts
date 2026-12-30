@@ -102,7 +102,7 @@ export interface ViewPageAbout {
   readonly description: string | null;
   readonly ogImage: string | null;
   readonly faviconUrl: string | null;
-  readonly faviconSource?: "site" | "fallback";
+  readonly faviconSource?: "site";
   /** The page loads in a frame. `frameReason` says why not. */
   readonly frameable: boolean;
   readonly frameReason: string | null;

@@ -3,7 +3,7 @@
 import { isRecord, VIEW_HEADER, type MemberId } from "@kitshn/core/client";
 import type { SiteMeta } from "@kitshn/edge/reads";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { getJson } from "../lib/kernel.ts";
+import { getJson, KernelReadError } from "../lib/kernel.ts";
 
 export type { SiteMeta };
 
@@ -39,6 +39,8 @@ export interface SiteMetaStore {
    * rejects when the read fails (the Worker refuses a viewer who does not control the card).
    */
   readonly refresh: (cardId: string, address: string) => Promise<void>;
+  /** Reads each address again whose last read failed, once for each call. Not one that kitshn does not have (404). */
+  readonly retry?: () => void;
   readonly subscribe: (onChange: () => void) => () => void;
   /** Subscribes to changes of one `(cardId, address)` entry so unrelated cards do not re-render. */
   readonly subscribeKey?: (cardId: string, address: string, onChange: () => void) => () => void;
@@ -65,9 +67,7 @@ export function decodeSiteMeta(body: unknown): SiteMeta {
     description: nullableText(body.description, "description"),
     ogImage: nullableText(body.ogImage, "ogImage"),
     faviconUrl: nullableText(body.faviconUrl, "faviconUrl"),
-    ...(body.faviconSource === "site" || body.faviconSource === "fallback"
-      ? { faviconSource: body.faviconSource }
-      : {}),
+    ...(body.faviconSource === "site" ? { faviconSource: body.faviconSource } : {}),
     frameable: body.frameable,
     frameReason: nullableText(body.frameReason, "frameReason"),
     checkedAt: body.checkedAt,
@@ -87,14 +87,17 @@ export const httpFetchMeta: FetchMeta = async (cardId, refresh, view) =>
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** An answer after a failure waits at least this long, so a person who changes tabs often asks no more. */
+const RETRY_PAUSE_MS = 30_000;
+
 /** Maximum concurrent background `load` fetches so a large map does not saturate connections on first paint. */
 const MAX_CONCURRENT_LOADS = 6;
 
 /**
  * A cache keyed by `(cardId, address)`, so a new address reads again. Uses per-key subscriptions so a metadata
  * update wakes only the card that owns it, and caps concurrent background loads (explicit `refresh` runs at once).
- * Limit: entries stay for the life of the page and a failed read is not retried until `refresh`. Revisit if a
- * long-open map shows stale previews.
+ * A failed read starts again with `retry`, when somebody comes back to the page. Limit: other entries stay for the life of the
+ * page. Revisit if a long-open map shows stale previews.
  */
 export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
   const states = new Map<string, MetaState>();
@@ -105,7 +108,13 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
     string,
     { readonly cardId: string; readonly address: string; readonly view: MemberId | undefined }
   >();
+  /** The failed reads, for `retry`. */
+  const failed = new Map<
+    string,
+    { readonly cardId: string; readonly address: string; readonly view: MemberId | undefined }
+  >();
   let activeLoads = 0;
+  let retriedAt = 0;
 
   const keyOf = (cardId: string, address: string) => `${cardId}\n${address}`;
   const put = (key: string, state: MetaState) => {
@@ -135,11 +144,18 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
     if (!refresh) activeLoads += 1;
     const done = fetchMeta(cardId, refresh, view)
       .then(
-        (meta) => put(key, { status: "ready", meta, refreshing: false }),
+        (meta) => {
+          failed.delete(key);
+          put(key, { status: "ready", meta, refreshing: false });
+        },
         (error: unknown) => {
           // A refused or failed refresh keeps the last answer on screen.
           if (before?.status === "ready") put(key, { ...before, refreshing: false });
-          else put(key, { status: "failed", message: message(error), refreshing: false });
+          else {
+            if (!(error instanceof KernelReadError && error.status === 404))
+              failed.set(key, { cardId, address, view });
+            put(key, { status: "failed", message: message(error), refreshing: false });
+          }
           throw error;
         },
       )
@@ -173,10 +189,17 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
         const current = states.get(key);
         if (current?.status === "ready" && current.meta.checkedAt >= meta.checkedAt) continue;
         queued.delete(key);
+        failed.delete(key);
         put(key, { status: "ready", meta, refreshing: false });
       }
     },
     refresh: (cardId, address) => read(cardId, address, true),
+    retry() {
+      if (failed.size === 0 || Date.now() - retriedAt < RETRY_PAUSE_MS) return;
+      retriedAt = Date.now();
+      for (const [key, item] of failed) if (!running.has(key)) queued.set(key, item);
+      drain();
+    },
     subscribe(onChange) {
       allListeners.add(onChange);
       return () => allListeners.delete(onChange);

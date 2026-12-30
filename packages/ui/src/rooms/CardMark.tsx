@@ -1,6 +1,7 @@
 import { useSiteFace } from "./site-face.ts";
 import { parseCardIcon, suppliedIcon, type Card } from "@kitshn/core/client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { onComeBack } from "../lib/visible.ts";
 import { useTilePrefs } from "../lib/prefs.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { cardFace, type CardIcon } from "./face.ts";
@@ -15,8 +16,7 @@ export const faviconUrl = (meta?: SiteMeta | null) =>
 /** The icon of the website that a card shows: the one that somebody chose, or the automatic one unless this browser hides those. */
 export const siteIcon = (card: Card, meta: SiteMeta | null | undefined, favicons: boolean): string | null => {
   const choice = parseCardIcon(card.icon);
-  const shows =
-    choice?.kind === "auto" ? favicons : choice?.kind === "favicon" && meta?.faviconSource === "site";
+  const shows = choice?.kind === "auto" ? favicons : choice?.kind === "favicon";
   return shows ? (faviconUrl(meta) ?? null) : null;
 };
 
@@ -60,6 +60,8 @@ export function CardMark({
 // Key by URL so a late decode can only update the image that started it.
 export function ImageMark({ src, fallback }: { readonly src: string; readonly fallback: CardIcon }) {
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  // An image that a short outage broke loads again once somebody is back.
+  useEffect(() => (status === "failed" ? onComeBack(() => setStatus("loading")) : undefined), [status]);
   return (
     <>
       {status !== "ready" && glyph(fallback)}

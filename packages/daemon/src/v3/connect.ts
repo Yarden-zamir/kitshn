@@ -42,6 +42,7 @@ import {
   type WorkerMessage,
   decodeDaemonMessage,
   decodeWorkerMessage,
+  takesIcons,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -450,6 +451,8 @@ export class Connection {
   reportTunnel(health: Omit<Extract<DaemonV3Message, { type: "session-health" }>, "type">) {
     if (this.accepted) this.#send({ type: "session-health", ...health });
   }
+  /** Whether this Worker takes `card-icon`. */
+  #icons = false;
   #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
   /** kitshn has no key for this machine: it sent its challenge and waits for nothing more (K-1708). */
   #keyless = false;
@@ -575,6 +578,7 @@ export class Connection {
       if (this.#phase !== "answered")
         return this.#refuse("the Worker accepted a connection that did not answer");
       this.#phase = "accepted";
+      this.#icons = takesIcons(message.protocol);
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
       this.#retryReportsAt = this.#refreshAt;
       this.deps.onAccepted?.({
@@ -896,6 +900,13 @@ export class Connection {
   cardIssue(cardId: CardId, issues: readonly CardIssue[]) {
     if (this.#phase !== "accepted") return;
     this.#send({ type: "card-issue", cardId, issues });
+  }
+
+  /** The icon of an app. False: kitshn did not get it. */
+  cardIcon(cardId: CardId, icon: string | null): boolean {
+    if (this.#phase !== "accepted" || !this.#icons) return false;
+    this.#send({ type: "card-icon", cardId, icon });
+    return true;
   }
 
   /** Sync every card's active issues (used after the startup grace window elapses). */
