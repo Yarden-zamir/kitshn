@@ -1,242 +1,160 @@
-// The map arrangement of this tab: it follows the server layout, keeps local edits, and saves them a moment after
-// the last change (a drag sends one change per pointer move).
-import { tilesPatch, type MemberId, type ViewTilesPatch } from "@kitshn/core/client";
-import { useEffect, useRef, useState } from "react";
-import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
+// The places of the map on this page: the last ones that kitshn sent, with the open changes of the person on top. Each
+// change holds only what its gesture moved, and the Screen where it began. One goes out at a time, in order.
+import { patchTiles, tilesPatch, type MemberId, type ViewTilesPatch } from "@kitshn/core/client";
+import { useEffect, useMemo, useReducer, useRef } from "react";
+import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
 import { useHold } from "../lib/reload.ts";
 import { SaidNo } from "../lib/page-questions.ts";
 
+/** A drag sends one change for each pointer move. They are one gesture until the hand rests this long. */
 export const SAVE_DELAY_MS = 400;
-/**
- * How long the tab waits for the echo of its last save after the save answered. Limit: an echo that comes later than
- * this snaps the map back to the older server layout until the echo lands. Revisit if slow sockets show that flicker.
- */
+/** A change that kitshn took stays on top until its places come back, or this long: somebody else can move them first. */
 export const ECHO_GRACE_MS = 2000;
+/** kitshn did not answer. The next try comes after this time, or with the next places from kitshn. */
+export const RETRY_MS = 5000;
 
-/** The JSON of a layout as the server gives it back: decoded, with its keys in the decoder's order. */
-const keyOf = (layout: Layout) => JSON.stringify(decodeLayout(layout));
+/** The write got no answer from kitshn, so nobody refused it. */
+export class NoAnswer extends Error {}
 
 /** Hears what became of the tiles that somebody placed: whether kitshn keeps them. */
 export type Placed = (kept: boolean) => void;
-/** Who waits for the answer about their tiles, and what they did just before that stands also without it. */
-interface Waits {
-  readonly hear: Placed | undefined;
-  readonly stands: string | undefined;
-}
-/** Tiles that wait for their save, with the view through which somebody placed them. */
-interface Edit {
-  readonly layout: Layout;
+type Save = (tiles: ViewTilesPatch, by: MemberId | undefined) => Promise<void>;
+type Screen = string | null;
+
+interface Change {
+  readonly screen: Screen;
+  /** The view through which somebody made it. undefined: a panel of kitshn. */
   readonly by: MemberId | undefined;
-  readonly waits: readonly Waits[];
-}
-const NOBODY: readonly Waits[] = [];
-
-interface Synced {
-  /** The Screen that these tiles belong to. */
-  readonly screen: string | null;
-  /** The server layout of the last snapshot that this tab saw. */
-  readonly server: Layout | null;
-  /** The JSON of the last layout that this tab and the server agreed on: adopted or sent. */
-  readonly agreed: string | null;
-  /** What the save timer accepted and the save effect did not send yet, the first one first. */
-  readonly outbox: readonly Edit[];
-  /** The tiles that the server has once each save so far arrived. A save sends only what differs from them. */
-  readonly base: Layout;
-  /** The saves that this tab sent and that did not answer yet. */
-  readonly inFlight: number;
-  /** The JSON of the last save that this tab sent, until its echo comes or `ECHO_GRACE_MS` after it answered. */
-  readonly awaiting: string | null;
-  readonly layout: Layout;
-  /** A local edit waits for its save. */
-  readonly dirty: boolean;
-  /** The view of that edit. undefined: a panel of kitshn. */
-  readonly by: MemberId | undefined;
-  /** Who waits for that edit. */
-  readonly waits: readonly Waits[];
-}
-
-const INITIAL: Synced = {
-  screen: null,
-  server: null,
-  agreed: null,
-  outbox: [],
-  base: EMPTY_LAYOUT,
-  inFlight: 0,
-  awaiting: null,
-  layout: EMPTY_LAYOUT,
-  dirty: false,
-  by: undefined,
-  waits: NOBODY,
-};
-
-/** Why the tiles went back, after what stands all the same. */
-const whyUnsaved = (error: unknown, waits: readonly Waits[]) => {
-  const why = error instanceof Error ? error.message : String(error);
-  if (error instanceof SaidNo) return why;
-  const stands = waits.flatMap((each) => each.stands ?? []);
-  return [...(stands.length > 0 ? stands : ["The tiles are back where they were."]), why].join(" ");
-};
-const tell = (waits: readonly Waits[], kept: boolean) => {
-  for (const { hear } of waits) hear?.(kept);
-};
-
-/** A local edit or save is under way, so a server layout from this time is older than what the tab shows. */
-const busy = (synced: Synced) =>
-  synced.dirty || synced.outbox.length > 0 || synced.inFlight > 0 || synced.awaiting !== null;
-
-/** Adopts the last server layout when nothing is under way and it differs from the layout that the tab agreed on. */
-function settle(synced: Synced): Synced {
-  const { server } = synced;
-  if (server === null || busy(synced)) return synced;
-  const json = keyOf(server);
-  if (json === synced.agreed) return synced;
-  return { ...synced, agreed: json, base: server, layout: server, dirty: false };
+  readonly save: Save;
+  readonly hear: Placed[];
+  /** What the person did just before, which stands also when kitshn refuses the place. */
+  readonly stands: string[];
+  patch: ViewTilesPatch;
+  /** `open`: the gesture goes on. `taken`: kitshn has it, and the page waits for its places. */
+  state: "open" | "waits" | "sent" | "taken";
+  timer?: ReturnType<typeof setTimeout>;
+  /** The places of kitshn had it once. */
+  seen?: boolean;
 }
 
 /**
- * The state after the server layout `server` arrives. The local layout stays while an edit waits for its save, a save
- * waits for its answer, or the tab waits for the echo of its last save: a server layout from that time is older than
- * this tab's edit (a reload that raced the save, or the echo of an earlier save), and adopting it would snap a dragged
- * Room or card back for a frame. A layout from another tab that lands in that time waits until the saves of this tab end (`settle`). Each save sends only
- * what changed, so two people who arrange different things keep both.
- */
-function follow(synced: Synced, server: Layout | null): Synced {
-  if (server === null) return { ...synced, server };
-  // The echo of the last save: the server has every earlier save of this tab too.
-  const echo = synced.awaiting !== null && keyOf(server) === synced.awaiting;
-  return settle({ ...synced, server, awaiting: echo ? null : synced.awaiting });
-}
-
-/**
- * The layout to draw and its setter. A server layout replaces the local one only when it differs from the last one
- * that this tab adopted or sent and no local edit or save is under way (`follow`), so the echo of its own save
- * (`layout.changed`) and the reload after an op never undo a drag. A save that never echoes (another tab saved after
- * it, or the socket reconnected past it) holds the server layout back for `ECHO_GRACE_MS` at most.
- * Another `screen` starts anew with its own tiles, and an edit of the one before goes to that one.
- * Each edit goes to the server, which alone knows who may place the tiles (`screen.arrange`). If it refuses, they go
- * back and `onError` says why.
+ * The layout to draw and its setter. kitshn alone knows who may place the tiles (`screen.arrange`), so each change goes
+ * there. A refused one leaves the list, so its tiles go back, and `onError` says why. One without an answer stays and
+ * goes out again.
  */
 export function useSyncedLayout(
   server: Layout | null,
-  save: (tiles: ViewTilesPatch, by: MemberId | undefined) => Promise<void>,
+  save: Save,
   onError: (message: string) => void,
-  screen: string | null = null,
+  screen: Screen = null,
 ) {
-  const [synced, setSynced] = useState<Synced>({ ...INITIAL, screen });
-  // A drag that the server does not have yet.
-  useHold(busy(synced));
+  const [version, draw] = useReducer((count: number) => count + 1, 0);
+  const changes = useRef<Change[]>([]);
+  /** The last places of each Screen: a card can land after somebody went to another one. */
+  const places = useRef(new Map<Screen, Layout>());
+  const say = useRef(onError);
+  /** The person knows that kitshn does not answer. */
+  const silent = useRef(false);
 
-  if (screen !== synced.screen) setSynced(follow({ ...INITIAL, screen }, server));
-  else if (server !== synced.server) setSynced(follow(synced, server));
-
-  const last = useRef({ synced, save, onError });
-  useEffect(
-    () => () => {
-      const { synced: left, save: saveLeft, onError: say } = last.current;
-      const edit = left.dirty ? { layout: left.layout, by: left.by } : left.outbox.at(-1);
-      const patch = edit && tilesPatch(left.base, edit.layout);
-      const waits = [...left.outbox.flatMap((each) => each.waits), ...left.waits];
-      if (!patch) return tell(waits, true);
-      saveLeft(patch, edit.by).then(
-        () => tell(waits, true),
-        (error: unknown) => {
-          tell(waits, false);
-          say(whyUnsaved(error, waits));
-        },
-      );
-    },
-    [screen],
-  );
-  useEffect(() => void (last.current = { synced, save, onError }));
-
-  // The save timer only accepts the layout that is still current; the effect below sends it.
-  useEffect(() => {
-    if (!synced.dirty) return;
-    const layout = synced.layout;
-    const timer = setTimeout(() => {
-      setSynced((current) =>
-        current.layout === layout && current.dirty
-          ? {
-              ...current,
-              agreed: keyOf(layout),
-              outbox: [...current.outbox, { layout, by: current.by, waits: current.waits }],
-              dirty: false,
-              waits: NOBODY,
-            }
-          : current,
-      );
-    }, SAVE_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [synced.dirty, synced.layout]);
-
-  useEffect(() => {
-    const [edit] = synced.outbox;
-    if (edit === undefined || synced.inFlight > 0) return;
-    const { layout, by, waits } = edit;
-    const patch = tilesPatch(synced.base, layout);
-    if (patch === null) {
-      tell(waits, true);
-      setSynced((current) => settle({ ...current, outbox: current.outbox.slice(1) }));
-      return;
-    }
-    const json = keyOf(layout);
-    /** An answer for the tiles of another Screen changes nothing here. */
-    const answered = (next: (current: Synced) => Synced) =>
-      setSynced((current) => (current.screen === synced.screen ? next(current) : current));
-    setSynced((current) => ({
-      ...current,
-      outbox: current.outbox.slice(1),
-      base: layout,
-      inFlight: current.inFlight + 1,
-      awaiting: json,
-    }));
-    save(patch, by)
-      .then(() => tell(waits, true))
-      .catch((error: unknown) => {
-        tell(waits, false);
-        // No echo comes for a failed save, and the next one has to send this part too.
-        answered((current) => ({
-          ...current,
-          base: current.server ?? EMPTY_LAYOUT,
-          awaiting: current.awaiting === json ? null : current.awaiting,
-        }));
-        onError(whyUnsaved(error, waits));
-      })
-      .finally(() => answered((current) => settle({ ...current, inFlight: current.inFlight - 1 })));
-  }, [synced.outbox, synced.base, synced.inFlight, synced.screen, save, onError]);
-
-  // The last save answered but its echo did not come: stop waiting after a short grace.
-  const waitsForEcho = synced.inFlight === 0 && synced.awaiting !== null;
-  useEffect(() => {
-    if (!waitsForEcho) return;
-    const timer = setTimeout(
-      () => setSynced((current) => settle({ ...current, awaiting: null })),
-      ECHO_GRACE_MS,
+  const onTop = (of: Screen, base: Layout, until?: Change) =>
+    changes.current.reduce(
+      (tiles, change) => (change.screen === of && change !== until ? patchTiles(tiles, change.patch) : tiles),
+      base,
     );
-    return () => clearTimeout(timer);
-  }, [waitsForEcho]);
+  const layout = useMemo(() => onTop(screen, server ?? EMPTY_LAYOUT), [version, server, screen]);
+  // A reload would lose what kitshn does not have yet.
+  useHold(changes.current.some(({ state }) => state !== "taken"));
+
+  const leave = (change: Change) => {
+    clearTimeout(change.timer);
+    changes.current = changes.current.filter((each) => each !== change);
+    draw();
+  };
+  const send = () => {
+    const change = changes.current.find(({ state }) => state !== "taken");
+    if (change?.state !== "waits") return;
+    change.state = "sent";
+    change.save(change.patch, change.by).then(
+      () => {
+        silent.current = false;
+        change.state = "taken";
+        if (change.seen) leave(change);
+        else change.timer = setTimeout(leave, ECHO_GRACE_MS, change);
+        for (const hear of change.hear) hear(true);
+        send();
+      },
+      (error: unknown) => {
+        if (error instanceof NoAnswer) {
+          change.state = "waits";
+          if (!silent.current)
+            say.current("Not saved yet: kitshn does not answer. This page tries again by itself.");
+          silent.current = true;
+          change.timer = setTimeout(send, RETRY_MS);
+          return;
+        }
+        leave(change);
+        for (const hear of change.hear) hear(false);
+        const why = error instanceof Error ? error.message : String(error);
+        const stands = change.stands.length > 0 ? change.stands : ["The tiles are back where they were."];
+        say.current(error instanceof SaidNo ? why : [...stands, why].join(" "));
+        send();
+      },
+    );
+  };
+  const rest = (change: Change) => {
+    clearTimeout(change.timer);
+    change.state = "waits";
+    send();
+  };
+
+  useEffect(() => {
+    say.current = onError;
+    if (server === null) return;
+    places.current.set(screen, server);
+    const here = changes.current.filter((change) => change.screen === screen);
+    const had = here.findLastIndex(
+      ({ state, patch }) =>
+        (state === "sent" || state === "taken") && tilesPatch(server, patchTiles(server, patch)) === null,
+    );
+    // They went out in order, so kitshn has each one before the last that it shows.
+    for (const change of here.slice(0, had + 1))
+      if (change.state === "taken") leave(change);
+      else change.seen = true;
+    send();
+  }, [server, screen, onError]);
+  useEffect(() => () => changes.current.filter(({ state }) => state === "open").forEach(rest), []);
 
   /**
    * `by`: the view through which somebody places the tiles. `hear` gets the answer once kitshn has it. `stands`: what
    * they did just before, for the message if kitshn refuses the place.
    */
-  const setLayout = (update: (current: Layout) => Layout, by?: MemberId, hear?: Placed, stands?: string) =>
-    setSynced((current) => {
-      const next = update(current.layout);
-      if (next === current.layout && !hear) return current;
-      const more: readonly Waits[] = hear || stands ? [{ hear, stands }] : NOBODY;
-      // Tiles of a view and tiles of a panel are two saves, because kitshn looks at the shares of the view for its own.
-      const apart = current.dirty && current.by !== by;
-      const { layout: placed, by: whose, waits: waiting } = current;
-      return {
-        ...current,
-        outbox: apart ? [...current.outbox, { layout: placed, by: whose, waits: waiting }] : current.outbox,
-        layout: next,
-        dirty: true,
-        by,
-        waits: apart ? more : [...waiting, ...more],
-      };
-    });
+  const setLayout = (update: (current: Layout) => Layout, by?: MemberId, hear?: Placed, stands?: string) => {
+    const base = places.current.get(screen) ?? EMPTY_LAYOUT;
+    const next = update(onTop(screen, base));
+    const last = changes.current.findLast((each) => each.screen === screen);
+    // kitshn looks at the shares of a view for its own tiles, so they never go out with those of somebody else.
+    const going = last?.state === "open" && last.by === by ? last : undefined;
+    const patch = tilesPatch(onTop(screen, base, going), next);
+    if (patch === null && !going && last && last.state !== "taken") {
+      // The same places again: what becomes of them is not known yet.
+      if (hear) last.hear.push(hear);
+      return;
+    }
+    const change: Change = going ?? { screen, by, save, hear: [], stands: [], patch: {}, state: "open" };
+    if (hear) change.hear.push(hear);
+    if (stands) change.stands.push(stands);
+    if (patch === null) {
+      // Nothing moved, or all of it is back where the gesture began.
+      if (going) leave(going);
+      for (const each of change.hear) each(true);
+      return;
+    }
+    change.patch = patch;
+    if (!going) changes.current = [...changes.current, change];
+    clearTimeout(change.timer);
+    change.timer = setTimeout(rest, SAVE_DELAY_MS, change);
+    draw();
+  };
 
-  return [synced.layout, setLayout] as const;
+  return [layout, setLayout] as const;
 }
