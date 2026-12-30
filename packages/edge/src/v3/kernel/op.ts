@@ -879,8 +879,11 @@ export type AnyOpResult =
 export interface OpOutcome {
   /** A new Ask reference needs the receipt cleanup alarm even if no command ran. */
   readonly storedAskReference?: true;
-  /** A machine asked for a run and none is due for it. Nothing changed, so the alarm keeps its time. */
-  readonly idle?: true;
+  /**
+   * The only time that this call made due, or null: none. Then the alarm needs a new plan only if it comes later
+   * (`planBy` of do.ts). Without this, it gets one.
+   */
+  readonly due?: number | null;
   readonly result:
     | AnyOpResult
     | {

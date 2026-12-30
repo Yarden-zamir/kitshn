@@ -75,7 +75,7 @@ import {
 import { readOnce, type RecipePart } from "./operation-references.ts";
 import type { Page } from "./service-page.ts";
 import { stopPage, subscriptionNeeds, subscriptionPage, type StopOp } from "./subscription-page.ts";
-import { valueKeys } from "../db/store.ts";
+import { totalChanges, valueKeys } from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import {
   NO_ASK_HINT,
@@ -368,14 +368,13 @@ export async function runEventOp(
         return done;
       });
     const command = plugins.command;
-    const { data, changeId, idle } = command
+    const { data, changeId, due } = command
       ? storage.transactionSync(() => {
           const result = apply();
           command.confirm(result.data);
           return result;
         })
       : apply();
-    if (idle) return { ...done(data), idle };
     if (
       name === "deliveries.claim" &&
       !rests &&
@@ -387,6 +386,7 @@ export async function runEventOp(
       )
     )
       return runEventOp(storage, caller, name, rawInput, Date.now(), plugins, true);
+    if (due !== undefined) return { ...done(data), due };
     older();
     // A change of a subscription is a change of the map: History records it, and every tab hears it at once.
     const changed: OpOutcome["events"] =
@@ -956,7 +956,7 @@ function run(
     /** Several people let this caller end, delete or cancel it. */
     readonly stops: boolean;
   },
-): Pick<OpOutcome, "idle"> & {
+): Pick<OpOutcome, "due"> & {
   readonly data: EventOpOutput<EventOpName>;
   readonly changeId: ChangeId | null;
 } {
@@ -1340,7 +1340,8 @@ function run(
       if (typeof input.pinnedRecipes === "boolean") onRecipeCapability?.(placeId, input.pinnedRecipes);
       const mode = input.pinnedRecipes === true ? true : input.pinnedRecipes === false ? "missing" : false;
       const waiting = engine.waiting(placeId, now);
-      if (waiting?.size === 0) return { ...plain({ delivery: null }), idle: true };
+      if (waiting?.size === 0) return { ...plain({ delivery: null }), due: null };
+      const before = totalChanges(storage.sql);
       const leased = engine.claim(
         graph,
         placeId,
@@ -1352,27 +1353,37 @@ function run(
         holds,
         waiting,
       );
-      if (leased === null || leased.target.kind !== "machine") return plain({ delivery: null });
+      if (leased === null || leased.target.kind !== "machine")
+        // It can have ended a run that nobody may start any more.
+        return {
+          ...plain({ delivery: null }),
+          ...(!holds && totalChanges(storage.sql) === before ? { due: null } : {}),
+        };
       // The check never shows what an earlier machine printed.
       onPrinted?.(leased.row.id, null);
-      return plain({
-        delivery: {
-          deliveryId: leased.row.id,
-          attempt: leased.row.attempt,
-          leaseUntil: leased.leaseUntil,
-          event: JSON.parse(leased.row.event) as EventEnvelope,
-          handler: leased.target.handler,
-          execution: leased.execution,
-          checkpoint: leased.row.checkpoint === null ? null : (JSON.parse(leased.row.checkpoint) as never),
-          credentials:
-            (leased.sub.spec.secrets?.length ?? 0) > 0 ||
-            leased.target.handler.kind === "recipe" ||
-            oneChance(leased.sub.spec),
-          timeoutMs: leased.sub.spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS,
-          ...(leased.sub.spec.files === undefined ? {} : { files: leased.sub.spec.files }),
-          ...(leased.sub.spec.prerelease === undefined ? {} : { prerelease: leased.sub.spec.prerelease }),
-        },
-      });
+      return {
+        // Only the end of the lease is new. GitHub hears of the start right after this (`notifyEnded`). A look at the
+        // approvals (`holds`) can change more.
+        ...(holds ? {} : { due: leased.leaseUntil }),
+        ...plain({
+          delivery: {
+            deliveryId: leased.row.id,
+            attempt: leased.row.attempt,
+            leaseUntil: leased.leaseUntil,
+            event: JSON.parse(leased.row.event) as EventEnvelope,
+            handler: leased.target.handler,
+            execution: leased.execution,
+            checkpoint: leased.row.checkpoint === null ? null : (JSON.parse(leased.row.checkpoint) as never),
+            credentials:
+              (leased.sub.spec.secrets?.length ?? 0) > 0 ||
+              leased.target.handler.kind === "recipe" ||
+              oneChance(leased.sub.spec),
+            timeoutMs: leased.sub.spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS,
+            ...(leased.sub.spec.files === undefined ? {} : { files: leased.sub.spec.files }),
+            ...(leased.sub.spec.prerelease === undefined ? {} : { prerelease: leased.sub.spec.prerelease }),
+          },
+        }),
+      };
     }
     case "deliveries.report": {
       const input = rawInput as EventOpInput<"deliveries.report">;

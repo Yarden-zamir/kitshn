@@ -89,6 +89,7 @@ import { readAllNeed } from "../plugins/stores.ts";
 import { appOfBuild, buildRuns } from "./app-rights.ts";
 import { planOf } from "./cloudflare-plan.ts";
 import {
+  builtBy,
   commitOf,
   editsOf,
   nextRound,
@@ -394,6 +395,28 @@ export const repoProblem = (
     ? null
     : ruleProblem(graph, owner, [{ ...cardTarget(subject), level, op: eventOpName(type) }], now, approved);
 };
+
+/**
+ * Whether somebody may read which commit a run of an app builds: whoever gets the pushes of that app, and whoever sees a
+ * card of the repository itself. A share of an app alone says nothing about its commits (`events/unlinked-app`).
+ */
+export function seesCommits(
+  graph: Graph,
+  viewer: MemberId,
+  cardId: CardId,
+  repoId: string,
+  now: number,
+): boolean {
+  const pushed = (subject: CardId) => ({ type: "github.pushed", subject }) as const;
+  if (graph.cards.has(cardId) && repoProblem(graph, viewer, pushed(cardId), now, NOT_APPROVED) === null)
+    return true;
+  const view = { level: "view", op: eventOpName("github.pushed") } as const;
+  return [...graph.cards.values()].some(
+    (card) =>
+      capabilityConfig(card, "repo")?.["repoId"] === repoId &&
+      ruleProblem(graph, viewer, [{ ...cardTarget(card.id), ...view }], now, NOT_APPROVED) === null,
+  );
+}
 
 /** The level that reads the uploads of a page now, and so its `site.uploaded`. Without uploads only `control` is left. */
 const uploadLevel = (graph: Graph, cardId: CardId): Level => {
@@ -1205,8 +1228,10 @@ export class EventEngine {
     now: number,
   ) {
     const id = deliveryExecutionId(row.id, row.attempt);
+    const event = JSON.parse(row.event) as EventEnvelope;
     const progress = {
       origin: "event",
+      ...(namesCommit(event.type) && { builds: builtBy(event) }),
       commandId: row.command_id,
       parentExecutionId: row.parent_execution_id,
       requirements: [{ ...cardTarget(placeId), level: "control", op: EVENTS_RUN }],

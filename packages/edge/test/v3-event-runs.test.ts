@@ -132,16 +132,22 @@ it("plans the alarm for a heartbeat only when something can be due earlier", asy
   daemon.socket.close(1000);
 });
 
-it("plans no alarm for a claim that finds nothing due, and one for each that changed something", async () => {
+it("plans no alarm for a claim that changes nothing, and one for each that changed something", async () => {
   const box = await machine("idle-box");
   const other = await machine("idle-other");
   const daemon = await box.daemon(V3_PROTOCOL);
   const next = await other.daemon(V3_PROTOCOL);
   const { tag } = await app("idle-app", "508", [box.id]);
   const claims = async (by: Machine, pinnedRecipes = true) => {
-    const spy = await runInDurableObject(kernel(), (instance) =>
-      vi.spyOn(instance as unknown as { scheduleAlarm(due: number | null): Promise<void> }, "scheduleAlarm"),
-    );
+    const spy = await runInDurableObject(kernel(), (instance) => {
+      const kitshn = instance as unknown as {
+        alarmBy: number;
+        scheduleAlarm(due: number | null): Promise<void>;
+      };
+      // No alarm is near, so nothing covers what is new.
+      kitshn.alarmBy = Infinity;
+      return vi.spyOn(kitshn, "scheduleAlarm");
+    });
     const { data } = await by.op("deliveries.claim", { pinnedRecipes });
     const calls = spy.mock.calls.length;
     spy.mockRestore();
@@ -149,8 +155,8 @@ it("plans no alarm for a claim that finds nothing due, and one for each that cha
   };
   expect(await claims(box)).toEqual([false, false]);
   await tag("idle-1");
-  // The run waits for no machine yet, so this one looks at it.
-  expect(await claims(other)).toEqual([false, true]);
+  // The run waits for no machine yet, so this one looks at it, and it may not take it.
+  expect(await claims(other)).toEqual([false, false]);
   expect(await claims(box)).toEqual([true, true]);
   expect(await claims(box)).toEqual([false, false]);
   // Without its recipes, a run can be due for another machine.
