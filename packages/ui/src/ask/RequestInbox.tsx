@@ -137,7 +137,11 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const height = useRef<number | null>(null);
   const looked = useLooked(frame, standing === undefined);
 
+  /** In a list, an answered request keeps its last text. It reads no more, so it costs the open ones nothing. */
+  const finished = useRef(false);
+
   async function read(token: number, reconnect = false) {
+    if (finished.current) return;
     try {
       if (reconnect) await source.reconnect();
       if (token !== generation.current) return;
@@ -154,6 +158,8 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
         setStatus("mismatch");
         return;
       }
+      const state = data.requests.find(({ id }) => id === opened)?.state;
+      finished.current = standing !== undefined && state !== "pending" && state !== "ready";
       setList(data.requests);
       setStatus("read");
       setQuiet(!data.requests.some((item) => item.state === "pending"));
@@ -163,6 +169,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   }
 
   function refresh(reconnect = false) {
+    finished.current = false;
     setStatus("loading");
     void read(++generation.current, reconnect);
   }
@@ -176,7 +183,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
     const disconnect = () => {
       connection.current++;
       generation.current++;
-      setStatus("offline");
+      if (!finished.current) setStatus("offline");
     };
     const unseen = whenVisible(reload);
     const unsubscribe = source.subscribe(unseen.run);

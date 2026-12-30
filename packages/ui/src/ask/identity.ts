@@ -338,7 +338,7 @@ export class Identity {
       const wanted = new Set<string>();
       const result = this.reading.then(() => {
         this.next = undefined;
-        return this.read(wanted);
+        return this.inbox([...wanted]);
       });
       // Whoever asks drops the answer of an older read that comes after a newer one.
       this.reading = this.reading.then(() =>
@@ -349,16 +349,6 @@ export class Identity {
     if (opened) this.next.opened.add(opened);
     return this.next.result;
   };
-  /** Nothing about these changes any more, so no message of kitshn reads them again. */
-  private ended = new Map<string, RequestView>();
-  private async read(wanted: ReadonlySet<string>): Promise<Queue> {
-    const ended = [...wanted].flatMap((id) => this.ended.get(id) ?? []);
-    const queue = await this.inbox([...wanted].filter((id) => !this.ended.has(id)));
-    // One that went ahead can still run, so it is read again.
-    for (const item of queue.requests)
-      if (["denied", "cancelled", "expired"].includes(item.state)) this.ended.set(item.id, item);
-    return ended.length > 0 ? { ...queue, requests: [...queue.requests, ...ended] } : queue;
-  }
   private async inbox(opened: readonly string[]) {
     const body = opened.length > 0 ? { opened: opened.slice(-OPENED_MAX) } : {};
     const data = await this.send("inbox", body, this.lifetime.signal);

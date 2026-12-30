@@ -1,5 +1,5 @@
 import type { RequestView } from "@kitshn/core/client";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { NotSent } from "./identity.ts";
@@ -116,7 +116,7 @@ function listed(respond: () => Promise<void>) {
     button(name).focus();
     fireEvent.click(button(name));
   };
-  return { source, load, press, button, message: () => message() };
+  return { source, load, press, button, request, account, message: () => message() };
 }
 
 it.each([
@@ -134,6 +134,31 @@ it.each([
     await waitFor(() => expect(button(name).disabled).toBe(false), { timeout: 3000 });
     // The pressed button was gone for a moment, and Escape still has to close the Inbox.
     expect(document.activeElement).not.toBe(document.body);
+  },
+);
+
+it.each(["denied", "cancelled", "expired", "stale", "consumed", "gone"])(
+  "reads once how a request in a list ended (%s), and keeps that",
+  async (state) => {
+    const { load, press, message, request, account } = listed(async () => {});
+    await press("Deny");
+    const row = { ...request.rows[0]!, answered: true, actions: [], nonce: null };
+    const ended = { ...request, state, rows: [row] } as RequestView;
+    load.mockResolvedValue({ ...account, requests: state === "gone" ? [] : [ended] });
+    message();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Deny" })).toBeNull());
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    const text = document.body.textContent;
+    load.mockClear();
+    load.mockRejectedValue(new Error("offline"));
+    // Neither another message nor a line that is gone takes away what it says.
+    await act(async () => {
+      message();
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(document.body.textContent).toBe(text);
   },
 );
 
