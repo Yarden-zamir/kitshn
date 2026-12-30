@@ -39,6 +39,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "deploy.start",
   "device.invite",
   "device.revoke",
+  "diagnostics.set_history",
   "diagnostics.set_plan",
   "domains.add",
   "domains.remove",

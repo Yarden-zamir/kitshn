@@ -35,6 +35,7 @@ export const inputs: Record<string, object> = {
   "domains.check": { name: "garden.example" },
   "domains.add": { name: "garden.example" },
   "domains.remove": { name: "garden.example" },
+  "diagnostics.set_history": { days: 30 },
   "action.run": { cardId: "c1", action: "restart" },
   "ports.connect": { cardId: "c1", key },
   "jobs.get": { cardId: "c1", jobId: "j1" },

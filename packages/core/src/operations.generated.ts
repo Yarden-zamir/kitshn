@@ -1284,6 +1284,10 @@ export type AdapterOperations = {
           }>;
         };
   };
+  readonly "diagnostics.set_history": {
+    readonly input: { readonly days?: number; readonly jobDays?: number; readonly changes?: number };
+    readonly output: { readonly days: number; readonly jobDays: number; readonly changes: number };
+  };
   readonly "diagnostics.set_plan": {
     readonly input: { readonly plan: "free" | "paid" };
     readonly output: { readonly plan: "free" | "paid" };

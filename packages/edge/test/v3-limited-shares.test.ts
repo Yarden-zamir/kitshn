@@ -133,6 +133,7 @@ const PLUGIN_ASKS = [
   "diagnostics.set_plan",
   ...["list", "check", "add", "remove"].map((name) => "domains." + name),
   ...["check", "create_bucket", "test"].map((name) => "storage." + name),
+  "diagnostics.set_history",
   "oauth.set",
   "place.update",
   "device.invite",
