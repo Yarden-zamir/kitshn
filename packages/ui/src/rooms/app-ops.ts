@@ -58,10 +58,9 @@ export function mayRemoveWithCard(
 ): boolean {
   const left = leftOnMachine(card);
   if (left === null) return false;
-  const options = { ...gateOptions, requireVisibleWire: true };
   return ![
-    cardOpGate(graph, viewer, card, "control", left.remove, now, options),
-    kernelGate(graph, viewer, { op: "card.delete", input: { cardId: card.id } }, now, options),
+    cardOpGate(graph, viewer, card, "control", left.remove, now, gateOptions),
+    kernelGate(graph, viewer, { op: "card.delete", input: { cardId: card.id } }, now, gateOptions),
   ].some(({ kind }) => kind === "deny");
 }
 
