@@ -227,6 +227,7 @@ import {
 import { giveTogether, lender, lends, type DeployRequests, type May } from "./operation-requests.ts";
 import {
   AskPendingSignal,
+  HiddenDomain,
   OpFailure,
   PAUSED_MESSAGE,
   canClosedPrTearDown,
@@ -970,10 +971,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   /** A refusal of a first deploy with `firstDeployHint` appended; every other failure passes as it is. */
   const explained = (error: unknown, hint: string): unknown => {
     if (hint === "") return error;
+    if (error instanceof HiddenDomain) return new HiddenDomain(error.zone, hint);
     if (error instanceof OpFailure && error.code === "refused")
       return new OpFailure("refused", `${error.message}${hint}`);
     if (error instanceof PluginError && error.code === "refused")
-      return new PluginError("refused", `${error.message}${hint}`);
+      return new PluginError("refused", `${error.message}${hint}`, error.verify, error.needs);
     return error;
   };
 

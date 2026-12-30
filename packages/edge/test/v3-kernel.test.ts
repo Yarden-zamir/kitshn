@@ -8722,7 +8722,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(asked.status).toBe(202);
     const before = await askOf(object, "ana", asked.body.askId);
     expect(before.placeRunsOn).toEqual("Docker");
-    expect(before.choices?.[0]?.sets).toEqual([DEPLOY_SET_NAME, "Docker", "Machines"]);
+    expect(before.choices?.[0]?.sets).toEqual(["All Members", DEPLOY_SET_NAME, "Docker", "Machines"]);
     expect(before.choices?.map((choice) => choice.id)).toEqual(["m-a", "m-b"]);
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-c"))).body.error?.code).toBe(
       "invalid",
@@ -10368,8 +10368,10 @@ describe("zone cards", () => {
     expect((await setConfig(object, "ci", "app", { hostname: "app.example.com" })).status).toBe(200);
     const fresh = await setConfig(object, "ci", "app", { hostname: "new.example.com" });
     expect(fresh.status).toBe(403);
-    // The refusal does not name the card, whose ID is the name of the domain.
-    expect(fresh.body.error?.message).toBe("Refused: needs use on a domain that you do not see.");
+    // The refusal says the same as for a domain that kitshn does not have.
+    expect(fresh.body.error?.message).toBe(
+      "You may not use the domain of new.example.com here yet. Ask for it with domains.add.",
+    );
     // Hostnames outside every zone card stay as they were.
     expect((await setConfig(object, "ci", "app", { address: "app.elsewhere.net" })).status).toBe(200);
     // An owner holds control on every zone card through kitshn.

@@ -1463,7 +1463,13 @@ async function dispatch(
       return dispatch(storage, { ...caller, over: error.gifts }, name, rawInput, now, plugins);
     if (error instanceof HiddenDomain && plugins.unknownDomain) {
       const host = hostIn(loadGraph(storage.sql), rawInput, error.zone);
-      if (host) return { result: { ok: false, error: toOpError(plugins.unknownDomain(host)) }, events: [] };
+      if (host) {
+        const said = toOpError(plugins.unknownDomain(host));
+        return {
+          result: { ok: false, error: { ...said, message: `${said.message}${error.hint}` } },
+          events: [],
+        };
+      }
     }
     const verify = error instanceof OpFailure || error instanceof PluginError ? error.verify : undefined;
     return { result: { ok: false, error: toOpError(error) }, events: [], ...(verify ? { verify } : {}) };
@@ -4414,8 +4420,12 @@ function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number
 
 /** The caller may not use a domain that they do not see. `runOp` says it as for a domain that kitshn does not have. */
 export class HiddenDomain extends OpFailure {
-  constructor(readonly zone: CardId) {
-    super("refused", "Refused: needs use on a domain that you do not see.");
+  constructor(
+    readonly zone: CardId,
+    /** What the refusal adds at its end. */
+    readonly hint = "",
+  ) {
+    super("refused", `Refused: needs use on a domain that you do not see.${hint}`);
   }
 }
 /** The first address of a call in this domain. */
@@ -4443,15 +4453,15 @@ export function refusal(
       `This op needs a passkey: retry on /op/passkey/${name}.`,
       verdict.missing.map(({ requirement }) => requirement),
     );
-  const needs = verdict.missing.map(
-    ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
-  );
-  const missing = verdict.missing.map(({ requirement }) => requirement);
-  const hidden = missing.find((need) => {
+  const hides = (need: Requirement) => {
     const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : undefined;
-    return card && isZoneCard(card) && !seesTarget(graph, viewer, need, now);
-  });
-  if (hidden) throw new HiddenDomain(hidden.targetId as CardId);
+    return card !== undefined && isZoneCard(card) && !seesTarget(graph, viewer, need, now);
+  };
+  const all = verdict.missing.map(({ requirement }) => requirement);
+  // As for a domain that kitshn does not have: what else is missing comes first, and says nothing about the domain.
+  const missing = all.filter((need) => !hides(need));
+  if (missing.length === 0 && all.length > 0) throw new HiddenDomain(all[0]!.targetId as CardId);
+  const needs = missing.map((need) => `${need.level} on ${targetLabel(graph, viewer, need, now)}`);
   const limit =
     limitedShare(sql, graph, viewer, missing, now, name, share) ?? passkeyShare(graph, viewer, missing, now);
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.${limit === null ? "" : ` ${limit}`}`);
