@@ -101,11 +101,17 @@ async function unmarked(sql: SqlStorage, who: string, path: string, response: Re
 
 export type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-export async function fixture(state: DurableObjectState, mark = MARK) {
+/** `before`: an older kitshn was here first. */
+export async function fixture(
+  state: DurableObjectState,
+  mark = MARK,
+  before?: (storage: DurableObjectStorage) => Promise<void>,
+) {
   stubAccessCerts();
   vi.spyOn(console, "error").mockImplementation(() => {});
   // Only `advance` moves the clock, so a slow computer never uses up the time that a test leaves.
   vi.setSystemTime(Date.now());
+  await before?.(state.storage);
   migrateV3(state.storage, "activate-identity");
   const { sql } = state.storage;
   const background = new Background(state);
@@ -1003,13 +1009,17 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
   };
 }
 
-const inside = (mark?: string) => (name: string, test: (f: Fixture) => Promise<void>) =>
-  it(name, () =>
-    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
-      test(await fixture(state, mark)),
-    ),
-  );
+const inside =
+  (mark?: string, before?: (storage: DurableObjectStorage) => Promise<void>) =>
+  (name: string, test: (f: Fixture) => Promise<void>) =>
+    it(name, () =>
+      runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_object, state) =>
+        test(await fixture(state, mark, before)),
+      ),
+    );
 export const scenario = inside();
+/** The same rows on the database of an older kitshn, which `before` makes. */
+export const scenarioOn = (before: (storage: DurableObjectStorage) => Promise<void>) => inside(MARK, before);
 /** Without an address in the names, for a test of the words that an owner reads. */
 export const plainScenario = inside("");
 
