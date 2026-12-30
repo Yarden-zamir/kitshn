@@ -3,7 +3,9 @@
 import { describe, expect } from "vitest";
 import { askBinding, evaluateRule, type CardId, type MemberId } from "@kitshn/core";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { putMember, putWire } from "../src/v3/db/store.ts";
+import { keepNo, noesFor } from "../src/v3/kernel/noes.ts";
 import { endOnce } from "../src/v3/kernel/preview-access.ts";
 import { type Fixture, REPO, scenario } from "./two-approvals.ts";
 
@@ -366,4 +368,28 @@ scenario("once lasts a day at most", async (f) => {
   expect(await deploy(f)).toMatchObject({ ok: true });
   f.advance(25 * 3_600_000);
   expect(await steps(f)).toEqual([false, false, false]);
+});
+scenario("the Map reads a no only for a repository that its viewer sees", async (f) => {
+  const no = (repo: string, caller: string) =>
+    keepNo(
+      f.sql,
+      { key: `${repo}:www`, asked: caller, what: "www" },
+      { caller, request: `ask-${caller}`, by: "owner", at: 1 },
+    );
+  for (let gone = 0; gone < 120; gone++) no(String(90_000 + gone), `gone-${gone}`);
+  const read = () => {
+    const graph = loadGraph(f.sql);
+    const { sql, cost } = trackSql(f.sql);
+    const list = noesFor(sql, graph, "owner" as MemberId, [...graph.members.values()], Date.now());
+    return { list: list.map(({ request }) => request), rows: cost().rowsRead };
+  };
+  const none = read();
+  expect(none.list).toEqual([]);
+  expect(none.rows).toBeLessThanOrEqual(5);
+  no("777", "shop");
+  // From before kitshn kept the number of a repository.
+  putMember(f.sql, { kind: "leaf", id: "old", verifier: "repo", externalId: "acme/old", body: {} });
+  no("555", "old");
+  f.changed();
+  expect(read().list.toSorted()).toEqual(["ask-old", "ask-shop"]);
 });
