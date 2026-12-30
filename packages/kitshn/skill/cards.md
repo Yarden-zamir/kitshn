@@ -161,7 +161,7 @@ Click the Kitshn logo to return to the map. Double-click a card name on its tile
 
 Open a card on the map to see its panel. The panel has one section for each capability of the card, so a card shows only what it holds. A section of an external plugin shows the config that the plugin wrote.
 
-The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only.
+The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only. If somebody else saves the same field while you type, the panel shows their text, with **Save mine** and **Keep theirs**.
 
 ## The Screen and the views
 

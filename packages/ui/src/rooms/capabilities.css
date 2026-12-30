@@ -190,3 +190,12 @@
   order: 2;
   grid-column: 1 / -1;
 }
+
+/* Somebody else saved the same field while this person typed. */
+.card-about-meanwhile {
+  padding: 8px 10px;
+  border: var(--bw) solid var(--warning);
+  border-radius: var(--r-ctl);
+  background: var(--tint);
+  font-size: 0.8rem;
+}

@@ -677,6 +677,21 @@ describe("recovering a command", () => {
 });
 
 describe("/op: Run, Ask, Refuse", () => {
+  it("writes no name or notes over what somebody else set since", async () => {
+    const object = await seed();
+    const set = async (input: object) =>
+      (await op(object, "ana", "card.set_data", { cardId: "app", ...input })).body;
+    expect(await set({ notes: "first" })).toMatchObject({ ok: true });
+    expect(await set({ notes: "second", was: { notes: "first" } })).toMatchObject({ ok: true });
+    // The other tab still shows the first text.
+    const late = await set({ notes: "third", was: { notes: "first" } });
+    expect(late).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(late.error!.message).toMatch(/^Somebody changed these settings in the meantime/);
+    // A name of its own is no change of the notes.
+    expect(await set({ name: "Renamed", was: {} })).toMatchObject({ ok: true });
+    expect(await set({ notes: "third", was: { notes: "second" } })).toMatchObject({ ok: true });
+  });
+
   it("runs an op that a Wire covers and records the change", async () => {
     const object = await seed();
     const { status, body } = await op(object, "ana", "card.set_data", { cardId: "app", notes: "x" });
