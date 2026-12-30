@@ -163,17 +163,63 @@ describe("useSyncedLayout", () => {
     expect(x()).toBe(9);
   });
 
-  it("adopts a layout from another tab that landed while its own save was in flight", async () => {
-    const { hook, save, move, wait, x } = mount(at(0));
-    let answer = () => {};
-    save.mockImplementationOnce(() => new Promise<void>((resolve) => (answer = resolve)));
-    move(2);
-    await wait();
-    hook.rerender({ server: at(2) });
-    hook.rerender({ server: at(7) });
-    expect(x()).toBe(2);
-    await act(async () => answer());
-    expect(x()).toBe(7);
+  it.each(["arrives", "gets lost"])(
+    "is done with a move that kitshn showed, when its answer %s",
+    async (what) => {
+      const { hook, save, move, wait, x } = mount(at(0));
+      const answer = Promise.withResolvers<void>();
+      save.mockImplementationOnce(() => answer.promise);
+      const heard: boolean[] = [];
+      act(() =>
+        hook.result.current[1](
+          () => at(2),
+          undefined,
+          (kept) => heard.push(kept),
+        ),
+      );
+      await wait();
+      hook.rerender({ server: at(2) });
+      expect(heard).toEqual([true]);
+      // Somebody else moves the same Room later, and that place stays.
+      hook.rerender({ server: at(7) });
+      expect(x()).toBe(7);
+      await act(async () => (what === "arrives" ? answer.resolve() : answer.reject(new NoAnswer("closed"))));
+      await act(async () => vi.advanceTimersByTimeAsync(RETRY_MS));
+      expect(x()).toBe(7);
+      expect(heard).toEqual([true]);
+      expect(save).toHaveBeenCalledOnce();
+      // The same while it waits for its next try, and the next move goes on.
+      save.mockRejectedValueOnce(new NoAnswer("offline"));
+      move(3);
+      await wait();
+      hook.rerender({ server: at(3) });
+      move(4);
+      await wait();
+      expect(save.mock.calls.map(([tiles]) => tiles.rooms!.home!.x)).toEqual([2, 3, 4]);
+    },
+  );
+
+  it("tries again after its time or with new places from kitshn, and not when the page draws", async () => {
+    const save = vi.fn(async () => {
+      throw new NoAnswer("offline");
+    });
+    const [first, said] = [at(0), vi.fn()];
+    // The page makes this function anew each time that it draws.
+    const hook = renderHook(({ server }) => useSyncedLayout(server, save, (text) => said(text)), {
+      initialProps: { server: first },
+    });
+    act(() => hook.result.current[1](() => at(7)));
+    await act(async () => vi.advanceTimersByTimeAsync(SAVE_DELAY_MS));
+    for (let i = 0; i < 6; i++) await act(async () => hook.rerender({ server: first }));
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => hook.rerender({ server: at(0) }));
+    expect(save).toHaveBeenCalledTimes(2);
+    // That try started the time again.
+    await act(async () => vi.advanceTimersByTimeAsync(RETRY_MS - 1));
+    expect(save).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(said).toHaveBeenCalledOnce();
   });
 
   it("serializes saves so a slower earlier save never overwrites a newer drag", async () => {

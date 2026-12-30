@@ -30,11 +30,9 @@ interface Change {
   /** What the person did just before, which stands also when kitshn refuses the place. */
   readonly stands: string[];
   patch: ViewTilesPatch;
-  /** `open`: the gesture goes on. `taken`: kitshn has it, and the page waits for its places. */
-  state: "open" | "waits" | "sent" | "taken";
+  /** `open`: the gesture goes on. `unsure`: no answer came. `taken`: kitshn has it, and its places come next. */
+  state: "open" | "waits" | "sent" | "unsure" | "taken";
   timer?: ReturnType<typeof setTimeout>;
-  /** The places of kitshn had it once. */
-  seen?: boolean;
 }
 
 /**
@@ -72,20 +70,24 @@ export function useSyncedLayout(
   };
   const send = () => {
     const change = changes.current.find(({ state }) => state !== "taken");
-    if (change?.state !== "waits") return;
+    if (change?.state !== "waits" && change?.state !== "unsure") return;
+    clearTimeout(change.timer);
     change.state = "sent";
+    // Once the places of kitshn showed it, it is done, and its answer says nothing new.
+    const done = () => !changes.current.includes(change);
     change.save(change.patch, change.by).then(
       () => {
         silent.current = false;
+        if (done()) return;
         change.state = "taken";
-        if (change.seen) leave(change);
-        else change.timer = setTimeout(leave, ECHO_GRACE_MS, change);
+        change.timer = setTimeout(leave, ECHO_GRACE_MS, change);
         for (const hear of change.hear) hear(true);
         send();
       },
       (error: unknown) => {
+        if (done()) return;
         if (error instanceof NoAnswer) {
-          change.state = "waits";
+          change.state = "unsure";
           if (!silent.current)
             say.current("Not saved yet: kitshn does not answer. This page tries again by itself.");
           silent.current = true;
@@ -107,21 +109,23 @@ export function useSyncedLayout(
     send();
   };
 
+  useEffect(() => void (say.current = onError));
   useEffect(() => {
-    say.current = onError;
     if (server === null) return;
     places.current.set(screen, server);
     const here = changes.current.filter((change) => change.screen === screen);
     const had = here.findLastIndex(
       ({ state, patch }) =>
-        (state === "sent" || state === "taken") && tilesPatch(server, patchTiles(server, patch)) === null,
+        state !== "open" && state !== "waits" && tilesPatch(server, patchTiles(server, patch)) === null,
     );
+    if (had >= 0) silent.current = false;
     // They went out in order, so kitshn has each one before the last that it shows.
-    for (const change of here.slice(0, had + 1))
-      if (change.state === "taken") leave(change);
-      else change.seen = true;
+    for (const change of here.slice(0, had + 1)) {
+      leave(change);
+      if (change.state !== "taken") for (const hear of change.hear) hear(true);
+    }
     send();
-  }, [server, screen, onError]);
+  }, [server, screen]);
   useEffect(() => () => changes.current.filter(({ state }) => state === "open").forEach(rest), []);
 
   /**

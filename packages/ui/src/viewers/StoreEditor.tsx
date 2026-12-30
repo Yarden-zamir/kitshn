@@ -36,12 +36,11 @@ import {
 } from "./key-health.ts";
 import type { useRooms } from "../rooms/store.ts";
 import { requestEnvFocus } from "./AppTabs.tsx";
-import { STATUS, pin } from "./env-model.ts";
+import { STATUS } from "./env-model.ts";
 import {
   SECRET_STORE,
   STORE_KEY,
   allowsPreview,
-  bindingsOf,
   storeData,
   withKeyMeta,
   type MissingKey,
@@ -408,7 +407,7 @@ export function StoreEditor({
   const makeWin = (consumer: Consumer) => {
     const app = graph?.cards.get(consumer.cardId as CardId);
     if (app === undefined) return;
-    void change(() => stores.setBindings(app.id, pin(bindingsOf(app), consumer.envKey, card.id)));
+    void change(() => stores.setBindings(app.id, { pins: { [consumer.envKey]: card.id } }));
   };
   const openEnv = (consumer: { readonly cardId: string; readonly envKey: string }) => {
     requestEnvFocus(consumer.cardId as CardId, consumer.envKey);

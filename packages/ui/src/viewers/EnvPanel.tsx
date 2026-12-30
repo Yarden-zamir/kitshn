@@ -39,6 +39,7 @@ import {
   impactOf,
   impactWords,
   messageIn,
+  bindingsChange,
   pin,
   previewOnly,
   previewRule,
@@ -138,7 +139,11 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
   const [filter, setFilter] = useState<Filter>("all");
   const [editing, setEditing] = useState<{ readonly key: string; readonly tab: "set" | "map" } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [undo, setUndo] = useState<{ readonly text: string; readonly bindings: EnvBindings } | null>(null);
+  const [undo, setUndo] = useState<{
+    readonly text: string;
+    readonly bindings: EnvBindings;
+    readonly after: EnvBindings;
+  } | null>(null);
   const [detaching, setDetaching] = useState<{ readonly storeId: string; readonly impact: Impact } | null>(
     null,
   );
@@ -204,17 +209,21 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
     checked.reload();
     stored.reload();
   };
-  const setBindings = (next: EnvBindings, undoText: string | null) =>
+  const setBindings = (next: EnvBindings, undoText: string | null, before = bindings) =>
     change(async () => {
-      await stores.setBindings(card.id, next);
+      const { bindings: added, remove } = bindingsChange(before, next);
+      await stores.setBindings(card.id, added, remove);
       if (undoText !== null) {
-        setUndo({ text: undoText, bindings });
+        setUndo({ text: undoText, bindings, after: next });
         if (undoTimer.current !== null) clearTimeout(undoTimer.current);
         undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
       }
     });
   const simulate = async (next: EnvBindings, call?: ReadCall) =>
-    impactOf(check, await stores.check({ cardId: card.id, bindings: next }, undefined, call));
+    impactOf(
+      check,
+      await stores.check({ cardId: card.id, ...bindingsChange(bindings, next) }, undefined, call),
+    );
 
   const app = cardFace(card).title;
   const cardOf = (id: string) => graph.cards.get(id as CardId);
@@ -571,9 +580,8 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
             action={{
               label: "Undo",
               onClick: () => {
-                const previous = undo.bindings;
                 setUndo(null);
-                void setBindings(previous, null);
+                void setBindings(undo.bindings, null, undo.after);
               },
             }}
             onDismiss={() => setUndo(null)}
@@ -818,7 +826,7 @@ function useSimulated(props: EnvRowProps, next: EnvBindings | null) {
   useEffect(() => {
     if (next === null) return;
     let live = true;
-    props.stores.check({ cardId: props.card.id, bindings: next }).then(
+    props.stores.check({ cardId: props.card.id, ...bindingsChange(props.bindings, next) }).then(
       (check) => {
         if (live) setStatus(check.keys.find((each) => each.key === props.entry.key)?.status ?? null);
       },
