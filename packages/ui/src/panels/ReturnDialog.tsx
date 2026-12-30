@@ -1,6 +1,7 @@
 // What an owner sees after kitshn came back from a copy. Until the first Resume it says what is gone, who can control
 // everything and what waits, with Resume always on the screen. After it, the same dialog lists what is left to do, and
 // Health opens it. An owner reads this once in years, so every line says what it means for them.
+import { ASKED } from "../lib/op.ts";
 import type {
   CardId,
   OpInput,
@@ -107,7 +108,7 @@ export function ReturnDialog(props: ReturnDialogProps) {
     setFailed(null);
     try {
       const result = await setPause(RESUME, true);
-      if (!result.ok) setFailed("askId" in result ? "This waits for an approval." : result.error.message);
+      if (!result.ok) setFailed("askId" in result ? ASKED : result.error.message);
     } catch (error) {
       setFailed(messageOf(error));
     }

@@ -1,6 +1,7 @@
 // The Deployments section of an app card panel (#384): one row per deploy, rollback and restart Job, newest first, with
 // its release, commit and standing on the machine. The active row of a Compose app restarts it; a release that the
 // machine keeps rolls back in one click, after a confirm (or the "Why?" step of an Ask).
+import { ASKED } from "../lib/op.ts";
 import { ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
 import type { Card, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
@@ -346,8 +347,7 @@ export function redeployed(title: string, answer: PluginOpResult): Redeployed {
       kind: "refused",
       text:
         "askId" in answer
-          ? "The redeploy waits for an approval." +
-            (answer.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
+          ? ASKED + (answer.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
           : (resultNotice(answer) ?? "kitshn refused it."),
       askId: "askId" in answer ? answer.askId : null,
     };
