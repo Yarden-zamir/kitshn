@@ -48,8 +48,7 @@ type NoRequest =
   | `deliveries.${"claim" | "heartbeat" | "credentials" | "report" | "stopped" | "complete"}`
   | "deliveries.replay"
   | "events.publish"
-  // Their request is the one of `release.deploy`, which they only continue.
-  | `release.${"activate" | "bundle" | "cancel" | "inspect" | "missing" | "revise" | "upload"}`;
+  | `release.${"inspect" | "missing"}`;
 /** Rights that a share can name, and an operation from before that History still holds. */
 type NoOperation = `screen.${"read" | "arrange"}` | "events.run" | "compose.deploy";
 
@@ -66,6 +65,12 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "cf-app.deploy": DEPLOY,
   "cf-app.assets_upload": DEPLOY,
   "release.deploy": DEPLOY,
+  // These go on with the request of `release.deploy`.
+  "release.activate": DEPLOY,
+  "release.bundle": DEPLOY,
+  "release.revise": DEPLOY,
+  "release.upload": DEPLOY,
+  "release.cancel": ["cancel a deploy of", "cancelled a deploy of"],
   "deploy.start": DEPLOY,
   "deploy.ensure_card": DEPLOY,
   "deploy.redeploy": ["redeploy", "redeployed"],
@@ -81,7 +86,7 @@ export const OP_WORDS: Readonly<Record<string, OpWords>> = {
   "cf-app.teardown": REMOVE,
   "service.remove": REMOVE,
   "site.remove": REMOVE,
-  "localhost.stop": ["take down", "took down"],
+  "localhost.stop": REMOVE,
   restart: RESTART,
   "compose.restart": RESTART,
   rollback: ROLL_BACK,
@@ -297,10 +302,6 @@ export const opWords = (op: string): OpWords => {
   if (op.startsWith("action.")) return ACTION;
   return Object.entries(APP_RIGHTS).find(([right]) => op.startsWith(right))?.[1] ?? OTHER;
 };
-
-const SHIPS: ReadonlySet<OpWords> = new Set([DEPLOY, PREVIEW, REMOVE, RESTART, ROLL_BACK]);
-/** Whether it ships or removes an app. Its words say so, and each operation has some. */
-export const shipsApp = (op: string): boolean => op.startsWith("deploy.") || SHIPS.has(opWords(op));
 
 /** What came of a call, for whoever said yes to it: "Restarted Shop.". `job`: it goes on after the answer. */
 export function doneWords(op: string, name: string, job: boolean): string {

@@ -1,6 +1,6 @@
 // The unified History feed (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`): the answer types and
 // the category rules. Pure and free of `effect`, so the Worker filters with the same rules that the UI shows.
-import { shipsApp } from "./op-words.ts";
+import type { BuiltinName } from "./builtin-client.ts";
 import type {
   AskDuration,
   OpOutput,
@@ -28,6 +28,28 @@ export const HISTORY_QUERY_MAX = 120;
 /** Job kinds that ship or remove an app. Every other kind is an execution. */
 export const DEPLOY_JOB_KINDS: ReadonlySet<JobKind> = new Set(["deploy", "teardown", "rollback", "restart"]);
 export const DEPLOY_CHANGE_OP = "release.deploy";
+/** Requests that ship or remove an app. Every other one is an execution. No version sends `compose.deploy` any more. */
+const SHIPS_APP: ReadonlySet<string> = new Set<BuiltinName | "compose.deploy">([
+  DEPLOY_CHANGE_OP,
+  "deploy.start",
+  "deploy.ensure_card",
+  "deploy.redeploy",
+  "deploy.preview_ensure",
+  "deploy.preview_remove",
+  "compose.deploy",
+  "compose.rollback",
+  "compose.restart",
+  "compose.remove",
+  "cf-app.deploy",
+  "cf-app.assets_upload",
+  "cf-app.teardown",
+  "service.apply",
+  "service.publish",
+  "service.remove",
+  "site.remove",
+  "site.rollback",
+  "github.rerun_on_allow",
+]);
 
 export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
 export const FAILED_ASK_STATES: ReadonlySet<AskState> = new Set(["denied", "expired"]);
@@ -157,7 +179,7 @@ export function categoriesOf(item: HistoryItem): ReadonlySet<HistoryCategory> {
       break;
     case "ask":
       out.add("access");
-      out.add(shipsApp(item.op) ? "deploys" : "executions");
+      out.add(SHIPS_APP.has(item.op) ? "deploys" : "executions");
       if (askFailed(item)) out.add("failures");
       break;
   }
