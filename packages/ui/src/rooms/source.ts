@@ -57,6 +57,7 @@ import type { SitePage } from "./drop/deploy.ts";
 import type { DropOps, DropResult } from "./drop/types.ts";
 import { cardFace } from "./face.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
+import { NoAnswer } from "./layout.ts";
 import { httpEvents, type EventsSource } from "./events.ts";
 import { httpJobs, type JobsSource } from "./jobs.ts";
 import { cardLogs } from "./logs.ts";
@@ -413,12 +414,18 @@ export const httpRoomsSource: RoomsSource = {
         body: JSON.stringify({ screen, tiles }),
       };
       // As an operation: where a share needs the passkey, the same write goes once more behind its login.
-      const response = passkey
-        ? await fetchWithAuthRedirect(opPath("layout", true), init, true, true)
-        : // oxlint-disable-next-line no-restricted-globals -- The map saves the places by itself, without a dialog.
-          await fetch("/api/layout", { ...init, credentials: "same-origin" });
+      const response = await (
+        passkey
+          ? fetchWithAuthRedirect(opPath("layout", true), init, true, true)
+          : // oxlint-disable-next-line no-restricted-globals -- The map saves the places by itself, without a dialog.
+            fetch("/api/layout", { ...init, credentials: "same-origin" })
+      ).catch((error: unknown) => {
+        // Only a request that broke off throws this one. A closed window of the passkey is an answer.
+        throw error instanceof TypeError ? new NoAnswer(error.message) : error;
+      });
       if (response.ok) return null;
       const answer: unknown = await response.json().catch(() => null);
+      if (response.status >= 500 && !isRecord(answer)) throw new NoAnswer(`HTTP ${response.status}`);
       return {
         status: response.status,
         error: isRecord(answer) && isRecord(answer.error) ? (answer.error as Partial<OpError>) : null,

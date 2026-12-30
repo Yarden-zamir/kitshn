@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "@kitshn/core/history";
 import { isNo, noesFor } from "./noes.ts";
 import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText, operationSet } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
@@ -690,6 +691,7 @@ import {
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
   identityPath,
+  HELD_READ_PREFIX,
   PROOF_PREFIX,
   PLUGINS_PATH,
   STATE_PATH,
@@ -768,6 +770,14 @@ const startsDeliveries = (name: string, data: unknown) =>
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
 export const TAB_TAG = "kitshn:tab";
+/** The held reads of one request. */
+const askTag = (id: string) => "ask:" + id;
+/** So many reads of one request are held at once. Any other one answers at once, and its caller pauses. */
+export const HELD_MOST = 20;
+/** Somebody still has to answer it. */
+const REQUEST_WAITS = `SELECT 1 FROM request_rows r JOIN request_parents p ON p.id=r.parent
+  WHERE r.parent=? AND p.closed IS NULL
+    AND NOT EXISTS (SELECT 1 FROM request_answers a WHERE a.parent=r.parent AND a.row_id=r.id) LIMIT 1`;
 /** The release of the Worker that a tab socket last heard of (`tellTabs`). */
 interface TabAttachment {
   readonly release: string;
@@ -1171,6 +1181,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const requests = [...this.changedRequests];
     this.changedRequests.clear();
     invalidate(this.ctx, runtime, { requests, members });
+    for (const id of requests)
+      for (const socket of this.ctx.getWebSockets(askTag(id))) socket.close(1000, "Changed");
     this.tellHistory(runtime, requests);
     // Who shows it on the Member of the repository.
     if (requests.some((id) => isNo(this.ctx.storage.sql, id)))
@@ -1324,7 +1336,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     left: (names) =>
       this.ctx.storage.transactionSync(() => releaseSites(this.ctx.storage.sql, names, Date.now())),
     background: (work) => this.ctx.waitUntil(work),
-    record: (memberId, did) => void this.recordChange(memberId, did),
+    record: (memberId, did) => void this.recordChange(memberId, { says: did }),
     tellOwners: (memberId, did) => this.tellOwners(memberId, did),
     live: (cardId) => this.bridge()?.copiesLive(cardId) ?? null,
     wake: (cardId) => this.bridge()?.wakeCopies(cardId),
@@ -5456,7 +5468,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** History says who asked when it starts, and what came of it only now. */
   private siteTimeEnded(cardId: CardId, record: GoBackRecord): void {
     const { state, to } = record;
-    const summary =
+    const summary: ChangeSummary =
       state === "open"
         ? `site.went_back ${cardId} ${new Date(to).toISOString()}`
         : `site.${state === "undone" ? "undid_go_back" : "go_back_failed"} ${cardId}`;
@@ -5614,7 +5626,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           changeId = this.ctx.storage.transactionSync(() => {
             if (blocked) block(sql, cardId, visitorId, now);
             else unblock(sql, cardId, visitorId);
-            const summary = `${op} ${cardId} ${visitorId}`;
+            const summary: ChangeSummary = `${op} ${cardId} ${visitorId}`;
             return commit(sql, new Writer(sql), memberId, summary, now, null, BLOCK_ON_PAGE);
           });
           this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
@@ -5709,7 +5721,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * A History change with an empty patch, for an op that writes no row but must leave a record, such as
    * `github.delete_run_logs` (K-1836). Nothing to undo.
    */
-  protected recordChange(memberId: MemberId, summary: string): string {
+  protected recordChange(memberId: MemberId, summary: ChangeSummary): string {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() =>
       commit(sql, new Writer(sql), memberId, summary, Date.now(), null),
@@ -6683,6 +6695,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // The Worker says it before every request. Here nothing is stored that could answer one.
     if (this.returns.shut) return error(503, "offline", "This kitshn waits for its copy.");
     const { pathname } = new URL(request.url);
+    if (pathname.startsWith(HELD_READ_PREFIX))
+      return this.holdRead(decodeURIComponent(pathname.slice(HELD_READ_PREFIX.length)));
     return this.usage.run(routeOp(pathname), null, async (tag) => {
       const response = await this.serve(request, tag).catch((cause: unknown) => {
         if (!(cause instanceof CallTooLarge)) throw cause;
@@ -6698,6 +6712,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         response.headers.set("Kitshn-Identity", this.identityOn() ? "on" : "off");
       return response;
     });
+  }
+
+  /** The Worker read this request for its caller, and waits here for the next change. */
+  private holdRead(id: string): Response {
+    const held = this.ctx.getWebSockets(askTag(id)).length;
+    // One that everybody answered since that read has nothing to wait for.
+    if (held >= HELD_MOST || !this.ctx.storage.sql.exec(REQUEST_WAITS, id).toArray().length)
+      return error(409, "refused", "Nothing to wait for. Read the request.");
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server, [askTag(id)]);
+    return new Response(null, { status: 101, webSocket: client });
   }
 
   /**

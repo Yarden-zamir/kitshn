@@ -185,7 +185,9 @@ An Action parameter supplies an enum, an integer range or a text pattern and len
 ## How a schedule or a trigger runs
 
 - kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it. A later write that leaves an Action as it was keeps its `grantedBy` and webhook token, unless that Member lost access.
-- Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped.
+- Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped, and the card offers **Ask again**.
+- If your share needs your passkey, kitshn asks you for it once when you set the Action up, and each run rests on that. The card says `Runs by itself, with the passkey given on …`. It stops when you lose the share, when somebody changes the Action or presses **End**, and with a Pause. This needs [combined approvals](combined-approvals.md). While they are off, kitshn refuses such an Action, because it would never run.
+- An Action that was set up with a passkey before kitshn could keep it never ran by itself. Its card says `Stopped`. Press **Ask again** and give your passkey once.
 - kitshn skips a run when kitshn is paused, the machine is offline, or the previous run is still active and `concurrency` is `forbid`. It does not catch up on missed runs: the next run is the next cron time. An `http` call cannot be stopped, so `replace` skips it too. A run counts as active from the moment kitshn makes its Job, before the machine confirms the start, so two triggers at once (a tick and a webhook) start one run; `replace` also skips a run while the previous one is already stopping.
 - A `login` Action runs when the daemon of its machine reports a new boot id: a boot, or a login of the user that runs the daemon. A `wake` Action runs each time the machine connects to kitshn again.
 
@@ -243,7 +245,7 @@ The connection to a machine can end while a run starts. When the machine is back
 
 ### When the one who set it up is gone
 
-The runs go on after an agent ends its work, and stop only when the Member who defined the Action loses access. To take such an Action over, deploy or configure it yourself with a change of it, such as its title. If that Member lost access already, no change is needed. From then on it runs with your rights.
+The runs go on after an agent ends its work, and stop only when the Member who defined the Action loses access. To take such an Action over, deploy or configure it yourself with a change of it, such as its title. If that Member lost access already, press **Ask again** on its card. From then on it runs with your rights.
 
 The health lives outside the card, so a run never changes the card, its History or Undo. On the map, a failing Action shows `Failing · 2 in a row` and its last error; a healthy one shows nothing more.
 

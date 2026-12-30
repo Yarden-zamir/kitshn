@@ -241,8 +241,16 @@ describe("a first deploy keeps what the approver changed (#721)", () => {
     expect(third).not.toBe(second);
     await approve(object, third, { wires: [] });
     expect(await deploy(object, app)).toMatchObject({ ok: true, data: { created: true } });
-    expect(await op(object, ana, "card.delete", { cardId: CARD })).toMatchObject({ ok: true });
-    await asked(object, app);
+    const gone = await op(object, ana, "card.delete", { cardId: CARD });
+    expect(gone).toMatchObject({ ok: true });
+    // A machine can still hold the data of the old app, so the new one gets another ID, and the same one each time.
+    const fourth = await asked(object, app);
+    expect(await asked(object, app)).toBe(fourth);
+    await approve(object, fourth, { wires: [] });
+    const again = await deploy(object, app);
+    expect(again).toMatchObject({ ok: true, data: { created: true } });
+    expect(again.data!["cardId"]).not.toBe(CARD);
+    expect((await deploy(object, app)).data).toMatchObject({ created: false, cardId: again.data!["cardId"] });
   });
 
   it("tells the approver what the earlier approval left out, and the repo learns nothing", async () => {

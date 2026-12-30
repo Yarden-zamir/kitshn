@@ -4,7 +4,6 @@
 import {
   leftOnMachine,
   type Card,
-  type CardId,
   type ExecOpOutput,
   type Graph,
   type JobId,
@@ -115,14 +114,13 @@ export interface CardOpsProps {
   readonly gateOptions: GateOptions;
   /** Changes when a job of the card moves, so the jobs load again. */
   readonly refreshKey: string;
-  readonly onRemoved: (cardId: CardId) => void;
   /** The Job of the run that a link names. */
   readonly linked?: JobId | null;
 }
 
 /** Problems, Actions, Deploys / Jobs, and the lifecycle action of an app card. */
 export function CardOps(props: CardOpsProps) {
-  const { card, source, jobs: jobsSource, refreshKey, onRemoved, linked = null } = props;
+  const { card, source, jobs: jobsSource, refreshKey, linked = null } = props;
   const shutProblems = props.shut?.has("diagnostics.read") === true;
   const shutJobs = props.shut?.has("jobs.list") === true;
   const problems = useLoad(
@@ -193,17 +191,7 @@ export function CardOps(props: CardOpsProps) {
           {...(app === null ? {} : { shown: (job: JobView) => !isDeployJob(job) })}
         />
       )}
-      {removal !== null && (
-        <AppLifecycle
-          card={card}
-          kind={removal}
-          source={source}
-          onDone={() => {
-            onRemoved(card.id);
-            reload();
-          }}
-        />
-      )}
+      {removal !== null && <AppLifecycle card={card} kind={removal} source={source} onDone={reload} />}
     </>
   );
 }
@@ -358,7 +346,7 @@ export interface AppDeleteDialogProps {
 
 /**
  * The confirm of `card.delete` on an app card whose app may still run. Known limit: the Worker records no job for
- * `compose.remove` and keeps the `cf-app` body after a teardown, so only a removal from this tab skips this dialog.
+ * `compose.remove` and keeps the `cf-app` body after a teardown, so this dialog also asks after the app was removed.
  * Revisit when the card body says whether its app runs.
  */
 export function AppDeleteDialog({

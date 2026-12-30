@@ -628,6 +628,31 @@ describe("the check of a commit", () => {
     expect(alarm).toBeLessThanOrEqual(midnight);
   });
 
+  it("wakes at midnight for what waits where a claim writes the last rows of the day", async () => {
+    const midnight = Math.ceil(Date.now() / (24 * 60 * MINUTE)) * 24 * 60 * MINUTE;
+    clock.passes(midnight - Date.now() - 45_000);
+    const object = await seed({ on: "github.pushed", recipe: undefined, concurrency: { mode: "queue" } });
+    await push(object);
+    await sends(object, "push", { ref: "refs/heads/main", after: "c".repeat(40), pusher: { name: "ann" } });
+    await runInDurableObject(stub(object), async (instance, { storage }) => {
+      const kitshn = instance as unknown as { alarmBy: number };
+      instance.alarmsByHand = true;
+      storage.sql.exec("DELETE FROM commit_checks");
+      const day = new Date(Date.now()).toISOString().slice(0, 10);
+      storage.sql.exec(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+        `event_rows:${day}`,
+        String(EVENT_ROWS_PER_DAY - 1),
+      );
+      // It comes before the lease ends, and after midnight.
+      kitshn.alarmBy = midnight + 45_000;
+      await storage.setAlarm(kitshn.alarmBy);
+    });
+    expect((await claim(object))?.attempt).toBe(1);
+    const alarm = await runInDurableObject(stub(object), (_, { storage }) => storage.getAlarm());
+    expect(alarm).toBeLessThanOrEqual(midnight);
+  });
+
   it("ends a lease on time however the alarm stood before the claim, also when kitshn stops right after it", async () => {
     type Alarm = { alarmBy: number; scheduleAlarm(due: number | null): Promise<void> };
     const before: Record<string, (alarm: Alarm, storage: DurableObjectStorage) => Promise<void>> = {

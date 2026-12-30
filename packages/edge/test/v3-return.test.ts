@@ -935,7 +935,7 @@ describe("a kitshn with data", () => {
       "keeps an off that only History knows",
       (sql) => {
         store.putMeta(sql, "identity-switch", JSON.stringify({ state: "off" }));
-        const summary = "Turned off combined approvals and trusted devices";
+        const summary = { says: "Turned off combined approvals and trusted devices" };
         const none = { patch: [], undoes: null, undoBlocked: null };
         store.addChange(sql, { at: Date.now(), member: "ana", summary, ...none });
       },
@@ -970,7 +970,7 @@ describe("a kitshn with data", () => {
     store.addChange(sql, {
       at: Date.now(),
       member,
-      summary: "Turned on combined approvals and trusted devices",
+      summary: { says: "Turned on combined approvals and trusted devices" },
       patch: [],
       undoes: null,
       undoBlocked: null,
@@ -1579,7 +1579,7 @@ describe("a kitshn in which nobody did anything yet", () => {
         store.addChange(sql, {
           at: Date.now(),
           member: "kitshn",
-          summary: summary + " combined approvals and trusted devices",
+          summary: { says: `${summary} combined approvals and trusted devices` },
           patch: [],
           undoes: null,
           undoBlocked: null,
@@ -1706,7 +1706,7 @@ describe("a kitshn in which nobody did anything yet", () => {
         void store.addChange(sql, {
           at: 1,
           member: "ana",
-          summary: "x",
+          summary: "card.move",
           patch: [],
           undoes: null,
           undoBlocked: null,

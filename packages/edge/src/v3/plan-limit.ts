@@ -11,6 +11,20 @@ export function dailyLimit(error: unknown): boolean {
   );
 }
 
+/**
+ * Reads one item of a list. One that cannot be read, such as a row in an old shape, goes to the log and reads as
+ * `fallback`, so it never stops the others. Whoever asked for this one item alone gets the error instead.
+ */
+export function safely<T>(read: () => T, fallback: T, what: string): T {
+  try {
+    return read();
+  } catch (error) {
+    if (dailyLimit(error)) throw error;
+    console.error(`kitshn skips ${what}, which it cannot read`, error);
+    return fallback;
+  }
+}
+
 /** It names no request and no caller. Its age says when Cloudflare refused last. */
 const REFUSED_KEY = "kitshn-plan/refused";
 /** The part of the R2 bucket that this needs. */

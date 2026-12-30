@@ -19,8 +19,7 @@ it("saves an edit to the Screen that it was made on, and shows the tiles of the 
   act(() => result.current[1](() => at(7)));
   rerender(props("wall", at(50)));
   expect(result.current[0]).toEqual(at(50));
-  expect(saved).toEqual([["home", { rooms: { garden: { x: 7, y: 0, cols: 4 } } }]]);
   await act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
-  expect(saved).toHaveLength(1);
+  expect(saved).toEqual([["home", { rooms: { garden: { x: 7, y: 0, cols: 4 } } }]]);
   expect(result.current[0]).toEqual(at(50));
 });

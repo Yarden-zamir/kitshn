@@ -1,4 +1,5 @@
 // How long kitshn keeps what is over (`history/kept`). An owner sees it in Settings and at the end of History.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { BY_CALL, decides, KITSHN_ROOM_ID, lost, roomTarget, said, type MemberId } from "@kitshn/core";
 import { HISTORY_KEPT_MIN_DAYS, historySteps, type HistoryKept } from "@kitshn/core/history";
 import { Schema } from "effect";
@@ -33,7 +34,7 @@ const shorter = (before: HistoryKept, next: HistoryKept) =>
 export const setHistory = (
   sql: SqlStorage,
   /** Leaves a line in History. */
-  changed: (memberId: MemberId, summary: string) => void,
+  changed: (memberId: MemberId, summary: ChangeSummary) => void,
   /** Every owner hears of a shorter time: somebody can want to hide what they did. */
   tellOwners: (memberId: MemberId, did: string) => void,
 ) =>

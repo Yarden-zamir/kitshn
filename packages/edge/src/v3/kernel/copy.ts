@@ -472,6 +472,8 @@ export function bringBack(
       .exec<{ name: string; sql: string }>("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")
       .toArray();
     for (const { name } of triggers) sql.exec(`DROP TRIGGER "${name}"`);
+    // The count of the copy counts. An older copy has none, and then some app can be gone (`appsDeleted`).
+    sql.exec("DELETE FROM meta WHERE key = 'apps_deleted'");
     for (const table of SEEDED) if (Object.hasOwn(copy.tables, table)) sql.exec(`DELETE FROM "${table}"`);
     for (const [table, { columns, rows }] of Object.entries(copy.tables))
       if (!LEFT_TABLES.includes(table)) insertRows(sql, table, columns, rows, sameAccount);

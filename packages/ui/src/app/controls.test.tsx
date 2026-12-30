@@ -246,16 +246,11 @@ describe("Store editor", () => {
     expect(await within(row).findByText(/postgres:\/\/riffle/)).toBeTruthy();
 
     await userEvent.click(within(store).getByRole("switch", { name: "Allow in previews" }));
-    // The write keeps the metadata of the keys (their expiry and tests).
+    // The write sends only the switch, and kitshn keeps the rest.
     expect(call).toHaveBeenCalledWith("card.set_capability", {
       cardId: "secrets",
       capability: "values_meta",
-      config: {
-        allowInPreviews: false,
-        keys: expect.objectContaining({
-          CF_API_TOKEN: expect.objectContaining({ testAction: "test_key_c4f9q2" }),
-        }),
-      },
+      config: { allowInPreviews: false },
     });
     await waitFor(() =>
       expect((within(row).getByRole("checkbox", { name: "Previews" }) as HTMLInputElement).checked).toBe(
@@ -266,13 +261,7 @@ describe("Store editor", () => {
     expect(call).toHaveBeenCalledWith("card.set_capability", {
       cardId: "secrets",
       capability: "values_meta",
-      config: {
-        allowInPreviews: false,
-        keys: expect.objectContaining({
-          DATABASE_URL: { allowInPreviews: true },
-          GITHUB_TOKEN: expect.objectContaining({ testAction: "test_key_g7h2m5" }),
-        }),
-      },
+      config: { keys: { DATABASE_URL: { allowInPreviews: true } } },
     });
   });
 

@@ -1,6 +1,6 @@
 // What a change in History did, in words: from its stored summary, such as `card.move <id> to <roomId>`, and the map. The
 // page of an Undo uses the same words. Pure and free of `effect`, for the map and the Worker.
-import { CHANGE_WORDS } from "./history.ts";
+import { isChange } from "./history.ts";
 import type { CardId, Graph, MemberId, RoomId, WireId } from "./model.ts";
 
 /** How the reader writes a time. */
@@ -156,6 +156,10 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
   const roomPart = (id: string): Segment => resolveKey("room", id, graph) ?? id;
   const memberPart = (id: string): Segment => resolveKey("member", id, graph) ?? id;
 
+  if (!isChange(op)) return parseEntityText(summary, graph);
+  const rest = parts.slice(1).join(" ");
+  /** `<op> <cardId>`, and then details. */
+  const card = cardPart(trimId(parts[1] ?? ""));
   switch (op) {
     case "card.move":
       if (parts.length === 4 && parts[2] === "to")
@@ -207,21 +211,37 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       break;
     case "site.block_visitor":
     case "site.unblock_visitor":
-      if (parts.length === 3) return [`${CHANGE_WORDS[op]} of `, cardPart(parts[1]!), ` (${parts[2]})`];
+      if (parts.length === 3)
+        return [
+          op === "site.block_visitor" ? "Blocked a visitor of " : "Unblocked a visitor of ",
+          cardPart(parts[1]!),
+          ` (${parts[2]})`,
+        ];
       break;
     case "sharing.update":
+      return ["Updated sharing"];
     case "identity.trust":
+      return ["Updated verification settings"];
     case "login.sign_out":
+      return ["Signed out another login of their own"];
     case "login.sign_out_all":
+      return ["Signed everybody out everywhere"];
     case "login.untrust_device":
+      return ["Stopped trusting a device of their own"];
     case "request.disown":
-      return [CHANGE_WORDS[op]!];
+      return ["Said that a request under their name was not theirs"];
+    case "client.grant":
+      return ["Connected an app"];
+    case "client.revoke":
+      return ["Ended the connection of an app"];
+    case "subscriptions.replace":
+      return ["Changed the builds"];
     case "request.cancel":
       // Its ID comes last, for History.
       if (parts.length === 3 || parts.length === 4) {
         const [kind, id = ""] = parts[2]!.split(/:(.*)/s);
         return [
-          `${CHANGE_WORDS[op]} of `,
+          "Took back a request of ",
           memberPart(parts[1]!),
           " for ",
           kind === "room" ? roomPart(id) : cardPart(id),
@@ -229,14 +249,21 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       }
       break;
     case "site.go_back":
+      if (parts.length === 3)
+        return [
+          "Asked to take the data back in ",
+          cardPart(parts[1]!),
+          ` to ${times.full(Date.parse(parts[2]!))}`,
+        ];
+      break;
     case "site.went_back":
       if (parts.length === 3)
-        return [`${CHANGE_WORDS[op]} in `, cardPart(parts[1]!), ` to ${times.full(Date.parse(parts[2]!))}`];
+        return ["Took the data back in ", cardPart(parts[1]!), ` to ${times.full(Date.parse(parts[2]!))}`];
       break;
     case "site.undo_go_back":
+      return ["Asked to undo going back in ", card];
     case "site.undid_go_back":
-      if (parts.length >= 2) return [`${CHANGE_WORDS[op]} in `, cardPart(parts[1]!)];
-      break;
+      return ["Undid going back in ", card];
     case "site.go_back_failed":
       if (parts.length === 2) return ["Could not change the time of ", cardPart(parts[1]!)];
       break;
@@ -397,6 +424,37 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       return ["Withdrew approval grants"];
     case "change.undo":
       return ["Undid a change"];
+    case "domains.add":
+      return [`Added the domain ${rest}`];
+    case "domains.remove":
+      return [`Removed the domain ${rest}`];
+    case "address.take_over":
+      return [`Took over the address ${rest}`];
+    case "device.join":
+      return [`Added the device ${rest}`];
+    case "member.repo":
+      return [`Added the repository ${rest}`];
+    case "member.repo_id":
+      return [`Noted the number of the repository ${rest}`];
+    case "machine.reset-key":
+      return [`Reset the key ${rest}`];
+    case "diagnostics.set_plan":
+      return [`Set the Cloudflare plan ${rest}`];
+    case "release.deploy":
+      return ["Deployed ", card];
+    case "deploy.ensure_card":
+      return ["Set up the app ", card];
+    case "deploy.preview_ensure":
+      return ["Set up the preview ", card];
+    case "deploy.start":
+      return ["Changed the proxies of ", card];
+    case "github.link_repo":
+      return ["Changed the repository of ", card];
+    case "github.delete_run_logs":
+      return ["Deleted workflow logs of ", card];
+    default:
+      // A change without a text does not compile.
+      op satisfies never;
   }
   return parseEntityText(summary, graph);
 }

@@ -126,6 +126,12 @@ export async function fixture(state: DurableObjectState) {
         bindings,
       );
     }
+    /** A plain request of this person to any path. */
+    const reach = (path: string, extra: Record<string, string>) =>
+      worker.fetch(
+        new Request(origin + path, { headers: { "cf-access-jwt-assertion": token, ...extra } }),
+        bindings,
+      );
     const r = await post("capabilities", { version: 1 });
     expect(r.status).toBe(200);
     if (browser) headers.cookie = r.headers.get("set-cookie")!.split(";")[0]!;
@@ -198,7 +204,7 @@ export async function fixture(state: DurableObjectState) {
       return (await worker.fetch(request, bindings)).text();
     };
     const history = async (query?: string) => JSON.parse(await historyText(query)) as HistoryResponse;
-    return { post, op, inbox, action, legacy, state, listen, history, historyText };
+    return { post, reach, op, inbox, action, legacy, state, listen, history, historyText };
   }
   const admin = await login("owner");
   const snapshot = async () =>

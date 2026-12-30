@@ -203,30 +203,37 @@ export const NO_REPO_CARD = "Name a cardId, or call from a GitHub Actions run of
 
 /**
  * Derives the deterministic production card ID for a GitHub repo + app key (`app-<slug>-<repoId>[-<key>]-prod`).
- * Matches every migrated v2 card ID so recipes never need raw numeric repo IDs.
+ * Matches every migrated v2 card ID so recipes never need raw numeric repo IDs. `deleted` (`appsDeleted`): a new card
+ * never gets the ID of a deleted one, because a machine can still hold the data of that app.
  */
-export function deriveAppCardId(repoId: string, repo: string, key = "app"): CardId {
+export function deriveAppCardId(repoId: string, repo: string, key = "app", deleted = "0"): CardId {
   // Same steps as v2 `environmentNames` (worker/deploys.ts), cut and all, so every migrated card id matches.
   const slug = cleanSlug(repo.split("/")[1] ?? repo).slice(0, 20);
   const named = key === "app" ? "prod" : `${key}-prod`;
   const full = cleanSlug(`app-${slug}-${repoId}-${named}`);
-  const hashed = key === "app" ? "prod" : `${key}/prod`;
-  const resourceId = full.length <= 56 ? full : `app-${slug}-${repoId}-${fnv1a(hashed)}`;
+  const hashed = (key === "app" ? "prod" : `${key}/prod`) + (deleted === "0" ? "" : `/${deleted}`);
+  const resourceId = full.length <= 56 && deleted === "0" ? full : `app-${slug}-${repoId}-${fnv1a(hashed)}`;
   return resourceId as CardId;
 }
 
 /**
  * The ID of the card that a computer makes. The same call gets the same one, so it finds its own request again after a
- * lost answer. `taken`: a card with this ID is there, and nothing says that it is this app, so it is never that card.
+ * lost answer, until somebody deletes an app: then a new card gets a new one, as above. `taken`: a card with this ID is there, and nothing says that it is this app, so it is never that card.
  */
 export function claimedCardId(
-  of: { readonly caller: MemberId; readonly claim: string; readonly name: string; readonly key: string },
+  of: {
+    readonly caller: MemberId;
+    readonly claim: string;
+    readonly name: string;
+    readonly key: string;
+    readonly deleted: string;
+  },
   taken: (id: CardId) => boolean,
 ): CardId {
   const slug = cleanSlug(of.name.split("/")[1] ?? of.name).slice(0, 20) || "app";
   for (let n = 0; ; n++) {
     const digest = createHash("sha256")
-      .update(JSON.stringify([of.caller, of.claim, of.key, n]))
+      .update(JSON.stringify([of.caller, of.claim, of.key, n, of.deleted]))
       .digest("hex");
     const id = `app-${slug}-${digest.slice(0, 16)}` as CardId;
     if (!taken(id)) return id;
