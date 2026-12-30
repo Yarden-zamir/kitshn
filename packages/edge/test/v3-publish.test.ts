@@ -17,6 +17,7 @@ import {
   putWire,
   type Wire,
 } from "../src/v3/db/store.ts";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { trackSql } from "../src/v3/db/cost.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -1473,6 +1474,18 @@ describe("a Card without a file", () => {
     // An approval is enough to publish.
     expect(await emptyFor(object, agent, cardId)).toBe("publish");
     expect(await emptyFor(object, cleo, cardId)).toBe("view");
+    // Also one of several people.
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const requirements = ["ana", "agent"].map((memberId) => ({ kind: "approval", memberId, self: true }));
+      const share = { ...wire("both", { targetKind: "card", targetId: cardId, who: "cleo" }), requirements };
+      const { asks: _asks, needsPasskey: _needs, ...both } = { ...share, level: "control" };
+      changeIdentity(
+        storage,
+        { revision: identitySnapshot(storage.sql).revision, wires: [both as never] },
+        { extendedWrites: true, supported: () => true, authorize: () => true },
+      );
+    });
+    expect(await seen(object, "cleo@example.com")).toEqual({ ...nobody, how: HOWTO });
     // A login that ended counts as none.
     expect(await seen(object, "ana@example.com", { expiresAt: 1 })).toEqual(nobody);
     await inDb(object, (sql) => putMeta(sql, SIGNED_OUT_KEY, String(Date.now() + DAY)));

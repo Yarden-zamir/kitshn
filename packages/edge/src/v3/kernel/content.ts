@@ -55,7 +55,7 @@ import {
   validFallback,
 } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
-import { findLeaf, loadGraph } from "./graph.ts";
+import { findLeaf, loadGraph, reviewGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -373,7 +373,8 @@ function howFor(sql: SqlStorage, card: Card, hostname: string, { login, now }: C
   if (!login || login.issuedAt * 1000 < signedOutAt(sql) || login.expiresAt * 1000 <= now) return null;
   const graph = loadGraph(sql);
   const member = findLeaf(graph, "person", login.email.toLowerCase());
-  return member && mayPublish(graph, member, card.id, now)
+  // Also whoever needs several approvals, as on the card (`cardView`).
+  return member && mayPublish(reviewGraph(graph), member, card.id, now)
     ? howToPublish(hostname, capabilityConfig(card, "workload"))
     : null;
 }
