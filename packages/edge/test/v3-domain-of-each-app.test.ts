@@ -204,4 +204,28 @@ describe.each([
       expect(next.askId).not.toBe(askId);
     }),
   );
+
+  it("a Worker keeps its own address without a question, and takes nobody else's with the domain", () =>
+    inside(combined, async (f) => {
+      const hosts = { api: "api.example.com", other: "other.example.com" };
+      for (const [id, host] of Object.entries(hosts)) {
+        const workload = { driver: "cf-worker", script: id, hostnames: [host] };
+        putCard(f.sql, card(id, { roomId: "garden", placeId: "place-edge", capabilities: { workload } }));
+      }
+      f.changed();
+      const deploy = (hostnames: readonly string[]) =>
+        f.op("bot", "cf-app.deploy", { cardId: "api", module: "export default 1", hostnames });
+      expect((await deploy([hosts.api])).error).toBeUndefined();
+      // The other one belongs to another Worker, and the answer does not say so before the yes.
+      const call = domainOf(await deploy([hosts.other]));
+      expect(call).toMatchObject({ op: "domains.add", input: { hostname: hosts.other } });
+      const { askId } = await f.op("bot", call!.op, call!.input);
+      await yes(f, combined, askId);
+      expect((await f.op("bot", call!.op, call!.input)).data).toMatchObject({ name: "example.com" });
+      const taken = await deploy([hosts.other]);
+      expect(taken.askId).toBeUndefined();
+      expect(taken.error).toMatchObject({ code: "refused" });
+      expect(hostOf(f, "api")).toEqual([hosts.api]);
+      expect(hostOf(f, "other")).toEqual([hosts.other]);
+    }));
 });
