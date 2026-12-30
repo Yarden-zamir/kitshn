@@ -717,6 +717,7 @@ describe("/connect Jobs and Sessions", () => {
   function fakeExec() {
     const calls: unknown[] = [];
     const exec: ExecPort = {
+      known: (jobIds) => jobIds.filter((jobId) => jobId !== "never-came"),
       start: async (jobId, spec, wait) => {
         calls.push({ start: jobId, kind: spec.kind, wait });
         if (spec.kind !== "run") throw new Error("no process");
@@ -750,9 +751,10 @@ describe("/connect Jobs and Sessions", () => {
     worker.send({ type: "job-stop", id: "d", jobId: "j1", signal: "TERM" });
     worker.send({ type: "job-output", id: "e", jobId: "j1", from: { out: 0, err: 0 }, maxBytes: 10 });
     worker.send({ type: "sessions-close", jobIds: ["j1"], reason: "revoked" });
+    worker.send({ type: "jobs-known", id: "f", jobIds: ["j1", "never-came"] });
     await until(
-      () => worker.texts.filter((message) => message.type === "result").length === 5,
-      "five results",
+      () => worker.texts.filter((message) => message.type === "result").length === 6,
+      "six results",
     );
     const results = Object.fromEntries(
       worker.texts.flatMap((message) => (message.type === "result" ? [[message.id, message]] : [])),
@@ -762,6 +764,7 @@ describe("/connect Jobs and Sessions", () => {
     expect(results["c"]).toEqual({ type: "result", id: "c", ok: false, error: "no process" });
     expect(results["d"]).toEqual({ type: "result", id: "d", ok: true, data: {} });
     expect(results["e"]).toMatchObject({ ok: true, data: { out: "o", done: true } });
+    expect(results["f"]).toEqual({ type: "result", id: "f", ok: true, data: ["j1"] });
     expect(calls).toContain("accepted");
     expect(calls).toContainEqual({ close: ["j1"], reason: "revoked" });
   });
