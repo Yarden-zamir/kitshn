@@ -145,7 +145,6 @@ import {
   writeWires,
 } from "./suggest.ts";
 import { inheritedAccess, isOpen, type AskSpec } from "./asks.ts";
-import { canAnswer, loginsOf } from "./person-gate.ts";
 import { digest } from "../identity/session.ts";
 import { computerOf } from "./ask-binds.ts";
 import { computerOf as clientOf } from "./same-computer.ts";
@@ -1797,25 +1796,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           /** Whether the ordinary rule covers all of it, with the zones and the machine that its one approver gives. */
           const ruleWith = (passkey: boolean) =>
             askableVerdict(graph, { caller: caller.memberId, passkey }, requirements, zoneNeeds, now);
-          const oneIsEnough = () => {
-            const { memberId, passkey = false } = caller;
-            const rule = ruleWith(passkey);
-            if (rule.verdict === "refuse") return rule.reason !== "missing" || rule.passkeyHelps;
-            if (rule.verdict === "run") return true;
-            const approverId = pickApprover(rule.pending);
-            const picks = onEdge || direct !== null || askedPlace !== null || machines.length === 0;
-            const calls = picks ? [requirements] : machines.map((need) => [...requirements, need]);
-            return (
-              approverId !== null &&
-              canAnswer(
-                graph,
-                loginsOf(graph, approverId),
-                { caller: memberId, passkey, approverId },
-                calls,
-                now,
-              )
-            );
-          };
           /** Only a login can verify in a request, for a share that also needs a passkey. */
           const asksOne = async () => {
             const plain = ruleWith(false);
@@ -2098,11 +2078,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 }
               : undefined;
           const combined =
-            one || together
-              ? several
-              : oneIsEnough()
-                ? null
-                : severalFor([...requirements, ...(direct === null ? machines : [])]);
+            // Nobody is asked where the shares of the caller cover all of it.
+            !one &&
+            !together &&
+            (onEdge || direct !== null) &&
+            ruleWith(caller.passkey ?? false).verdict === "run"
+              ? null
+              : several;
           const noMachine = () =>
             new PluginError(
               "invalid",

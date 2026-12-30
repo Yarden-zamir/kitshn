@@ -1,5 +1,4 @@
 // The answer to a first deploy (#721): what the approver changed holds, also when that approval no longer counts.
-import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { DEPLOY_SET_ID, NO_ASK_HEADER, type CardId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
@@ -55,7 +54,7 @@ const deploy = (object: string, extra = {}, headers = {}) =>
 /** The Ask that a deploy waits for. */
 async function asked(object: string, extra = {}) {
   const answer = await deploy(object, extra);
-  expect(answer).toEqual({ ok: false, askId: expect.any(String) });
+  expect(answer).toMatchObject({ ok: false, askId: expect.any(String) });
   expect(await appOf(object)).toBeNull();
   return answer.askId!;
 }

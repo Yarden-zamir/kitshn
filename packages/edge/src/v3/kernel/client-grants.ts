@@ -21,6 +21,7 @@ import {
   type OpName,
   type OpOutput,
   type WireId,
+  refusalSentence,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
 import * as store from "../db/store.ts";
@@ -32,7 +33,6 @@ import { pluginOwnsTunnel } from "./hosts.ts";
 import { shownGraph } from "./shown-members.ts";
 import {
   commit,
-  createAsk,
   NO_ASK_MESSAGE,
   OpFailure,
   pickApprover,
@@ -623,8 +623,10 @@ function decide(
     ].map(line.change);
     const after = { undo: "call", access: endsAt === null ? "forever" : { until: endsAt } } as const;
     const client = { id: idOf(c), expiresAt: c.expiresAt, wires: proposed };
-    // Without a login nobody can verify in the request, so a share that needs a passkey besides goes the way from before.
-    const several = needsPasskey && !verifies ? null : severalOf(sql, "client.grant", graph, caller, plugins);
+    // Only a login can verify in the request, for a share that needs a passkey besides.
+    if (needsPasskey && !verifies)
+      throw refused(refusalSentence({ reason: "no-login-to-verify", from: caller.from ?? "program" }));
+    const several = severalOf(sql, "client.grant", graph, caller, plugins);
     // The request looks at what is chosen, from its first moment (`clientStands`).
     if (several) save(sql, c);
     const gated = several?.(
@@ -659,29 +661,7 @@ function decide(
       gated.use(now);
       return connect(storage, graph, c, caller, mode.op, now, result);
     }
-    const outcome = createAsk(
-      storage,
-      graph,
-      { ...caller, passkey: needsPasskey },
-      {
-        op: "client.grant",
-        text,
-        hash,
-        requirements,
-        pending: verdict.pending,
-        oneUse: true,
-        lines,
-        headline,
-        after,
-        client,
-      },
-      now,
-    );
-    if (outcome.result.ok || !("askId" in outcome.result)) throw refused("No approval was recorded.");
-    c.state = "waiting";
-    c.askId = outcome.result.askId;
-    save(sql, c);
-    return { result, events: outcome.events };
+    throw refused(refusalSentence({ reason: "approvals-missing" }));
   }
   return connect(storage, graph, c, caller, mode.op, now, result);
 }

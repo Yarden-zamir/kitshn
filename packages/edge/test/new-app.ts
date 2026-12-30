@@ -54,7 +54,7 @@ export const deploy = (object: string, who: object = run(1), extra = {}) =>
 /** The request that a deploy makes. */
 export async function asked(object: string, who: object = run(1), extra = {}) {
   const answer = await deploy(object, who, extra);
-  expect(answer).toEqual({ ok: false, askId: expect.any(String) });
+  expect(answer).toMatchObject({ ok: false, askId: expect.any(String) });
   return answer.askId!;
 }
 export const respond = (object: string, askId: string, extra = {}, who: object = ana) =>

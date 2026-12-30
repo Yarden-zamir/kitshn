@@ -258,6 +258,7 @@ type Start = {
   projection: Projection;
   /** The projection with what the finished map shows, for a new request. */
   finish?: (() => Projection) | undefined;
+  onAsk?: SeveralCall["onAsk"];
 };
 
 export function operationSource(hooks: OperationHooks): Source {
@@ -503,6 +504,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         id,
         JSON.stringify(start.finish?.() ?? start.projection),
       );
+      start.onAsk?.(id);
       return undefined;
     },
     commit({ id, op }) {
@@ -523,6 +525,8 @@ export function operationKernel(hooks: OperationHooks): Kernel {
 export type SeveralCall = Describing & {
   readonly tryOut?: (() => Graph) | undefined;
   readonly beforeAsk?: ((asks: boolean) => void) | undefined;
+  /** What to keep with a new request, in its transaction. */
+  readonly onAsk?: ((id: string) => void) | undefined;
   /** What the page says about a call of its own kind, and whom it names (`callOp`). Only after somebody can be asked. */
   readonly oneTimeReview?: (() => Reviewed) | undefined;
   readonly joins?: (() => readonly MemberId[]) | undefined;
@@ -565,8 +569,6 @@ export type SeveralCall = Describing & {
   readonly proves?: Approvers["provers"] | undefined;
   /** What a repository asked for, so that a no to it holds for its next push. */
   readonly asked?: AskedApp | undefined;
-  /** Several people cannot approve it. */
-  readonly oneOnly?: boolean | undefined;
   /** Somebody outside of the shares can be asked, if those of the shares hold too little. */
   readonly ownerInstead?: boolean | undefined;
   /** The app of a deploy. */
@@ -820,10 +822,7 @@ export function gateSeveral(
     maintenance.readers(caller.memberId, call.requirements, s.now())?.length
   )
     throw weak ? refused({ reason: "approvers-hold-less" }) : new OpFailure("refused", ONLY_GAINERS);
-  // The one approver holds nothing of it any more, so nobody could say yes.
-  if (call.oneOnly && readers?.length === 0)
-    throw new OpFailure("refused", refusalSentence({ reason: "approvers-hold-less" }));
-  if (!readers || (call.oneOnly && new Set(readers).size !== 1)) return null;
+  if (!readers) return null;
   if (pauseModeOf(sql) !== "off") throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   call.beforeAsk?.(true);
   // A command starts by itself. For anything else, the run that asked goes on after the approval.
@@ -932,8 +931,9 @@ export function gateSeveral(
   const projection = project();
   // Another version can go live between two calls with one ID, so a deploy is known by its plan only.
   const reference = app ? null : command?.requestReference();
-  const { tryOut } = call;
-  const kernel = operationKernelFor(hooks, { projection, finish: tryOut && (() => project(tryOut())) });
+  const { tryOut, onAsk } = call;
+  const finish = tryOut && (() => project(tryOut()));
+  const kernel = operationKernelFor(hooks, { projection, finish, onAsk });
   if (!kernel.enabled() || !currentIdentity(sql, projection.identity))
     throw new OpFailure("refused", "Identity operations are unavailable.");
   const adapter = requestAdapter(s, kernel, {

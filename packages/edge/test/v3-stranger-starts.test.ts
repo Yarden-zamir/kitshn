@@ -1,5 +1,4 @@
 // `access/signed-in`: a request that lets strangers start a command says which one, through the real request and its page.
-import "./old-approvals.ts";
 import {
   DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,

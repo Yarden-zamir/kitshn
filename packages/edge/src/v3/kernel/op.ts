@@ -2406,14 +2406,10 @@ async function run(
       });
     return { result: { ok: true, data }, events };
   };
-  // Undo that brings a share back is sharing, as a new Room with shares is. Both ask one person, and never several.
-  const oneOnly =
-    (call.op === "change.undo" && bringsAccessBack(sql, call.input.changeId)) ||
-    (call.op === "organize.createRoomAndMove" && planned!.wires.length > 0);
   // A page that brings its files has a gate of its own.
   const asks =
-    // Cutting off a stolen computer cannot wait for anybody.
-    (call.op === "machine.join" && call.input.cutOff !== true) ||
+    call.op === "machine.join" ||
+    call.op === "routes.configure" ||
     !!pageShare?.requirements ||
     (isLocalCall(call) && !draft);
   // It runs once and is taken back, so nobody is asked for a change that cannot work.
@@ -2448,7 +2444,6 @@ async function run(
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
   const asked = {
     ...request,
-    ...(oneOnly ? { oneOnly } : {}),
     ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
     ...(attempt && givesAccess(call.op)
       ? { makes: { map: tried, back: undoes !== null, written: true as const } }
@@ -2494,9 +2489,6 @@ async function run(
             : null,
         );
   if (gated.kind === "ask") {
-    const { result: asked } = gated.outcome;
-    // The page of the drop follows its request from here on.
-    if (save && !asked.ok && "askId" in asked && "identityRequest" in asked) save(null, asked.askId);
     // Whoever asks for a new code of this machine ends the one before. An older request that is sent again ends none.
     const { result } = gated.outcome;
     if (call.op === "machine.join" && "askId" in result && codeRequests(sql).length > 0) {
@@ -2602,11 +2594,6 @@ async function run(
     throw refused({ reason: "request-closed", state: "stale" });
   }
 }
-
-const bringsAccessBack = (sql: SqlStorage, changeId: ChangeId) =>
-  readChange(sql, changeNumber(changeId))?.patch.some(
-    ({ table }) => table !== "cards" && table !== "rooms" && table !== "card_capabilities",
-  ) === true;
 
 /** The capabilities that a kernel op writes a config of. */
 const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
@@ -3361,7 +3348,6 @@ function decideCall(
     tryOut?: (() => Graph) | undefined;
     /** The app of a deploy. */
     deploys?: SeveralCall["deploys"];
-    oneOnly?: SeveralCall["oneOnly"];
     reads?: SeveralCall["reads"];
     /** The op's `joins` for this call. */
     joins?: () => readonly MemberId[];
@@ -5623,6 +5609,9 @@ export function createAsk(
     const changed = prior !== null && over(prior);
     const same = prior && !changed ? prior.id : null;
     if (often && same === null) return null;
+    // Combined approvals ask for everything else, so what comes here has nobody who can say yes.
+    if (same === null && op !== "identity.set" && identitySwitchedOn(storage.sql))
+      throw refused({ reason: "approvals-missing" });
     if (same === null && identitySwitchedOn(storage.sql)) {
       leaveNewest(othersOf(prior));
       const older = olderOf(

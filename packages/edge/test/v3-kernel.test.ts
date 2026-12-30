@@ -1,4 +1,3 @@
-import "./old-approvals.ts";
 import { copiedRows } from "./copy.ts";
 import { VISITOR_PAGE_HEADER } from "../src/v3/shared/visitor-page.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
@@ -84,7 +83,6 @@ import {
   opNames,
   recoverCommand,
   validateGraph,
-  type AskId,
   type CardId,
   type MemberId,
   type AskDecision,
@@ -100,14 +98,7 @@ import { decodeSpec, type AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { MAX_ASK_REFERENCES, nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
-import {
-  gate,
-  spendApproval,
-  NO_ASK_HINT,
-  machineZoneRefusal,
-  runOp,
-  type Caller,
-} from "../src/v3/kernel/op.ts";
+import { NO_ASK_HINT, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
@@ -160,7 +151,7 @@ const people = {
   ana: { verifier: "person", externalId: "ana@example.com" },
   bob: { verifier: "person", externalId: "bob@example.com" },
   agent: { verifier: "token", externalId: "agent.access" },
-  ci: { verifier: "repo", externalId: "example/app" },
+  ci: { verifier: "repo", externalId: "example/app", oidcRepoId: "42" },
   stranger: { verifier: "person", externalId: "eve@example.com" },
 } as const;
 type Identity = {
@@ -226,7 +217,13 @@ async function seed() {
       }),
     );
     for (const [id, { verifier, externalId }] of Object.entries(people))
-      putMember(sql, { id, kind: "leaf", verifier, externalId, body: { name: id } });
+      putMember(sql, {
+        id,
+        kind: "leaf",
+        verifier,
+        externalId,
+        body: { name: id, ...(verifier === "repo" ? { repoId: "42" } : {}) },
+      });
     putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID }));
     putWire(sql, wire("w-team", {}));
     putWire(sql, wire("w-agent", { who: "agent", asks: "ana" }));
@@ -935,56 +932,6 @@ describe("Asks", () => {
     const askId = (await op(object, "agent", "card.move", input)).body.askId!;
     return { object, input, askId };
   };
-  it("binds a create-and-move approval to every card and spends it once", async () => {
-    const object = await seed();
-    await inDb(object, (sql) =>
-      putWire(sql, wire("agent-create", { who: "agent", targetId: KITSHN_ROOM_ID, asks: "ana" })),
-    );
-    const attempt = () =>
-      runInDurableObject(stub(object), (_, state) => {
-        const { storage } = state;
-        const graph = loadGraph(storage.sql);
-        const caller = {
-          memberId: "agent" as MemberId,
-          passkey: false,
-          preview: false,
-          ask: NO_ASK_HINT,
-          plugin: null,
-        };
-        const call = {
-          op: "organize.createRoomAndMove",
-          text: "Create a Room and move app and vault",
-          hash: "exact command",
-          requirements: [
-            { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control", op: "room.create" },
-            ...["app", "vault"].map(
-              (id) =>
-                ({ targetKind: "card", targetId: id as CardId, level: "control", op: "card.move" }) as const,
-            ),
-          ],
-          after: { undo: "history", access: "graph" },
-          inputs: () => [],
-        } as const;
-        const now = Date.now();
-        const gated = gate(storage, graph, caller, call, false, now);
-        if (gated.kind === "ask") return gated.outcome.result;
-        if (!gated.approval) throw new Error("Missing approval");
-        storage.transactionSync(() => spendApproval(storage.sql, gated.approval!.id as AskId, now));
-        return { ok: true };
-      });
-    const { askId } = (await attempt()) as { askId: AskId };
-    expect((await op(object, "ana", "ask.read", { askId })).body.data).toMatchObject({
-      effects: expect.arrayContaining(["control on app.txt · card.move", "control on vault · card.move"]),
-      // The gate got no finished map here, so nobody computed who gets in, and the page may not look harmless.
-      decision: { access: null },
-    });
-    expect(
-      (await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" })).body.error?.message,
-    ).toContain("one-time");
-    expect((await op(object, "ana", "ask.answer", { ...once, askId })).body.ok).toBe(true);
-    expect(await attempt()).toEqual({ ok: true });
-    expect(await attempt()).toMatchObject({ ok: false, askId: expect.not.stringMatching(askId) });
-  });
   const page = async (object: string, name: string, input: object) => {
     const { askId, error } = (await op(object, "agent", name, input)).body;
     expect(error?.message).toBeUndefined();
