@@ -25,6 +25,8 @@ interface Account {
 
 /** Supplied by an authenticated host, never by the notification or URL. All reads bypass caches. */
 export interface RequestSource extends Account {
+  /** How the person knows their account. Missing: the Member says it. */
+  readonly email?: string;
   readonly load: (opened?: string) => Promise<Account & { readonly requests: readonly RequestView[] }>;
   readonly subscribe: (invalidate: () => void) => () => void;
   readonly respond: (response: RequestResponse) => Promise<void | "verified">;
@@ -46,6 +48,8 @@ interface Props {
   /** `request`: only the opened one, inside a list of its own. `account`: only who is signed in. */
   readonly only?: "request" | "account" | undefined;
   readonly onClose?: (() => void) | undefined;
+  /** This is a page of its own: where it goes once nothing waits any more. */
+  readonly onEmpty?: (() => void) | undefined;
   /** The controls of this account. They fold under its name, so an open request keeps the screen. */
   readonly children?: ReactNode;
 }
@@ -60,7 +64,7 @@ function trusted(source: RequestSource) {
   );
 }
 
-export function RequestInbox({ source, opened, only, onClose, children }: Props) {
+export function RequestInbox({ source, opened, only, onClose, onEmpty, children }: Props) {
   if (!trusted(source)) return <p role="alert">Connect to a verified Kitshn account to review requests.</p>;
   return (
     <Inbox
@@ -69,6 +73,7 @@ export function RequestInbox({ source, opened, only, onClose, children }: Props)
       {...(opened && { opened })}
       only={only}
       onClose={onClose}
+      onEmpty={onEmpty}
     >
       {children}
     </Inbox>
@@ -77,7 +82,7 @@ export function RequestInbox({ source, opened, only, onClose, children }: Props)
 
 type Status = "loading" | "offline" | "mismatch" | "read";
 
-function Inbox({ source, opened, only, onClose, children }: Props) {
+function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
   const [selected, setSelected] = useState(opened);
   /** The request as the person read it. Another version of it takes no answer until they look again. */
   const [seen, see] = useState<string | null>(null);
@@ -171,6 +176,11 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
 
   const review = list.find((item) => item.id === selected);
   const pending = list.filter((item) => item.state === "pending" && now < item.expiresAt);
+  // What a notice says is still to be read, and somebody who opened their account is not done here.
+  const over = status === "read" && !selected && pending.length === 0 && !sending && !notice && !account;
+  useEffect(() => {
+    if (over) onEmpty?.();
+  }, [over]);
   const text = review && readOf(review);
   if (status === "read" && text && seen === null) see(text);
   const others = pending.filter((item) => item.id !== selected);
@@ -240,7 +250,7 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
     <span className="request-who">
       <span className="muted">Signed in as</span>
       <strong>
-        <RequestText value={source.member} />
+        <RequestText value={source.email ?? source.member} />
       </strong>
       <span className="mono">{source.origin}</span>
     </span>
@@ -326,7 +336,9 @@ function Inbox({ source, opened, only, onClose, children }: Props) {
                     Next ({next.count})
                   </Button>
                 ) : (
-                  <Button onClick={onClose ?? (() => select(undefined))}>Back to the Inbox</Button>
+                  <Button onClick={onClose ?? (() => select(undefined))}>
+                    {onEmpty ? "Open the map" : "Back to the Inbox"}
+                  </Button>
                 )
               }
             />
