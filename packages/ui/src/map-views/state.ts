@@ -4,6 +4,7 @@ import {
   PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
   cardTarget,
+  ownWorkloadIngress,
   parseCardIcon,
   roomTarget,
   suppliedIcon,
@@ -15,6 +16,7 @@ import {
   type RoomId,
   type ViewCard,
   type ViewIcon,
+  type ViewSettings,
   type ViewMain,
   type ViewMove,
   type ViewPending,
@@ -25,14 +27,18 @@ import { actionsOf, manualActions } from "../rooms/actions.ts";
 import { activityLabel, isRunning, type Activity } from "../rooms/activity.ts";
 import { NO_LEVEL, type CardLevel } from "../rooms/card-level.ts";
 import { iconUrl, siteIcon } from "../rooms/CardMark.tsx";
+import { displayOf, tileLook } from "../rooms/display.ts";
 import { cardFace, cardTitle, lookName, lookOf } from "../rooms/face.ts";
+import type { Layout } from "../rooms/grid.ts";
 import { gateOptionsOf } from "../rooms/impact.ts";
 import {
   ROOM_COLORS,
   directPublicTargetKeys,
+  lanDoors,
   litCardIds,
   orderedRooms,
   publicRoomIds,
+  savedSpan,
   searchReach,
   topRooms,
 } from "../rooms/model.ts";
@@ -68,17 +74,34 @@ export function iconOf(card: Card): ViewIcon {
   return { symbol, tint: null, text: own, image: choice?.kind === "image" ? iconUrl(card) : null };
 }
 
-/** The cards with the icons of their websites, for each page that is here. */
-export const withSiteIcons = (
+/** The cards with the icon and the preview of their website, for each page that is here. The Map draws by the same rules. */
+export const withSites = (
   cards: ViewState["cards"],
   graph: Graph,
+  layout: Layout,
   pages: ViewState["facts"]["pages"],
-  favicons: boolean,
+  settings: Pick<ViewSettings, "favicons" | "livePreviews">,
+  levels: DrawnFacts["levels"],
 ): ViewState["cards"] =>
   cards.map((card) => {
     const own = graph.cards.get(card.id);
-    const image = own ? siteIcon(own, pages[card.id]?.about, favicons) : null;
-    return image === null ? card : { ...card, icon: { ...card.icon, image } };
+    const page = pages[card.id];
+    if (!own || !page?.about) return card;
+    const image = siteIcon(own, page.about, settings.favicons);
+    const { body } = tileLook(
+      page.address,
+      savedSpan(layout, own),
+      displayOf(layout, own),
+      settings,
+      page.about,
+    );
+    const live = body === "live" && levels.get(card.id)?.down !== true;
+    return {
+      ...card,
+      icon: image === null ? card.icon : { ...card.icon, image },
+      // Without the page, its picture. Without that, nothing takes the room for it.
+      preview: live ? "live" : body !== "art" && page.about.ogImage !== null ? "image" : null,
+    };
   });
 
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -149,6 +172,7 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
   const publicRooms = publicRoomIds(graph, now);
   const publicTargets = directPublicTargetKeys(graph, now, publicRooms);
   const gates = gateOptionsOf(snapshot);
+  const lan = lanDoors(graph, now, snapshot.pauseMode);
 
   const top = topRooms(graph);
   const colors = new Map(
@@ -235,6 +259,8 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
         : null,
       isPublic: publicRooms.has(card.roomId) || publicTargets.has(targetKey(cardTarget(card.id))),
       isAlone: !lit.has(card.id),
+      preview: null,
+      lan: lan.has(card.id) ? "everyone" : ownWorkloadIngress(card) === "lan" ? "only" : null,
       main: mainOf(card, address),
       pending: byTarget.get(targetKey(cardTarget(card.id))) ?? null,
     };
@@ -256,6 +282,8 @@ export function roomsAndCards(facts: DrawnFacts): Pick<ViewState, "rooms" | "car
         running: null,
         isPublic: false,
         isAlone: false,
+        preview: null,
+        lan: null,
         main: null,
         pending: {
           kind: "new",

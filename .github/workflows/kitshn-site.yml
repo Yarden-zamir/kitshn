@@ -1,7 +1,8 @@
 name: kitshn site
 
 # The previews of the kitshn site (site/, kitshn.recipe.ts), deployed with kitshn v3 itself. Only changes to the site or to
-# an installer make one. The job `site` of edge.yml deploys the site from main, after the release that its installer needs.
+# an installer make one. It shows the installers of the pull request. The job `site` of edge.yml deploys the site from main, and
+# supported-version.yml deploys it after each supported version, with the installers of that version.
 on:
   pull_request:
     types: [opened, synchronize, reopened, closed]

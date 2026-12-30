@@ -663,8 +663,6 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "copies.",
   // The env of an app names the cards that hold its secrets.
   "stores.",
-  // A page must never read or overwrite a visitor's clipboard.
-  "clipboard.",
 ] as const;
 const FORBIDDEN_BUTTON_OPS = operationSet(
   // A page must never decide who else opens it, nor learn who is blocked.
@@ -672,7 +670,6 @@ const FORBIDDEN_BUTTON_OPS = operationSet(
   "site.block_visitor",
   "site.unblock_visitor",
   // A page must never write a visitor's file into the R2 queue of a machine.
-  "files.drop_offline",
 );
 
 /** Why `op` may not be wired to an Active Site op button, or null. */

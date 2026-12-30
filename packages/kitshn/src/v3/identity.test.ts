@@ -1,8 +1,5 @@
 import { identityClient } from "./identity.ts";
-import { withApprovals } from "./approval.ts";
 import { opClient } from "./client.ts";
-import type { Remote } from "./remote.ts";
-import { readThrough, type VaultCache } from "./vault-cache.ts";
 import { describe, expect, it } from "vitest";
 import { runCli, type CliIo } from "./cli.ts";
 import type { LoginTokens } from "./login.ts";
@@ -828,34 +825,6 @@ it("does not resend an answer after a lost reply", async () => {
   expect(f.out).toEqual([]);
 });
 
-it("drops a vault copy when review begins and never caches the protected result", async () => {
-  let dropped = false,
-    kept = false;
-  const cache: VaultCache = {
-    drop: async () => {
-      dropped = true;
-    },
-    keep: async () => {
-      kept = true;
-    },
-    lookup: async () => null,
-    entries: async () => ({}),
-  };
-  const f = fixture(
-    pending,
-    () => {
-      expect(dropped).toBe(true);
-      return asked("ready", "secrets.inject");
-    },
-    () => Response.json({ ok: true, data: { values: { key: "value" }, offlineCacheTtlMs: 3600 } }),
-  );
-  const login = identityClient(origin, f.io.login!, f.io.fetch!, f.io);
-  const client = opClient(origin, login.credentials, f.io.fetch);
-  const remote = { client, io: f.io, approvalMs: 60_000 } as unknown as Remote;
-  await readThrough(withApprovals(remote).client, cache, { id: "id", title: "test" }, null, Date.now());
-  expect(dropped).toBe(true);
-  expect(kept).toBe(false);
-});
 it("does not send identity credentials to a non-operation path", async () => {
   const f = fixture();
   expect(await f.run(["op", "../api/identity/logout"])).toBe(1);

@@ -1,5 +1,6 @@
 // The Automation section of an Active Site: outgoing hooks, op buttons, inbound webhooks and crons. Each list edits one
 // record of the `active` config; `site.configure` checks the rest (targets exist, the caller uses them, names match).
+import { ASKED } from "../lib/op.ts";
 import type { Card, CardId, Graph } from "@kitshn/core/client";
 import { useState } from "react";
 import { Blocked, useLoad } from "../panels/load.tsx";
@@ -96,7 +97,7 @@ export function ActiveSiteAutomation({
             { cardId: card.id, again: key },
             {
               done: `${name} works again.`,
-              asked: `${name} waits for approvals. After the last one, press Ask again once more, and it works.`,
+              asked: `${ASKED} After it, press Ask again once more, and ${name} works.`,
             },
           )
         }

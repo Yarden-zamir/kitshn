@@ -79,7 +79,7 @@ it("shows a kind only when the level is enough for an operation that the share c
   expect(limit(TWO, { level: "control", ops: ["jobs.output", "compose.logs", "site.rows_list"] })).toBeNull();
   // Names that only the installation knows.
   expect(limit(TWO, { level: "view", ops: ["action.restart"] })).toBeNull();
-  expect(limit(TWO, { level: "control", ops: ["clipboard.read", "beam.send", "jobs.stop"] })).toBeNull();
+  expect(limit(TWO, { level: "control", ops: ["beam.send", "jobs.stop"] })).toBeNull();
   expect(limit(TWO, { level: "use", ops: ["ports.open_door"] })).toBeNull();
   expect(limit(TWO, { level: "control", ops: ["localhost.share"] })).toBeNull();
   expect(limit(TWO, { level: "control", ops: ["exec.ssh", "jobs.attach"] })).toBeNull();

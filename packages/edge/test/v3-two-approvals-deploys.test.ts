@@ -4111,7 +4111,7 @@ describe("settings and Site data under a share that needs two approvals", () => 
     await once(f, "actions.configure", { cardId: "api", actions }, /Ping/);
   });
 
-  scenario("opens a port, and leaves a file for a machine", async (f) => {
+  scenario("opens a port", async (f) => {
     const place = { id: "box", roomId: "garden", capabilities: { place: { name: "box" } } };
     putCard(f.sql, card("box", place));
     const workload = { driver: "port", hostname: "mc.example.com" };
@@ -4123,10 +4123,6 @@ describe("settings and Site data under a share that needs two approvals", () => 
     await once(f, "ports.set", { cardId: "mc", ...port }, /Port: 25565 over UDP/);
     await once(f, "ports.remove", { cardId: "mc" }, /mc/);
     expect(f.sites.calls).toEqual(["ports.set", "ports.remove"]);
-
-    const body = "hello";
-    const file = { cardId: "box", filename: "a.txt", size: body.length, sha256: await sha256(body) };
-    await once(f, "files.drop_offline", file, /offline file a\.txt/, { body });
   });
 
   scenario("asks nobody for a setting that could not work after the approvals", async (f) => {
@@ -4181,18 +4177,6 @@ describe("settings and Site data under a share that needs two approvals", () => 
       expect(error?.message, name).toContain(says);
     }
     expect(f.requests()).toEqual([]);
-  });
-
-  scenario("keeps no file for a machine when kitshn pauses while it arrives", async (f) => {
-    putCard(f.sql, card("box", { roomId: "garden", capabilities: { place: { name: "box" } } }));
-    const file = { cardId: "box", filename: "a.txt", size: 5, sha256: await sha256("hello") };
-    const send = () => f.op("bot", "files.drop_offline", file, "hello");
-    await both(f, (await send()).askId);
-    // Its place is reserved before the first byte.
-    f.sql.exec(`CREATE TRIGGER pauses AFTER INSERT ON offline_drops
-      BEGIN INSERT OR REPLACE INTO meta (key, value) VALUES ('${PAUSE_MODE_KEY}', 'pause'); END`);
-    expect((await send()).error?.message).toContain("before it was done");
-    expect(f.sql.exec("SELECT 1 FROM offline_drops").toArray()).toEqual([]);
   });
 
   for (const [what, goesOn] of [

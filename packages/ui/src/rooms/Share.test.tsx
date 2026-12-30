@@ -728,28 +728,39 @@ it.each(["invite", "edit", "remove"] as const)(
     expect(identity.commit).not.toHaveBeenCalled();
   },
 );
-it.each([
-  ["a refusal", { ok: false, error: { code: "refused", message: "Not today." } }, "Not today."],
-  ["an approval of somebody else", { ok: false, askId: "a1" }, /waits in your Inbox/],
-] as const)(
-  "shares without a review in one call, and says what comes back: %s",
-  async (_what, answer, says) => {
-    const identity = identityFixture();
-    const { open, click, runCall } = fixture();
-    runCall.mockResolvedValue(answer as never);
-    open(graph, identity);
-    await click("Share");
-    await click("bob", "Who");
-    await click("More ways to save");
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Share without review" }));
-    expect(runCall).toHaveBeenCalledOnce();
-    expect(await screen.findByText(says)).toBeTruthy();
-    expect(identity.review).not.toHaveBeenCalled();
-    expect(identity.commit).not.toHaveBeenCalled();
-    await click("Back");
-    expect(await screen.findByText("Review access")).toBeTruthy();
-  },
-);
+/** One press sends the share, and kitshn answers this. */
+async function answered(answer: object) {
+  const identity = identityFixture();
+  const { open, click, runCall } = fixture();
+  runCall.mockResolvedValue(answer as never);
+  open(graph, identity);
+  await click("Share");
+  await click("bob", "Who");
+  await click("More ways to save");
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Share without review" }));
+  expect(runCall).toHaveBeenCalledOnce();
+  return { identity, click };
+}
+it("shares without a review in one call, and says why kitshn refuses it", async () => {
+  const { identity, click } = await answered({
+    ok: false,
+    error: { code: "refused", message: "Not today." },
+  });
+  expect(await screen.findByText("Not today.")).toBeTruthy();
+  expect(identity.review).not.toHaveBeenCalled();
+  expect(identity.commit).not.toHaveBeenCalled();
+  await click("Back");
+  expect(await screen.findByText("Review access")).toBeTruthy();
+});
+it("says that kitshn asked for an approval, and shows who has access again", async () => {
+  const { identity } = await answered({ ok: false, askId: "a1" });
+  // What stays on the page has to be true after the approval too.
+  expect(await screen.findByText(/^kitshn asked for an approval\./)).toBeTruthy();
+  expect(screen.queryByText(/\bwaits\b/)).toBeNull();
+  expect(screen.queryByText("Review access")).toBeNull();
+  expect(screen.queryByText(/bob has access/)).toBeNull();
+  expect(identity.commit).not.toHaveBeenCalled();
+});
 it("keeps explicit empty Wires off legacy writes and refuses mismatched review", async () => {
   const identity = identityFixture();
   const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;

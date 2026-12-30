@@ -13,7 +13,6 @@ import { M, W, card, onCard, onRoom, set, wire, world } from "../../../../core/s
 import { machineOps } from "../../../../daemon/src/v3/driver-contracts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { cfAppPlugin } from "../plugins/cf-app.ts";
-import { clipboardPlugin } from "../plugins/clipboard.ts";
 import { callOp, type Plugin } from "../plugins/contract.ts";
 import { filesPlugin } from "../plugins/files.ts";
 import { githubPlugin } from "../plugins/github.ts";
@@ -185,9 +184,8 @@ describe("what each operation leaves behind", () => {
   const registry = createRegistry([
     actionsPlugin(inert),
     cfAppPlugin(inert),
-    clipboardPlugin(inert),
     devicePlugin({ storage: {} } as never),
-    filesPlugin({ drops: {} } as never),
+    filesPlugin(inert),
     githubPlugin({ verify: { ownerIds: ["1"], audiences: ["web"] } } as never),
     sitePlugin(inert),
     ...valuesPlugins({ apps: {} } as never),
@@ -227,9 +225,6 @@ describe("what each operation leaves behind", () => {
   it.each([
     ["site.import", {}],
     ["site.rows_mutate", { action: "delete" }],
-    ["clipboard.read", { clear: true }],
-    // Whoever got these keeps them.
-    ["clipboard.read", { clear: false }],
     ["site.export", {}],
     ["site.upload_read", {}],
     ["secrets.set", {}],

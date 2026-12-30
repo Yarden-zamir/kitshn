@@ -3638,16 +3638,6 @@ export class ConnectBridge {
     });
   }
 
-  /**
-   * Tells the daemon of a place that offline drops wait for it. False when it is not connected.
-   */
-  wakeDrops(placeId: CardId): boolean {
-    const connected = this.socketOf(placeId);
-    if (connected === null) return false;
-    send(connected.socket, { type: "drops.ready" });
-    return true;
-  }
-
   /** Protocol 4.11: tells the chosen machine that there are copies of kitshn for it. What it said before is old then. */
   wakeCopies(placeId: CardId): void {
     const connected = this.socketOf(placeId);

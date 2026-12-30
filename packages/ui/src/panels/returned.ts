@@ -15,7 +15,7 @@ import {
   type ReturnedCopy,
   type ReturnedMember,
 } from "@kitshn/core/client";
-import { probePasskeySession } from "../lib/op.ts";
+import { ASKED, probePasskeySession } from "../lib/op.ts";
 import { BACKGROUND, PluginOpRefused, callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import { callImpact, memberDeleteImpact } from "../rooms/who-model.ts";
@@ -196,7 +196,7 @@ export async function sendTakeOut(
     let result = await send(call, false);
     if (!result.ok && "error" in result && result.error.code === "passkey") result = await send(call, true);
     if (result.ok) continue;
-    if ("askId" in result) throw new Error("This waits for an approval.");
+    if ("askId" in result) throw new Error(ASKED);
     if (result.error.code === "passkey") throw new Error(result.error.message);
     if (result.error.code !== "not-found") throw new TakeOutRefused(result.error.message);
   }

@@ -7,6 +7,8 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -35,7 +37,10 @@ import {
 } from "./protocol.ts";
 import { until } from "./testkit.ts";
 
-const [FIRST, BROKEN, SECOND] = ["111111111111", "bad000000bad", "222222222222"] as const;
+const [BROKEN, SECOND] = ["bad000000bad", "222222222222"] as const;
+/** The daemon of the latest release, which the workflow downloads. Without it, one of this source. */
+const FROM = process.env["KITSHN_UPDATE_FROM"];
+let first = "111111111111";
 const HOSTS = { app: "app.example.com", t3: "t3.example.com" };
 type CardName = keyof typeof HOSTS;
 const CARDS = Object.keys(HOSTS) as CardName[];
@@ -386,7 +391,11 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         const sum = createHash("sha256").update(packed).digest("hex");
         files.set(`edge-${version}/SHA256SUMS`, Buffer.from(`${sum}  ${asset}\n`));
       };
-      compileDaemon(null, binary, releaseDefines(FIRST), { env, stdio: "pipe" });
+      if (FROM) {
+        copyFileSync(FROM, binary);
+        chmodSync(binary, 0o755);
+        first = execFileSync(binary, ["version"], { env, encoding: "utf8" }).trim();
+      } else compileDaemon(null, binary, releaseDefines(first), { env, stdio: "pipe" });
       const second = join(home, "second");
       compileDaemon(null, second, releaseDefines(SECOND), { env, stdio: "pipe" });
       publish(SECOND, second);
@@ -466,7 +475,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         if (over()) throw new Error(`no ${what}: ${refused() ?? "the daemon ended"}`);
       };
       try {
-        await wait(seesVersion(FIRST), "the first daemon");
+        await wait(seesVersion(first), "the first daemon");
         const plugin = plugged({ app: app.port!, t3: t3.port }, alone.signal);
         await wait(() => plugin.lists.length > 0, "the registration of T3");
         const mesh = {
@@ -561,7 +570,7 @@ describe.skipIf(!process.env["KITSHN_UPDATE_TRAFFIC"])(
         await wait(() => log.includes(`the update to edge-${BROKEN} failed`), "the way back");
         const back = server.versions.length;
         await wait(() => server.versions.length > back, "the daemon before the broken one");
-        expect(server.versions.at(-1)).toBe(FIRST);
+        expect(server.versions.at(-1)).toBe(first);
         await Bun.sleep(1000);
         server.update(SECOND);
         await wait(seesVersion(SECOND), "the new version");

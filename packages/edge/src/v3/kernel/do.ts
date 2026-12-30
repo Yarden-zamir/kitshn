@@ -41,6 +41,7 @@ import {
   requestAsAsk,
   requestStatus,
   deployRequests,
+  prepareCall,
   inTime,
   type OperationRequest,
   type DeployRequests,
@@ -114,7 +115,6 @@ import {
   type EventOpOutput,
   type OpOutput,
   eventOps,
-  principalOf,
   type AskId,
   type ChangeId,
   type Card,
@@ -429,7 +429,6 @@ import {
   nestsDeeper,
 } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
-import { ClipboardStore, clipboardPlugin } from "../plugins/clipboard.ts";
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { builtInServes, capabilityRulesFrom } from "./plugin-capabilities.ts";
 import { nextReceiptSweep, sweepReceipts, tracks } from "./commands.ts";
@@ -464,19 +463,10 @@ import {
   type ScheduleDeps,
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
-import { dropKey, type DropQueue } from "../plugins/drops.ts";
 import type { FileAnswer, FileLease } from "../delivery-file.ts";
 import { cardPrefix, type Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
-import {
-  deleteDrop,
-  hasDrop,
-  nextDropDue,
-  readyDrop,
-  readyDrops,
-  sqlDropQueue,
-  staleDrops,
-} from "./drops.ts";
+import { deleteDrop, dropKey, hasDrop, nextDropDue, readyDrop, readyDrops, staleDrops } from "./drops.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
@@ -1355,8 +1345,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private reconcileAgain = false;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
   private readonly retryWorkerRoutes = new Set<string>();
-  /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
-  private readonly clipboard = new ClipboardStore();
   /** The pages that show a Screen, for a call from outside. It asks them when it comes. */
   private readonly screenPages = new ScreenPages(this.ctx, (socket) => this.personOfTab(socket));
   private readonly personOfTab = (socket: WebSocket) =>
@@ -2847,23 +2835,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** The R2 bucket of offline drops (`files.drop_offline`). null: no files plugin, so no drop to delete. */
+  /** The R2 bucket of the files that still wait for a machine (drops.ts). null: no files plugin, so no drop to delete. */
   protected dropBucket(): Pick<Bucket, "delete"> | null {
     return null;
   }
 
   /** The name of a Member for a text that anybody may read. */
   protected readonly publicName = (id: MemberId) => publicName(loadGraph(this.ctx.storage.sql), id);
-
-  /** The queue of `files.drop_offline` for the files plugin of a subclass: SQLite, the sender's name, the wakeup. */
-  protected dropQueue(sql: SqlStorage): DropQueue {
-    return sqlDropQueue(
-      sql,
-      this.publicName,
-      (placeId) => void this.bridge()?.wakeDrops(placeId),
-      () => this.planInBackground(null),
-    );
-  }
 
   /**
    * Worker-level preview trust settings (`DEPLOY_OWNER_IDS`, `DEPLOY_PREVIEW_TRUST`, `DEPLOY_TRUSTED_ACTORS`).
@@ -3931,10 +3909,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const why = requestEnds(sessions.sql, loadGraph(sessions.sql), request);
       if (why !== null) throw end(why);
       const until = restartOf(sessions.sql, request)?.until ?? 0;
-      const view = operationReference(sessions.sql, request)?.view;
+      const { view, proved } = operationReference(sessions.sql, request) ?? {};
+      // As for a call by hand: its device was removed, or no passkey login of that time counts any more.
+      if (by && proved) {
+        const { device, passkeyAt = 0 } = proved;
+        if (!(device ? sessions.keeps(by, device) : passkeyAt >= passkeyTrustedFrom(sessions.sql)))
+          throw end("The passkey that was given for it does not count any more. Somebody has to ask again.");
+      }
       const as: Caller = {
         ...caller,
-        passkey: false,
+        // `proven` has checked that the login which verified goes on. Without a login, nobody could say so.
+        ...(proved && session ? { ...proved, passkey: true } : { passkey: false }),
         plugin: null,
         ask: NO_ASK_HINT,
         // Each check before the start takes time, and the hour can end meanwhile.
@@ -4297,12 +4282,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
     });
-    const clipboard = clipboardPlugin({
-      store: this.clipboard,
-      cards: sqlCards(sql),
-      principalOf: (memberId) => principalOf(loadGraph(sql), memberId).id,
-      nameOf: this.publicName,
-    });
     const screen = screenPlugin({
       graph: () => loadGraph(sql),
       pages: this.screenPages,
@@ -4355,7 +4334,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       deploy,
       release,
       device,
-      clipboard,
       screen,
       actions,
       this.copies.plugin(() => reviewReturn(this.reviewSource())),
@@ -6725,7 +6703,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // A command that waits for its approval asks again and again, and only looks.
         if (opName === "ask.read") runtime.sessions.lookAhead();
         // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        else if (opName !== "pause.set") await runtime.sessions.preparePlanning();
+        else if (opName !== "pause.set") await prepareCall(runtime.sessions, opName);
         // A verification counts only next to login settings that kitshn read within the last minute.
         else if (
           hasProof(runtime.sessions, actor.id) &&
@@ -6980,7 +6958,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (!policy || caller.plugin || caller.preview)
           return error(403, "refused", "Unsupported automated request.");
         try {
-          await automated.sessions.preparePlanning();
+          await prepareCall(automated.sessions, opName);
           const hooks = operations(automated.sessions, policy);
           const outcome = await this.runOperation(
             caller,
@@ -7153,6 +7131,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           "refused",
           `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
         );
+      const newest = path === INSTALLATION_PATH ? await this.newestVersion(now) : null;
       const read =
         path === USAGE_PATH
           ? this.usageRead(now, await planView(sql, this.planBucket()))
@@ -7162,7 +7141,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               copies: this.copies.status(),
               history: historyRead(sql),
               github: await this.githubHook.missing(),
-              newest: await this.newestVersion(now),
+              newest: newest?.version ?? null,
+              ahead: newest !== null && (this.deployment()?.at ?? 0) > newest.at,
               approvalsWait: moveWaits(sql, now),
               passkeyLogin: await this.passkeyLogin(),
               ...this.outdated.read(this.oldHost(), now),
@@ -7795,7 +7775,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const { sessions } = runtime;
     const session = pageSession(request, sessions, caller.memberId);
     if (session === null) return undefined;
-    if (name !== "pause.set") await inTime(sessions.preparePlanning());
+    if (name !== "pause.set") await inTime(prepareCall(sessions, name));
     return { ...operationRequest(sessions, policy, session), page: true };
   }
 

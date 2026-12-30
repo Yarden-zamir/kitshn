@@ -417,7 +417,6 @@ describe("names on a command line", () => {
     [["redeploy"], "deploy.redeploy"],
     [["jobs"], "jobs.list"],
     [["logs", "--plugin", "compose"], "compose.logs"],
-    [["clip", "--clear", "--card"], "clipboard.clear"],
     [["share", "localhost:3000", "--hostname", "h.example.com", "--card"], "localhost.share"],
   ])("%s takes the name of a card, and an id makes no other call", async ([command, ...flags], name) => {
     const line = (word: string) =>

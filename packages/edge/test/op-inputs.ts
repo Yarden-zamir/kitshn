@@ -51,7 +51,6 @@ export const inputs: Record<string, object> = {
   "values.set": { cardId: "c1", key: "PORT", value: "1", preview: false },
   "values.delete": { cardId: "c1", key: "PORT", preview: false },
   "files.delete": { cardId: "c1", path: "a" },
-  "files.drop_offline": { cardId: "c1", filename: "a.txt", size: 1, sha256: "0".repeat(64) },
   "site.configure": { cardId: "c1", active: {} },
   "site.upload_add": {
     cardId: "c1",
@@ -113,7 +112,6 @@ export const inputs: Record<string, object> = {
   "deploy.ensure_card": { key: "app", cardId: "new", driver: "cf-worker", hostnames: [], envSummary: [] },
   "backup.restore": { cardId: "c1", runId: "b1", paths: ["data"] },
   "actions.webhook_token": { cardId: "c1", action: "restart" },
-  "clipboard.write": { cardId: "m1", text: "Hello" },
   "screen.open": { cardId: "c1", open: { cardId: "c1" } },
   "screen.open_any": { cardId: "c1", on: "all", open: { cardId: "c1" } },
   "screen.select": { cardId: "c1", cardIds: ["c1"] },

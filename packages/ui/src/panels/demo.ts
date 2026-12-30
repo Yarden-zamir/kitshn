@@ -711,6 +711,7 @@ export function demoPanelsSource({
       return {
         version: DEMO_VERSION,
         newest: DEMO_VERSION,
+        ahead: false,
         backups: [...new Set(backups.flatMap((job) => job.cardId ?? []))].map((cardId) => ({
           cardId,
           at: good.find((job) => job.cardId === cardId)?.createdAt ?? null,

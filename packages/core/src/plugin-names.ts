@@ -23,7 +23,6 @@ export const EDGE_BUILT_IN_PLUGINS: readonly string[] = [
   "secrets",
   "values",
   "actions",
-  "clipboard",
   "screen",
   "github",
   "cf-access",

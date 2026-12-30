@@ -239,7 +239,7 @@ async function personalAccess(
     if (
       viewer !== person.member ||
       typeof revision !== "string" ||
-      !/^[A-Za-z0-9_-]{1,128}$/.test(revision) ||
+      !/^[A-Za-z0-9_-]+$/.test(revision) ||
       !Array.isArray(wires) ||
       wires.some((w) => !isRecord(w) || typeof w["id"] !== "string") ||
       new Set(wires.map((w) => w.id)).size !== wires.length

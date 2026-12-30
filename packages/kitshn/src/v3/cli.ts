@@ -1,4 +1,4 @@
-// The v3 CLI: `check`, `types`, `deploy`, `logs`, `publish`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
+// The v3 CLI: `check`, `types`, `deploy`, `logs`, `publish`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import {
@@ -124,7 +124,6 @@ import {
 import { StoredRecipe } from "./context.ts";
 import { applyMachine, portOf, shareEphemeral } from "./share.ts";
 import { nodeTryDeps, tryApp } from "./try.ts";
-import { gitCred } from "./git-cred.ts";
 import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { fallbackProblems } from "./fallback-workflow.ts";
@@ -132,7 +131,6 @@ import { broughtBy, syncSubscriptions, type RecipeId } from "./subscription-sync
 import { placesFor, syncViews, viewConfig, wantOf } from "./view-sync.ts";
 import { toolArguments, toolCall, toolDescriptors, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
-import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access } from "./access-cli.ts";
@@ -2148,17 +2146,11 @@ export const OPTIONS = {
   loads: { type: "string", multiple: true },
   new: { type: "boolean" },
   raw: { type: "boolean" },
-  write: { type: "boolean" },
   sync: { type: "boolean" },
   out: { type: "string", multiple: true },
   arg: { type: "string", multiple: true },
   name: { type: "string" },
   to: { type: "string" },
-  from: { type: "string" },
-  once: { type: "boolean" },
-  clear: { type: "boolean" },
-  offline: { type: "boolean" },
-  copy: { type: "boolean", short: "c" },
   help: { type: "boolean", short: "h" },
 } as const;
 
@@ -2629,29 +2621,6 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
       }
       case "vault":
         return await vault(target, rest, tail, { raw: values.raw ?? false, allow: values.allow ?? [] });
-      case "clip":
-      case "paste": {
-        if (rest.length > 0)
-          return usage(`${command} takes no argument: pipe the text, or name a machine with --to.`);
-        const misplaced = command === "clip" ? values.from : values.to;
-        if (misplaced !== undefined)
-          return usage(command === "clip" ? "clip takes --to, not --from." : "paste takes --from, not --to.");
-        const local = io.localClipboard ?? systemClipboard(process.platform, io.env);
-        const common = {
-          card: values.card,
-          clear: values.clear ?? false,
-          json: values.json ?? false,
-        };
-        if (command === "paste")
-          return await paste(target, { ...common, machine: values.from, copy: values.copy ?? false }, local);
-        return await clip(
-          target,
-          { ...common, machine: values.to, ttl: values.ttl, once: values.once ?? false },
-          local,
-        );
-      }
-      case "git-cred":
-        return await gitCred(target, rest[0], values.write ?? false);
       case "tool": {
         if (rest[0] === "list") return await toolList(mcp, io, values.json ?? false);
         if (rest[0] !== "call") return usage("tool takes list or call, such as kitshn tool call state.read.");
@@ -2719,7 +2688,7 @@ export async function runCli(typed: readonly string[], io: CliIo): Promise<numbe
           target,
           rest[0] ?? usage("send needs a file and a machine."),
           rest[1] ?? usage("send needs a file and a machine."),
-          { name: values.name, offline: values.offline ?? false, ttl: values.ttl },
+          { name: values.name },
         );
       case "jobs": {
         const sub = remote.isJobCommand(rest[0]) ? rest[0] : null;
