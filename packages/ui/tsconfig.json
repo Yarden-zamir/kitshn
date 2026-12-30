@@ -9,5 +9,5 @@
   "include": ["src", "scripts", "*.ts"],
   // A contract test runs UI code against an edge plugin, whose imports need the Workers types that the UI does not
   // load. Bun still runs it, and the edge typecheck covers the plugin side.
-  "exclude": ["src/**/*.contract.test.ts"]
+  "exclude": ["src/**/*.contract.test.ts", "src/map-views/real-kernel.ts"]
 }

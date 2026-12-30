@@ -377,10 +377,18 @@ import {
   standingBy,
   type Approved,
 } from "./standing.ts";
-import { actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
+import { actingPage, asIfSaid, actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
 import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
 import { placeName, quietWays } from "./quiet-ways.ts";
-import { checkUngated, checkView, noNeeds, viewGivesNoMore, viewStillMay } from "./through-view.ts";
+import {
+  checkUngated,
+  checkView,
+  type ViewNeeds,
+  noNeeds,
+  viewGivesNoMore,
+  viewStillMay,
+  waitsForPerson,
+} from "./through-view.ts";
 import type { Page } from "./service-page.ts";
 import { provedLately } from "../identity/proof.ts";
 import { methods } from "../requests/evidence.ts";
@@ -535,6 +543,8 @@ export interface Caller {
   readonly passkeyAt?: number;
   /** The passkey is one of the last minutes (`provedLately`). It opens shares, and nothing that needs the person here. */
   readonly lately?: true;
+  /** The page of this login verifies its person in place, where the call needs a passkey. */
+  readonly verifies?: true;
   /** The passkey login was not checked, so that Pause and the turn off of identity work without that check. */
   readonly passkeyUnchecked?: true;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
@@ -605,6 +615,7 @@ const NARROWER = {
   passkey: false,
   passkeyAt: false,
   lately: false,
+  verifies: false,
   passkeyUnchecked: false,
   preview: true,
   oidcPr: true,
@@ -1140,6 +1151,7 @@ async function runUnshown(
     if (identity && !identity.page)
       caller = {
         ...caller,
+        ...(identity.login && { verifies: true as const }),
         ...(identity.parentId || command?.asked ? { passkey: false } : byPasskey(identity, name)),
       };
     let outcome = await run(caller);
@@ -1262,7 +1274,7 @@ async function lookFirst(
   if (!before.cards.has(cardId as CardId)) return null;
   const needOf = (op: LookOp) => ({ ...cardTarget(cardId as CardId), level: lookLevel(op), op });
   // Nobody is asked for what the view may not read.
-  checkView(before, caller, { requirements: [needOf(name)] }, now);
+  checkCaller(before, caller, { requirements: [needOf(name)] }, now);
   const reads = (graph: Graph, passkey = true) => {
     const requirements = [needOf(name)];
     return evaluateRule(graph, { caller: caller.memberId, passkey, requirements }, now).verdict;
@@ -1633,7 +1645,7 @@ async function run(
       if (wireId !== null && !mayKnow(storage.sql, map, caller, wireId, call.op, now))
         throw new OpFailure("not-found", `No wire ${wireId}`);
     }
-    checkView(map, caller, { requirements: kernelRequirements(map, call) }, now);
+    checkCaller(map, caller, { requirements: kernelRequirements(map, call) }, now);
   }
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
@@ -1807,7 +1819,7 @@ async function run(
   if (caller.view && (call.op === "wire.set" || call.op === "organize.createRoomAndMove")) {
     const requirements = kernelRequirements(graph, call);
     for (const grant of call.op === "wire.set" ? [call.input] : organizeGrants(call.input))
-      checkView(graph, caller, { requirements, grant }, now);
+      checkCaller(graph, caller, { requirements, grant }, now);
   }
   if (call.op === "organize.createRoomAndMove") {
     if (canonicalJson(binding) !== canonicalJson(planOrganization(sql, call.input, now)))
@@ -3065,6 +3077,36 @@ const passkeyRuns = (
     requestedGrant(call),
   ).verdict === "run";
 
+/**
+ * Who calls, for a look at the view. Where their own shares want a passkey that their page can still ask for, their own rule
+ * asks for it, after the question of the view. So the view answers as if they had it, and the call runs only once they do.
+ */
+const throughView = (
+  graph: Graph,
+  caller: Caller,
+  {
+    requirements,
+    askable = [],
+    grant,
+  }: ViewNeeds & { readonly askable?: readonly Requirement[] | undefined },
+  now: number,
+): Caller => {
+  const { memberId, passkey, verifies } = caller;
+  if (!verifies || passkey || !waitsForPerson(graph, caller, { requirements, grant }, now)) return caller;
+  const page = { ...actingPage(), person: memberId, passkey };
+  const own = askableVerdict(graph, { caller: memberId, passkey, page }, requirements, askable, now, grant);
+  return own.verdict === "refuse" && own.reason === "missing" && own.passkeyHelps
+    ? { ...caller, passkey: true }
+    : caller;
+};
+/** `checkView` for a call that may still verify its person. */
+const checkCaller = (
+  graph: Graph,
+  caller: Caller,
+  needs: Parameters<typeof throughView>[2],
+  now: number,
+): ReturnType<typeof checkView> => checkView(graph, throughView(graph, caller, needs, now), needs, now);
+
 /** Whether this caller pauses or resumes without anybody else. Then nothing outside of kitshn may hold the call up. */
 const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller, now: number) => {
   if (call.op !== "pause.set") return false;
@@ -3197,8 +3239,8 @@ function decideCall(
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
   // Before anybody is asked, and again for each call that goes on after an approval.
-  const viewNeeds = { requirements: call.requirements, grant: requestedGrant(call) };
-  let viewAsks = checkView(graph, caller, viewNeeds, now);
+  const viewNeeds = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
+  let viewAsks = checkCaller(graph, caller, viewNeeds, now);
   const { pressed: by, siteButton } = caller;
   if (siteButton) {
     // Only its button may start it: the rules of the Site count again then (`pressRun`).
@@ -3281,7 +3323,7 @@ function decideCall(
   if (other) throw other;
   if (atPage(graph, caller, call.requirements, viewAsks, now)) {
     confirmAtPage(storage, graph, caller, call, now, several);
-    viewAsks = checkView(graph, caller, viewNeeds, now);
+    viewAsks = checkCaller(graph, caller, viewNeeds, now);
   }
   const page = saidYesNow() ? { ...SAID_YES, person: caller.memberId, passkey: caller.passkey } : undefined;
   const asker = { caller: caller.memberId, passkey: caller.passkey, ...(page && { page }) };
@@ -3489,8 +3531,11 @@ function confirmAtPage(
   if (!page) throw refused({ reason: "asks-at-page" });
   // It cannot work, or it would give more than the view holds, so nobody reads a question about it.
   call.beforeAsk?.(false);
-  const finished = call.tryOut?.() ?? call.makes?.map() ?? undefined;
-  if (finished) viewGivesNoMore(graph, finished, caller, now, true);
+  const finished = asIfSaid(() => call.tryOut?.() ?? call.makes?.map() ?? undefined);
+  if (finished) {
+    const needs = { requirements: call.requirements, askable: call.askable, grant: requestedGrant(call) };
+    viewGivesNoMore(graph, finished, throughView(graph, caller, needs, now), now, true);
+  }
   const plain = { ...call, personPasskey: false };
   let spec: (AskSpec & Classified) | undefined;
   let open: string | null = null;
@@ -3525,6 +3570,17 @@ interface Asking extends Pick<PageQuestion, "op" | "text" | "decision"> {
   readonly hash: string;
   readonly requirements: readonly Requirement[];
 }
+/** What a decision says, whatever the order: a change that makes several shares gives them new IDs on each try. */
+const inAnyOrder = ({ lines, things, ...rest }: PageQuestion["decision"]) => {
+  const sorted = (all: readonly unknown[]) => all.map((each) => canonicalJson(each as never)).sort();
+  return {
+    ...rest,
+    lines: sorted(
+      lines.map(({ of, ...line }) => ({ ...line, ...(of !== undefined && { of: things?.[of] }) })),
+    ),
+    things: sorted(things ?? []),
+  };
+};
 /** Returns with the yes of the person at the page to exactly this, or throws the question. */
 export function askAtPage(
   graph: Graph,
@@ -3541,7 +3597,7 @@ export function askAtPage(
       ? placeName(graph, asTarget(first))
       : "something that you do not see",
   };
-  const says = canonicalJson([target, decision, text, command ?? null] as never);
+  const says = canonicalJson([target, inAnyOrder(decision), text, command ?? null] as never);
   const bound: Bound = { op, hash, caller: memberId, view, page, says, requirements };
   if (saidYesTo(graph, bound, now)) return;
   throw new AsksAtPage({
@@ -3788,7 +3844,7 @@ async function runPlugin(
     const { requirements } = plugins.registry.prepare(name, rawInput);
     if (requirements.length === 0) throw noNeeds(name);
     // Before anybody is asked for a part of it, such as its computer.
-    checkView(loadGraph(storage.sql), caller, { requirements }, now);
+    checkCaller(loadGraph(storage.sql), caller, { requirements }, now);
   }
   await askForComputer(storage, caller, name, rawInput, now, plugins);
   let call = plugins.registry.prepare(name, rawInput);

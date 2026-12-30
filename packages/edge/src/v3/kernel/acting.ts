@@ -46,6 +46,18 @@ export const SAID_YES: Page = { id: "page", change: "call", yes: { id: "page", c
 /** The page of the call that runs now, for the rule. */
 export const actingPage = (): Page => (acting.getStore()?.said ? SAID_YES : NO_YES);
 export const saidYesNow = (): boolean => acting.getStore()?.said === true;
+/** What `work` does if the person says yes, to find out what their question says. It keeps nothing. */
+export function asIfSaid<T>(work: () => T): T {
+  const now = acting.getStore();
+  if (!now) return work();
+  const before = now.said;
+  now.said = true;
+  try {
+    return work();
+  } finally {
+    now.said = before;
+  }
+}
 /** From here on the call has the yes. */
 export function sayYes(): void {
   const now = acting.getStore();

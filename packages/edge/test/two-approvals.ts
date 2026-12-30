@@ -469,7 +469,12 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     who: string,
     name: string,
     input: unknown,
-    more: { body?: string; parent?: string; noAsk?: boolean } = {},
+    more: {
+      body?: string;
+      parent?: string;
+      noAsk?: boolean;
+      view?: string;
+    } = {},
   ) => {
     await identity(who, "inbox", {});
     const response = await post(who, "/op/" + name, more.body ?? JSON.stringify(input), {
@@ -477,6 +482,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
       "Kitshn-Identity": "1",
       ...(more.noAsk ? { "X-Kitshn-No-Ask": "1" } : {}),
       ...(more.parent ? { "x-kitshn-request-parent": more.parent } : {}),
+      ...(more.view ? { [VIEW_HEADER]: more.view } : {}),
       ...(more.body === undefined
         ? {}
         : { "x-kitshn-input": JSON.stringify(input), "content-length": String(more.body.length) }),
@@ -523,6 +529,14 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     const response = await post(who, "/api/identity/" + path, JSON.stringify(body), logins.get(who));
     return response.json<T>();
   }
+  /** A browser of this person: each call goes out as its page sends it, with the cookie and the login of the browser. */
+  const browser = async (who: string) => {
+    const page = { origin, "sec-fetch-site": "same-origin" };
+    const opened = await post(who, "/api/identity/capabilities", JSON.stringify({ version: 1 }), page);
+    const cookie = opened.headers.get("set-cookie")!.split(";")[0]!;
+    return (path: string, { method = "GET", headers, body = null }: RequestInit = {}) =>
+      post(who, path, body, { ...Object.fromEntries(new Headers(headers)), ...page, cookie }, method);
+  };
   const view = async (who: string, id: string) =>
     (await identity<{ requests: RequestView[] }>(who, "inbox", { opened: id })).requests.find(
       (each) => each.id === id,
@@ -741,6 +755,7 @@ export async function fixture(state: DurableObjectState, mark = MARK) {
     as,
     sql,
     onPage,
+    browser,
     told,
     flags,
     workers,
