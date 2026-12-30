@@ -211,6 +211,17 @@ describe("plugins.sock card-issue", () => {
       ok: true,
     });
     expect(s.issues.pop()?.issues).toEqual([{ ...issue("manager.quota_low"), advice }]);
+    // Advice that breaks a limit goes alone. Its problem and the others of the same report stay.
+    const broken = { ...issue("manager.quota_low"), advice: { steps: [] } } as CardIssue;
+    expect(
+      await send("b", CARD, [broken, { ...issue("manager.quota_low"), slotId: "second" }]),
+    ).toMatchObject({
+      ok: true,
+    });
+    expect(s.issues.pop()?.issues).toEqual([
+      { ...issue("manager.quota_low"), advice: null },
+      { ...issue("manager.quota_low"), slotId: "second" },
+    ]);
     expect(await send("2", CARD, [])).toMatchObject({ ok: true });
     expect(s.issues).toEqual([
       {

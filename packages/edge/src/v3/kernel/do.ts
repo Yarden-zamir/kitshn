@@ -262,7 +262,7 @@ import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { ANOTHER_SHARE, actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
-import { isStatsOp, seesCard } from "./stats.ts";
+import { isStatsOp, seesCard, withoutAdvice } from "./stats.ts";
 import { nextCheck, runsOfChecks, tellGitHub } from "./commit-checks.ts";
 import { standingName, EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
@@ -8124,6 +8124,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : { ...event, connection: visible },
           );
         };
+      }
+      if (event.type === "card.issue" && event.issues.some((issue) => issue.advice)) {
+        const bare = JSON.stringify({
+          ...event,
+          issues: event.issues.map(withoutAdvice),
+        } satisfies LiveEvent);
+        messageFor = (viewer) =>
+          viewer !== undefined && audience.controls(viewer, event.cardId as CardId, now) ? message : bare;
       }
       for (const socket of sockets) {
         try {

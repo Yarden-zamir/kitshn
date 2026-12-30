@@ -186,6 +186,13 @@ describe("the advice of a plugin", () => {
     for (const line of text.split("\n")) expect(line).toMatch(/^# [\p{L}\p{N}\p{M} .,:/_@%+-]*$/u);
   });
 
+  it("shows its steps only to somebody who controls the card, also without a command", async () => {
+    const { at, found } = await camera("nobody-here");
+    const only = { ...found, advice: { ...found.advice, command: null } };
+    expect(adviceFor(only, at)).toEqual({ steps: [expect.stringMatching(/^Ask /)], command: null });
+    expect(problemText(found, [], at)).toContain("The plugin camera reports: ");
+  });
+
   it("shows no command to somebody who does not control the card", async () => {
     const { at, found } = await camera("nobody-here");
     expect(adviceFor(found, at)).toEqual({ steps: [expect.stringMatching(/^Ask /)], command: null });

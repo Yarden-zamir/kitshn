@@ -100,6 +100,8 @@ export const CARD_ISSUE_DETAIL_MAX = 200;
 export const CARD_ISSUE_STEPS_MAX = 3;
 export const CARD_ISSUE_STEP_MAX = 160;
 export const CARD_ISSUE_COMMAND_MAX = 200;
+/** The advice of all issues of one card together, as UTF-8 JSON. The longest single advice in any script fits. */
+export const CARD_ISSUE_ADVICE_BYTES = 2048;
 
 /**
  * The advice of a plugin for its own problem. It is the text of a stranger: kitshn shows it with the name of the plugin,

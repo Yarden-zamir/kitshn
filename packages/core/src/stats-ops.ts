@@ -2,7 +2,7 @@
 // keeps 24 hours of samples in memory and answers a `stats` request; the Worker joins the deploys of the window from
 // `jobs`. Both are `read` ops, so they write nothing and run during a Pause. The daemon answer schemas live here too,
 // so the Worker decodes what the daemon sends with the same shapes that the op answers.
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import {
   CARD_ISSUE_COMMAND_MAX,
   CARD_ISSUE_DETAIL_MAX,
@@ -67,14 +67,19 @@ export const CardHealthSchema = Schema.Struct({
   restarts: Count,
   exitCode: Schema.NullOr(Schema.Int),
 });
-/** Nothing that ends a line, or that turns the direction of the text around it. */
-const HIDDEN = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+/**
+ * Nothing that ends a line, that turns the direction of the text around it, or that nobody sees. The joiners inside a
+ * word or an emoji stay. A pile of marks on one letter would cover the lines above it.
+ */
+const HIDDEN =
+  /[\p{Cc}\u00ad\u061c\u115f\u1160\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]|\p{M}{5}/u;
+const READABLE = /[\p{L}\p{N}]/u;
 const CardIssueAdviceSchema = Schema.Struct({
   steps: Schema.Array(
     Schema.String.check(
       Schema.isMinLength(1),
       Schema.isMaxLength(CARD_ISSUE_STEP_MAX),
-      Schema.makeFilter((text: string) => !HIDDEN.test(text), {
+      Schema.makeFilter((text: string) => !HIDDEN.test(text) && READABLE.test(text), {
         expected: "plain text with no hidden characters",
       }),
     ),
@@ -105,7 +110,10 @@ export const CardIssueSchema = Schema.Struct({
       ),
     ),
   ),
-  advice: Schema.optionalKey(Schema.NullOr(CardIssueAdviceSchema)),
+  // The problem counts more than its advice, so advice that breaks a limit is none, and the report stays.
+  advice: Schema.optionalKey(
+    Schema.NullOr(CardIssueAdviceSchema).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(null)))),
+  ),
 });
 /**
  * K-906: the shared cap of the previews of one app, as the daemon applies it. `group` is the app card. In
