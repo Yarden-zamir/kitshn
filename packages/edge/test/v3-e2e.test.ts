@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { copiedRows } from "./copy.ts";
 import { beginStart, endOldStarts, startHandle, startOf } from "../src/v3/kernel/starts.ts";
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
-import { cardHostnames, cardTarget, machinePolicy } from "@kitshn/core";
+import { cardHostnames, cardTarget, LAN_STAYS_ON_MACHINE, machinePolicy } from "@kitshn/core";
 import { SiteAction } from "../src/v3/kernel/site-actions.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
@@ -440,7 +440,7 @@ describe("/connect", () => {
     }
   });
 
-  it("checks the destination zone before moving from a LAN machine to an edge Site", async () => {
+  it("never moves an app of a LAN machine to an edge Site", async () => {
     await seedWithMachine();
     const object = v3Env.KITSHN.getByName("kitshn");
     const cardId = "lan-to-edge";
@@ -463,9 +463,7 @@ describe("/connect", () => {
           files: [{ path: "index.html", contentType: "text/html", sha256: "a".repeat(64) }],
         },
       });
-      expect(JSON.stringify(result.body)).toContain(
-        "kitshn does not have the domain of external.corp.internal yet.",
-      );
+      expect(JSON.stringify(result.body)).toContain(LAN_STAYS_ON_MACHINE);
       await runInDurableObject(object, (_, state) => {
         expect(getCard(state.storage.sql, cardId)?.placeId).toBe("lan-source");
         expect(
