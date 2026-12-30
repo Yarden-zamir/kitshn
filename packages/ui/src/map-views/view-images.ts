@@ -31,6 +31,7 @@ export function loadImage(address: string): void {
     });
 }
 async function read(address: string): Promise<string | null> {
+  // oxlint-disable-next-line no-restricted-globals -- It reads a picture.
   const answer = await fetch(address);
   const image = await answer.blob();
   if (!answer.ok || !image.type.startsWith("image/") || image.size > LARGEST) return null;

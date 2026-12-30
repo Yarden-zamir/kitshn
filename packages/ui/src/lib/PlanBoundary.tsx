@@ -102,6 +102,7 @@ function LimitNotice({ reset, resume }: { reset: number; resume: (value: null) =
     };
   }, [reset, resume]);
   return (
+    // oxlint-disable-next-line react/forbid-elements -- It has nothing to send and nowhere to go back to.
     <dialog
       className="plan-limit"
       ref={dialog}

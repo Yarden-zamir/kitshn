@@ -1512,7 +1512,8 @@ export function demoRoomsSource({
       return { ok: true, data: { paused: paused() } };
     }
     // Until the first Resume after a return, only these two run.
-    const takesOut = snapshot.returned === "waits" && ["member.delete", "wire.delete"].includes(call.name);
+    const takesOut =
+      snapshot.returned === "waits" && (call.name === "member.delete" || call.name === "wire.delete");
     if (paused() && !takesOut) return refuse("paused", "kitshn is paused. Resume to change the map.");
     if (call.name === "card.stage_icon") {
       const { base64, contentType } = call.input;

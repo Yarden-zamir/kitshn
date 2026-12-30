@@ -17,6 +17,7 @@ import {
   type Requirement,
   type WireGrant,
 } from "@kitshn/core";
+import { operationSet } from "@kitshn/core/client";
 import { actingPage, NO_YES, SAID_YES, saidYesNow, type Through } from "./acting.ts";
 import { moreThanHeld } from "./gives.ts";
 import { OpFailure, refused } from "./op.ts";
@@ -29,7 +30,7 @@ export interface ViewNeeds {
 }
 
 /** What its `state` answers for a view (`useCut`). */
-const IN_ITS_STATE: ReadonlySet<string> = new Set(["state.read", "state.access"]);
+export const IN_ITS_STATE = operationSet("state.read", "state.access");
 /** An operation that says nothing of what it needs, so no view runs it. */
 export const noNeeds = (op: string) =>
   refused({ reason: IN_ITS_STATE.has(op) ? "view-has-state" : "view-not-compared", op });

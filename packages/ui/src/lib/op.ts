@@ -14,6 +14,7 @@ import {
   answersOnce,
   hasCommandReceipt,
   isRecord,
+  operationSet,
   requestIdOf,
   recoverCommand,
   type MemberId,
@@ -481,8 +482,8 @@ export const isPasskeyRefusal = (result: PluginOpResult) =>
   !result.ok && "error" in result && result.error.code === "passkey";
 
 /** The small changes that verify in place, as a request in the Inbox. Any other opens the passkey page at the click. */
-const isVerified = (name: string) =>
-  ["room.rename", "card.set_tags", "card.set_data", "card.stage_icon"].includes(name);
+const VERIFIED = operationSet("room.rename", "card.set_tags", "card.set_data", "card.stage_icon");
+const isVerified = (name: string) => VERIFIED.has(name);
 
 /** The headers of a call: those of `init`, plus the intent when there is one. */
 function headersOf(
