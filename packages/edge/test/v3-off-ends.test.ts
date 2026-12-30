@@ -19,8 +19,22 @@ import {
 } from "./two-approvals.ts";
 
 const KEY = "identity-switch";
+/** What an owner reads before they turn it off. */
+const confirm = async (f: Fixture) =>
+  (
+    await (
+      await f.post("owner", "/op/identity.status", "{}", { origin })
+    ).json<{ data: { offConfirm: string | null } }>()
+  ).data.offConfirm ?? undefined;
 const turnOff = async (f: Fixture, headers: Record<string, string>) =>
-  (await f.post("owner", "/op/identity.set", JSON.stringify({ enabled: false }), headers)).json<Answer>();
+  (
+    await f.post(
+      "owner",
+      "/op/identity.set",
+      JSON.stringify({ enabled: false, confirm: await confirm(f) }),
+      headers,
+    )
+  ).json<Answer>();
 const off = async (f: Fixture) => {
   expect(await turnOff(f, { origin })).toMatchObject({ ok: true });
   expect(JSON.parse(getMeta(f.sql, KEY)!)).toMatchObject({ state: "off" });
@@ -139,18 +153,29 @@ describe("off", () => {
     await off(f);
     expect(await f.op("bot", "ask.read", { askId })).toMatchObject({ ok: true, data: { state: "pending" } });
   });
-  scenario("sends a person on the command line to the page, and changes nothing", async (f) => {
-    shared(f);
-    await rename(f);
-    const { error } = await turnOff(f, {});
-    expect(error?.message).toContain("That page names what ends first.");
-    expect(JSON.parse(getMeta(f.sql, KEY)!)).toMatchObject({ state: "on" });
-    expect(f.requests()).toEqual([null]);
-    // An agent with full control has no such page.
-    f.grant("kitshn", "bot", { id: "bots" });
-    f.changed();
-    expect(await f.op("bot", "identity.set", { enabled: false })).toMatchObject({ ok: true });
-  });
+  scenario(
+    "says to everybody what ends before it does, and takes the confirmation from anywhere",
+    async (f) => {
+      shared(f);
+      await rename(f);
+      f.grant("kitshn", "bot", { id: "bots" });
+      f.changed();
+      const calls = [
+        (input: object) => f.op("bot", "identity.set", input),
+        async (input: object, headers = {}) =>
+          (await f.post("owner", "/op/identity.set", JSON.stringify(input), headers)).json<Answer>(),
+      ];
+      for (const call of calls) {
+        const { error } = await call({ enabled: false });
+        expect(error?.message).toContain("Nothing changed. Read what turning it off ends:");
+        expect(error?.message).toContain(`"confirm":"${await confirm(f)}"`);
+        expect(JSON.parse(getMeta(f.sql, KEY)!)).toMatchObject({ state: "on" });
+      }
+      expect(f.requests()).toEqual([null]);
+      // From a terminal, where nobody sends an origin.
+      expect(await calls[1]!({ enabled: false, confirm: await confirm(f) })).toMatchObject({ ok: true });
+    },
+  );
   scenario("works during a Pause", async (f) => {
     shared(f);
     await rename(f);
