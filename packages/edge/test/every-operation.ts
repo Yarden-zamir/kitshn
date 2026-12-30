@@ -22,7 +22,7 @@ export const now = Date.now();
  */
 export function looseRegistry(storage: DurableObjectStorage): Registry {
   const { adapters } = contracts(storage);
-  const { prepare, ...registry } = createRegistry([]);
+  const registry = createRegistry([]);
   const plugins = Object.entries(adapters) as unknown as [string, PluginOp][];
   // Only a Site with data has a time to go back to. `v3-go-back-asks.test.ts` asks with a real one.
   const time = { already: () => null, oneTimeReview: () => [] };
@@ -33,7 +33,7 @@ export function looseRegistry(storage: DurableObjectStorage): Registry {
     ...registry,
     ops,
     prepare(name, input) {
-      const { op } = ops.get(name) ?? prepare(name, input);
+      const { op } = ops.get(name) ?? registry.prepare(name, input);
       // The Worker takes the target of a machine operation from its level, like `onCard`.
       const needs: readonly Need[] = (op.requires ?? onCard(op.level).requires)(input as never);
       return {
