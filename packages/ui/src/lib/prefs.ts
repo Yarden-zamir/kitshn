@@ -109,6 +109,11 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   };
 }
 
+/** What "Reset defaults" sets. The views of cards that this person added are no setting of the display, so they stay. */
+export const DISPLAY_DEFAULTS = (({ cardViews: _cards, wantedViews: _wanted, ...display }) => display)(
+  DEFAULT_UI_PREFS,
+);
+
 /** Puts the view of a card beside the Map and the List on this device, or takes it away. */
 export const showCardView = (cardId: string, on: boolean): void =>
   writeUiPrefs({

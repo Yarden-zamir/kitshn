@@ -1,8 +1,9 @@
 // The operational panels in `?demo=1`, opened from the topbar Panels menu of the whole app.
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
+import { showCardView } from "../lib/prefs.ts";
 import { reloadView } from "../lib/reload.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { RoomsSource } from "../rooms/source.ts";
@@ -469,8 +470,11 @@ describe("Settings", () => {
     expect(events).toBe(5);
     window.removeEventListener("kitshn-ui-prefs", listen);
 
+    act(() => showCardView("machines", true));
     await userEvent.click(within(display).getByRole("button", { name: "Reset defaults" }));
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toMatchObject({
+      // A view that they added is no setting of the display.
+      cardViews: ["machines"],
       favicons: true,
       snapRoomsToGrid: false,
       defaultPanMode: "select",

@@ -18,7 +18,7 @@ import {
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
-  DEFAULT_UI_PREFS,
+  DISPLAY_DEFAULTS,
   LIVE_PREVIEW_ZOOM_OPTIONS,
   OVERVIEW_ZOOM_OPTIONS,
   useUiPrefs,
@@ -219,7 +219,7 @@ const LIVE_ZOOM_OPTIONS = LIVE_PREVIEW_ZOOM_OPTIONS.map((zoom) => ({
   label: zoom === 0 ? "Always" : `${Math.round(zoom * 100)}%`,
 }));
 
-const PREF_KEYS = Object.keys(DEFAULT_UI_PREFS) as readonly (keyof UiPrefs)[];
+const PREF_KEYS = Object.keys(DISPLAY_DEFAULTS) as readonly (keyof typeof DISPLAY_DEFAULTS)[];
 
 function DisplaySection({
   theme,
@@ -230,7 +230,7 @@ function DisplaySection({
 }) {
   const prefs = useUiPrefs();
   const change = (patch: Partial<UiPrefs>) => writeUiPrefs(patch);
-  const hasCustom = PREF_KEYS.some((key) => prefs[key] !== DEFAULT_UI_PREFS[key]);
+  const hasCustom = PREF_KEYS.some((key) => prefs[key] !== DISPLAY_DEFAULTS[key]);
   return (
     <section className="ops-group" aria-label="Map and display">
       <h3>Map & display</h3>
@@ -312,7 +312,7 @@ function DisplaySection({
       </div>
       <div className="settings-row">
         <span className="muted">Restore browser display defaults</span>
-        <Button size="sm" disabled={!hasCustom} onClick={() => writeUiPrefs(DEFAULT_UI_PREFS)}>
+        <Button size="sm" disabled={!hasCustom} onClick={() => writeUiPrefs(DISPLAY_DEFAULTS)}>
           Reset defaults
         </Button>
       </div>
