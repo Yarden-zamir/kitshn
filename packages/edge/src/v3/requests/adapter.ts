@@ -8,6 +8,7 @@ import {
 } from "@kitshn/core";
 import type { Refusal } from "@kitshn/core";
 import type { BrowserVerifier } from "../identity/enrollment.ts";
+import type { Need } from "../identity/transport.ts";
 import { issue } from "../identity/challenge.ts";
 import { checkProof, prove, reusableProof, type Evidence } from "../identity/proof.ts";
 import { type Ending, type Sessions, allow, Refused, steady } from "../identity/session.ts";
@@ -602,22 +603,38 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
       };
     });
   }
-  function approval(action: RequestAction, review: Review, row: Row, plan: Plan, actor: Actor) {
+  /** `planned`: only says what is missing. A proof that waits for a look at Cloudflare counts, and nothing is released. */
+  function approval(
+    action: RequestAction,
+    review: Review,
+    row: Row,
+    plan: Plan,
+    actor: Actor,
+    planned = false,
+  ) {
     steady(row.kind === "approval");
     const rule = plan.rows.get(row.id);
     steady(rule?.kind === "approval");
     let waits = false;
     const candidate = { row, leaf: actor.leaf, session: login?.sessionRef ?? null };
-    const proofs = answerProofs(s, plan, review, candidate, () => (waits = true));
+    const proofs = answerProofs(s, plan, review, candidate, () => (waits = true), planned);
     if (action === "deny")
       return { proofs, ready: plan.canDeny(rule.memberId, actor.leaf as MemberId, proofs.verified) };
     const answers = reservations(plan, review);
     answers.set(rule.memberId, actor.leaf as MemberId);
     const result = plan.evaluate(answers, proofs.verified);
     // The yes of somebody else waits for Cloudflare, so this one cannot be the last.
-    allow(!waits, { reason: "approval-waits" });
+    allow(planned || !waits, { reason: "approval-waits" });
     return { proofs, ready: result.verdict !== "refuse" };
   }
+  const missing = ({ proofs, ready }: ReturnType<typeof approval>, plan: Plan) =>
+    ready
+      ? []
+      : [...proofs.missing].map(([id, rule]) => ({
+          id,
+          ...rule,
+          maxAgeMs: rule.maxAgeMs ?? plan.settings.defaultAgeMs,
+        }));
   function binding(response: RequestResponse, requirement?: string) {
     return inspect(response, (review, row, plan, actor) => {
       allow(login, { reason: "signed-out" });
@@ -737,15 +754,29 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
       const actor = authority.source().actor(identity.memberId);
       return actor ? requests.read(id, actor, s.now()) : null;
     },
-    read: (id: string) =>
-      requests.read(id, context().actor, s.now(), ({ startedBy }) => {
-        if (!login || !startedBy) return {};
-        const known = still ? logins.get(startedBy.login) : undefined;
-        if (known) return { login: known };
-        const view = senderOf(s, login.sessionRef, startedBy);
-        logins.set(startedBy.login, view);
-        return { login: view };
-      }),
+    read(id: string, needs?: (id: string, need: Need) => void) {
+      const { actor } = context();
+      return requests.read(
+        id,
+        actor,
+        s.now(),
+        ({ startedBy }) => {
+          if (!login || !startedBy) return {};
+          const known = still ? logins.get(startedBy.login) : undefined;
+          if (known) return { login: known };
+          const view = senderOf(s, login.sessionRef, startedBy);
+          logins.set(startedBy.login, view);
+          return { login: view };
+        },
+        needs &&
+          ((review, row, action) => {
+            if (action !== "approve" && action !== "deny") return;
+            const plan = authority.plan(review);
+            const requirements = missing(approval(action, review, row, plan, actor, true), plan);
+            if (requirements.length > 0) needs(id, { rowId: row.id, action, requirements });
+          }),
+      );
+    },
     /** The person did not start this request: close it if it is open, and end the login that did if it still lives. */
     disown: (id: string) =>
       s.store.transactionSync(() => {
@@ -785,16 +816,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated,
     takeBack: <No>(id: string, refuse: (mine: boolean) => No | null) =>
       requests.takeBack(id, context().actor, s.now(), refuse),
     answerRequirements: (response: RequestResponse) =>
-      inspect(response, (...args) => {
-        const { proofs, ready } = approval(response.action, ...args);
-        return ready
-          ? []
-          : [...proofs.missing].map(([id, rule]) => ({
-              id,
-              ...rule,
-              maxAgeMs: rule.maxAgeMs ?? args[2].settings.defaultAgeMs,
-            }));
-      }),
+      inspect(response, (...args) => missing(approval(response.action, ...args), args[2])),
     answer(response: RequestResponse) {
       const { actor } = context();
       const answered = requests.answer(

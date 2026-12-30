@@ -221,9 +221,10 @@ export function runtimeRequests(
   const maintenance = requestMaintenance(s, kernel);
   const actions = (actor: Session) => requestAdapter(s, kernel, authenticated(s, actor));
   return {
-    async prepare() {
+    async prepare(ahead = false) {
       askKey = await key();
-      await s.preparePlanning();
+      if (ahead) s.lookAhead();
+      else await s.preparePlanning();
     },
     actions,
     deliveries(budget) {
@@ -240,7 +241,7 @@ export function runtimeRequests(
         );
       });
     },
-    list(actor, opened) {
+    list(actor, opened = [], needs) {
       /** Asked before the person signs that login out. */
       const leaves = leftOpen(s, actor.member);
       const keepsOpen = ({ login }: RequestView, sender: () => string) =>
@@ -263,13 +264,14 @@ export function runtimeRequests(
         .exec<{ id: string }>(
           // Not one condition with OR, and not UNION: both would read every request of the last week.
           `SELECT id FROM (SELECT id, expires_at FROM request_parents WHERE closed IS NULL
-            UNION ALL SELECT id, expires_at FROM request_parents WHERE id=? AND closed IS NOT NULL) ORDER BY expires_at,id LIMIT 257`,
-          opened ?? null,
+            UNION ALL SELECT id, expires_at FROM request_parents
+              WHERE id IN (SELECT value FROM json_each(?)) AND closed IS NOT NULL) ORDER BY expires_at,id LIMIT 257`,
+          JSON.stringify(opened),
         )
         .toArray();
       const read = (id: string) => {
         try {
-          return api.read(id);
+          return api.read(id, needs);
         } catch (error) {
           if (dailyLimit(error)) throw error;
           // One that does not read must not hide the others.
@@ -277,26 +279,24 @@ export function runtimeRequests(
           return null;
         }
       };
-      const past =
-        opened === undefined || parents.some(({ id }) => id === opened)
-          ? null
-          : pastView(s, actor.member as MemberId, actor.id)(opened);
-      if (past) {
-        const { sender, ...view } = past;
-        return [
-          shown({
-            ...view,
-            ...names(view),
-            ...(view.login ? { login: { ...view.login, ...keepsOpen(view, () => sender!) } } : {}),
-          }),
-          ...waiting(),
-        ];
-      }
-      return waiting();
-      function waiting() {
-        return parents.flatMap(({ id }) => {
+      const gone = opened.filter((id) => !parents.some((parent) => parent.id === id));
+      const pastOf = gone.length > 0 ? pastView(s, actor.member as MemberId, actor.id) : () => null;
+      return [
+        ...gone.flatMap((id) => {
+          const past = pastOf(id);
+          if (!past) return [];
+          const { sender, ...view } = past;
+          return [
+            shown({
+              ...view,
+              ...names(view),
+              ...(view.login ? { login: { ...view.login, ...keepsOpen(view, () => sender!) } } : {}),
+            }),
+          ];
+        }),
+        ...parents.flatMap(({ id }) => {
           const view = read(id);
-          return view && (id === opened || view.state === "pending" || view.state === "ready")
+          return view && (opened.includes(id) || view.state === "pending" || view.state === "ready")
             ? [
                 shown({
                   ...view,
@@ -316,8 +316,8 @@ export function runtimeRequests(
                 }),
               ]
             : [];
-        });
-      }
+        }),
+      ];
     },
     shown(memberId, session) {
       if (!kernel.enabled() || memberId === EVERYONE_MEMBER_ID) return null;

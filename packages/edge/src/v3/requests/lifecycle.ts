@@ -462,6 +462,8 @@ export class Requests {
     actor: Actor,
     now: number,
     own?: (review: Review) => Pick<RequestView, "login">,
+    /** Hears each answer that this person can give, in the same look. */
+    can?: (review: Review, row: Row, action: RequestAction) => void,
   ): RequestView | null {
     return this.storage.transactionSync(() => {
       const snapshot = this.refresh(this.load(id, now));
@@ -471,6 +473,7 @@ export class Requests {
       const mine = actor.leaf === review.origin.caller;
       const rows = review.rows.map((row) => {
         const choices = closed ? [] : actions.filter((a) => this.allowed(review, row, actor, a));
+        for (const action of choices) can?.(review, row, action);
         return {
           id: row.id,
           kind: row.kind,
