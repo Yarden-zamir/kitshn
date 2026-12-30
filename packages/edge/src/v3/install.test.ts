@@ -1523,7 +1523,7 @@ describe("Google login through Access", { timeout: 30000 }, () => {
     for (const item of [map, proof])
       expect(bodies("PUT", apps + "/" + item.id)).toMatchObject([{ allowed_idps: ["pin", "gh"] }]);
   });
-  it("pins non-Google login methods on new applications even when Google is on page two", () => {
+  it("names every login method on new applications, also Google on page two", () => {
     const { run, bodies } = bootstrap({
       ...freshRoutes,
       [providers]: routes[providers],
@@ -1532,7 +1532,7 @@ describe("Google login through Access", { timeout: 30000 }, () => {
     expect(run.status, run.stderr).toBe(0);
     const created = bodies("POST", apps);
     expect(created.length).toBeGreaterThan(0);
-    for (const app of created) expect(app).toMatchObject({ allowed_idps: ["pin", "gh"] });
+    for (const app of created) expect(app).toMatchObject({ allowed_idps: ["pin", "gh", "g1", "g2"] });
   });
   it("tests the selected provider alone, removes the trial, then enables the passkey path before admin", () => {
     const { run, calls, bodies } = setup();

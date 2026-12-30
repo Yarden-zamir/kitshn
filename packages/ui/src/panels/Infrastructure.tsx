@@ -1,19 +1,22 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { isIncluded } from "@kitshn/core/client";
-import type { Infrastructure as Inventory, StorageState } from "@kitshn/edge/reads";
-import { dialogSends } from "../lib/map-requests.ts";
-import { fetchWithAuthRedirect, isRedirectResponse, promptPasskeyLogin } from "../lib/op.ts";
+// The domains and the Site storage of kitshn: the same operations that an agent and the command line call. Whoever has
+// no share for one asks an owner, here too.
+import { useEffect, useEffectEvent, useState, type SubmitEvent } from "react";
+import { HOSTNAME, isIncluded, type NextStep } from "@kitshn/core/client";
+import type { DomainList, StorageCheck, StorageState } from "@kitshn/edge/reads";
+import { callPluginOp, pluginData, resultNotice, type ReadCall } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import "./infrastructure.css";
 import { useHold } from "../lib/reload.ts";
 import { plural } from "../lib/format.ts";
+import { Loaded, messageOf, useLoad } from "./load.tsx";
+import { NextStepNote } from "./NextStep.tsx";
 
 const messages: Record<StorageState, string> = {
   permission: "Cloudflare denied access. Review the permissions below.",
   unavailable: "Cloudflare did not confirm the check. Try again before making changes.",
   unsupported: "This account or installation does not support this step.",
-  conflict: "The Worker or domain does not match this installation, or a route is in use. Check again.",
+  conflict: "The Worker does not match this installation, or a deploy goes on. Check again.",
   "opt-in": "Cloudflare requires you to enable R2 for this account. Review its billing terms there.",
   missing: "The kitshn bucket is missing. Create it before connecting the Worker.",
   pending:
@@ -22,8 +25,7 @@ const messages: Record<StorageState, string> = {
   readable: "The Worker can read the bucket. Uploads have not been verified recently.",
   verified: "The Worker uploaded, read and removed a test object.",
 };
-type Action = { action: "prepare" | "test" | "attach" | "detach"; name?: string; id?: string };
-type Zone = Inventory["zones"][number];
+type Zone = DomainList["domains"][number];
 
 /** Hostnames inside a zone, as the Worker matches them; every other dependent is a reason without an address. */
 const within = (host: string, zone: string) => host === zone || host.endsWith("." + zone);
@@ -33,216 +35,335 @@ const INLINE_HOSTS = 3;
 const FILTER_HOSTS = 8;
 /** More affected apps than this collapse behind a disclosure. */
 const INLINE_APPS = 6;
+
+const readDomains = async (call: ReadCall) =>
+  pluginData(await callPluginOp("domains.list", {}, null, call)) as DomainList;
+const readStorage = async (call: ReadCall) =>
+  pluginData(await callPluginOp("storage.check", {}, null, call)) as StorageCheck;
+
+/** Cloudflare fills in the account of whoever opens it. */
+const open = (path: string, text: string) => (
+  <a href={"https://dash.cloudflare.com/?to=/:account" + path} target="_blank" rel="noreferrer">
+    {text} ↗
+  </a>
+);
+
+/** How the last change ended, where it was started. */
+interface Outcome {
+  readonly at: "domains" | "storage";
+  readonly text: string;
+  readonly failed: boolean;
+  readonly needs?: NextStep | undefined;
+  /** The page of the request that it waits for. */
+  readonly ask?: string;
+}
+const Ended = ({ outcome, onDone }: { readonly outcome: Outcome; readonly onDone: () => void }) =>
+  outcome.needs ? (
+    <NextStepNote needs={outcome.needs} onDone={onDone} />
+  ) : (
+    <p role={outcome.failed ? "alert" : "status"}>
+      {outcome.text}{" "}
+      {outcome.ask && (
+        <a href={outcome.ask} target="_blank" rel="noreferrer">
+          See the request ↗
+        </a>
+      )}
+    </p>
+  );
+
 export function Infrastructure({
   onReturn,
   onBack,
   onStorageReady,
+  storageBound = false,
   focus,
 }: {
   onReturn?: () => void;
   /** Shows `← Settings` at the start of the toolbar. */
   onBack?: () => void;
   onStorageReady?: () => void;
+  /** The map says that the Worker has its bucket. */
+  storageBound?: boolean;
   focus?: "storage" | "domains";
 }) {
-  const [data, setData] = useState<Inventory>();
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [ownerBound, setOwnerBound] = useState(false);
-  const [needsPasskey, setNeedsPasskey] = useState(false);
-  const [ownerOnly, setOwnerOnly] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
   useHold(busy);
-  const renew = useRef(false);
-  const active = useRef(false);
-  const openedWithPasskey = useRef(false);
-  const update = async (change?: Action, unlock = false, zoneId?: string, background = false) => {
-    if (active.current) return;
-    active.current = true;
-    setBusy(true);
-    setNotice("");
-    try {
-      if (unlock && renew.current) await promptPasskeyLogin();
-      const protectedRead = unlock || openedWithPasskey.current;
-      const path =
-        (change || protectedRead ? "/op/passkey/infrastructure" : "/op/infrastructure") +
-        (zoneId ? "?zone=" + encodeURIComponent(zoneId) : "");
-      const init: RequestInit = change
-        ? {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ...change,
-              create: data?.storage === "missing",
-              revision: data?.revision,
-              operation: crypto.randomUUID(),
-            }),
-          }
-        : { method: "GET", cache: "no-store" };
-      const sent = (answer: Promise<Response>) =>
-        change
-          ? dialogSends(answer, ({ ok }) => (ok ? null : "Look at Infrastructure for the reason."))
-          : answer;
-      // A focus event must never open a login popup or interrupt the draft.
-      const response = background
-        ? await fetch(path, { ...init, credentials: "same-origin", redirect: "manual" })
-        : await sent(fetchWithAuthRedirect(path, init, !!change || protectedRead, !!change || unlock));
-      if (background && protectedRead && (isRedirectResponse(response) || response.status === 401)) {
-        setNeedsPasskey(true);
-        return;
-      }
-      if (response.status === 403) {
-        const refusal = await response.json();
-        if (refusal.problem === "paused") {
-          setNotice("Resume kitshn before making changes.");
-          return;
-        }
-        if (refusal.problem === "passkey" || refusal.error?.code === "passkey") {
-          renew.current = !!change || protectedRead;
-          setNeedsPasskey(true);
-          setOwnerOnly(false);
-          return;
-        }
-        setOwnerBound(refusal.bound === true);
-        if (refusal.bound === true) onStorageReady?.();
-        setNeedsPasskey(false);
-        setData(undefined);
-        setOwnerOnly(true);
-        return;
-      }
-      const value = await response.json();
-      if (!response.ok) {
-        setNotice(
-          value.problem === "busy"
-            ? "Another change is in progress. Check again."
-            : (messages[value.problem as StorageState] ?? "Check again to see what changed."),
-        );
-        return;
-      }
-      if (!value.checked || !Array.isArray(value.zones)) throw new Error();
-      const state: Inventory = value;
-      if (unlock) openedWithPasskey.current = true;
-      renew.current = false;
-      setOwnerOnly(false);
-      setOwnerBound(false);
-      setNeedsPasskey(false);
-      setData(state);
-      if (state.storage === "verified") onStorageReady?.();
-    } catch {
-      setNotice("Could not confirm the result. Check again before retrying.");
-    } finally {
-      active.current = false;
-      setBusy(false);
-    }
-  };
-  const refresh = useEffectEvent(() => update(undefined, false, undefined, true));
+  const domainRead = useLoad(readDomains);
+  const storageRead = useLoad(readStorage);
+  const refresh = useEffectEvent(() => {
+    domainRead.reload();
+    storageRead.reload();
+  });
   useEffect(() => {
-    void refresh();
     const recheck = () => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible") refresh();
     };
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
   }, []);
-  const ready = !notice && (data?.storage === "verified" || ownerBound);
-  const disabled = busy || needsPasskey || data?.paused || !!notice;
-  const dashboard = "https://dash.cloudflare.com/" + encodeURIComponent(data?.account ?? "");
-  const open = (path: string, text: string) => (
-    <a href={dashboard + path} target="_blank" rel="noreferrer">
-      {text} ↗
-    </a>
-  );
-  const domains = data && (
+  const check = storageRead.state.status === "ready" ? storageRead.state.data : undefined;
+  const ready = check ? check.storage === "verified" : storageBound;
+  const told = useEffectEvent(() => onStorageReady?.());
+  useEffect(() => {
+    if (ready) told();
+  }, [ready]);
+
+  const send = async (at: Outcome["at"], name: `${string}.${string}`, input: object, done: string) => {
+    setBusy(true);
+    setOutcome(null);
+    try {
+      const result = await callPluginOp(name, input);
+      const text = resultNotice(result);
+      setOutcome({
+        at,
+        text: text ?? done,
+        failed: !result.ok && "error" in result,
+        ...(!result.ok && "error" in result ? { needs: result.error.needs } : {}),
+        ...(!result.ok && "askId" in result
+          ? { ask: `/ask/${result.askId}${"identityRequest" in result ? "?request=1" : ""}` }
+          : {}),
+      });
+      if (result.ok) refresh();
+      return result.ok;
+    } catch (error) {
+      setOutcome({ at, text: messageOf(error), failed: true });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = (input: { readonly name: string } | { readonly hostname: string }) =>
+    send("domains", "domains.add", input, "The domain is added.");
+  const ended = (at: Outcome["at"]) => outcome?.at === at && <Ended outcome={outcome} onDone={refresh} />;
+
+  const domains = (
     <section className="infra-section" aria-label="Publishing domains">
       <h3>Publishing domains</h3>
-      {!data.zones.length && (
-        <p className="muted">No domains attached. Adding one keeps your map address and sign-in unchanged.</p>
-      )}
-      {!!data.zones.length && (
-        <ul className="ops-list" aria-label="Domains">
-          {data.zones.map((zone) => (
-            <ZoneItem
-              key={zone.name}
-              zone={zone}
-              disabled={!!disabled}
-              onDetach={() => void update({ action: "detach", name: zone.name })}
-            />
-          ))}
-        </ul>
-      )}
-      {data.zoneProblem && (
-        <p className="infra-note">
-          {data.zoneProblem === "partial"
-            ? "Showing the first 50 active zones Cloudflare returned."
-            : messages[data.zoneProblem]}
-        </p>
-      )}
-      {!!data.available.length && (
-        <div className="infra-sub">
-          <h4>Available in Cloudflare</h4>
-          <p className="muted">
-            Add a Zone Card in Private. People need Use on that Card to claim new addresses. This step changes
-            no DNS records.
-          </p>
-          <ul className="ops-list" aria-label="Available in Cloudflare">
-            {data.available.map((zone) => {
-              const check = data.zoneCheck?.id === zone.id ? data.zoneCheck : undefined;
-              const eligible = check?.problem === null;
-              return (
-                <li key={zone.id} className="ops-item infra-available" aria-label={zone.name}>
-                  <div className="ops-item-main">
-                    <span className="infra-zone-line">
-                      <strong className="infra-zone-name">{zone.name}</strong>
-                      {eligible && <Tag tone="green">Ready to add</Tag>}
-                    </span>
-                    {check?.problem && (
-                      <p role="status">
-                        {check.problem === "conflict"
-                          ? "Check the account, active status, Worker routes and custom domains. Choose a zone without existing routes or custom domains."
-                          : messages[check.problem]}
-                      </p>
-                    )}
-                  </div>
-                  <Button
-                    size="sm"
-                    variant={eligible ? "primary" : "default"}
-                    aria-label={(eligible ? "Add " : "Check ") + zone.name}
-                    disabled={disabled || data.worker !== "readable"}
-                    onClick={() =>
-                      void (eligible
-                        ? update({ action: "attach", ...zone })
-                        : update(undefined, false, zone.id))
-                    }
-                  >
-                    {eligible ? "Add" : "Check"}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-      {!data.available.length && !data.zoneProblem && open("/home/domains", "Manage domains in Cloudflare")}
+      {ended("domains")}
+      <Loaded
+        state={domainRead.state}
+        what="the list of domains"
+        load={domainRead}
+        onRetry={domainRead.reload}
+        onUnlock={domainRead.unlock}
+        why={domainRead.why}
+      >
+        {(data) => (
+          <Domains
+            data={data}
+            disabled={busy}
+            onAdd={(name) => void add({ name })}
+            onRemove={(name) =>
+              void send("domains", "domains.remove", { name }, `kitshn does not publish at ${name} any more.`)
+            }
+          />
+        )}
+      </Loaded>
+      <AddDomain disabled={busy} onAdd={(hostname) => add({ hostname })} />
     </section>
   );
-  const storage = data && (
+  const storage = (
     <section className="infra-section" aria-label="Site storage">
       <div className="infra-head">
         <h3>Site storage</h3>
-        <Tag tone={ready ? "green" : "warning"}>
-          {ready ? "Verified" : data.storage === "readable" ? "Read checked" : "Needs attention"}
-        </Tag>
+        {(check || storageBound) && (
+          <Tag tone={ready ? "green" : "warning"}>
+            {check?.storage === "verified"
+              ? "Verified"
+              : !check
+                ? "Connected"
+                : check.storage === "readable"
+                  ? "Read checked"
+                  : "Needs attention"}
+          </Tag>
+        )}
       </div>
+      {!check && storageBound && <p className="infra-lead">Storage is connected.</p>}
+      {ended("storage")}
+      <Loaded
+        state={storageRead.state}
+        what="the state of the Site storage"
+        load={storageRead}
+        onRetry={storageRead.reload}
+        onUnlock={storageRead.unlock}
+        why={storageRead.why}
+      >
+        {(data) => (
+          <Storage
+            data={data}
+            disabled={busy}
+            onCreate={() =>
+              void send(
+                "storage",
+                "storage.create_bucket",
+                {},
+                "The bucket is there. Connect the Worker next.",
+              )
+            }
+            onTest={() => void send("storage", "storage.test", {}, "The test upload worked.")}
+          />
+        )}
+      </Loaded>
+    </section>
+  );
+  return (
+    <div className="infra">
+      <div className="infra-toolbar">
+        {onBack && (
+          <Button size="sm" onClick={onBack}>
+            ← Settings
+          </Button>
+        )}
+        <div className="infra-toolbar-end">
+          <span role="status">{busy ? "Working…" : ""}</span>
+          <Button size="sm" onClick={refresh} disabled={busy}>
+            Check again
+          </Button>
+          {onReturn && (
+            <Button size="sm" variant={ready ? "primary" : "default"} disabled={busy} onClick={onReturn}>
+              {ready || focus === "domains" ? "Return to draft" : "Keep draft"}
+            </Button>
+          )}
+        </div>
+      </div>
+      {focus === "storage" ? storage : domains}
+      {focus === "storage" ? domains : storage}
+      {check && (
+        <Permissions
+          check={check}
+          zones={domainRead.state.status === "ready" ? domainRead.state.data.problem : null}
+        />
+      )}
+    </div>
+  );
+}
+
+function Domains({
+  data,
+  disabled,
+  onAdd,
+  onRemove,
+}: {
+  readonly data: DomainList;
+  readonly disabled: boolean;
+  readonly onAdd: (name: string) => void;
+  readonly onRemove: (name: string) => void;
+}) {
+  return (
+    <>
+      {data.domains.length === 0 ? (
+        <p className="muted">No domains yet. Adding one keeps your map address and sign-in unchanged.</p>
+      ) : (
+        <ul className="ops-list" aria-label="Domains">
+          {data.domains.map((zone) => (
+            <ZoneItem key={zone.name} zone={zone} disabled={disabled} onRemove={() => onRemove(zone.name)} />
+          ))}
+        </ul>
+      )}
+      {data.problem === "partial" && (
+        <p className="infra-note">
+          Cloudflare returned the first 50 domains. Type the name of any other one below.
+        </p>
+      )}
+      {data.needs && <NextStepNote needs={data.needs} />}
+      {data.available.length > 0 && (
+        <div className="infra-sub">
+          <h4>Available in Cloudflare</h4>
+          <p className="muted">
+            Adding one makes a Zone Card in Private. People need Use on that Card for a new address. This
+            changes no DNS records.
+          </p>
+          <ul className="ops-list" aria-label="Available in Cloudflare">
+            {data.available.map(({ name, active }) => (
+              <li key={name} className="ops-item infra-available" aria-label={name}>
+                <div className="ops-item-main">
+                  <span className="infra-zone-line">
+                    <strong className="infra-zone-name">{name}</strong>
+                    {!active && <Tag tone="warning">Waits for its name servers</Tag>}
+                  </span>
+                </div>
+                <Button size="sm" aria-label={"Add " + name} disabled={disabled} onClick={() => onAdd(name)}>
+                  Add
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {!data.available.length && !data.problem && open("/domains", "Manage domains in Cloudflare")}
+    </>
+  );
+}
+
+/** Any domain, by its name or by the address that somebody needs. Also for whoever may not see the list. */
+function AddDomain({
+  disabled,
+  onAdd,
+}: {
+  readonly disabled: boolean;
+  readonly onAdd: (hostname: string) => Promise<boolean>;
+}) {
+  const [text, setText] = useState("");
+  const wanted = text.trim().toLowerCase();
+  const submit = async (event: SubmitEvent) => {
+    event.preventDefault();
+    if (await onAdd(wanted)) setText("");
+  };
+  return (
+    <form className="infra-sub" onSubmit={(event) => void submit(event)}>
+      <h4>Add by name or address</h4>
+      <div className="infra-filter">
+        <input
+          className="field"
+          type="text"
+          inputMode="url"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder="app.example.com"
+          aria-label="Domain or address"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+        />
+        <Button size="sm" type="submit" disabled={disabled || !HOSTNAME.test(wanted)}>
+          Add domain
+        </Button>
+      </div>
+      <p className="muted infra-meta">
+        If you may not add it, an owner is asked. After the yes you may use the domain for a day.
+      </p>
+    </form>
+  );
+}
+
+function Storage({
+  data,
+  disabled,
+  onCreate,
+  onTest,
+}: {
+  readonly data: StorageCheck;
+  readonly disabled: boolean;
+  readonly onCreate: () => void;
+  readonly onTest: () => void;
+}) {
+  return (
+    <>
       <p className="infra-lead">{messages[data.storage]}</p>
-      {ready && data.verifiedAt && (
+      {data.storage === "verified" && data.verifiedAt && (
         <p className="muted infra-meta">Upload checked {new Date(data.verifiedAt).toLocaleString()}</p>
       )}
       {data.storage === "opt-in" && open("/r2/overview", "Enable R2 in Cloudflare")}
-      {["missing", "unbound"].includes(data.storage) && (
+      {(data.storage === "missing" || data.storage === "unbound") && (
         <>
           <div className="infra-note">
             <p>
-              Edge Sites, files and configured backups share this bucket. R2 usage can incur charges. Use only
-              a bucket dedicated to this installation.
+              Edge Sites, files and configured backups share this bucket. R2 can cost money. Free each month:
+              10 GB of storage, 1 million writes and 10 million reads.{" "}
+              <a href="https://developers.cloudflare.com/r2/pricing/" target="_blank" rel="noreferrer">
+                Prices ↗
+              </a>
             </p>
             {data.storage === "missing" && (
               <p>An empty bucket cannot restore lost files. Check backups first if you expected data.</p>
@@ -250,10 +371,10 @@ export function Infrastructure({
           </div>
           {!!data.affected.length && <AffectedApps apps={data.affected} />}
           {data.storage === "missing" ? (
-            <Button variant="primary" disabled={disabled} onClick={() => void update({ action: "prepare" })}>
+            <Button variant="primary" disabled={disabled} onClick={onCreate}>
               Create kitshn bucket
             </Button>
-          ) : data.bindingVersion && !disabled ? (
+          ) : data.bindingVersion ? (
             <ol className="infra-steps" aria-label="Connect the bucket">
               <li>
                 Save version <code>{data.bindingVersion}</code> for rollback. Stop if another deployment
@@ -271,178 +392,127 @@ export function Infrastructure({
               </li>
             </ol>
           ) : (
-            !disabled && (
-              <p className="infra-note">
-                Could not confirm a single active version matching the latest upload. Review{" "}
-                {open("/workers/services/view/kitshn/production/deployments", "Deployments")} before changing
-                bindings.
-              </p>
-            )
+            <p className="infra-note">
+              Could not confirm a single active version matching the latest upload. Review{" "}
+              {open("/workers/services/view/kitshn/production/deployments", "Deployments")} before changing
+              bindings.
+            </p>
           )}
         </>
       )}
       {data.storage === "readable" && (
         <>
           <p className="muted">Write, read and delete one small test object. Normal R2 rates apply.</p>
-          <Button variant="primary" disabled={disabled} onClick={() => void update({ action: "test" })}>
+          <Button variant="primary" disabled={disabled} onClick={onTest}>
             Test upload
           </Button>
         </>
       )}
-    </section>
+    </>
   );
+}
+
+function Permissions({
+  check,
+  zones,
+}: {
+  readonly check: StorageCheck;
+  readonly zones: DomainList["problem"];
+}) {
   return (
-    <div className="infra">
-      <div className="infra-toolbar">
-        {onBack && (
-          <Button size="sm" onClick={onBack}>
-            ← Settings
-          </Button>
-        )}
-        <div className="infra-toolbar-end">
-          <span role="status">
-            {busy ? "Checking…" : data ? "Checked " + new Date(data.checked).toLocaleTimeString() : ""}
-          </span>
-          <Button
-            size="sm"
-            onClick={() => void update(undefined, openedWithPasskey.current)}
-            disabled={busy || needsPasskey}
-          >
-            Check again
-          </Button>
-          {onReturn && (
-            <Button size="sm" variant={ready ? "primary" : "default"} disabled={busy} onClick={onReturn}>
-              {ready || focus === "domains" ? "Return to draft" : "Keep draft"}
-            </Button>
+    <section className="infra-section" aria-label="Cloudflare permissions">
+      <h3>Cloudflare permissions</h3>
+      <ul className="ops-list" aria-label="Permission checks">
+        <li className="ops-item" aria-label="Worker settings">
+          <div className="ops-item-main">
+            <strong>Worker settings</strong>
+            {check.worker !== "readable" && <span className="muted ops-meta">{messages[check.worker]}</span>}
+          </div>
+          <Tag tone={check.worker === "readable" ? "green" : "coral"}>
+            {check.worker === "readable" ? "Read confirmed" : "Needs attention"}
+          </Tag>
+        </li>
+        <li className="ops-item" aria-label="R2 bucket">
+          <div className="ops-item-main">
+            <strong>R2 bucket</strong>
+            {check.bucket !== "present" && check.bucket !== "missing" && (
+              <span className="muted ops-meta">{messages[check.bucket]}</span>
+            )}
+          </div>
+          <Tag tone={check.bucket === "present" ? "green" : check.bucket === "missing" ? "warning" : "coral"}>
+            {check.bucket === "present"
+              ? "Found"
+              : check.bucket === "missing"
+                ? "Missing"
+                : "Needs attention"}
+          </Tag>
+        </li>
+      </ul>
+      <p className="muted infra-meta">Read access does not prove permission to change resources.</p>
+      <details
+        className="infra-details"
+        open={check.worker === "permission" || check.bucket === "permission" || zones === "permission"}
+      >
+        <summary>Review token permissions</summary>
+        <div className="infra-details-body">
+          <p>Edit the existing token for this account.</p>
+          <dl className="infra-perms">
+            <dt>Map</dt>
+            <dd>
+              <Tag>Workers Scripts Read</Tag>
+            </dd>
+            <dt>Storage</dt>
+            <dd>
+              <Tag>Workers R2 Storage Edit</Tag>
+            </dd>
+            <dt>Domains</dt>
+            <dd>
+              <Tag>Zone Read</Tag>
+              <Tag>DNS Edit</Tag>
+              <Tag>Workers Routes Edit</Tag>
+            </dd>
+          </dl>
+          {check.worker === "permission" && (
+            <p>
+              If the stored token is missing or expired, update only the CLOUDFLARE_API_TOKEN secret in{" "}
+              {open("/workers/services/view/kitshn/production/settings", "Worker settings")}. Keep credentials
+              out of chat.
+            </p>
           )}
+          <div className="infra-links">
+            {open("/api-tokens", "Account tokens")}
+            <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">
+              User tokens ↗
+            </a>
+          </div>
         </div>
-      </div>
-      {needsPasskey && (
-        <div className="panel-note">
-          <p>Cloudflare settings are owner-only. Confirm with your passkey to review them.</p>
-          <Button variant="primary" disabled={busy} onClick={() => void update(undefined, true)}>
-            Review with passkey
-          </Button>
-        </div>
-      )}
-      {ownerOnly && ownerBound && focus === "storage" && (
-        <p className="panel-note">Storage is connected. Return to your draft.</p>
-      )}
-      {ownerOnly && (!ownerBound || focus !== "storage") && (
-        <p className="panel-note">
-          Ask an owner to open Settings → Infrastructure and{" "}
-          {focus === "domains" ? "add the publishing domain" : "check Site storage and test an upload"}. Only
-          owners can review Cloudflare settings.
-        </p>
-      )}
-      {notice && <p role="alert">{notice}</p>}
-      {data?.paused && <p role="alert">Resume kitshn before changing infrastructure.</p>}
-      {focus === "storage" ? storage : domains}
-      {focus === "storage" ? domains : storage}
-      {data && (
-        <section className="infra-section" aria-label="Cloudflare permissions">
-          <h3>Cloudflare permissions</h3>
-          <ul className="ops-list" aria-label="Permission checks">
-            <li className="ops-item" aria-label="Worker settings">
-              <div className="ops-item-main">
-                <strong>Worker settings</strong>
-                {data.worker !== "readable" && (
-                  <span className="muted ops-meta">{messages[data.worker]}</span>
-                )}
-              </div>
-              <Tag tone={data.worker === "readable" ? "green" : "coral"}>
-                {data.worker === "readable" ? "Read confirmed" : "Needs attention"}
-              </Tag>
-            </li>
-            <li className="ops-item" aria-label="R2 bucket">
-              <div className="ops-item-main">
-                <strong>R2 bucket</strong>
-                {data.bucket !== "present" && data.bucket !== "missing" && (
-                  <span className="muted ops-meta">{messages[data.bucket]}</span>
-                )}
-              </div>
-              <Tag
-                tone={data.bucket === "present" ? "green" : data.bucket === "missing" ? "warning" : "coral"}
-              >
-                {data.bucket === "present"
-                  ? "Found"
-                  : data.bucket === "missing"
-                    ? "Missing"
-                    : "Needs attention"}
-              </Tag>
-            </li>
-          </ul>
-          <p className="muted infra-meta">Read access does not prove permission to change resources.</p>
-          <details
-            className="infra-details"
-            open={
-              data.worker === "permission" ||
-              data.bucket === "permission" ||
-              data.zoneProblem === "permission"
-            }
-          >
-            <summary>Review token permissions</summary>
-            <div className="infra-details-body">
-              <p>Edit the existing token for this account.</p>
-              <dl className="infra-perms">
-                <dt>Map</dt>
-                <dd>
-                  <Tag>Workers Scripts Read</Tag>
-                </dd>
-                <dt>Storage</dt>
-                <dd>
-                  <Tag>Workers R2 Storage Edit</Tag>
-                </dd>
-                <dt>Domains</dt>
-                <dd>
-                  <Tag>Zone Read</Tag>
-                  <Tag>DNS Edit</Tag>
-                  <Tag>Workers Routes Edit</Tag>
-                </dd>
-              </dl>
-              {data.worker === "permission" && (
-                <p>
-                  If the stored token is missing or expired, update only the CLOUDFLARE_API_TOKEN secret in{" "}
-                  {open("/workers/services/view/kitshn/production/settings", "Worker settings")}. Keep
-                  credentials out of chat.
-                </p>
-              )}
-              <div className="infra-links">
-                {open("/api-tokens", "Account tokens")}
-                <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">
-                  User tokens ↗
-                </a>
-              </div>
-            </div>
-          </details>
-        </section>
-      )}
-    </div>
+      </details>
+    </section>
   );
 }
 
 /** One attached or installed domain: its addresses stay compact however many the zone holds. */
-function ZoneItem({ zone, disabled, onDetach }: { zone: Zone; disabled: boolean; onDetach: () => void }) {
+function ZoneItem({ zone, disabled, onRemove }: { zone: Zone; disabled: boolean; onRemove: () => void }) {
   const hosts = zone.dependents
     .filter((each) => within(each, zone.name))
     .sort((a, b) => (a === zone.name ? -1 : b === zone.name ? 1 : a.localeCompare(b)));
   const reasons = zone.dependents.filter((each) => !within(each, zone.name));
-  const detachable = !zone.installed && !zone.dependents.length;
+  const removable = !zone.installed && !zone.dependents.length;
   return (
     <li className="ops-item ops-item-wide infra-zone" aria-label={zone.name}>
       <div className="infra-zone-head">
         <span className="infra-zone-line">
           <strong className="infra-zone-name">{zone.name}</strong>
           <Tag tone={zone.installed ? "info" : "plain"}>
-            {isIncluded(zone.name) ? "Included" : zone.installed ? "Installed" : "Attached"}
+            {isIncluded(zone.name) ? "Included" : zone.installed ? "Installed" : "Added"}
           </Tag>
           {zone.observed !== true && (
             <Tag tone="warning">{zone.observed === null ? "Unconfirmed" : "Not active"}</Tag>
           )}
         </span>
-        {detachable ? (
-          <Button size="sm" aria-label={"Detach " + zone.name} disabled={disabled} onClick={onDetach}>
-            Detach
+        {removable ? (
+          <Button size="sm" aria-label={"Remove " + zone.name} disabled={disabled} onClick={onRemove}>
+            Remove
           </Button>
         ) : hosts.length ? (
           <span className="muted infra-count">{plural(hosts.length, "address", "addresses")}</span>
@@ -477,14 +547,14 @@ function ZoneItem({ zone, disabled, onDetach }: { zone: Zone; disabled: boolean;
       {!!reasons.length && (
         <p className="muted infra-meta infra-refs">Active references: {reasons.join(" · ")}</p>
       )}
-      {detachable && (
-        <p className="muted infra-meta">Detaching removes the unused Zone Card. DNS stays in Cloudflare.</p>
+      {removable && (
+        <p className="muted infra-meta">Nothing uses it. Removing it changes nothing at Cloudflare.</p>
       )}
     </li>
   );
 }
 
-function HostList({ zone, hosts }: { zone: string; hosts: string[] }) {
+function HostList({ zone, hosts }: { zone: string; hosts: readonly string[] }) {
   const [query, setQuery] = useState("");
   // The filter goes away at FILTER_HOSTS or fewer, so must its query: nothing could clear it.
   const term = hosts.length > FILTER_HOSTS ? query.trim().toLowerCase() : "";
@@ -527,7 +597,7 @@ function HostList({ zone, hosts }: { zone: string; hosts: string[] }) {
   );
 }
 
-function AffectedApps({ apps }: { apps: string[] }) {
+function AffectedApps({ apps }: { apps: readonly string[] }) {
   const chips = (
     <ul className="infra-chips" aria-label="Affected apps">
       {apps.map((app, index) => (

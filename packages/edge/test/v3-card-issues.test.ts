@@ -38,6 +38,7 @@ import {
   storedIssues,
   syncCardIssues,
 } from "../src/v3/kernel/stats.ts";
+import { CARD_ISSUE_ADVICE_BYTES } from "@kitshn/core";
 import { stubAccessCerts } from "./access.ts";
 import { dev, kernel } from "./worker.ts";
 
@@ -224,6 +225,66 @@ describe("card-issue in plugin_kv", () => {
     expect(kept[1]!.since).toBe(NOW);
   });
 
+  it("keeps the advice of a plugin within its limits, and none of a machine about itself", () => {
+    const advised = (advice: unknown, kind = "manager.logged_out") => ({ ...issue(kind), advice });
+    const keeps = (advice: unknown) => normalizeCardIssues(claude, [advised(advice)], NOW)[0]?.advice;
+    const steps = ["Sign in again.", "Then press Retry."];
+    expect(keeps({ steps, command: "manager login --seat 1", more: "x" })).toEqual({
+      steps,
+      command: "manager login --seat 1",
+    });
+    expect(keeps({ steps, command: null })).toEqual({ steps });
+    // The problem stays, and only its advice goes.
+    for (const bad of [
+      { steps: [] },
+      { steps: ["1", "2", "3", "4"] },
+      { steps: ["x".repeat(161)] },
+      { steps: ["Two\nlines"] },
+      { steps: ["Turned \u202e around"] },
+      { steps: ["\u3164"] },
+      { steps: ["\u200b"] },
+      { steps: ["a" + "\u0300".repeat(100)] },
+      { steps, command: "" },
+      { steps, command: "x".repeat(201) },
+      { steps, command: "a\nb" },
+      { steps, command: "rm \u2010rf" },
+      { command: "only" },
+      "text",
+    ])
+      expect(normalizeCardIssues(claude, [advised(bad)], NOW), JSON.stringify(bad)).toEqual([
+        expect.not.objectContaining({ advice: expect.anything() }),
+      ]);
+    const mac = card("mac", null, { place: cap() });
+    const [disk] = normalizeCardIssues(mac, [advised({ steps }, "machine_disk")], NOW);
+    expect(disk).toMatchObject({ kind: "machine_disk" });
+    expect(disk).not.toHaveProperty("advice");
+  });
+
+  it("keeps every problem of a card and only as much advice as fits, that of the worst first", () => {
+    const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+    // The longest advice that a report may hold, in letters of three bytes.
+    const longest = { steps: Array.from({ length: 3 }, () => "字".repeat(160)), command: "x".repeat(200) };
+    const short = { steps: ["Look."] };
+    const kept = normalizeCardIssues(
+      claude,
+      [
+        ...["a", "b", "c", "d", "e", "f"].map((k) => ({ ...issue(`manager.${k}`), advice: longest })),
+        { ...issue("manager.g"), advice: short },
+        { ...issue("manager.z", { severity: "critical" }), advice: longest },
+      ],
+      NOW,
+    );
+    expect(kept.map(({ kind, advice }) => [kind, advice ?? null])).toEqual([
+      ["manager.z", longest],
+      ...["a", "b", "c", "d", "e", "f"].map((k) => [`manager.${k}`, null]),
+      ["manager.g", short],
+    ]);
+    const bare = kept.map(({ advice: _advice, ...each }) => each);
+    expect(size(kept) - size(bare)).toBeLessThan(CARD_ISSUE_ADVICE_BYTES + 8 * size({ advice: "" }));
+    // The same report again stores the same, so it writes nothing.
+    expect(normalizeCardIssues(claude, kept, NOW)).toEqual(kept);
+  });
+
   it("syncs a whole place with no write when nothing changed", async () => {
     await inDb((sql, writes) => {
       const out = issue("manager.logged_out", { severity: "critical", slotId: "claude_max" });
@@ -238,12 +299,14 @@ describe("card-issue in plugin_kv", () => {
         { cardId: "claude", issues: [out, stale], added: [stale] },
       ]);
       expect(writes()).toBe(2);
-      expect(cardIssuesOf(sql, graph, [...graph.cards.values()])).toEqual({ claude: [out, stale] });
+      expect(cardIssuesOf(sql, graph, [...graph.cards.values()], () => true)).toEqual({
+        claude: [out, stale],
+      });
       // A card that moved to another place, or lost its plugin, shows none of the old rows.
       const moved = map([], [card("claude", "pi", claude.capabilities)]);
-      expect(cardIssuesOf(sql, moved, [...moved.cards.values()])).toEqual({});
+      expect(cardIssuesOf(sql, moved, [...moved.cards.values()], () => true)).toEqual({});
       const plain = map([], [card("claude", "mac", { "external:other": cap() })]);
-      expect(cardIssuesOf(sql, plain, [...plain.cards.values()])).toEqual({});
+      expect(cardIssuesOf(sql, plain, [...plain.cards.values()], () => true)).toEqual({});
       expect(syncCardIssues(sql, graph, place, {}, NOW).changedCards).toEqual([
         { cardId: "claude", issues: [], added: [] },
       ]);

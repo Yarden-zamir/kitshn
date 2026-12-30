@@ -132,6 +132,8 @@ const PLUGIN_ASKS = [
   "plugins.list",
   "identity.status",
   "diagnostics.set_plan",
+  ...["list", "check", "add", "remove"].map((name) => "domains." + name),
+  ...["check", "create_bucket", "test"].map((name) => "storage." + name),
   "diagnostics.set_history",
   "oauth.set",
   "place.update",
@@ -603,7 +605,7 @@ inside("an ordinary share, no share and the share of somebody else never name th
     [TWO, "everyone"],
   ] as const) {
     share(requirements, { who });
-    const all = await everyRefusal(storage, who === "sam" ? await withRequests(storage) : {});
+    const all = await everyRefusal(storage, await withRequests(storage));
     const named = [...all].filter(([, message]) => message.includes(HOLDS));
     expect(named, `${who} ${JSON.stringify(requirements)}`).toEqual([]);
     unshare();

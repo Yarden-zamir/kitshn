@@ -53,6 +53,8 @@ export const OWN_RULES = {
   "oauth.connect": "the person holds what they give the app (`mayGive`)",
   "deploy.ensure_card": "whoever approves a new app holds what it gets (`first-deploy.ts`)",
   "deploy.preview_ensure": "a preview gives Everyone no more than its app, and a run only its own preview",
+  "domains.add":
+    "whoever adds a domain, or an owner who approves it, lets whoever asked use that new domain for a day",
   "app.builds": "whoever holds the machines and the keys approves them for the builds of an app",
   "member.attest": "an owner shares with a group of a machine, and the machine names who is in it",
   "member.repo": "an owner trusts the account of the repository, which comes here by its own login",

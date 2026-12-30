@@ -33,6 +33,11 @@ export const KERNEL_SETS = {
   machines: autoSet("all:machines", "Machines", "kernel", "machines"),
   repos: autoSet("all:repos", "Repos", "kernel", "repos"),
   /**
+   * Every login that somebody made a Member: people, agents, machines and repositories. A guest holds only what somebody
+   * shared with them, and a connected app what its person chose, so neither is in it.
+   */
+  members: autoSet("all:members", "All Members", "kernel", "members"),
+  /**
    * Always empty, so a Wire to it gives nothing by the ordinary rule. Only a Site on Cloudflare reads such a Wire, for
    * a login that Access proved (`signedInLevel`).
    */

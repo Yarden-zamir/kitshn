@@ -378,7 +378,7 @@ describe("an Active Site", () => {
         leafId: leaves.ana,
         name: anaOf("me"),
         kind: "identity",
-        sets: ["all:people"],
+        sets: ["all:members", "all:people"],
         level: "use",
         canView: true,
         canUse: true,
@@ -395,7 +395,7 @@ describe("an Active Site", () => {
       leafId: leaves.bob,
       kind: "person",
       // The order of the sets follows the ids of the Members, and a set id is random.
-      sets: expect.arrayContaining([crew, "all:people"]),
+      sets: expect.arrayContaining([crew, "all:members", "all:people"]),
       level: "use",
     });
     expect((await me(emails.carol)).body).toMatchObject({ signedIn: true, level: "view", canUse: false });
@@ -962,7 +962,12 @@ describe("an Active Site hook", () => {
       "kitshn",
     ]);
     expect(await sent?.json()).toMatchObject({
-      actor: { principalId: identity, name: anaOf("hook-sync"), kind: "identity", sets: ["all:people"] },
+      actor: {
+        principalId: identity,
+        name: anaOf("hook-sync"),
+        kind: "identity",
+        sets: ["all:members", "all:people"],
+      },
       cardId,
       hook: "submit",
       payload: { summary: "done" },

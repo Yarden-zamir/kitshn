@@ -195,6 +195,7 @@ const COMMANDS: readonly (readonly [name: string, op: string, argv: readonly str
   ["rollback", "compose.rollback", ["rollback", "web", "--dir", "site"]],
   ["restart", "compose.restart", ["restart", "web"]],
   ["limits", "site.configure", ["limits", "board", "--per-day", "5"]],
+  ["domains", "domains.add", ["domains", "add", "app.garden.example"]],
   ["ssh-agent list", "ssh-agent.identities", ["ssh-agent", "list", "--target", "box", "--json"]],
   ["check", "stores.check", ["check", "--dir", "app", "--server", SERVER]],
   ["check, for its first read", "deploy.context", ["check", "--dir", "app", "--server", SERVER]],

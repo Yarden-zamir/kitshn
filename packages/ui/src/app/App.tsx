@@ -173,6 +173,8 @@ import { ActivityView } from "../views/ActivityView.tsx";
 import { issueMutesFor } from "../views/health.ts";
 import { HealthView } from "../views/HealthView.tsx";
 import { useEnvChecks } from "../rooms/use-env-checks.ts";
+import type { IssuePage } from "../views/IssueAction.tsx";
+import { ProblemMark, Problems } from "../views/Problems.tsx";
 import { useHealth } from "../views/useHealth.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
 import { CardWaits } from "../rooms/CardWaits.tsx";
@@ -1393,6 +1395,26 @@ export function App({
   };
 
   const issues = useMemo(() => [...health.now, ...health.later], [health.now, health.later]);
+  /** What a problem needs to be repaired, for Health and for the note behind "!". */
+  const pageOf = (graph: Graph, snapshot: RoomsSnapshot): IssuePage => ({
+    health,
+    panels: source.panels,
+    source,
+    graph,
+    snapshot,
+    now,
+    gateOptions: gateOptionsOf(snapshot),
+    onOpenActivity: (cardId) => go({ view: "activity", cardId }),
+    onOpenSettings: () => openPanel("settings"),
+    onOpenCopies: openCopies,
+    onOpenReturn: () => setReturnOpen(true),
+    onResume: openResume,
+    onOpenRoom: (roomId) => {
+      toMap();
+      focusRoom(roomId);
+    },
+    nav: entityNav,
+  });
   const shell = (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
@@ -1684,27 +1706,7 @@ export function App({
               />
             )}
             {route.view === "health" && (
-              <HealthView
-                key={viewKey}
-                health={health}
-                panels={source.panels}
-                source={source}
-                graph={ready}
-                snapshot={snapshot}
-                now={now}
-                gateOptions={gateOptionsOf(snapshot)}
-                onOpenActivity={(cardId) => go({ view: "activity", cardId })}
-                onOpenSettings={() => openPanel("settings")}
-                onOpenCopies={openCopies}
-                onOpenReturn={() => setReturnOpen(true)}
-                onResume={openResume}
-                onConnectAgain={connectAgain}
-                onOpenRoom={(roomId) => {
-                  toMap();
-                  focusRoom(roomId);
-                }}
-                nav={entityNav}
-              />
+              <HealthView key={viewKey} {...pageOf(ready, snapshot)} onConnectAgain={connectAgain} />
             )}
             {panel === "who" && (
               <WhoPanel
@@ -2271,7 +2273,15 @@ export function App({
         <SiteReleases value={snapshot?.siteReleases ?? {}}>
           <EmptySites value={snapshot?.emptySites}>
             <MapSharing value={sharing}>
-              <Handlers value={source.events}>{shell}</Handlers>
+              <Handlers value={source.events}>
+                <Problems
+                  issues={issues}
+                  page={ready && snapshot ? pageOf(ready, snapshot) : null}
+                  onOpenHealth={() => go({ view: "health", cardId: null })}
+                >
+                  {shell}
+                </Problems>
+              </Handlers>
             </MapSharing>
           </EmptySites>
         </SiteReleases>
@@ -2644,6 +2654,7 @@ function CardPanel({
               <span className="muted">{DOT_TEXT[status]}</span>
             </>
           )}
+          <ProblemMark cardId={card.id} />
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
           {lanPort !== undefined && <Tag tone="green">{`LAN · Everyone :${lanPort}`}</Tag>}
           {(host || unseen) && (

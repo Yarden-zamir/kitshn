@@ -1,70 +1,36 @@
 // The Health view: one list of what needs somebody, "Fix now" first and "Can wait" below it, then what uses the free
 // plan. It never says that all is well when it could not check: a read that failed, or that only an owner may make,
 // says so.
-import type { Card, CardId, Graph, RoomId, UpdateWait } from "@kitshn/core/client";
+import type { CardId, Graph } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
 import { plural } from "../lib/format.ts";
-import { resultNotice } from "../lib/plugin-op.ts";
 import type { CloudflarePlan } from "@kitshn/core/usage";
-import type { PluginOpResult } from "../lib/op.ts";
 import { messageOf, when } from "../panels/load.tsx";
 import type { PanelsSource } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { ActionGate } from "../rooms/ActionGate.tsx";
-import type { GateCall } from "../rooms/app-ops.ts";
-import { redeployed, RedeployResult } from "../rooms/CardDeployments.tsx";
 import { updateGate, UpdateNow } from "../rooms/CardWaits.tsx";
-import { CardChip, type EntityNav } from "../rooms/EntityText.tsx";
+import { CardChip } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
-import { cardOpGate, type GateOptions } from "../rooms/impact.ts";
-import type { RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { canUpdate } from "../rooms/waits.ts";
 import { MenuButton } from "../viewers/MenuButton.tsx";
-import { kindLabel, rulesHiding, type Fix, type Issue, type Takeover } from "./health.ts";
+import { kindLabel, rulesHiding, type Issue, type Takeover } from "./health.ts";
 import { Responsible } from "./Responsible.tsx";
-import { responsibilityFor } from "./responsibility.ts";
+import { IssueAction, whoFixes, type FixProps, type IssuePage, type Opened } from "./IssueAction.tsx";
+import { ProblemMark } from "./Problems.tsx";
 import { Facts, Row } from "./Row.tsx";
 import { UsageSection } from "./UsageSection.tsx";
-import type { Health } from "./useHealth.ts";
 import { ViewFrame } from "./ViewFrame.tsx";
 
-interface HealthViewProps {
-  readonly health: Health;
-  readonly panels: PanelsSource;
-  readonly source: Pick<RoomsSource, "apps" | "jobs">;
-  readonly graph: Graph;
-  readonly snapshot: RoomsSnapshot;
-  readonly now: number;
-  readonly gateOptions: GateOptions;
-  readonly onOpenActivity: (cardId: CardId) => void;
-  readonly onOpenSettings: () => void;
-  /** Settings, at its section "Copies". */
-  readonly onOpenCopies: () => void;
-  /** What is left to do after kitshn came back from a copy. */
-  readonly onOpenReturn: () => void;
-  readonly onResume: () => void;
+interface HealthViewProps extends IssuePage {
   /** Offers Connect again on a machine when it answers. */
   readonly onConnectAgain: (placeId: CardId) => (() => void) | undefined;
-  /** Back to the map, at the Room. */
-  readonly onOpenRoom: (roomId: RoomId) => void;
-  readonly nav: EntityNav;
 }
 
 /** "Can wait" shows this many rows until somebody opens the rest. */
 const LATER_ROWS = 5;
 
-/** The dialog that a button of the list opened. */
-type Opened =
-  | { readonly kind: "take-over"; readonly takeover: Takeover }
-  | { readonly kind: "update"; readonly card: Card; readonly update: UpdateWait };
-
-type ListProps = HealthViewProps & {
-  readonly onOpen: (opened: Opened) => void;
-  readonly onNotice: (notice: string) => void;
-  readonly onPlan: (plan: CloudflarePlan) => Promise<void>;
-};
+type ListProps = HealthViewProps & FixProps;
 
 export function HealthView(props: HealthViewProps) {
   const { health, panels, source, graph, snapshot, nav } = props;
@@ -211,16 +177,7 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
   const [status, setStatus] = useState<ReactNode>(null);
   const card = issue.cardId === null ? undefined : graph.cards.get(issue.cardId);
   const { viewer, admin } = snapshot;
-  const who = issue.target === null ? null : responsibilityFor(graph, issue.target, viewer, now, admin);
-  // A button that runs one operation follows the grant of that operation, which a share can give alone. `complete`: a
-  // Wire that this map does not show gives nothing here, so the row then names who can.
-  const op = issue.fix.kind in FIX_OP ? FIX_OP[issue.fix.kind as keyof typeof FIX_OP][0] : null;
-  const strict = { ...props.gateOptions, complete: true };
-  const may =
-    op !== null &&
-    card !== undefined &&
-    cardOpGate(graph, viewer, card, "control", op, now, strict).kind !== "deny";
-  const mine = may || (who === null ? admin : who.viewerCan);
+  const { mine } = whoFixes(issue, props);
   const connectAgain =
     issue.kind === "machine_offline" && card !== undefined ? props.onConnectAgain(card.id) : undefined;
   const ignore = (cardId: CardId | null) => void muting(props, [[issue.kind, cardId]], "forever");
@@ -236,11 +193,10 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
       onToggle={() => setOpen(!open)}
       status={status}
       action={
-        mine ? (
-          <FixButton {...props} fix={issue.fix} onStatus={setStatus} />
-        ) : (
-          <span className="row-ask">Ask {who?.people[0]?.name ?? "an owner"}</span>
-        )
+        <>
+          <ProblemMark issue={issue} />
+          <IssueAction {...props} onStatus={setStatus} />
+        </>
       }
     >
       {issue.detail !== null && <p>{issue.detail}</p>}
@@ -281,106 +237,6 @@ function IssueRow(props: ListProps & { readonly issue: Issue }) {
     </Row>
   );
 }
-
-/** The op behind each button that changes something, for its gate. */
-const FIX_OP = {
-  restart: ["compose.restart", "Restart"],
-  redeploy: ["deploy.redeploy", "Redeploy"],
-  "allow-run": ["github.rerun_on_allow", "Allow"],
-  update: ["place.update", "Update now…"],
-} as const;
-
-function FixButton(props: ListProps & { readonly fix: Fix; readonly onStatus: (status: ReactNode) => void }) {
-  const { fix, health, panels, source, graph, snapshot, now, gateOptions, nav, onStatus } = props;
-  const [busy, setBusy] = useState(false);
-  const card = "cardId" in fix ? graph.cards.get(fix.cardId) : undefined;
-  const open = (label: string, onClick: () => void) => (
-    <Button size="sm" onClick={onClick}>
-      {label}
-    </Button>
-  );
-  switch (fix.kind) {
-    case "link":
-      return (
-        <a className="btn sm" href={fix.href} target="_blank" rel="noreferrer">
-          {fix.label} ↗
-        </a>
-      );
-    case "room":
-      return open("Show Room", () => props.onOpenRoom(fix.roomId));
-    case "settings":
-      return open("Settings", props.onOpenSettings);
-    case "copies":
-      return open("Open copies", props.onOpenCopies);
-    case "return":
-      return open("Open the list", props.onOpenReturn);
-    case "resume":
-      return open("Resume…", props.onResume);
-    case "free-plan":
-      return open("Set to Free", () => void props.onPlan("free"));
-    case "take-over":
-      return open("Take over…", () => props.onOpen({ kind: "take-over", takeover: fix.takeover }));
-    case "activity":
-      return open("See why", () => props.onOpenActivity(fix.cardId));
-    case "card":
-      return open(fix.label ?? "Open card", () => nav.onOpenCard?.(fix.cardId));
-  }
-  if (card === undefined) return null;
-  const name = cardFace(card).title;
-  // It asks what it closes, and runs the operation there.
-  if (fix.kind === "update") {
-    const update = snapshot.connections?.[card.id]?.update;
-    return !canUpdate(update) || updateGate(graph, snapshot, card, now, gateOptions).kind === "deny"
-      ? open("Open card", () => nav.onOpenCard?.(card.id))
-      : open(FIX_OP.update[1], () => props.onOpen({ kind: "update", card, update }));
-  }
-  const run = async (opts: GateCall): Promise<ReactNode> => {
-    switch (fix.kind) {
-      case "restart":
-        return outcome(await source.apps.restart(card.id, opts), `Restarted ${name}.`);
-      case "redeploy":
-        return (
-          <RedeployResult title={name} result={redeployed(name, await source.apps.redeploy(card.id, opts))} />
-        );
-      case "allow-run":
-        await panels.allowRun(card.id, fix.runId);
-        health.ranAgain(fix.runId);
-        props.onNotice("Allowed. GitHub runs it again now.");
-        return null;
-    }
-  };
-  const [op, label] = FIX_OP[fix.kind];
-  return (
-    <ActionGate
-      size="sm"
-      variant="primary"
-      gate={cardOpGate(graph, snapshot.viewer, card, "control", op, now, gateOptions)}
-      disabled={busy}
-      onRun={(passkey, intent) => {
-        setBusy(true);
-        onStatus(null);
-        void run({ passkey, intent })
-          .catch((error: unknown) => `It did not work: ${messageOf(error)}`)
-          .then((status) => {
-            onStatus(status);
-            setBusy(false);
-          });
-      }}
-    >
-      {label}
-    </ActionGate>
-  );
-}
-
-/** What an op answered: done, why not, or the approval that it waits for. */
-const outcome = (result: PluginOpResult, done: string): ReactNode =>
-  !result.ok && "askId" in result ? (
-    <a href={`/ask/${encodeURIComponent(result.askId)}`} target="_blank" rel="noreferrer">
-      Waits for an approval ↗
-    </a>
-  ) : (
-    (resultNotice(result) ?? done)
-  );
 
 /** The review before a Worker outside kitshn loses an address: which one, and what visitors notice. */
 function TakeOver(props: {

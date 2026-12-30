@@ -42,6 +42,7 @@ import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import { markText, markWords, type PendingMark } from "./pending-actions.ts";
 import type { FlightMove } from "./pending-moves.ts";
+import { useOpenProblem, useProblem } from "../views/Problems.tsx";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
@@ -229,6 +230,30 @@ const lensMarks = (lens: TileLens | undefined, tips: boolean, compact: boolean) 
     </>
   );
 
+/**
+ * The "!" of a card with a problem, in place of the badges that only name it. As the pending sticker, it is no focus
+ * stop: Enter opens the card, whose panel has the same "!" as a button.
+ */
+function TileProblem({ cardId }: { readonly cardId: CardId }) {
+  const problem = useProblem(cardId);
+  const open = useOpenProblem();
+  return (
+    problem && (
+      <span
+        className={cx("health-badge tile-problem", problem.tone)}
+        aria-hidden="true"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          open({ cardId });
+        }}
+      >
+        !
+      </span>
+    )
+  );
+}
+
 /** The mini browser chrome of a wide card: three dots and its address, like a launcher widget. */
 const chromeBar = (host: string) => (
   <span className="tile-bar" aria-hidden="true">
@@ -312,6 +337,8 @@ export interface TileFaceProps {
   readonly health?: CardHealth | undefined;
   /** The alerts of the keys and checks of the card; undefined when it has none. */
   readonly alerts?: CardAlerts | undefined;
+  /** The drag ghost: it shows no "!". */
+  readonly plain?: boolean;
   /** A lens mark is in `marks`: a 1×1 tile then leaves the health to its status LED, so its badge row stays short. */
   readonly lensMarked?: boolean;
 }
@@ -368,8 +395,12 @@ export function TileFace(props: TileFaceProps) {
   const line = face.address ?? endpointLine(card);
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
   const expired = (props.alerts?.expired ?? 0) > 0 || (props.alerts?.failing ?? 0) > 0;
+  // The "!" says it all, so it takes the place of each badge that names one problem. The drag ghost has no "!".
+  const problem = useProblem(card.id) !== undefined && props.plain !== true;
+  const mark = problem && <TileProblem cardId={card.id} />;
   // A 2×1 tile also shows a job tag in its row, so the badges stay short there.
-  const alertsTag = alertsBadge(props.alerts, tips, w <= 2);
+  const alertsTag = !problem && alertsBadge(props.alerts, tips, w <= 2);
+  const drifts = !problem && configDriftOf(card) !== null;
   const noFileTag =
     noFile !== null &&
     tip(
@@ -386,9 +417,10 @@ export function TileFace(props: TileFaceProps) {
       {props.lensMarked && marks}
       {(w > 1 || !props.lensMarked) && (
         <>
+          {mark}
           {expired && alertsTag}
           {noFileTag}
-          {healthBadge(props.health, tips, w <= 2)}
+          {!problem && healthBadge(props.health, tips, w <= 2)}
           {!expired && alertsTag}
         </>
       )}
@@ -409,7 +441,7 @@ export function TileFace(props: TileFaceProps) {
         ) : detail ? (
           <span className="tile-sub">{detail.label}</span>
         ) : (
-          driftTag(card, tips)
+          drifts && driftTag(card, tips)
         )}
       </>
     );
@@ -423,7 +455,7 @@ export function TileFace(props: TileFaceProps) {
             {name}
             {activity ? (
               jobTag(activity, true)
-            ) : configDriftOf(card) !== null ? (
+            ) : drifts ? (
               driftTag(card, tips)
             ) : (
               <span className="tile-sub">
@@ -476,15 +508,16 @@ export function TileFace(props: TileFaceProps) {
       {activity ? (
         <span className="art-job">{jobTag(activity, true)}</span>
       ) : (
-        configDriftOf(card) !== null && <span className="art-job">{driftTag(card, tips)}</span>
+        drifts && <span className="art-job">{driftTag(card, tips)}</span>
       )}
       <span className="tile-titlebar">
         {(look.body === "live" || look.body === "image") && card.icon !== null && icon}
         {name}
         {kindTag}
         {noFileTag}
-        {healthBadge(props.health, tips, false)}
-        {alertsBadge(props.alerts, tips, false)}
+        {mark}
+        {!problem && healthBadge(props.health, tips, false)}
+        {!problem && alertsBadge(props.alerts, tips, false)}
         {marks}
         {status}
       </span>
@@ -573,6 +606,7 @@ export function GhostTile({ card, span, display, siteMeta, className, children }
         h={span.h}
         activity={undefined}
         tips={false}
+        plain
         site={{ ...site, src: null }}
       />
       {children}

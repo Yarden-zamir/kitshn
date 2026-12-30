@@ -46,7 +46,7 @@ export function contextPreflight(
         // An existing card may already serve only on the LAN. A preview always makes a new card.
         const lan = cardId !== null && field !== "previews.hostname";
         warnings.push(
-          `${key}.${field}: ${host} is in no domain that you see on this kitshn (${zones.join(", ")}). The deploy says whether you may use it${lan ? `, and takes it if ${cardId} already serves only on the LAN` : ""}. An owner can add a domain under Settings → Infrastructure or share its card. For a machine app with DNS elsewhere, set ingress: "lan".`,
+          `${key}.${field}: ${host} is in no domain that you see on this kitshn (${zones.join(", ")}). The deploy says whether you may use it${lan ? `, and takes it if ${cardId} already serves only on the LAN` : ""}. To ask for the domain now: kitshn domains add ${host.replaceAll("{pr}", "1")}. For a machine app with DNS elsewhere, set ingress: "lan".`,
         );
       }
     const room = app.suggest?.room;
