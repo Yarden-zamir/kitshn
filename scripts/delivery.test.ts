@@ -758,6 +758,19 @@ If this is a long-running test, pass a timeout value.\u001B[39m
   ]);
 });
 
+const SLOW_LOG = `
+ FAIL  src/v3/cli.test.ts > kitshn deploy > streams only committed source
+ FAIL  src/v3/cli.test.ts > types --sites derives rows
+TestTimeoutError: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ FAIL  |v3-db| test/v3-copy.test.ts > writes a copy of 20 MB in pieces
+TestTimeoutError: Test timed out in 20000ms.
+src/d.test.ts:
+error: Test "hangs" timed out after 300ms
+(fail) hangs [301.00ms]
+  ^ this test timed out after 300ms.
+`;
+
 test("a Mac that got too busy gives a failed commit back, whatever the error says", async () => {
   const dir = mkdtempSync(join(tmpdir(), "checks-"));
   const lines: string[] = [];
@@ -772,10 +785,12 @@ test("a Mac that got too busy gives a failed commit back, whatever the error say
     const all = {
       fine: { takes: 1, run: "true" },
       wrong: printed("wrong", BUN_LOG),
+      slow: printed("slow", SLOW_LOG),
       many: printed("many", "src/c.test.ts:\n" + "(fail) one\n".repeat(50)),
       static: { takes: 1, run: "exit 1" },
     };
-    const run = (names: string[], load: number) => runAll(names, all, () => ({ load, processors: 18 }));
+    const run = (names: string[], load: number, lately = load) =>
+      runAll(names, all, () => ({ load, lately, processors: 18 }));
     expect(await run(["fine", "wrong"], 19)).toBe(75);
     expect(lines.at(-1)).toBe("src/a.test.ts > outer > hangs\n    this test timed out after 300ms.");
     expect(readFileSync(join(dir, "why"), "utf8")).toBe("This Mac got too busy (load 19, 18 processors).");
@@ -783,6 +798,13 @@ test("a Mac that got too busy gives a failed commit back, whatever the error say
     expect(readFileSync(join(dir, "why"), "utf8")).toStartWith(
       "These parts failed: wrong. Failed tests: src/a.test.ts > outer > compares > two things; src/a.test.ts",
     );
+    // The load fell before the end. Then only tests that ran out of time say nothing about the commit.
+    expect(await run(["fine", "slow"], 17, 23)).toBe(75);
+    expect(readFileSync(join(dir, "why"), "utf8")).toBe("This Mac got too busy (load 23, 18 processors).");
+    expect(await run(["fine", "slow"], 17, 18)).toBe(1);
+    expect(await run(["slow", "wrong"], 17, 23)).toBe(1);
+    expect(await run(["slow", "static"], 17, 23)).toBe(1);
+    expect(await run(["fine", "many"], 17, 23)).toBe(1);
     // The static checks fail for no other reason than the commit.
     expect(await run(["static", "wrong"], 400)).toBe(1);
     expect(await run(["fine", "fine"], 400)).toBe(0);
@@ -813,7 +835,7 @@ test("the checks fit into the processors that are free when they start", async (
       [60, 1],
     ] as const) {
       writeFileSync(seen, "");
-      expect(await runAll(Object.keys(all), all, () => ({ load, processors: 18 }))).toBe(0);
+      expect(await runAll(Object.keys(all), all, () => ({ load, lately: load, processors: 18 }))).toBe(0);
       let now = 0;
       let highest = 0;
       for (const each of readFileSync(seen, "utf8").trim().split("\n")) {
