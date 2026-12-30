@@ -5,7 +5,7 @@
 import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { ASK_RECOVERY_LIMIT, formatDoDraft, type DoDraft } from "@kitshn/core/client";
 import { useEffect, useId, useRef, useState } from "react";
-import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
+import { ASKED, OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
 import { messageOf, useLoad, when, Blocked } from "../panels/load.tsx";
@@ -166,7 +166,7 @@ export function CardActions(props: CardActionsProps) {
           { cardId: card.id, again: action.name },
           {
             done: `${action.title} runs by itself again.`,
-            asked: `${action.title} waits for approvals. After the last one, press Ask again once more, and it runs by itself.`,
+            asked: `${ASKED} After it, press Ask again once more, and ${action.title} runs by itself.`,
           },
         ),
       );
@@ -339,10 +339,10 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (job
     return {
       text:
         "askId" in result
-          ? `${action.title} waits for an approval. ${
+          ? `${ASKED} ${
               "identityRequest" in result && result.identityRequest === true
-                ? "It starts by itself after that, while this tab stays open."
-                : "Once somebody approved it, start it again here."
+                ? `After it, ${action.title} starts by itself while this tab stays open.`
+                : `Once somebody approved it, start ${action.title} again here.`
             }` + (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
           : (resultNotice(result) ?? "kitshn refused the Action."),
       askId: "askId" in result ? result.askId : null,

@@ -522,13 +522,19 @@ const NO_REPLY =
   "kitshn did not answer, so this may have happened or not. Look at it before you do it again.";
 
 /**
+ * A place keeps this text for as long as it stands there, also after the answer. So it says what happened, which stays
+ * true, and never that something waits. What happens now, the notice of the map and the Inbox say (`map-requests.ts`).
+ */
+export const ASKED = "kitshn asked for an approval.";
+
+/**
  * Posts an op and checks the outer shape of its answer. The page stays until it answers, and the dialog that sent a
  * change stays open, so nobody misses a refusal or an answer that shows only once.
  */
 export const postOp = (name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> =>
   hasCommandReceipt(name)
     ? dialogSends(post(name, init, opts), (result) =>
-        result.ok ? null : "error" in result ? result.error.message : "It waits for an approval.",
+        result.ok ? null : "error" in result ? result.error.message : ASKED,
       )
     : post(name, init, opts);
 

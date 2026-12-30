@@ -387,6 +387,15 @@ export class Sessions {
       .toArray()[0];
     return row && row.expires > this.now() && !this.signedOut(row.digest) ? row : null;
   }
+  /** Whether this device still proves the person of this login. */
+  keeps(login: string, device: string): boolean {
+    const live = this.liveLogin(login);
+    try {
+      return live !== null && !!this.key(live, device);
+    } catch {
+      return false;
+    }
+  }
   /**
    * The login that a call comes from, for a call that does not count on one: the one that it names, or else the only one
    * on its sign-in. One whose sign-in ran out still counts, because it renews.

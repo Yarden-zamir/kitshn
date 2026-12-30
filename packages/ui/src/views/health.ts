@@ -268,6 +268,8 @@ export interface HealthInput extends Pick<
   readonly github?: InstallationRead["github"] | null;
   /** Who still calls with an old program. null for anyone but an owner in person. */
   readonly oldPrograms?: InstallationRead["oldPrograms"] | null;
+  /** The version that runs. null for anyone but an owner in person. */
+  readonly version?: string | null;
   readonly approvalsWait?: InstallationRead["approvalsWait"];
   readonly passkeyLogin?: InstallationRead["passkeyLogin"];
   /** What is left to do since kitshn came back from a copy, for an owner. */
@@ -452,7 +454,7 @@ function machineIssues(input: HealthInput, offline: ReadonlyMap<CardId, Card>): 
         advice: {
           steps: [
             "Look on its card whether its update waits for something open there.",
-            "Run this on it to compare its version with the newest release.",
+            "Run this on it to compare its version with the one that your kitshn has for it.",
           ],
           command: command(["status"], null, { on: cardId }),
         },
@@ -1259,7 +1261,7 @@ function containmentIssues(input: HealthInput): Issue[] {
                 steps: [
                   "Until then, deploy only apps there that you trust.",
                   "Look on its card whether its update waits for something open there.",
-                  "Run this on it to compare its version with the newest release.",
+                  "Run this on it to compare its version with the one that your kitshn has for it.",
                 ],
                 command: command(["status"], null, { on: place.id }),
               },
@@ -1659,7 +1661,7 @@ function usageIssues(input: HealthInput): Issue[] {
 }
 
 /** One entry for each person or agent. It goes by itself some days after the last such call. */
-const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
+const programIssues = ({ oldPrograms, version, graph }: HealthInput): Issue[] =>
   (oldPrograms ?? []).flatMap(({ memberId, program, at }) => {
     const name = graph.members.get(memberId as MemberId)?.name;
     // Somebody whom an owner removed since.
@@ -1675,14 +1677,15 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
       detail: "A joined computer updates it by itself. This entry goes three days after the last such call.",
       advice: look(
         "Tell them, or update it if it is yours. A joined computer updates by itself.",
-        "Elsewhere, install the newest release over the old one.",
+        "Elsewhere, install the release behind the button over the old one.",
       ),
       facts: [["Last call", new Date(at).toLocaleString()]],
       cardId: null,
       fix: {
         kind: "link",
         label: "Download",
-        href: "https://github.com/Yarden-zamir/kitshn/releases/latest",
+        // The supported version can be older than the kitshn that asks for a newer program.
+        href: `https://github.com/Yarden-zamir/kitshn/releases/${/^[0-9a-f]{12}$/.test(version ?? "") ? `tag/edge-${version}` : "latest"}`,
       },
     });
   });

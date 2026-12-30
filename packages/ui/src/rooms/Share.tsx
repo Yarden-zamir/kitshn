@@ -1,3 +1,4 @@
+import { ASKED } from "../lib/op.ts";
 import {
   canonicalJson,
   describeRequirements,
@@ -288,12 +289,18 @@ export function useSharing(props: Props) {
   const identity = props.identity;
   const changes = useIdentityReview(
     identity,
-    (proposal) => {
+    (proposal, asked) => {
       const edited = "wires" in proposal ? proposal.wires[0] : null;
       const given = edited && !("delete" in edited) ? edited.who : null;
       setInvitation(null);
-      setCommitted(given);
-      setStatus(given ? `Done. ${nameOf(graph, given)} has access.` : "Done. That share is gone.");
+      setCommitted(asked ? null : given);
+      setStatus(
+        asked
+          ? `${ASKED} Nothing changes before it. Your Inbox shows the request.`
+          : given
+            ? `Done. ${nameOf(graph, given)} has access.`
+            : "Done. That share is gone.",
+      );
       refresh();
     },
     (proposal) => {
@@ -552,7 +559,7 @@ export function useSharing(props: Props) {
       });
       if (!answer.ok && "askId" in answer) {
         remember({ ...intent, askId: answer.askId, impactId: review.impactId });
-        setStatus("Waiting for approval. Return here to finish sharing.");
+        setStatus(`${ASKED} Return here to finish sharing.`);
         return;
       }
       if (!answer.ok) {
