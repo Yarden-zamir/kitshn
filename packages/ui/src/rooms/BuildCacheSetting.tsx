@@ -8,6 +8,7 @@ import {
   type PlaceLive,
 } from "@kitshn/core/client";
 import { useState } from "react";
+import { useDraftHold } from "../lib/reload.ts";
 import { ago } from "../panels/history.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -68,11 +69,15 @@ export function BuildCacheSetting(props: {
   readonly disabled: boolean;
   readonly onSet: (value: BuildCache) => void;
 }) {
-  const { value, note, last } = buildCacheStatus(props.set, props.live, props.now);
+  const { value, ...now } = buildCacheStatus(props.set, props.live, props.now);
   const size = typeof value === "number" ? value : BUILD_CACHE_GB.default;
   const [draft, setDraft] = useState<string | null>(null);
+  useDraftHold(draft, null);
   const wanted = draft === null ? size : draft.trim() === "" ? Number.NaN : Number(draft);
   const wrong = !isBuildCache(wanted);
+  // Before Save, the words are about the new size.
+  const { note, last } =
+    draft === null ? now : buildCacheStatus(isBuildCache(wanted) ? wanted : size, props.live, props.now);
   // Without a word of the machine, neither choice is the present one. A size waits for Save.
   const choice = draft !== null ? "size" : value === null ? null : value === "off" ? "off" : "size";
   return (
@@ -109,7 +114,11 @@ export function BuildCacheSetting(props: {
             disabled={props.disabled}
             value={draft ?? String(size)}
             onChange={(event) => setDraft(event.target.value)}
-            error={wrong ? `A whole number from ${BUILD_CACHE_GB.min} to ${BUILD_CACHE_GB.max}.` : null}
+            error={
+              wrong
+                ? `A whole number from ${BUILD_CACHE_GB.min} to ${BUILD_CACHE_GB.max.toLocaleString("en-US")}.`
+                : null
+            }
           />
           {draft !== null && wanted !== props.set && (
             <Button type="submit" size="sm" variant="primary" disabled={wrong}>
@@ -119,6 +128,7 @@ export function BuildCacheSetting(props: {
         </form>
       )}
       <span className="muted capability-sum" role="status">
+        {draft !== null && wanted !== props.set && "Not saved yet. "}
         {note}
         {last !== "" && ` ${last}`}
       </span>

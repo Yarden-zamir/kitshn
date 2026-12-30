@@ -72,6 +72,8 @@ describe("the build cache of a machine", () => {
     expect(text()).toContain("others may use this Docker too");
     await userEvent.click(row.getByRole("button", { name: "Keep at most" }));
     expect(run).not.toHaveBeenCalled();
+    expect(text()).toContain("Not saved yet.");
+    expect(text()).toContain("Cache of others who use this Docker goes too.");
     await userEvent.click(row.getByRole("button", { name: "Save" }));
     expect(run).toHaveBeenCalledWith("place.set_build_cache", { placeId: "attic", buildCache: 10 });
   });
