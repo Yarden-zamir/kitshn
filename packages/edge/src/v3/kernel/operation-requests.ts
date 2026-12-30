@@ -1633,7 +1633,10 @@ export function requestCommand(
     : restart
       ? starts
         ? "starts"
-        : "refused"
+        : // A change without a Job, such as a share, leaves nothing to look at. Its use of the approval says that it went.
+          !why && consumed(sql, id)
+          ? null
+          : "refused"
       : (press?.ran ?? (why ? "refused" : null));
   return {
     ...("argv" in command ? { command } : {}),
@@ -1812,6 +1815,7 @@ export async function requestStatus(
     grants: null,
     job: job ?? null,
     used: view.state === "consumed",
+    ...(state === "pending" ? { holds: true as const } : {}),
     // What an app shows as its receipt, as for a request to one person.
     ...(made && "changeId" in made ? { changeId: made.changeId as ChangeId } : {}),
     next,

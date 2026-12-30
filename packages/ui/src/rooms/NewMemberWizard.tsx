@@ -335,9 +335,9 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   /** The `member.set` of phase 1, or null for a device that joins an existing group. */
   const memberInput = (memberId: MemberId | null): OpInput<"member.set"> | null => {
     if (kind === null) return null;
-    if (isDevice) return existing ? null : { memberId, name: deviceGroupName, kind: "set", memberIds: [] };
-    if (kind === "set") return { memberId, name: shownName, kind: "set", memberIds: [...picked] };
-    if (kind === "identity") return { memberId, name: shownName, kind: "identity", leafIds: [...picked] };
+    if (isDevice) return existing ? null : { memberId, name: deviceGroupName, kind: "set" };
+    if (kind === "set") return { memberId, name: shownName, kind: "set", add: [...picked] };
+    if (kind === "identity") return { memberId, name: shownName, kind: "identity", add: [...picked] };
     const tokenId = serviceTokenId.trim();
     return {
       memberId,
@@ -355,12 +355,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       ? null
       : {
           name: "member.set",
-          input: {
-            memberId: joinSet.id,
-            name: joinSet.name,
-            kind: "set",
-            memberIds: [...joinSet.memberIds, who],
-          },
+          input: { memberId: joinSet.id, kind: "set", add: [who] },
         };
   /** A join that still has to run, for the made Member. */
   const joinPendingFor = () => createdId !== null && joinCall(createdId) !== null;

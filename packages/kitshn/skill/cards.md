@@ -102,6 +102,17 @@ To keep a person after their shares end, an owner makes them a full Member. They
 kitshn op member.set '{"memberId":"dana-id","kind":"leaf","name":"Dana","verifier":"person","externalId":"dana@example.com","guest":false}'
 ```
 
+## Change who is in a group
+
+In **Who**, select a group or an account to rename it, or to add and remove people. In a terminal, say only what changes:
+
+```sh
+kitshn op member.set '{"memberId":"family-id","kind":"set","add":["dana-id"],"remove":["sam-id"]}'
+kitshn op member.set '{"memberId":"family-id","kind":"set","name":"Family and friends"}'
+```
+
+What you leave out stays. A new name changes nobody, and `add` removes nobody. For an account, `kind` is `identity`.
+
 ## Share with a machine
 
 A machine can use a Card itself, for example a Card that its scripts call. Name it with `machine:` and its name or Card ID (`kitshn ls --kind machine`), as many as you want:
@@ -116,7 +127,7 @@ kitshn access grant models machine:attic machine:cellar --level use --permanent
 
 Open the Site or file Card and use **New version**. Choose a file or a folder, or drop it there. Then select **Publish new version**. A new version holds exactly the files that you choose. Files that you leave out go offline. The address and the access stay.
 
-If you may only ask, one request covers exactly these files. Select **Check approval** after somebody approves it. To go back to an earlier version, publish its files again.
+If you may only ask, one request covers exactly these files. After the approval it goes online by itself while the card stays open. Later, choose the same files again. To go back to an earlier version, publish its files again.
 
 ## Continue an interrupted Site drop
 

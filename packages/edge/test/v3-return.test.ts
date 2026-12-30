@@ -341,9 +341,9 @@ it("shows the named owner everything, and lets them only take access and people 
       "wire.set",
       { ...friends, wireId: "w-ci", who: "ci", targetKind: "card", targetId: "shop", level: "control" },
     ],
-    ["member.set", { ...group, memberIds: ["bob", "agent"] }],
-    ["member.set", { ...group, name: "Others", memberIds: ["bob"] }],
-    ["member.set", { ...group, memberId: null, memberIds: [] }],
+    ["member.set", { ...group, add: ["agent"] }],
+    ["member.set", { ...group, name: "Others" }],
+    ["member.set", { ...group, memberId: null }],
     [
       "member.set",
       { memberId: "bob", kind: "leaf", name: "bob", verifier: "person", externalId: "x@example.com" },
@@ -355,7 +355,7 @@ it("shows the named owner everything, and lets them only take access and people 
     });
   for (const [name, input] of [
     ["wire.set", { ...friends, ops: ["card.read"], needsPasskey: true, endsAt: 4102444800000 }],
-    ["member.set", { ...group, memberIds: ["bob"] }],
+    ["member.set", { ...group, remove: ["eve"] }],
     ["device.revoke", { memberId: "phone" }],
   ] as const) {
     const answer = await op(object, "ana", name, input);
@@ -363,7 +363,7 @@ it("shows the named owner everything, and lets them only take access and people 
   }
   // An approval that nobody could give any more is refused as always, although its Wire gives nothing before Resume.
   for (const [name, input] of [
-    ["member.set", { ...group, memberIds: [] }],
+    ["member.set", { ...group, remove: ["bob"] }],
     ["member.delete", { memberId: "bob" }],
   ] as const)
     expect((await op(object, "ana", name, input)).error?.message, name).toContain("give every approval");

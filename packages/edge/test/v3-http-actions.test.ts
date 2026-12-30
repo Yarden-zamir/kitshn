@@ -27,6 +27,7 @@ import { card } from "../src/v3/db/testkit.ts";
 import type { RecipeAction } from "../../kitshn/src/v3/recipe.ts";
 import { tellOnce } from "../src/v3/kernel/schedules.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { definitionOf } from "../src/v3/kernel/exec.ts";
 import { VAPID_META_KEY, failureTells, writeDevices } from "../src/v3/kernel/parity.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { pushGraph } from "../src/v3/kernel/unattended.ts";
@@ -1107,6 +1108,32 @@ describe("who hears that an Action fails by itself", () => {
       expect(await ends(object, "schedule", "failed")).toContain(`${who}: ${FAILS}`);
       // And only once.
       expect(await ends(object, "schedule", "failed")).toEqual([]);
+    });
+
+    it("counts a late failure for no Action that replaced the one that ran", async () => {
+      const object = await command();
+      await runInDurableObject(stub(object), (instance, { storage: { sql } }) => {
+        const vault = getCard(sql, "vault")!;
+        const actions = structuredClone(vault.capabilities["actions"]) as unknown as {
+          config: { verify: Record<string, unknown> };
+        };
+        const definition = definitionOf(actions.config.verify as never);
+        Object.assign(actions.config.verify, { title: "Another task", run: ["y"] });
+        putCard(sql, { ...vault, capabilities: { ...vault.capabilities, actions: actions as never } });
+        putMeta(sql, "graph_revision", crypto.randomUUID());
+        const job = { id: "j-old", placeId: null, cardId: "vault", kind: "action", caller: "agent" } as const;
+        const progress = { action: "verify", origin: "schedule", definition };
+        putJob(sql, { ...job, state: "failed", progress, summary: "old", createdAt: 1, endedAt: Date.now() });
+        const event = { type: "job.updated", jobId: "j-old", state: "failed", kind: "action" } as const;
+        instance.publish([{ event: { ...event, cardId: "vault", progress: null }, to: "all" }]);
+      });
+      expect(await heard(object)).toEqual([]);
+      expect(await health(object)).toMatchObject({ lastStatus: null });
+      // The first failure of the new one still rings.
+      expect(await ends(object, "schedule", "failed")).toEqual([
+        "ana: The Action Another task on Vault is failing",
+        "bob: The Action Another task on Vault is failing",
+      ]);
     });
 
     it("waits between two tries at a push service that does not answer, and says so on the card", async () => {

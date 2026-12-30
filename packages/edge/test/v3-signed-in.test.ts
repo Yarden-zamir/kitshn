@@ -168,7 +168,7 @@ describe("a Wire to Anyone who signs in", () => {
             memberId,
             kind: "set",
             name: "Approvers",
-            memberIds: ["ana", ANYONE],
+            add: ["ana", ANYONE],
           })
         ).error,
       ).toMatchObject({ code: "invalid", message: expect.stringContaining("sits in no set") });

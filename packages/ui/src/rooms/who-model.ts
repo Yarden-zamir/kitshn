@@ -359,13 +359,25 @@ export function signInCandidates(graph: Graph, identityId: MemberId | null): Sig
     });
 }
 
-/** The `member.set` of an account or set with new children, keeping its kind. */
+/**
+ * What a `member.set` adds and removes, for these `children` in place of the ones that this page shows. It sends no list,
+ * because the page can miss some of them.
+ */
+export function holderChange(holder: HolderMember, children: readonly MemberId[]) {
+  const before = childrenOf(holder);
+  const add = children.filter((id) => !before.includes(id));
+  const remove = before.filter((id) => !children.includes(id));
+  return {
+    memberId: holder.id,
+    kind: holder.kind,
+    ...(add.length > 0 ? { add } : {}),
+    ...(remove.length > 0 ? { remove } : {}),
+  };
+}
+/** The `member.set` of an account or set with these children. */
 export const holderSetCall = (holder: HolderMember, children: readonly MemberId[]): Call => ({
   name: "member.set",
-  input:
-    holder.kind === "identity"
-      ? { memberId: holder.id, name: holder.name, kind: "identity", leafIds: [...children] }
-      : { memberId: holder.id, name: holder.name, kind: "set", memberIds: [...children] },
+  input: holderChange(holder, children),
 });
 
 /** The matrix diff of one target, for a preview block. */

@@ -290,6 +290,15 @@ export type Member = LeafMember | IdentityMember | SetMember;
 export const childrenOf = (member: Member): readonly MemberId[] =>
   member.kind === "leaf" ? [] : member.kind === "identity" ? member.leafIds : member.memberIds;
 
+/** Who is in a group or an account after a `member.set`. What the change leaves out stays as it was `before`. */
+export function childrenAfter(
+  before: Member | undefined,
+  { add = [], remove = [] }: { readonly add?: readonly MemberId[]; readonly remove?: readonly MemberId[] },
+): readonly MemberId[] {
+  const inside = before === undefined ? [] : childrenOf(before);
+  return [...new Set([...inside, ...add])].filter((id) => !remove.includes(id));
+}
+
 export interface GraphInput {
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];

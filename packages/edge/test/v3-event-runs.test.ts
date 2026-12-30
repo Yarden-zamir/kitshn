@@ -10,6 +10,7 @@ import { OUTPUT_PIECE_BYTES, OUTPUT_PIECE_MS } from "../src/v3/kernel/connect.ts
 import { stubAccessCerts } from "./access.ts";
 import { machine } from "./machine.ts";
 import { dev, kernel, made, op, person, wire } from "./worker.ts";
+import { until } from "./wait.ts";
 
 beforeEach(() => stubAccessCerts());
 
@@ -327,8 +328,9 @@ describe("the output of a Job on a machine that answers late, in pieces or never
         ),
       asked: async () => {
         const all = () => daemon.messages.filter(({ type }) => type === "job-output");
-        for (let i = 0; i < 300 && all().length <= count; i++) await scheduler.wait(10);
-        return all()[count++] as unknown as Read;
+        const read = await until(() => all()[count], "the read of the output");
+        count++;
+        return read as unknown as Read;
       },
       answer: ({ id }: Read, data: Page) =>
         daemon.socket.send(JSON.stringify({ type: "result", id, ok: true, data })),
