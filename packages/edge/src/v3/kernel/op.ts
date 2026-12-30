@@ -108,6 +108,7 @@ import {
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
+  FIRST_TILES,
   PRIVATE_ROOM_ID,
   previewOf,
   DEPLOY_SET_ID,
@@ -7438,6 +7439,28 @@ const givesAccess = (op: string) =>
 
 // ── The ops ─────────────────────────────────────────────────────────────────
 
+/** `access/view`: whatever change takes the last Screen away brings a new one, as at the first start, in the same change. */
+function screenStays(sql: SqlStorage, writer: Writer): void {
+  const touched = writer.patch.some(
+    (entry) => entry.table === "card_capabilities" && entry.capability === "screen",
+  );
+  if (!touched || store.hasScreen(sql)) return;
+  const id = `screen-${crypto.randomUUID()}`;
+  writer.card(id, {
+    id,
+    placeId: null,
+    roomId: PRIVATE_ROOM_ID,
+    name: "Screen",
+    icon: null,
+    notes: "",
+    links: [],
+    tags: [],
+    capabilities: {
+      screen: { version: 1, config: { tiles: FIRST_TILES, start: true }, grantedBy: null },
+    },
+  });
+}
+
 /**
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
@@ -7457,6 +7480,7 @@ export function commit(
   const { memberId: caller, gives } =
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
+  screenStays(sql, writer);
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
   for (const each of new Set([graph, loadGraph(sql)])) {
