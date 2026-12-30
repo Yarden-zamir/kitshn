@@ -594,6 +594,8 @@ import {
   retainedSiteHosts,
   requestsPassive,
   runOp,
+  refusalOf,
+  type MapLimits,
   askAtPage,
   refused,
   toOpError,
@@ -4207,6 +4209,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (graph, viewer, placeId, now) =>
         this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
+      refusal: async (caller, call, approved) =>
+        refusalOf(
+          this.ctx.storage,
+          caller,
+          call,
+          approved,
+          Date.now(),
+          await this.mapLimits(this.registry()),
+        ),
       map: (viewer, now) =>
         identitySwitchedOn(this.ctx.storage.sql)
           ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
@@ -8107,6 +8118,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return outcome;
   }
 
+  /** For a change of the map, and for the look at what would refuse it (`refusalOf`). */
+  private async mapLimits(registry: Registry): Promise<MapLimits> {
+    return {
+      askKey: await this.askKey(),
+      registry,
+      zones: this.effectiveZones(),
+      validateCardHostname: (host, managed, retainedSite, edge) =>
+        this.validateCardHostname(host, managed, retainedSite, edge),
+      checkSiteFiles: this.checkSiteFiles,
+      capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
+    };
+  }
+
   private async runOperation(
     caller: Caller,
     name: string,
@@ -8134,20 +8158,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         body,
       });
     await this.lookUpNames(caller, name, input);
-    const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
     const registry = this.registryFor(name, input, caller);
+    const limits = await this.mapLimits(registry);
     let recipeCapabilityDropped = false;
     const ran = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
-      askKey,
+      ...limits,
       requestId,
       ...(identityRequest ? { identityRequest } : {}),
       requestStatus: async (viewer, id) => {
         const combined = this.combined();
         return combined && requestStatus(combined.hooks, viewer, id, this.deployment()?.host ?? null);
       },
-      registry,
       off: this.offOnce,
       turns: this.turns,
       combined: () => this.deployRequests(identityRequest?.login),
@@ -8160,7 +8183,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.planInBackground(null);
         this.restartRuns();
       },
-      checkSiteFiles: this.checkSiteFiles,
       restartPages: (id, authorize) => this.restartPages(id, authorize),
       onJobDone: (job) => this.jobDone(job),
       host: this.deployment()?.host ?? null,
@@ -8188,11 +8210,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         runCovered: (memberId, op, opInput) => this.coveredOp(memberId, op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
-      zones: this.effectiveZones(),
       unknownDomain: (host, mayAdd) => this.unknownDomain(host, mayAdd),
-      validateCardHostname: (host, managed, retainedSite, edge) =>
-        this.validateCardHostname(host, managed, retainedSite, edge),
-      capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     const outcome = this.saysWhyMissing(caller, name, input, ran);
     if (name === "machine.join" && outcome.result.ok) {

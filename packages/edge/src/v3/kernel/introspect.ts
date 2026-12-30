@@ -47,6 +47,7 @@ import {
   details,
   said,
   AT_PAGE,
+  type OpError,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
 import { ROW_RULES } from "@kitshn/core/active-site";
@@ -93,7 +94,8 @@ import { cardTitle, combinedRequirements, loadGraph, nameOf, wholeGraph } from "
 import { claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { pauseModeOf } from "./op.ts";
+import { type Caller, pauseModeOf } from "./op.ts";
+import type { LocalCall } from "./operation-references.ts";
 import { approvedWorker } from "./takeover.ts";
 import { SHOWN_JOB, jobReader, shownJobArgs } from "./job-view.ts";
 import type { CloudflarePlan } from "@kitshn/core/usage";
@@ -132,6 +134,12 @@ export interface IntrospectSource {
   /** Why the update of a machine waits, as a viewer may know it. */
   readonly update?: (graph: Graph, viewer: MemberId, placeId: CardId, now: number) => UpdateWait | undefined;
   readonly deployment: () => Deployment | null;
+  /** Why kitshn would refuse a change of the map now, or null (`refusalOf`). */
+  readonly refusal: (
+    caller: Pick<Caller, "memberId" | "passkey">,
+    call: LocalCall,
+    approved: boolean,
+  ) => Promise<OpError | null>;
   /** The map with the shares that need several approvals, while combined approvals are on. */
   readonly map?: (viewer: MemberId, now: number) => PolicyMap | undefined;
   /** The open requests that combined approvals keep (`openRequests`). */

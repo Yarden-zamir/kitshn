@@ -5,6 +5,7 @@ import { capabilityCard } from "./capability-card.ts";
 // over the demo store rows, so every state of the Env panel is the state that the Worker would answer.
 import type { Card, CardId, GraphInput, Room, RoomId, Wire, WireId, MemberId } from "@kitshn/core/client";
 import {
+  changeBindings,
   checkAppEnv,
   recipeNeedsOf,
   storeConsumers,
@@ -284,7 +285,7 @@ export function demoEnvOps({
         cardId: input.cardId,
         appKey: app?.key ?? null,
         env,
-        bindings: input.bindings ?? bindingsOf(found),
+        bindings: changeBindings(bindingsOf(found), input.bindings, input.remove),
         ...previewsOf(app?.key ?? ""),
         candidate: input.candidate ?? null,
       },
@@ -294,7 +295,7 @@ export function demoEnvOps({
   return {
     check,
     checkMany: (cardIds) => Promise.all(cardIds.map((cardId) => check({ cardId }))),
-    async setBindings(cardId, bindings) {
+    async setBindings(cardId, bindings, remove) {
       appCard(cardId);
       for (const storeId of new Set([
         ...(bindings.stores ?? []),
@@ -309,7 +310,14 @@ export function demoEnvOps({
         input: {
           cardId: cardId as CardId,
           capability: "workload",
-          config: { ...config, envBindings: bindings as JsonObject },
+          config: {
+            ...config,
+            envBindings: changeBindings(
+              found === null ? {} : bindingsOf(found),
+              bindings,
+              remove,
+            ) as JsonObject,
+          },
         },
       });
     },
