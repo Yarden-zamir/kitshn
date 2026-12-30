@@ -169,20 +169,23 @@ it("looks only after the sweep of old checkouts, which would delete a mirror tha
   expect(existsSync(left)).toBe(false);
 });
 
-it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "goes on after a mirror that it cannot remove",
-  async () => {
-    const { logs, old, start } = world("");
-    const [bad, good] = [old("aaa"), old("zzz")];
-    rmSync(join(bad, "kitshn-used"));
-    chmodSync(bad, 0o500);
-    onTestFinished(() => chmodSync(bad, 0o700));
-    start();
-    await until(() => !existsSync(good), "the look");
-    expect(existsSync(bad)).toBe(true);
-    expect(logs[0]).toContain(`the mirror ${bad} was not removed`);
-  },
-);
+// The look takes the entries in the order of the file system, so with one of these names the good one goes first.
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+  ["aaa", "zzz"],
+  ["zzz", "aaa"],
+] as const)("goes on after a mirror that it cannot remove (%s beside %s)", async (closed, open) => {
+  const { logs, old, start } = world("");
+  const [bad, good] = [old(closed), old(open)];
+  rmSync(join(bad, "kitshn-used"));
+  chmodSync(bad, 0o500);
+  onTestFinished(() => chmodSync(bad, 0o700));
+  // It is gone from its place long before the look goes on to the other one.
+  for (let n = 0; n < 500; n++) writeFileSync(join(good, String(n)), "");
+  start();
+  await until(() => !existsSync(good) && logs.length > 0, "the look");
+  expect(existsSync(bad)).toBe(true);
+  expect(logs[0]).toContain(`the mirror ${bad} was not removed`);
+});
 
 it.skipIf(process.platform === "win32")("does nothing behind a link in place of all mirrors", async () => {
   const { data, old, repos, start } = world("");
