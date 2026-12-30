@@ -209,6 +209,38 @@ describe("the build cache of a machine", () => {
     expect(keeper.report()?.last === undefined).toBe(next === "off");
   });
 
+  it("goes on while Docker answers nothing for a moment, because the card says the same", async () => {
+    let end = () => {};
+    const first = new Promise<void>((done) => (end = done));
+    const answer: Parameters<typeof machine>[0] = { prune: () => first.then(() => ({})) };
+    const box = machine(answer);
+    let set: BuildCache | null = null;
+    const keeper = box.keeper(() => set);
+    const cleaned = keeper.clean();
+    while (box.commands.length === 0) await new Promise((done) => setTimeout(done, 1));
+    answer.info = { code: 1 };
+    await keeper.look();
+    keeper.settingChanged();
+    // The default in words is the same size.
+    set = 10;
+    keeper.settingChanged();
+    end();
+    await cleaned;
+    expect(box.commands).toEqual([prune(10)]);
+    expect(box.logs).toEqual(["build cache: 14.3 GB removed, at most 10 GB stay"]);
+  });
+
+  it("says that it did not work when Docker names no context, and removes nothing", async () => {
+    const box = machine({ context: { code: 1, stdout: "" } });
+    const keeper = box.keeper(5);
+    await keeper.clean();
+    expect(box.commands).toEqual([]);
+    expect(keeper.report()).toEqual({ docker: "own", last: { at: expect.any(Number), freed: null } });
+    expect(box.logs).toEqual([
+      "the clean-up of the build cache failed: `docker context show` named no context",
+    ]);
+  });
+
   it("runs once at a time, and once more for all builds that end meanwhile", async () => {
     let end = () => {};
     const first = new Promise<void>((done) => (end = done));

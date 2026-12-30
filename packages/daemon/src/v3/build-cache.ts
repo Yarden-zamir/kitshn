@@ -69,8 +69,12 @@ export class BuildCacheKeeper {
   #builder: string | null = null;
   #cleaning: Promise<void> | null = null;
   #again = false;
-  /** The clean-up that runs, and the size that it keeps. */
-  #running: { readonly keep: BuildCache; readonly stop: AbortController } | null = null;
+  /** The clean-up that runs, the size that it keeps and whose Docker it found. */
+  #running: {
+    readonly keep: number;
+    readonly docker: MachineDocker;
+    readonly stop: AbortController;
+  } | null = null;
 
   constructor(private readonly deps: BuildCacheDeps) {
     this.#file = join(deps.data, "build-cache.json");
@@ -136,25 +140,23 @@ export class BuildCacheKeeper {
     return this.#cleaning;
   }
 
-  /** What the machine keeps now, or null while nothing may go. */
-  #keep(): number | null {
-    const set = this.deps.set();
-    if (set === undefined || this.#docker === null || this.#docker === "none") return null;
-    const keep = buildCacheFor(set, this.#docker);
-    return keep === "off" ? null : keep;
-  }
-
   /** The card can say something else now. A clean-up that runs for another size stops, and a new size starts again. */
   settingChanged(): void {
-    if (this.#running === null || this.#running.keep === this.#keep()) return;
+    const [running, set] = [this.#running, this.deps.set()];
+    // Only the card counts here. A Docker that answers nothing meanwhile changed no setting.
+    if (running === null || set === undefined || buildCacheFor(set, running.docker) === running.keep) return;
     this.#again = true;
-    this.#running.stop.abort();
+    running.stop.abort();
   }
 
   async #clean() {
     await this.look();
-    const keep = this.#keep();
-    if (keep === null || this.#without || this.#builder === null) return;
+    const [docker, set] = [this.#docker, this.deps.set()];
+    if (set === undefined || docker === null || docker === "none" || this.#without) return;
+    const keep = buildCacheFor(set, docker);
+    if (keep === "off") return;
+    // Without a name the command could reach the cache of another builder.
+    if (this.#builder === null) return this.#ended(null, "`docker context show` named no context");
     // In bytes, because Docker reads `10GB` here as 10 GiB. What a running build or an image uses stays.
     const size = [OPTION, String(keep * 1e9)] as const;
     const argv = ["docker", "buildx", "prune", "--builder", this.#builder, "--force", ...size] as const;
@@ -162,7 +164,7 @@ export class BuildCacheKeeper {
     const slow = AbortSignal.timeout(PRUNE_MS);
     const ran = { stdout: "", stderr: "" };
     const text = { stdout: new TextDecoder(), stderr: new TextDecoder() };
-    this.#running = { keep, stop };
+    this.#running = { keep, docker, stop };
     let code: number | null = null;
     try {
       code = await this.deps.runner.stream(
@@ -182,11 +184,16 @@ export class BuildCacheKeeper {
     this.#refused = code !== 0 && ran.stderr.includes(REFUSED);
     if (this.#refused) return this.deps.onChanged();
     const freed = code === 0 ? freedBytes(ran.stdout) : null;
-    const why = slow.aborted ? "it took too long" : (ran.stderr || ran.stdout).trim();
+    if (freed !== null) return this.#ended(freed, `at most ${keep} GB stay`);
+    this.#ended(null, slow.aborted ? "it took too long" : (ran.stderr || ran.stdout).trim());
+  }
+
+  /** For the card and the log. `freed` null: it did not work, and `detail` says why. */
+  #ended(freed: number | null, detail: string) {
     this.deps.log(
       freed === null
-        ? `the clean-up of the build cache failed: ${why}`
-        : `build cache: ${storageText(freed)} removed, at most ${keep} GB stay`,
+        ? `the clean-up of the build cache failed: ${detail}`
+        : `build cache: ${storageText(freed)} removed, ${detail}`,
     );
     this.#last = { at: Date.now(), freed };
     writeJson(this.#file, this.#last);

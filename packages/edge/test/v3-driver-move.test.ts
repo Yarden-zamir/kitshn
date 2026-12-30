@@ -1615,8 +1615,15 @@ describe("Site release recovery", () => {
   it("removes each of two apps from before once", async () => {
     const object = await seed();
     const input = toSite("api", ["api.example.com"]);
+    const alarmsByHand = (on: boolean) =>
+      runInDurableObject(stub(object), (kitshn) => {
+        kitshn.alarmsByHand = on;
+      });
+    // An alarm in between would finish the first move while its machine is still there.
+    await alarmsByHand(true);
     await publish(object, ana, input);
     const gone = await op(object, ana, "card.delete", { cardId: "box" });
+    await alarmsByHand(false);
     const config = {
       driver: "cf-worker",
       script: "kitshn-api",
