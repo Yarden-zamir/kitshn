@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { Refused } from "./session.ts";
-import { AccessPolicy, policyInventory } from "./access-policy.ts";
+import { CfApiError } from "../reconcile/engine.ts";
+import { AccessPolicy, policyInventory, POLICY_READS, takesProviderMfa } from "./access-policy.ts";
 
 const host = "home.example.com";
 const app = {
@@ -23,6 +24,7 @@ function fixture() {
   const client = {
     listAccessApps: vi.fn(async () => [app]),
     listAccessPolicies: vi.fn(async () => [policy]),
+    account: vi.fn(async (): Promise<unknown> => ({ auth_domain: "team.example.com" })),
   };
   const observer = new AccessPolicy(client, host, app.aud, () => time);
   return {
@@ -93,4 +95,95 @@ it("treats missing or incomplete pagination as inconclusive", async () => {
     );
     await expect(inventory.listAccessApps()).rejects.toThrow();
   }
+});
+
+const limits = { allowed_authenticators: ["biometrics", "security_key"], session_duration: "24h" };
+it.each([
+  [undefined, false],
+  [null, false],
+  [limits, false],
+  [{ ...limits, amr_matching_enabled: false, amr_session_duration: "24h" }, false],
+  [{ ...limits, amr_matching_enabled: null, amr_matching_session_duration: "" }, false],
+  [{ ...limits, amr_matching_enabled: true }, true],
+  [{ ...limits, amr_matching_session_duration: "24h" }, true],
+  // Nobody says what this means, so it counts as on.
+  [{ ...limits, amr_matching_session_duration: "0m" }, true],
+])("the account with %j lets a sign-in provider stand in for the passkey: %s", async (mfa_config, on) => {
+  const { client, observer } = fixture();
+  client.account.mockResolvedValue({ auth_domain: "team.example.com", mfa_config });
+  await observer.prepare();
+  expect([observer.confirmed(), observer.takesProvider()]).toEqual([!on, on]);
+});
+it("an answer without an account is no answer", () => {
+  expect(() => takesProviderMfa(null)).toThrow(Refused);
+});
+it("sees a change of the account within a minute, in both directions", async () => {
+  const { client, observer, advance } = fixture();
+  await observer.prepare();
+  client.account.mockResolvedValue({ mfa_config: { ...limits, amr_matching_enabled: true } });
+  advance(59_999);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(true);
+  advance(1);
+  expect(() => observer.confirmed()).toThrow(Refused);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(false);
+  client.account.mockResolvedValue({ mfa_config: limits });
+  advance(60_000);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(true);
+});
+it("tells a token that may not read the account from an outage, and trusts no passkey in either case", async () => {
+  for (const [status, unreadable, what = "organizations"] of [
+    [403, true],
+    [401, true],
+    [401, true, "apps"],
+    [403, true, "policies"],
+    [404, false],
+    [429, false],
+    [500, false],
+  ] as const) {
+    const paths: string[] = [];
+    const inventory = policyInventory(async <T>(_: string, path: string) => {
+      paths.push(path);
+      if (path.includes("/access/" + what)) throw new CfApiError(status, "no");
+      const row = path.includes("/access/apps") ? app : policy;
+      return { result: [{ ...row, id: "p" }], result_info: { page: 1, count: 1, total_count: 1 } } as T;
+    }, "account");
+    const observer = new AccessPolicy(inventory, host, app.aud);
+    await expect(observer.prepare()).rejects.toThrow(Refused);
+    expect(observer.unreadable).toBe(unreadable);
+    // Whoever answers hears that waiting helps, or that an owner has to do something. No new request asks for a passkey.
+    const reason = unreadable ? "passkey-unconfirmed" : "provider-unreachable";
+    for (const ask of [() => observer.confirmed(), () => observer.prepare()])
+      await expect((async () => ask())()).rejects.toMatchObject({ refusal: { reason } });
+    expect(observer.possible()).toBe(!unreadable);
+    expect(paths).toHaveLength(POLICY_READS);
+  }
+});
+it("looks at the account alone while two passkey applications exist, and tells each answer", async () => {
+  const { client } = fixture();
+  let time = 0;
+  const found: [boolean, number][] = [];
+  const observer = new AccessPolicy(
+    client,
+    host,
+    null,
+    () => time,
+    (...each) => found.push(each),
+  );
+  client.listAccessApps.mockResolvedValue([]);
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(true);
+  client.account.mockResolvedValueOnce({ mfa_config: { ...limits, amr_matching_enabled: true } });
+  time = 60_000;
+  await observer.prepare();
+  expect(observer.confirmed()).toBe(false);
+  client.account.mockRejectedValueOnce(Error("offline"));
+  time = 120_000;
+  await expect(observer.prepare()).rejects.toThrow(Refused);
+  expect(found).toEqual([
+    [false, 0],
+    [true, 60_000],
+  ]);
 });

@@ -35,6 +35,7 @@ import {
   workloadDriver,
   type Card,
   type CardId,
+  type CardIssue,
   type CardProblem,
   type Graph,
   type JobView,
@@ -140,6 +141,7 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   daemon_legacy: "Old daemon",
   client_old: "Old command line",
   approvals_wait: "New approvals",
+  passkey_login: "Passkeys do not count",
   usage_quota: "Free plan limit near",
   usage_anomaly: "Unusual usage",
 };
@@ -221,6 +223,7 @@ export interface HealthInput extends Pick<
   /** Who still calls with an old program. null for anyone but an owner in person. */
   readonly oldPrograms?: InstallationRead["oldPrograms"] | null;
   readonly approvalsWait?: InstallationRead["approvalsWait"];
+  readonly passkeyLogin?: InstallationRead["passkeyLogin"];
   /** What is left to do since kitshn came back from a copy, for an owner. */
   readonly returned?: ReturnedCopy | null;
   /** Failed and lost Jobs from the History feed. */
@@ -1306,7 +1309,7 @@ function proxyIssues(input: HealthInput): Issue[] {
 // ── Reported card issues (`card-issue`) ─────────────────────────────────────
 
 /** What a machine reports about itself, and what a plugin reports about its card. */
-function reportedAdvice(kind: string, cardId: CardId): Advice {
+function reportedAdvice({ kind, advice }: CardIssue, cardId: CardId): Advice {
   if (kind === "machine_disk")
     return {
       steps: [
@@ -1324,6 +1327,13 @@ function reportedAdvice(kind: string, cardId: CardId): Advice {
         "Look at the data of the app before you remove that file.",
       ],
       command: command(["service", "logs"], null, { on: cardId }),
+    };
+  const [first, second, third] = advice?.steps ?? [];
+  if (kind.includes(".") && first !== undefined)
+    return {
+      plugin: kind.slice(0, kind.indexOf(".")),
+      steps: second === undefined ? [first] : third === undefined ? [first, second] : [first, second, third],
+      command: advice?.command ? { text: advice.command, needs: null } : null,
     };
   return look(
     "Look on its card what its plugin shows.",
@@ -1349,7 +1359,7 @@ const reportedIssues = (input: HealthInput): Issue[] =>
           text: each.detail ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}.`,
           since: each.since,
           facts: [["Reported as", each.kind]],
-          advice: reportedAdvice(each.kind, card.id),
+          advice: reportedAdvice(each, card.id),
           cardId: card.id,
           fix: { kind: "card", cardId: card.id },
         });
@@ -1594,6 +1604,38 @@ const programIssues = ({ oldPrograms, graph }: HealthInput): Issue[] =>
     });
   });
 
+const PASSKEY_AT = {
+  account: ["Open Cloudflare", "https://one.dash.cloudflare.com"],
+  token: ["Open the API tokens", "https://dash.cloudflare.com/?to=/:account/api-tokens"],
+  app: ["Open Cloudflare", "https://one.dash.cloudflare.com"],
+} as const;
+/** Whatever needs a passkey waits for this, also the approvals. */
+const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
+  if (!passkeyLogin) return [];
+  const [label, href] = PASSKEY_AT[passkeyLogin.at];
+  return [
+    issue({
+      id: "passkey:login",
+      kind: "passkey_login",
+      when: "now",
+      icon: "key",
+      name: "Passkeys do not count",
+      text: passkeyLogin.text,
+      detail:
+        "Shares that need no passkey work as before." +
+        (passkeyLogin.at === "account"
+          ? " A Site or an app behind a passkey still opens: there Cloudflare decides alone."
+          : ""),
+      facts: [],
+      advice: look(
+        "Do what the text above says, in Cloudflare.",
+        "Wait a minute and open Health again: this entry is gone then. A passkey login from before still does not count, so each person waits until ten minutes after their last one and then confirms again.",
+      ),
+      cardId: null,
+      fix: { kind: "link", label, href },
+    }),
+  ];
+};
 /** What to do before kitshn changes over by itself. */
 const moveIssues = ({ approvalsWait }: HealthInput): Issue[] =>
   approvalsWait
@@ -1753,6 +1795,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...copyIssues(input),
     ...programIssues(input),
     ...moveIssues(input),
+    ...passkeyIssues(input),
     ...containmentIssues(input),
   ];
   return [...all.filter((each) => each.when === "now"), ...all.filter((each) => each.when === "later")];

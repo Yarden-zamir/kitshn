@@ -16,6 +16,7 @@ import {
 import { card } from "../src/v3/db/testkit.ts";
 import { LOOK_AGAIN_MS } from "../src/v3/kernel/github-hook.ts";
 import { githubWebhook } from "../src/v3/worker.ts";
+import { testClock } from "./clock.ts";
 import { inDb, stub, wire } from "./kernel.ts";
 import { addMachine, ana, bob, op, run, seed as seedMap, send, SHOP, wireRepo } from "./new-app.ts";
 
@@ -94,14 +95,12 @@ class GitHub {
 }
 
 let github: GitHub;
-let offset = 0;
-const passes = (ms: number) => void (offset += ms);
+let clock: ReturnType<typeof testClock>;
+const passes = (ms: number) => clock.passes(ms);
 beforeEach(() => {
   github = new GitHub();
   vi.stubGlobal("fetch", github.fetch);
-  offset = 0;
-  const clock = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  clock = testClock();
 });
 afterEach(() => {
   vi.unstubAllGlobals();

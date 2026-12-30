@@ -5,6 +5,7 @@ import { BOOKMARK_KEY, MOVE_KEY, moveAtOnce, moveDue, moveWaits } from "../src/v
 import { identitySwitchState, offByInstaller } from "../src/v3/kernel/identity-switch.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
+import { testClock } from "./clock.ts";
 import { copiedRows } from "./copy.ts";
 import {
   COMBINED_LIMIT,
@@ -46,6 +47,7 @@ import {
   type StoredPolicyWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { PASSKEY_TRUST_KEY, passkeyTrustedFrom } from "../src/v3/identity/passkey-trust.ts";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -87,7 +89,7 @@ const admin = {
 /** The live Access app and policy of the passkey login, as the installer makes them. */
 function stubCloudflare() {
   stubAccessCerts();
-  const live = { down: false, hangs: false, session: "10m", onRead: () => {} };
+  const live = { down: false, hangs: false, session: "10m", mfa: undefined as unknown, onRead: () => {} };
   const stub = vi.mocked(globalThis.fetch);
   const certs = stub.getMockImplementation()!;
   stub.mockImplementation(async (input, init) => {
@@ -103,6 +105,10 @@ function stubCloudflare() {
         result: [row],
         result_info: { page: 1, count: 1, total_count: 1, total_pages: 1 },
       });
+    if (url.pathname.endsWith("/access/organizations"))
+      return live.mfa === "refused"
+        ? Response.json({ success: false, errors: [{ message: "no" }], result: null }, { status: 403 })
+        : Response.json({ success: true, errors: [], result: { name: "team", mfa_config: live.mfa } });
     if (url.pathname.endsWith("/access/apps"))
       return page({
         id: "app",
@@ -134,22 +140,20 @@ type Answer =
 
 /** `object` is the one that workerd made for this storage. Its settings lack the passkey login, so its alarm, which is due
  * at once, would end a start before the map under test completes it. */
-async function fixture(object: object, state: DurableObjectState) {
+async function fixture(object: object, state: DurableObjectState, more: Partial<typeof settings> = {}) {
   Object.assign(object, { alarm: async () => {} });
   const live = stubCloudflare();
-  let offset = 0;
-  const clock = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  const clock = testClock();
   const machines = new Map<string, boolean | null>();
   vi.spyOn(ConnectBridge.prototype, "speaksIdentity").mockImplementation((id) => machines.get(id) ?? null);
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const map = new ProductionKitshnV3(state, settings);
+  const map = new ProductionKitshnV3(state, { ...settings, ...more });
   const { sql } = state.storage;
   for (const id of ["owner", "sam"])
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
   putWire(sql, admin);
-  const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
+  const bindings = { ...settings, ...more, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   /** `age`: how many seconds ago the login was issued. */
   const fetchAs = async (person: string, path: string, init: RequestInit = {}, age = 0) => {
     const claims = ["bot", "pad"].includes(person)
@@ -252,7 +256,7 @@ async function fixture(object: object, state: DurableObjectState) {
     shares: () => identitySnapshot(sql).wires.filter((wire) => "requirements" in wire),
     turnOn: async () => {
       expect(await op("identity.set", { enabled: true })).toMatchObject({ ok: true });
-      offset += DRAIN_MS;
+      clock.passes(DRAIN_MS);
       await map.alarm();
     },
     live,
@@ -262,11 +266,10 @@ async function fixture(object: object, state: DurableObjectState) {
     storage: state.storage,
     op,
     status,
+    identity,
     view,
     fetchAs,
-    advance: (ms: number) => {
-      offset += ms;
-    },
+    advance: clock.passes,
     set: (enabled: boolean, extra: object = {}) => op("identity.set", { enabled, ...extra }),
     history: () => recentChanges(sql, 20).map((change) => change.summary),
   };
@@ -494,6 +497,8 @@ scenario("a changed passkey policy stops passkey calls, but not a Pause or the t
     ok: true,
   });
   f.live.session = "10m";
+  // A look at Cloudflare counts for a minute.
+  f.advance(MINUTE);
   await f.set(true);
   f.advance(DRAIN_MS);
   await f.map.alarm();
@@ -1492,6 +1497,78 @@ scenario("an owner whose share needs a passkey can still reach the switch once i
   expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
 });
 
+describe("a yes that rests on a passkey, while Cloudflare does not answer", () => {
+  /** Sam says yes with a passkey, and Cloudflare goes away once the last look at it is over. */
+  const approved = async (f: Awaited<ReturnType<typeof fixture>>, approvers: string[]) => {
+    await f.turnOn();
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putWire(f.sql, { ...admin, id: "sams", targetId: "garden", who: "sam" as MemberId, needsPasskey: true });
+    f.share(combined(approvers, { level: "control" }));
+    const call = () =>
+      f.op("room.rename", { roomId: "garden", name: "Orchard" }, { person: "bot", passkey: false });
+    const asked = await call();
+    const answer = approve(asked);
+    expect(await f.op("ask.answer", answer, { person: "sam" })).toMatchObject({ ok: true });
+    f.advance(MINUTE);
+    f.live.down = true;
+    const state = async () => (await f.view("sam", answer.askId))?.state;
+    const back = () => {
+      f.live.down = false;
+      f.advance(6000);
+    };
+    return { call, answer, state, back, name: () => getRoom(f.sql, "garden")!.name };
+  };
+  scenario("it waits, runs nothing, and goes on afterwards", async (f) => {
+    const { call, state, back, name } = await approved(f, ["sam"]);
+    expect(await state()).toBe("ready");
+    expect(await call()).toMatchObject({ ok: false, error: { code: "offline" } });
+    expect([await state(), name()]).toEqual(["ready", "Garden"]);
+    back();
+    expect(await call()).toMatchObject({ ok: true });
+    expect(name()).toBe("Orchard");
+  });
+  scenario("another approver can still say no", async (f) => {
+    const { answer, state } = await approved(f, ["sam", "owner"]);
+    const [row] = (await f.view("owner", answer.askId))!.rows.filter(({ nonce }) => nonce !== null);
+    const response = { requestId: answer.askId, rowId: row!.id, nonce: row!.nonce, action: "deny" };
+    expect((await f.identity("owner", "/api/identity/respond", { response })).status).toBe(200);
+    expect(await state()).toBe("denied");
+  });
+  scenario("another approver can say yes once it answers", async (f) => {
+    const { call, answer, state, back } = await approved(f, ["sam", "owner"]);
+    expect(await state()).toBe("pending");
+    const [row] = (await f.view("owner", answer.askId))!.rows.filter(({ nonce }) => nonce !== null);
+    const response = { requestId: answer.askId, rowId: row!.id, nonce: row!.nonce, action: "approve" };
+    const said = await (await f.identity("owner", "/api/identity/respond", { response })).text();
+    expect(said).toContain("An earlier approval waits, because kitshn can't reach Cloudflare");
+    expect(await state()).toBe("pending");
+    back();
+    expect(await f.op("ask.answer", answer, { passkey: false })).toMatchObject({ ok: true });
+    expect(await call()).toMatchObject({ ok: true });
+  });
+  scenario("it still ends when its passkey login does", async (f) => {
+    const { state, back } = await approved(f, ["sam", "owner"]);
+    f.advance(10 * MINUTE);
+    expect(await state()).not.toBe("pending");
+    back();
+    expect(await state()).not.toBe("pending");
+  });
+  scenario("a login that ended takes it along", async (f) => {
+    const { state, name, call } = await approved(f, ["sam", "owner"]);
+    f.sql.exec("DELETE FROM verification_proofs");
+    expect(await state()).toBe("stale");
+    await call();
+    expect(name()).toBe("Garden");
+  });
+  scenario("a setting that Cloudflare names as changed ends it", async (f) => {
+    const { state, back } = await approved(f, ["sam", "owner"]);
+    expect(await state()).toBe("pending");
+    f.live.mfa = { amr_matching_enabled: true, amr_session_duration: "24h" };
+    back();
+    expect(await state()).toBe("stale");
+  });
+});
+
 scenario("a changed passkey policy ends the start, and an outage only delays it", async (f) => {
   await f.set(true);
   f.advance(DRAIN_MS);
@@ -2035,13 +2112,27 @@ scenario("a verified Pause gives an answer while Cloudflare hangs, and the map s
   await verify(await terminal("pause.set", { paused: true }));
   f.advance(2 * MINUTE);
   f.live.hangs = true;
-  // kitshn cannot count the verification now, so it says what is left to do, and never that it paused.
+  // kitshn cannot count the verification now, so it names the way that needs none, and never says that it paused.
   expect(await within(8000, terminal("pause.set", { paused: true }))).toMatchObject({
     ok: false,
-    askId: expect.any(String),
+    error: { code: "refused", message: expect.stringMatching(/Do it in the map\.$/) },
   });
   expect(pauseModeOf(f.sql)).toBe("off");
   expect(await within(3000, f.op("pause.set", { paused: true }))).toMatchObject({ ok: true });
+});
+scenario("a verified Pause keeps its verification while Cloudflare does not answer", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  await f.turnOn();
+  const { terminal, verify } = await devices(f);
+  await verify(await terminal("pause.set", { paused: true }));
+  f.advance(2 * MINUTE);
+  f.live.down = true;
+  expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: false });
+  expect(pauseModeOf(f.sql)).toBe("off");
+  f.live.down = false;
+  f.advance(6000);
+  expect(await terminal("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(pauseModeOf(f.sql)).toBe("pause");
 });
 scenario("nobody else resumes through the command line or MCP during a Pause", async (f) => {
   putWire(f.sql, { ...admin, needsPasskey: true });
@@ -3252,4 +3343,207 @@ describe("a share whose approver is no person", () => {
     await f.map.alarm();
     expect(identitySwitchState(f.sql)).toBe("off");
   });
+});
+
+describe("a Cloudflare account that takes the second step of a sign-in provider for the passkey", () => {
+  const ON = { session_duration: "24h", amr_matching_enabled: true };
+  type Kitshn = Awaited<ReturnType<typeof fixture>>;
+  const garden = async (f: Kitshn) => {
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "lee",
+      verifier: "person",
+      externalId: "lee@example.com",
+      body: {},
+    });
+    await f.turnOn();
+    f.share(
+      combined([], { id: "sams", who: "sam", level: "control" }, true),
+      combined([], { id: "lees", who: "lee", level: "control" }),
+      combined(["sam", "lee"], { id: "bots", level: "control" }),
+    );
+  };
+  const rename = (f: Kitshn) =>
+    f.op("room.rename", { roomId: "garden", name: "Yard" }, { person: "bot", passkey: false });
+  const mine = (f: Kitshn, age = 0) =>
+    f.op("room.rename", { roomId: "garden", name: "Mine" }, { person: "sam", age });
+  const health = async (f: Kitshn) => {
+    const response = await f.fetchAs("owner", "/api/installation");
+    return (await response.json<{ passkeyLogin: { text: string } | null }>()).passkeyLogin?.text ?? null;
+  };
+  /** An owner repaired it, kitshn looked, and logins from now on count. */
+  const off = async (f: Kitshn) => {
+    f.live.mfa = undefined;
+    f.advance(MINUTE);
+    expect(await health(f)).toBeNull();
+    f.advance(1000);
+  };
+
+  scenario("holds the start back, and names the switch at Cloudflare", async (f) => {
+    f.live.mfa = ON;
+    expect(codes(await f.status())).toEqual(["passkey-account"]);
+    expect((await f.set(true)).ok).toBe(false);
+    f.live.mfa = { session_duration: "24h" };
+    f.advance(MINUTE);
+    expect(codes(await f.status())).toEqual([]);
+    f.advance(1000);
+    expect(await f.set(true)).toMatchObject({ ok: true });
+  });
+  scenario("later: a request with a yes in it ends, and a new one works once it is off", async (f) => {
+    await garden(f);
+    const asked = approve(await rename(f));
+    expect(await f.op("ask.answer", asked, { person: "sam" })).toMatchObject({ ok: true });
+    expect(await health(f)).toBeNull();
+    f.live.mfa = ON;
+    f.advance(MINUTE);
+    expect(await health(f)).toContain("Use identity provider MFA");
+    // The request ends with the yes in it, and nobody is asked for what nobody can give.
+    expect((await f.op("ask.answer", asked, { person: "lee", passkey: false })).ok).toBe(false);
+    expect((await f.view("sam", asked.askId))?.state).toBe("stale");
+    expect(await rename(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await mine(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(getRoom(f.sql, "garden")!.name).toBe("Garden");
+    await off(f);
+    const again = approve(await rename(f));
+    expect(again.askId).not.toBe(asked.askId);
+    expect(await f.op("ask.answer", again, { person: "sam" })).toMatchObject({ ok: true });
+    expect(await f.op("ask.answer", again, { person: "lee", passkey: false })).toMatchObject({ ok: true });
+    expect(await rename(f)).toMatchObject({ ok: true });
+    expect(getRoom(f.sql, "garden")!.name).toBe("Yard");
+  });
+  scenario("a token that may not read the account: Health says which right it needs", async (f) => {
+    await garden(f);
+    f.live.mfa = "refused";
+    f.advance(MINUTE);
+    expect(await health(f)).toContain("Organizations, Identity Providers, and Groups > Read");
+    expect(await mine(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+    // Nobody is asked for what nobody can give.
+    expect(await rename(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+  });
+  scenario("an outage of Cloudflare is no entry in Health", async (f) => {
+    await garden(f);
+    f.live.down = true;
+    f.advance(MINUTE);
+    expect(await health(f)).toBeNull();
+  });
+  const byPasskey = (f: Kitshn) => {
+    putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+    putWire(f.sql, { ...admin, id: "sams", targetId: "garden", who: "sam" as MemberId, needsPasskey: true });
+  };
+  scenario("counts for the approvals from before too, and Health says so", async (f) => {
+    byPasskey(f);
+    f.live.mfa = ON;
+    expect(await mine(f)).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(getRoom(f.sql, "garden")!.name).toBe("Garden");
+    expect(await health(f)).toContain("Use identity provider MFA");
+    await off(f);
+    expect(await mine(f)).toMatchObject({ ok: true });
+  });
+  scenario("the approvals from before wait for no outage and no right of the token", async (f) => {
+    byPasskey(f);
+    f.live.mfa = "refused";
+    expect(await mine(f)).toMatchObject({ ok: true });
+    expect(await health(f)).toBeNull();
+    f.live.down = true;
+    f.advance(MINUTE);
+    expect(await mine(f)).toMatchObject({ ok: true });
+  });
+  scenario(
+    "a Pause and turning combined approvals off need no passkey, and Health goes on to say why",
+    async (f) => {
+      await garden(f);
+      f.live.mfa = ON;
+      f.advance(MINUTE);
+      expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+      expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+      expect(await health(f)).toContain("Use identity provider MFA");
+    },
+  );
+  for (const before of [true, false])
+    scenario(
+      `a login from while it was on proves nothing later, with the approvals ${before ? "from before" : "of now"}`,
+      async (f) => {
+        if (before) byPasskey(f);
+        else await garden(f);
+        f.live.mfa = ON;
+        f.advance(MINUTE);
+        expect((await mine(f)).ok).toBe(false);
+        f.advance(MINUTE);
+        // kitshn finds it off with this very login, which may be from before.
+        f.live.mfa = undefined;
+        const wait = { code: "refused", message: expect.stringContaining("Wait until ten minutes after") };
+        expect(await mine(f)).toMatchObject({ ok: false, error: wait });
+        f.advance(90_000);
+        expect(await mine(f, 100)).toMatchObject({ ok: false, error: wait });
+        expect(getRoom(f.sql, "garden")!.name).toBe("Garden");
+        expect(await mine(f, 30)).toMatchObject({ ok: true });
+      },
+    );
+  scenario("kitshn remembers it over a sleep, and does not write it again at each look", async (f) => {
+    byPasskey(f);
+    const stored = () => getMeta(f.sql, PASSKEY_TRUST_KEY);
+    await mine(f);
+    expect(stored()).toBeNull();
+    f.live.mfa = ON;
+    f.advance(MINUTE);
+    await mine(f);
+    expect([stored(), passkeyTrustedFrom(f.sql)]).toEqual(["now", Infinity]);
+    // An outage after that: nobody knows better, so none counts.
+    f.live.down = true;
+    f.advance(MINUTE);
+    expect((await mine(f)).ok).toBe(false);
+    f.live.down = false;
+    await off(f);
+    const since = stored();
+    expect(Number(since)).toBeLessThan(Date.now());
+    f.advance(MINUTE);
+    expect(await mine(f)).toMatchObject({ ok: true });
+    expect(stored()).toBe(since);
+  });
+  scenario("Health goes on to say it when kitshn cannot look any more", async (f) => {
+    byPasskey(f);
+    f.live.mfa = ON;
+    expect((await mine(f)).ok).toBe(false);
+    // The token loses its right, or Cloudflare is away. The approvals from before still refuse.
+    f.live.mfa = "refused";
+    f.advance(MINUTE);
+    expect((await mine(f)).ok).toBe(false);
+    expect(await health(f)).toContain("Organizations, Identity Providers, and Groups > Read");
+    f.live.down = true;
+    f.advance(MINUTE);
+    expect(await health(f)).toContain("Use identity provider MFA");
+  });
+  scenario("the same without a Cloudflare token, with the approvals of now", async (f) => {
+    await garden(f);
+    f.live.mfa = ON;
+    f.advance(MINUTE);
+    await health(f);
+    const map = f.map as unknown as { env: { CLOUDFLARE_API_TOKEN: string }; observedPasskey: unknown };
+    map.env.CLOUDFLARE_API_TOKEN = "";
+    map.observedPasskey = undefined;
+    expect(await health(f)).toContain("Use identity provider MFA");
+    const said = await mine(f);
+    expect(said).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(JSON.stringify(said)).not.toContain("then use your passkey again");
+  });
+  scenario("only an owner reads what is wrong", async (f) => {
+    byPasskey(f);
+    f.live.mfa = ON;
+    const said = async (person: string) =>
+      JSON.stringify(await f.op("room.rename", { roomId: "garden", name: "Mine" }, { person }));
+    expect(await said("owner")).toContain("Use identity provider MFA");
+    expect(await said("sam")).toContain("An owner reads in Health what to do.");
+    expect(await said("sam")).not.toContain("provider");
+  });
+  it("counts during a move to another address too", () =>
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (object, state) => {
+      const f = await fixture(object, state, { ACCESS_PASSKEY_AUD: "step,step2" });
+      byPasskey(f);
+      expect(await mine(f)).toMatchObject({ ok: true });
+      f.live.mfa = ON;
+      f.advance(MINUTE);
+      expect((await mine(f)).ok).toBe(false);
+      expect(await health(f)).toContain("Use identity provider MFA");
+    }));
 });

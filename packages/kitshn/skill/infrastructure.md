@@ -20,6 +20,8 @@ Open **Settings → Infrastructure**, run `kitshn domains`, or call the operatio
 
 After the yes, make the same call again, or add `--wait-for-approval`. If the page says that something is missing at Cloudflare, do that first and approve then. kitshn keeps each answer of Cloudflare for a minute, for everybody, because Cloudflare allows 1,200 calls in five minutes. Before it adds a domain, it looks anew.
 
+**On the map you need no name of an operation.** If you give a page an address in a domain that you may not use, the dialog says so and offers **Fix this**. It asks an owner, and what you typed stays until the yes.
+
 **What only a person can do** comes back as `needs`, always with the same fields: `what` to do, `where` (a link) and `next`. Examples are to buy a domain, to set its name servers, to turn R2 on or to add a permission to the token. An agent shows it to a person and goes on after that. If one call makes the next one possible, `needs.call` holds it.
 
 No one needs to send credentials.

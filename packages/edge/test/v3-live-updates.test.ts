@@ -16,10 +16,13 @@ import { card } from "../src/v3/db/testkit.ts";
 import type { Broadcast, LiveEvent } from "../src/v3/kernel/events.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { jobReader } from "../src/v3/kernel/job-view.ts";
+import { readState } from "../src/v3/kernel/state.ts";
+import { identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { policyMap } from "../src/v3/sharing/map.ts";
 import { liveAudience } from "../src/v3/kernel/live-audience.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
-import { deploysSince } from "../src/v3/kernel/stats.ts";
+import { deploysSince, recordCardIssue } from "../src/v3/kernel/stats.ts";
 import { inDb, stub, testEnv, wire } from "./kernel.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER } from "./v3-kernel-worker.ts";
 
@@ -108,6 +111,60 @@ describe("an open page (map/live-after-passkey)", () => {
     approved: [verify, approval],
   } as const;
   const EVERYONE = ["ana", ...Object.keys(SHARES), "nobody"];
+
+  it("tells the advice of a plugin only to whoever controls the card, and the problem to everybody who sees it", async () => {
+    const object = await seed({ ...SHARES, uses: { level: "use" }, narrow: { ops: ["shop.*"] } }, [
+      MAC!,
+      VAULT!,
+    ]);
+    const problem = { kind: "shop.full", severity: "warning", since: 1 } as const;
+    const issues = [{ ...problem, advice: { steps: ["Free some."] } }];
+    await runInDurableObject(stub(object), (_, { storage: { sql } }) => {
+      putCard(sql, card(VAULT!, { placeId: MAC!, capabilities: { "external:shop": {} } }));
+      expect(recordCardIssue(sql, loadGraph(sql), MAC!, VAULT!, issues, Date.now()).issues).toEqual(issues);
+    });
+    const people = ["ana", ...Object.keys(SHARES), "uses", "narrow"];
+    const told = await (
+      await pages(object, people)
+    )({
+      event: { type: "card.issue", cardId: VAULT!, issues },
+      to: { card: VAULT! },
+    });
+    const live = (who: string) => {
+      const event = told.get(who);
+      return event?.type === "card.issue" ? event.issues : undefined;
+    };
+    // The map with the new approvals, and the one of before.
+    const maps = await runInDurableObject(stub(object), (_, { storage: { sql } }) => {
+      const now = Date.now();
+      return people.map((who) => {
+        const viewer = who as MemberId;
+        const map = policyMap(identitySnapshot(sql), viewer, now);
+        const issuesOf = (state: ReturnType<typeof readState>) => state.cardIssues?.[VAULT!];
+        return {
+          who,
+          now: issuesOf(readState(sql, map.authority, viewer, now, undefined, map)),
+          before: issuesOf(readState(sql, loadGraph(sql), viewer, now)),
+        };
+      });
+    });
+    const bare = [problem];
+    expect(maps).toEqual([
+      { who: "ana", now: issues, before: issues },
+      { who: "plain", now: issues, before: issues },
+      { who: "passkey", now: bare, before: issues },
+      { who: "views", now: bare, before: bare },
+      { who: "ended", now: undefined, before: undefined },
+      { who: "recent", now: bare, before: undefined },
+      { who: "asks", now: bare, before: bare },
+      { who: "approved", now: bare, before: undefined },
+      { who: "uses", now: bare, before: bare },
+      { who: "narrow", now: bare, before: bare },
+    ]);
+    // An event never tells more than the map. Whoever needs an approval hears nothing at once.
+    for (const { who, now } of maps)
+      expect([who, live(who)]).toEqual([who, ["asks", "approved"].includes(who) ? undefined : now]);
+  });
   const after = ["ana", "plain", "passkey", "views", "recent"];
   const connection = { agent: "connected", generation: "g", tunnel: null, lastSeen: null } as const;
   const status = { version: "4.6", os: "darwin", plugins: [], sshReady: true, connection } as const;

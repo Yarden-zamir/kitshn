@@ -114,7 +114,11 @@ export async function prove(
   });
 }
 
-export function checkProof(s: Sessions, a: Verification, id: string) {
+/**
+ * `away` hears that all but one thing counts: Cloudflare does not answer, so nobody can tell whether it still asks for
+ * the passkey itself. Without it, that refuses.
+ */
+export function checkProof(s: Sessions, a: Verification, id: string, away?: () => void) {
   const login = s.live(a.session);
   const proof = s.sql.exec<Proof>("SELECT * FROM verification_proofs WHERE id=?", id).toArray()[0];
   steady(
@@ -131,7 +135,7 @@ export function checkProof(s: Sessions, a: Verification, id: string) {
       proof.digest &&
         !s.signedOut(proof.digest) &&
         proof.provider_issued &&
-        s.auth.passkeyPolicyConfirmed() &&
+        proof.provider_issued >= (s.auth.passkeyTrustedFrom?.() ?? 0) &&
         s.auth.person(login.email, proof.provider_issued)?.member === login.member,
     );
   } else {
@@ -144,6 +148,19 @@ export function checkProof(s: Sessions, a: Verification, id: string) {
   if (a.maxAgeMs === 0 || !proof.reusable) {
     steady(!proof.reusable && proof.attempt === a.attempt);
   } else steady(proof.issued + a.maxAgeMs > s.now());
+  // Last, so whatever else ends it does so during an outage too.
+  if (proof.method === "access") {
+    let confirmed = false;
+    try {
+      confirmed = s.auth.passkeyPolicyConfirmed();
+    } catch (error) {
+      if (!away || !(error instanceof Refused) || error.refusal.reason !== "provider-unreachable")
+        throw error;
+      away();
+      confirmed = true;
+    }
+    steady(confirmed);
+  }
   return {
     method: proof.method,
     expires: Math.min(a.deadline, proof.expires, proof.reusable ? proof.issued + a.maxAgeMs : proof.expires),

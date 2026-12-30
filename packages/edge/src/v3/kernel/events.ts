@@ -36,7 +36,8 @@ export type LiveEvent =
     }
   /** The health of a Compose card changed (stats.ts); null when it is healthy again. */
   | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null }
-  /** The active issues of a card changed (`card-issue`, stats.ts); an empty list when it has none left. */
+  /** The active issues of a card changed (`card-issue`, stats.ts); an empty list when it has none left. The advice of a
+   * plugin goes only to the tabs whose viewer controls the card. */
   | { readonly type: "card.issue"; readonly cardId: string; readonly issues: readonly CardIssue[] }
   /** The `cardAlerts` of a card may have changed (a key crossed a stage of its expiry, an Action failed or recovered). */
   | { readonly type: "card.alerts"; readonly cardId: string }

@@ -641,7 +641,8 @@ export const kernelOps = {
   "card.delete": defineOp({
     input: Schema.Struct({ cardId: CardId }),
     output: Changed,
-    description: "Delete a card and its direct Wires. A machine that still runs cards cannot be deleted.",
+    description:
+      "Delete a card and its direct Wires. This only changes the map: an app on a machine stays there with its data. To remove the app, call compose.remove, service.remove or site.remove first. A machine that still runs cards cannot be deleted.",
     ask: { text: "delete the card {cardId}" },
     shows: { cardId: TARGET },
     after: BY_HISTORY,

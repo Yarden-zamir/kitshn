@@ -85,11 +85,20 @@ const REASONS = {
     "kitshn can't reach Cloudflare to check your passkey login.",
     "Try again in a minute.",
   ),
+  "approval-waits": says(
+    "An earlier approval waits, because kitshn can't reach Cloudflare to check its passkey login.",
+    "Try again in a minute.",
+  ),
   "passkey-unconfirmed": says(
-    "The passkey login of this kitshn has other settings than it needs.",
-    "An owner runs the kitshn installer again. It makes that login again, or says what to set back in Cloudflare.",
+    "A passkey can't count here now, because of a setting at Cloudflare.",
+    "An owner reads in Health what to do.",
   ),
   "passkey-too-old": says("Your passkey login is older than ten minutes.", "Use your passkey again."),
+  // Cloudflare hands out the same login again until its ten minutes are over.
+  "passkey-from-before": says(
+    "Your passkey login is from a time when kitshn could not trust it.",
+    "Wait until ten minutes after your last passkey login, then use your passkey again.",
+  ),
   "device-removed": says("This device is no longer trusted.", "Trust it again under Manage access."),
   "device-linked": says("This login already uses a trusted device.", null),
   "device-not-linked": says(

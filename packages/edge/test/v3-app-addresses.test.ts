@@ -12,6 +12,7 @@ import { LOOK_AGAIN_MS } from "../src/v3/oauth/addresses.ts";
 import { forgetAppsState } from "../src/v3/oauth/http.ts";
 import { MCP_ACCESS_PATHS } from "../src/v3/shared/mcp-paths.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { testClock } from "./clock.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
 const host = "home.example.com";
@@ -64,6 +65,7 @@ function account() {
     const { method } = request;
     calls.push(`${method} ${kind ?? url.pathname}${url.search}`);
     if (url.pathname.endsWith("/identity_providers")) return page([{ id: "pin", type: "onetimepin" }], 50);
+    if (url.pathname.endsWith("/access/organizations")) return ok({ name: "team" });
     if (kind === undefined) return page([], 50);
     const list = rows[kind as "apps" | "policies"];
     const listed = method === "GET" && !id ? (at.lists?.(url.search) ?? null) : null;
@@ -104,9 +106,7 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
   const cloudflare = account();
   // Noon in UTC. Else the nightly run at 03:00 can fall into a test and give the reconciler more tries.
   const day = 24 * 60 * 60_000;
-  let offset = (day * 1.5 - (Date.now() % day)) % day;
-  const clock = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  const clock = testClock((now) => now + ((day * 1.5 - (now % day)) % day));
   const { sql } = state.storage;
   let map = new ProductionKitshnV3(state, { ...settings, ...more });
   for (const id of ["owner", "dana"])
@@ -143,7 +143,7 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
       await map.alarm();
       const at = await state.storage.getAlarm();
       if (at === null || at > Date.now() + 2 * 60_000) break;
-      offset += Math.max(0, at - Date.now());
+      clock.passes(Math.max(0, at - Date.now()));
     }
   };
   const set = async (enabled: boolean) => {
@@ -163,7 +163,7 @@ async function fixture(state: DurableObjectState, more: Partial<V3Env> = {}) {
     /** The same data in a kitshn with other settings, as after an update. */
     restart: (changes: Partial<V3Env> = {}) =>
       void (map = new ProductionKitshnV3(state, { ...settings, ...more, ...changes })),
-    advance: (ms: number) => void (offset += ms),
+    advance: clock.passes,
   };
 }
 const scenario = (

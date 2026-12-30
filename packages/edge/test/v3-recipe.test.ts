@@ -1303,8 +1303,9 @@ describe("reserved plugin names", () => {
     expect(names.length).toBeGreaterThan(3);
     for (const name of names)
       expect([name, pluginNameProblem(name, KERNEL_NAMESPACES)]).toEqual([name, expect.any(String)]);
-    for (const name of [...BUILT_IN_PLUGINS, "exec", "github", "localhost", "device"])
+    for (const name of [...BUILT_IN_PLUGINS, "exec", "github", "localhost", "device", "kitshn"])
       expect(RECIPE_RESERVED_NAMES.has(name)).toBe(true);
+    expect(pluginNameProblem("kitshn-support", KERNEL_NAMESPACES)).toBeNull();
   });
 });
 
