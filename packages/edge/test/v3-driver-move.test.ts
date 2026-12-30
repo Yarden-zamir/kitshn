@@ -48,6 +48,7 @@ import { sqlCfKv } from "../src/v3/plugins/sql.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import { until } from "./wait.ts";
 
 const testEnv = env as unknown as TestEnv;
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
@@ -100,12 +101,6 @@ async function op(object: string, who: Identity | null, name: string, input: unk
       error?: { code: string; message: string };
     },
   };
-}
-
-async function until(check: () => boolean | Promise<boolean>) {
-  for (let tries = 0; tries < 100 && !(await check()); tries++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(await check()).toBe(true);
 }
 
 /** The script that the route of a hostname goes to, as the reconciler wants it. */
