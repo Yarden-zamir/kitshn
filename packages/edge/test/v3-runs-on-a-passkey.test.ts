@@ -279,3 +279,44 @@ scenario(
     expect(await works()).toEqual([false, false]);
   },
 );
+
+scenario(
+  "a webhook that came with a deploy says that it takes no calls, and starts with one passkey",
+  async (f) => {
+    ready(f, "with a passkey");
+    f.grant("site", "bot", { targetKind: "card", level: "view" });
+    putCard(f.sql, card("vault", { roomId: "garden" }));
+    await f.op("owner", "secrets.set", { cardId: "vault", key: "CI", value: "ci-token", preview: false });
+    const auth = { secretStore: { storeId: "vault", key: "CI" } };
+    const target = { kind: "collection", collection: "notes" };
+    const active = {
+      collections: { notes: {} },
+      inbound: { ci: { auth, target }, own: { auth: "wire", target } },
+    };
+    // The owner needs no passkey, so it works, and nothing is there to say.
+    expect(await f.op("owner", "site.configure", { cardId: "site", active })).toMatchObject({ ok: true });
+    const works = () => f.site().inboundSecretMatches("site", "ci", "ci-token");
+    const says = async (who = "owner") =>
+      (await f.op(who, "site.approvals", { cardId: "site" })).data.approvals as object[];
+    expect([await works(), await says()]).toEqual([true, []]);
+    const manifest = await manifestOf(FILES, { hostnames: [], active } as never);
+    const deploy = () => f.own("kim", "release.deploy", { cardId: "site", manifest });
+    await kimVerifies(f, (await deploy()).askId!);
+    const { revision } = (await deploy()).data;
+    for (const [path, body] of Object.entries(FILES))
+      await f.own("kim", "release.upload", { cardId: "site", revision, path }, { body });
+    expect(await f.own("kim", "release.activate", { cardId: "site", revision, manifest })).toMatchObject({
+      ok: true,
+    });
+    expect(await works()).toBe(false);
+    expect(await says()).toMatchObject([
+      { name: "webhook:ci", approval: { request: "", ended: { why: "share" } } },
+    ]);
+    expect(await says("bot")).toEqual([]);
+    const again = () => f.own("kim", "site.configure", { cardId: "site", again: "webhook:ci" });
+    await kimVerifies(f, (await again()).askId!);
+    expect(await again()).toMatchObject({ ok: true });
+    expect(await works()).toBe(true);
+    expect(await says()).toMatchObject([{ name: "webhook:ci", approval: { ended: null } }]);
+  },
+);

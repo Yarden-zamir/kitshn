@@ -3,6 +3,7 @@
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
 import { publicName } from "../kernel/shown-members.ts";
 import {
+  cardTarget,
   PLACE_EDGE_ID,
   atLeast,
   higherLevel,
@@ -32,7 +33,8 @@ import {
 import { inputsOf } from "../kernel/ask-names.ts";
 import { NO_CHANGE } from "../kernel/op.ts";
 import { entriesPage, entryRuns, hookName, siteEntries, standingEntries } from "../kernel/site-standing.ts";
-import { approvalSeen, approvalView, standsFor } from "../kernel/standing.ts";
+import { evaluateRule } from "../kernel/acting.ts";
+import { approvalSeen, approvalView, NEVER_APPROVED, standsFor } from "../kernel/standing.ts";
 import { ApprovalViewSchema } from "./actions.ts";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import type { MachineData } from "../site/machine.ts";
@@ -520,17 +522,18 @@ export function sitePlugin(config: SiteConfig): Plugin {
           if (memberId === EVERYONE_MEMBER_ID)
             throw new PluginError("refused", "Sign in to see who approved the hooks of a Site.");
           const seen = config.seen(memberId);
+          const graph = config.graph();
+          const need = { ...cardTarget(cardId), level: "control", op: "site.configure" } as const;
+          const may = { caller: memberId, passkey: true, requirements: [need] };
+          const starts = evaluateRule(graph, may, Date.now()).verdict !== "refuse";
           return {
-            approvals: [...siteEntries(storedOf(cardId))].flatMap(
-              ([
-                name,
-                {
-                  config: { approval },
-                },
-              ]) =>
-                approval === undefined
-                  ? []
-                  : [{ name, approval: approvalSeen(approvalView(config.sql, approval, name), seen) }],
+            approvals: [...siteEntries(storedOf(cardId))].flatMap(([name, { config: entry, needs }]) =>
+              entry.approval !== undefined
+                ? [{ name, approval: approvalSeen(approvalView(config.sql, entry.approval, name), seen) }]
+                : // Whoever set it up does not hold alone what it needs, so it takes no calls (as `scheduleViews`).
+                  starts && needs(graph)?.length && !runsNow(cardId, name)
+                  ? [{ name, approval: NEVER_APPROVED }]
+                  : [],
             ),
           };
         },
