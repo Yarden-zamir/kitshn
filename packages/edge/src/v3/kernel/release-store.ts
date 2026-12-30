@@ -11,6 +11,7 @@ import {
   type SiteReleaseState,
 } from "@kitshn/core";
 import type { KvKind } from "../db/moves.ts";
+import { OLD_MACHINE_STAYS } from "../db/schema.ts";
 import { digest } from "../identity/session.ts";
 import { currentProjection, type Projection } from "./external-projection.ts";
 import { loadGraph } from "./graph.ts";
@@ -202,7 +203,7 @@ export const openMoves = (sql: SqlStorage, cardId: string) =>
     .exec<ReleaseRow>(
       `SELECT * FROM site_releases WHERE card_id=? AND state IN ('routing','cleanup')
         AND json_extract(${PLAN_JSON},'$.retire') IS NOT NULL
-        AND ifnull(json_extract(${PLAN_JSON},'$.retire.placeId') IN (SELECT id FROM cards), 1) ORDER BY revision`,
+        AND ${OLD_MACHINE_STAYS} ORDER BY revision`,
       cardId,
     )
     .toArray();
