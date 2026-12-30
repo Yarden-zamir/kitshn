@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { askAgain } from "./noes.ts";
 import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
@@ -1014,7 +1015,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const [cardId, another] = [...new Set(all.filter(shown))];
     if (cardId === undefined)
       return claimedCardId(
-        { caller: memberId, claim: said, name: claimedName(claim), key },
+        { caller: memberId, claim: said, name: claimedName(claim), key, deleted: store.appsDeleted(sql) },
         (id) => graph.cards.has(id) || reservedSiteId(sql, id),
       );
     const names = [...new Set(all.filter(shown))].map((id) => `${cardTitle(graph.cards.get(id)!)} (${id})`);
@@ -1411,7 +1412,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (!caller.oidcRepoId || repo === null) throw new PluginError("invalid", NO_REPO_CARD);
             cardId =
               findCardByRepoKey(graph, caller.oidcRepoId, input.key) ??
-              deriveAppCardId(caller.oidcRepoId, repo, input.key);
+              deriveAppCardId(caller.oidcRepoId, repo, input.key, store.appsDeleted(sql));
           }
 
           /** Refused by the ordinary rule, which leaves out a share that needs several approvals. */
@@ -2024,7 +2025,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   writer.wire(each.id, each);
               endRequests(sql, app.key, undefined, at);
               const by = { memberId: caller.memberId, gives: ENSURE_OP };
-              const summary = `${ENSURE_OP} ${card.id}: goes to its repository`;
+              const summary: ChangeSummary = `${ENSURE_OP} ${card.id}: goes to its repository`;
               commit(sql, writer, by, summary, at, null, network.joins ? LAN_STAYS : null);
             });
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
@@ -2469,7 +2470,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...offers,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
-              first: { cardId, placeId: PLACE_EDGE_ID },
+              first: { cardId, placeId: PLACE_EDGE_ID, app: app?.key },
               ...(app ? { app } : {}),
               bind,
               lines: [
@@ -2514,6 +2515,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               deploy,
               first: {
                 cardId,
+                app: app?.key,
                 placeId: direct?.id ?? null,
                 machines,
               },

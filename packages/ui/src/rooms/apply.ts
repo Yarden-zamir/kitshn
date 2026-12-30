@@ -25,6 +25,7 @@ import {
   type WireId,
   type Card,
   withPlaceSetting,
+  writeValuesMeta,
   type JsonObject,
   signedInWireProblem,
 } from "@kitshn/core/client";
@@ -184,7 +185,12 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
       return withGraph({
         cards: graph.cards.map((card) => {
           if (card.id !== cardId) return card;
-          const version = (card.capabilities[capability]?.version ?? 0) + 1;
+          const before = card.capabilities[capability];
+          const version = (before?.version ?? 0) + 1;
+          const next =
+            capability === "values_meta"
+              ? (writeValuesMeta(before?.config ?? {}, config) as JsonObject)
+              : config;
           // As the Worker does: a site or Worker added to a card with no place runs on place-edge.
           const placeId =
             capability === "workload" && card.placeId === null
@@ -193,7 +199,7 @@ function callEffect(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSn
           return {
             ...card,
             placeId,
-            capabilities: { ...card.capabilities, [capability]: { version, config, grantedBy: null } },
+            capabilities: { ...card.capabilities, [capability]: { version, config: next, grantedBy: null } },
           };
         }),
       });

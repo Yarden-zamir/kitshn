@@ -1,6 +1,6 @@
 // The build cache of Docker (#952). Nobody else removes it: the daemon keeps five releases of an app, but the cache of its
 // builds grew to 35 GB on a machine. The card of the machine says how much may stay (`place.set_build_cache`).
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import {
@@ -23,6 +23,7 @@ const OPTION = "--max-used-space";
 /** How Buildx refuses the option for a BuildKit older than 0.17. It removes nothing then. */
 const REFUSED = "is required for max-used-space";
 
+type Found = { readonly docker: "own" | "shared"; readonly builder: string };
 type Last = NonNullable<BuildCacheReport["last"]>;
 
 /** The bytes in the last line of a clean-up, such as `Total:\t26.4GB`. Docker counts in steps of 1,000. */
@@ -59,14 +60,13 @@ export interface BuildCacheDeps {
 
 export class BuildCacheKeeper {
   readonly #file: string;
+  /** For the card only. A clean-up takes what its own look found. */
   #docker: MachineDocker | null = null;
   /** This Docker has no such option. */
   #without = false;
   /** Its BuildKit refused the option at the last clean-up. */
   #refused = false;
   #last: Last | null;
-  /** The builder of Docker itself. A build can choose another one, and `docker info` says nothing about that. */
-  #builder: string | null = null;
   #cleaning: Promise<void> | null = null;
   #again = false;
   /** The clean-up that runs, the size that it keeps and whose Docker it found. */
@@ -91,35 +91,40 @@ export class BuildCacheKeeper {
     };
   }
 
-  /** Looks whose Docker this is, and whether it can keep a size. What a slow Docker does not say stays as it was. Never throws. */
-  async look(): Promise<void> {
+  /**
+   * Whose Docker this is and the name of its builder, both from one answer, because somebody can change the context between
+   * two. Null when a part is missing. The card keeps what a slow Docker does not say. Never throws.
+   */
+  async look(): Promise<Found | null> {
     const before = JSON.stringify(this.report());
     const run = (...argv: string[]) => this.deps.runner.run(["docker", ...argv], { timeoutMs: LOOK_MS });
-    const format = '{"options":{{json .SecurityOptions}},"root":{{json .DockerRootDir}}}';
-    const [info, help, context] = await Promise.all([
+    const format =
+      '{"options":{{json .SecurityOptions}},"root":{{json .DockerRootDir}},"builder":{{json .ClientInfo.Context}}}';
+    const [info, help] = await Promise.all([
       run("info", "--format", format),
       run("buildx", "prune", "--help"),
-      run("context", "show"),
     ]);
+    const found = info.code === 0 ? this.#found(info.stdout) : null;
     if (!help.timedOut) this.#without = !help.stdout.includes(OPTION);
-    if (!context.timedOut) this.#builder = context.stdout.trim() || null;
-    if (!info.timedOut) this.#docker = info.code === 0 ? this.#owner(info.stdout) : "none";
+    if (!info.timedOut) this.#docker = found?.docker ?? "none";
     if (JSON.stringify(this.report()) !== before) this.deps.onChanged();
+    return found?.builder ? found : null;
   }
 
   /**
    * `own` only for a rootless Docker with its data in the home of this user. A Docker of the whole computer and Docker
    * Desktop never are. A person can still build with the same account, so the card says that this goes too.
    */
-  #owner(info: string): MachineDocker {
+  #found(info: string): Found {
     try {
-      const { options, root } = JSON.parse(info) as { options: string[] | null; root: string };
+      const { options, root, builder } = JSON.parse(info) as Record<"root" | "builder", string> & {
+        options: string[] | null;
+      };
       const home = realpathSync(this.deps.home ?? homedir()) + sep;
-      return (options ?? []).includes("name=rootless") && realpathSync(root).startsWith(home)
-        ? "own"
-        : "shared";
+      const rootless = options?.includes("name=rootless") && existsSync(root);
+      return { docker: rootless && realpathSync(root).startsWith(home) ? "own" : "shared", builder };
     } catch {
-      return "shared";
+      return { docker: "shared", builder: "" };
     }
   }
 
@@ -150,16 +155,14 @@ export class BuildCacheKeeper {
   }
 
   async #clean() {
-    await this.look();
-    const [docker, set] = [this.#docker, this.deps.set()];
-    if (set === undefined || docker === null || docker === "none" || this.#without) return;
+    const [found, set] = [await this.look(), this.deps.set()];
+    if (set === undefined || found === null || this.#without) return;
+    const { docker, builder } = found;
     const keep = buildCacheFor(set, docker);
     if (keep === "off") return;
-    // Without a name the command could reach the cache of another builder.
-    if (this.#builder === null) return this.#ended(null, "`docker context show` named no context");
     // In bytes, because Docker reads `10GB` here as 10 GiB. What a running build or an image uses stays.
     const size = [OPTION, String(keep * 1e9)] as const;
-    const argv = ["docker", "buildx", "prune", "--builder", this.#builder, "--force", ...size] as const;
+    const argv = ["docker", "buildx", "prune", "--builder", builder, "--force", ...size] as const;
     const stop = new AbortController();
     const slow = AbortSignal.timeout(PRUNE_MS);
     const ran = { stdout: "", stderr: "" };
