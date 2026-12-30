@@ -1634,13 +1634,14 @@ describe("kitshn jobs and asks", () => {
         callerName: "ana",
         createdAt: 0,
         summary: "ls",
+        builds: { sha: "1ed30780f89e6efaf029f618b4a18df7a8d77e00", pr: 1254 },
       },
       { jobId: "j2", kind: "ssh", state: "running", callerName: "bob", createdAt: 0, summary: null },
     ];
     expect(await cli(["jobs", "box"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
     expect(op("jobs.list")?.input).toEqual({ cardId: "place-1" });
     expect(lines).toEqual([
-      "ls  run  ended exit 0  ana  1970-01-01T00:00:00.000Z  j1",
+      "ls  #1254 · 1ed3078  run  ended exit 0  ana  1970-01-01T00:00:00.000Z  j1",
       "ssh  running  bob  1970-01-01T00:00:00.000Z  j2",
     ]);
     lines = [];

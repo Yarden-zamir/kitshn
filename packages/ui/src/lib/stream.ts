@@ -12,8 +12,8 @@ import { onVisibility, tabHidden } from "./visible.ts";
 export type StreamChannel = "stdout" | "stderr" | "note";
 
 export interface StreamLine {
-  /** Epoch ms. */
-  readonly at: number;
+  /** Epoch ms when the program wrote it, or null when nobody noted that. Never when the page read it. */
+  readonly at: number | null;
   readonly channel: StreamChannel;
   readonly text: string;
 }
@@ -148,6 +148,8 @@ export interface SessionStreamOptions {
   readonly what: string;
   readonly notFound?: string;
   readonly transport?: SessionTransport;
+  /** It starts with lines from before, so this page does not know when they were written. */
+  readonly startsEarlier?: boolean;
   readonly now?: () => number;
 }
 
@@ -157,6 +159,7 @@ export function sessionStream({
   what,
   notFound,
   transport = httpSessions,
+  startsEarlier = false,
   now = Date.now,
 }: SessionStreamOptions): StreamSource {
   return ({ onLive, onLine, onEnd }) => {
@@ -164,7 +167,8 @@ export function sessionStream({
     let close: (() => void) | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
-    const emit = (channel: StreamChannel) => (text: string) => onLine({ at: now(), channel, text });
+    const emit = (channel: StreamChannel) => (text: string) =>
+      onLine({ at: startsEarlier && channel !== "note" ? null : now(), channel, text });
     const connect = async (reconnect: boolean) => {
       const lines = { stdout: lineSplitter(emit("stdout")), stderr: lineSplitter(emit("stderr")) };
       try {

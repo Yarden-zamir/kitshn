@@ -12,7 +12,7 @@ kitshn jobs attach box job-123
 kitshn jobs stop box job-123
 ```
 
-`kitshn jobs <card>` names the machine of each run, if you may see that machine.
+`kitshn jobs <card>` names the machine of each run, if you may see that machine, and the commit that a run builds, if you may see the commits of the app.
 
 ### Run a whole script
 

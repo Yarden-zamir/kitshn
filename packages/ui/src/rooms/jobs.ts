@@ -6,6 +6,7 @@ import {
   ACTIVE_JOB_STATES,
   READ_AGAIN,
   PLACE_EDGE_ID,
+  buildsText,
   type Card,
   type CardId,
   type Graph,
@@ -120,6 +121,26 @@ export function exitText(job: Pick<JobView, "exitCode" | "signal">): string | nu
 export const summarySaysWhy = (job: Pick<JobView, "state" | "exitCode" | "signal">) =>
   job.state === "failed" && !job.exitCode && job.signal === null;
 
+const JOB_WORD: Readonly<Record<string, string>> = {
+  "exec.run": "command",
+  "exec.ssh": "ssh",
+  "exec.forward": "port",
+  "ports.connect": "port",
+  teardown: "removal",
+};
+/** What a Job is for people, beside its state: `build`, `command`, `deploy`. */
+export const jobWord = (
+  job: Pick<JobView, "kind" | "builds"> & { readonly execution?: Pick<JobView["execution"], "origin"> },
+) =>
+  job.builds
+    ? "build"
+    : job.kind === "exec.run" && job.execution?.origin === "event"
+      ? "run"
+      : (JOB_WORD[job.kind] ?? job.kind);
+/** `#1254 · 1ed3078 · checks`, or null for a Job that says nothing about itself. */
+export const jobTitle = (job: Pick<JobView, "summary" | "builds">): string | null =>
+  [job.builds && buildsText(job.builds), job.summary].filter(Boolean).join(" · ") || null;
+
 /** What a `lost` Job means for people. */
 export const LOST_TEXT = "Its machine restarted and found the process gone, so the exit code is unknown.";
 /** Whether a view adds `LOST_TEXT`. The summary of a backup or a restore can say it already. */
@@ -185,8 +206,9 @@ export function spoolStream(
   return ({ onLive, onLine, onEnd }) => {
     let stopped = false;
     void (async () => {
-      const out = lineSplitter((text) => onLine({ at: now(), channel: "stdout", text }));
-      const err = lineSplitter((text) => onLine({ at: now(), channel: "stderr", text }));
+      // The machine keeps no time for a line, and the time of this read would say nothing true.
+      const out = lineSplitter((text) => onLine({ at: null, channel: "stdout", text }));
+      const err = lineSplitter((text) => onLine({ at: null, channel: "stderr", text }));
       let job = given;
       let from = { out: 0, err: 0 };
       let call = opts;

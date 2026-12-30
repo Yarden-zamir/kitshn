@@ -180,7 +180,7 @@ describe("CardOps", () => {
       within(list)
         .getAllByRole("listitem")
         .map((item) => item.getAttribute("aria-label")),
-    ).toEqual(["exec.run lost", "exec.run failed"]);
+    ).toEqual(["rsync -a /srv/ backup:/ command lost", "command failed"]);
     expect(within(list).getByText(/exit code is unknown/)).toBeTruthy();
     expect(within(list).getByText("exit 3")).toBeTruthy();
     // Ended runs offer their output, never Attach or Stop.
@@ -261,6 +261,21 @@ describe("CardOps", () => {
     renderOps({ jobs, viewer: "dana" as MemberId });
     const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
     expect(within(list).queryByRole("button", { name: /^(Attach|Stop)/ })).toBeNull();
+  });
+
+  it("names what a run builds, and hides its output with the button that showed it", async () => {
+    const sha = "1ed30780f89e6efaf029f618b4a18df7a8d77e00";
+    const run = (id: string, builds: JobView["builds"]) =>
+      job(id, { kind: "exec.run", state: "succeeded", exitCode: 0, summary: "checks", builds: builds! });
+    renderOps({ jobs: fakeJobs([run("a", { sha, pr: 1254 }), run("b", { sha, branch: "main" })]) });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    expect(within(list).getAllByText("build · succeeded")).toHaveLength(2);
+    const row = within(within(list).getByRole("listitem", { name: /^#1254 · 1ed3078 · checks/ }));
+    expect(within(list).getByRole("listitem", { name: /^main · 1ed3078 · checks/ })).toBeTruthy();
+    await userEvent.click(row.getByRole("button", { name: "Output" }));
+    expect(await screen.findByRole("region", { name: "Output of #1254 · 1ed3078 · checks" })).toBeTruthy();
+    await userEvent.click(row.getByRole("button", { name: "Hide output" }));
+    expect(screen.queryByRole("region", { name: /^Output of/ })).toBeNull();
   });
 
   it("reads the output of an ended Job of another caller only after the passkey that jobs.output needs", async () => {

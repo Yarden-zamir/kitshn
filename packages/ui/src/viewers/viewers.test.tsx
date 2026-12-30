@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoDeployAsks } from "../ask/demo-deploy.ts";
@@ -34,6 +34,7 @@ function controlled() {
   };
   return {
     source,
+    handlers: drive,
     stop,
     starts,
     live: () => act(() => drive().onLive()),
@@ -65,6 +66,37 @@ describe("SessionViewer", () => {
     expect(log.textContent).not.toContain("pull image");
     stream.end({ kind: "exit", code: 3, signal: null, error: null });
     expect(screen.getByText("EXIT 3")).toBeTruthy();
+  });
+
+  it("copies one line for each line, with only what the program wrote", async () => {
+    const stream = controlled();
+    render(<SessionViewer source={stream.source} label="Logs" />);
+    stream.line("passed  browser-1  120 s");
+    stream.line("Waiting for it.", "note");
+    stream.line("late", "stderr");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Copy all lines of Logs" }));
+    expect(await navigator.clipboard.readText()).toBe("passed  browser-1  120 s\nlate");
+    const range = document.createRange();
+    range.selectNodeContents(screen.getByRole("log"));
+    const setData = vi.fn();
+    vi.spyOn(window, "getSelection").mockReturnValue({ rangeCount: 1, getRangeAt: () => range } as never);
+    fireEvent.copy(screen.getByRole("log"), { clipboardData: { setData } });
+    expect(setData).toHaveBeenCalledWith("text/plain", "passed  browser-1  120 s\nlate");
+    vi.restoreAllMocks();
+    await user.type(screen.getByLabelText("Search Logs"), "late");
+    expect(screen.getByRole("button", { name: "Copy these lines of Logs" })).toBeTruthy();
+  });
+
+  it("shows a time only for a line whose time is known", () => {
+    const stream = controlled();
+    render(<SessionViewer source={stream.source} label="Logs" />);
+    stream.line("known");
+    act(() => stream.handlers().onLine({ at: null, channel: "stdout", text: "unknown" }));
+    const times = [...screen.getByRole("log").querySelectorAll(".stream-line")].map(
+      (line) => line.querySelector(".stream-at") !== null,
+    );
+    expect(times).toEqual([true, false]);
   });
 
   it("says why a command never started, and that a signal ended one", () => {
