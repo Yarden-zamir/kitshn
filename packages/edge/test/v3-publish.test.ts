@@ -1507,6 +1507,34 @@ describe("what R2 keeps of a Site", () => {
     expect(rowsRead).toBeLessThanOrEqual(18);
     expect(rowsWritten).toBeLessThanOrEqual(3);
   });
+
+  it("reads the versions of a Site once for a pass that finds nothing to remove", async () => {
+    const { object, cardId } = await start();
+    for (const text of ["v1", "v2"]) await release(object, cardId, text);
+    await runInDurableObject(stub(object), async (_, { storage: { sql } }) => {
+      // Their files went long ago. A row stays for 31 days.
+      for (let i = 0; i < 40; i++)
+        sql.exec(
+          `INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan)
+           SELECT substr(revision,1,18)||?3,card_id,caller,'old'||?1,manifest,'confirmed',plan
+           FROM site_releases WHERE card_id=?2 AND current=0 LIMIT 1`,
+          i,
+          cardId,
+          crypto.randomUUID().replaceAll("-", "").slice(0, 22),
+        );
+      const nothing = {
+        list: async () => ({ objects: [], delimitedPrefixes: [], truncated: false }),
+      } as unknown as R2Bucket;
+      const now = Date.now() + 60_000;
+      const said = vi.spyOn(console, "error");
+      const meter = trackSql(sql);
+      await pruneSites(meter.sql, nothing, new Map(), now, () => {});
+      expect(said).not.toHaveBeenCalled();
+      const all = sql.exec("SELECT 1 FROM site_releases WHERE card_id=?", cardId).toArray().length;
+      expect(all).toBe(43);
+      expect(meter.cost().rowsRead).toBeLessThan(2 * all + 20);
+    });
+  });
 });
 
 describe("a Card without a file", () => {
