@@ -4033,6 +4033,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return {
           zone,
           zones: zone === null ? extra : [zone, ...extra.filter((each) => each !== zone)],
+          host: this.deployment()?.host ?? null,
           trustedOwners: this.previewGateConfig()?.ownerIds ?? [],
         };
       },

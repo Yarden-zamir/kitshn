@@ -619,7 +619,7 @@ describe("the refusal of a first deploy", () => {
     expect([status, body.error?.code]).toEqual([403, "refused"]);
     const message = body.error!.message;
     expect(message).toContain("room:private");
-    expect(message).toContain(ZONE);
+    expect(message).toContain("use on a domain that you do not see");
     expect(message).toContain("suggest.room names no Room that exists here");
     expect(message).toContain("default Room Private");
     expect(message).toContain("Everyone is a Member. Choose a Room for placement.");
@@ -654,7 +654,7 @@ describe("the refusal of a first deploy", () => {
     const { body } = await ensure(object, { suggest: { room: "team" } });
     const message = body.error!.message;
     expect(body.error?.code).toBe("refused");
-    expect(message).toContain(ZONE);
+    expect(message).toContain("use on a domain that you do not see");
     expect(message).not.toContain("room:team");
     expect(message).not.toContain("suggest.room");
   });

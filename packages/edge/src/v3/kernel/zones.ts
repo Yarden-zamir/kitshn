@@ -2,6 +2,7 @@
 // card does not hold yet needs `use` on the card of its zone, through the one rule, on every path that claims one.
 import {
   PRIVATE_ROOM_ID,
+  cardHostnames,
   cardTarget,
   isZoneCard,
   evaluateRule,
@@ -14,6 +15,7 @@ import {
   type Requirement,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
+import { seesTarget } from "./state.ts";
 
 /**
  * Makes the card of each configured zone that has none, in Private, where only the Wires of the top Room reach it.
@@ -161,6 +163,34 @@ export function zoneClaimRefusal(
   };
   const requirements = zoneRequirements(graph, claimed, { ...claim, previewOf: null }, op);
   if (requirements.length === 0 || claimers.some(allowed)) return null;
-  const zones = requirements.map((need) => zoneOfCard(need.targetId as CardId)).join(", ");
-  return `a new hostname in ${zones} needs use on the zone card (${requirements.map((need) => need.targetId).join(", ")})`;
+  const zones = new Set<string>(requirements.map((need) => need.targetId));
+  const hosts = claim.hostnames.filter((host) =>
+    zones.has(zoneCardOf(graph, host.trim().toLowerCase()) ?? ""),
+  );
+  // It says the address that the caller sent, and not what kitshn has.
+  return `${hosts.join(", ")} needs the right to use its domain, which an owner can share`;
+}
+
+/**
+ * The domains that this Member learns: the one of the map, and each whose card they see, or a card with an address in it.
+ * The others are for whoever may list them.
+ */
+export function seenZones(
+  graph: Graph,
+  viewer: MemberId,
+  {
+    zone,
+    zones,
+    host,
+  }: { readonly zone: string | null; readonly zones: readonly string[]; readonly host: string | null },
+  now: number,
+): string[] {
+  const within = (name: string, each: string) => name === each || name.endsWith("." + each);
+  const known = new Set<string>(host === null ? [] : [host.toLowerCase()]);
+  if (zone !== null) known.add(zone.toLowerCase());
+  for (const card of graph.cards.values())
+    if (seesTarget(graph, viewer, cardTarget(card.id), now))
+      for (const name of isZoneCard(card) ? [zoneOfCard(card.id)] : cardHostnames(card))
+        known.add(name.toLowerCase());
+  return zones.filter((each) => [...known].some((name) => within(name, each.toLowerCase())));
 }
