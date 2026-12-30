@@ -5105,7 +5105,8 @@ describe("identities", () => {
       putWire(sql, wire("w-me", { targetId: KITSHN_ROOM_ID, who: id }));
       sql.exec("DELETE FROM wires WHERE id = 'w-owner'");
     });
-    expect((await setIdentity(object, id, [])).body.error?.code).toBe("k105");
+    const out = { memberId: id, kind: "identity", remove: ["ana"] };
+    expect((await op(object, "ana", "member.set", out)).body.error?.code).toBe("k105");
     expect((await op(object, "ana", "member.delete", { memberId: id })).body.error?.code).toBe("k105");
 
     await inDb(object, (sql) => putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID })));
