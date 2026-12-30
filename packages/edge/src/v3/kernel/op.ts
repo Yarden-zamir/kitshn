@@ -386,6 +386,7 @@ import {
 import { actAs, actingView, SAID_YES, saidYesNow, sayYes, NO_YES } from "./acting.ts";
 import { type Bound, type CallPage, questionOf, saidYesTo } from "./page-yes.ts";
 import { placeName, quietWays } from "./quiet-ways.ts";
+import { CapabilityError } from "./capability-error.ts";
 import { servesView, viewHeadline, viewLines, viewOffer, type ViewAsked } from "./card-view.ts";
 import { checkUngated, checkView, noNeeds, viewGivesNoMore, viewStillMay } from "./through-view.ts";
 import type { Page } from "./service-page.ts";
@@ -440,7 +441,6 @@ import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
-  CapabilityError,
   checkNewCard,
   checkWorkerScriptClaim,
   checkWorkloadPlace,

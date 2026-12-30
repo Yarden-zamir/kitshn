@@ -41,7 +41,7 @@ import {
   type JsonObject,
 } from "@kitshn/core/client";
 import * as store from "../db/store.ts";
-import { CapabilityError } from "./capability-hooks.ts";
+import { CapabilityError } from "./capability-error.ts";
 import { loadGraph, wholeGraph } from "./graph.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { hasPendingRetirement } from "./release-store.ts";
