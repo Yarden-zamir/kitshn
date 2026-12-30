@@ -1,15 +1,11 @@
 import {
-  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   buildGraph,
   placeGrantTable,
   type CardId,
   type Graph,
   type JobId,
-  type MemberId,
-  type PauseMode,
   type RoomId,
-  type Wire,
 } from "@kitshn/core";
 import { describe, expect, it, vi } from "vitest";
 import { SESSION_EXPOSURE_PLUGIN, type Exposure } from "../../../../daemon/src/v3/protocol.ts";
@@ -17,14 +13,13 @@ import {
   ConnectBridge,
   acceptExposures,
   fitAttachment,
-  withMeshProxies,
+  withHostAccessOf,
   type ConnectConfig,
 } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
 import { card } from "../db/testkit.ts";
 import * as store from "../db/store.ts";
 import { toCard } from "./graph.ts";
-import { wire } from "../reconcile/testkit.ts";
 
 const id = (text: string) => text as CardId;
 /** `acceptExposures` reads only the id, capabilities and place of each card. */
@@ -413,90 +408,29 @@ describe("fitAttachment", () => {
   });
 });
 
-describe("withMeshProxies", () => {
-  const T = 1_000_000;
-  const proxy = (id: string) =>
-    card(id, { roomId: "dev", capabilities: { proxy: { baseUrl: "https://api.example.org" } } });
-  /**
-   * The machine vps holds `use` on the proxy llm and on the vault. The Compose card app links llm, other (a proxy that
-   * vps cannot call), the vault and a card that is gone; the site card links llm too.
-   */
-  function meshGraph(options: { wires?: readonly Wire[]; links?: readonly string[] } = {}): Graph {
-    const links = (options.links ?? ["llm", "other", "vault", "gone"]).map((toCardId) => ({
-      relation: "uses" as const,
-      toCardId,
-      config: { grantedBy: "m-vps" },
-    }));
-    return buildGraph({
+describe("withHostAccessOf", () => {
+  it("names the approved host access of the Compose cards of the machine, and nothing to other cards", () => {
+    const workload = { driver: "compose", hostAccess: ["devices"] };
+    const graph = buildGraph({
       rooms: [
         { id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn" },
         { id: "dev" as RoomId, parentRoomId: null, name: "dev" },
       ],
       cards: [
         card("vps", { roomId: "dev", capabilities: { place: {} } }),
-        card("app", {
-          roomId: "dev",
-          placeId: "vps",
-          links,
-          capabilities: { workload: { driver: "compose" } },
-        }),
-        card("web", {
-          roomId: "dev",
-          placeId: "vps",
-          links,
-          capabilities: { workload: { driver: "site", file: "index.html" } },
-        }),
-        proxy("llm"),
-        proxy("other"),
-        card("vault", { roomId: "dev" }),
+        card("app", { roomId: "dev", placeId: "vps", capabilities: { workload } }),
+        card("plain", { roomId: "dev", placeId: "vps", capabilities: { workload: { driver: "compose" } } }),
+        card("web", { roomId: "dev", placeId: "vps", capabilities: { workload: { driver: "site" } } }),
       ].map(toCard),
-      members: [
-        { kind: "leaf", id: "m-vps" as MemberId, name: "vps", verifier: "place", externalId: "vps" },
-        {
-          kind: "leaf",
-          id: EVERYONE_MEMBER_ID,
-          name: "Everyone",
-          verifier: "everyone",
-          externalId: "everyone",
-        },
-      ],
-      wires: options.wires ?? [
-        wire("w-llm", { card: "llm" }, "m-vps", { level: "use", ops: ["proxy.call"] }),
-        wire("w-vault", { card: "vault" }, "m-vps", { level: "control" }),
-      ],
+      members: [],
+      wires: [],
     });
-  }
-  const meshOf = (graph: Graph, pauseMode: PauseMode = "off", adminHost: string | null = "kit.example.com") =>
-    Object.fromEntries(
-      withMeshProxies(
-        graph,
-        id("vps"),
-        [...placeGrantTable(graph, id("vps"), T).values()],
-        T,
-        adminHost,
-        pauseMode,
-      ).map((table) => [table.cardId, table.meshProxies]),
-    );
-
-  it("gives each Compose card the proxies that it links and that whoever linked them calls, and nothing to other cards", () => {
-    expect(meshOf(meshGraph())).toEqual({
-      app: [{ cardId: "llm", slug: "llm", address: "kit.example.com/proxy/llm" }],
+    const tables = withHostAccessOf(graph, id("vps"), [...placeGrantTable(graph, id("vps"), 1).values()]);
+    expect(Object.fromEntries(tables.map(({ cardId, hostAccess }) => [cardId, hostAccess]))).toEqual({
+      app: ["devices"],
+      plain: [],
       web: undefined,
       vps: undefined,
     });
-  });
-
-  it("drops a proxy when its uses link or the Wire of the machine goes", () => {
-    expect(meshOf(meshGraph({ links: ["other"] }))["app"]).toEqual([]);
-    expect(meshOf(meshGraph({ wires: [] }))["app"]).toEqual([]);
-    // A Wire that needs a passkey or an approval cannot serve a call of a container.
-    const passkey = wire("w-llm", { card: "llm" }, "m-vps", { level: "use", needsPasskey: true });
-    expect(meshOf(meshGraph({ wires: [passkey] }))["app"]).toEqual([]);
-  });
-
-  it("gives an empty list during a Pause or a Lockdown, and with no admin host", () => {
-    expect(meshOf(meshGraph(), "pause")["app"]).toEqual([]);
-    expect(meshOf(meshGraph(), "lockdown")["app"]).toEqual([]);
-    expect(meshOf(meshGraph(), "off", null)["app"]).toEqual([]);
   });
 });

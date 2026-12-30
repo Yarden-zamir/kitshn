@@ -17,7 +17,6 @@ import { clipboardPlugin } from "../plugins/clipboard.ts";
 import { callOp, type Plugin } from "../plugins/contract.ts";
 import { filesPlugin } from "../plugins/files.ts";
 import { githubPlugin } from "../plugins/github.ts";
-import { proxyPlugin } from "../plugins/proxy.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { sitePlugin } from "../plugins/site.ts";
 import { valuesPlugins } from "../plugins/stores.ts";
@@ -190,7 +189,6 @@ describe("what each operation leaves behind", () => {
     devicePlugin({ storage: {} } as never),
     filesPlugin({ drops: {} } as never),
     githubPlugin({ verify: { ownerIds: ["1"], audiences: ["web"] } } as never),
-    proxyPlugin(inert),
     sitePlugin(inert),
     ...valuesPlugins({ apps: {} } as never),
   ] as Plugin[]);
@@ -246,7 +244,6 @@ describe("what each operation leaves behind", () => {
 
   const DAY = 86_400_000;
   it.each([
-    ["proxy.issue_token", { expiresInDays: 30 }, { ms: 30 * DAY }],
     ["device.invite", {}, { ms: 365 * DAY }],
     ["machine.join", {}, "forever"],
     ["member.set", {}, "graph"],

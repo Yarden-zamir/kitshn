@@ -348,8 +348,7 @@ describe("rawRisks (K-818)", () => {
     expect(() => rawRisks("a: 1\n---\nb: 2\n")).toThrow();
   });
 
-  it("never allows the service kitshn-mesh or a mount at /run/kitshn, whatever the approval", () => {
-    expect(() => rawRisks("services:\n  kitshn-mesh:\n    image: evil\n")).toThrow("never allowed");
+  it("never allows a mount at /run/kitshn, whatever the approval", () => {
     expect(() => rawRisks("services:\n  web:\n    volumes:\n      - ./x:/run/kitshn:ro\n")).toThrow(
       "mount /run/kitshn",
     );
@@ -358,15 +357,11 @@ describe("rawRisks (K-818)", () => {
 });
 
 describe("forbiddenSettings (K-818)", () => {
-  it("finds kitshn's own name and folder in every place a service can take them", () => {
+  it("finds kitshn's own folder in every place a service can take them", () => {
     expect(
       forbiddenSettings({
         services: {
-          "KITSHN-MESH": {},
           web: {
-            container_name: "kitshn-mesh",
-            networks: { default: { aliases: ["kitshn-mesh"] } },
-            links: ["db:kitshn-mesh"],
             volumes: [{ type: "volume", source: "x", target: "/run/kitshn/" }],
             secrets: [{ source: "s", target: "/run/kitshn/mesh.sock" }],
             working_dir: "/run/kitshn",
@@ -374,15 +369,7 @@ describe("forbiddenSettings (K-818)", () => {
           ok: { volumes: [{ type: "bind", source: "/srv", target: "/run/kitshnx" }] },
         },
       }),
-    ).toEqual([
-      "container_name kitshn-mesh",
-      "link alias kitshn-mesh",
-      "mount /run/kitshn/",
-      "network alias kitshn-mesh",
-      "secret /run/kitshn/mesh.sock",
-      "service KITSHN-MESH",
-      "working_dir /run/kitshn",
-    ]);
+    ).toEqual(["mount /run/kitshn/", "secret /run/kitshn/mesh.sock", "working_dir /run/kitshn"]);
     expect(() => assertNotForbidden({ services: { web: { image: "nginx" } } })).not.toThrow();
   });
 

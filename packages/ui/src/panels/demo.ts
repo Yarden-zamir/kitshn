@@ -647,14 +647,7 @@ export function demoPanelsSource({
             looks: [],
             ops: ops("plugins", "view", ["list"]),
           },
-          // The ops of packages/edge/src/v3/plugins/proxy.ts and site.ts. A null level: the rule of the call decides.
-          {
-            name: "proxy",
-            scope: "edge",
-            enabled: true,
-            looks: ["proxy"],
-            ops: [...ops("proxy", "control", ["configure"]), ...ops("proxy", "use", ["call"])],
-          },
+          // The ops of packages/edge/src/v3/plugins/site.ts. A null level: the rule of the call decides.
           {
             name: "site",
             scope: "edge",

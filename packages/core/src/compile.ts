@@ -208,15 +208,6 @@ export interface ClientGrants {
   readonly grants: readonly ClientGrant[];
 }
 
-/** One proxy card reachable from a Compose card's own proxy bridge (`protocol 4.6.0`, no host machine Wire needed). */
-export interface MeshProxyTarget {
-  readonly cardId: CardId;
-  readonly slug: string | null;
-  readonly address: string;
-  /** Optional explicit recipe alias (`compose({ proxies: { anthropic: cardId } })`) for `KITSHN_MESH_PROXY_<ALIAS>`. */
-  readonly alias?: string;
-}
-
 /** One projection at one instant. Each effective change in the lease gets its own projection. */
 export interface DaemonGrants {
   /** Only on the gateway's own table. Omission revokes the corresponding routes. */
@@ -249,10 +240,10 @@ export interface DaemonGrants {
   /** Only the Worker adds this projection, in a leased policy: on external cards, and on a port that approvals opened. */
   readonly clientGrants?: ClientGrants;
   /**
-   * Compose cards only: the proxy cards this card may call (`CardId` for pre-4.5 daemons, `MeshProxyTarget` for 4.5+
-   * daemons so no host-machine Wire is needed).
+   * Compose cards only, and always empty. A daemon from before opens the socket for the events of an app only with it, and
+   * can wait a day for its update. Goes once no machine runs protocol 4.25.
    */
-  readonly meshProxies?: readonly MeshProxyTarget[];
+  readonly meshProxies?: readonly [];
   /** Compose cards only (`K-818`): exact owner-approved host-access risk strings allowed for this card. */
   readonly hostAccess?: readonly string[];
   /**

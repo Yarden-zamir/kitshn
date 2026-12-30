@@ -764,47 +764,17 @@ describe("what a caller with no Wire, or everyone, learns of a card", () => {
     expect((await update("s-none")).error?.code).toBe("not-found");
   });
 
-  it("checks machine routing again at proxy creation, including after a move", async () => {
+  it("refuses everyone the schedules, Jobs and diagnosis of a public card", async () => {
     const object = await seed();
-    await inDb(object, (sql) => {
-      putCard(sql, card("box", { roomId: "team", capabilities: { place: {} } }));
-      putCard(sql, { ...getCard(sql, "vault")!, placeId: "box" });
-    });
-    for (const cardId of ["box", "vault"]) {
-      const result = await op(object, "ana", "proxy.configure", {
-        cardId,
-        proxy: { baseUrl: "https://api.upstream.dev" },
-      });
-      expect(result.error?.message).toContain("machine route");
-      expect(await inDb(object, (sql) => getCard(sql, cardId)?.capabilities.proxy)).toBeUndefined();
-    }
-  });
-
-  it("refuses everyone the schedules, Jobs, diagnosis and proxy of a public card", async () => {
-    const object = await seed();
-    await inDb(object, (sql) => {
-      putWire(sql, wire("w-public", { who: "everyone", level: "view" }));
-      putWire(
-        sql,
-        wire("w-public-proxy", { who: "everyone", ops: ["proxy.configure", "secrets.read.API_TOKEN"] }),
-      );
-    });
+    await inDb(object, (sql) => putWire(sql, wire("w-public", { who: "everyone", level: "view" })));
     expect((await configure(object, { verify })).ok).toBe(true);
     for (const [name, input] of [
       ["actions.schedules", { cardId: "vault" }],
       ["jobs.list", { cardId: "vault" }],
       ["jobs.get", { cardId: "vault", jobId: "any" }],
       ["diagnostics.read", { cardId: "vault" }],
-      [
-        "proxy.configure",
-        {
-          cardId: "vault",
-          proxy: { baseUrl: "https://api.upstream.dev", auth: { header: "x-api-key", key: "API_TOKEN" } },
-        },
-      ],
     ] as const)
       expect((await publicOp(object, name, input)).status, name).toBe(403);
-    expect(await inDb(object, (sql) => getCard(sql, "vault")?.capabilities.proxy)).toBeUndefined();
   });
 });
 

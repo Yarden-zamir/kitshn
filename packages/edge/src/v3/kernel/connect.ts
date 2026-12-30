@@ -89,7 +89,6 @@ import {
   runtimeConfig,
   capabilityKeys,
   machinePlace,
-  linksOf,
   cardHostnames,
   workloadDriver,
   buildCacheOf,
@@ -99,9 +98,7 @@ import {
   type LocalRouteState,
   previewOf,
   READ_AGAIN,
-  type MeshProxyTarget,
   type DaemonGrants,
-  type PauseMode,
   type PlaceLive,
   type BuildCacheReport,
   type PlaceMeshMode,
@@ -113,7 +110,6 @@ import {
   afterOf,
   isRecord,
   withHostnames,
-  proxySlug,
 } from "@kitshn/core";
 import { evaluateRule } from "./acting.ts";
 import { Option, Schema } from "effect";
@@ -256,7 +252,6 @@ import { pluginServesCard } from "./plugin-capabilities.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
 import { syncPlaceSets } from "./place-sets.ts";
 import type { EventEngine } from "./pubsub.ts";
-import { PROXY_CALL_OP, proxyConfigOf, proxyPath } from "../plugins/proxy.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
 
@@ -2689,7 +2684,7 @@ export class ConnectBridge {
     const view = (at: number): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
       const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at, projection);
-      const tables = withMeshProxies(
+      const tables = withHostAccessOf(
         graph,
         placeId,
         [
@@ -2735,10 +2730,6 @@ export class ConnectBridge {
           tunnelHosts:
             at < (approvedPorts.get(table.cardId) ?? Infinity) ? (hosts.get(table.cardId) ?? []) : [],
         })),
-        at,
-        adminHost,
-        mode,
-        projection,
       );
       return {
         tables,
@@ -4219,12 +4210,6 @@ function reachOf(
   const peers: Peer[] = [];
   const visibleMachines = new Set([placeId]);
   for (const card of graph.cards.values()) {
-    if (hasCapability(card, "proxy")) {
-      const peer =
-        rules.adminHost === null ? null : proxyPeer(graph, card, leaf, rules.adminHost, now, projection);
-      if (peer !== null) peers.push(peer);
-      continue;
-    }
     const machineId = machinePlace(card);
     if (machineId === null) {
       if (workloadDriver(card) !== "site") continue;
@@ -4289,133 +4274,20 @@ function reachOf(
 }
 
 /**
- * A configured `proxy` card that the place leaf calls with no passkey and no Ask, as the proxy route checks it. Its
- * address is `<admin host>/proxy/<cardId>`: a daemon that knows no path in an address refuses it (no hostname), so
- * it never sends the machine token to another route of the admin host.
+ * The approved host access of each Compose card of the place (`hostAccess`, K-818), which also says that its app gets
+ * the socket for events. An older daemon mounts that socket only for a card with `meshProxies`, so each gets an empty
+ * list.
  */
-function proxyPeer(
-  graph: Graph,
-  card: Card,
-  leaf: MemberId,
-  adminHost: string,
-  now: number,
-  projection?: Projection,
-): Peer | null {
-  if (proxyConfigOf(card) === null) return null;
-  if (!callsProxy(graph, leaf, card.id, now, projection)) return null;
-  const slug = proxySlug(card.id, card.name);
-  const held = (projection?.daemon(card.id, now, "off") ?? daemonGrants(graph, card.id, now)).rows.filter(
-    (row) => row.leafId === leaf && (!projection || !row.needsPasskey),
-  );
-  return {
-    cardId: card.id,
-    // A proxy runs on the edge, on no machine.
-    machineId: "edge",
-    address: `${adminHost}${proxyPath(card.id)}`,
-    capabilities: capabilityKeys(card),
-    level: held.reduce<Level>((best, row) => higherLevel(best, row.level), "use"),
-    ...(slug === null ? {} : { slug }),
-  };
-}
-
-/** Whether `caller` calls the proxy now with no Ask and no passkey, as a streamed proxy call needs. */
-const callsProxy = (graph: Graph, caller: MemberId, proxyId: CardId, now: number, projection?: Projection) =>
-  projection
-    ? projection.permits(caller, [{ ...cardTarget(proxyId), level: "use", op: PROXY_CALL_OP }], now)
-    : graph.members.get(caller)?.kind === "leaf" &&
-      evaluateRule(
-        graph,
-        {
-          caller,
-          passkey: false,
-          requirements: [{ ...cardTarget(proxyId), level: "use", op: PROXY_CALL_OP }],
-        },
-        now,
-      ).verdict === "run";
-
-/**
- * Signed card delegation: whether the Compose `card` on `placeId` calls the proxy `proxyId` through its
- * own `uses` link, with no Wire of the machine on the proxy. The link must name the Member who granted it
- * (`grantedBy`, which a deploy records), and that Member must still call the proxy with no Ask or passkey. That Member
- * must also control the machine, or the machine itself must call the proxy, so the operator of a machine that someone
- * else joined never spends an owner's proxy without that owner's consent. A preview card never calls one.
- */
-export function linkedProxyCalls(
-  graph: Graph,
-  card: Card,
-  proxyId: CardId,
-  placeId: CardId,
-  placeLeaf: MemberId | null,
-  now: number,
-  projection?: Projection,
-): boolean {
-  if (machinePlace(card) !== placeId || previewOf(card) !== null) return false;
-  const proxy = graph.cards.get(proxyId);
-  if (proxy === undefined || !hasCapability(proxy, "proxy") || proxyConfigOf(proxy) === null) return false;
-  const grantedBy = linksOf(card, "uses").find((link) => link.toCardId === proxyId)?.config["grantedBy"];
-  if (typeof grantedBy !== "string" || !callsProxy(graph, grantedBy as MemberId, proxyId, now, projection))
-    return false;
-  const controlsMachine = projection
-    ? projection.permits(grantedBy as MemberId, [{ ...cardTarget(placeId), level: "control", op: null }], now)
-    : evaluateRule(
-        graph,
-        {
-          caller: grantedBy as MemberId,
-          passkey: true,
-          requirements: [{ ...cardTarget(placeId), level: "control", op: null }],
-        },
-        now,
-      ).verdict === "run";
-  return controlsMachine || (placeLeaf !== null && callsProxy(graph, placeLeaf, proxyId, now, projection));
-}
-
-/**
- * The proxies of each Compose card of the place (`meshProxies`), and its approved host access (`hostAccess`, K-818). The
- * daemon gets `{ cardId, slug, address }` for each proxy that the card calls by signed delegation (`linkedProxyCalls`),
- * so the machine needs no Wire on the proxy. A Pause or a Lockdown leaves every list empty.
- */
-export function withMeshProxies(
+export function withHostAccessOf(
   graph: Graph,
   placeId: CardId,
   tables: readonly DaemonGrants[],
-  now: number,
-  adminHost: string | null,
-  pauseMode: PauseMode,
-  projection?: Projection,
 ): DaemonGrants[] {
-  const leaf = findLeaf(graph, "place", placeId);
   return tables.map((table) => {
     const card = graph.cards.get(table.cardId);
     if (card === undefined || machinePlace(card) !== placeId || workloadDriver(card) !== "compose")
       return table;
-    const proxyIds = [
-      ...new Set(
-        linksOf(card, "uses")
-          // A link names a card id as text; only a proxy card of the graph counts.
-          .filter((link) => {
-            const proxy = graph.cards.get(link.toCardId as CardId);
-            return proxy !== undefined && hasCapability(proxy, "proxy");
-          })
-          .map((link) => link.toCardId as CardId),
-      ),
-    ].sort();
-    const off = leaf === null || adminHost === null || pauseMode !== "off";
-    const meshProxies: MeshProxyTarget[] = off
-      ? []
-      : proxyIds
-          .filter((proxyId) => linkedProxyCalls(graph, card, proxyId, placeId, leaf, now, projection))
-          .map((proxyId) => {
-            const proxy = graph.cards.get(proxyId)!;
-            const link = linksOf(card, "uses").find((each) => each.toCardId === proxyId);
-            const alias = typeof link?.config["alias"] === "string" ? link.config["alias"] : undefined;
-            return {
-              cardId: proxyId,
-              slug: proxySlug(proxy.id, proxy.name),
-              address: `${adminHost}${proxyPath(proxyId)}`,
-              ...(alias === undefined ? {} : { alias }),
-            };
-          });
-    return { ...table, meshProxies, hostAccess: previewOf(card) === null ? hostAccessOf(card) : [] };
+    return { ...table, meshProxies: [], hostAccess: previewOf(card) === null ? hostAccessOf(card) : [] };
   });
 }
 

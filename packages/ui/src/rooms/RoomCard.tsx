@@ -35,7 +35,6 @@ import {
   type Span,
 } from "./grid.ts";
 import { configDriftOf, driftText } from "./deployments.ts";
-import { endpointLine } from "../viewers/endpoint.ts";
 import { cardFace, lookName, lookOf, type CardFace } from "./face.ts";
 import { HEALTH_BADGES, alertBadge, healthText } from "./health.ts";
 import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
@@ -396,8 +395,7 @@ export function TileFace(props: TileFaceProps) {
   const noFile = useNoFile(card);
   const status = <LevelDot card={card} name={face.title} tips={tips} />;
   const kindTag = <span className="kind-tag">{detail?.label ?? lookOf(card)}</span>;
-  // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
-  const line = face.address ?? endpointLine(card);
+  const line = face.address;
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
   const expired = (props.alerts?.expired ?? 0) > 0 || (props.alerts?.failing ?? 0) > 0;
   // The "!" says it all, so it takes the place of each badge that names one problem. The drag ghost has no "!".

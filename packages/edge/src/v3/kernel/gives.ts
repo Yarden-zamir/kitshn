@@ -13,7 +13,6 @@ import {
   inheritanceChain,
   isActive,
   isApprover,
-  isRestrictedVerifier,
   KERNEL_SETS,
   leavesOf,
   loginAlone,
@@ -122,9 +121,7 @@ function compare(ordinaryBefore: Graph, ordinaryAfter: Graph, back: boolean, now
     [...reached(after, wire.who)].filter((id) => {
       if (id === signedIn) return true;
       const leaf = after.members.get(id);
-      return (
-        leaf?.kind === "leaf" && !isRestrictedVerifier(leaf.verifier) && receivesWire(wire, leaf.verifier)
-      );
+      return leaf?.kind === "leaf" && receivesWire(wire, leaf.verifier);
     });
   const gifts: (Gift & { readonly at: Target })[] = [];
   const give = (wire: Wire, on: Target, to: readonly MemberId[]) => {

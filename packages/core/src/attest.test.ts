@@ -3,11 +3,9 @@ import {
   ATTEST_MAX_TTL_MS,
   attestTtl,
   signAttestation,
-  signCardCall,
   signPluginCall,
   subjectProblem,
   verifyAttestation,
-  verifyCardCall,
   verifyPluginCall,
 } from "./attest.ts";
 import { newMachineKey } from "./machine.ts";
@@ -76,7 +74,7 @@ describe("plugin attestations", () => {
     expect(await verifyAttestation(call, () => key.x, 1001)).toMatchObject({ ok: false });
   });
 
-  it("refuses an attestation for an audience, and separates card-call tokens from attestations", async () => {
+  it("refuses an attestation for an audience", async () => {
     const key = await newMachineKey();
     const claim = { placeId: "p1", plugin: "t3", subject: "thread-1", group: "agents" };
     // The helper signs as a machine does: without an audience the same token is good.
@@ -86,14 +84,5 @@ describe("plugin attestations", () => {
       expect(
         await verifyAttestation(await audienceToken(key, { ...claim, aud }, 1000), () => key.x, 2000),
       ).toEqual({ ok: false, reason: expect.stringContaining("bound to an audience") });
-    const { token } = await signAttestation(key, claim, 1000);
-    const cardCall = await signCardCall(key, { placeId: "p1", cardId: "app1", proxyId: "px1" }, 1000);
-    expect(await verifyCardCall(cardCall, () => key.x, 1001)).toEqual({
-      ok: true,
-      payload: { v: 1, placeId: "p1", cardId: "app1", proxyId: "px1", exp: 61_000 },
-    });
-    expect(await verifyCardCall(cardCall, () => key.x, 61_000)).toMatchObject({ ok: false });
-    expect(await verifyAttestation(cardCall, () => key.x, 1001)).toMatchObject({ ok: false });
-    expect(await verifyCardCall(token, () => key.x, 1001)).toMatchObject({ ok: false });
   });
 });

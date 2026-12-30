@@ -70,8 +70,6 @@ export const inputs: Record<string, object> = {
   "site.kv_set": { cardId: "c1", key: "a", value: 1 },
   "site.kv_patch": { cardId: "c1", key: "a", patch: {} },
   "site.kv_delete": { cardId: "c1", key: "a" },
-  "proxy.configure": { cardId: "c1", proxy: { baseUrl: "https://api.example.com" } },
-  "proxy.issue_token": { cardId: "c1", name: "laptop" },
   "deploy.start": {
     cardId: "c1",
     key: "app",
@@ -120,7 +118,6 @@ export const inputs: Record<string, object> = {
   "screen.open_any": { cardId: "c1", on: "all", open: { cardId: "c1" } },
   "screen.select": { cardId: "c1", cardIds: ["c1"] },
   "screen.search": { cardId: "c1", text: "shop" },
-  "proxy.revoke_token": { cardId: "c1", memberId: "full" },
   "site.kv_get": { cardId: "c1", key: "a" },
   "site.import": { cardId: "c1", snapshot: { version: 1 } },
   "site.rows_list": { cardId: "c1", collection: "items" },

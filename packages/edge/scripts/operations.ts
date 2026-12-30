@@ -17,7 +17,6 @@ import { screenPlugin } from "../src/v3/plugins/screen.ts";
 import { clipboardPlugin } from "../src/v3/plugins/clipboard.ts";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
 import { githubPlugin } from "../src/v3/plugins/github.ts";
-import { proxyPlugin } from "../src/v3/plugins/proxy.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { sitePlugin } from "../src/v3/plugins/site.ts";
 import { valuesPlugins } from "../src/v3/plugins/stores.ts";
@@ -38,7 +37,6 @@ export function contracts(storage: Pick<DurableObjectStorage, "sql" | "transacti
     cfAppPlugin(inert),
     filesPlugin({ drops: {} } as never),
     sitePlugin(inert),
-    proxyPlugin(inert),
     clipboardPlugin(inert),
     screenPlugin(inert),
     actionsPlugin(inert),

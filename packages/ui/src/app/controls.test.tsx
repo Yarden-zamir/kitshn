@@ -769,31 +769,6 @@ describe("topbar + menu", () => {
     expect(screen.queryByRole("dialog", { name: "New Card" })).toBeNull();
   });
 
-  it("creates an API proxy card with its name, and its panel offers the proxy config", async () => {
-    const { call } = renderApp();
-    await room("Games");
-    await openCreate("Something else");
-    const form = await dialog("New Card");
-    await userEvent.click(
-      within(within(form).getByRole("group", { name: "Preset" })).getByRole("button", { name: "API proxy" }),
-    );
-    await userEvent.type(within(form).getByLabelText("Name"), "OpenAI API");
-    await userEvent.click(within(form).getByRole("button", { name: "Create card" }));
-    expect(call).toHaveBeenCalledWith(
-      "card.create",
-      {
-        name: "OpenAI API",
-        roomId: "private",
-        placeId: null,
-        capabilities: { proxy: {} },
-      },
-      { passkey: true },
-    );
-    const panel = await dialog("OpenAI API");
-    expect(within(panel).getByText("Not configured")).toBeTruthy();
-    expect(within(panel).getByRole("form", { name: "Proxy config" })).toBeTruthy();
-  });
-
   it("checks File paths before it sends", async () => {
     const { call } = renderApp();
     await room("Games");

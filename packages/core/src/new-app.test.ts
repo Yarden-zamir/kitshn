@@ -20,7 +20,6 @@ const page = (app: Partial<NewApp>) =>
       wires: [],
       hostAccess: [],
       unguarded: false,
-      proxies: [],
       env: [],
       ...app,
     },

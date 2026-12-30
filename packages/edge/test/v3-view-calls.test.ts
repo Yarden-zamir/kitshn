@@ -176,19 +176,6 @@ describe("what a handler checks inside", () => {
     expect(await set(MAP)).toMatchObject({ ok: true });
   });
 
-  scenario("lets a view give nobody access, whatever operation does it", async (f) => {
-    const proxy = { baseUrl: "https://api.example.com" };
-    putCard(f.sql, card("gate", { roomId: "garden", capabilities: { proxy } } as never));
-    const members = () => f.sql.exec("SELECT id FROM members").toArray().length;
-    const before = members();
-    const issue = (view: string | null) =>
-      op(f, "proxy.issue_token", { cardId: "gate", name: "laptop" }, view);
-    only(f, "proxy.issue_token");
-    expect(await issue(MAP)).toMatchObject({ error: { message: expect.stringMatching(OF_THE_VIEW) } });
-    expect(members()).toBe(before);
-    expect(await issue(null)).toMatchObject({ ok: true });
-  });
-
   scenario("asks whom the share of the view names, for any operation", async (f) => {
     await op(f, "secrets.set", { cardId: "api", key: "TOKEN", value: "hush", preview: false }, null);
     f.shareAll([

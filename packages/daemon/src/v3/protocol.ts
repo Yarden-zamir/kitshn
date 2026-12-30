@@ -25,7 +25,6 @@ import {
   UID_CHECK_MODES,
   type DaemonGrants,
   type DeployMeta,
-  type MeshProxyTarget,
   type PlaceMeshMode,
   type UidCheckMode,
   isRecord,
@@ -249,15 +248,6 @@ export const Caller = Schema.Struct({
 });
 export type Caller = typeof Caller.Type;
 
-export const MeshProxyTargetSchema = Schema.Struct({
-  cardId: CardId,
-  slug: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/))),
-  address: Text,
-  alias: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,39}$/))),
-});
-const _meshProxyMatchesCore: MeshProxyTarget = {} as typeof MeshProxyTargetSchema.Type;
-void _meshProxyMatchesCore;
-
 /** K-706: the grant table of one card, as `daemonGrants` in `@kitshn/core` computes it. */
 export const CardGrants = Schema.Struct({
   cardId: CardId,
@@ -293,11 +283,6 @@ export const CardGrants = Schema.Struct({
       ),
     }),
   ),
-  /**
-   * A `compose` card only: the `proxy` cards that its own mesh socket or proxy bridge reaches, with no Wire of the
-   * machine. Absent: the card gets no proxy access.
-   */
-  meshProxies: Schema.optionalKey(Schema.Array(MeshProxyTargetSchema)),
   /** A `compose` card only (`K-818`): exact owner-approved host-access risk strings. */
   hostAccess: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(COMPOSE_HOST_ACCESS_MAX))),
   siteRoute: Schema.optionalKey(Schema.Boolean),
@@ -399,9 +384,7 @@ const Rev = Text;
 
 /**
  * The direct path (K-1609): a card on another machine that this machine reaches, the address of its exposure, its
- * capability keys, and the highest level that this machine holds on it with no Ask. A `proxy` card has the address
- * `<admin host>/proxy/<cardId>` (`peerAddress` of link.ts), and `slug` names it on the loopback mesh in place of the
- * first label of the address.
+ * capability keys, and the highest level that this machine holds on it with no Ask.
  */
 export const Peer = Schema.Struct({
   cardId: CardId,
@@ -410,7 +393,6 @@ export const Peer = Schema.Struct({
   address: Text,
   capabilities: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
   level: Schema.optionalKey(Level),
-  slug: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/))),
   /**
    * The card runs on this same machine: the mesh reaches its loopback port or Unix socket directly (`LocalTargets`), never
    * through Cloudflare, and sends it no machine token.

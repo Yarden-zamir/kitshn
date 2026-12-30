@@ -675,7 +675,7 @@ it("leaves a call to its sender when its answer shows only once", async () => {
   const finish = vi.fn();
   const watcher = watchMapRequests("sam", vi.fn(), finish);
   onTestFinished(() => watcher.close());
-  const op = "proxy.issue_token";
+  const op = "actions.webhook_token";
   await callPluginOp(op, { cardId: "weather", name: "laptop" });
   const view = { id: "three", op, caller: "sam", state: "ready", expiresAt: Date.now() + 60_000 };
   watcher.update([view as import("@kitshn/core/client").RequestView]);
