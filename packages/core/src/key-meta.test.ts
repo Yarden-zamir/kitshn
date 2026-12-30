@@ -1,7 +1,14 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { ValuesMetaConfig } from "./capabilities.ts";
-import { DAY_MS, keyExpiry, keyMetas, nextExpiryCrossing, rotateUrlProblem } from "./key-meta.ts";
+import {
+  DAY_MS,
+  keyExpiry,
+  keyMetas,
+  nextExpiryCrossing,
+  rotateUrlProblem,
+  writeValuesMeta,
+} from "./key-meta.ts";
 
 const decodes = (keys: Record<string, unknown>) => {
   try {
@@ -92,5 +99,27 @@ describe("keyExpiry", () => {
   it("reads the keys of a config and skips entries that are no object", () => {
     expect(keyMetas({ keys: { A: { expiresAt: 1 }, B: null, C: [1] } })).toEqual({ A: { expiresAt: 1 } });
     expect(keyMetas(null)).toEqual({});
+  });
+});
+
+describe("writeValuesMeta", () => {
+  const before = { allowInPreviews: false, keys: { A: { description: "a", expiresAt: 1 }, B: {} } };
+  it("keeps what a write leaves out, and takes out only what is null", () => {
+    expect(writeValuesMeta(before, {})).toEqual(before);
+    expect(writeValuesMeta(before, { keys: {} })).toEqual(before);
+    expect(writeValuesMeta(before, { keys: { A: {}, C: {} } })).toEqual({
+      ...before,
+      keys: { ...before.keys, C: {} },
+    });
+    expect(
+      writeValuesMeta(before, { allowInPreviews: null, keys: { A: { expiresAt: null }, B: null } }),
+    ).toEqual({
+      keys: { A: { description: "a" } },
+    });
+    expect(writeValuesMeta({}, { keys: { A: { description: null }, B: null } })).toEqual({ keys: { A: {} } });
+  });
+  it("leaves a wrong form for the schema to refuse", () => {
+    expect(writeValuesMeta(before, { keys: null })).toMatchObject({ keys: null });
+    expect(writeValuesMeta(before, { keys: { A: "x" } })).toMatchObject({ keys: { A: "x" } });
   });
 });

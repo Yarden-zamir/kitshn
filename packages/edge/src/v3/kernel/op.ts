@@ -147,6 +147,7 @@ import {
   organizeGrants,
   type OrganizeEffects,
   keyMetas,
+  writeValuesMeta,
   PAUSE_MODES,
   EVERY_OP,
   askedMember,
@@ -2730,37 +2731,34 @@ function requireSeesChangedMetaKeys(
   const after = entries(afterConfig?.["keys"]);
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const key of keys)
-    if (
-      canonicalJson(before[key]) !== canonicalJson(after[key]) &&
-      !seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false)
-    )
-      throw new OpFailure(
-        "refused",
-        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
-      );
+    if (canonicalJson(before[key]) !== canonicalJson(after[key]))
+      requireSeesKey(graph, caller, card, key, now);
+}
+
+/** Refuses somebody who may not name `key`. Whom their passkey lets name it reads that, so a page asks for it. */
+function requireSeesKey(graph: Graph, caller: Caller, card: Card, key: string, now: number): void {
+  const sees = (passkey: boolean) => seesKey(graph, caller.memberId, card.id, key, now, passkey);
+  if (sees(caller.passkey ?? false)) return;
+  const member = graph.members.get(caller.memberId);
+  if (member?.kind === "leaf" && canUsePasskey(member.verifier) && sees(true))
+    throw new OpFailure("passkey", "Confirm with your passkey.");
+  throw new OpFailure(
+    "refused",
+    `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
+  );
 }
 
 /**
- * The `values_meta` config that a write keeps. A caller who may not list the keys of the card sees only the metadata of
- * the keys that it reads (`shownCard`), so its write changes only those: the entry of a key that it may not name stays
- * as it was, and a change to one is refused.
+ * The `values_meta` config that a write keeps (`writeValuesMeta`). A caller who may not list the keys of the card sees
+ * only the metadata of the keys that it reads (`shownCard`), so its write changes only those. Any other key in the write
+ * is refused, even one equal to the stored entry: else a caller could guess the metadata of a key that it may not name
+ * and learn from the answer whether the guess was right.
  */
 function keyMetaWrite(graph: Graph, caller: Caller, card: Card, config: JsonObject, now: number): JsonObject {
-  const entries = (value: unknown) => (isJsonObject(value) ? value : {});
-  const before = entries(capabilityConfig(card, "values_meta")?.["keys"]);
-  const after = entries(config["keys"]);
-  const sees = (key: string) => seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false);
-  const hidden = Object.keys(before).filter((key) => !sees(key));
-  // Any hidden key in the write is refused, even one equal to the stored entry: else a caller could guess the
-  // metadata of a key that it may not name and learn from the answer whether the guess was right.
-  for (const key of Object.keys(after))
-    if (!sees(key))
-      throw new OpFailure(
-        "refused",
-        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
-      );
-  if (hidden.length === 0) return config;
-  return { ...config, keys: { ...after, ...Object.fromEntries(hidden.map((key) => [key, before[key]!])) } };
+  const keys = config["keys"];
+  for (const key of isJsonObject(keys) ? Object.keys(keys) : [])
+    requireSeesKey(graph, caller, card, key, now);
+  return writeValuesMeta(capabilityConfig(card, "values_meta") ?? {}, config) as JsonObject;
 }
 
 /** The card of a configured zone stays: installed and attached zones both use `syncZoneCards`. */
