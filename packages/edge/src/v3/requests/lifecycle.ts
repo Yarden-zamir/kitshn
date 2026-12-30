@@ -1,4 +1,4 @@
-import { dailyLimit } from "../plan-limit.ts";
+import { dailyLimit, safely } from "../plan-limit.ts";
 import type { Needs, Part } from "./authority.ts";
 import { EVERYONE_MEMBER_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import type { Refusal } from "@kitshn/core";
@@ -462,6 +462,8 @@ export class Requests {
     actor: Actor,
     now: number,
     own?: (review: Review) => Pick<RequestView, "login">,
+    /** Hears each answer that this person can give, in the same look. */
+    can?: (review: Review, row: Row, action: RequestAction) => void,
   ): RequestView | null {
     return this.storage.transactionSync(() => {
       const snapshot = this.refresh(this.load(id, now));
@@ -471,6 +473,7 @@ export class Requests {
       const mine = actor.leaf === review.origin.caller;
       const rows = review.rows.map((row) => {
         const choices = closed ? [] : actions.filter((a) => this.allowed(review, row, actor, a));
+        for (const action of choices) can?.(review, row, action);
         return {
           id: row.id,
           kind: row.kind,
@@ -798,15 +801,22 @@ export class Requests {
   }
 
   sweep(now: number) {
-    this.storage.transactionSync(() => {
-      const due = this.sql
-        .exec<{ id: string }>(
-          `SELECT id FROM request_parents WHERE closed IS NULL AND NOT (${WAITS_STILL}) ORDER BY expires_at LIMIT 32`,
+    const due = this.sql
+      .exec<{ id: string }>(
+        `SELECT id FROM request_parents WHERE closed IS NULL AND NOT (${WAITS_STILL}) ORDER BY expires_at LIMIT 32`,
+        now,
+      )
+      .toArray();
+    for (const { id } of due) {
+      const end = () => this.storage.transactionSync(() => this.close(this.load(id, now).review, "expired"));
+      // Its time is over, also if nobody can read what it was.
+      if (safely(end, null, `the request ${id}`) === null)
+        this.sql.exec(
+          "UPDATE request_parents SET closed='expired',closed_at=?,attempt=NULL WHERE id=?",
           now,
-        )
-        .toArray();
-      for (const { id } of due) this.close(this.load(id, now).review, "expired");
-    });
+          id,
+        );
+    }
     const old = this.sql
       .exec<{ id: string }>(
         `SELECT id FROM request_parents

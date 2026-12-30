@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { copiedRows } from "./copy.ts";
 import { VISITOR_PAGE_HEADER } from "../src/v3/shared/visitor-page.ts";
 import { nextPage } from "../src/v3/kernel/public-pages.ts";
@@ -149,6 +150,7 @@ import worker, {
 } from "./v3-kernel-worker.ts";
 import { card as fixture, withCapability } from "../src/v3/db/testkit.ts";
 import type { WebhookFact } from "../src/v3/plugins/github-webhook.ts";
+import { until } from "./wait.ts";
 
 /** WP2.1 and WP2.4: the v3 kernel through the Worker, in a real SQLite Durable Object, with plugins on fakes. */
 
@@ -385,13 +387,6 @@ const share = (cardId: string) => ({
   asks: null,
   endsAt: null,
 });
-
-/** Waits until `check` holds, polling an explicit signal rather than sleeping a fixed time. */
-async function until(check: () => boolean | Promise<boolean>) {
-  for (let tries = 0; tries < 100 && !(await check()); tries++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(await check()).toBe(true);
-}
 
 const alarmAt = (object: string) => runInDurableObject(stub(object), (_, state) => state.storage.getAlarm());
 
@@ -1239,7 +1234,7 @@ describe("Asks", () => {
       );
       putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
     });
-    const input = { memberId: "crew", kind: "set", name: "crew", memberIds: ["thread"] };
+    const input = { memberId: "crew", kind: "set", name: "crew", add: ["thread"] };
     const askId = (await op(object, "agent", "member.set", input)).body.askId!;
     expect(askId).toBeTruthy();
     await rename("After");
@@ -1311,20 +1306,20 @@ describe("Asks", () => {
       memberId: null,
       kind: "set",
       name: "family and friends (public)",
-      memberIds: [],
+      add: [],
     });
     expect(empty.text).toBe('create a group named "family and friends (public)"');
     expect(empty.decision.headline).toBe('Create the group "family and friends (public)"');
     expect(empty.effects).toEqual([]);
-    const filled = await view({ memberId: null, kind: "set", name: "Team", memberIds: ["bob"] });
+    const filled = await view({ memberId: null, kind: "set", name: "Team", add: ["bob"] });
     expect(filled.text).toBe("create a group named Team");
     expect(filled.decision.headline).toBe("Create the group Team with bob");
     expect(filled.effects).toEqual(["bob gets nothing yet."]);
-    const renamed = await view({ memberId: "crew", kind: "set", name: "Crew mates", memberIds: [] });
+    const renamed = await view({ memberId: "crew", kind: "set", name: "Crew mates", add: [] });
     expect(renamed.text).toBe('update the group crew named "Crew mates"');
     expect(renamed.decision.headline).toBe('Rename crew to "Crew mates"');
     // Only a null memberId creates. Nobody is asked about a Member that is not there.
-    const ghost = { memberId: "ghost", kind: "set", name: "Ghosts", memberIds: [] };
+    const ghost = { memberId: "ghost", kind: "set", name: "Ghosts", add: [] };
     expect((await op(object, "agent", "member.set", ghost)).body.error).toMatchObject({ code: "not-found" });
     for (const each of [empty, filled, renamed]) {
       expect(each.text).not.toContain("(none)");
@@ -1773,7 +1768,7 @@ describe("OAuth Members", () => {
   it("checks authority before referring to a managed identity and refuses invalid proposals before an Ask", async () => {
     const object = await connected();
     for (const who of [id, "bob"]) {
-      const set = { memberId: null, kind: "set", name: "group", memberIds: [who] };
+      const set = { memberId: null, kind: "set", name: "group", add: [who] };
       const member = await op(object, "stranger", "member.set", set);
       const wire = await op(object, "stranger", "wire.set", { ...share("app"), who });
       for (const reply of [member, wire]) {
@@ -1787,7 +1782,7 @@ describe("OAuth Members", () => {
         wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
       ),
     );
-    const account = { memberId: null, kind: "identity", name: "Ana", leafIds: [id] };
+    const account = { memberId: null, kind: "identity", name: "Ana", add: [id] };
     const grouping = await op(object, "agent", "member.set", account);
     expect(grouping.body.error?.code).toBe("invalid");
     expect(grouping.body.askId).toBeUndefined();
@@ -1811,7 +1806,7 @@ describe("OAuth Members", () => {
       { ...leaf, memberId: "bob", externalId: "new" },
       { ...leaf, memberId: id, verifier: "person", externalId: "app@example.com" },
       { ...leaf, memberId: id, externalId: "new" },
-      { memberId: null, name: "Identity", kind: "identity", leafIds: [id] },
+      { memberId: null, name: "Identity", kind: "identity", add: [id] },
     ]) {
       expect((await op(object, "ana", "member.set", input)).body.error?.code).toBe("invalid");
     }
@@ -1835,7 +1830,7 @@ describe("OAuth Members", () => {
     await change("change.undo", { changeId: gone["changeId"] });
     expect(await inDb(object, (sql) => getWire(sql, String(wireId)))).toMatchObject({ who: id, asks: "ana" });
     expect(changeId).toBeTruthy();
-    const group = { memberId: null, kind: "set", name: "Helpers", memberIds: [id] };
+    const group = { memberId: null, kind: "set", name: "Helpers", add: [id] };
     const { memberId } = await change("member.set", group);
     expect(await inDb(object, (sql) => membersOf(sql, String(memberId)))).toEqual([id]);
   });
@@ -3999,7 +3994,7 @@ describe("live WebSocket", () => {
     const object = await seed();
     const data = { cardId: "app", name: "App", notes: "draft", icon: "builtin" };
     const grant = { ...share("app"), who: "ci", level: "control", ops: ["card.set_tags", "card.set_data"] };
-    const member = { kind: "set", name: "Crew", memberIds: ["ci", "bob"] };
+    const member = { kind: "set", name: "Crew", add: ["ci", "bob"] };
     const edit = async (name: string, input: unknown) => {
       const { body } = await op(object, "ana", name, input);
       expect(body, name).toMatchObject({ ok: true });
@@ -4021,7 +4016,7 @@ describe("live WebSocket", () => {
       await same("card.move", { cardId: "app", toRoomId: "team" });
       await same("room.rename", { roomId: "team", name: "team" });
       await same("wire.set", { ...grant, wireId, ops: grant.ops.toReversed() });
-      await same("member.set", { ...member, memberId, memberIds: member.memberIds.toReversed() });
+      await same("member.set", { ...member, memberId, add: member.add.toReversed() });
       expect((await op(object, "bob", "card.set_data", data)).status).toBe(403);
       expect(await activity(object)).toEqual(before);
       const next = { ...data, notes: "final" };
@@ -5030,15 +5025,13 @@ describe("everyone", () => {
   it("keeps the built-in everyone Member as it is", async () => {
     const object = await seed();
     const set = (input: object) => op(object, "ana", "member.set", { name: "Anyone", ...input });
-    expect((await set({ memberId: "everyone", kind: "set", memberIds: [] })).body.error?.code).toBe(
-      "invalid",
-    );
+    expect((await set({ memberId: "everyone", kind: "set", add: [] })).body.error?.code).toBe("invalid");
     expect(
       (await set({ memberId: null, kind: "leaf", verifier: "everyone", externalId: "anyone" })).body.error
         ?.code,
     ).toBe("invalid");
     // A set may hold everyone, as any other Member.
-    expect((await set({ memberId: null, kind: "set", memberIds: ["everyone", "bob"] })).body.ok).toBe(true);
+    expect((await set({ memberId: null, kind: "set", add: ["everyone", "bob"] })).body.ok).toBe(true);
     expect(await inDb(object, (sql) => getMember(sql, "everyone"))).toMatchObject({ verifier: "everyone" });
   });
 
@@ -5057,7 +5050,7 @@ describe("everyone", () => {
 
 describe("identities", () => {
   const setIdentity = (object: string, memberId: string | null, leafIds: string[]) =>
-    op(object, "ana", "member.set", { memberId, name: "Ana", kind: "identity", leafIds });
+    op(object, "ana", "member.set", { memberId, name: "Ana", kind: "identity", add: leafIds });
 
   it("stores an identity of leaves, keeps each leaf in one, and shows its edges in /api/state", async () => {
     const object = await seed();
@@ -5084,13 +5077,13 @@ describe("identities", () => {
           memberId: "crew",
           name: "crew",
           kind: "set",
-          memberIds: [id],
+          add: [id],
         })
       ).body.ok,
     ).toBe(true);
     expect(
-      (await op(object, "ana", "member.set", { memberId: id, name: "Ana", kind: "set", memberIds: [] })).body
-        .error?.code,
+      (await op(object, "ana", "member.set", { memberId: id, name: "Ana", kind: "set", add: [] })).body.error
+        ?.code,
     ).toBe("invalid");
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
     expect(state.memberEdges).toEqual(
@@ -5109,7 +5102,8 @@ describe("identities", () => {
       putWire(sql, wire("w-me", { targetId: KITSHN_ROOM_ID, who: id }));
       sql.exec("DELETE FROM wires WHERE id = 'w-owner'");
     });
-    expect((await setIdentity(object, id, [])).body.error?.code).toBe("k105");
+    const out = { memberId: id, kind: "identity", remove: ["ana"] };
+    expect((await op(object, "ana", "member.set", out)).body.error?.code).toBe("k105");
     expect((await op(object, "ana", "member.delete", { memberId: id })).body.error?.code).toBe("k105");
 
     await inDb(object, (sql) => putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID })));
@@ -5834,7 +5828,7 @@ describe("parity routes", () => {
     expect([older.undoable, older.isLatestForRows, older.undoBlockedReason]).toEqual([
       false,
       false,
-      "A later change modified the same rows.",
+      `A later change touches the same rows, so change ${first} cannot be undone.`,
     ]);
     const newer = await detail(second);
     expect(newer.entries[0]?.after?.notes).toBe("y");
@@ -5880,8 +5874,17 @@ describe("parity routes", () => {
     ] as const) {
       const shown = await detail(id);
       expect([shown.undoable, shown.undoBlockedReason], id).toEqual([false, expect.stringContaining(why)]);
-      expect(await refusal(id), id).toContain(why);
+      expect(await refusal(id), id).toBe(shown.undoBlockedReason);
     }
+    // A reason that no code names: the Undo itself refuses, so History says so too, and nothing changed.
+    const moved = await op(object, "ana", "card.set_data", { cardId: "app", notes: "x" });
+    const movedId = String(moved.body.data?.changeId);
+    expect((await detail(movedId)).undoable).toBe(true);
+    await inDb(object, (sql) =>
+      sql.exec("CREATE TRIGGER still BEFORE UPDATE ON cards BEGIN SELECT RAISE(ABORT, 'no'); END"),
+    );
+    expect((await detail(movedId)).undoable).toBe(false);
+    expect(await inDb(object, (sql) => getCard(sql, "app")?.notes)).toBe("x");
   });
 
   it("GET /api/history: a job of the viewer on a hidden card names neither its card nor its Room", async () => {
@@ -6953,6 +6956,21 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       expect(await read()).toBe("site");
       await answers(first, second);
       expect(await read()).toBe("site");
+    }
+    // A maintenance page brings an icon of its own.
+    const notice = `<link rel="icon" href="data:image/svg+xml,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg'/>")}">`;
+    const shown = async () =>
+      (await request(object, "ana", "/api/cards/app/favicon")).headers.get("content-type");
+    for (const [status, type] of [
+      [503, "image/png"],
+      [200, "image/svg+xml"],
+    ] as const) {
+      await answers(
+        () => new Response(html(notice)().body, { status, headers: { "content-type": "text/html" } }),
+        none,
+      );
+      expect(await read()).toBe("site");
+      expect(await shown()).toBe(type);
     }
     await answers(html(""), none);
     expect(await read()).toBeNull();
@@ -8124,7 +8142,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       memberId: "place:docker",
       kind: "set",
       name: "Docker",
-      memberIds: ["leaf-m-c"],
+      add: ["leaf-m-c"],
     });
     expect([edit.body.error?.code, edit.body.error?.message]).toEqual([
       "invalid",
@@ -8138,7 +8156,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       memberId: DEPLOY_SET_ID,
       kind: "set",
       name: DEPLOY_SET_NAME,
-      memberIds: ["leaf-m-a"],
+      add: ["leaf-m-a"],
     });
     expect(deploy.body.ok).toBe(true);
     const made = await op(object, "ana", "member.set", {
@@ -9080,7 +9098,8 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       memberId: DEPLOY_SET_ID,
       kind: "set",
       name: DEPLOY_SET_NAME,
-      memberIds: ["leaf-m-b"],
+      add: ["leaf-m-b"],
+      remove: ["leaf-m-a"],
     });
     expect(removed.body.ok).toBe(true);
     const view = await askOf(object, "ana", asked.body.askId);
@@ -9109,7 +9128,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
           memberId: DEPLOY_SET_ID,
           kind: "set",
           name: DEPLOY_SET_NAME,
-          memberIds: ["leaf-m-a", "leaf-m-b", "leaf-m-c"],
+          add: ["leaf-m-a", "leaf-m-b", "leaf-m-c"],
         })
       ).body.ok,
     ).toBe(true);
@@ -10133,7 +10152,7 @@ describe("the top Room with the live Wire shapes", () => {
       const { roomId } = await run("room.create", { name: `r${index}`, parentRoomId: null });
       const folder = await run("room.create", { name: `f${index}`, parentRoomId: roomId });
       await run("room.turn_into_room", { roomId: folder["roomId"] });
-      await run("member.set", { memberId: null, name: `s${index}`, kind: "set", memberIds: [] });
+      await run("member.set", { memberId: null, name: `s${index}`, kind: "set", add: [] });
       await run("pause.set", { paused: true });
       await run("pause.set", { paused: false });
     }
@@ -11259,7 +11278,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       memberId: null,
       kind: "set",
       name: "Builders",
-      memberIds: ["place:docker"],
+      add: ["place:docker"],
     });
     expect(nested.body.error?.code).toBe("invalid");
     const graph = await inDb(object, (sql) => loadGraph(sql));

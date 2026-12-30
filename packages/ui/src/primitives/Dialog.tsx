@@ -24,8 +24,11 @@ export interface DialogProps {
   readonly className?: string;
   /** Controls in the header, right of the heading, such as a Close button. */
   readonly headerActions?: ReactNode;
-  /** The dialog has steps after an approval, and shows by itself how it goes on. */
-  readonly goesOn?: boolean;
+  /**
+   * The dialog has steps after an approval, and shows by itself how it goes on. A function does the next step, once the
+   * change that waited went out.
+   */
+  readonly goesOn?: boolean | (() => void);
 }
 
 /** Without an answer for this long, the person may leave. */
@@ -82,10 +85,14 @@ export function Dialog(props: DialogProps) {
   }, [works, busy, sending]);
   const close = useRef(onClose);
   close.current = onClose;
+  const next = useRef<() => void>(undefined);
+  next.current = typeof goesOn === "function" ? goesOn : undefined;
+  const steps = goesOn !== false;
   useEffect(() => {
     if (!open) return;
     asking.current = {
-      goesOn,
+      goesOn: steps,
+      went: next.current && (() => next.current?.()),
       late: false,
       show: setWait,
       close: () => close.current(),
@@ -97,7 +104,7 @@ export function Dialog(props: DialogProps) {
       leave();
       setWait(null);
     };
-  }, [open, goesOn]);
+  }, [open, steps]);
 
   /** What had focus when the dialog opened: it gets focus back when the dialog closes or unmounts. */
   const opener = useRef<HTMLElement | null>(null);
@@ -114,6 +121,7 @@ export function Dialog(props: DialogProps) {
     if (!dialog) return;
     if (open && !dialog.open) {
       opener.current ??= document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      // oxlint-disable-next-line no-restricted-properties -- this is the shared one
       dialog.showModal();
     }
     if (!open && dialog.open) dialog.close();

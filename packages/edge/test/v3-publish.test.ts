@@ -1,5 +1,6 @@
 // Issue #672: an agent that may only ask publishes a page. One approval covers the page, its address, its files and
 // who can open it. A day approval covers new versions for the same people, and ends with Revoke and Lockdown.
+import "./old-approvals.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PLACE_EDGE_ID, dropManifest, type CardId, type SiteDrop } from "@kitshn/core";

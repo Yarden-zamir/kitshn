@@ -14,6 +14,7 @@ import {
   putMember,
   putMeta,
   putWire,
+  recordedWire,
   type Job,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
@@ -71,6 +72,109 @@ const reads = (f: Fixture, who: string, path: string) =>
 const map = async (f: Fixture, who: string) => (await reads(f, who, "/api/state")).json<State>();
 const pages = async (f: Fixture, who: string) =>
   Promise.all(PAGES.map(async (path) => [path, (await f.post(who, path, null, {}, "GET")).status]));
+
+/** Each kind of condition that a share can have. */
+const CONDITIONS: Readonly<Record<string, readonly WireRequirement[]>> = {
+  nothing: [],
+  "a passkey": [verifies(null)],
+  [TIMED]: [verifies(300_000)],
+  "a passkey and one approver": [approval("kim"), verifies(null)],
+  "two approvers": [approval("jo"), approval("kim")],
+};
+describe("an owner with a passkey share", () => {
+  const shared = (f: Fixture) =>
+    f.sql.exec("SELECT id, level FROM wires WHERE target_id='garden' AND who='lou'").toArray();
+  /** `lou` has the share, and nobody else approves anything of the owner. */
+  const given = (requirements: readonly WireRequirement[] | null, body: (f: Fixture) => Promise<void>) =>
+    inside(
+      true,
+      (f) => {
+        PASSKEY["saved again since"]!(f);
+        const externalId = "lou@example.com";
+        putMember(f.sql, { kind: "leaf", id: "lou", verifier: "person", externalId, body: {} });
+        const old = { ...top, targetId: "garden", id: "given", who: "lou", level: "use" } as const;
+        // From before combined approvals, which leave each share as it is.
+        if (requirements === null) putWire(f.sql, { ...old, needsPasskey: true, asks: "kim" });
+        else f.share(requirements, { id: "given", who: "lou", targetId: "garden", level: "use" });
+      },
+      body,
+    );
+  const call = (f: Fixture, op: string, input: object) =>
+    f.onPage("owner", null, "/op/" + op, input, { passkey: true });
+
+  it.each([["the older approvals", null] as const, ...Object.entries(CONDITIONS)])(
+    "ends a share with one call, whatever it asks for: %s",
+    (_what, requirements) =>
+      given(requirements, async (f) => {
+        expect(shared(f)).toHaveLength(1);
+        const { ok, data } = await call(f, "wire.delete", { wireId: "given" });
+        expect([ok, shared(f)]).toEqual([true, []]);
+        // Undo brings back all of it.
+        const { changeId } = data as { changeId: string };
+        const { patch } = f.sql
+          .exec<{ patch: string }>("SELECT patch FROM changes WHERE id=?", changeId)
+          .one();
+        expect(await call(f, "change.undo", { changeId })).toMatchObject({ ok: true });
+        expect(shared(f)).toEqual([{ id: "given", level: "use" }]);
+        expect(recordedWire(f.sql, "given")).toEqual(JSON.parse(patch)[0].before);
+      }),
+  );
+
+  it.each([["the older approvals", null] as const, ...Object.entries(CONDITIONS)])(
+    "changes and ends a share only as the page showed it: %s",
+    (_what, requirements) =>
+      given(requirements, async (f) => {
+        const state = await f.own("owner", "state.access", { _passive: true, roomId: "garden" });
+        expect(state, JSON.stringify(state)).toMatchObject({ ok: true });
+        const listed = (state.data as { wires: Record<string, unknown>[] }).wires.find(
+          ({ id }) => id === "given",
+        )!;
+        const { requirements: _r, revision: _v, defaultAgeMs: _d, ...expectedWire } = listed;
+        const guarded = (op: string, input: object, expected: object) =>
+          call(f, op, { input, reviewedWire: { viewerId: "owner", expectedWire: expected } });
+        const older = { ...expectedWire, level: "view" };
+        const more = {
+          ...top,
+          targetId: "garden",
+          who: "lou",
+          asks: null,
+          needsPasskey: false,
+          wireId: "given",
+        };
+        for (const [op, input] of [
+          ["wire.set", more],
+          ["wire.delete", { wireId: "given" }],
+        ] as const)
+          expect((await guarded(op, input, older)).error?.message).toMatch(/^(Access changed|No wire)/);
+        expect(shared(f)).toEqual([{ id: "given", level: "use" }]);
+        const ended = await guarded("wire.delete", { wireId: "given" }, expectedWire);
+        expect(ended, JSON.stringify([ended, listed])).toMatchObject({ ok: true });
+        expect(shared(f)).toEqual([]);
+      }),
+  );
+
+  it.each([
+    ["the older approvals", null, true],
+    ["nothing", [], true],
+    ["a passkey", CONDITIONS["a passkey"]!, true],
+    ["a passkey and one approver", CONDITIONS["a passkey and one approver"]!, true],
+    [TIMED, CONDITIONS[TIMED]!, false],
+    ["two approvers", CONDITIONS["two approvers"]!, false],
+  ] as const)("changes a share with one call only where that can say all of it: %s", (_what, before, fits) =>
+    given(before, async (f) => {
+      const input = {
+        ...top,
+        targetId: "garden",
+        who: "lou",
+        level: "view",
+        asks: null,
+        needsPasskey: false,
+      };
+      expect((await call(f, "wire.set", { wireId: "given", ...input })).ok).toBe(fits);
+      expect(shared(f)).toEqual([{ id: "given", level: fits ? "view" : "use" }]);
+    }),
+  );
+});
 
 describe.each([
   ["with combined approvals", true],

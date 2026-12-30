@@ -862,13 +862,7 @@ function RenameForm(props: {
       });
       return;
     }
-    props.onSave({
-      name: "member.set",
-      input:
-        member.kind === "set"
-          ? { ...base, kind: "set", memberIds: [...member.memberIds] }
-          : { ...base, kind: "identity", leafIds: [...member.leafIds] },
-    });
+    props.onSave({ name: "member.set", input: { ...base, kind: member.kind } });
   };
   return (
     <form

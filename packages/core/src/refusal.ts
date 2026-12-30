@@ -276,6 +276,10 @@ const REASONS = {
     "Nobody can be asked for the live logs of a Worker: Cloudflare keeps them open for hours, and nobody can close them.",
     "Ask for a look at it instead. That opens its older lines for an hour.",
   ),
+  "runs-without-passkey": says(
+    "Nothing was changed: this would run by itself, and your share needs a passkey, which nobody gives then.",
+    "Turn combined approvals on, so that kitshn keeps the passkey that you give now, or let somebody set it up whose share needs none.",
+  ),
   "no-login-to-verify": own<{ readonly from: "browser" | "button" | "program" }>(({ from }) => ({
     message: {
       browser:

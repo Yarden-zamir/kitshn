@@ -2483,15 +2483,23 @@ scenario(
   },
 );
 scenario(
-  "ordinary clients refuse to edit a combined share, and deletion of its Room removes it",
+  "ordinary clients end a combined share and do not edit it, and deletion of its Room removes it",
   async ({ sql, grant, admin }) => {
-    const { body } = await grant([approval, verification]);
-    const { id } = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!;
+    const share = async () => {
+      const { body } = await grant([approval, verification]);
+      return (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!.id;
+    };
+    const ended = await share();
+    expect(await (await admin.legacy("/op/wire.delete", { wireId: ended })).json()).toMatchObject({
+      ok: true,
+    });
+    expect(sql.exec("SELECT 1 FROM wire_requirements").toArray()).toEqual([]);
+    expect(sql.exec("SELECT 1 FROM wires WHERE id=?", ended).toArray()).toEqual([]);
+    const id = await share();
     const refused = {
       ok: false,
       error: { code: "invalid", message: expect.stringContaining("under Share") },
     };
-    expect(await (await admin.legacy("/op/wire.delete", { wireId: id })).json()).toMatchObject(refused);
     const { needsPasskey, asks, level, ops, endsAt } = owner;
     const plain = {
       wireId: id,
@@ -2851,7 +2859,7 @@ describe("a person whose share needs a passkey, at a command line", () => {
     const shared = await f.call("wire.share", { ...wire, who: [dana] });
     expect(shared, JSON.stringify(shared)).toMatchObject({ ok: true });
     for (const [name, body] of [
-      ["member.set", { memberId: null, kind: "set", name: "Crew", memberIds: [] }],
+      ["member.set", { memberId: null, kind: "set", name: "Crew", add: [] }],
       ["machine.join", { name: "Attic", roomId: "garden" }],
       ["room.rename", input],
     ] as const) {

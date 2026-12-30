@@ -1,11 +1,22 @@
 // The Worker side of the kernel: it verifies the caller, applies the passkey route (K-1723), and forwards the
 // request to the one Durable Object with the verified identity in a header that it alone sets.
-import { CALLER_VERIFIERS, EVERYONE_MEMBER_ID, type CallerVerifier, type OpError } from "@kitshn/core";
-import { Schema } from "effect";
+import {
+  ASK_WAIT_MOST_MS,
+  CALLER_VERIFIERS,
+  EVERYONE_MEMBER_ID,
+  type CallerVerifier,
+  type OpError,
+} from "@kitshn/core";
+import { Option, Schema } from "effect";
+import { limitedRequest } from "../shared/read-limited.ts";
 import { cfAccessPlugin, type CfAccessConfig } from "../plugins/cf-access.ts";
 import type { IdentityVerifier, VerifiedIdentity } from "../plugins/contract.ts";
 import { githubVerifier, type GithubVerifyConfig } from "../plugins/github.ts";
 
+/** Only `holdRead` calls this path of the Durable Object. No request from outside gets there (`isKernelPath`). */
+export const HELD_READ_PREFIX = "/held-read/";
+/** An ID and a number. */
+const ASK_READ_BYTES = 4096;
 export const CALLER_HEADER = "x-kitshn-v3-caller";
 export const PASSKEY_PREFIX = "/op/passkey/";
 export const IDENTITY_PREFIX = "/api/identity/";
@@ -338,7 +349,48 @@ export async function routeKernel(
     );
   if (path === AUTH_START_PATH)
     return authStart(request, url, authPopupHtml(AUTH_READY_MESSAGE, AUTH_CHANNEL, "Signed in"));
-  return forwardCaller(request, stub, toForwardedCaller(identity, passkeyRoute));
+  const caller = toForwardedCaller(identity, passkeyRoute);
+  if (request.method === "POST" && (path === "/op/ask.read" || path === DEPLOY_OP_PREFIX + "ask.read"))
+    return holdRead(request, stub, caller);
+  return forwardCaller(request, stub, caller);
+}
+
+const holdsIn = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ holds: Schema.Literal(true) }) })),
+);
+const waitOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ askId: Schema.String, waitMs: Schema.Finite })),
+);
+/**
+ * A read that waits: a request that is still open is read once more after its next change, and not at all without one.
+ * The Worker waits, over a socket that lets the Durable Object sleep, so nobody pays for the time.
+ */
+async function holdRead(
+  request: Request,
+  stub: { fetch(request: Request): Promise<Response> },
+  caller: typeof ForwardedCaller.Type,
+): Promise<Response> {
+  const read = await limitedRequest(request, ASK_READ_BYTES);
+  if (read === null) return error(413, "invalid", "The input of this call is too large.");
+  const wait = Option.getOrNull(waitOf(await read.clone().text()));
+  const first = await forwardCaller(read.clone(), stub, caller);
+  // Only this answer says that the caller may read the request, so nothing is held before it.
+  if (!wait?.waitMs || !first.ok || Option.isNone(holdsIn(await first.clone().text()))) return first;
+  const url = new URL(HELD_READ_PREFIX + encodeURIComponent(wait.askId), request.url);
+  const { webSocket } = await stub.fetch(new Request(url, { headers: { upgrade: "websocket" } }));
+  if (webSocket) {
+    webSocket.accept();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = await new Promise<boolean>((done) => {
+      webSocket.addEventListener("close", () => done(true));
+      webSocket.addEventListener("error", () => done(true));
+      timer = setTimeout(() => done(false), Math.min(wait.waitMs, ASK_WAIT_MOST_MS));
+    });
+    clearTimeout(timer);
+    webSocket.close(1000);
+    if (!changed) return first;
+  }
+  return forwardCaller(read, stub, caller);
 }
 
 /** A verified login handshake: the popup page on `?popup=1`, else a redirect to the map. */

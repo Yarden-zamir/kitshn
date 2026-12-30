@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
 import { operationSet } from "@kitshn/core/client";
@@ -107,6 +108,7 @@ import {
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
+  FIRST_TILES,
   PRIVATE_ROOM_ID,
   previewOf,
   DEPLOY_SET_ID,
@@ -178,6 +180,7 @@ import {
   getRoom,
   isOpName,
   leavesOf,
+  childrenAfter,
   childrenOf,
   kernelOps,
   kernelAskContext,
@@ -185,7 +188,6 @@ import {
   cardPort,
   isGraphGated,
   type KernelCall,
-  kernelRequirements,
   portOf,
   portRequires,
   lookOps,
@@ -402,6 +404,7 @@ import {
   type ViewNeeds,
   noNeeds,
   viewGivesNoMore,
+  viewHolds,
   viewStillMay,
   waitsForPerson,
 } from "./through-view.ts";
@@ -442,6 +445,7 @@ import {
   namedGraph,
   findLeaf,
   graphForProof,
+  requirementsOf,
   reviewGraph,
   loadGraph,
   madeByInvite,
@@ -1404,7 +1408,7 @@ async function lookFirst(
 const recordLook = (
   sql: SqlStorage,
   by: MemberId,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   stays = "Nothing takes back what somebody read.",
 ) => recordChange(sql, new Writer(sql), by, summary, now, null, stays);
@@ -1423,7 +1427,7 @@ function recordPause(
     // Several people have no ordinary request.
     const one = used && decodeSpec(used.spec).answer?.by;
     const approvers = one ? [one] : request ? whoApproved(sql, request) : [];
-    const summary = ["pause.set", mode, ...approvers].join(" ");
+    const summary: ChangeSummary = `pause.set ${[mode, ...approvers].join(" ")}`;
     recordChange(sql, new Writer(sql), by, summary, now, null, "Pause and Resume are no change of the map.");
   } catch (error) {
     console.error("v3 Pause not written to History", error);
@@ -1611,6 +1615,11 @@ async function dispatch(
 
 function decode(name: string, rawInput: unknown): DecodedCall {
   if (!isOpName(name)) throw new OpFailure("not-found", `No op ${name}.`);
+  // Its caller may not see everybody in it, so a whole list would take the others out.
+  if (name === "member.set" && isRecord(rawInput) && ("memberIds" in rawInput || "leafIds" in rawInput))
+    throw invalid(
+      "member.set takes no memberIds or leafIds any more. Send add with who comes in and remove with who goes out. Whoever you leave out stays.",
+    );
   try {
     // The cast pairs `op` with the input type of the same name, which TypeScript cannot follow.
     return { op: name, input: decodeOpInput(name, rawInput) } as DecodedCall;
@@ -1649,7 +1658,13 @@ function mayKnow(
   op: "wire.set" | "wire.delete",
   now: number,
 ): boolean {
-  const requirements = [{ ...asTarget(getWire(graph, wireId)), level: "control", op } as const];
+  const requirements = [
+    {
+      ...asTarget(getWire(op === "wire.delete" ? reviewGraph(graph) : graph, wireId)),
+      level: "control",
+      op,
+    } as const,
+  ];
   if (holdsTopRoom(graph, memberId, READ_MAP, now)) return true;
   if (evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict !== "refuse") return true;
   // Their own share covers it, and needs several approvals.
@@ -1674,7 +1689,7 @@ function madeBefore(ordinary: Graph, caller: Caller, call: AnyCall, hash: string
   if (call.op === "wire.share" && sharedAlready(graph, call.input) === null) return null;
   if (call.op === "wire.set" && call.input.wireId !== null && !graph.wires.has(call.input.wireId))
     return null;
-  const made = requests.made(caller, { op: call.op, hash, requirements: kernelRequirements(ordinary, call) });
+  const made = requests.made(caller, { op: call.op, hash, requirements: requirementsOf(ordinary, call) });
   if (call.op !== "wire.set" || made === null) return made;
   const { wireId: _, ...asked } = call.input;
   const wire = graph.wires.get((made as { wireId: WireId }).wireId);
@@ -1730,7 +1745,7 @@ async function run(
       if (wireId !== null && !mayKnow(storage.sql, map, caller, wireId, call.op, now))
         throw new OpFailure("not-found", `No wire ${wireId}`);
     }
-    checkCaller(map, caller, { requirements: kernelRequirements(map, call) }, now);
+    checkCaller(map, caller, { requirements: requirementsOf(map, call) }, now);
   }
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
@@ -1853,7 +1868,7 @@ async function run(
       askableVerdict(
         graph,
         { caller: caller.memberId, passkey: caller.passkey },
-        kernelRequirements(graph, call),
+        requirementsOf(graph, call),
         [],
         now,
         call.op === "wire.share" ? shareGrant(call.input) : undefined,
@@ -1880,12 +1895,14 @@ async function run(
   if (reviewed && (call.op === "wire.set" || call.op === "wire.delete")) {
     const guard = reviewed["reviewedWire"];
     const id = call.input.wireId;
+    // The end of a share holds for each one, also one that the ordinary graph leaves out (`requirementsOf`).
+    const known = call.op === "wire.delete" ? reviewGraph(graph) : graph;
     const current =
       id === null
         ? null
         : holdsTopRoom(graph, caller.memberId, READ_MAP, now)
-          ? graph.wires.get(id)
-          : visibleGraph(graph, caller.memberId, now).wires.find((wire) => wire.id === id);
+          ? known.wires.get(id)
+          : visibleGraph(known, caller.memberId, now).wires.find((wire) => wire.id === id);
     if (
       !isRecord(guard) ||
       guard["viewerId"] !== caller.memberId ||
@@ -1902,7 +1919,7 @@ async function run(
   }
   // A view passes on no more than it holds either, also by a share that its person may give.
   if (caller.view && (call.op === "wire.set" || call.op === "organize.createRoomAndMove")) {
-    const requirements = kernelRequirements(graph, call);
+    const requirements = requirementsOf(graph, call);
     for (const grant of call.op === "wire.set" ? [call.input] : organizeGrants(call.input))
       checkCaller(graph, caller, { requirements, grant }, now);
   }
@@ -2006,7 +2023,7 @@ async function run(
     : [];
   /** What the call itself needs. Whoever approves the page can lend the caller what the view needs, as they lend the domain. */
   const needed = (of: Exclude<typeof call, { op: "change.undo" }>) =>
-    kernelRequirements(
+    requirementsOf(
       graph,
       draft && of.op === "card.create"
         ? { op: of.op, input: { ...draft, capabilities: { workload: draft.capabilities.workload! } } }
@@ -2372,7 +2389,7 @@ async function run(
       // Only the try-out before somebody is asked has no request. `checkLook` lets nobody else come here.
       if (!request) return looked({ request: "", endsAt: now }, NO_CHANGE);
       const endsAt = plugins.combined!()!.openLook(request);
-      const summary = `card.look ${call.input.cardId} ${endsAt}`;
+      const summary: ChangeSummary = `card.look ${call.input.cardId} ${endsAt}`;
       return looked({ request, endsAt }, recordLook(sql, caller.memberId, summary, now));
     }
     const mode = pauseModeOf(sql);
@@ -2447,10 +2464,17 @@ async function run(
   const undoes = call.op === "change.undo" ? readChange(sql, changeNumber(call.input.changeId)) : null;
   /** The people whom an Undo puts back as they were. */
   const people = undoes?.patch.filter((entry) => entry.table === "members" && !createdGuest(entry)) ?? [];
+  const receivers =
+    planned?.wires.map(({ who }) => who) ??
+    undoes?.patch.flatMap(({ table, before }) =>
+      table === "wires" ? (before?.who ?? []) : table === "members" ? (before?.memberIds ?? []) : [],
+    );
   const asked = {
     ...request,
+    receivers,
     ...(oneOnly ? { oneOnly } : {}),
-    ...(isShareCall(call.op) ? { sends: { op: call.op, input: call.input } } : {}),
+    // As it came, with what its caller reviewed. Without that it is another call, which would ask again.
+    ...(isShareCall(call.op) ? { sends: { op: call.op, input: reviewed ?? call.input } } : {}),
     ...(attempt && givesAccess(call.op)
       ? { makes: { map: tried, back: undoes !== null, written: true as const } }
       : {}),
@@ -3216,6 +3240,19 @@ function asksNoOne(
   return call.op === "cf-app.logs_live" ? refused({ reason: "no-live-logs" }) : null;
 }
 
+/**
+ * Whether the caller holds what they set up only with their passkey. Each run comes without one, so their verification
+ * goes into a request that the runs rest on, as the approvals of several people do (standing.ts).
+ */
+const restsOnPasskey = (sql: SqlStorage, { memberId }: Caller, { op, input }: PreparedCall, now: number) => {
+  const requirements = op.several?.runsLater?.(input, memberId) ?? [];
+  if (requirements.length === 0) return false;
+  const graph = loadGraph(sql);
+  const runs = (passkey: boolean) =>
+    evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict === "run";
+  return !runs(false) && runs(true);
+};
+
 /** With a passkey alone it runs, so whoever calls verifies (`verifyFirst`), and nobody else is asked. */
 const passkeyRuns = (
   graph: Graph,
@@ -3281,7 +3318,7 @@ const checkCaller = (
 /** Whether this caller pauses or resumes without anybody else. Then nothing outside of kitshn may hold the call up. */
 const pausesAlone = (graph: Graph, call: AnyCall, { memberId, passkey }: Caller, now: number) => {
   if (call.op !== "pause.set") return false;
-  const requirements = kernelRequirements(graph, call);
+  const requirements = requirementsOf(graph, call);
   const rule = askableVerdict(graph, { caller: memberId, passkey }, requirements, [], now);
   return rule.verdict === "run" || passkeyRuns(graph, memberId, rule, { requirements }, now);
 };
@@ -3399,6 +3436,8 @@ function decideCall(
     computer?: AskSpec["computer"];
     command?: Describing["command"];
     found?: Found | undefined;
+    /** The verification of the caller goes into a request, because something runs by itself on it (`restsOnPasskey`). */
+    keepsPasskey?: boolean;
   },
   paused: boolean,
   now: number,
@@ -3544,7 +3583,7 @@ function decideCall(
       ? askOwner(graph, call.requirements, now)
       : null;
   if (owner && pickApprover(owner.pending) === null) throw refused({ reason: "gives-more-than-held" });
-  const verifies = !owner && passkeyRuns(graph, asker.caller, rule, call, now);
+  const verifies = !owner && !call.keepsPasskey && passkeyRuns(graph, asker.caller, rule, call, now);
   const personAsks =
     (call.personPasskey === "asks" || call.asksPerson !== undefined) &&
     rule.verdict === "run" &&
@@ -3605,7 +3644,7 @@ function decideCall(
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
   if (input && "kind" in input) {
-    const logins = input.kind === "identity" ? input.leafIds : [];
+    const logins = input.kind === "identity" ? (input.add ?? []) : [];
     if ([input.memberId, ...logins].some((id) => oauthMember(graph, id))) throw invalid(oauthRefusal);
     if (input.kind === "leaf") loginGiven(input, graph.members.get(input.memberId as MemberId));
   }
@@ -4055,13 +4094,21 @@ async function runPlugin(
     call = { ...call, requirements: [] };
     caller = { ...caller, ownRepoId: repoId };
   }
+  const keepsPasskey = restsOnPasskey(storage.sql, caller, call, now);
+  if (keepsPasskey) {
+    if (!identitySwitchedOn(storage.sql)) throw refused({ reason: "runs-without-passkey" });
+    if (!plugins.identityRequest) throw refused({ reason: "no-login-to-verify", from: "browser" });
+    const { passkeyAt: _at, lately: _lately, ...rest } = caller;
+    caller = { ...rest, passkey: false };
+  }
   // The page of a view does this by itself. A call would come back to it from outside, in the name of its person.
   if (op.reachesPage && caller.view) throw refused({ reason: "view-asks-its-page", op: name });
   /** The rule for this call now, and combined approvals where only they can check a share that it leaves out. */
   const ruled = async () => {
     const asker = { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements };
     const rule = evaluateRule(loadGraph(storage.sql), asker, now);
-    const left = rule.verdict === "refuse" && rule.reason === "missing" && !rule.passkeyHelps;
+    const left =
+      rule.verdict === "refuse" && rule.reason === "missing" && (keepsPasskey || !rule.passkeyHelps);
     const waits = left && !caller.preview && !caller.cause && !caller.siteAction;
     const combined = waits ? plugins.combined?.() : null;
     // Until this ran, a share that needs a verification counts as not there.
@@ -4093,6 +4140,24 @@ async function runPlugin(
     const card = need && graph.cards.get(need.targetId as CardId);
     const level = card && combined ? dataLevel(graph, caller, card, now, combined) : undefined;
     if (need && level) call = { ...call, requirements: [need, { ...need, level, op: null }] };
+  }
+  if (op.wants) {
+    const reached = async () => {
+      const { rule, combined } = await ruled();
+      return (
+        rule.verdict !== "refuse" ||
+        ("passkeyHelps" in rule && rule.passkeyHelps) ||
+        !!combined?.readers(caller.memberId, call.requirements)
+      );
+    };
+    const wants = (await reached()) ? await op.wants(call.input, pluginCaller(caller)) : null;
+    if (wants) {
+      const plain = call;
+      const [{ level }] = wants.needs as readonly [Requirement];
+      const requirements = wants.needs.map((need) => ({ ...need, op: name }));
+      call = { ...plain, requirements, wanted: { level, unready: wants.unready } };
+      if (!(await reached())) call = plain;
+    }
   }
   if (!op.starts) {
     if (call.requirements.length > 0 && !asksNobody(name, caller)) await ruled();
@@ -4251,6 +4316,7 @@ async function runPrepared(
       ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
       : text;
   const { several: more } = call.op;
+  const keepsPasskey = restsOnPasskey(storage.sql, caller, call, now);
   const reached = (requirements: readonly Requirement[]) =>
     !!requirements.length &&
     requirements.every((need) => loadGraph(storage.sql).cards.has(need.targetId as CardId)) &&
@@ -4265,7 +4331,7 @@ async function runPrepared(
     const rule = evaluateRule(graph, { caller: memberId, passkey, requirements: call.requirements }, now);
     // One approver reads the same page as several.
     return rule.verdict === "refuse"
-      ? rule.reason === "missing" && !rule.passkeyHelps && reached(call.requirements)
+      ? rule.reason === "missing" && (keepsPasskey || !rule.passkeyHelps) && reached(call.requirements)
       : rule.verdict === "ask" && plugins.combined?.() != null;
   };
   const combined = more !== undefined && asksSeveral() ? more : null;
@@ -4308,6 +4374,7 @@ async function runPrepared(
     () => null,
     (error: unknown) => ({ error }),
   );
+  if (call.wanted?.unready) unready ??= { error: call.wanted.unready };
   const parts = combined?.partsBy
     ? reached(call.requirements.map((need) => ({ ...need, op: combined.partsBy! })))
     : false;
@@ -4509,6 +4576,7 @@ async function runPrepared(
             ...(call.op.personPasskey ? { personPasskey: call.op.personPasskey(call.input) } : {}),
             ...(person ? { asksPerson: person.holds, lines: person.lines, oneUse: true } : {}),
             ...(call.op.headline ? { headline: call.op.headline(call.input) } : {}),
+            ...(keepsPasskey ? { keepsPasskey } : {}),
             ...(call.op.reachesPage ? { asksThere: () => void (asksAtPage = true) } : {}),
             ...(combined ? { found: facts } : {}),
             ...(combined && isTerminal(name) ? { after: { ...after, access: { ms: lookMs(name) } } } : {}),
@@ -4660,9 +4728,20 @@ async function runPrepared(
             : OWN_SHARES,
       notInPerson(caller) ? null : plugins.identityRequest?.login,
     ),
+    ...(call.wanted ? { level: call.wanted.level } : {}),
     now,
     body: plugins.body,
     ...(start ? { start } : {}),
+    ...(caller.view
+      ? {
+          viewHolds: (level: Level) => {
+            const id = gated.id ?? reads;
+            const how = { asked: id ? ofRequest(id)?.forView : undefined, looks: call.op.read !== undefined };
+            const needs = call.requirements.map((need) => ({ ...need, level }));
+            return viewHolds(loadGraph(sql), caller, needs, now, how);
+          },
+        }
+      : {}),
   };
   const output = await withJob(storage, graph, caller, call, started?.at ?? now, plugins, start, () =>
     plugins.registry.run(call, context),
@@ -5155,6 +5234,7 @@ export interface Describing {
   share?: Share;
   wireChange?: OpInput<"wire.set">;
   subjects?: readonly string[];
+  receivers?: AskSpec["receivers"];
   gaining?: readonly MemberId[];
   memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   /** Where else the call can name an address (`plainAddresses`). */
@@ -5211,7 +5291,7 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
       : share.who.flatMap((each) => ("memberId" in each ? [each.memberId] : []));
   const { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } = share;
   const grant = { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } as Omit<Wire, "id" | "who">;
-  if (!(targetKind === "card" ? graph.cards : graph.rooms).has(targetId as never)) return undefined;
+  if (!(targetKind === "card" ? graph.cards.has(targetId) : graph.rooms.has(targetId))) return undefined;
   const added = who
     .filter((id) => graph.members.has(id as MemberId))
     .map((id, at) => ({ ...grant, id: `new:${at}`, who: id }) as Wire);
@@ -5297,6 +5377,7 @@ export function describeAsk(
       ? { applies: true }
       : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
+    ...(ask.receivers?.length ? { receivers: ask.receivers } : {}),
     ...(ask.gaining?.length ? { gains: [...ask.gaining] } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(typed.length > 0 ? { typed } : {}),
@@ -7406,6 +7487,28 @@ const givesAccess = (op: string) =>
 
 // ── The ops ─────────────────────────────────────────────────────────────────
 
+/** `access/view`: whatever change takes the last Screen away brings a new one, as at the first start, in the same change. */
+function screenStays(sql: SqlStorage, writer: Writer): void {
+  const touched = writer.patch.some(
+    (entry) => entry.table === "card_capabilities" && entry.capability === "screen",
+  );
+  if (!touched || store.hasScreen(sql)) return;
+  const id = `screen-${crypto.randomUUID()}`;
+  writer.card(id, {
+    id,
+    placeId: null,
+    roomId: PRIVATE_ROOM_ID,
+    name: "Screen",
+    icon: null,
+    notes: "",
+    links: [],
+    tags: [],
+    capabilities: {
+      screen: { version: 1, config: { tiles: FIRST_TILES, start: true }, grantedBy: null },
+    },
+  });
+}
+
 /**
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
@@ -7415,7 +7518,7 @@ export function commit(
   writer: Writer,
   /** A Member alone stands behind it with what they hold and no passkey. Only what `OWN_RULES` names has another rule. */
   by: MemberId | ChangedBy,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   undoes: number | null,
   undoBlocked: string | null = null,
@@ -7425,6 +7528,7 @@ export function commit(
   const { memberId: caller, gives } =
     typeof by === "string" ? { memberId: by, gives: [{ memberId: by, passkey: false }] } : by;
   writer.dropGuestsWithoutShare();
+  screenStays(sql, writer);
   const graph = wholeGraph(sql);
   // Before Resume, one of the owners that the installer named has to stay too.
   for (const each of new Set([graph, loadGraph(sql)])) {
@@ -7455,7 +7559,7 @@ function endAppsOfMovedLogins(sql: SqlStorage, writer: Writer, caller: MemberId,
     endRequestsOf(sql, entry.id);
     for (const app of appsOf(sql, entry.id as MemberId)) {
       const rows = new Writer(sql);
-      const done = (summary: string) => commit(sql, rows, caller, summary, now, null);
+      const done = (summary: ChangeSummary) => commit(sql, rows, caller, summary, now, null);
       deleteMemberRows(sql, rows, loadGraph(sql), app as MemberId, now, done);
     }
   }
@@ -7465,7 +7569,7 @@ function recordChange(
   sql: SqlStorage,
   writer: Writer,
   caller: MemberId,
-  summary: string,
+  summary: ChangeSummary,
   now: number,
   undoes: number | null,
   undoBlocked: string | null,
@@ -7775,7 +7879,7 @@ function writeMetadata(
   sql: SqlStorage,
   writer: Writer,
   call: Extract<LocalCall, { op: "card.set_data" | "card.set_tags" | "room.rename" }>,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
 ) {
   checkMetadata(sql, call);
   switch (call.op) {
@@ -7824,7 +7928,7 @@ function execute(
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
-  const done = (summary: string) => {
+  const done = (summary: ChangeSummary) => {
     if (!writer.patch.length) return NO_CHANGE;
     if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
     const gives = call.op === "wire.set" || call.op === "wire.share" ? call.op : givers;
@@ -8140,7 +8244,6 @@ function execute(
     }
     case "wire.delete": {
       const { wireId } = call.input;
-      editableWire(sql, wireId);
       writer.wire(wireId, null);
       return { changeId: done(`wire.delete ${wireId}`) };
     }
@@ -8209,7 +8312,7 @@ function memberSet(
   graph: Graph,
   input: OpInput<"member.set">,
   now: number,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
   /** The caller may read that somebody has this address. */
   tellsTaken: boolean,
 ): OpOutput<"member.set"> {
@@ -8232,19 +8335,22 @@ function memberSet(
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const guest = input.kind === "leaf" && isGuest(existing) && input.guest !== false;
   if (guest && input.verifier !== "person") throw invalid(`${publicName(graph, memberId)} ${GUEST_MESSAGE}.`);
+  const name = input.name ?? existing?.name;
+  if (name === undefined) throw invalid("A new group or account needs a name.");
+  const children = input.kind === "leaf" ? [] : childrenAfter(existing, input);
   const next: Member =
     input.kind === "leaf"
       ? {
           kind: "leaf",
           id: memberId,
-          name: input.name,
+          name,
           verifier: input.verifier,
           externalId: loginGiven(input, existing),
           ...(guest ? { guest } : {}),
         }
       : input.kind === "identity"
-        ? { kind: "identity", id: memberId, name: input.name, leafIds: input.leafIds }
-        : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
+        ? { kind: "identity", id: memberId, name, leafIds: children }
+        : { kind: "set", id: memberId, name, memberIds: children };
   const view = childrenOf(next).find((id) => isView(graph.members.get(id)));
   if (view !== undefined) throw invalid(`${publicName(graph, view)} is a view, so it joins no group.`);
   if (next.kind === "identity") checkIdentityLeaves(graph, next);
@@ -8271,7 +8377,7 @@ function memberSet(
     members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
   });
   if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
-  const body = { name: input.name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
+  const body = { name, ...tokenBody(sql, existing, input), ...(guest ? { guest } : {}) };
   writer.member(memberId, {
     member:
       next.kind === "leaf"
@@ -8370,7 +8476,7 @@ export function deleteMemberRows(
   graph: Graph,
   memberId: MemberId,
   now: number,
-  done: (summary: string) => ChangeId,
+  done: (summary: ChangeSummary) => ChangeId,
 ): OpOutput<"member.delete"> {
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);

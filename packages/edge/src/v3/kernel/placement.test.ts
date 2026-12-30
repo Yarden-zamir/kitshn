@@ -113,6 +113,12 @@ describe("runsOn placement (K-610)", () => {
 });
 
 describe("deriveAppCardId", () => {
+  it("gives another ID once an app was deleted, so a new card never meets the data of an old one", () => {
+    const ids = ["0", "1", "2"].map((deleted) => deriveAppCardId("123", "owner/demo", "app", deleted));
+    expect(new Set(ids).size).toBe(3);
+    expect(ids[0]).toBe(deriveAppCardId("123", "owner/demo"));
+  });
+
   it("retains long deploy keys while bounding derived Card IDs", () => {
     const key = "a".repeat(100);
     expect(Schema.decodeUnknownSync(DeployAppKey)(key)).toBe(key);

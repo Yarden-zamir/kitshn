@@ -1694,7 +1694,6 @@ export async function startScheduledAction(input: {
     bound: null,
     summary: `${input.origin === "schedule" ? "scheduled" : input.origin}: ${action.title}`,
     actionName: input.name,
-    definition: definitionOf(action),
     now: input.now,
     runtime: input.runtime,
     publish: input.publish,
@@ -1720,10 +1719,8 @@ const newJob = (input: {
   readonly requirements: readonly Requirement[];
   readonly summary: string;
   readonly notify: ActionNotify;
-  /** The Action of an `action` Job: its end writes the health of the Action (`recordHealth`). */
+  /** The Action of an `action` Job: its end writes the health of the Action (`recordHealth`), while it is still the same. */
   readonly actionName?: string;
-  /** A hash of that Action (`definitionOf`), for a run that nobody asked for. */
-  readonly definition?: string;
   readonly now: number;
 }): store.Job => ({
   id: crypto.randomUUID(),
@@ -1736,8 +1733,9 @@ const newJob = (input: {
     ...input.context,
     requirements: input.requirements as unknown as store.Json,
     ...(input.notify === "on-fail" ? { notify: "on-fail" } : {}),
-    ...(input.actionName === undefined ? {} : { action: input.actionName }),
-    ...(input.definition === undefined ? {} : { definition: input.definition }),
+    ...(input.actionName === undefined
+      ? {}
+      : { action: input.actionName, definition: definitionIn(input.card, input.actionName) }),
   },
   summary: input.summary,
   createdAt: input.now,
@@ -1746,6 +1744,10 @@ const newJob = (input: {
 
 /** A hash of an Action as somebody wrote it, without what kitshn stamped on it. */
 export const definitionOf = (action: RecipeAction) => digest(canonicalJson(withoutStamps(action)));
+const definitionIn = (card: Card, name: string) => {
+  const action = actionsOf(card)[name];
+  return action === undefined ? null : definitionOf(action);
+};
 
 /** What the answer of a run with `notify` says: whether the push at its end reaches a device as things are now. */
 const notifies = (sql: SqlStorage, caller: MemberId, notify: ActionNotify | undefined) =>
@@ -1855,7 +1857,6 @@ interface LaunchInput {
   readonly command?: Plan["command"] | undefined;
   /** The Action of an `action` Job. */
   readonly actionName?: string;
-  readonly definition?: string;
   readonly now: number;
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
@@ -1957,7 +1958,6 @@ function launchPlan(input: LaunchInput): Plan {
     summary: input.summary,
     notify,
     ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
-    ...(input.definition === undefined ? {} : { definition: input.definition }),
     now,
   });
   const jobId = job.id as JobId;

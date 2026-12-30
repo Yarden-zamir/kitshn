@@ -226,6 +226,9 @@ export const ApprovedRoomSchema = Schema.Union([
 export type ApprovedRoom = typeof ApprovedRoomSchema.Type;
 
 const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
+const memberList = Schema.optionalKey(
+  Schema.Array(MemberId).check(Schema.isMaxLength(500), Schema.isUnique()),
+);
 
 /** A Member of `RunOnTarget` (model.ts): its id, or its name (any case). No control character. */
 const RunOnRef = Schema.String.check(Schema.isPattern(/^[^\p{Cc}]{1,120}$/u));
@@ -414,6 +417,8 @@ const ApprovalGrants = Schema.Struct({
   revoked: Schema.Boolean,
 });
 
+/** The longest `waitMs` of `ask.read`. */
+export const ASK_WAIT_MOST_MS = 60_000;
 const AskStatus = Schema.Struct({
   askId: AskId,
   state: Schema.Literals(ASK_STATES),
@@ -439,6 +444,8 @@ const AskStatus = Schema.Struct({
   job: Schema.NullOr(Schema.String),
   /** The approval was consumed. This does not confirm execution. */
   used: Schema.Boolean,
+  /** It is pending, and a read with `waitMs` hears of the next change at once. */
+  holds: Schema.optionalKey(Schema.Literal(true)),
   /** The change that the approval made. Missing where the caller sends its call itself, or nothing was left to change. */
   changeId: Schema.optionalKey(ChangeId),
   /** What the caller does next, in plain words. */
@@ -965,28 +972,27 @@ export const kernelOps = {
         guest: Schema.optionalKey(Schema.Literal(false)),
       }),
       Schema.Struct({
-        ...memberFields,
-        kind: Schema.Literal("identity"),
-        leafIds: Schema.Array(MemberId).check(Schema.isMaxLength(100), Schema.isUnique()),
-      }),
-      Schema.Struct({
-        ...memberFields,
-        kind: Schema.Literal("set"),
-        memberIds: Schema.Array(MemberId).check(Schema.isMaxLength(500), Schema.isUnique()),
+        memberId: Schema.NullOr(MemberId),
+        kind: Schema.Literals(["identity", "set"]),
+        /** A new one needs a name. Left out on an edit, the name stays. */
+        name: Schema.optionalKey(Name),
+        /** Who comes in and who goes out. Whoever the call leaves out stays, because its caller may not see them. */
+        add: memberList,
+        remove: memberList,
       }),
     ]),
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
     description:
-      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
-    ask: { text: "{change}[ {memberId}] named {name}" },
+      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. For an identity or a set, name is its name, add who comes in and remove who goes out. What you leave out stays. guest false makes a guest a full Member, who then gets everything that all people get. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
+    ask: { text: "{change}[ {memberId}][ named {name}]" },
     shows: {
       memberId: leftOut(IN_EFFECTS),
       name: decides("Name"),
       kind: leftOut(IN_EFFECTS),
       verifier: leftOut(IN_EFFECTS),
       externalId: leftOut(IN_EFFECTS),
-      leafIds: leftOut(IN_EFFECTS),
-      memberIds: leftOut(IN_EFFECTS),
+      add: leftOut(IN_EFFECTS),
+      remove: leftOut(IN_EFFECTS),
       guest: leftOut(IN_EFFECTS),
       serviceTokenId: details("Access service token"),
     },
@@ -1143,7 +1149,15 @@ export const kernelOps = {
     read: "caller",
   }),
   "ask.read": defineOp({
-    input: Schema.Struct({ askId: AskId }),
+    input: Schema.Struct({
+      askId: AskId,
+      waitMs: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: ASK_WAIT_MOST_MS })),
+      ).annotate({
+        description:
+          "While the Ask is pending, kitshn holds the answer until something about it changes, at most this long. Only for a call to /op, and only for an Ask whose last answer said holds.",
+      }),
+    }),
     output: AskStatus,
     description:
       "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. done means that the approval made the change, which changeId names. Only retryExact and resubmit permit the original client to repeat the exact input: retryExact runs the call, and resubmit makes a new Ask because something that the old one decided on changed. Without them, check the outcome. Send review with ask.answer to bind the displayed choices.",

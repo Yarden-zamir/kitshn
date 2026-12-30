@@ -607,9 +607,14 @@ it(
         .one().id;
       putMember(f.sql, { kind: "identity", id: "account", body: { name: "account" + MARK } });
       addMemberEdge(f.sql, "account", "twin");
-      const account = (...leafIds: string[]) => ({ memberId: null, kind: "identity", name: "G", leafIds });
+      const account = (...leafIds: string[]) => ({
+        memberId: null,
+        kind: "identity",
+        name: "G",
+        add: leafIds,
+      });
       const refused: readonly (readonly [name: string, input: object, says: RegExp])[] = [
-        ["member.set", { memberId: null, kind: "set", name: "G", memberIds: [guest] }, /"guest is a guest/],
+        ["member.set", { memberId: null, kind: "set", name: "G", add: [guest] }, /"guest is a guest/],
         ["member.set", account(guest), /"guest is a guest/],
         ["member.set", account("twin"), /"full is in the identity account\./],
         ["member.set", account("crew"), /and Crew of owner is a set/],
@@ -803,8 +808,8 @@ it(
       const said = [];
       for (const name of ["guest" + MARK, "gueso" + MARK, `a${MARK} guest${MARK} owner${MARK}`])
         said.push(
-          await f.op("reader", "member.set", { memberId: null, kind: "set", name, memberIds: [guest] }),
-          await f.op("reader", "member.set", { memberId: null, kind: "identity", name, leafIds: ["crew"] }),
+          await f.op("reader", "member.set", { memberId: null, kind: "set", name, add: [guest] }),
+          await f.op("reader", "member.set", { memberId: null, kind: "identity", name, add: ["crew"] }),
         );
       expect(JSON.stringify(said)).toMatch(/guest is a guest.*Crew of owner is a set/);
       expect(new Set(said.map((each) => JSON.stringify(each))).size).toBe(2);

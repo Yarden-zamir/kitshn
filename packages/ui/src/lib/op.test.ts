@@ -557,7 +557,7 @@ describe("raw body input", () => {
   });
 });
 
-it("retries a ready map operation once with the exact parent, body and command id", async () => {
+it("retries a ready map operation once with the same body and command id", async () => {
   const { watchMapRequests } = await import("./map-requests.ts");
   const fetch = mockFetch({ ok: false, identityRequest: true, askId: "one" });
   vi.stubGlobal("location", { protocol: "https:" });
@@ -592,10 +592,21 @@ it("retries a ready map operation once with the exact parent, body and command i
     last = fetch.mock.calls[1]![1];
   expect(last.body).toBe(first.body);
   const headers = new Headers(last.headers);
-  expect(headers.get("x-kitshn-request-parent")).toBe("one");
-  expect(headers.get("Kitshn-Identity")).toBe("1");
   expect(headers.get("x-kitshn-request-id")).toBe(new Headers(first.headers).get("x-kitshn-request-id"));
 });
+
+it.each(["room.rename", "card.set_tags", "card.set_data", "card.stage_icon", "card.move"] as const)(
+  "sends %s to the passkey address without the mark of the Inbox, which it refuses there",
+  async (name) => {
+    const fetch = mockFetch({ ok: true, data: {} });
+    vi.stubGlobal("location", { protocol: "https:" });
+    vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+    await callOp(name, {} as never, { passkey: true });
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe("/op/passkey/" + name);
+    expect(new Headers(init.headers).get("Kitshn-Identity")).toBeNull();
+  },
+);
 
 it("sends another ready change of the map again as it was", async () => {
   const { watchMapRequests } = await import("./map-requests.ts");

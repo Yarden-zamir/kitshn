@@ -790,6 +790,7 @@ const automatedSet = ({ id, name, managedBy }: (typeof AUTO_SETS)[number]) =>
 
 /** What every kitshn holds from the start. */
 const FIRST_ROWS = [
+  "INSERT INTO meta (key, value) VALUES ('apps_deleted', '0')",
   `INSERT INTO rooms (id, name) VALUES ('${PRIVATE_ROOM_ID}', 'Private'), ('${KITSHN_ROOM_ID}', 'kitshn')`,
   `INSERT INTO members (id, kind, verifier, external_id, body)
    VALUES ('${EVERYONE_MEMBER_ID}', 'leaf', 'everyone', 'everyone', '{"name":"Everyone"}')`,
@@ -1055,6 +1056,8 @@ export const ADDITIONS: readonly Addition[] = [
   OLD_OAUTH_TABLES,
   ...FIRST_NOES,
   ...Object.values(TABLES),
+  // Nobody counted before, so some app can be gone.
+  "INSERT OR IGNORE INTO meta (key, value) VALUES ('apps_deleted', '1')",
   `INSERT OR IGNORE INTO members (id, kind, verifier, external_id, identity, body, managed_by)
     VALUES ('${KERNEL_SETS.signedIn.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: KERNEL_SETS.signedIn.name })}',
       '${JSON.stringify(KERNEL_SETS.signedIn.managedBy)}')`,

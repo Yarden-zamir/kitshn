@@ -28,54 +28,27 @@ export const HISTORY_QUERY_MAX = 120;
 /** Job kinds that ship or remove an app. Every other kind is an execution. */
 export const DEPLOY_JOB_KINDS: ReadonlySet<JobKind> = new Set(["deploy", "teardown", "rollback", "restart"]);
 export const DEPLOY_CHANGE_OP = "release.deploy";
-/**
- * Ask ops that ship or remove an app; every other Ask op is an execution unless it is a kernel op of the map. Known
- * limit: a new deploy op of a plugin lands in executions until it joins this list.
- */
-const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set<BuiltinName | "compose.deploy">([
+/** Requests that ship or remove an app. Every other one is an execution. No version sends `compose.deploy` any more. */
+const SHIPS_APP: ReadonlySet<string> = new Set<BuiltinName | "compose.deploy">([
   DEPLOY_CHANGE_OP,
   "deploy.start",
+  "deploy.ensure_card",
+  "deploy.redeploy",
+  "deploy.preview_ensure",
+  "deploy.preview_remove",
   "compose.deploy",
   "compose.rollback",
   "compose.restart",
   "compose.remove",
   "cf-app.deploy",
+  "cf-app.assets_upload",
   "cf-app.teardown",
+  "service.apply",
+  "service.publish",
+  "service.remove",
+  "site.remove",
+  "site.rollback",
   "github.rerun_on_allow",
-]);
-/**
- * Change ops that change who reaches what. Every other change (cards, Rooms, Undo) is a change of the map, so
- * a new kernel op lands in `map` until it joins this list.
- */
-const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set<string>([
-  "wire.set",
-  "wire.share",
-  "wire.delete",
-  "member.set",
-  "member.delete",
-  "member.repo",
-  "member.attest",
-  "oauth.connect",
-  "oauth.disconnect",
-  "oauth.set",
-  "machine.join",
-  "machine.connect_again",
-  "machine.cut_off",
-  "machine.reset-key",
-  "pause.set",
-  "ask.answer",
-  "ask.revoke",
-  "proxy.issue_token",
-  "proxy.revoke_token",
-  "site.block_visitor",
-  "site.unblock_visitor",
-  "sharing.update",
-  "identity.trust",
-  "login.sign_out",
-  "login.sign_out_all",
-  "login.untrust_device",
-  "request.disown",
-  "request.cancel",
 ]);
 
 export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
@@ -86,74 +59,101 @@ const RUNNING_JOB_STATES: ReadonlySet<JobState> = new Set(ACTIVE_JOB_STATES);
 const askFailed = (item: HistoryAskItem) => FAILED_ASK_STATES.has(item.state) && !item.canceled;
 
 /**
- * The words that start the text a reader sees for each change op (`parseChangeSummary` of the UI), so the Worker's
- * search finds what the panel shows. A UI test checks that each text starts with one of them.
+ * Each change that kitshn writes into History, with its group there. `ChangeSummary` takes no other name, so a new change
+ * does not compile until it stands here and has a text (`changeSegments`).
  */
-export const CHANGE_WORDS: Readonly<Record<string, string>> = {
-  "card.move": "Moved",
-  "routes.configure": "Configured gateway routes",
-  "card.set_place": "Set place",
-  "card.create": "Created",
-  "card.delete": "Deleted",
-  "card.set_data": "Updated",
-  "card.set_capability": "Updated capability",
-  "card.remove_capability": "Removed capability",
-  "card.look": "Opened a look inside",
-  "card.look_end": "Ended a look inside",
-  "card.set_tags": "Updated tags",
-  "site.configure": "Configured site",
-  "site.go_back": "Asked to take the data back",
-  "site.undo_go_back": "Asked to undo going back",
-  "site.went_back": "Took the data back",
-  "site.undid_go_back": "Undid going back",
-  "site.go_back_failed": "Could not change the time",
-  "site.block_visitor": "Blocked a visitor",
-  "site.unblock_visitor": "Unblocked a visitor",
-  "proxy.configure": "Configured proxy",
-  "proxy.issue_token": "Issued proxy token",
-  "proxy.revoke_token": "Revoked proxy token",
-  "actions.configure": "Configured actions",
-  "device.revoke": "Revoked device",
-  "machine.join": "Joined machine",
-  "machine.connect_again": "Connected again",
-  "machine.cut_off": "Cut off",
-  "member.attest": "Identified caller",
-  "oauth.connect": "Connected app",
-  "oauth.disconnect": "Disconnected",
-  "oauth.set": "Turned",
-  "place.set_ingress": "Set ingress",
-  "place.set_mesh": "Set loopback mesh",
-  "place.set_local_network": "Set local network",
-  "place.set_build_cache": "Set build cache",
-  "room.create": "Created Room",
-  "organize.createRoomAndMove": "Created Room Folder",
-  "room.rename": "Renamed",
-  "room.delete": "Deleted Room",
-  "room.move": "Moved",
-  "room.turn_into_room": "Turned into a top-level Room",
-  "wire.set": "Granted Updated access",
-  "wire.share": "Shared with",
-  "wire.delete": "Removed access grant Revoked",
-  "member.set": "Updated Member",
-  "member.delete": "Deleted Member",
-  "deploy.ask_again": "Let ask again",
-  "diagnostics.set_history": "Changed how long History stays",
-  "pause.set": "Paused Resumed Put kitshn in lockdown Restarted public pages Changed pause state",
-  "subscriptions.create": "Subscribed to",
-  "subscriptions.update": "Changed the subscription",
-  "subscriptions.delete": "Deleted the subscription",
-  "subscriptions.end": "Ended a subscription",
-  "sharing.update": "Updated sharing",
-  "identity.trust": "Updated verification settings",
-  "login.sign_out": "Signed out another login of their own",
-  "login.sign_out_all": "Signed everybody out everywhere",
-  "login.untrust_device": "Stopped trusting a device of their own",
-  "request.disown": "Said that a request under their name was not theirs",
-  "request.cancel": "Took back a request",
-  "ask.answer": "Approved a request",
-  "ask.revoke": "Withdrew approval grants",
-  "change.undo": "Undid a change",
-};
+const CHANGES = {
+  "card.move": "map",
+  "routes.configure": "map",
+  "card.set_place": "map",
+  "card.create": "map",
+  "card.delete": "map",
+  "card.set_data": "map",
+  "card.set_capability": "map",
+  "card.remove_capability": "map",
+  "card.look": "map",
+  "card.look_end": "map",
+  "card.set_tags": "map",
+  "site.configure": "map",
+  "site.go_back": "map",
+  "site.undo_go_back": "map",
+  "site.went_back": "map",
+  "site.undid_go_back": "map",
+  "site.go_back_failed": "map",
+  "site.block_visitor": "access",
+  "site.unblock_visitor": "access",
+  "proxy.configure": "map",
+  "proxy.issue_token": "access",
+  "proxy.revoke_token": "access",
+  "actions.configure": "map",
+  "device.revoke": "access",
+  "device.join": "access",
+  "machine.join": "access",
+  "machine.connect_again": "access",
+  "machine.cut_off": "access",
+  "member.attest": "access",
+  "oauth.connect": "access",
+  "oauth.disconnect": "access",
+  "oauth.set": "access",
+  "place.set_ingress": "map",
+  "place.set_mesh": "map",
+  "place.set_local_network": "map",
+  "place.set_build_cache": "map",
+  "room.create": "map",
+  "organize.createRoomAndMove": "map",
+  "room.rename": "map",
+  "room.delete": "map",
+  "room.move": "map",
+  "room.turn_into_room": "map",
+  "wire.set": "access",
+  "wire.share": "access",
+  "wire.delete": "access",
+  "member.set": "access",
+  "member.delete": "access",
+  "deploy.ask_again": "map",
+  "diagnostics.set_history": "map",
+  "pause.set": "access",
+  "subscriptions.create": "map",
+  "subscriptions.update": "map",
+  "subscriptions.delete": "map",
+  "subscriptions.end": "map",
+  "sharing.update": "access",
+  "identity.trust": "access",
+  "login.sign_out": "access",
+  "login.sign_out_all": "access",
+  "login.untrust_device": "access",
+  "request.disown": "access",
+  "request.cancel": "access",
+  "ask.answer": "access",
+  "ask.revoke": "access",
+  "change.undo": "map",
+  "release.deploy": "deploys",
+  "client.grant": "access",
+  "client.revoke": "access",
+  "domains.add": "access",
+  "domains.remove": "access",
+  "address.take_over": "map",
+  "member.repo": "access",
+  "member.repo_id": "access",
+  "github.link_repo": "map",
+  "github.delete_run_logs": "map",
+  "deploy.ensure_card": "map",
+  "deploy.preview_ensure": "map",
+  "deploy.start": "map",
+  "subscriptions.replace": "map",
+  "diagnostics.set_plan": "map",
+  // No version writes it any more.
+  "machine.reset-key": "access",
+} as const satisfies Record<string, "access" | "deploys" | "map">;
+export type ChangeName = keyof typeof CHANGES;
+export const isChange = (name: string): name is ChangeName => Object.hasOwn(CHANGES, name);
+export const changeNames = Object.keys(CHANGES).filter(isChange);
+/** What History keeps of a change: its name, and then what it was about. */
+export type ChangeSummary =
+  | ChangeName
+  | `${ChangeName} ${string}`
+  /** A sentence of kitshn about itself, which people read as it is. */
+  | { readonly says: string };
 
 /** The op of a change: the first word of its summary, such as `card.move`. */
 export const changeOp = (summary: string) => summary.split(" ", 1)[0] ?? summary;
@@ -166,20 +166,12 @@ export function matchesWords(haystack: string, query: string): boolean {
   return words.every((word) => lower.includes(word));
 }
 
-const isDeployAsk = (op: string) => op.startsWith("deploy.") || DEPLOY_ASK_OPS.has(op);
-
 /** The categories (other than `all`) that one entry belongs to. */
 export function categoriesOf(item: HistoryItem): ReadonlySet<HistoryCategory> {
   const out = new Set<HistoryCategory>();
   switch (item.kind) {
     case "change":
-      out.add(
-        item.op === DEPLOY_CHANGE_OP
-          ? "deploys"
-          : ACCESS_CHANGE_OPS.has(item.op) || item.op === "ask.revoke"
-            ? "access"
-            : "map",
-      );
+      out.add(isChange(item.op) ? CHANGES[item.op] : "map");
       break;
     case "job":
       out.add(DEPLOY_JOB_KINDS.has(item.job.kind) ? "deploys" : "executions");
@@ -187,7 +179,7 @@ export function categoriesOf(item: HistoryItem): ReadonlySet<HistoryCategory> {
       break;
     case "ask":
       out.add("access");
-      out.add(isDeployAsk(item.op) ? "deploys" : "executions");
+      out.add(SHIPS_APP.has(item.op) ? "deploys" : "executions");
       if (askFailed(item)) out.add("failures");
       break;
   }

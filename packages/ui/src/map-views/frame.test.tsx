@@ -52,8 +52,6 @@ async function frame(moves: () => Promise<unknown> = async () => ({ ok: true, da
       selection={new Set()}
       onSelect={() => {}}
       onOpenCard={() => {}}
-      removedApps={new Set()}
-      onAppRemoved={() => {}}
       apps={{} as never}
       onDrop={() => {}}
       layout={snapshot.layout}

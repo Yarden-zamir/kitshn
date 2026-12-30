@@ -23,7 +23,7 @@ import type { DevicesSource } from "./devices.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { canJoin } from "./model.ts";
-import { holds, signInCandidates } from "./who-model.ts";
+import { holderChange, holds, signInCandidates } from "./who-model.ts";
 
 /** The kinds a Member can take here. Built-in and connection identities are managed separately. */
 type EditableVerifier = Exclude<(typeof STANDARD_VERIFIERS)[number], "everyone">;
@@ -87,6 +87,8 @@ export function MemberEditor({
   const [name, setName] = useState(member.name);
   const [externalId, setExternalId] = useState(member.kind === "leaf" ? member.externalId : "");
   const [serviceTokenId, setServiceTokenId] = useState("");
+  /** As it was when this opened, so a change of somebody else meanwhile stays. */
+  const [before] = useState(member);
   const [picked, setPicked] = useState<ReadonlySet<MemberId>>(new Set(childrenOf(member)));
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -130,8 +132,12 @@ export function MemberEditor({
 
   const input = (): OpInput<"member.set"> => {
     const common = { memberId: member.id, name: name.trim() };
-    if (kind === "set") return { ...common, kind: "set", memberIds: [...picked] };
-    if (kind === "identity") return { ...common, kind: "identity", leafIds: [...picked] };
+    if (before.kind !== "leaf")
+      return {
+        ...holderChange(before, [...picked]),
+        ...(common.name === before.name ? {} : { name: common.name }),
+      };
+    if (kind === "set" || kind === "identity") return { ...common, kind };
     const tokenId = serviceTokenId.trim();
     return {
       ...common,
