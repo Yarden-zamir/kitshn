@@ -1702,7 +1702,7 @@ export function openRequests(
   const isFor = (who: MemberId) => graph.members.has(who) && leavesOf(graph, who).has(viewer);
   const read = (id: string, caller: string) => {
     // A change of shares on the map has no call, and names its target itself.
-    const review = operationReference(sql, id)?.review;
+    const { review, intent = null } = operationReference(sql, id) ?? {};
     if (review && caller !== viewer && !review.readers.some(isFor)) return;
     const view = show(id);
     if (view?.state !== "pending") return;
@@ -1719,7 +1719,7 @@ export function openRequests(
       effects: view.effects,
       cardId: targetKind === "card" ? targetId : null,
       roomId: targetKind === "room" ? targetId : null,
-      intent: operationReference(sql, id)?.intent ?? null,
+      intent,
       createdAt: view.expiresAt - ASK_TTL_MS,
       expiresAt: view.expiresAt,
     };
