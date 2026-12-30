@@ -27,7 +27,7 @@ import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { filesPage, isPublished, markdownPage, RELEASE_CHANGED } from "@kitshn/core/publish";
 import { contentType } from "@kitshn/core/media";
-import { type PluginOpName, type PluginOpResult } from "../../lib/op.ts";
+import { ASKED, type PluginOpName, type PluginOpResult } from "../../lib/op.ts";
 import { callPluginOp, pluginData, PluginOpRefused, refusedAs } from "../../lib/plugin-op.ts";
 import { grantOf } from "../../lib/stream.ts";
 import { openSession, sessionKey } from "../../lib/session.ts";
@@ -40,9 +40,7 @@ export const MAX_SITE_FILES = SITE_DROP_LIMIT;
 
 /** The text for people of a refusal or an Ask of a kernel op. */
 const refusalOf = (result: { readonly askId: string } | { readonly error: { readonly message: string } }) =>
-  "askId" in result
-    ? "This waits for an approval. Once somebody approved it, drop the same again here."
-    : result.error.message;
+  "askId" in result ? `${ASKED} Once somebody approved it, drop the same again here.` : result.error.message;
 
 /** A drop that failed after it made cards or a Folder, and could not take them back. */
 export class DropFailed extends Error {

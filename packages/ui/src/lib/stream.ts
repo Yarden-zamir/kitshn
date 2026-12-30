@@ -1,6 +1,7 @@
 // The streams that the Session viewer shows: live logs and the output of Jobs. A source reads lines from one place
 // (a Session, the spool of a Job, a Cloudflare tail) and ends once, with the reason. `sessionStream` gets a Pass from
 // an op, opens its Session, and gets a new Pass when the connection drops.
+import { ASKED } from "./op.ts";
 import { isRecord } from "@kitshn/core/client";
 import type { SessionGrant } from "@kitshn/core/client";
 import type { PluginOpResult } from "./op.ts";
@@ -69,7 +70,7 @@ export function refusalEnd(
   if ("askId" in result)
     return {
       kind: "asked",
-      text: `${what} wait for an approval. Start again once someone approves the request.`,
+      text: `${ASKED} Once somebody approved it, start ${what.toLowerCase()} again.`,
       askId: result.askId,
     };
   if (result.error.code === "passkey")
