@@ -2312,6 +2312,7 @@ async function run(
       ? { oneUse: true }
       : {}),
     ...(requestedWire ? { requestedWire } : {}),
+    givesTooMuch: () => capShares({ ...caller, passkey: true }),
     ...(share
       ? {
           share,
@@ -2340,6 +2341,13 @@ async function run(
         }
       : {}),
   };
+  /** The shares that it makes give no more than `giver` holds. */
+  const capShares = (giver: Caller) => {
+    if (requestedWire) capWire(graph, giver, requestedWire, now);
+    if (call.op === "organize.createRoomAndMove")
+      for (const wire of organizeGrants(call.input)) capWire(graph, giver, wire, now, call.op);
+    if (share) capWire(graph, giver, shareGrant(share), now, "wire.share");
+  };
   /** What no approval can grant. Before the write, and before several people are asked. */
   const check = (approved: boolean) => {
     if (call.op === "card.look") checkLook(graph, caller, call.input, now, plugins);
@@ -2350,13 +2358,8 @@ async function run(
       checkApprover(graph, call.input.asks);
     }
     // An outright run, including a caller with only wire.set, has no approver to confer access.
-    if (requestedWire && !approved) capWire(graph, caller, requestedWire, now);
-    if (call.op === "organize.createRoomAndMove" && !approved)
-      for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
-    if (share) {
-      checkShare(graph, share, now);
-      if (!approved) capWire(graph, caller, shareGrant(share), now, "wire.share");
-    }
+    if (share) checkShare(graph, share, now);
+    if (!approved) capShares(caller);
     // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
     if (call.op === "card.delete") {
       zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
@@ -3438,6 +3441,8 @@ function decideCall(
     brings?: AskSpec["brings"];
     gained?: Proposal["gained"] | null;
     wire?: string;
+    /** Throws where the shares of this call give more than its caller holds, once they give their passkey. */
+    givesTooMuch?: () => void;
     requestedWire?: OpInput<"wire.set">;
     share?: Share;
     wireChange?: OpInput<"wire.set">;
@@ -3564,6 +3569,14 @@ function decideCall(
   const asker = { caller: caller.memberId, passkey: caller.passkey, ...(page && { page }) };
   const gives = requestedGrant(call);
   const bare = askableVerdict(graph, asker, call.requirements, call.askable ?? [], now, gives);
+  // Where only the passkey is missing, nobody gives it just to hear that they give too much.
+  if (call.givesTooMuch && bare.verdict !== "run" && !caller.passkey) {
+    const withPasskey = { ...asker, passkey: true };
+    if (
+      askableVerdict(graph, withPasskey, call.requirements, call.askable ?? [], now, gives).verdict === "run"
+    )
+      call.givesTooMuch();
+  }
   // Nobody is asked for what runs at once.
   const { makes } = call;
   const giver = { memberId: caller.memberId, passkey: caller.passkey, said: saidYesNow() };
