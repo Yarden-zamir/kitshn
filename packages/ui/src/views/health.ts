@@ -64,6 +64,7 @@ import { copiesFailing, machineBehind } from "../panels/copies.ts";
 import { leftToDo } from "../panels/returned.ts";
 import type { HealthDiagnostics, InstallationRead, WaitingRun } from "../panels/source.ts";
 import type { IconName } from "../primitives/Icons.tsx";
+import { actionsOf } from "../rooms/actions.ts";
 import { configDriftOf } from "../rooms/deployments.ts";
 import { NOT_HERE, howToReturn, placementWarning } from "../rooms/placement.ts";
 import { cardFace } from "../rooms/face.ts";
@@ -779,6 +780,15 @@ const JOB_NAME: Readonly<Record<string, string>> = {
   backup: "A backup",
 };
 
+/** The titles of the Actions of a card that are failing. */
+function failingTitles({ graph, cardAlerts }: HealthInput, cardId: string): string[] {
+  const card = graph.cards.get(cardId as CardId);
+  const names = alertsOf(cardAlerts, cardId)?.actions ?? [];
+  return card === undefined
+    ? []
+    : actionsOf(card).flatMap(({ name, title }) => (names.includes(name) ? [title] : []));
+}
+
 function actionIssues(input: HealthInput): Issue[] {
   const { graph } = input;
   /** The newest failure of each card and kind: one broken Action is one issue, however often it ran. */
@@ -788,9 +798,10 @@ function actionIssues(input: HealthInput): Issue[] {
     .flatMap((item): Issue[] => {
       if (item.kind !== "job" || item.cardId === null) return [];
       const { job } = item;
-      // The card says it already, with all of its Actions that fail by themselves.
+      // Another issue of the card names the Actions that are failing already.
       const byItself = job.kind === "action" && (job.execution?.origin ?? "request") !== "request";
-      if (byItself && (alertsOf(input.cardAlerts, item.cardId)?.failing ?? 0) > 0) return [];
+      if (byItself && failingTitles(input, item.cardId).some((name) => job.summary?.includes(`: ${name}`)))
+        return [];
       const what = JOB_NAME[job.kind];
       const key = `${item.cardId} ${job.kind}`;
       if (what === undefined || seen.has(key)) return [];

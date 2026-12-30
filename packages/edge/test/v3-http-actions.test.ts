@@ -4,6 +4,7 @@ import {
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
   type AskId,
+  type CardId,
   type MemberId,
   type SubscriptionSpec,
 } from "@kitshn/core";
@@ -22,6 +23,8 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import type { RecipeAction } from "../../kitshn/src/v3/recipe.ts";
+import { tellOnce } from "../src/v3/kernel/schedules.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { VAPID_META_KEY, failureTells, writeDevices } from "../src/v3/kernel/parity.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
@@ -954,6 +957,30 @@ describe("who hears that an Action fails by itself", () => {
     expect(rows).toBeLessThanOrEqual(4);
   });
 
+  it("tells whoever started an http run by hand that it got lost, as before", async () => {
+    const object = await people({ ...verify, notify: "on-fail" });
+    await runInDurableObject(stub(object), (instance, { storage: { sql } }) => {
+      const job = {
+        id: "j-hand",
+        placeId: PLACE_EDGE_ID,
+        cardId: "vault",
+        kind: "action",
+        caller: "bob",
+      } as const;
+      const progress = { action: "verify", notify: "on-fail" };
+      putJob(sql, { ...job, state: "lost", progress, summary: "Test token", createdAt: 1, endedAt: 2 });
+      const event = {
+        type: "job.updated",
+        jobId: job.id,
+        state: "lost",
+        cardId: "vault",
+        kind: "action",
+      } as const;
+      instance.publish([{ event: { ...event, progress: null }, to: "all" }]);
+    });
+    expect(await heard(object)).toEqual(["bob: Test token on Vault lost"]);
+  });
+
   describe("a command", () => {
     /** The end of one run of the command, as its machine reports it. */
     const ends = async (object: string, origin: string, state: Job["state"]) => {
@@ -1015,6 +1042,108 @@ describe("who hears that an Action fails by itself", () => {
       await inDb(object, (sql) => sql.exec("DELETE FROM meta WHERE key = 'notify_quiet'"));
       // A run that its machine lost is a failure too.
       expect(await ends(object, "webhook", "lost")).toEqual([`ana: ${FAILS}`, `bob: ${FAILS}`]);
+    });
+
+    it.each([
+      ["whose mute ended", "ana"],
+      ["who got a phone later", "ana"],
+      ["who took the Action over", "bob"],
+    ])("still tells somebody once %s, while it goes on failing", async (what, who) => {
+      const object = await command();
+      const phones = (devices: ReturnType<typeof phone>[]) =>
+        inDb(object, (sql) => writeDevices(sql, "ana", devices));
+      if (what === "whose mute ended") await mute(object, "ana", "action_failing", "vault", "forever");
+      if (what === "who got a phone later") await phones([]);
+      expect(await ends(object, "schedule", "failed")).toContain(`bob: ${FAILS}`);
+      await remind(object, 7);
+      if (what === "whose mute ended") await mute(object, "ana", "action_failing", "vault", null);
+      if (what === "who got a phone later") await phones([phone("ana")]);
+      if (what === "who took the Action over")
+        await inDb(object, (sql) => {
+          const vault = getCard(sql, "vault")!;
+          const actions = structuredClone(vault.capabilities["actions"]) as unknown as {
+            config: { verify: { grantedBy: string; run: string[] } };
+          };
+          Object.assign(actions.config.verify, { grantedBy: "bob", run: ["y"] });
+          putCard(sql, { ...vault, capabilities: { ...vault.capabilities, actions: actions as never } });
+          putMeta(sql, "graph_revision", crypto.randomUUID());
+        });
+      expect(await tells(object, who as Who)).toEqual({ anybody: true, you: "hears" });
+      await inDb(object, (sql) => sql.exec("DELETE FROM meta WHERE key = 'notify_quiet'"));
+      expect(await ends(object, "schedule", "failed")).toContain(`${who}: ${FAILS}`);
+      // And only once.
+      expect(await ends(object, "schedule", "failed")).toEqual([]);
+    });
+
+    it("tells of the next failure by itself after one by hand, and then no more", async () => {
+      const object = await command();
+      expect(await ends(object, "request", "failed")).toHaveLength(3);
+      expect(await ends(object, "schedule", "failed")).toEqual([`ana: ${FAILS}`, `bob: ${FAILS}`]);
+      expect(await ends(object, "schedule", "failed")).toEqual([]);
+    });
+
+    it("tells everybody again after another definition, and not after a new stamp", async () => {
+      const object = await command();
+      await ends(object, "schedule", "failed");
+      const change = async (more: Record<string, unknown>) => {
+        await inDb(object, (sql) => {
+          const vault = getCard(sql, "vault")!;
+          const actions = structuredClone(vault.capabilities["actions"]) as unknown as {
+            config: { verify: Record<string, unknown> };
+          };
+          Object.assign(actions.config.verify, more);
+          putCard(sql, { ...vault, capabilities: { ...vault.capabilities, actions: actions as never } });
+          putMeta(sql, "graph_revision", crypto.randomUUID());
+          sql.exec("DELETE FROM meta WHERE key = 'notify_quiet'");
+        });
+        return ends(object, "schedule", "failed");
+      };
+      expect(await change({ grantedBy: "bob" })).toEqual([]);
+      expect(await change({ run: ["repaired"] })).toEqual([`ana: ${FAILS}`, `bob: ${FAILS}`]);
+      expect(await change({})).toEqual([]);
+    });
+
+    it("writes who heard once, and nothing at the next failures", async () => {
+      const object = await command();
+      const told = () =>
+        inDb(
+          object,
+          (sql) => sql.exec<{ told: string | null }>("SELECT told FROM action_schedules").one().told,
+        );
+      await ends(object, "schedule", "failed");
+      expect(JSON.parse((await told())!)).toMatchObject({ who: ["ana", "bob"] });
+      const again = await runInDurableObject(stub(object), (_, { storage: { sql } }) => {
+        const { config } = getCard(sql, "vault")!.capabilities["actions"] as unknown as {
+          config: { verify: RecipeAction };
+        };
+        const changes = () => sql.exec<{ n: number }>("SELECT total_changes() AS n").one().n;
+        const before = changes();
+        const who = ["ana", "bob"] as MemberId[];
+        return [tellOnce(sql, "vault" as CardId, "verify", config.verify, who), changes() - before];
+      });
+      expect(again).toEqual([[], 0]);
+      await ends(object, "schedule", "succeeded");
+      expect(await told()).toBeNull();
+    });
+
+    it("counts a run that its machine never confirmed as lost after a day", async () => {
+      const object = await command();
+      await runInDurableObject(stub(object), async (instance, { storage: { sql } }) => {
+        const job = {
+          id: "j-silent",
+          placeId: null,
+          cardId: "vault",
+          kind: "action",
+          caller: "agent",
+        } as const;
+        const progress = { action: "verify", origin: "schedule", unconfirmed: true };
+        const createdAt = Date.now() - 25 * HOUR;
+        putJob(sql, { ...job, state: "queued", progress, summary: "scheduled: Test token", createdAt });
+        sql.exec("DELETE FROM meta WHERE key = 'history_retention_due'");
+        await instance.alarm();
+      });
+      expect(await inDb(object, (sql) => getJob(sql, "j-silent")?.state)).toBe("lost");
+      expect(await heard(object)).toEqual([`ana: ${FAILS}`, `bob: ${FAILS}`]);
     });
 
     it("tells of a run by hand as before, also with notify never", async () => {

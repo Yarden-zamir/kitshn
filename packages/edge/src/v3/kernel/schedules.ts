@@ -37,7 +37,9 @@ import {
   type ActionTrigger,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
+import { Option, Schema } from "effect";
 import { getCard, getJob, type JobCause } from "../db/store.ts";
+import { digest } from "../identity/session.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
@@ -61,6 +63,7 @@ import {
   type HttpActionRuntime,
   type ReservedTargets,
 } from "./http-action.ts";
+import { OpFailure } from "./op.ts";
 import { OWN_SHARES, type Basis, type Holds } from "./passes.ts";
 import {
   approvalCovers,
@@ -743,7 +746,7 @@ export type HealthChange =
   | { readonly kind: "recovered" }
   | null;
 
-/** `rings`: people hear of it now, which is once until it passes again. A command may do so before it is `failing`. */
+/** `rings`: whoever did not hear of this failure yet hears of it now (`tellOnce`). A command may before it is `failing`. */
 export interface HealthStep {
   readonly change: HealthChange;
   readonly rings: boolean;
@@ -772,7 +775,7 @@ export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthStep {
   if (row === undefined || (row.last_checked_at !== null && row.last_checked_at > end.at)) return NO_STEP;
   if (end.passed) {
     sql.exec(
-      "UPDATE action_schedules SET last_status = 'ok', consecutive_failures = 0, last_error = NULL, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
+      "UPDATE action_schedules SET last_status = 'ok', consecutive_failures = 0, last_error = NULL, told = NULL, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
       end.at,
       ...where,
     );
@@ -791,11 +794,42 @@ export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthStep {
   );
   return {
     change: starts ? { kind: "failed", consecutiveFailures: failures, error } : null,
-    rings:
-      end.kind === "http" || end.authError
-        ? starts
-        : row.last_status !== "failing" && failures === 1 && !end.byHand,
+    rings: end.kind === "http" || end.authError ? starts || row.last_status === "failing" : !end.byHand,
   };
+}
+
+const Told = Schema.fromJsonString(Schema.Struct({ of: Schema.String, who: Schema.Array(Schema.String) }));
+/**
+ * Those of `who` who did not hear yet that this Action fails, and keeps that they did now. A pass or a retest forgets
+ * it, and so does another definition: whoever repaired the Action has to hear that it still fails. It writes only for
+ * somebody new, so an Action that fails each hour costs no row.
+ */
+export function tellOnce(
+  sql: SqlStorage,
+  cardId: CardId,
+  actionName: string,
+  action: RecipeAction,
+  who: readonly MemberId[],
+): readonly MemberId[] {
+  const where = [cardId, actionName] as const;
+  const [row] = sql
+    .exec<{ told: string | null }>(
+      "SELECT told FROM action_schedules WHERE card_id = ? AND action_name = ?",
+      ...where,
+    )
+    .toArray();
+  if (row === undefined) return [];
+  const of = digest(canonicalJson(withoutStamps(action)));
+  const told = row.told === null ? null : Option.getOrNull(Schema.decodeUnknownOption(Told)(row.told));
+  const known = told?.of === of ? told.who : [];
+  const fresh = who.filter((each) => !known.includes(each));
+  if (fresh.length > 0)
+    sql.exec(
+      "UPDATE action_schedules SET told = ? WHERE card_id = ? AND action_name = ?",
+      JSON.stringify({ of, who: [...known, ...fresh] }),
+      ...where,
+    );
+  return fresh;
 }
 
 /** Whether an Action has a row, so its runs keep a health. */
@@ -964,7 +998,7 @@ export async function runRetest(
     ...(commandId === undefined ? {} : { commandId }),
     onStart: () =>
       sql.exec(
-        "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL WHERE card_id = ? AND action_name = ?",
+        "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL, told = NULL WHERE card_id = ? AND action_name = ?",
         ...where,
       ),
   });
@@ -1177,6 +1211,7 @@ async function runOne(
     return runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);
   }
   options.onStart?.();
+  let made = false;
   try {
     const jobId = await startScheduledAction({
       sql: deps.sql,
@@ -1191,13 +1226,18 @@ async function runOne(
       runtime: deps.runtime,
       publish: deps.publish,
       startTimeoutMs: deps.startTimeoutMs ?? SCHEDULE_START_TIMEOUT_MS,
-      onJob,
+      onJob: (jobId) => {
+        made = true;
+        onJob(jobId);
+      },
       basis,
     });
     return { outcome: "started", jobId };
   } catch (error) {
+    // Its Job waits for a word of the machine, and counts as lost when none came for a day or two (`pruneHistory`).
     if (error instanceof UnconfirmedJobRequest) return { outcome: "unconfirmed" };
-    // The Job row (when there is one) ended as failed, which pushes like any failed Job.
+    // The end of its Job says that it failed. Without a Job, nothing else would.
+    if (!made) fails(error instanceof OpFailure ? error.message : "kitshn could not start it.", false);
     console.warn(`v3 ${origin} run of Action ${actionName} of ${cardId} did not start`, error);
     return { outcome: "failed" };
   }

@@ -152,7 +152,11 @@ describe.each([
 
   it("tells whoever controls the card that an Action fails, whoever set it up", async () => {
     expect(
-      await heard((instance) => {
+      await heard((instance, sql) => {
+        sql.exec(
+          "INSERT INTO action_schedules (card_id, action_name, trigger) VALUES (?, 'verify', 'webhook')",
+          VAULT,
+        );
         const action = { title: "Test token", kind: "http", grantedBy: "nobody" };
         instance["pushFailingAction"](vault() as never, "verify", action as never);
       }),

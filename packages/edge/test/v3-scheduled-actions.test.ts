@@ -593,6 +593,35 @@ describe("scheduled Actions", () => {
     box.socket?.close(1000);
   });
 
+  it("counts a run that could not become a Job as a failure", async () => {
+    const box = await machine("sched-no-job");
+    const actions = { restart: { ...backup, title: "Restart", service: "web" } };
+    // The app was a Compose app when the Action was set up.
+    await inDb((sql) => {
+      const owner = findLeaf(loadGraph(sql), "person", "owner@example.com")!;
+      const app = getCard(sql, box.app)!;
+      const stamped = {
+        config: { restart: { ...actions.restart, grantedBy: owner } },
+        grantedBy: null,
+        version: 1,
+      };
+      putCard(sql, { ...app, capabilities: { ...app.capabilities, actions: stamped as never } });
+      putMeta(sql, "graph_revision", crypto.randomUUID());
+    });
+    // The first look plans the Action.
+    await runSchedules(Date.now());
+    await runSchedules(Date.now() + 2 * HOUR);
+    expect(await scheduleRow(box.app)).toMatchObject({
+      lastOutcome: "failed",
+      lastJobId: null,
+      consecutiveFailures: 1,
+      lastError: expect.stringContaining("Only an Action of a compose app runs in a service"),
+    });
+    await runSchedules(Date.now() + 4 * HOUR);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastStatus: "failing" });
+    box.socket?.close(1000);
+  });
+
   it("starts wake Actions on each connection and login Actions on a new boot id, with replace stopping the last run", async () => {
     const box = await machine("sched-trigger");
     const actions = {
