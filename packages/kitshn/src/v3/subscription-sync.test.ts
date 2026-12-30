@@ -247,11 +247,14 @@ describe("syncSubscriptions", () => {
     });
 
     it("does not fail when nobody gives that share", async () => {
-      const no = { ok: false, error: { code: "refused", message: "Refused: the owner said no to this." } };
+      const no = {
+        ok: false,
+        error: { code: "refused", message: "Refused: somebody who may decide said no to this." },
+      };
       const done = await sync("github.pushed", no, { lacks: ["s-ci"] });
       expect(done.result).toBe("ok");
       expect(done.lines.err).toEqual([
-        "kitshn: some subscriptions cannot run now: Refused: the owner said no to this.",
+        "kitshn: some subscriptions cannot run now: Refused: somebody who may decide said no to this.",
       ]);
     });
   });

@@ -29,6 +29,8 @@ export interface DevicesSource {
   /** null `memberSetId`: the set that holds the inviter. */
   readonly invite: (name: string, memberSetId: MemberId | null) => Promise<DeviceInvite>;
   readonly revoke: (memberId: MemberId) => Promise<DeviceRevoke>;
+  /** `deploy.ask_again`: the no to this request ends, so the repository can ask again. */
+  readonly askAgain: (request: string) => Promise<void>;
 }
 
 const stringOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
@@ -78,4 +80,5 @@ export const httpDevices: DevicesSource = {
     ),
   revoke: async (memberId) =>
     decodeDeviceRevoke(pluginData(await callPluginOp("device.revoke", { memberId }))),
+  askAgain: async (request) => void pluginData(await callPluginOp("deploy.ask_again", { request })),
 };

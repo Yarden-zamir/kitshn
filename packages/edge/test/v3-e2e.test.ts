@@ -6182,6 +6182,33 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       // The same CA on the next connection.
       const again = await execDaemon([], "deploy");
       expect(again.accepted["sshCaPublicKey"]).toBe(caLine);
+      // A machine whose SSH server still trusts another key says so, and no request, Job or certificate starts.
+      const jobs = () =>
+        runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, { storage }) =>
+          Number(storage.sql.exec("SELECT count(*) AS n FROM jobs").one()["n"]),
+        );
+      const before = await jobs();
+      again.send({
+        type: "status",
+        version: "3.0.0",
+        os: "linux",
+        user: "deploy",
+        plugins: [],
+        sshProblem:
+          "the SSH CA of kitshn changed: run sudo /home/deploy/.local/bin/kitshn ssh install --data /home/deploy/.local/share/kitshn again",
+      });
+      await vi.waitFor(async () => {
+        const waits = await op("owner", "exec.ssh", {
+          cardId: "vps-1",
+          sshPublicKey: userKey,
+          key: thumbprint,
+        });
+        expect(waits.status).toBe(403);
+        expect(JSON.stringify(waits.body)).toContain(
+          "kitshn run vps-1 -- sudo -n /home/deploy/.local/bin/kitshn ssh install --data /home/deploy/.local/share/kitshn",
+        );
+      });
+      expect(await jobs()).toBe(before);
       again.socket.close();
     } finally {
       daemon.socket.close();

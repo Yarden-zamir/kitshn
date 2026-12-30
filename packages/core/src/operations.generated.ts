@@ -440,6 +440,10 @@ export type AdapterOperations = {
       } | null;
     };
   };
+  readonly "deploy.ask_again": {
+    readonly input: { readonly request: string };
+    readonly output: { readonly changeId: string };
+  };
   readonly "deploy.context": {
     readonly input: {};
     readonly output: {
@@ -1283,6 +1287,10 @@ export type AdapterOperations = {
           }>;
         };
   };
+  readonly "diagnostics.set_history": {
+    readonly input: { readonly days?: number; readonly jobDays?: number; readonly changes?: number };
+    readonly output: { readonly days: number; readonly jobDays: number; readonly changes: number };
+  };
   readonly "diagnostics.set_plan": {
     readonly input: { readonly plan: "free" | "paid" };
     readonly output: { readonly plan: "free" | "paid" };
@@ -1394,6 +1402,7 @@ export type AdapterOperations = {
           | "passkey-policy-unknown"
           | "paused"
           | "owner"
+          | "approvers"
           | "old-machines"
           | "offline-machines";
         readonly message: string;
@@ -1419,6 +1428,7 @@ export type AdapterOperations = {
           | "passkey-policy-unknown"
           | "paused"
           | "owner"
+          | "approvers"
           | "old-machines"
           | "offline-machines";
         readonly message: string;
@@ -4050,6 +4060,13 @@ export type AdapterOperations = {
         readonly memberIds: globalThis.ReadonlyArray<string>;
         readonly managedBy: { readonly plugin: string; readonly key: string } | null;
         readonly guest?: true;
+      }>;
+      readonly noes?: globalThis.ReadonlyArray<{
+        readonly request: string;
+        readonly memberId: string;
+        readonly by: string | null;
+        readonly at: number;
+        readonly text: string | null;
       }>;
       readonly asksToAnswer: globalThis.ReadonlyArray<{
         readonly effects?: globalThis.ReadonlyArray<string>;

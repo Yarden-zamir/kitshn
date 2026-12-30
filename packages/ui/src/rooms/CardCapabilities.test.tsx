@@ -1,5 +1,5 @@
 import { HIDDEN_PLACE_ID, PLACE_EDGE_ID, buildGraph, type CardId, type Graph } from "@kitshn/core/client";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DEMO_VIEWER } from "../ask/demo.ts";
@@ -113,7 +113,12 @@ describe("card capabilities", () => {
     await userEvent.clear(box);
     await userEvent.type(box, "main{Enter}tag v*");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(link).toHaveBeenCalledWith("riffle-gh", "a/b", ["refs/heads/main", "refs/tags/v*"], "9");
+    expect(link).toHaveBeenCalledWith(
+      "riffle-gh",
+      "a/b",
+      { trustedRefs: ["refs/heads/main", "refs/tags/v*"] },
+      "9",
+    );
     link.mockRestore();
     cleanup();
     // Whoever cannot change it still sees it.
@@ -122,6 +127,62 @@ describe("card capabilities", () => {
     const other = renderCard("riffle-gh", {}, old, { ...graph, rooms });
     expect(within(other.section).getByText("main")).toBeTruthy();
     expect(within(other.section).queryByRole("button", { name: /^Change branches/ })).toBeNull();
+  });
+
+  it("shows who may start previews and builds, also when nobody set it, and changes that alone", async () => {
+    const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValue(undefined);
+    const card = graph.cards.get("riffle-gh" as CardId)!;
+    const linked = (config: object) => ({
+      ...card,
+      capabilities: {
+        repo: { version: 1, config: { repo: "a/b", repoId: "9", ...config }, grantedBy: null },
+      },
+    });
+    const { section } = renderCard("riffle-gh", {}, linked({}));
+    expect(section.textContent).toContain("Who may start previews and buildsEverybody who can push");
+    const change = { name: "Change who may start previews and builds" };
+    await userEvent.click(within(section).getByRole("button", change));
+    expect(screen.queryByText(/such as Dependabot/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Only the owner" }));
+    expect(screen.getByText(/such as Dependabot/).textContent).toContain("GitHub runs itself do not change");
+    const also = screen.getByRole("textbox", { name: "And these people" });
+    await userEvent.type(also, "@bob{Enter}dependabot[[bot]");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("alert").textContent).toContain("dependabot[bot] is a bot");
+    expect(link).not.toHaveBeenCalled();
+    await userEvent.clear(also);
+    await userEvent.type(also, "@bob, ann{Enter}Bob");
+    await userEvent.type(screen.getByRole("textbox", { name: "Never these people" }), "eve");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    // The branches are not in the call, so they stay.
+    const settings = { previewTrust: "strict", trustedActors: ["Bob", "ann"], blockedActors: ["eve"] };
+    expect(link).toHaveBeenCalledExactlyOnceWith("riffle-gh", "a/b", settings, "9");
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+    cleanup();
+
+    // Nobody named and nobody blocked are empty lists, which take the names away.
+    const named = renderCard("riffle-gh", {}, linked(settings));
+    link.mockRejectedValueOnce(new Error("You need control of the top Room."));
+    await userEvent.click(within(named.section).getByRole("button", change));
+    await userEvent.click(screen.getByRole("button", { name: "Everybody who can push" }));
+    await userEvent.clear(screen.getByRole("textbox", { name: "Also these people" }));
+    await userEvent.clear(screen.getByRole("textbox", { name: "Never these people" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("You need control of the top Room.");
+    expect(link).toHaveBeenLastCalledWith(
+      "riffle-gh",
+      "a/b",
+      { previewTrust: "same-repo", trustedActors: [], blockedActors: [] },
+      "9",
+    );
+    link.mockRestore();
+    cleanup();
+
+    const rooms = new Map(graph.rooms);
+    rooms.delete("kitshn" as Parameters<typeof rooms.delete>[0]);
+    const other = renderCard("riffle-gh", {}, linked(settings), { ...graph, rooms });
+    expect(other.section.textContent).toContain("Only the owner, Bob and ann. Never eve");
+    expect(within(other.section).queryByRole("button", change)).toBeNull();
   });
 
   it("offers to link a card again whose link has no number, in place of a value that counts for nothing", async () => {
@@ -161,7 +222,9 @@ describe("card capabilities", () => {
         capabilities: { repo: { version: 1, config, grantedBy: null } },
       },
     );
-    expect(section.textContent).toContain("Previews without a question forthe owner, bob, but not eve");
+    expect(section.textContent).toContain(
+      "Who may start previews and buildsOnly the owner and bob. Never eve",
+    );
     expect(within(section).getByRole("status").textContent).toContain("Cards of this repository differ.");
     expect(section.textContent).toContain("Set on the Worker (DEPLOY_REPOSITORIES): live, environment prod");
   });

@@ -1,3 +1,4 @@
+import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows, copyOf, returnInto } from "./copy.ts";
 import { askBinding } from "@kitshn/core";
 import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
@@ -28,7 +29,6 @@ import {
   migrateV3,
 } from "../src/v3/db/schema.ts";
 import {
-  CHANGES_KEPT_COUNT,
   type Member,
   PENDING_ASKS_PER_CALLER,
   type Wire,
@@ -1317,6 +1317,27 @@ describe("pruning", () => {
       expect(pruneJobs(sql, NOW + 30 * DAY + 1)).toBe(1);
       expect(getJob(sql, "long")).toBeNull();
     }));
+  it("keeps each backup that its storage still has, however short an owner keeps Jobs", () =>
+    withDb((sql) => {
+      putCard(sql, fixture("db"));
+      const runs = [1, 6, 14, 28, 80, 200];
+      const kept = runs.slice(0, 5).map((days) => `r${days}`);
+      for (const days of runs)
+        putJob(sql, {
+          id: `r${days}`,
+          cardId: "db",
+          placeId: null,
+          kind: "backup",
+          caller: "ana",
+          state: "succeeded",
+          createdAt: NOW - days * DAY,
+          summary: null,
+          progress: { runId: `r${days}`, kept },
+        });
+      store.putMeta(sql, "history_kept", JSON.stringify({ days: 90, jobDays: 7, changes: 5000 }));
+      expect(pruneJobs(sql, NOW)).toBe(1);
+      expect(restorePoints(sql, "db" as CardId).map((point) => point.runId)).toEqual(kept);
+    }));
   it("bounds deletes and writes across interrupted alarms, restarts and a drained backlog", () =>
     withDb((sql, storage) => {
       const due = store.nextRetention(sql, NOW);
@@ -1402,14 +1423,46 @@ describe("pruning", () => {
       expect(evidence().has("compose")).toBe(false);
     }));
 
+  it("goes by the numbers that an owner set, for changes and for Jobs", () =>
+    withDb((sql) => {
+      const add = (at: number) =>
+        addChange(sql, { at, member: "ana", summary: "s", patch: [], undoes: null });
+      const finished = (id: string, at: number) =>
+        putJob(sql, {
+          id,
+          placeId: null,
+          cardId: null,
+          kind: "exec.run",
+          caller: "ana",
+          state: "failed",
+          progress: null,
+          summary: null,
+          createdAt: at,
+          endedAt: at,
+        });
+      for (const days of [400, 91, 31, 10, 6, 1]) {
+        add(NOW - days * DAY);
+        finished(`j${days}`, NOW - days * DAY);
+      }
+      const keep = (kept: object) => store.putMeta(sql, "history_kept", JSON.stringify(kept));
+      keep({ days: 365, jobDays: 365, changes: 5000 });
+      expect([pruneChanges(sql, NOW), pruneJobs(sql, NOW)]).toEqual([1, 1]);
+      keep({ days: 30, jobDays: 90, changes: 5000 });
+      expect([pruneChanges(sql, NOW), pruneJobs(sql, NOW)]).toEqual([2, 1]);
+      keep({ days: 30, jobDays: 7, changes: 1 });
+      expect([pruneChanges(sql, NOW), pruneJobs(sql, NOW)]).toEqual([1, 2]);
+      // Nobody can hide the last days, whatever the number says.
+      const left = sql.exec<{ at: number }>("SELECT at FROM changes ORDER BY at").toArray();
+      expect(left.map(({ at }) => (NOW - at) / DAY)).toEqual([6, 1]);
+    }));
   it("keeps changes of the last 90 days and the newest 5,000 (K-1503)", () =>
     withDb((sql) => {
       const add = (at: number) =>
         addChange(sql, { at, member: "ana", summary: "s", patch: [], undoes: null });
       add(NOW - 91 * DAY);
-      for (let index = 0; index < CHANGES_KEPT_COUNT + 2; index++) add(NOW);
+      for (let index = 0; index < HISTORY_KEPT.changes + 2; index++) add(NOW - 8 * DAY);
       expect(pruneChanges(sql, NOW)).toBe(3);
-      expect(sql.exec<{ n: number }>("SELECT count(*) AS n FROM changes").one().n).toBe(CHANGES_KEPT_COUNT);
+      expect(sql.exec<{ n: number }>("SELECT count(*) AS n FROM changes").one().n).toBe(HISTORY_KEPT.changes);
       const newest = add(NOW);
       expect(addChange(sql, { at: NOW, member: "ana", summary: "undo", patch: [], undoes: newest })).toBe(
         newest + 1,

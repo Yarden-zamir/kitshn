@@ -140,6 +140,19 @@ describe("kitshn ssh install", () => {
     );
     expect(sshInstallCommand("darwin", "/opt/homebrew/bin/kitshn")).toBe("sudo kitshn ssh install");
     expect(sshInstallCommand("win32", "C:\\k\\kitshn.exe")).toContain("administrator PowerShell");
+    // With its data folder it also works for root and for another administrator.
+    expect(
+      sshInstallCommand(
+        "darwin",
+        "/Users/ya/.local/bin/kitshn",
+        "/Users/ya/Library/Application Support/kitshn",
+      ),
+    ).toBe(
+      'sudo /Users/ya/.local/bin/kitshn ssh install --data "/Users/ya/Library/Application Support/kitshn"',
+    );
+    expect(sshInstallCommand("linux", "/usr/local/bin/kitshn", "/srv/kitshn")).toBe(
+      "sudo kitshn ssh install --data /srv/kitshn",
+    );
   });
 
   it("names the commands that install sshd, and on Windows start it once so it writes sshd_config", () => {
@@ -216,11 +229,11 @@ describe("kitshn ssh install", () => {
     expect(keepCaKey(data, CA)).toBe(false);
     expect(readFileSync(caFileOf(data), "utf8")).toBe(`${CA}\n`);
     expect(await sshProblem(data, "linux", up, installed, "/usr/local/bin/kitshn")).toContain(
-      "run sudo kitshn ssh install once",
+      `run sudo kitshn ssh install --data ${data} once`,
     );
     writeFileSync(installed, "ssh-ed25519 AAAAold\n");
     expect(await sshProblem(data, "linux", up, installed, "/usr/local/bin/kitshn")).toContain(
-      "changed: run sudo kitshn ssh install again",
+      `changed: run sudo kitshn ssh install --data ${data} again`,
     );
     writeFileSync(installed, `${CA}\n`);
     expect(await sshProblem(data, "linux", async () => false, installed, "/usr/local/bin/kitshn")).toBe(

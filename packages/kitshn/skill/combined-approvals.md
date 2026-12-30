@@ -12,11 +12,13 @@ You have nothing to do. A new kitshn starts with combined approvals. An older on
 
 This is what kitshn does:
 
-1. It checks that the machines run a current daemon, that the passkey login has the right settings, and that one person controls all of kitshn without an approval.
+1. It checks that the machines run a current daemon, that the passkey login has the right settings, that one person controls all of kitshn without an approval, and that a person can give every approval that a share asks for.
 2. It keeps a copy of itself, if it has a storage for [copies](infrastructure.md#keep-a-copy-of-kitshn).
 3. It starts. About two minutes later the machines use the new rules, and a line on the map says so to everybody who was here before.
 
 If something is missing, **Health** says what to do, and kitshn tries again the next day. It says nothing during a Pause, and moves on within an hour after it. When Cloudflare does not answer, it tries each hour and tells you after two days.
+
+**Only a person can approve then.** An agent that a share names as approver, alone or in a group, cannot answer requests any more. If a share asks only agents, nobody could answer its requests, so kitshn waits, and **Health** and Settings name the share. Name a person as its approver, or change the share.
 
 kitshn does not wait for a machine that is offline: its old rules end. If its daemon is old, it gets the update when it connects, and gives nobody access until then.
 
@@ -88,7 +90,7 @@ If something that the request shows changes in the meantime, nothing runs, and t
 
 **Take a request back** with **Take back** on its page or `kitshn asks cancel <link>`, until it runs. An owner who controls that Card or Room alone can do it too. Every approval given so far ends with it.
 
-**Find a request again** in **History** on the map: who asked, for what, how it ended and who approved it. kitshn keeps the page of a request for 90 days after its end, or longer while something still runs on its approvals.
+**Find a request again** in **History** on the map: who asked, for what, how it ended and who approved it. kitshn keeps the page of a request for as long as [History](infrastructure.md#keep-history-longer-or-shorter) after its end, which is 90 days if nobody chose another time. It stays longer while something still runs on its approvals, or while kitshn still needs it, such as for a share that it gave. A request that one person decided counts from the day on which somebody made it.
 
 **How many requests can be open.** Up to 256 in one kitshn, and up to 32 of one caller. Some places stay free for people and for a Pause. Each caller can also make 60 new requests in an hour, also counting those that they took back. What a page asks for you counts apart, with 5 open at once, and so do 10 requests for a Pause.
 
