@@ -29,6 +29,8 @@ export interface Wait {
 export interface AskingDialog {
   /** It shows by itself how a change goes on after its approval. */
   readonly goesOn: boolean;
+  /** Its change went out after the approval, and here come its next steps. Missing: that was all of it. */
+  readonly went?: (() => void) | undefined;
   /** How many of its changes have no answer yet. */
   readonly sends: (more: 1 | -1) => void;
   /** An answer took so long that the person could leave. */
@@ -208,7 +210,9 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
         mine.end(id, () =>
           retry().then(
             (result) => {
-              if (watch === register)
+              const { dialog } = operation;
+              if (result.ok && dialog?.went && dialogs.includes(dialog)) dialog.went();
+              else if (watch === register)
                 finish(
                   result.ok
                     ? "Change applied."
