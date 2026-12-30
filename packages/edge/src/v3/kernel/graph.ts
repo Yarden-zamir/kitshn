@@ -298,7 +298,7 @@ export function namedGraph(
 ): Graph {
   const review = reviewGraph(graph);
   const name = <K extends string, T extends { readonly name: string }>(
-    all: ReadonlyMap<K, T>,
+    all: Iterable<readonly [K, T]>,
     is: keyof typeof seen,
     old: ReadonlyMap<string, unknown>,
   ) =>

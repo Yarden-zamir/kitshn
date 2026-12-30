@@ -5169,7 +5169,7 @@ function graphWithShare(graph: Graph, share: OpInput<"wire.set"> | Share | undef
       : share.who.flatMap((each) => ("memberId" in each ? [each.memberId] : []));
   const { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } = share;
   const grant = { targetKind, targetId, level, ops, needsPasskey, asks, endsAt } as Omit<Wire, "id" | "who">;
-  if (!(targetKind === "card" ? graph.cards : graph.rooms).has(targetId as never)) return undefined;
+  if (!(targetKind === "card" ? graph.cards.has(targetId) : graph.rooms.has(targetId))) return undefined;
   const added = who
     .filter((id) => graph.members.has(id as MemberId))
     .map((id, at) => ({ ...grant, id: `new:${at}`, who: id }) as Wire);
