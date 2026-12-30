@@ -45,7 +45,7 @@ const PARTS = {
   r2: {
     name: "R2",
     where: "Cloudflare",
-    does: "Pages and files, Active Site uploads, encrypted backups of Compose apps, and the files of kitshn send --offline until their machine takes them. The source of a machine deploy never lands here: it goes to the daemon in a Session.",
+    does: "Pages and files, Active Site uploads and encrypted backups of Compose apps. The source of a machine deploy never lands here: it goes to the daemon in a Session.",
   },
   daemon: {
     name: "kitshn daemon",
