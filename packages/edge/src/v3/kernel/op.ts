@@ -237,6 +237,7 @@ import {
   UNSTATED,
   workloadDriver,
   afterOf,
+  leavesNothing,
   buildGraph,
   line,
   isPlaceCard,
@@ -1093,7 +1094,7 @@ async function runUnshown(
       if (caller.plugin || caller.siteButton || !plugins.registry.ops.get(name)?.op.passive)
         throw new OpFailure("refused", "This call does not support passive discovery.");
       const call = plugins.registry.prepare(name, rawInput);
-      checkUngated(loadGraph(storage.sql), caller, name, call.requirements, now);
+      checkUngated(loadGraph(storage.sql), caller, name, call.requirements, now, "only looks");
       const { memberId, preview, passkey } = caller;
       const output = await plugins.registry.run(call, {
         caller: {
@@ -3377,7 +3378,9 @@ function decideCall(
   const other = previewOnly(graph, caller, call);
   if (other) throw other;
   if (atPage(graph, caller, call.requirements, viewAsks, now)) {
-    confirmAtPage(storage, graph, caller, call, now, several);
+    // A question comes before a change. A call that only looks needs none, and its contract says so.
+    if (leavesNothing(call.after)) sayYes();
+    else confirmAtPage(storage, graph, caller, call, now, several);
     viewAsks = checkCaller(graph, caller, viewNeeds, now);
   }
   const page = saidYesNow() ? { ...SAID_YES, person: caller.memberId, passkey: caller.passkey } : undefined;
@@ -4322,7 +4325,9 @@ async function runPrepared(
   if (caller.view && (unchecked || started || covered)) {
     // The people who approved the start of this deploy through the same view said yes to all of it.
     const by = started?.approval && ofRequest(started.approval)?.view;
-    checkUngated(graph, caller, name, call.requirements, now, by === caller.view);
+    const looks = call.op.read !== undefined && leavesNothing(after);
+    const nobody = by === caller.view ? "approved" : looks ? "only looks" : undefined;
+    checkUngated(graph, caller, name, call.requirements, now, nobody);
   }
   const gated =
     unchecked || started || covered

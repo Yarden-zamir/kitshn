@@ -27,6 +27,7 @@ import {
   isView,
   isOwnView,
   isActive,
+  holdsQuestions,
   mayDo,
 } from "@kitshn/core/client";
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode, useSyncExternalStore } from "react";
@@ -685,7 +686,10 @@ function ViewQuestions(props: {
       <div className="who-sec-head">
         <span className="label">Questions</span>
       </div>
-      <p className="muted">kitshn can ask you before this view changes something, and shows what changes.</p>
+      <p className="muted">
+        kitshn can ask you before this view changes something or reads a secret, and shows what it is. It
+        never asks before the view only looks.
+      </p>
       {pausedNow && (
         <div className="who-question">
           <span>You paused this view in this tab.</span>
@@ -706,7 +710,9 @@ function ViewQuestions(props: {
         return (
           <div key={wire.id} className="who-question">
             <span>{may}</span>
-            {approver === null ? (
+            {approver === null && wire.asks === null && !holdsQuestions(wire) ? (
+              <span className="muted">Nothing to ask. It only looks.</span>
+            ) : approver === null ? (
               <div className="pick" role="group" aria-label={`Questions for ${may}`}>
                 <Button
                   size="sm"

@@ -607,7 +607,7 @@ async function runOnce(
   if (plan.requirements.length === 0) {
     const scoped = siteButtonRefusal(graph, caller, null, now);
     if (scoped !== null) throw scoped;
-    checkUngated(graph, caller, plan.op, plan.ofView ?? [], now);
+    checkUngated(graph, caller, plan.op, plan.ofView ?? [], now, plan.read ? "only looks" : undefined);
   }
   if (approved !== null) {
     approved.recheck?.(graph);
