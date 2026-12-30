@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { KernelReadError } from "../lib/kernel.ts";
 import { createSiteMetaStore, decodeSiteMeta, httpFetchMeta, type SiteMeta } from "./site-meta.ts";
 
 const meta = (patch: Partial<SiteMeta> = {}): SiteMeta => ({
@@ -48,7 +49,43 @@ describe("site meta store", () => {
     expect(fetchMeta).toHaveBeenLastCalledWith("trek", false, undefined);
   });
 
-  it("keeps a failed first read as failed, without a retry", async () => {
+  it("reads a failed address again when somebody comes back, once in a while, and never one that is not there", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    try {
+      const fails = new Map<string, Error>([
+        ["trek", new TypeError("Failed to fetch")],
+        ["gone", new KernelReadError("/meta", 404)],
+      ]);
+      const fetchMeta = vi.fn((cardId: string) => {
+        const error = fails.get(cardId);
+        return error ? Promise.reject(error) : Promise.resolve(meta({ cardId }));
+      });
+      const store = createSiteMetaStore(fetchMeta);
+      const status = (cardId: string) => store.get(cardId, cardId)?.status;
+      for (const cardId of ["trek", "gone", "good"]) store.load(cardId, cardId);
+      await vi.waitFor(() =>
+        expect(["trek", "gone", "good"].map(status)).toEqual(["failed", "failed", "ready"]),
+      );
+      store.retry!();
+      await vi.waitFor(() => expect(fetchMeta).toHaveBeenCalledTimes(4));
+      expect(fetchMeta).toHaveBeenLastCalledWith("trek", false, undefined);
+      await vi.waitFor(() => expect(status("trek")).toBe("failed"));
+      fails.clear();
+      // Somebody who changes tabs often asks no more.
+      store.retry!();
+      expect(fetchMeta).toHaveBeenCalledTimes(4);
+      vi.setSystemTime(1_031_000);
+      store.retry!();
+      await vi.waitFor(() => expect(status("trek")).toBe("ready"));
+      vi.setSystemTime(1_100_000);
+      store.retry!();
+      expect(fetchMeta).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a failed first read as failed, without a retry by itself", async () => {
     const store = createSiteMetaStore(() => Promise.reject(new Error("HTTP 404")));
     store.load("x", "x.example.com");
     await vi.waitFor(() =>
