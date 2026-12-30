@@ -323,9 +323,13 @@ export class Identity {
     if (opened) this.next.opened.add(opened);
     return this.next.result;
   };
+  /** Nothing about these changes any more, so no message of kitshn reads them again. */
+  private ended = new Map<string, RequestView>();
   /** The requests of the last read that were over, so the next one names them at once. */
   private closed = new Set<string>();
-  private async read(opened: ReadonlySet<string>): Promise<Queue> {
+  private async read(wanted: ReadonlySet<string>): Promise<Queue> {
+    const ended = [...wanted].flatMap((id) => this.ended.get(id) ?? []);
+    const opened = new Set([...wanted].filter((id) => !this.ended.has(id)));
     // A read names one that may be over. Only several of them need more than one read.
     const named = [...opened].find((id) => this.closed.has(id)) ?? [...opened][0];
     let queue = await this.inbox(named);
@@ -337,7 +341,11 @@ export class Identity {
     }
     const waits = new Set(queue.requests.flatMap(({ id, state }) => (state === "pending" ? [id] : [])));
     this.closed = new Set([...opened].filter((id) => !waits.has(id)));
-    return queue;
+    // One that went ahead can still run, so it is read again.
+    for (const item of queue.requests)
+      if (opened.has(item.id) && ["denied", "cancelled", "expired"].includes(item.state))
+        this.ended.set(item.id, item);
+    return ended.length > 0 ? { ...queue, requests: [...queue.requests, ...ended] } : queue;
   }
   private async inbox(opened: string | undefined) {
     const data = await this.send("inbox", opened ? { opened } : {}, this.lifetime.signal);

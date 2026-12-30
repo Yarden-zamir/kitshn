@@ -55,6 +55,14 @@ export function WebInbox({ connection, ...view }: View & { connection: IdentityS
 
 /** How this browser proved a passkey the last time. */
 const WAY_KEY = "kitshn:passkey-way";
+function lastWay() {
+  try {
+    return localStorage.getItem(WAY_KEY);
+  } catch {
+    // A browser that keeps nothing asks each time.
+    return null;
+  }
+}
 
 interface Choice {
   purpose: string;
@@ -181,7 +189,7 @@ function Connected({
     const proving = new Map<string, () => void>();
     const cancelChanged = () => proving.forEach((check) => check());
     /** The last answer here needed a passkey, so the next one likely does too. */
-    let proves = localStorage.getItem(WAY_KEY) !== null;
+    let proves = lastWay() !== null;
     const requirements = async (response: RequestResponse) => {
       const { requirements } = await client.send("requirements", { response }, signal);
       check(Array.isArray(requirements));
@@ -228,7 +236,7 @@ function Connected({
           : [];
       const ways = [...(access ? ["access"] : []), ...keys.map((d) => "key:" + d.id)];
       // A key of this browser needs no window. Only what worked here before says that the key is in this one.
-      const known = ways.find((way) => way === localStorage.getItem(WAY_KEY));
+      const known = ways.find((way) => way === lastWay());
       // The press chose already. Only a browser that blocks the window, or a way that is not here, wants another one.
       const direct =
         response.action !== "attest" && (ways.length === 1 || (ways.length > 1 && !failed))
