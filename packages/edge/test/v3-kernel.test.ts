@@ -7726,6 +7726,20 @@ describe("deploy previews and OIDC isolation", () => {
       config: { keys: { PROD_URL: { allowInPreviews: false } } },
     });
     expect(meta.body.ok).toBe(true);
+    // Somebody who sees only one other key writes, with all that they see and with an open switch for the card.
+    await inDb(object, (sql) => {
+      const ops = ["card.set_capability", "secrets.read.PUBLIC", "values.read.PUBLIC"];
+      putWire(sql, wire("w-bob-one", { targetKind: "card", targetId: "vault", who: "bob", ops }));
+    });
+    for (const config of [
+      { allowInPreviews: true, keys: { PUBLIC: { description: "x" } } },
+      { keys: {} },
+      {},
+    ]) {
+      const input = { cardId: "vault", capability: "values_meta", config };
+      const wrote = await op(object, "bob", "card.set_capability", input);
+      expect(wrote.body.ok, JSON.stringify(wrote.body)).toBe(true);
+    }
     const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
     const listed = (await op(object, pr42, "secrets.list", { cardId: "vault" })).body.data as {
       keys: { key: string; value?: string; previewValue?: string }[];

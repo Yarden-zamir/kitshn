@@ -261,7 +261,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
+Read the card with `kitshn show <card>`, and its capabilities with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. `kitshn limits <site>` changes [how much visitors can write](visitor-limits.md) and keeps the other settings of the Site. A write of `values_meta` keeps what it leaves out, and `null` [takes something out](cards.md#key-details-expiry-and-tests). Other configuration writes replace the whole config, so send the other fields along.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'
@@ -291,7 +291,7 @@ Only people who may list the keys, or read that key, see its details. If you rea
 kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
 ```
 
-Keep the other fields as in [Edit capabilities from the CLI](cards.md#edit-capabilities-from-the-cli).
+A write keeps every key and every field that it leaves out. To take one out, send `null` for it: `{"keys":{"CF_API_TOKEN":{"rotateUrl":null}}}` for one field, or `{"keys":{"CF_API_TOKEN":null}}` for all settings of the key. The key itself and its value stay. The same holds for `allowInPreviews` and `offlineCacheTtl` of the card. If settings went by mistake, open the change in History: it shows what was there before, and **Undo** brings it back while no later change touched them.
 
 ### Keys of an app card in its deploy
 

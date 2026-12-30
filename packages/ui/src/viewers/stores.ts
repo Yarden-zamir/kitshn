@@ -238,8 +238,6 @@ export { bindingsOf } from "../rooms/env-inputs.ts";
 export interface StoreData {
   readonly allowInPreviews: boolean;
   readonly keys: Readonly<Record<string, KeyMeta>>;
-  /** The whole config, so a write keeps the fields that the panel does not edit (`offlineCacheTtl`). */
-  readonly config: JsonObject;
 }
 
 /** Reads the `values_meta` of a card. A missing `allowInPreviews` means true, as the plugin reads it. */
@@ -248,13 +246,20 @@ export function storeData(card: Card): StoreData {
   return {
     allowInPreviews: typeof body.allowInPreviews === "boolean" ? body.allowInPreviews : true,
     keys: keyMetas(body),
-    config: body,
   };
 }
 
-/** The `values_meta` config with the metadata of one key replaced; `{}` keeps the key with no metadata. */
-export const withKeyMeta = (data: StoreData, key: string, meta: KeyMeta): JsonObject =>
-  ({ ...data.config, keys: { ...data.keys, [key]: meta } }) as unknown as JsonObject;
+/**
+ * What a write of the settings of one key sends: only the fields that differ from `before`, with `null` for one that goes.
+ * The page can miss settings of this key and of others, and kitshn keeps all that the write leaves out.
+ */
+export function keyMetaChange(key: string, before: KeyMeta | undefined, next: KeyMeta): JsonObject {
+  const fields = [...new Set([...Object.keys(before ?? {}), ...Object.keys(next)])] as (keyof KeyMeta)[];
+  const change = fields.flatMap((field) =>
+    next[field] === before?.[field] ? [] : [[field, next[field] ?? null] as const],
+  );
+  return { keys: { [key]: Object.fromEntries(change) } };
+}
 
 /** Whether previews get `key`: its own setting, else the store's. */
 export const allowsPreview = (data: StoreData, key: string) =>

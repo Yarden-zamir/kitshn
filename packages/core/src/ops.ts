@@ -356,7 +356,16 @@ function capabilityLines(key: string, config: Settings, gone: readonly string[] 
     ...words(script).map((name) => deciding(said`Worker: ${name}`)),
     ...(typeof config["driver"] === "string" ? [detail(said`Runs as: ${config["driver"]}`)] : []),
     ...namesOf("Settings", rest).map((names) => detail(said`${names} (capability ${key})`)),
+    ...(key === "values_meta" ? removedKeyLines(rest["keys"]) : []),
   ];
+}
+/** How many keys lose settings. Not which ones: not everybody who reads the request may know their names. */
+function removedKeyLines(keys: unknown): readonly AskLine[] {
+  const entries = typeof keys === "object" && keys !== null ? Object.values(keys) : [];
+  const count = entries.filter(
+    (meta) => meta === null || (typeof meta === "object" && Object.values(meta).includes(null)),
+  ).length;
+  return count === 0 ? [] : [deciding(said`Removes settings of ${count} ${count === 1 ? "key" : "keys"}.`)];
 }
 /** One gateway route in words. */
 export function routeWords(route: typeof GatewayRouteInput.Type): Said {
@@ -712,7 +721,7 @@ export const kernelOps = {
     }),
     output: Changed,
     description:
-      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op. With version, it changes nothing if somebody replaced the config since.",
+      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). A write of values_meta keeps every key and field that it leaves out, and null removes one. Any other config is replaced as a whole. Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op. With version, it changes nothing if somebody replaced the config since.",
     ask: { secret: ["config"], text: "set the {capability} capability of the card {cardId} to {config}" },
     shows: {
       cardId: TARGET,
