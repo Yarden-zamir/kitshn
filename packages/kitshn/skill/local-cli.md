@@ -335,7 +335,8 @@ The map importer and `try` use the same file syntax. Quote a value to keep a lit
 
 - For an Active Site, [`--upstream http://127.0.0.1:5173`](active-sites.md#try-it-locally) skips the Site build and serves Vite with the local API.
 - Otherwise a `site` or `cfApp` with `build` runs that command first. The run stops if the command fails. `--no-build` skips it. Compose always builds and rejects this flag before starting Docker.
-- A `cfApp` runs in `wrangler dev`. When a deploy bundles the Worker (a `.ts` entry, a `build`, `assets`, `kv` or `durableObjects`), `try` bundles it with the same esbuild and checks. So TypeScript and npm imports work as in production.
+- A `site` or `cfApp` runs in `wrangler dev`. The first run downloads wrangler, which can take minutes, and pages wait for it.
+- When a deploy bundles the Worker (a `.ts` entry, a `build`, `assets`, `kv` or `durableObjects`), `try` does too, with the same esbuild and checks.
 - The Worker gets the bindings of its deploy: `ASSETS` for the assets folder (with `runWorkerFirst`), each `kv` namespace, and each Durable Object class on SQLite. Every env value is a secret binding, so wrangler does not print it.
 
 Known limits of a `cfApp` in `try`: KV and Durable Object data goes when `try` stops. Crons do not fire. No Access stands in front, so the Worker gets no `KITSHN_ACCESS_*` values. An env value that holds all of `'`, `` ` `` and `"` fails, because wrangler cannot read it.

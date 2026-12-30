@@ -11,7 +11,7 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo, Socket } from "node:net";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { dirname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -309,7 +309,23 @@ async function send(res: ServerResponse, response: Response) {
     );
 }
 
-/** Passes a request to wrangler. While wrangler starts, the connection closes, so the route check of try waits. */
+/** True once `upstream` takes connections, false if `server` closes before. wrangler can download for minutes first. */
+async function whenUp(server: Server, upstream: URL): Promise<boolean> {
+  while (server.listening) {
+    const up = await new Promise<boolean>((done) => {
+      const socket = connect({ host: upstream.hostname, port: Number(upstream.port || 80) }, () => {
+        socket.destroy();
+        done(true);
+      });
+      socket.once("error", () => done(false));
+    });
+    if (up) return true;
+    await new Promise((done) => setTimeout(done, 250));
+  }
+  return false;
+}
+
+/** Passes a request to wrangler, or to the dev server of `--upstream`. */
 function proxy(
   req: IncomingMessage,
   res: ServerResponse,
@@ -401,12 +417,14 @@ export async function startStaticTry(
   view?: App["view"],
 ) {
   const server = createServer((req, res) => {
-    if (!serveTryView(view, req, res)) proxy(req, res, upstream, fallback);
+    if (serveTryView(view, req, res)) return;
+    void up.then((ready) => ready && !res.destroyed && proxy(req, res, upstream, fallback));
   });
   await new Promise<void>((done, failed) => {
     server.once("error", failed);
     server.listen(port, "127.0.0.1", done);
   });
+  const up = whenUp(server, upstream);
   return async () => {
     server.closeAllConnections();
     await new Promise<void>((done) => server.close(() => done()));
@@ -450,7 +468,9 @@ export async function startActiveTry(
     const origin = `http://${req.headers.host ?? "127.0.0.1"}`;
     if (serveTryView(options.view, req, res)) return;
     if (!(req.url ?? "/").startsWith(ACTIVE_PREFIX))
-      return proxy(req, res, upstream, options.fallback, release);
+      return void up.then(
+        (ready) => ready && !res.destroyed && proxy(req, res, upstream, options.fallback, release),
+      );
     site
       .route(webRequest(req, origin))
       .then((response) => send(res, response))
@@ -499,6 +519,7 @@ export async function startActiveTry(
       `Could not listen on 127.0.0.1:${options.port}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  const up = whenUp(server, upstream);
   if (Object.keys(options.config.crons ?? {}).length > 0)
     options.log("kitshn try cannot run crons. Test them on place-edge.");
   return {

@@ -41,6 +41,31 @@ it("serves the script and a frame whose data holds no markup of its own", async 
   // Names of the demo and of the view cannot end the script that holds them.
   expect(text.match(/<\/script>/g)).toHaveLength(1);
 });
+it("keeps a page that somebody opens early until wrangler is up, and lets go of it when try stops", async () => {
+  const freePort = async () => {
+    const server = createServer();
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
+    const { port } = server.address() as AddressInfo;
+    await new Promise((done) => server.close(done));
+    return port;
+  };
+  const [front, late] = [await freePort(), await freePort()];
+  const close = await startStaticTry(front, new URL(`http://127.0.0.1:${late}`), undefined);
+  const early = fetch(`http://127.0.0.1:${front}/`, { method: "POST", body: "sent early" });
+  await new Promise((done) => setTimeout(done, 400));
+  const wrangler = createServer((request, response) => request.pipe(response));
+  await new Promise<void>((done) => wrangler.listen(late, "127.0.0.1", () => done()));
+  expect(await (await early).text()).toBe("sent early");
+  await close();
+  wrangler.closeAllConnections();
+  await new Promise((done) => wrangler.close(done));
+
+  const stops = await startStaticTry(front, new URL(`http://127.0.0.1:${late}`), undefined);
+  const held = expect(fetch(`http://127.0.0.1:${front}/`)).rejects.toThrow();
+  await new Promise((done) => setTimeout(done, 100));
+  await stops();
+  await held;
+});
 it("holds the page to its websites in the frame, and not in a tab", async () => {
   const policy = async (dest: string) =>
     (await fetch(origin + "/", { headers: { "sec-fetch-dest": dest } })).headers.get(
