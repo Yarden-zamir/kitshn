@@ -29,7 +29,7 @@ export interface RequestSource extends Account {
   readonly email?: string;
   readonly load: (opened?: string) => Promise<Account & { readonly requests: readonly RequestView[] }>;
   readonly subscribe: (invalidate: () => void) => () => void;
-  readonly respond: (response: RequestResponse) => Promise<void | "verified">;
+  readonly respond: (response: RequestResponse) => Promise<void>;
   /** Complete the proof exchange here before recording verification. Reject on cancellation. Never resolve on a local
    * biometric result alone. */
   readonly verify: (response: RequestResponse) => Promise<void>;
@@ -45,6 +45,8 @@ export interface RequestSource extends Account {
 interface Props {
   readonly source: RequestSource;
   readonly opened?: string;
+  /** The opened one, as somebody read it already. It stands in a list: it is there at once, and stays with what became of it. */
+  readonly standing?: RequestView | undefined;
   /** `request`: only the opened one, inside a list of its own. `account`: only who is signed in. */
   readonly only?: "request" | "account" | undefined;
   readonly onClose?: (() => void) | undefined;
@@ -64,7 +66,7 @@ function trusted(source: RequestSource) {
   );
 }
 
-export function RequestInbox({ source, opened, only, onClose, onEmpty, children }: Props) {
+export function RequestInbox({ source, opened, only, onClose, onEmpty, standing, children }: Props) {
   if (!trusted(source)) return <p role="alert">Connect to a verified Kitshn account to review requests.</p>;
   return (
     <Inbox
@@ -74,6 +76,7 @@ export function RequestInbox({ source, opened, only, onClose, onEmpty, children 
       only={only}
       onClose={onClose}
       onEmpty={onEmpty}
+      standing={standing}
     >
       {children}
     </Inbox>
@@ -82,15 +85,15 @@ export function RequestInbox({ source, opened, only, onClose, onEmpty, children 
 
 type Status = "loading" | "offline" | "mismatch" | "read";
 
-function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
+function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: Props) {
   const [selected, setSelected] = useState(opened);
   /** The request as the person read it. Another version of it takes no answer until they look again. */
   const [seen, see] = useState<string | null>(null);
   /** The screen follows a tap here, so its buttons rest first. */
   const [moved, setMoved] = useState(false);
-  const [status, setStatus] = useState<Status>("loading");
+  const [status, setStatus] = useState<Status>(standing ? "read" : "loading");
   /** The last list. It stays while it loads again, so an open request that did not change stays as it is. */
-  const [list, setList] = useState<readonly RequestView[]>([]);
+  const [list, setList] = useState<readonly RequestView[]>(standing ? [standing] : []);
   const [notice, setNotice] = useState("");
   /** What the person just did. The request itself says it, together with what happens now. */
   const [did, setDid] = useState("");
@@ -161,7 +164,8 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
     window.addEventListener("online", unseen.run);
     window.addEventListener("offline", disconnect);
     window.addEventListener("pageshow", reload);
-    refresh();
+    if (standing) reload();
+    else refresh();
     return () => {
       connection.current++;
       generation.current++;
@@ -212,16 +216,12 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
       // The screen shows what is new and takes no answer until they look again.
       if (!current || readOf(current) !== readOf(request) || !(Date.now() < validThrough(request))) return;
       attempted = true;
-      const result =
-        response.action === "verify" ? await source.verify(response) : await source.respond(response);
-      if (result === "verified")
-        setNotice("Verified, and nothing is approved yet. Look at the request once more, and then answer.");
-      else
-        setDid(
-          { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
-            response.action
-          ],
-        );
+      await (response.action === "verify" ? source.verify(response) : source.respond(response));
+      setDid(
+        { approve: "You approved.", deny: "You denied it.", verify: "Verified.", attest: "Check sent." }[
+          response.action
+        ],
+      );
       // Our own answer changed it, and the notice says so.
       see(null);
       setMoved(true);
@@ -289,7 +289,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
             <Button onClick={() => refresh(true)}>Reconnect</Button>
           </div>
         </>
-      ) : status === "loading" || sending ? (
+      ) : (status === "loading" || sending) && !(standing && review) ? (
         <div role="status">{sending ? "Checking your response…" : "Refreshing requests…"}</div>
       ) : selected ? (
         <>
@@ -304,7 +304,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
               request={review}
               {...(did && { notice: did })}
               arriving={moved || (seen !== null && seen !== text)}
-              next={next ?? null}
+              next={standing ? null : (next ?? null)}
               onLookAgain={
                 seen === null || seen === text
                   ? undefined
@@ -313,7 +313,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
                       setMoved(true);
                     }
               }
-              onClose={onClose ?? (() => select(undefined))}
+              onClose={standing ? undefined : (onClose ?? (() => select(undefined)))}
               onRespond={(response) => answer(review, response)}
               onDisown={() => disown(review)}
               onTakeBack={
@@ -331,7 +331,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, children }: Props) {
             <Gone
               text="This request is over. Somebody answered it, or it was taken back."
               actions={
-                next ? (
+                standing ? null : next ? (
                   <Button variant="primary" onClick={next.go}>
                     Next ({next.count})
                   </Button>

@@ -1,7 +1,16 @@
 // The one decision screen: the request page, the Inbox and a pending move on the map all show a request through it.
 // Top to bottom: who asks, one sentence, pills, what must be read, and Details. The bar with the buttons never scrolls.
 import { compareLink, type Verifier } from "@kitshn/core/client";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
@@ -12,6 +21,8 @@ import "./decision.css";
 
 /** Buttons that just appeared rest this long, so the second of two quick taps never lands on something new. */
 export const SETTLE_MS = 500;
+/** Several decisions stand below each other, and the box around them scrolls. */
+export const Listed = createContext(false);
 /** The changes that show before the rest folds into Details. */
 const SHOWN = 3;
 
@@ -361,6 +372,25 @@ function useReading(body: RefObject<HTMLElement | null>, musts: readonly Must[],
   };
 }
 
+/** Whether the buttons are on screen for a while, although something above them was never. */
+function useSkipped(bar: RefObject<HTMLElement | null>, unread: boolean) {
+  const [skipped, setSkipped] = useState(false);
+  useEffect(() => {
+    if (!unread) return setSkipped(false);
+    let timer: ReturnType<typeof setTimeout>;
+    const observer = new IntersectionObserver(([entry]) => {
+      clearTimeout(timer);
+      if (entry?.isIntersecting) timer = setTimeout(() => setSkipped(true), SETTLE_MS);
+    });
+    observer.observe(bar.current!);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [unread]);
+  return skipped;
+}
+
 /** False for a moment after `offer` changes, so a tap meant for the last one does nothing. */
 function useSettled(offer: string, arriving: boolean) {
   const [last, setLast] = useState({ offer, settled: !arriving });
@@ -393,7 +423,11 @@ export function Decision(props: DecisionProps) {
       return next;
     });
   const { unread, unreadFinal, measured, folded, readOn } = useReading(body, musts, cuts);
-  const showUnread = unread && measured && !cannotApprove;
+  const listed = use(Listed);
+  const bar = useRef<HTMLDivElement>(null);
+  // In a list, scrolling to the buttons shows the rest too. Only what somebody skipped, or what is behind a tap, needs a word.
+  const skipped = useSkipped(bar, listed && unread);
+  const showUnread = unread && measured && !cannotApprove && (!listed || skipped);
 
   const offer = outcome?.key ?? "decide";
   const rested = useSettled(offer, arriving);
@@ -520,7 +554,7 @@ export function Decision(props: DecisionProps) {
           </details>
         )}
       </div>
-      <div className="decision-bar" role="group" aria-label="Your decision">
+      <div ref={bar} className="decision-bar" role="group" aria-label="Your decision">
         <div className="decision-notices" aria-live="polite">
           {props.notice}
         </div>

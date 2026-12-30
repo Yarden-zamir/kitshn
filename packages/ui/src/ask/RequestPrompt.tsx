@@ -55,7 +55,8 @@ export interface RequestPromptProps {
   readonly request: RequestView;
   /** The authenticated host revalidates the review and handles challenges. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
-  readonly onClose: () => void;
+  /** Missing: it stands in a list, so there is nowhere to go back to. */
+  readonly onClose?: (() => void) | undefined;
   /** The person did not start it: close it if it is open, and sign out the login that did. */
   readonly onDisown?: (() => Promise<void>) | undefined;
   /** Only for whoever asked. */
@@ -324,9 +325,9 @@ function Review(props: RequestPromptProps) {
     <Button variant="primary" onClick={next.go}>
       Next ({next.count})
     </Button>
-  ) : (
+  ) : onClose ? (
     <Button onClick={onClose}>Close</Button>
-  );
+  ) : null;
   return (
     <Decision
       arriving={arriving === true}
