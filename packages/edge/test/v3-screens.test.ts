@@ -313,6 +313,15 @@ describe("a Screen", () => {
     },
   );
 
+  scenario("names no view of a card to somebody who does not see that card", async (f) => {
+    const screen = { tiles: "hall", views: ["map", "box"], first: "box" };
+    putCard(f.sql, card("hall", { roomId: "garden", capabilities: { screen } } as never));
+    f.changed();
+    const hall = (who: string) => stateOf(f, who).screens!.find(({ id }) => id === "hall");
+    expect(hall("owner")).toMatchObject({ views: ["map", "box"], first: "box" });
+    expect(hall("jo")).toMatchObject({ views: ["map"], first: null });
+  });
+
   scenario("forgets the tiles of one that is gone only when another one comes", async (f) => {
     const make = async () => {
       const made = await f.op("owner", "card.create", {

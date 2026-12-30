@@ -2313,7 +2313,7 @@ export type AdapterOperations = {
         readonly inFront?: boolean;
         readonly result: "opened" | "waits" | "refused";
         readonly why?: string;
-        readonly person: string;
+        readonly person?: string;
       }>;
     };
   };

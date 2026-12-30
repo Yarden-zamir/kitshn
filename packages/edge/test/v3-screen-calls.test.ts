@@ -1,9 +1,10 @@
 // `access/screen-calls`: an agent opens something on the page in front of its person, over the live connection of that page.
 // Without the share it cannot, and nobody else's page moves.
-import { type CardId, SCREEN_PAGE_PARAM, type ToScreen } from "@kitshn/core";
+import { type CardId, SCREEN_PAGE_PARAM, startScreen, type ToScreen } from "@kitshn/core";
 import { describe, expect } from "vitest";
 import { card } from "../src/v3/db/testkit.ts";
 import { putCard, putMember, putWire } from "../src/v3/db/store.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { type Fixture, scenario } from "./two-approvals.ts";
 
 const SCREEN = "wall" as CardId;
@@ -193,8 +194,10 @@ describe("a call from outside", () => {
       needsPasskey: false,
       endsAt: null,
     } as never);
-    const got = await pageOf(f, "jo");
-    const mine = await call(f, "screen.open", open, "jo");
+    // The Screen that a page starts with, whose card they do not see.
+    const start = startScreen(loadGraph(f.sql).cards.values())!.id;
+    const got = await pageOf(f, "jo", { screen: start });
+    const mine = await call(f, "screen.open", { ...open, cardId: start }, "jo");
     expect(mine, JSON.stringify(mine)).toMatchObject({ ok: true, data: { result: "opened" } });
     expect(got).toHaveLength(1);
     expect(await call(f, "screen.open_any", { ...open, on: "all" }, "jo")).toMatchObject({ ok: false });
@@ -299,4 +302,26 @@ describe("a call from outside", () => {
     expect(cost.rowsWritten).toBe(0);
     expect(cost.rowsRead).toBeLessThan(200);
   });
+});
+
+scenario("names nobody and no card that its caller does not see", async (f) => {
+  agent(f);
+  f.sql.exec("DELETE FROM wires WHERE who='bot'");
+  f.sql.exec("DELETE FROM member_edges");
+  const control = { id: "all", targetKind: "card", targetId: SCREEN, who: "bot", level: "control" };
+  f.shareAll([{ ...control, requirements: [] }] as never);
+  await pageOf(f, "kim");
+  const answer = (await call(f, "screen.open_any", {
+    cardId: SCREEN,
+    on: "all",
+    open: { cardId: SCREEN },
+  })) as unknown as { data: { pages: object[] } };
+  expect(answer.data.pages).toEqual([{ device: "computer", inFront: true, result: "opened" }]);
+  // A person needs no share here, so a card that they do not see is like one that is not there.
+  putCard(f.sql, card("hall", { roomId: "shed", capabilities: { screen: {} } } as never));
+  for (const cardId of ["box", "hall", "nope"])
+    for (const open of [{ history: "all" }, { cardId: "api" }, { memberId: "jo" }])
+      expect(await call(f, "screen.open", { cardId, open }, "kim")).toMatchObject({
+        error: { code: "not-found", message: `No card ${cardId}.` },
+      });
 });

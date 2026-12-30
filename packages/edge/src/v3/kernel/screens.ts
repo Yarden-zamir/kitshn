@@ -56,6 +56,8 @@ export function screensOf(
   const others = [...graph.cards.values()].filter(
     (card) => card !== start && screenTiles(card) !== null && sees(card.id),
   );
+  /** A view of a card that they do not see is not there for them. */
+  const hidden = (id: string) => graph.cards.has(id as CardId) && !sees(id as CardId);
   return [...(start ? [start] : []), ...others].map((card) => {
     const settings = screenOf(card)!;
     const seen = sees(card.id);
@@ -63,8 +65,8 @@ export function screensOf(
       id: card.id,
       name: seen ? cardTitle(card) : null,
       ...settings,
-      // A view of a card that they do not see is not there for them.
-      views: settings.views?.filter((id) => !graph.cards.has(id as CardId) || sees(id as CardId)) ?? null,
+      views: settings.views?.filter((id) => !hidden(id)) ?? null,
+      first: settings.first !== null && hidden(settings.first) ? null : settings.first,
       arranges: arranges(graph, viewer, card.id, now),
     };
   });
