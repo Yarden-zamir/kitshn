@@ -2,6 +2,7 @@
 // with `{field}` placeholders. The Worker fills it from the op input, hides the secret fields, and binds an approval to
 // an HMAC of that text and the input, so "Approve once" covers that exact call and nothing else.
 // Pure and free of `effect`: the UI, the CLI and the daemon import it.
+import { operationSet } from "./builtin-client.ts";
 import type { AskNames } from "./ask-inputs.ts";
 import type { Level, MemberId, Target, WireId } from "./model.ts";
 import type { RequestView } from "./request-contract.ts";
@@ -574,9 +575,10 @@ export const givesAccess = (access: Access | null | undefined): boolean =>
 
 /** Whether an approver can choose between a yes that lasts and one for once: of a new app that keeps something, of a service on a machine that
  * was connected again, or of a preview. */
+const MAKES_APP = operationSet("deploy.ensure_card", "service.publish");
 export const canSayOnce = (request: {
   readonly op: string;
   readonly decision?: { readonly access: unknown } | undefined;
 }): boolean =>
   request.op === "deploy.preview_ensure" ||
-  (["deploy.ensure_card", "service.publish"].includes(request.op) && request.decision?.access === "forever");
+  (MAKES_APP.has(request.op) && request.decision?.access === "forever");

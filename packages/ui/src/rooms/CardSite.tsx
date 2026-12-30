@@ -148,12 +148,10 @@ export interface CardDisplaySettingsProps {
   readonly card: Card;
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
-  /** The viewer saves the shared layout (an admin). Otherwise the settings stay in this tab. */
-  readonly saves: boolean;
 }
 
 /** The per-card Display settings and the tile size presets. */
-export function CardDisplaySettings({ graph, card, layout, onLayout, saves }: CardDisplaySettingsProps) {
+export function CardDisplaySettings({ graph, card, layout, onLayout }: CardDisplaySettingsProps) {
   const display = displayOf(layout, card) ?? {};
   const hasSite = cardFace(card).address !== null;
   const change = (patch: CardDisplay) => onLayout((current) => setDisplay(current, card, patch));
@@ -213,9 +211,6 @@ export function CardDisplaySettings({ graph, card, layout, onLayout, saves }: Ca
             onLayout((current) => resizeCard(graph, current, card, span));
           }}
         />,
-      )}
-      {!saves && (
-        <p className="muted">Only an admin saves the map. Your display settings stay in this tab.</p>
       )}
     </section>
   );

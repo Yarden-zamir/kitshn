@@ -51,7 +51,7 @@ export function BackupsPanel({ source, graph, nav, onClose }: BackupsPanelProps)
       <div className="ops-panel">
         {off && (
           <p className="panel-note" role="note">
-            Backups are off on this kitshn. They start when an admin runs the bootstrap with
+            Backups are off on this kitshn. They start when an owner runs the bootstrap with
             KITSHN_V3_BACKUP=1 and a backup key (KITSHN_BACKUP_KEY).
           </p>
         )}

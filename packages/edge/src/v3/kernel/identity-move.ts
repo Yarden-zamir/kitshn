@@ -9,9 +9,9 @@ import { checkK105, isRecord, type MemberId, type WireId } from "@kitshn/core";
 import { deleteMeta, getMeta, putMeta } from "../db/store.ts";
 import { awaitsResume } from "./closed.ts";
 import { loadGraph } from "./graph.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import {
   approverBlockers,
-  identitySwitchedOn,
   identitySwitchState,
   moveBlockers,
   namesOfShares,

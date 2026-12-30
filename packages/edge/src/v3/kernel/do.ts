@@ -1,5 +1,5 @@
 import { isNo, noesFor } from "./noes.ts";
-import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/client";
+import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText, operationSet } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
 import { planOf, planView } from "./cloudflare-plan.ts";
@@ -58,13 +58,13 @@ import { invalidate, transport, type IdentityBindings } from "../identity/transp
 import { audiencesFor, isFor } from "../requests/history-index.ts";
 import { recordDeployment, recoverServiceCalls, SERVICE_PUBLISH_OP } from "./workload-placement.ts";
 import { severalState, SiteAction } from "./site-actions.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import {
   completeIdentitySwitch,
   offByInstaller,
   identityPlugin,
   identitySwitchDue,
   type IdentitySwitchSource,
-  identitySwitchedOn,
 } from "./identity-switch.ts";
 import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
@@ -328,6 +328,7 @@ import { openJobs, updateWait } from "./waits.ts";
 import { caPublicLine, machineCa, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
+  ownFiles,
   resolveActiveSite,
   siteHolds,
   siteVisit,
@@ -517,7 +518,15 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, omittedWires, threadName, wholeGraph } from "./graph.ts";
+import {
+  cardTitle,
+  findLeaf,
+  loadGraph,
+  omittedWires,
+  readingGraph,
+  threadName,
+  wholeGraph,
+} from "./graph.ts";
 import { linkedRepos, settingsOf, type RepoDefaults, type WorkerEntry } from "./repo-settings.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
@@ -706,7 +715,7 @@ import {
   seesTarget,
 } from "./state.ts";
 import { ARRANGE, arranges, movesTiles } from "./screens.ts";
-import { checkView, viewReadRefusal } from "./through-view.ts";
+import { checkView, IN_ITS_STATE, viewReadRefusal } from "./through-view.ts";
 import { quietWays } from "./quiet-ways.ts";
 import { SCREEN_TAG, ScreenPages } from "./screen-pages.ts";
 import { screenPlugin } from "../plugins/screen.ts";
@@ -964,13 +973,13 @@ const UNDO_ON_PAGE = "Use Undo on the page of the app.";
 const BLOCK_ON_PAGE = "Block or unblock the visitor on the page of the app.";
 
 /** The operations that can give a page a new address. */
-const NAMES_ADDRESS: ReadonlySet<string> = new Set([
+const NAMES_ADDRESS = operationSet(
   "card.create",
   "card.set_capability",
   "deploy.ensure_card",
   "deploy.preview_ensure",
   "release.deploy",
-]);
+);
 
 function checkIssuer(graph: Graph, { cardId, issuer, endsAt, now }: IssuerOf): void {
   const call = { level: "use", ops: [PROXY_CALL_OP], needsPasskey: false, asks: null, endsAt } as const;
@@ -1217,7 +1226,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (
           !identity.enabled() ||
           actor.member !== caller.memberId ||
-          (parentId !== undefined && (isSharing(name) || [READ_MAP, "state.access"].includes(name)))
+          (parentId !== undefined && (isSharing(name) || IN_ITS_STATE.has(name)))
         )
           throw new Error("Invalid identity dispatch");
 
@@ -2963,7 +2972,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private passkeyDoesNotCount(email: string, detail: string | null): Response {
     const { sql } = this.ctx.storage;
     const member = store.leafIdOf(sql, "person", email);
-    const owner = member !== null && holdsTopRoom(loadGraph(sql), member as MemberId, READ_MAP, Date.now());
+    const owner =
+      member !== null &&
+      holdsTopRoom(readingGraph(sql, loadGraph(sql)), member as MemberId, READ_MAP, Date.now());
     return error(403, "refused", (owner && detail) || refusalSentence({ reason: "passkey-unconfirmed" }));
   }
 
@@ -6925,7 +6936,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
     // Only these ways look at the view that a call names. Any other one would answer as if no view had asked. On the way of
     // combined approvals, what `runOperation` runs looks at it, and the reads that it answers itself do not.
-    const answersItself = [READ_MAP, "state.access"].includes(opName) || isSharing(opName);
+    const answersItself = IN_ITS_STATE.has(opName) || isSharing(opName);
     const placesTiles = path === LAYOUT_PATH || path === PASSKEY_LAYOUT_PATH;
     const ofView =
       (postOp && !(identityDispatch && answersItself) && !automated && !machineEvent) ||
@@ -7090,7 +7101,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!automated && !machineEvent && forwardedCaller.verifier === "person") {
       const name = tool?.name ?? opName;
       // A person's map must not hide who else holds access.
-      const map = path === STATE_PATH || checkIds !== undefined || [READ_MAP, "state.access"].includes(name);
+      const map = path === STATE_PATH || checkIds !== undefined || IN_ITS_STATE.has(name);
       if (map && this.identityBindings()?.runtime && omittedWires(graph) > 0) {
         const old = error(
           403,
@@ -7331,13 +7342,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path === STATE_PATH || placesTiles || checkIds) {
       if (!canReadState(graph, memberId))
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
-      if (checkIds) return this.storeChecks(sql, graph, memberId, now, checkIds);
+      if (checkIds) return this.storeChecks(sql, readingGraph(sql, graph), memberId, now, checkIds);
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return this.mapResponse(sql, graph, memberId, now);
+        return this.mapResponse(sql, readingGraph(sql, graph), memberId, now);
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
-      return this.putLayout(request, graph, caller, now);
+      return this.putLayout(request, readingGraph(sql, graph), caller, now);
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
@@ -7388,12 +7399,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }),
       );
     }
+    // What a page of a person only reads. Their passkey stands before a change, and each of those is a call of its own.
+    const reads = request.method === "GET" && verifier === "person" ? readingGraph(sql, graph) : graph;
     if (path === PLUGINS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");
       // A person who reads the whole map reads its plugins as `/api/state` and `/api/machines` do: on the plain login,
       // without a write. `/op/plugins.list` keeps the passkey rule of its Wire.
-      if (canReadState(graph, memberId) && holdsTopRoom(graph, memberId, "plugins.list", now))
-        return Response.json(listPlugins(this.introspectSource(), graph, memberId, now));
+      if (canReadState(reads, memberId) && holdsTopRoom(reads, memberId, "plugins.list", now))
+        return Response.json(listPlugins(this.introspectSource(), reads, memberId, now));
       // Anyone else: the same op and rule as `/op/plugins.list`, with the bare answer of a read route.
       this.recordOperation("plugins.list", tag.caller === "browser" ? "map" : "cli");
       const outcome = await this.op(caller, "plugins.list", {});
@@ -7402,7 +7415,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path === DIAGNOSTICS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the diagnostics with GET.");
       // The Health view of the map, under the rule of `/api/plugins`. Agents and `/op/diagnostics.read` keep the op rule.
-      if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
+      if (!canReadState(reads, memberId) || !holdsTopRoom(reads, memberId, "diagnostics.read", now))
         return error(
           403,
           "refused",
@@ -7410,13 +7423,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         );
       const source = this.introspectSource();
       return sampleSql(sql, "diagnostics.system", (measured, json) =>
-        json(diagnoseSystem({ ...source, sql: measured }, graph, memberId, now)),
+        json(diagnoseSystem({ ...source, sql: measured }, reads, memberId, now)),
       );
     }
     if (path === USAGE_PATH || path === INSTALLATION_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read it with GET.");
       // For Health and Settings, under the rule of `/api/diagnostics`: a plain owner login reads it.
-      if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
+      if (!canReadState(reads, memberId) || !holdsTopRoom(reads, memberId, "diagnostics.read", now))
         return error(
           403,
           "refused",
@@ -7442,12 +7455,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const site = siteRoute(path);
     if (site !== null) tag.card = site.cardId;
-    if (site !== null) return this.site(request, graph, caller, site, now);
+    if (site !== null) return this.site(request, reads, caller, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
         checkSiteFiles: this.checkSiteFiles,
         sql,
-        graph,
+        graph: reads,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
@@ -7816,6 +7829,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           sql,
           fetcher: this.siteFetch(),
           icons: this.releaseBucket(),
+          own: () => ownFiles(sql, card, address.url.pathname),
           adminHost: this.deployment()?.host ?? null,
           now,
           ...(fileName === undefined
@@ -7938,11 +7952,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const card = graph.cards.get(screen);
     const scope = card && screenTiles(card);
     // The same answer for a card that is no Screen, so it tells nobody what is there.
-    if (!scope || !arranges(graph, memberId, screen, now))
+    if (!scope || !arranges(sql, memberId, screen, now))
       return error(
         403,
         "refused",
-        `Only a Member with control on the Screen places its tiles for everybody.`,
+        "Only somebody with control of this Screen can place its tiles. Ask an owner for control of the Screen.",
       );
     const place = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
     const seenBy = (id: MemberId) => {

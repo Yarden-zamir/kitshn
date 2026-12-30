@@ -11,6 +11,7 @@ import {
   eventOps,
   isExecOpName,
   execOps,
+  operationSet,
   type OpError,
 } from "@kitshn/core";
 import { replacedBy } from "./ask-state.ts";
@@ -124,6 +125,20 @@ export async function commandStatus(
   });
 }
 
+/** Reads that still need a Wire, an approval and an unpaused authority. */
+const ASKED_READS = operationSet(
+  "values.read",
+  "secrets.read",
+  "secrets.inject",
+  "clipboard.read",
+  "cf-app.logs",
+  "cf-app.logs_live",
+  // These read too. History keeps who did it.
+  "copies.list",
+  "copies.read",
+  "copies.recovery_key",
+);
+
 // Reads, lease traffic and deliveries already fenced by their own attempt ids need no receipt.
 // Release steps own an immutable manifest and a recoverable state machine.
 export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
@@ -136,22 +151,7 @@ export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
       !eventOps[name].read &&
       (!name.startsWith("deliveries.") || name === "deliveries.cancel" || name === "deliveries.replay")
     );
-  // Some reads still require a Wire, approval and an unpaused authority.
-  if (
-    [
-      "values.read",
-      "secrets.read",
-      "secrets.inject",
-      "clipboard.read",
-      "cf-app.logs",
-      "cf-app.logs_live",
-      // These read too. History keeps who did it.
-      "copies.list",
-      "copies.read",
-      "copies.recovery_key",
-    ].includes(name)
-  )
-    return false;
+  if (ASKED_READS.has(name)) return false;
   const op = plugins.registry.ops.get(name)?.op;
   return op !== undefined && op.read === undefined && !op.continues && !name.startsWith("release.");
 }

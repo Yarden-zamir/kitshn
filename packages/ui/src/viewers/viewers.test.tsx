@@ -15,7 +15,9 @@ import {
 } from "../lib/stream.ts";
 import { AddressPill, addressUrl } from "./AddressPill.tsx";
 import { demoRequests } from "../ask/demo-requests.ts";
-import { InboxPanel } from "./Inbox.tsx";
+import type { RequestView } from "@kitshn/core/client";
+import type { IdentityState } from "../ask/use-identity.ts";
+import { InboxPanel, RequestArrived } from "./Inbox.tsx";
 import { SessionViewer } from "./SessionViewer.tsx";
 
 /** A source that the test drives, and how often it started. */
@@ -487,5 +489,32 @@ describe("Inbox", () => {
     expect(screen.getByRole("list", { name: "Wires of the new card" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "What the new app gets" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Approve · Create/ })).toBeTruthy();
+  });
+});
+
+describe("a new request on the map", () => {
+  const request = (id: string) => ({ id, headline: id }) as unknown as RequestView;
+  const identity = (ids: string[], dismiss = () => {}) => {
+    const requests = ids.map(request);
+    // Without a sign-in, WebInbox shows no request. This is about their order.
+    return { state: "offline", known: true, fresh: requests, requests, dismiss } as unknown as IdentityState;
+  };
+  it("stays while the queue cannot be read", async () => {
+    const { rerender } = render(<RequestArrived identity={identity(["a", "b"])} />);
+    rerender(<RequestArrived identity={{ ...identity([]), known: false }} />);
+    await new Promise((done) => setTimeout(done, 1_700));
+    expect(screen.getByText("1 of 2")).toBeTruthy();
+  });
+  it("shows several one after the other in the same place, and skips one that somebody else answered", async () => {
+    const dismiss = vi.fn();
+    const { rerender } = render(<RequestArrived identity={identity(["a", "b", "c"], dismiss)} />);
+    expect(screen.getByText("1 of 3")).toBeTruthy();
+    // b goes while a is still open, and then a is answered.
+    rerender(<RequestArrived identity={identity(["a", "c"], dismiss)} />);
+    expect(screen.getByText("1 of 3")).toBeTruthy();
+    rerender(<RequestArrived identity={identity(["c"], dismiss)} />);
+    await waitFor(() => expect(screen.getByText("3 of 3")).toBeTruthy(), { timeout: 3_000 });
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(dismiss).toHaveBeenCalledOnce();
   });
 });

@@ -4,6 +4,7 @@
 // the plugin registry.
 import { keepsSettings } from "./repo-settings.ts";
 import { endNo, keepNo, noHolds } from "./noes.ts";
+import { operationSet } from "@kitshn/core/client";
 import { askForComputer } from "./connected-again.ts";
 import { keysOfPreviews, previewKeyLines } from "../plugins/stores.ts";
 import { openerOf } from "./openers.ts";
@@ -20,7 +21,8 @@ import {
   OWN_RULES,
 } from "./gives.ts";
 import { askOwner, askPerson, isPerson } from "./person-gate.ts";
-import { identitySwitchedOn, switchedOnAt } from "./identity-switch.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
+import { switchedOnAt } from "./identity-switch.ts";
 import { nameOldRequest } from "./old-requests.ts";
 import { awaitsResume, endReturn, isAccessEdit, takesAwayOnly, WAITS_MESSAGE } from "./closed.ts";
 import { dailyLimit } from "../plan-limit.ts";
@@ -6844,7 +6846,7 @@ async function answer(
 }
 
 /** What nobody can start any more once its approval is taken back. The approval itself gave nothing yet. */
-const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
+const TAKEN_BACK_UNUSED = operationSet(
   "wire.set",
   "wire.share",
   "wire.delete",
@@ -6853,7 +6855,7 @@ const TAKEN_BACK_UNUSED: ReadonlySet<string> = new Set([
   "member.delete",
   "device.invite",
   "device.revoke",
-]);
+);
 function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
