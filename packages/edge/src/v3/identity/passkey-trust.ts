@@ -14,3 +14,6 @@ export function notePasskeyTrust(sql: SqlStorage, provider: boolean, now: number
   const never = passkeyTrustedFrom(sql) === Infinity;
   if (provider !== never) putMeta(sql, PASSKEY_TRUST_KEY, provider ? "now" : String(now));
 }
+/** What an owner does while no login counts. */
+export const PROVIDER_STANDS_IN =
+  'Cloudflare can take the second step of a sign-in provider in place of the passkey, so kitshn takes no passkey now. In Cloudflare Zero Trust, turn off "Use identity provider MFA" under Access controls, Access settings, Allow multi-factor authentication (MFA).';

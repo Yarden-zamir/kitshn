@@ -155,8 +155,8 @@ After the first start, kitshn takes a passkey login only from the last ten minut
 
 1. In the Cloudflare dashboard, open **Zero Trust → Access controls → Access settings**. Under **Allow multi-factor authentication (MFA)**, turn off **Use identity provider MFA**, and save.
 2. Wait a minute and open Health again. The entry is gone.
-3. Each person confirms with their passkey again, because a login from before does not count.
-4. If the setting was on for a while, look at the trusted devices of each person under **Manage access**. Remove the ones that nobody knows.
+3. A passkey login from before does not count, and Cloudflare hands out the same one for ten minutes. So each person waits until ten minutes after their last passkey login, and then confirms again.
+4. If the setting was on for a while, each person looks at their own trusted devices in Kitshn Desktop, under **Manage access**, and removes the ones that they do not know. Shares and lasting approvals that somebody gave meanwhile stay. An owner finds them in **History**.
 
 A Site or an app behind a passkey is not covered: there Cloudflare decides alone, so while the setting is on it can open without the passkey.
 

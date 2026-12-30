@@ -4,7 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 import { LoginUnchecked, uncheckedResponse } from "./access-token.ts";
 import { dailyLimit, limitResponse, noteRefusal } from "./plan-limit.ts";
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
-import { notePasskeyTrust } from "./identity/passkey-trust.ts";
+import { notePasskeyTrust, PROVIDER_STANDS_IN } from "./identity/passkey-trust.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
 import { identitySwitchedOn, type Blocker } from "./kernel/identity-switch.ts";
@@ -404,8 +404,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             : policy.takesProvider()
               ? {
                   code: "passkey-account",
-                  message:
-                    'Cloudflare can take the second step of a sign-in provider in place of the passkey, so kitshn takes no passkey now. In Cloudflare Zero Trust, turn off "Use identity provider MFA" under Access controls, Access settings, Allow multi-factor authentication (MFA).',
+                  message: PROVIDER_STANDS_IN,
                 }
               : {
                   code: "passkey-policy",

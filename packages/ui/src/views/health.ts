@@ -1438,7 +1438,7 @@ function storageIssue(input: HealthInput, quota: UsageQuotaView, used: number): 
 const SEATS: Fix = {
   kind: "link",
   label: "Open the users",
-  href: "https://one.dash.cloudflare.com",
+  href: "https://one.dash.cloudflare.com/?to=/:account/team-resources/users",
 };
 
 const SEATS_ADVICE = look(
@@ -1629,7 +1629,7 @@ const passkeyIssues = ({ passkeyLogin }: HealthInput): Issue[] => {
       facts: [],
       advice: look(
         "Do what the text above says, in Cloudflare.",
-        "Wait a minute and open Health again. This entry is gone then, and each person confirms with their passkey anew.",
+        "Wait a minute and open Health again: this entry is gone then. A passkey login from before still does not count, so each person waits until ten minutes after their last one and then confirms again.",
       ),
       cardId: null,
       fix: { kind: "link", label, href },

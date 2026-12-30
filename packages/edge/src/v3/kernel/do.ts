@@ -67,7 +67,7 @@ import {
 } from "./identity-switch.ts";
 import { moveAtOnce, moveByItself, movedFor, moveWaits } from "./identity-move.ts";
 import { POLICY_READS } from "../identity/access-policy.ts";
-import { passkeyTrustedFrom } from "../identity/passkey-trust.ts";
+import { passkeyTrustedFrom, PROVIDER_STANDS_IN } from "../identity/passkey-trust.ts";
 import { refusalSentence } from "@kitshn/core";
 import { Copies, within } from "./copies.ts";
 import { awaitsResume, CLOSED_MESSAGE, returnedCopy, waitsForResume, type Returned } from "./closed.ts";
@@ -2857,13 +2857,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** What an owner has to repair at Cloudflare before a passkey counts, or null. An outage repairs itself. */
   private async passkeyLogin(): Promise<InstallationRead["passkeyLogin"]> {
+    const { sql } = this.ctx.storage;
     const problem = await this.identitySetup().passkeyPolicy();
-    if (problem === null || problem.code === "passkey-policy-unknown") return null;
     // The same cases as `passkeyRefusal`, so Health never stays quiet about a passkey that kitshn refuses.
-    if (problem.code !== "passkey-account" && !store.identityEnabled(this.ctx.storage.sql)) return null;
-    const at =
-      problem.code === "passkey-account" ? "account" : problem.code === "passkey-token" ? "token" : "app";
-    return { text: problem.message, at };
+    if (problem?.code === "passkey-token") {
+      if (store.identityEnabled(sql) || passkeyTrustedFrom(sql) === Infinity)
+        return { text: problem.message, at: "token" };
+    } else if (passkeyTrustedFrom(sql) === Infinity) return { text: PROVIDER_STANDS_IN, at: "account" };
+    else if (problem && problem.code !== "passkey-policy-unknown" && store.identityEnabled(sql))
+      return { text: problem.message, at: "app" };
+    return null;
   }
   /** Only whoever manages the map reads what is wrong at Cloudflare. */
   private passkeyDoesNotCount(email: string, detail: string | null): Response {
@@ -2893,14 +2896,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (recovers) return enabled ? "unchecked" : null;
     // While the account let a sign-in provider stand in for the passkey, this login proved none.
     const early = () => (caller.issuedAt ?? 0) * 1000 < passkeyTrustedFrom(sql);
-    const again = () =>
-      error(403, "passkey", "This passkey login does not count any more. Confirm with your passkey again.");
+    // No other code: a browser would ask for the passkey at once, and Cloudflare would hand out the same login.
+    const wait = () => error(403, "refused", refusalSentence({ reason: "passkey-from-before" }));
+    const never = () => passkeyTrustedFrom(sql) === Infinity;
     if (!enabled) {
       // The approvals from before promise no more than the passkey itself, so only a login that proves none is refused.
       const problem = await this.identitySetup().passkeyPolicy();
-      if (problem?.code === "passkey-account" || passkeyTrustedFrom(sql) === Infinity)
-        return this.passkeyDoesNotCount(caller.externalId, problem?.message ?? null);
-      return early() ? again() : null;
+      if (never()) return this.passkeyDoesNotCount(caller.externalId, problem?.message ?? PROVIDER_STANDS_IN);
+      return early() ? wait() : null;
     }
     const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
     // Without one passkey app and the Cloudflare access to read it, there is nothing to compare: only the age counts.
@@ -2909,7 +2912,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return problem.code === "passkey-policy-unknown"
         ? error(503, "offline", problem.message)
         : this.passkeyDoesNotCount(caller.externalId, problem.message);
-    if (!old() && early()) return again();
+    if (never()) return this.passkeyDoesNotCount(caller.externalId, PROVIDER_STANDS_IN);
+    if (!old() && early()) return wait();
     return old()
       ? error(
           403,

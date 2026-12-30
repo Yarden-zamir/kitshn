@@ -256,9 +256,9 @@ export class Sessions {
       reason: "another-account",
     });
     allow(this.auth.passkeyPolicyConfirmed(), { reason: "passkey-unconfirmed" });
+    allow(evidence.issued >= (this.auth.passkeyTrustedFrom?.() ?? 0), { reason: "passkey-from-before" });
     allow(
       evidence.expires > this.now() &&
-        evidence.issued >= (this.auth.passkeyTrustedFrom?.() ?? 0) &&
         !this.signedOut(evidence.digest) &&
         this.subject(evidence.email, evidence.issued).authority === login.authority,
       { reason: "passkey-too-old" },

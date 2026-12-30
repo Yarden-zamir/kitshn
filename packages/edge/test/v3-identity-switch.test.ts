@@ -3388,9 +3388,10 @@ describe("a Cloudflare account that takes the second step of a sign-in provider 
         f.advance(MINUTE);
         // kitshn finds it off with this very login, which may be from before.
         f.live.mfa = undefined;
-        expect(await mine(f)).toMatchObject({ ok: false, error: { code: "passkey" } });
+        const wait = { code: "refused", message: expect.stringContaining("Wait until ten minutes after") };
+        expect(await mine(f)).toMatchObject({ ok: false, error: wait });
         f.advance(90_000);
-        expect(await mine(f, 100)).toMatchObject({ ok: false, error: { code: "passkey" } });
+        expect(await mine(f, 100)).toMatchObject({ ok: false, error: wait });
         expect(getRoom(f.sql, "garden")!.name).toBe("Garden");
         expect(await mine(f, 30)).toMatchObject({ ok: true });
       },
@@ -3415,6 +3416,32 @@ describe("a Cloudflare account that takes the second step of a sign-in provider 
     f.advance(MINUTE);
     expect(await mine(f)).toMatchObject({ ok: true });
     expect(stored()).toBe(since);
+  });
+  scenario("Health goes on to say it when kitshn cannot look any more", async (f) => {
+    byPasskey(f);
+    f.live.mfa = ON;
+    expect((await mine(f)).ok).toBe(false);
+    // The token loses its right, or Cloudflare is away. The approvals from before still refuse.
+    f.live.mfa = "refused";
+    f.advance(MINUTE);
+    expect((await mine(f)).ok).toBe(false);
+    expect(await health(f)).toContain("Organizations, Identity Providers, and Groups > Read");
+    f.live.down = true;
+    f.advance(MINUTE);
+    expect(await health(f)).toContain("Use identity provider MFA");
+  });
+  scenario("the same without a Cloudflare token, with the approvals of now", async (f) => {
+    await garden(f);
+    f.live.mfa = ON;
+    f.advance(MINUTE);
+    await health(f);
+    const map = f.map as unknown as { env: { CLOUDFLARE_API_TOKEN: string }; observedPasskey: unknown };
+    map.env.CLOUDFLARE_API_TOKEN = "";
+    map.observedPasskey = undefined;
+    expect(await health(f)).toContain("Use identity provider MFA");
+    const said = await mine(f);
+    expect(said).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(JSON.stringify(said)).not.toContain("then use your passkey again");
   });
   scenario("only an owner reads what is wrong", async (f) => {
     byPasskey(f);

@@ -90,6 +90,11 @@ const REASONS = {
     "An owner reads in Health what to do.",
   ),
   "passkey-too-old": says("Your passkey login is older than ten minutes.", "Use your passkey again."),
+  // Cloudflare hands out the same login again until its ten minutes are over.
+  "passkey-from-before": says(
+    "Your passkey login is from a time when kitshn could not trust it.",
+    "Wait until ten minutes after your last passkey login, then use your passkey again.",
+  ),
   "device-removed": says("This device is no longer trusted.", "Trust it again under Manage access."),
   "device-linked": says("This login already uses a trusted device.", null),
   "device-not-linked": says(
