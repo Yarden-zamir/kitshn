@@ -36,7 +36,7 @@ interface View {
  * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
- * studio in its card panel. `endpoint`: the card panel of the proxy Anthropic API, its addresses and config.
+ * studio in its card panel.
  * `capabilities`: the Capabilities section of riffle. `add-capability`: the `+ Add capability` menu of secrets open.
  * `edge-card`: the card panel of place-edge. `events`: the Events section of the repo card example/riffle, its
  * subscriptions and deliveries. `events-uploads`: the same for the files that visitors uploaded to trek-site.
@@ -88,7 +88,6 @@ type Shot =
   | "capabilities"
   | "add-capability"
   | "edge-card"
-  | "endpoint"
   | "hoist"
   | "flight"
   | "pending"
@@ -135,7 +134,6 @@ const UI_SHOTS = [
   "edge-card",
   "events",
   "events-uploads",
-  "endpoint",
   "hoist",
   "flight",
   "pending",
@@ -497,9 +495,6 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
       await panel
         .getByRole("list", { name: "Keys" })
         .evaluate((list) => list.scrollIntoView({ block: "start" }));
-  } else if (shot === "endpoint") {
-    const panel = await openCard(page, "Anthropic API");
-    await panel.getByRole("form", { name: "Proxy config" }).scrollIntoViewIfNeeded();
   } else if (shot === "capabilities") {
     const panel = await openCard(page, "riffle");
     // The metrics load after the panel opens and push the sections down: scroll once they are in.

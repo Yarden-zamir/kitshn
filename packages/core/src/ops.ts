@@ -698,7 +698,7 @@ export const kernelOps = {
     }),
     output: Changed,
     description:
-      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). A write of values_meta keeps every key and field that it leaves out, and null removes one. Any other config is replaced as a whole. Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op. With version, it changes nothing if somebody replaced the config since.",
+      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). A write of values_meta keeps every key and field that it leaves out, and null removes one. Any other config is replaced as a whole. Capabilities with their own op (actions, data, place, repo, zone) change only through that op. With version, it changes nothing if somebody replaced the config since.",
     ask: { secret: ["config"], text: "set the {capability} capability of the card {cardId} to {config}" },
     shows: {
       cardId: TARGET,

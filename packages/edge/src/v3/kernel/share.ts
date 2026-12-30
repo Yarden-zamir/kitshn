@@ -12,7 +12,6 @@ import {
   EVERYONE_MEMBER_ID,
   invitationText,
   isGuest,
-  isRestrictedVerifier,
   KERNEL_SETS,
   leavesOf,
   type NamedShareSchema,
@@ -117,8 +116,6 @@ export function shareProblem(graph: Graph, share: Share, now: number): string | 
     const problem = recipientProblem(graph, who, approves);
     if (problem !== null) return problem;
     const member = "memberId" in who ? graph.members.get(who.memberId) : undefined;
-    if (member?.kind === "leaf" && isRestrictedVerifier(member.verifier))
-      return `${member.id} takes no new Wire.`;
     // The Member of a removed machine stays, and so do those of its agents. Nobody can act as them.
     if (
       member?.kind === "leaf" &&

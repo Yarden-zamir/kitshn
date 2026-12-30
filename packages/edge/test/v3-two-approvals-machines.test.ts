@@ -1399,12 +1399,10 @@ describe("a new app under a share that needs two approvals", () => {
     den(f);
     f.awake.add("box");
     f.unguarded.add("box");
-    putCard(f.sql, card("proxy", { roomId: "garden", capabilities: { proxy: {} } }));
-    f.shareWith("everyone", { targetId: "proxy" });
     f.grant("shed", "jo");
     f.share(TWO, { targetKind: "card", targetId: "box" });
-    const app = await ensure(f, "compose", { cardId: "blog", suggest: { room: "den" }, proxies: ["proxy"] });
-    expect(await opens(app)).toEqual(["Anyone can already call proxy and spend its key."]);
+    const app = await ensure(f, "compose", { cardId: "blog", suggest: { room: "den" } });
+    expect(await opens(app)).toEqual([]);
     const other = await effects(f, app);
     expect(other).toContain(
       "Outside its containers: Its machine does not confirm that it checks Compose files",
@@ -1531,19 +1529,6 @@ describe("a new app under a share that needs two approvals", () => {
     f.shareWith("jo", { targetId: "zone-example_com" });
     const asked = await ensure(f, "compose", { hostnames: ["web.example.com"] });
     expect(asked).toMatchObject({ ...asks, identityRequest: true });
-  });
-
-  scenario("ends when a proxy of the app opens to everyone", async (f) => {
-    machines(f, "box");
-    putCard(f.sql, card("proxy", { roomId: "garden", capabilities: { proxy: {} } }));
-    const asked = await ensure(f, "compose", { proxies: ["proxy"] });
-    expect(await effects(f, asked)).not.toContain("spend its key");
-    await f.approve("owner", asked.askId);
-    f.shareWith("everyone", { targetId: "proxy" });
-    expect(await f.view("jo", asked.askId!)).toBeUndefined();
-    expect(f.requests()).toEqual(["stale"]);
-    const again = await ensure(f, "compose", { proxies: ["proxy"] });
-    expect(await effects(f, again)).toContain("Anyone can already call proxy and spend its key.");
   });
 
   scenario("lets an approver lend what the caller could only do with a passkey", async (f) => {

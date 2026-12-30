@@ -10,7 +10,7 @@ import { OWN_RULES } from "./gives.ts";
 const PAST_COMMIT: Readonly<Record<string, readonly [number, string]>> = {
   "db/store.ts": [8, "the tables themselves"],
   "db/schema.ts": [
-    14,
+    15,
     "a new kitshn, and an update of it, which also makes the views, their first shares and the Screen",
   ],
   "db/identity-store.ts": [

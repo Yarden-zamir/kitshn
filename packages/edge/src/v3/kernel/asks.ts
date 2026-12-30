@@ -34,14 +34,11 @@ import {
   childrenOf,
   effectiveAudience,
   wantWords,
-  effectiveWires,
   isActive,
   endText,
   mayHoldDuty,
   AT_PAGE_NAME,
   normalizeWireRequirements,
-  isRestrictedVerifier,
-  opPatternCovers,
   asTarget,
   roomTarget,
   PRIVATE_ROOM_ID,
@@ -116,7 +113,6 @@ import {
   type PlaceRuntimeInfo,
 } from "./placement.ts";
 import { SITE_RETENTION_MS } from "./site-retention.ts";
-import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms, suggestedFor, suggestsSignedIn } from "./suggest.ts";
 import { canAnswer, isPerson } from "./person-gate.ts";
 import { READ_MAP, holdsTopRoom } from "./top-room.ts";
@@ -365,8 +361,6 @@ const AskSpec = Schema.Struct({
       ),
       /** Exact host-access settings that a Compose recipe asks for (`K-818`). */
       hostAccess: Schema.optionalKey(Schema.Array(Schema.String)),
-      /** Proxy card IDs that a Compose recipe asks to link (`compose({ proxies })`). */
-      proxies: Schema.optionalKey(Schema.Array(Schema.String)),
       /**
        * An existing card that moves from `cf-worker` or `compose` to a site: its Room stays, no Wire is added, and the
        * approver sees the driver and place before and after, what kitshn retires, and the hostnames.
@@ -1058,18 +1052,6 @@ export const ownRequest = (
     ? { text: spec.newApp.text, approver: spec.newApp.owner ? "an owner" : "an approver" }
     : null;
 
-/** Whether anyone can call this proxy already, and so spend its key. */
-export const spendsOpenly = (graph: Graph, cardId: CardId, now: number) =>
-  graph.cards.has(cardId) &&
-  effectiveWires(graph, cardTarget(cardId)).some(
-    (wire) =>
-      wire.who === EVERYONE_MEMBER_ID &&
-      isActive(wire, now) &&
-      wire.asks === null &&
-      (wire.level === "use" || wire.level === "control") &&
-      (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP))),
-  );
-
 /**
  * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
  * Wires go only to a viewer who is not the caller, so a repo that asks learns no names of the map.
@@ -1108,37 +1090,6 @@ function deployView(
     ...(deploy.hostAccess !== undefined && deploy.hostAccess.length > 0
       ? { hostAccess: deploy.hostAccess }
       : {}),
-    ...(deploy.proxies !== undefined && deploy.proxies.length > 0
-      ? {
-          proxies: deploy.proxies.map((cardId) => {
-            const target = cardId as CardId;
-            const canSee = (() => {
-              if (viewer === undefined || !graph.cards.has(target)) return false;
-              const leaves = callerLeaves(graph, viewer);
-              const topNeed: Requirement = {
-                ...roomTarget(KITSHN_ROOM_ID),
-                level: "control",
-                op: "state.read",
-              };
-              if (
-                effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.some(
-                  (grant) => leaves.has(grant.leafId) && grant.asks === null && covers(grant, topNeed, true),
-                )
-              )
-                return true;
-              return effectiveAudience(graph, cardTarget(target), now).grants.some((grant) =>
-                leaves.has(grant.leafId),
-              );
-            })();
-            const card = canSee ? graph.cards.get(target) : undefined;
-            return {
-              cardId,
-              name: card ? cardTitle(card) : cardId,
-              publicSpend: canSee ? spendsOpenly(graph, target, now) : false,
-            };
-          }),
-        }
-      : {}),
     transition:
       deploy.transition === undefined
         ? null
@@ -1165,8 +1116,7 @@ function deployView(
           .filter(
             (member) =>
               // Its request says who gets in (`SIGNED_IN_LINE`) only when the recipe suggests it.
-              (member.id !== KERNEL_SETS.signedIn.id || suggestsSignedIn(deploy.wires)) &&
-              !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
+              member.id !== KERNEL_SETS.signedIn.id || suggestsSignedIn(deploy.wires),
           )
           .map((member) => ({
             id: member.id,

@@ -24,14 +24,13 @@ import {
 
 /**
  * What the map shows for a card, from its capabilities in this order: `place`, the `workload` driver (`file` for a site
- * in single-file mode), `proxy`, `repo`, `zone`, `values_meta` (a vault), `actions`, `screen`, an external plugin, else
+ * in single-file mode), `repo`, `zone`, `values_meta` (a vault), `actions`, `screen`, an external plugin, else
  * `plain`.
  */
 export type CardLook =
   | "place"
   | WorkloadDriver
   | "file"
-  | "proxy"
   | "repo"
   | "zone"
   | "vault"
@@ -45,7 +44,6 @@ export function cardLook(card: HasCapabilities): CardLook {
   const driver = workloadDriver(card);
   if (driver === "site" && siteFile(card) !== null) return "file";
   if (driver !== null && driver !== "unknown") return driver;
-  if (hasCapability(card, "proxy")) return "proxy";
   if (hasCapability(card, "repo")) return "repo";
   if (hasCapability(card, "zone")) return "zone";
   if (hasCapability(card, "values_meta")) return "vault";

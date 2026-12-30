@@ -15,7 +15,6 @@ export const isJsonObject = (value: unknown): value is JsonObject => isRecord(va
 export const BUILT_IN_CAPABILITIES = [
   "workload",
   "place",
-  "proxy",
   "repo",
   "zone",
   "values_meta",
@@ -51,7 +50,7 @@ export const isCapabilityKey = (key: string): key is CapabilityKey =>
 export interface CardCapability {
   readonly version: number;
   readonly config: JsonObject;
-  /** The Member whose grants the capability spends (an Action, a proxy key), or null. */
+  /** The Member whose grants the capability spends (an Action), or null. */
   readonly grantedBy: string | null;
 }
 export type CardCapabilities = { readonly [K in CapabilityKey]?: CardCapability };
@@ -73,7 +72,7 @@ export const MACHINE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["compose", "loca
 export const CARD_TAGS = ["disabled", "archived"] as const;
 export type CardTag = (typeof CARD_TAGS)[number];
 
-/** Typed references between cards. `uses`: a vault or proxy that the card reads. `preview_of`: a preview and its app. */
+/** Typed references between cards. `uses`: what a card linked to while kitshn had proxies. `preview_of`: a preview and its app. */
 export const LINK_RELATIONS = ["uses", "deploys", "preview_of"] as const;
 export type LinkRelation = (typeof LINK_RELATIONS)[number];
 export interface CardLink {
@@ -305,23 +304,19 @@ export const isValueReadOp = (op: string | null | undefined) =>
   typeof op === "string" && (op.startsWith("secrets.read.") || op.startsWith("values.read."));
 
 /**
- * Accounts left kitshn (#909). No plugin takes the name, so a Wire, a copy or a History line from before can never give
- * a right to something new.
+ * Accounts (#909) and proxies left kitshn. No plugin takes these names, so a Wire, a copy or a History line from before
+ * can never give a right to something new.
  */
-export const ACCOUNTS_GONE = "accounts";
-export const isGoneOp = (op: string) => /^(?:event:)?accounts\./.test(op);
-/** Why a new Wire with these rights is refused, or null: each of them is one to an account. */
+export const GONE: readonly string[] = ["accounts", "proxy"];
+export const isGoneOp = (op: string) => /^(?:event:)?(?:accounts|proxy)\./.test(op);
+/** Why a new Wire with these rights is refused, or null: each of them is one to something that is gone. */
 export const goneWireProblem = (ops: readonly string[] | null): string | null =>
   ops !== null && ops.length > 0 && ops.every(isGoneOp)
-    ? "kitshn keeps no accounts any more, so this Wire would give nothing. Name another right."
+    ? "kitshn has no accounts and no proxies any more, so this Wire would give nothing. Name another right."
     : null;
 
 /** The most exact host-access risk strings that a Compose workload may hold (`K-818`). */
 export const COMPOSE_HOST_ACCESS_MAX = 64;
-
-/** Off-mesh proxy grant token prefix and lifetime caps (`/join/proxy/<proxyCardId>/*`). */
-export const PROXY_TOKEN_PREFIX = "kitshn_proxy_grant_";
-export const PROXY_TOKEN_MAX_TTL_MS = 365 * 24 * 60 * 60_000;
 
 /** A card that names only `cards`, in "Out of date" and `lanCards`, for a reader who does not see the others. */
 export function withoutHiddenCards<T extends { readonly capabilities: CardCapabilities }>(

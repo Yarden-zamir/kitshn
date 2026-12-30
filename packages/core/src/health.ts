@@ -70,8 +70,6 @@ export const BUILT_IN_ISSUE_KINDS = [
   "plugin_unregistered",
   "mixed_host_loopback",
   "server_mesh_unchecked",
-  "proxy_backend_bypass",
-  "public_proxy_spend",
   "wire_public",
   "visitors_ask",
   "cloudflare_problem",

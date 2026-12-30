@@ -205,7 +205,6 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
         return ["Updated tags on ", cardPart(parts[1]!), ` (${parts.slice(2).join(" ")})`];
       break;
     case "site.configure":
-    case "proxy.configure":
     case "actions.configure":
       if (parts.length === 2) return [`Configured ${op.split(".")[0]} on `, cardPart(parts[1]!)];
       break;
@@ -266,16 +265,6 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
       return ["Undid going back in ", card];
     case "site.go_back_failed":
       if (parts.length === 2) return ["Could not change the time of ", cardPart(parts[1]!)];
-      break;
-    case "proxy.issue_token":
-    case "proxy.revoke_token":
-      if (parts.length >= 3)
-        return [
-          op === "proxy.issue_token"
-            ? `Issued proxy token ${parts.slice(2).join(" ")} on `
-            : `Revoked proxy token ${parts.slice(2).join(" ")} on `,
-          cardPart(parts[1]!),
-        ];
       break;
     case "card.set_data":
       if (parts.length >= 2) {
@@ -440,7 +429,7 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
     case "deploy.preview_ensure":
       return ["Set up the preview ", card];
     case "deploy.start":
-      return ["Changed the proxies of ", card];
+      return ["Changed the settings of ", card];
     case "github.link_repo":
       return ["Changed the repository of ", card];
     case "github.delete_run_logs":

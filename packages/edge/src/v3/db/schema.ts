@@ -19,10 +19,10 @@ import { ACCESS_KIND } from "../kernel/kinds.ts";
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
-  ACCOUNTS_GONE,
   AUTO_SETS,
   BUILT_IN_CAPABILITIES,
   FIRST_TILES,
+  GONE,
   firstViewWire,
   MADE_VIEWS,
   CARD_TAGS,
@@ -663,8 +663,9 @@ const GUEST_ADDITIONS = [
    BEGIN ${fail("a guest joins no set or identity")}; END`,
 ];
 
-const goneOp = (value: string) =>
-  `(${value} GLOB '${ACCOUNTS_GONE}.*' OR ${value} GLOB 'event:${ACCOUNTS_GONE}.*')`;
+const anyGone = (value: string, before = "") =>
+  `(${GONE.map((name) => `${value} GLOB '${before}${name}.*'`).join(" OR ")})`;
+const goneOp = (value: string) => `(${anyGone(value)} OR ${anyGone(value, "event:")})`;
 /** A list with at least one entry, and every one is gone. An empty list never turns into null, which names every op. */
 const onlyGone = (ops: string) =>
   `(json_array_length(${ops})>0 AND NOT EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE NOT ${goneOp("e.value")}))`;
@@ -683,17 +684,28 @@ const guestsOfGone = (gone: string, asked = "") =>
 const isIdentityTable = (table: string) => IDENTITY_TABLES.some((each) => each === table);
 const COMBINED = `SELECT 1 WHERE ${there("wire_requirements")}`;
 
+/** What a card says that was a proxy. It keeps the rest of its notes. */
+const WAS_PROXY =
+  "This card was a proxy. kitshn has no proxies any more, so it does nothing now. You can delete it.";
+export const noteWasProxy = (cards: string) =>
+  `UPDATE cards SET notes=trim(notes||char(10,10)||'${WAS_PROXY}',char(10))
+    WHERE id IN (${cards}) AND instr(notes,'${WAS_PROXY}')=0`;
+
 /**
- * What accounts left behind (#909). A Wire that named only their rights goes. Another Wire keeps the rest of its list.
+ * What accounts (#909) and proxies left behind. A Wire that named only their rights goes. Another Wire keeps the rest of its list.
  * `card-issue` needs nothing here: the next report of the machine replaces it.
  */
-const ACCOUNTS_LEAVE: readonly Addition[] = [
-  `DELETE FROM capability_sync WHERE capability='${ACCOUNTS_GONE}'`,
-  `DELETE FROM event_subscriptions WHERE event_type GLOB '${ACCOUNTS_GONE}.*'`,
-  `UPDATE asks SET state='expired' WHERE state='pending' AND json_extract(spec,'$.op') GLOB '${ACCOUNTS_GONE}.*'`,
+const GONE_LEAVE: readonly Addition[] = [
+  `DELETE FROM capability_sync WHERE capability IN (${sqlList(GONE)})`,
+  "DELETE FROM card_links WHERE relation='uses'",
+  "DELETE FROM members WHERE verifier='proxy_token'",
+  "DROP TRIGGER IF EXISTS member_edges_no_proxy_token",
+  "DROP TRIGGER IF EXISTS members_no_proxy_token_conversion",
+  `DELETE FROM event_subscriptions WHERE ${anyGone("event_type")}`,
+  `UPDATE asks SET state='expired' WHERE state='pending' AND ${anyGone("json_extract(spec,'$.op')")}`,
   `UPDATE meta SET value=(SELECT json_group_object(m.key,m.value) FROM json_each(meta.value) m
-      WHERE m.key NOT GLOB '${ACCOUNTS_GONE}.*')
-    WHERE key GLOB 'notify_mutes:*' AND instr(value,'"${ACCOUNTS_GONE}.')>0`,
+      WHERE NOT ${anyGone("m.key")})
+    WHERE key GLOB 'notify_mutes:*' AND EXISTS (SELECT 1 FROM json_each(meta.value) m WHERE ${anyGone("m.key")})`,
   { when: `SELECT 1 WHERE NOT ${there("wire_requirements")}`, run: [guestsOfGone(onlyGone("w.ops"))] },
   {
     when: COMBINED,
@@ -716,9 +728,9 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
       withoutGone("wire_requirements", "scoped_ops"),
       IMMUTABLE_REQUIREMENTS,
       `DELETE FROM request_prompts WHERE parent IN (SELECT id FROM request_parents
-        WHERE closed IS NULL AND json_extract(frozen,'$.op') GLOB '${ACCOUNTS_GONE}.*')`,
+        WHERE closed IS NULL AND ${anyGone("json_extract(frozen,'$.op')")})`,
       `UPDATE request_parents SET closed='stale',closed_at=CAST(unixepoch('subsec')*1000 AS INTEGER),attempt=NULL
-        WHERE closed IS NULL AND json_extract(frozen,'$.op') GLOB '${ACCOUNTS_GONE}.*'`,
+        WHERE closed IS NULL AND ${anyGone("json_extract(frozen,'$.op')")}`,
     ],
   },
 ];
@@ -1143,13 +1155,6 @@ export const ADDITIONS: readonly Addition[] = [
     WHEN (OLD.verifier = 'oauth' OR NEW.verifier = 'oauth')
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("OAuth Members cannot change identity")}; END`,
-  `CREATE TRIGGER IF NOT EXISTS member_edges_no_proxy_token BEFORE INSERT ON member_edges
-    WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'proxy_token'
-    BEGIN ${fail("Proxy token Members cannot join sets or identities")}; END`,
-  `CREATE TRIGGER IF NOT EXISTS members_no_proxy_token_conversion BEFORE UPDATE OF verifier, external_id ON members
-    WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
-      AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
-    BEGIN ${fail("Proxy token Members cannot change identity")}; END`,
   // A view is nobody (`access/view`): it joins no set and no account, and nothing turns into one or back.
   `CREATE TRIGGER IF NOT EXISTS member_edges_no_view BEFORE INSERT ON member_edges
     WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'view'
@@ -1159,15 +1164,16 @@ export const ADDITIONS: readonly Addition[] = [
       AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
     BEGIN ${fail("a view cannot change identity")}; END`,
   ...GUEST_ADDITIONS,
-  // Accounts left kitshn (#909). The table no longer takes the capability, as in a new kitshn, and its rows go. An older
-  // kitshn that comes back widens the table again by itself. The table takes `screen` and `view` too, which came later.
+  // Accounts left kitshn (#909), and so did proxies. The table no longer takes them, as in a new kitshn, and their rows go. An
+  // older kitshn that comes back finds the narrow table, so proxies stay gone there too. The table takes `screen` and `view` too, which came later.
   {
     when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_capabilities'
-      AND (instr(sql,'''${ACCOUNTS_GONE}''')>0 OR instr(sql,'''screen''')=0 OR instr(sql,'''view''')=0)`,
+      AND (${GONE.map((name) => `instr(sql,'''${name}''')>0`).join(" OR ")} OR instr(sql,'''screen''')=0 OR instr(sql,'''view''')=0)`,
     run: [
+      noteWasProxy("SELECT card_id FROM card_capabilities WHERE capability='proxy'"),
       cardCapabilitiesTable("card_capabilities_next"),
       `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
-       SELECT card_id, capability, version, config, granted_by FROM card_capabilities WHERE capability!='${ACCOUNTS_GONE}'`,
+       SELECT card_id, capability, version, config, granted_by FROM card_capabilities WHERE capability NOT IN (${sqlList(GONE)})`,
       // This guard on cards references the table being rebuilt. It comes back below, after the rename.
       "DROP TRIGGER IF EXISTS workload_lan_move_edge",
       "DROP TABLE card_capabilities",
@@ -1176,7 +1182,7 @@ export const ADDITIONS: readonly Addition[] = [
       ...PLACE_EDGE_CAPABILITY_TRIGGERS,
     ],
   },
-  ...ACCOUNTS_LEAVE,
+  ...GONE_LEAVE,
   // Of the apps without Docker (`service()`). No machine ever sent this event.
   "DELETE FROM event_subscriptions WHERE event_type='service.crashed'",
   "DROP INDEX IF EXISTS jobs_running_service",

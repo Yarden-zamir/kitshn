@@ -3203,7 +3203,6 @@ describe("keys of Cloudflare Access that do not load", () => {
       ["/op/room.create", cookies, post],
       ["/op/passkey/room.create", cookies, post],
       ["/mcp", cookies, post],
-      ["/proxy/keys/v1", cookies, {}],
       ["/stop", cookies, {}],
       ["/connect", machine, {}],
       ["/connect/backups/vps-1/config", machine, {}],
@@ -3920,16 +3919,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
             capabilities: { "external:t3": { type: "t3-app", address } },
           }),
         );
-      // An endpoint runs on the edge: the machine reaches it on the admin host, below its own path.
-      putCard(
-        sql,
-        storeCard("llm", {
-          roomId: "dev",
-          name: "Anthropic API",
-          capabilities: { proxy: { baseUrl: "https://api.anthropic.com" } },
-        }),
-      );
-      putCard(sql, storeCard("llm-unset", { roomId: "dev", capabilities: { proxy: {} } }));
       // A card of this same machine needs no address: the mesh reaches its local port or socket.
       putCard(
         sql,
@@ -3980,14 +3969,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       mesh: "loopback",
     });
     expect(policy["peers"]).toEqual([
-      {
-        cardId: "llm",
-        machineId: "edge",
-        address: "kit.example.com/proxy/llm",
-        capabilities: ["proxy"],
-        level: "control",
-        slug: "anthropic-api-llm",
-      },
       {
         cardId: "own-app",
         machineId: "vps-1",
@@ -4182,30 +4163,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([leaf2]);
 
     // Somebody deletes thread-2. Its next call makes a new Member without a place in the group.
-    await inDurable((sql) =>
-      putCard(
-        sql,
-        storeCard("group-api", {
-          roomId: "family",
-          placeId: null,
-          capabilities: { proxy: { baseUrl: "https://api.anthropic.com" } },
-        }),
-      ),
-    );
-    /** A proxy makes no Member, so it reads the group of a subject without one. */
-    const proxied = async (subject: string) =>
-      (await send("machine", "/proxy/group-api/v1", { headers: { "x-kitshn-attest": await token(subject) } }))
-        .status;
-    const outside = vi.spyOn(globalThis, "fetch");
-    const others = outside.getMockImplementation() ?? fetch;
-    outside.mockImplementation(async (input, init) =>
-      (input instanceof Request ? input.url : String(input)).startsWith("https://api.anthropic.com")
-        ? new Response("answer")
-        : others(input as Request, init),
-    );
-    expect([await proxied("thread-2"), await proxied("thread-new")]).toEqual([200, 200]);
     expect((await call("owner", "member.delete", { memberId: leaf2 })).status).toBe(200);
-    expect([await proxied("thread-2"), await proxied("thread-new")]).toEqual([403, 200]);
     expect(await rename("thread-2", "family")).toBe(403);
     const again = await subLeaf("thread-2");
     expect([again === leaf2, again === null]).toEqual([false, false]);

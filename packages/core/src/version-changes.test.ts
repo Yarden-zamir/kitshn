@@ -17,8 +17,8 @@ const shows = {
   env: decides("Variables", (names: readonly string[]) => said`${names}`),
   secrets: decides.allNames("Secrets"),
   crons: decides.line((crons: readonly string[]) => crons.map((cron) => said`Starts by itself: ${cron}`)),
-  proxies: decides.line((ids: readonly string[], _input: unknown, names: AskNames) =>
-    ids.length === 0 ? null : said`Calls outside APIs through: ${ids.map((id) => names.card(id))}`,
+  cards: decides.line((ids: readonly string[], _input: unknown, names: AskNames) =>
+    ids.length === 0 ? null : said`Starts the cards: ${ids.map((id) => names.card(id))}`,
   ),
   commit: details("Commit"),
 } as unknown as AnyShows;
@@ -27,7 +27,7 @@ const app = {
   env: ["A", "B"],
   secrets: { KEY: "one" },
   crons: ["5 * * * *"],
-  proxies: ["ai"],
+  cards: ["ai"],
   commit: "a1",
 };
 /** Everybody who reads it may see `ai`, and nobody may see `vault`. */
@@ -69,9 +69,9 @@ it("says which of several lines with the same words come and go", () => {
   expect(first({ crons: [] })).toEqual(['No longer · Starts by itself: "5 * * * *"']);
 });
 it("names what is new only as the readers may see it, and what is gone by its id", () => {
-  expect(first({ proxies: ["ai", "vault"] })).toEqual(["Calls outside APIs through: new vault"]);
-  expect(first({ proxies: ["ai"] }, { ...app, proxies: ["vault"] })).toEqual([
-    "Calls outside APIs through: new Anthropic; gone vault",
+  expect(first({ cards: ["ai", "vault"] })).toEqual(["Starts the cards: new vault"]);
+  expect(first({ cards: ["ai"] }, { ...app, cards: ["vault"] })).toEqual([
+    "Starts the cards: new Anthropic; gone vault",
   ]);
 });
 

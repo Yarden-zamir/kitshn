@@ -140,7 +140,7 @@ kitshn op subscriptions.create '{"on":"site.uploaded","where":{"subject":"inbox"
 
 ## Signals from a Compose app
 
-A Compose app tells kitshn that something happened, with no key and no polling: it POSTs to its own mesh socket, `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock` in every container, see [proxy cards](proxies.md#call-it-from-a-compose-container)).
+A Compose app tells kitshn that something happened, with no key and no polling: it POSTs to its own mesh socket, `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock` in every container).
 
 ```sh
 curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/_kitshn/event \

@@ -2,7 +2,7 @@
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
 import { moveProblem } from "./workload-placement.ts";
 import {
-  ACCOUNTS_GONE,
+  GONE,
   canonicalJson,
   dropsWorkloadLan,
   childrenOf,
@@ -504,7 +504,7 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
 
 /**
  * The rows that a sharing change wrote, for History and for `touchedLater`. Trust settings, keys and evidence are in
- * no patch, and a retired app connection or proxy token leaves only its Member row.
+ * no patch, and a retired app connection leaves only its Member row.
  */
 export function sharingPatch(before: PolicyRows, after: PolicyRows): RowPatch[] {
   const wires = (rows: PolicyRows) =>
@@ -563,11 +563,24 @@ export function readChange(
 
 /** The patch of a stored `changes` row. A row that does not decode throws. */
 export const decodePatch = (text: string): readonly RowPatch[] =>
-  Schema.decodeUnknownSync(Patch)(JSON.parse(text)).flatMap(withoutAccounts);
+  Schema.decodeUnknownSync(Patch)(JSON.parse(text)).flatMap(withoutGone);
 
-/** Accounts left kitshn (#909), so Undo of an older change writes none of them back. */
-function withoutAccounts(entry: RowPatch): readonly RowPatch[] {
-  if (entry.table === "card_capabilities" && entry.capability === ACCOUNTS_GONE) return [];
+/** Accounts (#909) and proxies left kitshn, so Undo of an older change writes none of them back. */
+function withoutGone(entry: RowPatch): readonly RowPatch[] {
+  if (entry.table === "card_capabilities" && GONE.includes(entry.capability)) return [];
+  if (
+    entry.table === "members" &&
+    entry.before?.member.kind === "leaf" &&
+    entry.before.member.verifier === "proxy_token"
+  )
+    return [];
+  if (entry.table === "cards" && entry.before)
+    return [
+      {
+        ...entry,
+        before: { ...entry.before, links: entry.before.links.filter(({ relation }) => relation !== "uses") },
+      },
+    ];
   if (entry.table !== "wires" || !entry.before?.ops?.some(isGoneOp)) return [entry];
   const ops = entry.before.ops.filter((op) => !isGoneOp(op));
   // Without a right that is left, the Wire stays away. An empty list is no Wire that somebody made.
@@ -749,75 +762,6 @@ function capabilityUndoProblem(
     : null;
 }
 
-/** The Member whose grant a link spends (a proxy link of a Compose deploy records it), or null. */
-const linkGrantor = (link: { readonly config: JsonObject } | undefined) =>
-  typeof link?.config["grantedBy"] === "string" ? link.config["grantedBy"] : null;
-
-/**
- * Why Undo may not write back the links of this card row, or null. A `uses` link with a `grantedBy` spends the grant
- * of that Member (`syncProxyLinks`), which only a deploy by that Member records after its own checks: Undo never
- * brings such a link back or names another Member on it. Undo may still remove one.
- */
-function linkUndoProblem(sql: SqlStorage, entry: RowPatch): string | null {
-  if (entry.table !== "cards" || entry.before === null) return null;
-  const current = store.getCard(sql, entry.id)?.links ?? [];
-  for (const link of entry.before.links) {
-    const grantor = linkGrantor(link);
-    if (link.relation !== "uses" || grantor === null) continue;
-    const now = current.find((each) => each.relation === "uses" && each.toCardId === link.toCardId);
-    if (linkGrantor(now) !== grantor)
-      return `it restores the uses link of ${entry.id} to ${link.toCardId} granted by another Member; deploy again instead`;
-  }
-  return null;
-}
-
-/**
- * Why Undo may not write back this row of a `proxy_token` Member, or null. A revoked token stays revoked, and its Wire
- * never comes back or lives longer: only `proxy.issue_token` gives a token its Member and its Wire.
- */
-function proxyTokenUndoProblem(sql: SqlStorage, patch: readonly RowPatch[], entry: RowPatch): string | null {
-  const isToken = (id: string) => {
-    const stored = store.getMember(sql, id);
-    if (stored !== null) return stored.kind === "leaf" && stored.verifier === "proxy_token";
-    // A Member that the same change deleted: its row in the patch tells what it was.
-    return patch.some(
-      (each) =>
-        each.table === "members" &&
-        each.id === id &&
-        each.before?.member.kind === "leaf" &&
-        each.before.member.verifier === "proxy_token",
-    );
-  };
-  if (entry.table === "members" && entry.before !== null) {
-    const { member } = entry.before;
-    if (
-      member.kind === "leaf" &&
-      member.verifier === "proxy_token" &&
-      store.getMember(sql, entry.id) === null
-    )
-      return "it brings back a revoked proxy token; issue a new one with proxy.issue_token";
-  }
-  if (entry.table === "wires" && entry.before !== null && isToken(entry.before.who)) {
-    const current = store.getWire(sql, entry.id);
-    const fields = (wire: Omit<store.Wire, "id"> | null) =>
-      wire === null
-        ? null
-        : [
-            wire.targetKind,
-            wire.targetId,
-            wire.who,
-            wire.level,
-            wire.ops,
-            wire.needsPasskey,
-            wire.asks,
-            wire.endsAt,
-          ];
-    if (JSON.stringify(fields(current)) !== JSON.stringify(fields(entry.before)))
-      return "it brings back or extends the Wire of a proxy token; issue a new one with proxy.issue_token";
-  }
-  return null;
-}
-
 const hostAccessList = (config: JsonObject | undefined): readonly unknown[] =>
   Array.isArray(config?.["hostAccess"]) ? config["hostAccess"] : [];
 
@@ -888,11 +832,7 @@ export function undoProblem(
     if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
       return `it deletes ${entry.id}, which holds keys. Delete its keys first`;
   for (const entry of patch) {
-    const problem =
-      linkUndoProblem(sql, entry) ??
-      proxyTokenUndoProblem(sql, patch, entry) ??
-      hostAccessUndoProblem(sql, entry) ??
-      lanUndoProblem(sql, entry);
+    const problem = hostAccessUndoProblem(sql, entry) ?? lanUndoProblem(sql, entry);
     if (problem !== null) return problem;
   }
   for (const entry of patch)

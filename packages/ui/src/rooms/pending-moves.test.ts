@@ -116,7 +116,9 @@ describe("placeMoves", () => {
     const docsCard = graph.cards.get("docs" as CardId);
     const notesCard = graph.cards.get("notes" as CardId);
     if (!docsCard || !notesCard) throw new Error("no demo cards");
-    const plain = layoutRoomsFrom(graph, {}, {});
+    // One column more than its cards need.
+    const wide = { "home-lab": { x: 0, y: 0, cols: 3 } };
+    const plain = layoutRoomsFrom(graph, wide, {});
     const plainHome = plain.find((box) => box.room.id === "home-lab");
     if (!plainHome) throw new Error("no Home lab");
     // Find a genuinely free cell inside Home lab's existing grid, and an occupied one.
@@ -141,7 +143,7 @@ describe("placeMoves", () => {
       created: [],
     });
     const inside = flightMoves(graph, [flight(docsCard.id, freeSlot)]);
-    const boxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(inside));
+    const boxes = layoutRoomsFrom(graph, wide, {}, ghostCounts(inside));
     const home = boxes.find((box) => box.room.id === "home-lab");
     if (!home) throw new Error("no Home lab");
     // A free slot inside the grid: no extra row, so the Room does not bounce.
@@ -163,7 +165,7 @@ describe("placeMoves", () => {
       flight(docsCard.id, { col: 0, row: plainHome.rows, w: 1, h: 1 }),
       flight(notesCard.id),
     ]);
-    const mixedBoxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(mixed));
+    const mixedBoxes = layoutRoomsFrom(graph, wide, {}, ghostCounts(mixed));
     const mixedPlaced = placeMoves(graph, mixedBoxes, mixed);
     expect(mixedPlaced.extraRows.get("home-lab" as RoomId)).toBe(2);
     expect(mixedPlaced.places[0]?.ghost).not.toEqual(mixedPlaced.places[1]?.ghost);

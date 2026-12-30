@@ -238,7 +238,6 @@ function FirstDeployAsk(props: DeployAskProps) {
   // Everyone first: the list on the first screen is short.
   const shown = [...making].sort((a, b) => Number(isPublic(b)) - Number(isPublic(a)));
   const inRoom = room.kind === "create" ? deploy : pickRoom;
-  const proxies = deploy.proxies ?? [];
   const hostAccess = deploy.hostAccess ?? [];
   const guard = place?.composeGuard ?? null;
   const page = newAppPage(
@@ -249,13 +248,11 @@ function FirstDeployAsk(props: DeployAskProps) {
       wires: making.map((wire) => ({ ...wire, open: isPublic(wire) })),
       hostAccess,
       unguarded: guard === false || (guard === null && hostAccess.length > 0),
-      proxies: proxies.map(({ cardId }) => cardId),
       env: deploy.envSummary,
     },
     {
       room: () => said`${roomName(deploy, room)}`,
-      card: (id) => said`${proxies.find(({ cardId }) => cardId === id)?.name ?? id}`,
-      spends: (id) => proxies.some(({ cardId, publicSpend }) => cardId === id && publicSpend),
+      card: (id) => said`${id}`,
       member: (id) => said`${deploy.members.find((each) => each.id === id)?.name ?? id}`,
     },
   );

@@ -50,10 +50,9 @@ import { Option, Schema } from "effect";
 import type { RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { PLACEMENT_JOBS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { spendsOpenly } from "./asks.ts";
 import { restorePoints } from "./backup.ts";
 import { iconProblem } from "./card-icons.ts";
-import { authorOf, cardTitle, proxyLinks } from "./graph.ts";
+import { authorOf, cardTitle } from "./graph.ts";
 import { linkedRepos, settingsOf, type LinkedRepo } from "./repo-settings.ts";
 import { actionsOf } from "./exec.ts";
 import {
@@ -409,7 +408,6 @@ function plainNames(
         )
       );
     },
-    spends: (id) => spendsOpenly(graph, id as CardId, now),
     icon: (cardId, icon) => iconProblem(sql, cardId as CardId, icon),
     features(cardId) {
       const card = graph.cards.get(cardId as CardId);
@@ -434,14 +432,6 @@ function plainNames(
     preview(cardId) {
       const card = graph.cards.get(cardId as CardId);
       return card !== undefined && previewOf(card) !== null;
-    },
-    proxies(cardId) {
-      const card = graph.cards.get(cardId as CardId);
-      return card === undefined
-        ? []
-        : proxyLinks(graph, card)
-            .map((link) => link.toCardId)
-            .sort();
     },
     builds(cardId) {
       const from = graph.cards.get(cardId as CardId);

@@ -920,13 +920,6 @@ export const compose = (
       /** A dump command that runs in `service` before each backup; kitshn backs up every named volume. */
       readonly backup?: { readonly service: ComposeService; readonly dump: readonly string[] };
       readonly actions?: { readonly [name: string]: Action };
-      /**
-       * The proxy cards (at most 10) that the app calls on its proxy bridge (`KITSHN_MESH_URL` / `$KITSHN_MESH_SOCKET`).
-       * Accepts either an array of proxy card ids or an `{ alias: cardId }` map (exposing `KITSHN_MESH_PROXY_<ALIAS>`).
-       * Each deploy links the card to them, and the deployer must call each one itself (`use` with `proxy.call`).
-       * A preview reaches none. Dropping a proxy unlinks it.
-       */
-      readonly proxies?: readonly string[] | Readonly<Record<string, string>>;
       /** Exact Compose host-access risk strings (`K-818`) that this app requests owner approval for. */
       readonly hostAccess?: readonly string[];
     } = {},

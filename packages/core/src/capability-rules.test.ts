@@ -8,7 +8,7 @@ describe("opWritesCapability", () => {
       expect(opWritesCapability(key, "card.set_capability")).toBe(true);
       expect(opWritesCapability(key, "card.remove_capability")).toBe(true);
     }
-    for (const key of ["place", "proxy", "actions", "data", "zone"] as const) {
+    for (const key of ["place", "actions", "data", "zone"] as const) {
       expect(opWritesCapability(key, "card.set_capability")).toBe(false);
       expect(opWritesCapability(key, "card.remove_capability")).toBe(false);
     }

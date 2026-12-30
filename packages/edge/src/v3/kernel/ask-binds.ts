@@ -54,8 +54,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "device.invite": ITSELF,
   "device.revoke": ITSELF,
   "github.mint_token": REPO,
-  "proxy.issue_token": to("proxy"),
-  "proxy.revoke_token": ITSELF,
   "actions.webhook_token": to("actions"),
 
   // Run a command or open a connection.
@@ -103,7 +101,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "site.sql": ITSELF,
   "site.export": ITSELF,
   "site.kv_get": ITSELF,
-  "proxy.list_tokens": ITSELF,
   "actions.schedules": ITSELF,
   "backup.list": ITSELF,
   "plugins.list": ITSELF,
@@ -216,7 +213,6 @@ export const BINDS: Readonly<Record<string, Binds>> = {
   "values.set": to("values_meta"),
   "values.delete": to("values_meta"),
   "stores.set_bindings": to("bindings"),
-  "proxy.configure": to("proxy"),
   "actions.configure": to("actions"),
   "screen.open": ITSELF,
   "screen.open_any": ITSELF,

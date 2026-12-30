@@ -18,7 +18,6 @@ Read a task guide with `kitshn skill show <guide>`, and the syntax with `kitshn 
 | Build each push or tag, files into a GitHub release | `commit-builds` |
 | Several approvals for one change | `combined-approvals`, `approval-details` |
 | Who visits an app, Google sign-in, apps with OAuth | `app-identity`, `google-login`, `connected-apps` |
-| An API without its key in the app | `proxies` |
 | Join or recover a machine, domains, Site storage | `machines`, `infrastructure` |
 
 ## Find the right Card

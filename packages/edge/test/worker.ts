@@ -108,18 +108,3 @@ export function upstream(answer: (request: Request) => Response | Promise<Respon
   });
   return seen;
 }
-
-/** A call of `/proxy/<path>` on the admin host, as a person (`email`), a service token (`token`) or no one. */
-export async function callProxy(
-  path: string,
-  who: { email: string } | { token: string } | null,
-  init: RequestInit = {},
-): Promise<Response> {
-  const headers = new Headers(init.headers);
-  if (who !== null)
-    headers.set(
-      "cf-access-jwt-assertion",
-      await accessToken("admin-aud", "email" in who ? { email: who.email } : { common_name: who.token }),
-    );
-  return worker.fetch(new Request(`https://kit.example.com/proxy/${path}`, { ...init, headers }), v3Env);
-}

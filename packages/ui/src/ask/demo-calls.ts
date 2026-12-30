@@ -196,24 +196,6 @@ const CALLS: readonly Call[] = [
     },
   ],
   [
-    "ask-proxy-token",
-    "proxy.issue_token",
-    "control",
-    ["prices-api", "Prices API"],
-    "The price checker runs outside of kitshn.",
-    'issue the proxy token price-checker for "Prices API" (prices-api)',
-    {
-      headline: null,
-      lines: [
-        line.decides('Whoever holds the token can call: GET "/v1/prices/*"'),
-        line.decides("Whoever holds the token can call: POST /v1/quotes"),
-        line.decides("The token works for: 90 days"),
-      ],
-      undo: "call",
-      access: { ms: 7776000000 },
-    },
-  ],
-  [
     "ask-site-rollback",
     "site.rollback",
     "control",

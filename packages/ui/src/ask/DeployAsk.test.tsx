@@ -84,7 +84,7 @@ describe("first-deploy Ask", () => {
       ...deploy.wires[4]!,
       label: app.name,
       memberId: app.id,
-      skipped: "A connected app or a proxy token cannot approve requests.",
+      skipped: "A connected app cannot approve requests.",
     };
     renderDeploy({
       ...missingRoom,
@@ -353,7 +353,7 @@ describe("move-to-site Ask", () => {
     });
   });
 
-  it("shows exact hostAccess settings, unguarded machine warnings, and linked proxies with public spend risk", () => {
+  it("shows exact hostAccess settings and unguarded machine warnings", () => {
     const deploy = existingRoom.deploy!;
     const askWithContainment: AskView = {
       ...existingRoom,
@@ -372,10 +372,6 @@ describe("move-to-site Ask", () => {
       deploy: {
         ...deploy,
         hostAccess: ["devices:/dev/dri", "privileged"],
-        proxies: [
-          { cardId: "anthropic-7f3a1b", name: "Anthropic API", publicSpend: true },
-          { cardId: "openai-2c9d41", name: "OpenAI API", publicSpend: false },
-        ],
       } as AskView["deploy"],
     };
     renderDeploy(askWithContainment);
@@ -383,9 +379,5 @@ describe("move-to-site Ask", () => {
     expect(reaches).toContain("Direct access to a device of the machine (devices:/dev/dri)");
     expect(reaches).toContain("Full root privileges on the machine (privileged)");
     expect(reaches).toContain("does not confirm that it checks Compose files");
-    expect(summary()).toContain('Calls outside APIs through: "Anthropic API", "OpenAI API"');
-    expect(screen.getByRole("region", { name: "Open to the internet" }).textContent).toContain(
-      'Anyone can already call "Anthropic API" and spend its key.',
-    );
   });
 });

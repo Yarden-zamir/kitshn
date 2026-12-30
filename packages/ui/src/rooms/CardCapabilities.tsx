@@ -2,7 +2,7 @@
 // of its config, Remove where `card.remove_capability` may remove it, `+ Add capability` with the capabilities that the
 // panel can add (`card.set_capability`) under `CAPABILITY_RULES`, the place a workload runs on (`card.set_place`) and the
 // settings of a machine (`place.set_mesh`, `place.set_local_network`, `place.set_build_cache`). The bigger editors of a capability
-// (Actions, Active Site, proxy, values) stay in their own sections of the panel.
+// (Actions, Active Site, values) stay in their own sections of the panel.
 import {
   BUILT_IN_CAPABILITIES,
   PLACE_EDGE_ID,
@@ -58,7 +58,6 @@ import { plural } from "../lib/format.ts";
 const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], string>> = {
   workload: "Workload",
   place: "Place",
-  proxy: "API proxy",
   repo: "Repository",
   zone: "DNS zone",
   // The keys of a card live in its Secrets & values section; this capability is only the preview policy of a vault.
@@ -134,9 +133,6 @@ function summaryOf(card: Card, key: CapabilityKey): string | null {
     }
     case "place":
       return card.id === PLACE_EDGE_ID ? "Cloudflare edge · always online" : "Machine · Cloudflare Tunnel";
-    // The proxy section of the panel shows its upstream and key.
-    case "proxy":
-      return null;
     case "repo":
       return typeof config["repo"] === "string" ? config["repo"] : null;
     case "values_meta": {
@@ -187,7 +183,7 @@ function moveTargets(card: Card, graph: Graph): Card[] {
   const driver = workloadDriver(card);
   if (driver === null) return [];
   // An Active Site keeps its data where it runs: the Worker refuses to move it either way until its data is out.
-  if (hasCapability(card, "data") || hasCapability(card, "proxy")) return [];
+  if (hasCapability(card, "data")) return [];
   return [...graph.cards.values()].filter(
     (place) =>
       (place.id === PLACE_EDGE_ID || isMachineCard(place)) &&
@@ -244,7 +240,6 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
       "card.set_capability",
       "actions.configure",
       "github.link_repo",
-      "proxy.configure",
       "site.configure",
       "secrets.set",
       "values.set",

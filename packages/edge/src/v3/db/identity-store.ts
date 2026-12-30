@@ -13,7 +13,6 @@ import {
 import type { CheckTrust } from "../plugins/signed-check.ts";
 import { storageKey } from "./cost.ts";
 import {
-  deleteMember,
   putWire,
   dropGuestsWithoutShare,
   getMeta,
@@ -120,14 +119,6 @@ export function identitySnapshot(sql: SqlStorage): Snapshot {
   return next;
 }
 
-/** A proxy token is nothing but its Wire, so the last one retires it. */
-function retireCredential(sql: SqlStorage, before: Snapshot, who: string) {
-  const member = before.members.find((m) => m.id === who);
-  if (member?.kind !== "leaf" || member.verifier !== "proxy_token") return;
-  if (sql.exec("SELECT 1 FROM wires WHERE who=? LIMIT 1", who).toArray().length) return;
-  deleteMember(sql, who);
-}
-
 export interface IdentityChange {
   readonly revision: string;
   readonly wires?: readonly ({ readonly id: string; readonly delete: true } | StoredPolicyWire)[];
@@ -160,7 +151,6 @@ export function changeIdentity(
         if (!old || next.delete !== true || Object.keys(next).length !== 2)
           throw new Error("Invalid Wire deletion");
         sql.exec("DELETE FROM wires WHERE id=?", next.id);
-        retireCredential(sql, before, old.who);
         continue;
       }
       if (!("requirements" in next)) throw new Error("Explicit requirements required");

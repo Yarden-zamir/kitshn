@@ -56,7 +56,6 @@ export * from "./machine-copies.ts";
 export * from "./returned.ts";
 export * from "./http-rules.ts";
 export * from "./key-meta.ts";
-export * from "./proxy-rules.ts";
 export type {
   ActionOpInput,
   ExecOpInput,

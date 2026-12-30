@@ -7,7 +7,6 @@ import {
   canUsePasskey,
   effectiveWires,
   getLeaf,
-  isRestrictedVerifier,
   leavesOf,
   type Asks,
   type Graph,
@@ -42,11 +41,11 @@ export const isActive = (wire: Pick<Wire, "endsAt">, now: number) =>
   wire.endsAt === null || now < wire.endsAt;
 
 /**
- * A `proxy_token` is checked separately. Only people receive a passkey Wire, even in a set, and a view, whose person
+ * Only people receive a passkey Wire, even in a set, and a view, whose person
  * proves the passkey (`provesPasskey`).
  */
 export const receivesWire = (wire: Pick<Wire, "needsPasskey">, verifier: Verifier) =>
-  !isRestrictedVerifier(verifier) && (!wire.needsPasskey || canUsePasskey(verifier) || verifier === "view");
+  !wire.needsPasskey || canUsePasskey(verifier) || verifier === "view";
 
 /**
  * Who holds something on the target at `now`. A view is left out, because its Wires give nobody anything

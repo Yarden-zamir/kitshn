@@ -12,7 +12,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
 import { httpStats } from "../panels/source.ts";
-import { httpEndpoints } from "../viewers/endpoint.ts";
 import { httpRecipes } from "../viewers/recipes.ts";
 import { httpStores } from "../viewers/stores.ts";
 import { actionsOf, httpActionSchedules, httpRunAction } from "./actions.ts";
@@ -186,7 +185,6 @@ describe("a read that the page starts", () => {
     "stores.consumers": () => httpStores.consumers(RIFFLE),
     "stores.check": () => httpStores.check({ cardId: RIFFLE }),
     "deploy.recipe_read": () => httpRecipes.read({ cardId: RIFFLE }),
-    "proxy.list_tokens": () => httpEndpoints.tokens!.list(RIFFLE),
     "compose.stats": () => httpStats.compose(RIFFLE, "6h"),
     "place.stats": () => httpStats.place(RIFFLE, "6h"),
   };

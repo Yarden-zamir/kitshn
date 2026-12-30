@@ -3,7 +3,6 @@
 // connection. Pure: no Worker binding.
 import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
-import { hmacKey } from "../kernel/proxy-tokens.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 
 const PREFIX = { code: "kocode", access: "koat", refresh: "kort" } as const;
@@ -16,6 +15,32 @@ export interface Claim {
   readonly generation: number;
   /** In whole seconds, so it ends up to a second early. */
   readonly expiresAt: number;
+}
+
+const keys = new Map<string, Promise<CryptoKey>>();
+
+/** The HMAC key of one kind of token, derived once per master key. `domain`: the HKDF label, one for each kind. */
+function hmacKey(masterKey: string, domain: string): Promise<CryptoKey> {
+  const cached = `${domain}\n${masterKey}`;
+  let key = keys.get(cached);
+  if (key === undefined) {
+    key = (async () => {
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(masterKey), "HKDF", false, [
+        "deriveKey",
+      ]);
+      return crypto.subtle.deriveKey(
+        { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: new TextEncoder().encode(domain) },
+        base,
+        { name: "HMAC", hash: "SHA-256", length: 256 },
+        false,
+        ["sign"],
+      );
+    })();
+    // A rejected derivation must not stay cached.
+    key.catch(() => keys.delete(cached));
+    keys.set(cached, key);
+  }
+  return key;
 }
 
 const DOMAIN = "kitshn-app-token-v1";
