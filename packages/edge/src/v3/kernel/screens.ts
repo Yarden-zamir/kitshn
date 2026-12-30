@@ -66,7 +66,7 @@ export function movesTiles(graph: Graph, screen: Card, tiles: ViewTilesPatch, ne
       line.change(`Moves or resizes ${names.join(", ")}`),
       line.detail("Everybody who uses this Screen sees them there."),
     ],
-    undo: null,
+    undo: "call",
     access: "none",
   };
   return {

@@ -734,6 +734,14 @@ describe("/op: Run, Ask, Refuse", () => {
     expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ endsAt: null });
   });
 
+  it("cannot hold a share that asks at the page before combined approvals are there, and says so", async () => {
+    const object = await seed();
+    const wire = { ...timedWire(Date.now() + HOUR), asks: ":page" };
+    const { status, body } = await op(object, "ana", "wire.set", wire);
+    expect([status, body.error?.code]).toEqual([403, "refused"]);
+    expect(await inDb(object, (sql) => sql.exec("SELECT 1 FROM wires WHERE asks=':page'").toArray())).toEqual([]);
+  });
+
   it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {
     const object = await seed();
     await inDb(object, (sql) =>

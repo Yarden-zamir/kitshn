@@ -294,6 +294,29 @@ describe("writing a share that asks at the page", () => {
   });
 });
 
+describe("a yes to a new Folder", () => {
+  const made = { name: "New folder", parentRoomId: "garden" };
+  const wire = { ...roomTarget("garden" as RoomId), who: "kim", level: "use", ops: null };
+  const changes = {
+    "its Room got another name": ["room.rename", { roomId: "garden", name: "Yard" }],
+    "somebody got access to its Room": [
+      "wire.set",
+      { wireId: null, ...wire, needsPasskey: false, asks: null, endsAt: null },
+    ],
+  } as const;
+  for (const [what, [op, input]] of Object.entries(changes))
+    scenario(`asks again after ${what}`, async (f) => {
+      asks(f);
+      const request = crypto.randomUUID();
+      const { question } = (await send(f, "room.create", made, { request })).error!;
+      expect(await f.op("owner", op, input)).toMatchObject({ ok: true });
+      const again = await send(f, "room.create", made, { request, yes: question!.change });
+      expect(again.error, JSON.stringify(again)).toMatchObject({ code: "confirm" });
+      const yes = again.error!.question!.change;
+      expect(await send(f, "room.create", made, { request, yes })).toMatchObject({ ok: true });
+    });
+});
+
 describe("a view that asks its person, on their own page", () => {
   const place = (f: Fixture, body: object, yes?: string, request = crypto.randomUUID()) =>
     f.onPage("owner", MAP, "/api/layout", body, {

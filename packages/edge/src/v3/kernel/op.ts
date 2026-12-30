@@ -3530,22 +3530,23 @@ export function askAtPage(
 ): void {
   const { memberId, view = null, page } = caller;
   if (!page) throw refused({ reason: "asks-at-page" });
-  const says = canonicalJson([decision, text, command ?? null] as never);
+  const first = requirements[0]!;
+  const target = {
+    kind: first.targetKind,
+    name: seesTarget(graph, memberId, asTarget(first), now)
+      ? placeName(graph, asTarget(first))
+      : "something that you do not see",
+  };
+  const says = canonicalJson([target, decision, text, command ?? null] as never);
   const bound: Bound = { op, hash, caller: memberId, view, page, says, requirements };
   if (saidYesTo(graph, bound, now)) return;
-  const first = requirements[0]!;
   throw new AsksAtPage({
     change: questionOf(graph, bound, now),
     view: view === null ? null : { id: view, name: publicName(graph, view) },
     op,
     text,
     decision,
-    target: {
-      kind: first.targetKind,
-      name: seesTarget(graph, memberId, asTarget(first), now)
-        ? placeName(graph, asTarget(first))
-        : "something that you do not see",
-    },
+    target,
     ...(command ? { command: command as NonNullable<PageQuestion["command"]> } : {}),
     quiet: quietWays(graph, caller, requirements, now),
   });

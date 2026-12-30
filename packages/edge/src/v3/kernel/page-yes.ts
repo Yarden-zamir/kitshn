@@ -50,13 +50,16 @@ export interface Bound {
   readonly requirements: readonly Requirement[];
 }
 
-/** The shares that ask, with their terms, and where the call acts. A yes ends when one of them changes. */
+/**
+ * Who asks, where the call acts, and every share there with its terms, so also who else gets what the call makes. A yes ends
+ * when one of them changes.
+ */
 const standsOn = (graph: Graph, { caller, view, requirements }: Bound, now: number) => [
   [caller, ...(view === null ? [] : [view])].map((id) => graph.members.get(id) ?? null),
   requirements.map((need) => [
     inheritanceChain(graph, asTarget(need)).map(targetKey),
     effectiveWires(graph, need)
-      .filter((wire) => (wire.who === view || wire.who === caller) && isActive(wire, now))
+      .filter((wire) => isActive(wire, now))
       .map((wire) => canonicalJson(wire))
       .toSorted(),
   ]),
