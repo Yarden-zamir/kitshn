@@ -233,6 +233,24 @@
   }
 }
 
+/* A new request with its buttons. The way to close it stands on the line of who asks. */
+.ask-arrived {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+}
+.ask-arrived .decision {
+  max-height: 62dvh;
+}
+.ask-arrived > .btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+}
+
 /* In the corner where the screen has room for it beside the other toasts, which stand in the middle. On a narrower one it
    stands with them in one stack, so it covers none. */
 @media (min-width: 1472px) {

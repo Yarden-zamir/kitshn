@@ -15,6 +15,7 @@ const { values: args } = parseArgs({
     dist: { type: "string" },
     measure: { type: "boolean" },
     shots: { type: "boolean" },
+    arrived: { type: "boolean" },
   },
 });
 if (args.out) mkdirSync(args.out, { recursive: true });
@@ -379,6 +380,19 @@ for (const [screen, options] of args.shots
     },
     options,
   );
+  await open(
+    "/",
+    [],
+    async (page, world) => {
+      await ready(page);
+      world.arrive(requestOf("deploy", "new"));
+      await page.getByRole("region", { name: "New request" }).waitFor();
+      row("it comes while the map is open")[`${screen}: map`] = await presses(page, world);
+      // What became of it stays for a moment, and then the map is free again.
+      await page.getByRole("region", { name: "New request" }).waitFor({ state: "detached", timeout: 9_000 });
+    },
+    options,
+  );
 }
 console.table(table);
 if (!args.measure)
@@ -391,6 +405,27 @@ if (!args.measure)
       );
 
 if (args.out)
+  for (const colorScheme of ["light", "dark"] as const)
+    for (const [screen, options] of [
+      ["desktop", {}],
+      ["wide", { viewport: { width: 1600, height: 900 } }],
+      ["phone", PHONE],
+    ] as const)
+      for (const kind of ["deploy", "command"] as const)
+        await open(
+          "/",
+          [],
+          async (page, world) => {
+            await ready(page);
+            world.arrive(requestOf(kind, "new"));
+            await page.waitForTimeout(1_500);
+            await page.screenshot({
+              path: resolve(args.out!, `arrived-${kind}-${screen}-${colorScheme}.png`),
+            });
+          },
+          { ...options, colorScheme },
+        );
+if (args.out && !args.arrived)
   for (const colorScheme of ["light", "dark"] as const)
     for (const [screen, options] of [
       ["desktop", {}],
