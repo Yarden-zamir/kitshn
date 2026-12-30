@@ -2,6 +2,7 @@
 // while another view still can. Each request comes from the table of the contract, so a new one has to say here what it is.
 import {
   buildGraph,
+  isMachineCard,
   PLACE_EDGE_ID,
   roomTarget,
   SCREEN_LEVELS,
@@ -19,10 +20,14 @@ import {
   type ViewState,
 } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { configDriftOf } from "../rooms/deployments.ts";
 import { CLEAN } from "../rooms/lenses.ts";
+import { demoMoveAsks } from "../ask/demo.ts";
+import type { ViewReads } from "../lib/state.ts";
+import { healthIssues } from "../views/health.ts";
 import type { LiveEvent, RoomsSnapshot } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
 import { cutGraph } from "./cut.ts";
@@ -88,9 +93,13 @@ const REQUESTS: { readonly [Request in ViewAsk["ask"]]: Extract<ViewAsk, { ask: 
 const ALL = Object.values(REQUESTS);
 
 const base = await demoRoomsSource({ latencyMs: 0, live: false }).load();
-const withRights = (snapshot: RoomsSnapshot, may: readonly ViewRight[]): RoomsSnapshot => ({
+const withRights = (
+  snapshot: RoomsSnapshot,
+  may: readonly ViewRight[],
+  reads: ViewReads | "all" = "all",
+): RoomsSnapshot => ({
   ...snapshot,
-  views: { ...snapshot.views, [MAP]: { name: "View: Map", reads: "all", may } },
+  views: { ...snapshot.views, [MAP]: { name: "View: Map", reads, may } },
 });
 const rightsOf = (may: readonly ViewRight[], view: string | null = "map") => ({
   graph: buildGraph(base.graph),
@@ -143,13 +152,29 @@ describe("what a view may ask for", () => {
   });
 });
 
+const NO_JOBS = new Map();
+
 /** The frame around the Map and the real store, with a kitshn whose shares of the Map change. */
-async function page(first: readonly ViewRight[] = [FULL]) {
+async function page(
+  first: readonly ViewRight[] = [FULL],
+  {
+    reads = "all",
+    from = (snapshot) => snapshot,
+    ...more
+  }: {
+    readonly reads?: ViewReads | "all";
+    readonly from?: (snapshot: RoomsSnapshot) => RoomsSnapshot;
+  } & Partial<
+    Pick<ComponentProps<typeof ViewFrame>, "asksToAnswer" | "myAsks" | "actions" | "issues" | "activity">
+  > = {},
+) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
   const { load, subscribe } = source;
   let may = first;
   let notify: (event: LiveEvent) => void = () => {};
-  vi.spyOn(source, "load").mockImplementation(async () => withRights(withView(await load(), "other"), may));
+  vi.spyOn(source, "load").mockImplementation(async () =>
+    withRights(withView(from(await load()), "other"), may, reads),
+  );
   vi.spyOn(source, "subscribe").mockImplementation((onEvent, onLive) => {
     notify = onEvent;
     return subscribe(onEvent, onLive);
@@ -177,7 +202,7 @@ async function page(first: readonly ViewRight[] = [FULL]) {
         search="docs"
         now={Date.now()}
         store={store}
-        activity={new Map()}
+        activity={NO_JOBS}
         selection={new Set([DOCS])}
         onSelect={() => seen.opened.push("select")}
         onOpenCard={() => seen.opened.push("card")}
@@ -198,6 +223,7 @@ async function page(first: readonly ViewRight[] = [FULL]) {
           onKnows: () => {},
           command: null,
         }}
+        {...more}
       />
     );
   }
@@ -383,5 +409,89 @@ describe("what a view reads", () => {
     const cards = [...graph.cards.keys()].filter((id) => !stores.includes(id));
     const reads = { rooms: [...graph.rooms.keys()], cards, members: [], wires: [] };
     expect(drifts(cutGraph(graph, reads, base.viewer))).toEqual([]);
+  });
+});
+
+describe("the words that a view gets", () => {
+  /** Every text of a state, wherever it stands. */
+  const textsOf = (value: unknown, seen = new Set<unknown>()): string[] => {
+    if (typeof value === "string") return [value];
+    if (typeof value !== "object" || value === null || seen.has(value)) return [];
+    seen.add(value);
+    const inside = value instanceof Map || value instanceof Set ? [...value].flat() : Object.values(value);
+    return inside.flatMap((each) => textsOf(each, seen));
+  };
+  /** Each Room, card and Member has a name that no other text of kitshn holds. */
+  const marked = (id: string) => `⟦${id}⟧`;
+  const from = (snapshot: RoomsSnapshot): RoomsSnapshot => {
+    const mark = <T extends { readonly id: string; readonly name: string }>(all: readonly T[]) =>
+      all.map((each) => ({ ...each, name: marked(each.id) }));
+    const { rooms, cards, members } = snapshot.graph;
+    return {
+      ...snapshot,
+      graph: { ...snapshot.graph, rooms: mark(rooms), cards: mark(cards), members: mark(members) },
+    };
+  };
+  const [HOME, PI] = ["home-lab", "pi"] as [RoomId, CardId];
+  const { toAnswer, mine } = demoMoveAsks(Date.now());
+  const claude = "claude-laptop" as MemberId;
+  const says = {
+    from,
+    asksToAnswer: toAnswer.map((each) => ({ ...each, caller: { ...each.caller, name: marked(claude) } })),
+    myAsks: mine.map((each) => ({ ...each, approver: marked("dana") })),
+    actions: [
+      { id: 1, passkey: false, created: [], steps: [{ kind: "place", cardId: RIFFLE, placeId: PI }] },
+    ],
+    issues: healthIssues({
+      ...from(base),
+      returned: null,
+      graph: buildGraph(from(base).graph),
+      now: Date.now(),
+      diagnostics: null,
+      failures: [],
+      waitingRuns: [],
+    }),
+    activity: new Map([
+      [DOCS, { id: "j", cardId: DOCS, kind: "deploy", state: "running", text: `Pulls on ${marked(PI)}` }],
+    ]),
+  } satisfies Parameters<typeof page>[1];
+  const some = { rooms: [HOME, SITES], cards: [DOCS, RIFFLE], wires: [] };
+  const named = (state: ViewState) => new Set(textsOf(state).flatMap((text) => text.match(/⟦[^⟧]*⟧/g) ?? []));
+
+  it("name nobody and nothing that it may not read, in any text of its state", async () => {
+    const { seen } = await page([FULL], { ...says, reads: { ...some, members: [] } });
+    const state = seen.state!;
+    // Its own part, and the person at the page.
+    expect([...named(state)].toSorted()).toEqual([HOME, SITES, DOCS, RIFFLE, "you"].map(marked).toSorted());
+    expect(state.cards.find(({ id }) => id === DOCS)!.pending!.label).toBe(
+      `Moves to ${marked(HOME)}, somebody asks you`,
+    );
+    expect(state.cards.find(({ id }) => id === RIFFLE)!.pending!.label).toBe("A change waits");
+    expect(state.facts.activity.get(DOCS)).toMatchObject({ kind: "deploy", text: null });
+  });
+
+  it("name no machine and no person where it reads all the rest, whatever is wrong with a card", async () => {
+    const { graph } = from(base);
+    const cards = graph.cards.filter((card) => !isMachineCard(card)).map(({ id }) => id);
+    const reads = { rooms: graph.rooms.map(({ id }) => id), cards, members: [], wires: [] };
+    const { seen } = await page([FULL], { ...says, reads });
+    expect(seen.state!.cards.filter(({ wrong }) => wrong !== null).length).toBeGreaterThan(5);
+    const own = new Set([...reads.rooms, ...cards, "you"].map(marked));
+    expect([...named(seen.state!)].filter((name) => !own.has(name))).toEqual([]);
+  });
+
+  it("keep the name of each Member that it reads", async () => {
+    const { seen } = await page([FULL], { ...says, reads: { ...some, members: [claude] } });
+    expect(seen.state!.cards.find(({ id }) => id === DOCS)!.pending!.label).toBe(
+      `Moves to ${marked(HOME)}, ${marked(claude)} asks you`,
+    );
+    expect(seen.state!.facts.moves.map(({ ask }) => ask.caller.name)).toEqual([marked(claude)]);
+  });
+
+  it("are whole for a view that reads everything", async () => {
+    const { seen } = await page([FULL], says);
+    const texts = textsOf(seen.state).join(" ");
+    for (const text of [`${marked(claude)} asks you`, `waits for ${marked("dana")}`, `→ ${marked(PI)}`])
+      expect(texts).toContain(text);
   });
 });
