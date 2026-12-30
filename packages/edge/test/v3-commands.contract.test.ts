@@ -87,10 +87,10 @@ const asks = (name: string): Before => ({
 });
 const lee = (name: string): Before => ({ ...asks(name), by: "lee" });
 
-const READS = "It changes nothing.";
+/** Where a share asks before a read, it opens a request as every call does. The rows of `jobs` and `vault get` show it. */
+const READS = "It only reads.";
 const HERE = "It changes only this computer.";
 const MACHINE = "It needs a machine that is online.";
-const CLOUDFLARE = "It needs an account at Cloudflare.";
 
 const because = (why: string, names: string) =>
   Object.fromEntries(names.split(",").map((name) => [name.trim(), why]));
@@ -151,7 +151,11 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
     },
   ],
   "vault set": [{ run: (me) => `vault set box-${me} KEY`, there: holdsKey, leaves: 1 }],
+  "vault get": [{ run: (me) => `vault get box-${me} KEY`, says: /^from stdin$/ }],
   "vault delete": [{ run: (me) => `vault delete box-${me} KEY`, there: holdsKey, leaves: 0 }],
+  jobs: [{ run: (me) => `jobs act-${me}`, says: /^$/, answers: { sam: "done" } }],
+  // To add or remove a domain needs an account at Cloudflare.
+  domains: [{ run: () => "domains check free.example.com", says: /is a domain of kitshn/ }],
   limits: [
     { run: (me) => `limits page-${me} --per-minute 3`, there: page(() => '"perMinute":3'), leaves: true },
   ],
@@ -234,14 +238,13 @@ const COMMANDS: Record<string, readonly Row[] | string> = {
   "jobs attach": MACHINE,
   "jobs stop": MACHINE,
   "ssh-agent": MACHINE,
-  domains: CLOUDFLARE,
   mcp: "It passes on the calls of an agent, as tool call does.",
   "vault run": "It starts a program here with the keys, and changes none.",
 
   ...because(
     READS,
     `ls, show, ready, ready wire.set, ready wire.delete, whoami, check, logs, connection, stats,
-    access, draft, jobs, jobs logs, vault list, vault get, ssh-agent list, export, tool list, requests, requests inbox, requests sharing-status, requests read, asks,
+    access, draft, jobs logs, vault list, ssh-agent list, export, tool list, requests, requests inbox, requests sharing-status, requests read, asks,
     asks show, asks wait, skill show, completion, help, __complete, daemon state, daemon inspect,
     daemon plugins, daemon ops, daemon status, daemon mesh, daemon service logs, daemon skill check,
     daemon servers, daemon version`,
@@ -426,6 +429,8 @@ async function check(name: string, row: Row, me: Me) {
     const { said } = await terminals.get(by ?? me)!(fill(words(me)));
     if (takes) id = takes.exec(said)?.[1] ?? expect.fail(`${me}: no ${takes} in: ${said}`);
   }
+  // Otherwise it would prove nothing afterwards.
+  if (row.there) expect(there(), `${me}: ${row.run(me)}, before`).not.toEqual(row.leaves);
   let args = fill(row.run(me));
   let last = await run(args);
   // Some commands show a review first, and name the value that accepts it.
