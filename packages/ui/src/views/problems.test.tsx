@@ -1,12 +1,21 @@
 // The "!" and its note: the same advice everywhere, only what the viewer may do, and a copied text that is safe to paste.
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { buildGraph, type CardId, type JobId, type JobView, type MemberId } from "@kitshn/core/client";
+import {
+  buildGraph,
+  isOwner,
+  KITSHN_ROOM_ID,
+  type CardId,
+  type JobId,
+  type JobView,
+  type MemberId,
+} from "@kitshn/core/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import { adviceFor, command, problemText, viewAdvice, type AdviceReader } from "./advice.ts";
 import { healthIssues, jobIssue, type Issue } from "./health.ts";
+import { whoFixes, type IssuePage } from "./IssueAction.tsx";
 
 const NOW = Date.UTC(2026, 11, 30, 11);
 const C = (id: string) => id as CardId;
@@ -43,6 +52,69 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   window.history.replaceState(null, "", "/");
+});
+
+describe("a problem of kitshn itself, for an owner", () => {
+  const waits = {
+    command: "sudo /home/sam/.local/bin/kitshn ssh install --data /home/sam/.local/share/kitshn",
+  };
+  const live = { sshAgain: waits } as never;
+  const SOMEBODY = demoGraph(NOW).members.find(
+    (each) => each.kind === "leaf" && each.verifier === "person" && each.id !== "you",
+  )!.id;
+  /** The share of the owner with this condition. `whole`: whether the Worker lets them read the whole map. */
+  const owner = (condition: object, whole: boolean, viewer = "you") => {
+    const at = reader(viewer);
+    const input = demoGraph(NOW);
+    const graph = buildGraph({
+      ...input,
+      wires: input.wires.map((wire) =>
+        wire.targetId === KITSHN_ROOM_ID && wire.level === "control" ? { ...wire, ...condition } : wire,
+      ),
+    });
+    return {
+      ...at,
+      graph,
+      snapshot: { ...at.snapshot, admin: whole, liveMachines: { attic: live, studio: live } },
+    };
+  };
+  const ssh = (at: AdviceReader) =>
+    healthIssues({
+      graph: at.graph,
+      now: NOW,
+      pauseMode: "off",
+      liveMachines: at.snapshot.liveMachines ?? {},
+      cardHealth: {},
+      cardAlerts: {},
+      placements: {},
+      diagnostics: null,
+      failures: [],
+      waitingRuns: [],
+    }).find((each) => each.kind === "machine_ssh")!;
+
+  it.each([
+    ["without a condition", {}, true],
+    ["with a passkey", { needsPasskey: true }, true],
+    ["that somebody else approves", { asks: SOMEBODY }, false],
+  ])("names the steps and every command, with a share %s", (_share, condition, whole) => {
+    const at = owner(condition, whole);
+    const issue = ssh(at);
+    expect(isOwner(at.graph, M("you"), NOW)).toBe(true);
+    expect(adviceFor(issue, at)).toBe(issue.advice);
+    expect(issue.advice.commands).toHaveLength(4);
+    expect(JSON.stringify(adviceFor(issue, at))).not.toMatch(/Ask /);
+    expect(whoFixes(issue, at as unknown as IssuePage).mine).toBe(true);
+  });
+
+  it("still sends somebody else to an owner, with no command", () => {
+    const at = owner({}, false, "nobody-here");
+    expect(isOwner(at.graph, M("nobody-here"), NOW)).toBe(false);
+    expect(adviceFor(ssh(at), at)).toEqual({
+      steps: ["Ask an owner of kitshn to look at it."],
+      command: null,
+    });
+    expect(whoFixes(ssh(at), at as unknown as IssuePage).mine).toBe(false);
+  });
 });
 
 describe("the same advice for a view", () => {

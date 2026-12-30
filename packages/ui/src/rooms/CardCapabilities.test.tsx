@@ -12,7 +12,7 @@ const NOW = Date.UTC(2026, 11, 1, 12);
 const graph: Graph = buildGraph(demoGraph(NOW));
 const setup = {
   source: demoRoomsSource({ latencyMs: 0, live: false }),
-  admin: true,
+  owner: true,
   open: vi.fn(),
   reload: vi.fn(async () => {}),
 };

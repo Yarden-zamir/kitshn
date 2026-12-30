@@ -10,7 +10,7 @@ import { ProblemSign, type ProblemTone } from "../primitives/ProblemSign.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { adviceFor, pluginOf, problemText, type AdviceReader } from "./advice.ts";
 import { kindLabel, type Issue } from "./health.ts";
-import { IssueAction, type FixProps, type IssuePage } from "./IssueAction.tsx";
+import { IssueAction, whoFixes, type FixProps, type IssuePage } from "./IssueAction.tsx";
 import "./problems.css";
 
 /** What a mark shows: the worst problem of a card. */
@@ -109,6 +109,56 @@ function ProblemText({ issue }: { readonly issue: Issue }) {
   );
 }
 
+/** What this viewer can do about it. The note and the row in Health both show this, so they never say two things. */
+export function WhatToDo({ issue, reader }: { readonly issue: Issue; readonly reader: AdviceReader }) {
+  const advice = adviceFor(issue, reader);
+  const run = advice.command;
+  const there = run?.on === undefined ? undefined : reader.graph.cards.get(run.on);
+  const commands: readonly (readonly [string | null, string])[] =
+    advice.commands ??
+    (run
+      ? [
+          [
+            advice.plugin !== undefined
+              ? "Command of the plugin. Check it before you run it"
+              : there
+                ? `On ${cardFace(there).title} itself`
+                : null,
+            run.text,
+          ],
+        ]
+      : []);
+  return (
+    <>
+      {advice.plugin !== undefined && (
+        <p className="problem-stranger">
+          The plugin <strong>{advice.plugin}</strong> says this, and not kitshn:
+        </p>
+      )}
+      <ol>
+        {advice.steps.map((step, index) => (
+          <li key={`${index} ${step}`} dir="auto">
+            {step}
+          </li>
+        ))}
+      </ol>
+      {commands.map(([label, text]) => (
+        <div key={`${label} ${text}`}>
+          {label !== null && <span className="label">{label}</span>}
+          <div className="problem-command">
+            <code>{text}</code>
+            <CopyButton
+              text={text}
+              label={advice.commands ? `Copy the command: ${label}` : "Copy the command"}
+              icon
+            />
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
 function Note({
   issue,
   others,
@@ -135,9 +185,7 @@ function Note({
       </Dialog>
     );
   const reader: AdviceReader = { graph, snapshot, now, gateOptions, version: health.version };
-  const advice = adviceFor(issue, reader);
-  const run = advice.command;
-  const there = run?.on === undefined ? undefined : graph.cards.get(run.on);
+  const { mine } = whoFixes(issue, page);
   const text = problemText(
     issue,
     // The text of another problem can name a person, and nobody reads it again before they paste it.
@@ -170,37 +218,15 @@ function Note({
         <>
           <Button onClick={onClose}>Close</Button>
           <CopyButton text={text} label={`Copy all about ${issue.name}`} idle="Copy all" />
-          <IssueAction {...left} issue={issue} onStatus={setStatus} />
+          {/* The steps say whom to ask. The same words beside the buttons would look like one more. */}
+          {mine && <IssueAction {...left} issue={issue} onStatus={setStatus} />}
         </>
       }
     >
       <div className="problem-text">
         <ProblemText issue={issue} />
       </div>
-      {advice.plugin !== undefined && (
-        <p className="problem-stranger">
-          The plugin <strong>{advice.plugin}</strong> says this, and not kitshn:
-        </p>
-      )}
-      <ol>
-        {advice.steps.map((step, index) => (
-          <li key={`${index} ${step}`} dir="auto">
-            {step}
-          </li>
-        ))}
-      </ol>
-      {run && (
-        <div>
-          {there && <span className="label">On {cardFace(there).title} itself</span>}
-          {advice.plugin !== undefined && (
-            <span className="label">Command of the plugin. Check it before you run it</span>
-          )}
-          <div className="problem-command">
-            <code>{run.text}</code>
-            <CopyButton text={run.text} label="Copy the command" icon />
-          </div>
-        </div>
-      )}
+      <WhatToDo issue={issue} reader={reader} />
       {others.length > 0 && (
         <div>
           <span className="label">Also</span>

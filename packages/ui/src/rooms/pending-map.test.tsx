@@ -388,7 +388,7 @@ it("a move that combined approvals keep waits as a ghost, and a tap opens its re
     asked: [],
     pending: ["r1"],
     count: 1,
-    announce: false,
+    fresh: [],
     dismiss: () => {},
     reconnect: async () => {},
   } as never);

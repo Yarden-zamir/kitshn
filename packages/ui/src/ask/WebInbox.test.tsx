@@ -100,9 +100,9 @@ it("ignores socket contents, reconciles the badge and removes actions on account
   const calls = routes({ "/api/identity/inbox": () => current });
   const { result } = renderHook(() => useIdentity(true, "sam"));
   await waitFor(() => expect(result.current?.count).toBe(1));
-  expect(result.current?.announce).toBe(true);
+  expect(result.current?.fresh).toHaveLength(1);
   act(() => result.current?.dismiss());
-  expect(result.current?.announce).toBe(false);
+  expect(result.current?.fresh).toHaveLength(0);
   const invalidate = () =>
     act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: JSON.stringify(inbox) })));
   current = { ...inbox, requests: [] };

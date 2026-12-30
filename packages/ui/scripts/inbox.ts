@@ -15,6 +15,7 @@ const { values: args } = parseArgs({
     dist: { type: "string" },
     measure: { type: "boolean" },
     shots: { type: "boolean" },
+    arrived: { type: "boolean" },
   },
 });
 if (args.out) mkdirSync(args.out, { recursive: true });
@@ -372,6 +373,40 @@ for (const [screen, options] of args.shots
       "/",
       [requestOf("deploy", "one")],
       async (page, world) => {
+        // Somebody else answers, and kitshn sends a message, while a person reads.
+        const [mine] = world.requests[0]!.rows;
+        const kim = { ...mine!, id: "kim", label: "Kim", actions: [], nonce: null };
+        const show = (answered: boolean) => {
+          world.requests = world.requests.map((item) => ({ ...item, rows: [mine!, { ...kim, answered }] }));
+          world.events.forEach((send) => send());
+        };
+        show(false);
+        await ready(page);
+        await inbox(page).click();
+        await page.locator(".decision-details > summary").click();
+        const deny = page.getByRole("button", { name: "Deny" });
+        // They rest first, and a button at rest takes no focus.
+        await deny.click({ trial: true });
+        await deny.focus();
+        const before = await deny.elementHandle();
+        show(true);
+        await page.getByText("1 of 2 approved").waitFor();
+        assert.ok(
+          await page
+            .locator(".decision-details")
+            .getAttribute("open")
+            .then((open) => open !== null),
+          "Details stay open",
+        );
+        assert.ok(await before!.evaluate((element) => element === document.activeElement), "The focus stays");
+      },
+      options,
+    );
+  if (!args.measure)
+    await open(
+      "/",
+      [requestOf("deploy", "one")],
+      async (page, world) => {
         await ready(page);
         await inbox(page).click();
         for (const [name, count] of [
@@ -411,6 +446,52 @@ for (const [screen, options] of args.shots
     },
     options,
   );
+  await open(
+    "/",
+    [],
+    async (page, world) => {
+      await ready(page);
+      world.arrive(requestOf("deploy", "new"));
+      await page.getByRole("region", { name: "New request" }).waitFor();
+      if (!args.measure) {
+        // An answer that does not go out leaves it there with its buttons, and the next one waits.
+        world.arrive(requestOf("command", "newer"));
+        await page.getByText("1 of 2").waitFor();
+        world.errors = 1;
+        await page.getByRole("button", { name: "Deny" }).click();
+        await page.getByText(/^Response unconfirmed/).waitFor();
+        await page.waitForTimeout(2_000);
+        assert.equal(await page.getByText("1 of 2").count(), 1, "The next one waits");
+        assert.ok(await page.getByRole("button", { name: "Deny" }).isEnabled(), "The buttons come back");
+        assert.deepEqual(world.answered, []);
+      }
+      row("it comes while the map is open")[`${screen}: map`] = await presses(page, world);
+      if (screen === "desktop") {
+        // The next one takes the same place, with buttons that rest first.
+        if (args.measure) world.arrive(requestOf("command", "newer"));
+        await page.getByText("2 of 2").waitFor({ timeout: 4_000 });
+        const deny = page.getByRole("button", { name: "Deny" });
+        assert.ok(await deny.isDisabled(), "New buttons rest first");
+        if (args.out) await page.screenshot({ path: resolve(args.out, "arrived-second.png") });
+        // It never covers an open panel, whose newest lines stand at the bottom.
+        await page.getByRole("button", { name: /^Riffle, / }).click();
+        const boxOf = async (name: string) => (await page.locator(name).first().boundingBox())!;
+        await page.locator(".overlay").first().waitFor();
+        await page.waitForTimeout(700);
+        const [notice, panel] = [await boxOf(".ask-toasts"), await boxOf(".overlay")];
+        assert.ok(notice.x + notice.width <= panel.x, "The request stands beside the open panel");
+        if (args.out) await page.screenshot({ path: resolve(args.out, "arrived-beside-panel.png") });
+        return;
+      }
+      if (!args.measure) {
+        await page.getByText("2 of 2").waitFor();
+        await page.getByRole("button", { name: "Deny" }).click();
+      }
+      // What became of it stays for a moment, and then the map is free again.
+      await page.getByRole("region", { name: "New request" }).waitFor({ state: "detached", timeout: 9_000 });
+    },
+    options,
+  );
 }
 console.table(table);
 if (!args.measure)
@@ -423,6 +504,27 @@ if (!args.measure)
       );
 
 if (args.out)
+  for (const colorScheme of ["light", "dark"] as const)
+    for (const [screen, options] of [
+      ["desktop", {}],
+      ["wide", { viewport: { width: 1600, height: 900 } }],
+      ["phone", PHONE],
+    ] as const)
+      for (const kind of ["deploy", "command"] as const)
+        await open(
+          "/",
+          [],
+          async (page, world) => {
+            await ready(page);
+            world.arrive(requestOf(kind, "new"));
+            await page.waitForTimeout(1_500);
+            await page.screenshot({
+              path: resolve(args.out!, `arrived-${kind}-${screen}-${colorScheme}.png`),
+            });
+          },
+          { ...options, colorScheme },
+        );
+if (args.out && !args.arrived)
   for (const colorScheme of ["light", "dark"] as const)
     for (const [screen, options] of [
       ["desktop", {}],

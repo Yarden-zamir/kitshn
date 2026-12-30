@@ -1,9 +1,9 @@
 import {
-  KITSHN_ROOM_ID,
   buildGraph,
   callerLeaves,
   inheritanceChain,
   isActive,
+  isOwner,
   leavesOf,
   opPatternCovers,
   targetKey,
@@ -21,7 +21,7 @@ import {
 } from "@kitshn/core";
 import { type identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { visibleDescendants } from "../kernel/descendants.ts";
-import { graphEntities } from "../kernel/graph.ts";
+import { graphEntities, opensReads } from "../kernel/graph.ts";
 import { shownMembers } from "../kernel/shown-members.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "../kernel/state.ts";
 
@@ -64,11 +64,19 @@ export function reviewGraphs(input: ReturnType<typeof policyInput>, defaultAgeMs
 }
 
 // Passive reads carry no action proof. Conditional Wires describe reach but cannot
-// confer whole-map access, control of a target, key visibility or route diagnostics.
+// confer whole-map access, control of a target, key visibility or route diagnostics. The one exception is the Wire of
+// `opensReads`, as without combined approvals (`access/reads-without-proof`): each call still asks for its passkey.
 export function policyMap(snapshot: Snapshot, member: MemberId, now: number, input = policyInput(snapshot)) {
   const { wires: sources, ...entities } = input;
   const { projection, display, wires, details } = reviewGraphs(input, snapshot.trust.defaultAgeMs);
-  const authority = buildGraph({ ...entities, wires: wires.filter((w) => projection.unconditional(w.id)) });
+  const opens = new Set(
+    sources
+      .filter(
+        (wire) => projection.unconditional(wire.id) || opensReads(wire, normalizeWireRequirements(wire)),
+      )
+      .map(({ id }) => id),
+  );
+  const authority = buildGraph({ ...entities, wires: wires.filter(({ id }) => opens.has(id)) });
   const admin = holdsTopRoom(authority, member, READ_MAP, now);
   const seen = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority);
   const visible = { ...seen, members: shownMembers(authority, seen.members, member, now, display) };
@@ -92,15 +100,7 @@ export function policyMap(snapshot: Snapshot, member: MemberId, now: number, inp
     holdsTopRoom(authority, member, "member.set", now);
   // An owner may name everybody by their ID, also one whose share needs approvals.
   const names = new Set(visible.members.map(({ id }) => id));
-  const owns = visible.wires.some(
-    (w) =>
-      w.targetId === KITSHN_ROOM_ID &&
-      w.level === "control" &&
-      w.ops === null &&
-      isActive(w, now) &&
-      leaves.some((id) => leavesOf(display, w.who).has(id)),
-  );
-  const hides = !admin && !owns;
+  const hides = !admin && !isOwner(display, member, now);
   /** Nobody can save such rows: the review refuses an approver whom the person does not see. */
   const redacted = (rows: readonly WireRequirement[]) =>
     rows.map((row, n) =>

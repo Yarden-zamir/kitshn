@@ -1,7 +1,8 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { loadGraph } from "./graph.ts";
+import { loadGraph, readingGraph } from "./graph.ts";
+import { identitySwitchedOn } from "./identity-on.ts";
 import { placements, releaseRows } from "./workload-placement.ts";
 import {
   AT_PAGE,
@@ -116,7 +117,7 @@ export interface V3State {
   readonly views?: Readonly<Record<string, ViewSays>>;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
-  /** The viewer reads the whole map (`READ_MAP` on the top Room): the UI offers owner-only actions only then. */
+  /** The viewer reads the whole map (`READ_MAP` on the top Room), so nothing is left out here. */
   readonly admin: boolean;
   /** The pending Asks that this viewer can answer. */
   readonly pendingAsksCount: number;
@@ -169,19 +170,26 @@ export const linkedFor = (graph: Graph, viewer: MemberId, now: number) =>
     seen: seesTarget(graph, viewer, cardTarget(each.cardId), now),
   }));
 
-const seenPart = (sql: SqlStorage, viewer: MemberId, now: number) =>
-  store.identityEnabled(sql)
+/** What this Member, or a view, sees on the map. Whoever reads the whole map sees all of it, with combined approvals or without. */
+function seenPart(sql: SqlStorage, viewer: MemberId, now: number) {
+  const graph = readingGraph(sql, loadGraph(sql));
+  if (holdsTopRoom(graph, viewer, READ_MAP, now))
+    return {
+      rooms: [...graph.rooms.values()],
+      cards: [...graph.cards.values()],
+      members: [...graph.members.values()],
+    };
+  return identitySwitchedOn(sql)
     ? policyMap(identitySnapshot(sql), viewer, now).visible
-    : visibleGraph(loadGraph(sql), viewer, now);
+    : visibleGraph(graph, viewer, now);
+}
 /** Whom this Member sees on the map. */
 export const seenMembers = (sql: SqlStorage, viewer: MemberId, now: number): ReadonlySet<string> =>
   new Set(seenPart(sql, viewer, now).members.map(({ id }) => id));
 /** The Rooms and cards on the map of this Member, or of a view. */
 export const seenTargets = (sql: SqlStorage, viewer: MemberId, now: number) => {
-  const graph = loadGraph(sql);
-  return holdsTopRoom(graph, viewer, READ_MAP, now)
-    ? { rooms: [...graph.rooms.values()], cards: [...graph.cards.values()] }
-    : seenPart(sql, viewer, now);
+  const { rooms, cards } = seenPart(sql, viewer, now);
+  return { rooms, cards };
 };
 /**
  * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):

@@ -33,6 +33,7 @@ import {
   siteFile,
   workloadDriver,
   resourceLogs,
+  isOwner,
 } from "@kitshn/core/client";
 import {
   Suspense,
@@ -158,7 +159,7 @@ import { Portrait } from "../primitives/Portrait.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { keptAsRequest } from "../ask/source.ts";
-import { AskToast, InboxPanel, type OpenedAsk } from "../viewers/Inbox.tsx";
+import { AskToast, InboxPanel, RequestArrived, type OpenedAsk } from "../viewers/Inbox.tsx";
 import type { InPlace } from "../lib/open.ts";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor, type AddRequest } from "../viewers/StoreEditor.tsx";
@@ -194,6 +195,7 @@ import { SiteTime } from "../rooms/SiteTime.tsx";
 import { activeOf, isActive } from "../viewers/active-site.ts";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { issueMutesFor } from "../views/health.ts";
+import { NOT_ALL_SHOWN } from "../views/advice.ts";
 import { HealthView } from "../views/HealthView.tsx";
 import { useEnvChecks } from "../rooms/use-env-checks.ts";
 import type { IssuePage } from "../views/IssueAction.tsx";
@@ -270,56 +272,56 @@ const CLOCK_MS = 30_000;
 const NO_COLORS: ReadonlyMap<RoomId, string> = new Map();
 const NO_CARDS: ReadonlySet<CardId> = new Set();
 
-/** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
+/** The operational panels, in menu order. `owner`: only for an owner of kitshn. */
 const PANELS = {
   who: {
     section: "Workspace",
     label: "Who",
     icon: "people",
-    admin: false,
+    owner: false,
     keywords: "members people groups sets devices tokens repos machines everyone access",
   },
   history: {
     section: "Workspace",
     label: "History",
     icon: "clock",
-    admin: false,
+    owner: false,
     keywords: "changes undo jobs runs asks approvals audit",
   },
-  library: { section: "Workspace", label: "Library", icon: "file", admin: false, keywords: "files sites" },
+  library: { section: "Workspace", label: "Library", icon: "file", owner: false, keywords: "files sites" },
   backups: {
     section: "Workspace",
     label: "Backups",
     icon: "database",
-    admin: false,
+    owner: false,
     keywords: "restore snapshot jobs",
   },
   machines: {
     section: "System",
     label: "Machines",
     icon: "machine",
-    admin: true,
+    owner: true,
     keywords: "join add machine daemon connect again new computer lost stolen",
   },
   plugins: {
     section: "System",
     label: "Plugins",
     icon: "box",
-    admin: true,
+    owner: true,
     keywords: "plugins ops runtime daemon external edge",
   },
   ports: {
     section: "System",
     label: "Ports & repos",
     icon: "plug",
-    admin: false,
+    owner: false,
     keywords: "door port repo preview runs allow",
   },
   settings: {
     section: "System",
     label: "Settings",
     icon: "sliders",
-    admin: false,
+    owner: false,
     keywords:
       "push notifications mute snooze sign out everywhere preferences theme favicons snap grid runtime",
   },
@@ -329,7 +331,7 @@ const PANELS = {
     readonly section: string;
     readonly label: string;
     readonly icon: IconName;
-    readonly admin: boolean;
+    readonly owner: boolean;
     readonly keywords: string;
   }
 >;
@@ -960,12 +962,15 @@ export function App({
   const showUndo = undoesArrange || store.canUndo || topPending.undo !== null;
   const undoLabel = topPending.undo ? "Undoing…" : "Undo";
   const undoIcon = topPending.undo ? (topPending.undo.passkey ? "key" : "clock") : "undo";
-  const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   const returned = snapshot?.returned;
   // It opens by itself, and stays open over Resume, so the owner sees what is left.
   // `copies.returned` answers only an owner, so anybody else keeps the ordinary Pause.
   const owns = ready !== null && snapshot !== null && ownsKitshn(ready, snapshot.viewer, now);
+  const ownerHere = ready !== null && snapshot !== null && isOwner(ready, snapshot.viewer, now);
+  const shownPanels = PANEL_NAMES.filter(
+    (name) => !PANELS[name].owner || snapshot?.admin === true || ownerHere,
+  );
   const cameBack = owns && returned === "waits";
   if (cameBack && returnOpen === null) setReturnOpen(true);
   /** Pause, Lockdown and Resume need control of the top Room, and nobody can ask to resume. */
@@ -1956,7 +1961,12 @@ export function App({
             {panel === "backups" && (
               <BackupsPanel source={source.panels} graph={ready} nav={entityNav} onClose={closePanel} />
             )}
-            {panel === "machines" && (
+            {panel !== null && PANELS[panel].owner && !snapshot.admin && (
+              <OverlayPanel heading={PANELS[panel].label} onClose={closePanel}>
+                <p className="muted">{NOT_ALL_SHOWN}</p>
+              </OverlayPanel>
+            )}
+            {panel === "machines" && snapshot.admin && (
               <MachinesPanel
                 source={source.panels}
                 onAdd={() => setJoining("new")}
@@ -2000,7 +2010,9 @@ export function App({
                 onClose={closePanel}
               />
             )}
-            {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
+            {panel === "plugins" && snapshot.admin && (
+              <PluginsPanel source={source.panels} onClose={closePanel} />
+            )}
             {panel === "settings" && (
               <SettingsPanel
                 rooms={{
@@ -2411,10 +2423,9 @@ export function App({
           />
         )}
 
-        {identity?.announce && !askToast && !inboxOpen && (
-          <AskToast onOpen={openInbox} onDismiss={identity.dismiss} />
-        )}
-        {askToast && !inboxOpen && (
+        {identity && !inboxOpen && <RequestArrived identity={identity} />}
+        {/* The other one can be in the middle of a passkey, so this one waits. */}
+        {askToast && !inboxOpen && !identity?.fresh.length && (
           <AskToast
             ask={askToast}
             onOpen={() => openAsk(askToast.id, false)}
@@ -3037,7 +3048,7 @@ function CardPanel({
           store={store}
           setup={{
             source,
-            admin: snapshot.admin,
+            owner: isOwner(graph, snapshot.viewer, now),
             reload: store.reload,
             open(target) {
               switch (target) {
@@ -3079,7 +3090,7 @@ function CardPanel({
           card={card}
           layout={layout}
           onLayout={onLayout}
-          saves={snapshot.admin}
+          saves={snapshot.screen?.arranges === true}
         />
         <CardOps
           key={linkedJob ?? ""}
