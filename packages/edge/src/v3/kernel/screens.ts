@@ -15,7 +15,7 @@ import type { RouteOpName } from "@kitshn/core";
 
 export const ARRANGE = "screen.arrange" satisfies RouteOpName;
 
-/** Whether this Member places the shared tiles of a Screen, with no approval. The passkey is the caller's to check. */
+/** Whether this Member places the shared tiles of a Screen, with no approval. A share that needs a passkey counts too. */
 export function arranges(graph: Graph, viewer: MemberId, screen: CardId, now: number): boolean {
   const need = { ...cardTarget(screen), level: "control", op: ARRANGE } as const;
   const leaves = callerLeaves(graph, viewer);

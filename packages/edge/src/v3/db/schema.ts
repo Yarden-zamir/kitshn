@@ -726,8 +726,8 @@ const ACCOUNTS_LEAVE: readonly Addition[] = [
 
 const NO_SCREEN = "NOT EXISTS (SELECT 1 FROM card_capabilities WHERE capability='screen')";
 /** `layout.set` was the right to place the tiles. Its name stays beside the new one, so that an update can go back. */
-const withArrange = (table: string, ops: string, where: string) =>
-  `UPDATE ${table} SET ${ops}=json_insert(${ops},'$[#]','screen.arrange') WHERE ${where}
+const withArrange = (update: string, ops: string, where: string) =>
+  `${update} SET ${ops}=json_insert(${ops},'$[#]','screen.arrange') WHERE ${where}
     AND EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE e.value IN ('layout.set','layout.*'))
     AND NOT EXISTS (SELECT 1 FROM json_each(${ops}) e WHERE e.value='screen.arrange')`;
 const ON_TOP_ROOM = `target_kind='room' AND target_id='${KITSHN_ROOM_ID}'`;
@@ -738,13 +738,13 @@ const ON_TOP_ROOM = `target_kind='room' AND target_id='${KITSHN_ROOM_ID}'`;
  * Member, and then the next start makes it again. The ID of the Screen is random, so nothing can count on it.
  */
 const FIRST_SCREEN: readonly Addition[] = [
-  { when: `SELECT 1 WHERE ${NO_SCREEN}`, run: [withArrange("wires", "ops", ON_TOP_ROOM)] },
+  { when: `SELECT 1 WHERE ${NO_SCREEN}`, run: [withArrange("UPDATE wires", "ops", ON_TOP_ROOM)] },
   {
     when: `SELECT 1 FROM sqlite_master WHERE type='table' AND name='wire_requirements' AND ${NO_SCREEN}`,
     run: [
       "DROP TRIGGER immutable_requirements",
       withArrange(
-        "wire_requirements",
+        "UPDATE wire_requirements",
         "scoped_ops",
         `wire_id IN (SELECT requirements_id FROM wires WHERE ${ON_TOP_ROOM})`,
       ),

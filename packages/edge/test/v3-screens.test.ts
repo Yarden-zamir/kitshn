@@ -208,6 +208,15 @@ describe("whoever placed the tiles before", () => {
     const can = (who: string) => arranges(loadGraph(f.sql), who as MemberId, screen, Date.now());
     // Whoever needs a yes for it could not place them before either.
     expect(["owner", "kim", "jo", "bot"].filter(can)).toEqual(["owner", "kim"]);
+    // An owner still edits a share that holds the old name.
+    const wire = {
+      ...top,
+      wireId: "k",
+      who: "kim",
+      level: "control",
+      ops: ["layout.set", "screen.arrange", "card.move"],
+    };
+    expect(await f.op("owner", "wire.set", wire)).toMatchObject({ ok: true });
     // A rule still changes only with a new row.
     expect(() => f.sql.exec("UPDATE wire_requirements SET scoped_ops='[]'")).toThrow();
   });

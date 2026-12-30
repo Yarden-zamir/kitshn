@@ -111,9 +111,10 @@ export interface ReturnSource {
 
 /**
  * Whether a copy would replace something that somebody made, so that it needs their word. A start and the first visit
- * alone make the two Rooms, the cards of the domains, the Screen with its views and the owners that the installer names, so that kitshn still counts
- * as empty: on a bad day many people find the copy only after they looked at the empty map. It can overlook a setting,
- * for example Pause, and it does not count what kitshn itself and the installer did. That loses nothing, because `bring` keeps a copy of every map that it replaces.
+ * alone make the two Rooms, the cards of the domains, the Screen, the views and the owners that the installer names, so
+ * that kitshn still counts as empty: on a bad day many people find the copy only after they looked at the empty map. It
+ * can overlook a setting, for example Pause, and it does not count what kitshn itself and the installer did. That
+ * loses nothing, because `bring` keeps a copy of every map that it replaces.
  */
 export function holdsData(sql: SqlStorage): boolean {
   if (!hasMap(sql)) return false;
