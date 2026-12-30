@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { KITSHN_ROOM_ID, REQUEST_HEADER, type CardId } from "@kitshn/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

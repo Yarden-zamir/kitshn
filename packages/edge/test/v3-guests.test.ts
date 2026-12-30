@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import type { CardId, MemberId } from "@kitshn/core";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
