@@ -6140,6 +6140,42 @@ describe("a look into the data of a Site", () => {
       expect(await change(f, add)).toMatchObject({ ok: true });
     });
 
+    scenario("takes the passkey of whose control needs one, without a version", async (f) => {
+      await withData(f);
+      f.grant("garden", "kim", { id: "use", level: "use" });
+      f.grant("garden", "kim", { id: "control", needsPasskey: true });
+      f.changed();
+      const input = { cardId, collection: "own", action: "delete", id: "own" };
+      const send = (passkey: boolean) => f.onPage("kim", null, "/op/site.rows_mutate", input, { passkey });
+      expect(await send(false)).toMatchObject({ ok: false, error: { code: "passkey" } });
+      expect(await left(f)).toBe(1);
+      expect(await send(true)).toMatchObject({ ok: true });
+      expect(f.requests()).toEqual([]);
+    });
+
+    for (const combined of [true, false])
+      scenario(
+        `asks the one approver of a share, with combined approvals ${combined ? "on" : "off"}`,
+        async (f) => {
+          await withData(f);
+          f.unshare();
+          f.flags.enabled = combined;
+          f.grant("garden", "bot", { id: "use", level: "use" });
+          f.grant("garden", "bot", { id: "control", asks: "owner" });
+          f.changed();
+          const call = { ifVersion: await revision(f) };
+          expect((await change(f, {})).error?.message).toContain("ifVersion");
+          const asked = await change(f, call);
+          expect(asked).toMatchObject(asks);
+          const yes = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+          expect(await f.op("owner", "ask.answer", { askId: asked.askId, ...yes })).toMatchObject({
+            ok: true,
+          });
+          expect(await change(f, call)).toMatchObject({ ok: true });
+          expect(await left(f)).toBe(0);
+        },
+      );
+
     scenario("holds for a Site on a machine", async (f) => {
       await withData(f);
       f.grant("garden", "bot", { id: "plain", level: "use" });

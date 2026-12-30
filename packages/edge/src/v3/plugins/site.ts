@@ -703,7 +703,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       rows_mutate: callOp({
         description:
-          "Create, patch (JSON Merge Patch) or delete a row of a collection of an Active Site, under its rules. Open pages see it live. Pass the revision in ifVersion to reject a stale edit even after replacement. Numeric ifVersion remains supported.",
+          "Create, patch (JSON Merge Patch) or delete a row of a collection of an Active Site, under its rules. Open pages see it live. Pass the revision in ifVersion to reject a stale edit even after replacement. Numeric ifVersion remains supported. A change that somebody has to approve because of the rule of its row needs the revision.",
         input: Schema.Union([
           Schema.Struct({
             cardId: CardIdSchema,
