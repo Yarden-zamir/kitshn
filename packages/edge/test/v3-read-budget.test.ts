@@ -1,3 +1,4 @@
+import "./old-approvals.ts";
 import { HISTORY_KEPT } from "@kitshn/core/history";
 import { copiedRows } from "./copy.ts";
 import { runInDurableObject } from "cloudflare:test";
@@ -2052,7 +2053,7 @@ it("rolls back failed retention and backs off across unrelated alarms", () =>
     sql.exec(
       "INSERT INTO jobs(id,kind,caller,state,created_at) VALUES('finished','session','owner','succeeded',0)",
     );
-    store.addChange(sql, { at: 0, member: "owner", summary: "audit", patch: [], undoes: null });
+    store.addChange(sql, { at: 0, member: "owner", summary: "card.move", patch: [], undoes: null });
     store.putMeta(sql, "history_retention_due", "0");
     sql.exec(
       "CREATE TRIGGER fail_retention BEFORE DELETE ON changes BEGIN SELECT RAISE(ABORT,'retry later'); END",
@@ -2092,7 +2093,13 @@ it("runs due retention in the alarm, preserves a live Pass and skips a second sw
       "INSERT INTO passes VALUES('p','held','host','owner','op','key','{}','hash','{}',?,NULL)",
       Date.now() + DAY,
     );
-    const id = store.addChange(sql, { at: 0, member: "owner", summary: "audit", patch: [], undoes: null });
+    const id = store.addChange(sql, {
+      at: 0,
+      member: "owner",
+      summary: "card.move",
+      patch: [],
+      undoes: null,
+    });
     expect(projectionImpact(sql, String(id))).toEqual({
       sites: new Set(),
       previouslyLive: new Set(),
@@ -2281,7 +2288,7 @@ it("reads nothing more for guests in a change that ends no share, and two rows b
       storage.transactionSync(() => {
         const writer = new Writer(meter.sql);
         edit(writer);
-        commit(meter.sql, writer, "owner" as MemberId, "test", Date.now(), null);
+        commit(meter.sql, writer, "owner" as MemberId, "card.move", Date.now(), null);
       });
       return meter.cost().rowsRead;
     };

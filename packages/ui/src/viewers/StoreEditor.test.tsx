@@ -499,11 +499,45 @@ describe("The health of each key", () => {
       expect(run).toHaveBeenCalledWith("card.set_capability", {
         cardId: "secrets",
         capability: "values_meta",
-        config: expect.objectContaining({
-          keys: expect.objectContaining({ DATABASE_URL: { testAction: name } }),
-        }),
+        config: { keys: { DATABASE_URL: { testAction: name } } },
       }),
     );
+  });
+
+  it("goes on with a one-click test whose Action waited for the passkey", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const card = buildGraph(demoGraph(Date.now())).cards.get("secrets" as CardId)!;
+    const run = vi.fn(async () => ({ ok: true, data: { changeId: "chg-1" } }));
+    const configureActions = vi.fn(async (_cardId: CardId, _actions: unknown): Promise<void> => {
+      throw new Error("It waits for your passkey.");
+    });
+    const view = (shown: typeof card) => (
+      <StoreEditor card={shown} stores={{ ...source.stores, configureActions }} run={run as never} />
+    );
+    const { rerender } = render(view(card));
+    const db = await key("DATABASE_URL");
+    await userEvent.click(within(db).getByRole("button", { name: "Details" }));
+    const preset = () => within(within(db).getByRole("group", { name: "One-click test of DATABASE_URL" }));
+    await userEvent.click(preset().getByRole("button", { name: "GitHub token" }));
+    await userEvent.click(preset().getByRole("button", { name: "Save test" }));
+    await screen.findByText("It waits for your passkey.");
+    // After the passkey the page sends that call again by itself, so the card has the Action now.
+    const [, actions] = configureActions.mock.calls[0]!;
+    const name = Object.keys(actions as object).find((each) => !Object.hasOwn(DEMO_KEY_ACTIONS, each))!;
+    const held = { version: 9, grantedBy: null, config: actions } as never;
+    rerender(view({ ...card, capabilities: { ...card.capabilities, actions: held } }));
+    await userEvent.click(preset().getByRole("button", { name: "Save test" }));
+    await waitFor(() =>
+      expect(run).toHaveBeenCalledWith(
+        "card.set_capability",
+        expect.objectContaining({
+          config: expect.objectContaining({
+            keys: expect.objectContaining({ DATABASE_URL: { testAction: name } }),
+          }),
+        }),
+      ),
+    );
+    expect(configureActions).toHaveBeenCalledTimes(1);
   });
 
   it("reads the health of the Actions once one starts on its own, by a trigger too", async () => {
@@ -553,11 +587,8 @@ describe("The health of each key", () => {
       expect(run).toHaveBeenCalledWith(
         "card.set_capability",
         expect.objectContaining({
-          config: expect.objectContaining({
-            keys: expect.objectContaining({
-              CF_API_TOKEN: expect.objectContaining({ testAction: "test_key_c4f9q2" }),
-            }),
-          }),
+          // The key names that test already, so nothing about it changes.
+          config: { keys: { CF_API_TOKEN: {} } },
         }),
       ),
     );
@@ -618,14 +649,14 @@ describe("The health of each key", () => {
       expect(run).toHaveBeenCalledWith(
         "card.set_capability",
         expect.objectContaining({
-          config: expect.objectContaining({
-            keys: expect.objectContaining({
+          config: {
+            keys: {
               SESSION_KEY: {
                 description: "Cookie signing key",
                 expiresAt: Date.UTC(2031, 0, 31, 23, 59, 59),
               },
-            }),
-          }),
+            },
+          },
         }),
       ),
     );

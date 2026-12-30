@@ -208,9 +208,6 @@ export interface FrameFacts {
   readonly onChangeIcon?: (cardId: CardId) => void;
   /** Opens the question of an Action, or starts one that needs none. */
   readonly onRunAction?: (card: Card, action: string, view: MemberId) => void;
-  /** The app cards whose app this tab removed: their delete needs no warning. */
-  readonly removedApps: ReadonlySet<CardId>;
-  readonly onAppRemoved: (cardId: CardId) => void;
   /** Removes the app of a card before the card goes. */
   readonly apps: AppOpsSource;
   /**
@@ -447,7 +444,7 @@ export function ViewFrame({
   const pausedHere = useSyncExternalStore(watchQuestions, () => isPausedView(by));
   // Whoever goes to another view answers the questions of this one with no.
   useEffect(() => () => endQuestions((question) => question.view?.id === by), [by]);
-  const { askSource, onAsksChanged, onOpenHistory, onInspectMember, onChangeIcon, removedApps } = facts;
+  const { askSource, onAsksChanged, onOpenHistory, onInspectMember, onChangeIcon } = facts;
   const asksToAnswer = facts.asksToAnswer ?? NO_ASKS;
   const myAsks = facts.myAsks ?? NO_ASKS;
   const actions = facts.actions ?? NO_ACTIONS;
@@ -753,7 +750,6 @@ export function ViewFrame({
     `Removed the app of ${cardFace(card).title}${removed === "data" ? " and its data" : ". Its data stays on the machine"}. The card is still there: ${why}`;
   /** Checks the right again: the dialog can have been open for a while. */
   const confirmDelete = async (card: Card, removed: Removed) => {
-    if (removed) facts.onAppRemoved(card.id);
     const refused = refusalOf({ ask: "delete-card", cardId: card.id }, rights);
     if (refused !== null)
       store.setNotice(
@@ -1120,7 +1116,7 @@ export function ViewFrame({
       case "delete-card": {
         const card = graph.cards.get(request.cardId)!;
         // `card.delete` alone leaves an app where it runs, so an app card asks first.
-        const known = (appKindOf(card) !== null || leftOnMachine(card) !== null) && !removedApps.has(card.id);
+        const known = appKindOf(card) !== null || leftOnMachine(card) !== null;
         if (!known && workloadDriver(card) !== "unknown") return deleteCard(card);
         deleting?.answered("refused");
         return told(await new Promise<ViewAnswer>((answered) => setDeleting({ cardId: card.id, answered })));

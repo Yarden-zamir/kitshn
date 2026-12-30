@@ -13,6 +13,7 @@ import {
   type CardId,
   ENV_NAME,
   type Graph,
+  type MemberId,
   type Requirement,
   TARGET,
 } from "@kitshn/core";
@@ -25,7 +26,8 @@ import { appsThatItReads, keyStays, reachesAll } from "./terminal-page.ts";
 import { allActions } from "../plugins/action-shows.ts";
 import { actionsOf } from "./exec.ts";
 import type { Brought } from "./brought-events.ts";
-import type { Actions, actionsOfDeploy } from "./schedules.ts";
+import { laterNeeds, type Actions, type actionsOfDeploy } from "./schedules.ts";
+import { loadGraph } from "./graph.ts";
 import { onApprovals } from "./things.ts";
 import { aloneIn, eachEnds, standingLines } from "./standing-page.ts";
 
@@ -289,6 +291,10 @@ export function withActions(
     : () => [];
   return {
     find,
+    runsLater(_input: unknown, memberId: MemberId) {
+      const { changed = {} } = brought.find() ?? {};
+      return laterNeeds(loadGraph(sql), card, changed, memberId);
+    },
     pageFor(): Page {
       const { changed = {}, lacks = [], configure } = brought.find() ?? {};
       const gone = actions && Object.keys(actionsOf(card)).some((name) => !Object.hasOwn(actions, name));

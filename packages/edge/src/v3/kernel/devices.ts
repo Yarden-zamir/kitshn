@@ -1,6 +1,7 @@
 // K-1601, K-1617: phone and desktop app invites. An owner makes a one-time code with `device.invite`. The app trades
 // it on the public `POST /join/device` for a new Access service token, whose `token` leaf joins a Member set, an
 // identity or both, so the Wires of those Members reach it. The app then reads `GET /device/machines` with that token. `device.revoke` removes it.
+import type { ChangeSummary } from "@kitshn/core/history";
 import { MAX_JOIN_BYTES } from "@kitshn/core/client";
 import {
   roomTarget,
@@ -653,7 +654,7 @@ async function pair(
       if (record.request !== undefined) noteUsed(sql, record.request);
       // `said` comes from the anonymous caller, so History marks it as the app's own words.
       const where = homes.map((home) => home.name).join(" and ");
-      const summary = `device.join ${record.name} in ${where}${said === "" ? "" : ` (the app says: ${said})`}`;
+      const summary: ChangeSummary = `device.join ${record.name} in ${where}${said === "" ? "" : ` (the app says: ${said})`}`;
       const by = { memberId: record.createdBy as MemberId, gives: inviters(sql, record) };
       return { actor, changeId: commit(sql, writer, by, summary, now, null) };
     });

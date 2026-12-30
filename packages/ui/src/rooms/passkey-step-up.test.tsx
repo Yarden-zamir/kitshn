@@ -225,7 +225,6 @@ describe("the card panel", () => {
         now={NOW}
         gateOptions={{ complete: true, pauseMode: "off" }}
         refreshKey=""
-        onRemoved={() => {}}
       />,
     );
   const unlock = async () => userEvent.click((await screen.findAllByRole("button", { name: /Unlock/ }))[0]!);

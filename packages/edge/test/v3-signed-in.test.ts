@@ -1,4 +1,5 @@
 // `access/signed-in`: who may give a Site to anyone who signs in, what the approver reads, and the sign-in seats.
+import "./old-approvals.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { KERNEL_SETS, SIGNED_IN_SEATS } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
@@ -168,7 +169,7 @@ describe("a Wire to Anyone who signs in", () => {
             memberId,
             kind: "set",
             name: "Approvers",
-            memberIds: ["ana", ANYONE],
+            add: ["ana", ANYONE],
           })
         ).error,
       ).toMatchObject({ code: "invalid", message: expect.stringContaining("sits in no set") });

@@ -32,8 +32,10 @@ const set = (memberId: string, name: string, memberIds: string[]) => ({
   kind: "set",
   memberId,
   name,
-  memberIds,
+  add: memberIds,
 });
+/** The agent sees nobody in these groups, so it names whom it takes out. */
+const out = (memberId: string, ...remove: string[]) => ({ kind: "set", memberId, remove });
 /** All that the page says, also in the details. */
 const page = async (f: Fixture, op: string, input: object, by = "bot", reader = "jo") => {
   const asked = await f.op(by, op, input);
@@ -75,7 +77,7 @@ describe("who can no longer approve", () => {
   ];
   scenario("somebody who is taken out of the group", async (f) => {
     duty(f, "sam");
-    expect((await page(f, "member.set", set("judges", "Judges", ["owner"]))).lines).toEqual([
+    expect((await page(f, "member.set", out("judges", "sam"))).lines).toEqual([
       "Take Sam out of Judges",
       ...stops,
       "detail: No longer approves for Yard: requests of kim",
@@ -102,7 +104,7 @@ describe("who can no longer approve", () => {
     group(f, "more", "More", "sam");
     addMemberEdge(f.sql, "judges", "more");
     f.changed();
-    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner", "more"]));
+    const { lines } = await page(f, "member.set", out("judges", "sam"));
     expect(lines.join()).not.toContain("no longer");
     expect(lines).toContain("change: Sam loses nothing.");
   });
@@ -127,14 +129,14 @@ describe("who can still approve", () => {
     const may = async (who: string) =>
       (await f.view(who, asked.askId!))?.rows.some(({ actions }) => actions.includes("approve")) ?? false;
     expect([await may("sam"), await may("weak"), await may("owner")]).toEqual([true, false, true]);
-    const left = await page(f, "member.set", set("judges", "Judges", ["owner", "weak"]));
+    const left = await page(f, "member.set", out("judges", "sam"));
     expect(left.lines).toContain("power: In Judges, these can still approve them: owner");
-    const weak = await page(f, "member.set", set("judges", "Judges", ["weak"]));
+    const weak = await page(f, "member.set", out("judges", "sam", "owner"));
     expect(weak.lines).toContain("power: Nobody else in Judges can approve them.");
     // Weak holds a part of what Kim can ask for.
     f.grant("yard", "weak", { id: "weaks", ops: ["room.rename"] });
     f.changed();
-    const some = await page(f, "member.set", set("judges", "Judges", ["weak"]));
+    const some = await page(f, "member.set", out("judges", "sam", "owner"));
     expect(some.lines).toContain("power: Nobody else in Judges can approve all of them.");
   });
   scenario("not the one who asks, where nobody approves for themselves", async (f) => {
@@ -142,7 +144,7 @@ describe("who can still approve", () => {
     for (const id of ["sam", "kim"]) addMemberEdge(f.sql, "judges", id);
     f.grant("yard", "kim", { id: "kim-too", asks: "jo" });
     f.changed();
-    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner", "kim"]));
+    const { lines } = await page(f, "member.set", out("judges", "sam"));
     expect(lines).toContain("power: In Judges, these can still approve them: owner");
   });
   scenario("somebody in two groups of one share: the group has one person less", async (f) => {
@@ -151,7 +153,7 @@ describe("who can still approve", () => {
     duty(f, approval("judges"), approval("jury"));
     addMemberEdge(f.sql, "judges", "sam");
     f.changed();
-    const { lines } = await page(f, "member.set", set("judges", "Judges", ["owner"]));
+    const { lines } = await page(f, "member.set", out("judges", "sam"));
     expect(lines).toEqual([
       "Take Sam out of Judges",
       "power: Judges has 1 person less to approve requests for: Yard",
@@ -397,7 +399,7 @@ describe("a login that leaves its account", () => {
       addMemberEdge(f.sql, "judges", "max");
       f.grant("yard", "max-agent", { asks: "judges" });
       f.changed();
-      const input = { kind: "identity", memberId: "max", name: "Max", leafIds: ["max-web"] };
+      const input = { kind: "identity", memberId: "max", remove: ["max-agent"] };
       const { lines } = await page(f, "member.set", input);
       expect(lines.filter((each) => each!.startsWith("power: "))).toEqual([
         'power: "Max on the web" (max-web@example.com) then counts as somebody else than Helper, and can approve requests of Helper for: Yard',
@@ -415,8 +417,7 @@ describe("a login that leaves its account", () => {
       const { lines } = await page(f, "member.set", {
         kind: "identity",
         memberId: "max",
-        name: "Max",
-        leafIds: ["max-web"],
+        remove: ["max-agent"],
       });
       expect(lines).toEqual([
         "Take Helper out of Max",
@@ -437,7 +438,7 @@ describe("a login that leaves its account", () => {
     f.grant("garden", "max-agent");
     f.changed();
   };
-  const leaves = { kind: "identity", memberId: "max", name: "Max", leafIds: ["bot"] };
+  const leaves = { kind: "identity", memberId: "max", remove: ["max-agent"] };
   const rename = (f: Fixture, name: string) => f.op("bot", "room.rename", { roomId: "garden", name });
   const agentSays = async (f: Fixture, askId: string | undefined) =>
     (
@@ -492,7 +493,7 @@ scenario("several: a request from before still cannot be approved by the same pe
   const can = async () =>
     (await f.view("max-web", before.askId!))?.rows.some((row) => row.actions.includes("approve")) ?? false;
   expect(await can()).toBe(false);
-  const input = { kind: "identity", memberId: "max", name: "Max", leafIds: ["bot"] };
+  const input = { kind: "identity", memberId: "max", remove: ["max-web"] };
   const asked = await f.op("bot", "member.set", input);
   await both(f, asked.askId);
   expect(await f.op("bot", "member.set", input)).toMatchObject({ ok: true });
@@ -686,7 +687,7 @@ describe("an Undo", () => {
         f.grant("yard", "kim", { asks: "judges" });
         addMemberEdge(f.sql, "judges", "sam");
       },
-      input: set("judges", "Judges", ["owner"]),
+      input: out("judges", "sam"),
       says: [
         "power: Sam (sam@example.com) can then approve requests for: Yard",
         "change: Add to Judges: Sam",
@@ -695,7 +696,7 @@ describe("an Undo", () => {
     "makes somebody an owner again": {
       title: "Undo: Took Sam out of Owners",
       before: (f) => addMemberEdge(f.sql, "owners", "sam"),
-      input: set("owners", "Owners", ["owner"]),
+      input: out("owners", "sam"),
       says: ["power: Sam (sam@example.com) can then do everything here.", "change: Add to Owners: Sam"],
     },
     "puts a login back into its account": {
@@ -704,7 +705,7 @@ describe("an Undo", () => {
         person(f, "helper", "Helper", "token");
         account(f, "sams", "Sam", "sam", "helper");
       },
-      input: { kind: "identity", memberId: "sams", name: "Sam", leafIds: ["sam"] },
+      input: { kind: "identity", memberId: "sams", remove: ["helper"] },
       says: ["power: Helper (an agent or a device) then acts as Sam.", "change: Add to Sam: Helper"],
     },
     "takes a login out of its account again": {
@@ -715,7 +716,7 @@ describe("an Undo", () => {
         addMemberEdge(f.sql, "judges", "helper");
         f.grant("yard", "sam", { asks: "judges" });
       },
-      input: { kind: "identity", memberId: "sams", name: "Sam", leafIds: ["sam", "helper"] },
+      input: { kind: "identity", memberId: "sams", name: "Sam", add: ["sam", "helper"] },
       says: [
         "power: Helper (an agent or a device) then counts as somebody else than Sam, and can approve requests of Sam for: Yard",
         "change: Take out of Sam: Helper",
@@ -785,7 +786,7 @@ describe("an Undo", () => {
     setUp(f);
     addMemberEdge(f.sql, "owners", "sam");
     f.changed();
-    const done = await f.op("jo", "member.set", set("owners", "Owners", ["owner"]));
+    const done = await f.op("jo", "member.set", out("owners", "sam"));
     const asked = await f.op("bot", "change.undo", { changeId: done.data.changeId });
     expect(asked).toMatchObject({ ok: false, error: { code: "refused" } });
     expect(
@@ -799,7 +800,7 @@ describe("an Undo", () => {
     f.unshare();
     f.grant("kitshn", "bot", { id: "bots", asks: "sam" });
     f.changed();
-    const done = await f.op("jo", "member.set", set("owners", "Owners", ["owner"]));
+    const done = await f.op("jo", "member.set", out("owners", "sam"));
     const asked = await f.op("bot", "change.undo", { changeId: done.data.changeId });
     expect((await answer(f, "sam", asked.askId)).ok).toBe(false);
     expect(await answer(f, "owner", asked.askId)).toMatchObject({ ok: true });
@@ -808,7 +809,7 @@ describe("an Undo", () => {
     setUp(f);
     person(f, "ann", "Ann");
     for (const id of ["ann", "sam"]) addMemberEdge(f.sql, "owners", id);
-    const { lines } = await undo(f, "member.set", set("owners", "Owners", ["owner"]));
+    const { lines } = await undo(f, "member.set", out("owners", "ann", "sam"));
     expect(lines[0]).toMatch(/^Undo: Took (Ann and Sam|Sam and Ann) out of Owners$/);
     expect(lines.join("\n")).toMatch(/Add to Owners: (Ann and Sam|Sam and Ann)/);
   });
@@ -834,7 +835,7 @@ describe("an Undo", () => {
   scenario("an approval ends when somebody gets the duty in between", async (f) => {
     setUp(f);
     addMemberEdge(f.sql, "judges", "sam");
-    const { askId, call } = await undo(f, "member.set", set("judges", "Judges", ["owner"]));
+    const { askId, call } = await undo(f, "member.set", out("judges", "sam"));
     expect(await answer(f, "jo", askId)).toMatchObject({ ok: true });
     f.grant("yard", "kim", { asks: "judges" });
     f.changed();

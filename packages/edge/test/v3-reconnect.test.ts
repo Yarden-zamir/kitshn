@@ -11,6 +11,7 @@ import { type ConnectBridge, SILENT_MS } from "../src/v3/kernel/connect.ts";
 import { stubAccessCerts } from "./access.ts";
 import { machine } from "./machine.ts";
 import { dev, kernel, op } from "./worker.ts";
+import { until } from "./wait.ts";
 
 beforeEach(() => stubAccessCerts());
 afterEach(() => vi.restoreAllMocks());
@@ -61,10 +62,7 @@ async function world(name: string) {
     await daemon.until("grants");
     const calls = () => daemon.messages.filter(({ type }) => CALLS.includes(type)) as unknown as Sent[];
     /** The next call that kitshn sends here. */
-    const asked = async (count = 1) => {
-      for (let i = 0; i < 200 && calls().length < count; i++) await scheduler.wait(10);
-      return calls()[count - 1]!;
-    };
+    const asked = (count = 1) => until(() => calls()[count - 1], `call ${count}`);
     const answer = ({ id }: Sent, data: unknown) =>
       daemon.socket.send(JSON.stringify({ type: "result", id, ok: true, data }));
     return { ...daemon, asked, answer, calls };

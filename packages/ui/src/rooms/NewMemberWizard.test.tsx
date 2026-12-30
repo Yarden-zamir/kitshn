@@ -196,7 +196,6 @@ describe("NewMemberWizard", () => {
       memberId: null,
       name: "Pixel 9",
       kind: "set",
-      memberIds: [],
     });
     expect(store.runBatch.mock.calls[0]?.[0]).toEqual([
       expect.objectContaining({
@@ -394,7 +393,7 @@ describe("NewMemberWizard", () => {
     expect(store.runBatch.mock.calls[0]?.[0]).toEqual([
       {
         name: "member.set",
-        input: { memberId: "family", name: "family", kind: "set", memberIds: ["dana", "sam", "new-1"] },
+        input: { memberId: "family", kind: "set", add: ["new-1"] },
       },
     ]);
     expect(within(dialog).getByRole("alert").textContent).toContain("adding it to family did not run");

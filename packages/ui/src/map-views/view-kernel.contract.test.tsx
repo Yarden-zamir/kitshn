@@ -99,7 +99,6 @@ interface Sent {
   readonly to: string;
   readonly status: number;
   readonly view: string | null;
-  readonly inPlace: boolean;
   readonly said: string;
 }
 /** The page of the owner in front of this kitshn: each call goes to the Worker with the cookie and login of a browser. */
@@ -118,7 +117,6 @@ async function pageOf({ owner }: RealKernel, id: string) {
       to: `${init.method ?? "GET"} ${url.pathname}`,
       status: answer.status,
       view: headers.get(VIEW_HEADER),
-      inPlace: headers.has("Kitshn-Identity"),
       said: (await answer.clone().text()).slice(0, 300),
     });
     return answer;
@@ -160,8 +158,6 @@ async function pageOf({ owner }: RealKernel, id: string) {
         onOpenHistory={() => {}}
         onInspectMember={() => {}}
         onNewCard={() => {}}
-        removedApps={new Set()}
-        onAppRemoved={() => {}}
         apps={{} as never}
         onDrop={() => {}}
         layout={snapshot.layout}
@@ -280,8 +276,6 @@ describe.each(["map", "list"])("the view %s, with combined approvals on", (id) =
         ).toContain(call);
       expect(new Set(ofView.map(({ view }) => view)).size, why).toBeLessThan(2);
       if (ofView.length > 0) expect(ofView[0]!.view).toBe(viewMemberId(id));
-      // These verify in place, so they go another way than the rest.
-      if (ask.startsWith("rename-")) expect(ofView[0]!.inPlace, why).toBe(true);
       if (calls.some((call) => call.includes("/op/")))
         await waitFor(() => expect(heard.answer, why).toBe("done"));
     });

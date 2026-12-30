@@ -57,6 +57,10 @@ export async function fixture(state: DurableObjectState) {
     writes: true,
     confirmed: true,
     outage: false,
+    /** The last look at the passkey login is older than a minute. `look`: what the next one finds, and when. */
+    old: false,
+    look: async (): Promise<void> => {},
+    looks: 0,
   };
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
@@ -86,10 +90,15 @@ export async function fixture(state: DurableObjectState) {
         passkeyPolicyPossible: () => flags.confirmed,
         passkeyPolicyConfirmed: () => {
           if (flags.outage) throw Error("inconclusive");
+          if (flags.old) throw new Refused({ reason: "provider-unreachable" });
           return flags.confirmed;
         },
         preparePolicy: async () => {
           if (flags.outage) throw new Refused({ reason: "provider-unreachable" });
+          if (!flags.old) return;
+          flags.looks += 1;
+          await flags.look();
+          flags.old = false;
         },
         authorizeKey: () => true,
         runtime,
@@ -126,6 +135,12 @@ export async function fixture(state: DurableObjectState) {
         bindings,
       );
     }
+    /** A plain request of this person to any path. */
+    const reach = (path: string, extra: Record<string, string>) =>
+      worker.fetch(
+        new Request(origin + path, { headers: { "cf-access-jwt-assertion": token, ...extra } }),
+        bindings,
+      );
     const r = await post("capabilities", { version: 1 });
     expect(r.status).toBe(200);
     if (browser) headers.cookie = r.headers.get("set-cookie")!.split(";")[0]!;
@@ -198,7 +213,7 @@ export async function fixture(state: DurableObjectState) {
       return (await worker.fetch(request, bindings)).text();
     };
     const history = async (query?: string) => JSON.parse(await historyText(query)) as HistoryResponse;
-    return { post, op, inbox, action, legacy, state, listen, history, historyText };
+    return { post, reach, op, inbox, action, legacy, state, listen, history, historyText };
   }
   const admin = await login("owner");
   const snapshot = async () =>

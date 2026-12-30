@@ -302,7 +302,7 @@ describe("a machine gets no more than its share", () => {
       memberId: null,
       name: "Ana",
       kind: "identity",
-      leafIds: [ana, box.id],
+      add: [ana, box.id],
     });
     expect(
       (

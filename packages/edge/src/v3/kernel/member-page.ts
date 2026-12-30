@@ -11,6 +11,7 @@ import {
   isApprover,
   cardTarget,
   roomTarget,
+  childrenAfter,
   childrenOf,
   isActive,
   leavesOf,
@@ -193,15 +194,16 @@ function planOf(sql: SqlStorage, ordinary: Graph, input: MemberChange): Plan {
     return { graph, before, after, joins: null, leaves: [id], deletes: id, changed: id, full: null };
   }
   const previous = old ? childrenOf(old) : [];
-  const children = input.kind === "set" ? input.memberIds : input.kind === "identity" ? input.leafIds : [];
+  const children = input.kind === "leaf" ? [] : childrenAfter(old, input);
   const added = children.filter((child) => !previous.includes(child));
   const leaves = previous.filter((child) => !children.includes(child));
   if (input.kind !== "leaf") {
+    const name = input.name ?? old?.name ?? "";
     after.set(
       id,
       input.kind === "set"
-        ? { kind: "set", id, name: input.name, memberIds: children }
-        : { kind: "identity", id, name: input.name, leafIds: children },
+        ? { kind: "set", id, name, memberIds: children }
+        : { kind: "identity", id, name, leafIds: children },
     );
     const acts = input.kind === "identity" ? { acts: { as: id } } : {};
     return {
@@ -830,7 +832,7 @@ export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChang
   if (input.memberId === null) {
     if (input.kind === "leaf") return said`Add ${nameIn(plan.graph, plan.after)(NEW)}`.text;
     const who = plan.joins === null ? said`` : said` with ${list(plan.joins.who)}`;
-    return said`Create the ${input.kind === "set" ? "group" : "account"} ${input.name}${who}`.text;
+    return said`Create the ${input.kind === "set" ? "group" : "account"} ${input.name ?? ""}${who}`.text;
   }
   if (plan.full !== null) return said`Make ${name(plan.full)} a full Member`.text;
   if (input.kind === "leaf") return leafHeadline(sql, plan, input);
@@ -840,7 +842,7 @@ export function memberHeadline(sql: SqlStorage, graph: Graph, input: MemberChang
   if (plan.joins) return said`Add ${list(plan.joins.who)} to ${what}`.text;
   if (plan.leaves.length > 0) return said`Take ${list(plan.leaves)} out of ${what}`.text;
   // The same group again is no change, and the call then only says so.
-  return plan.before.get(input.memberId)?.name === input.name
+  return input.name === undefined || plan.before.get(input.memberId)?.name === input.name
     ? said`Save ${what} as it is`.text
     : said`Rename ${what} to ${input.name}`.text;
 }
@@ -992,7 +994,7 @@ export function saysInRed(map: Graph, finished: Graph, now: number): (grant: Gra
 const allBy = (ids: readonly MemberId[], name: (id: string) => Said): Said =>
   ids.length < 2 ? said`${ids.map(name)}` : said`${ids.slice(0, -1).map(name)} and ${name(ids.at(-1)!)}`;
 
-const TIMES = { full: utcTime, clock: utcTime };
+export const TIMES = { full: utcTime, clock: utcTime };
 /** What a change did, for the title of its Undo: in the words for people, or else in the ones of History. */
 export function changeWords(map: Graph, finished: Graph, summary: string): Said {
   // Before the Undo is after the change.
@@ -1118,7 +1120,7 @@ export function memberLines(
     );
   if ("kind" in input && input.memberId !== null) {
     const was = plan.before.get(input.memberId);
-    if (was && was.name !== input.name && (plan.joins || plan.leaves.length > 0))
+    if (was && input.name !== undefined && was.name !== input.name && (plan.joins || plan.leaves.length > 0))
       lines.push(line.change(said`New name: ${input.name}`.text));
   }
   if (plan.deletes === null) {
@@ -1147,6 +1149,10 @@ export function memberLines(
       lines.push(
         ...stops,
         ...(gone === null && stops.length > 0 ? [] : [line.change(losesText(who, plan.leaves.length, gone))]),
+        // The line above names only the first ones.
+        ...(plan.leaves.length > SHOWN
+          ? plan.leaves.map((id) => line.detail(said`Leaves: ${old(id)}`.text))
+          : []),
         ...termsOf(plan.graph, new Set(lose), sees),
       );
     }
