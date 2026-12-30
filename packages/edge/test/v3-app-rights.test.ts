@@ -364,6 +364,37 @@ describe("the builds of a repository", () => {
     expect(await deploy(f)).toMatchObject({ ok: true });
     expect(onMachine(f)).toEqual([]);
   });
+  scenario("the no of a person whom a share names holds for builds, and not for a new app", async (f) => {
+    begin(f);
+    f.grant("kitshn", "jo", { id: "jo-all" });
+    f.changed();
+    await f.approve("owner", (await deploy(f, 1, null)).askId);
+    expect(await deploy(f, 1, null)).toMatchObject({ ok: true });
+    f.grant("attic", "shop", { id: "asks-jo", targetKind: "card", asks: "jo" });
+    f.grant("garden", "shop", { id: "asks-jo-too", asks: "jo" });
+    f.changed();
+    const asked = await sync(f, 1, { secrets: undefined, runOn: ["attic"] });
+    expect(asked.askId, JSON.stringify(asked)).toEqual(expect.any(String));
+    expect(await f.op("jo", "ask.answer", { askId: asked.askId, answer: "deny" })).toMatchObject({
+      ok: true,
+    });
+    const next = await sync(f, 2, { secrets: undefined, runOn: ["attic"] });
+    expect(next.error?.message).toContain("somebody who may decide said no to this");
+    const app = (id: number) =>
+      f.as(run(id), "deploy.ensure_card", {
+        key: "second",
+        driver: "cf-worker",
+        hostnames: [],
+        suggest: { room: "Garden" },
+      });
+    const first = await app(3);
+    expect(await f.op("jo", "ask.answer", { askId: first.askId, answer: "deny" })).toMatchObject({
+      ok: true,
+    });
+    const again = await app(4);
+    expect(again.askId, JSON.stringify(again)).toEqual(expect.any(String));
+    expect(again.askId).not.toBe(first.askId);
+  });
   scenario("from an older command line they ask on a page of their own, and a no holds", async (f) => {
     begin(f);
     const first = await deploy(f, 1, null);
@@ -374,7 +405,7 @@ describe("the builds of a repository", () => {
     expect(f.sql.exec("SELECT 1 FROM asks").toArray()).toEqual([]);
     expect(await text(f, asked.askId)).toContain("Its builds get all keys of: signing");
     await f.op("owner", "ask.answer", { askId: asked.askId, answer: "deny" });
-    expect((await sync(f, 2)).error?.message).toContain("the owner said no to this");
+    expect((await sync(f, 2)).error?.message).toContain("somebody who may decide said no to this");
     // Something else is another question.
     const other = await sync(f, 3, { secrets: undefined });
     expect(other.askId).toEqual(expect.any(String));

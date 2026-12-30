@@ -31,6 +31,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "copies.make",
   "deliveries.cancel",
   "deliveries.replay",
+  "deploy.ask_again",
   "deploy.ensure_card",
   "deploy.preview_ensure",
   "deploy.preview_remove",

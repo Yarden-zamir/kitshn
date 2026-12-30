@@ -1,3 +1,4 @@
+import { isNo, noesFor } from "./noes.ts";
 import { MAX_CALL_BYTES, MAX_PUBLIC_CALL_BYTES, memoryText } from "@kitshn/core/client";
 import { readLimited } from "../shared/read-limited.ts";
 import { PLAN_LIMIT_CLOSE, type OperationSource, type PlanView, type StorageParts } from "@kitshn/core/usage";
@@ -1086,6 +1087,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.changedRequests.clear();
     invalidate(this.ctx, runtime, { requests, members });
     this.tellHistory(runtime, requests);
+    // Who shows it on the Member of the repository.
+    if (requests.some((id) => isNo(this.ctx.storage.sql, id)))
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   }
   private announceRequests(runtime: ReturnType<typeof transport>): void {
     this.tellWindows(runtime);
@@ -6297,6 +6301,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
         canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
+        ...((noes) => (noes.length > 0 ? { noes } : {}))(noesFor(sql, graph, memberId, state.members, now)),
         ...((changedOver) => (changedOver === null ? {} : { changedOver }))(movedFor(sql, memberId, now)),
         ...((returned) => (returned === undefined ? {} : { returned }))(this.returnedFor(memberId, now)),
         ...(this.pageStop

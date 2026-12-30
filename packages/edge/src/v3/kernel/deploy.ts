@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once.
+import { askAgain } from "./noes.ts";
 import { newAppBuilds, releaseLines } from "./builds.ts";
 import { publicName } from "./shown-members.ts";
 import { openerOf } from "./openers.ts";
@@ -211,8 +212,10 @@ import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import {
   appOf,
+  anyOrder,
   endRequests,
   firstDeployText,
+  startsNeed,
   newAppVerdict,
   ownerSaidNo,
   type RepoApp,
@@ -1475,18 +1478,35 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
           // Only an app that kitshn finds itself, for a run whose token the Worker verified as a production run.
           const { releaseDigest: _release, builds: sent, ...rest } = input;
-          // Another command of a build is nothing new: whoever says yes says it to the code of the repository.
+          /** As an older kitshn asked (`askedBefore`). */
           const recipe = sent
             ? { ...rest, builds: sent.map(({ handler, ...build }) => ({ ...build, kind: handler.kind })) }
             : rest;
+          // What the recipe needs of whoever says yes: a no holds for exactly this. A new commit, another command, the name
+          // of a key or how long a build may take is no other question.
+          const needs = anyOrder({
+            driver: input.driver,
+            hostnames,
+            runsOn: runsOn ?? null,
+            room: input.suggest?.room ?? null,
+            wires: input.suggest?.wires ?? [],
+            hostAccess,
+            proxies,
+            lan,
+            place: input.existingPlace ?? null,
+            unlimitedUploads: input.unlimitedUploads === true,
+            visitorLimits: input.visitorLimits ?? null,
+            uploads: startsNeed(input.uploads),
+            builds: startsNeed(sent),
+          });
           const app: RepoApp | undefined =
             repoRun === undefined || input.cardId != null || caller.preview || caller.cause !== undefined
               ? undefined
               : {
                   key: appOf(repoRun.repoId, input.key),
                   run: repoRun,
-                  dispatched: caller.oidcEvent === "workflow_dispatch",
-                  asked: await askBinding(await config.askKey(), `${ENSURE_OP} asked`, recipe),
+                  asked: await askBinding(await config.askKey(), `${ENSURE_OP} needs`, needs),
+                  askedBefore: await askBinding(await config.askKey(), `${ENSURE_OP} asked`, recipe),
                   creates: `Create ${what} "${input.key}"${hostnames.length === 0 ? "" : ` at ${hostnames.join(", ")}`}.`,
                   text: `${firstDeployText(ENSURE_OP, cardId)}${what} "${input.key}", hostnames: ${hostnames.toSorted().join(", ") || "none"}`,
                 };
@@ -1700,7 +1720,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if ("refused" in verdict || !verdict.owner) return null;
             // Several people decide about a part of it, and an owner is not in their place.
             if (requirements.some((need) => requests.readers(memberId, [need]) !== null)) return null;
-            const held = ownerSaidNo(sql, memberId, app);
+            const held = ownerSaidNo(sql, app);
             if (held !== null) throw new PluginError("refused", held);
             const kept = requests.askedPlace(memberId, cardId);
             const rank = ({ id, online }: PlaceCandidate) =>
@@ -1728,7 +1748,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const one = shareAsks ?? ownerAsks;
           const newApp =
             ownerAsks && app
-              ? { key: app.key, asked: app.asked, runId: app.run.runId, attempt: app.run.attempt ?? 1 }
+              ? {
+                  key: app.key,
+                  asked: app.asked,
+                  what: app.creates,
+                }
               : undefined;
           const combined =
             one || together
@@ -2067,11 +2091,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ],
             });
             if (!gated) throw changed();
-            if (gated.kind === "ask") {
-              const { result } = gated.outcome;
-              if (newApp && "askId" in result) combined.askedAgain(result.askId, newApp.attempt);
-              throw new AskPendingSignal(gated.outcome);
-            }
+            if (gated.kind === "ask") throw new AskPendingSignal(gated.outcome);
             const placed = storage.transactionSync(() => {
               gated.use(Date.now());
               const bare = combined.once(gated.id);
@@ -2921,6 +2941,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           throw new PluginError("not-found", "No stored recipe.");
         },
       }),
+      ask_again: askAgain(storage, (changeId) =>
+        config.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]),
+      ),
       recipe_list: callOp({
         description: "List the stored compiled recipes whose cards the caller sees.",
         input: Schema.Struct({}),
