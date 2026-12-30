@@ -15,7 +15,7 @@ import { runDueSchedules, type ScheduleDeps } from "../src/v3/kernel/schedules.t
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { opButtonOpProblem } from "@kitshn/core/active-site";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
-import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { V3_PROTOCOL, noSuchJob } from "../../daemon/src/v3/protocol.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { watchBackground } from "./background.ts";
@@ -123,6 +123,11 @@ type Message = Record<string, unknown> & { type: string };
 /** When the test daemon answers a `job-start` or `job-stop`: at once by default; returning a string fails it. */
 type Ack = (message: Message) => Promise<void | string>;
 const atOnce: Ack = async () => {};
+/** The start gets lost on its way: the machine never sees it, and nobody answers. */
+const LOST = "lost on its way";
+const loses: Ack = async (message) => (message.type === "job-start" ? LOST : undefined);
+/** The Jobs that came to a machine. */
+const came = new Set<string>();
 
 /** The machine `id` with a connected daemon of protocol 4 that starts every Job, and a card placed on it. */
 async function machine(id: string, connect = true, ack: Ack = atOnce) {
@@ -154,6 +159,7 @@ async function dial(
   bootId?: string,
   ack: Ack = atOnce,
   protocol: string = V3_PROTOCOL,
+  installation?: string,
 ) {
   const messages: Message[] = [];
   const headers = new Headers({ upgrade: "websocket" });
@@ -161,12 +167,25 @@ async function dial(
   const response = await worker.fetch(new Request(`https://${HOST}/connect`, { headers }), v3Env);
   const socket = response.webSocket!;
   socket.accept();
+  let accepted = false;
   socket.addEventListener("message", (event) => {
     if (typeof event.data !== "string") return;
     const message = JSON.parse(event.data) as Message;
+    // As the real one: it closes a connection that brings anything before `accepted`.
+    if (message.type !== "challenge" && message.type !== "accepted" && !accepted) {
+      messages.push({ type: `${message.type} before accepted` });
+      return socket.close(4400);
+    }
+    accepted ||= message.type === "accepted";
     messages.push(message);
+    if (message.type === "jobs-known") {
+      const data = (message["jobIds"] as string[]).filter((id) => came.has(id));
+      socket.send(JSON.stringify({ type: "result", id: message["id"], ok: true, data }));
+    }
     if (message.type === "job-start" || message.type === "job-stop")
       void ack(message).then((error) => {
+        if (error === LOST) return;
+        if (message.type === "job-start") came.add(String(message["jobId"]));
         socket.send(
           typeof error === "string"
             ? JSON.stringify({ type: "result", id: message["id"], ok: false, error })
@@ -200,6 +219,7 @@ async function dial(
       plugins: [],
       user: "kitshn",
       ...(bootId === undefined ? {} : { bootId }),
+      ...(installation === undefined ? {} : { installation }),
     }),
   );
   if (protocol === V3_PROTOCOL) expect(await next("grants")).toBeDefined();
@@ -620,6 +640,222 @@ describe("scheduled Actions", () => {
     await runSchedules(Date.now() + 4 * HOUR);
     expect(await scheduleRow(box.app)).toMatchObject({ lastStatus: "failing" });
     box.socket?.close(1000);
+  });
+
+  describe("a start that gets lost", () => {
+    const sync = {
+      title: "Sync",
+      level: "control",
+      run: ["sync.sh"],
+      schedule: hourly,
+      trigger: "wake",
+    } as const;
+    const set = async (cardId: string, action: Record<string, unknown> = sync) =>
+      expect((await op("actions.configure", { cardId, actions: { sync: action } })).ok).toBe(true);
+    /** A tick that is due now. A Job has the time of its tick, and only its real age counts here. */
+    const tick = async (cardId: string) => {
+      await inDb((sql) => sql.exec("UPDATE action_schedules SET next_run_at = 1 WHERE card_id = ?", cardId));
+      await runSchedules(Date.now());
+    };
+    const jobOf = (id: unknown) => inDb((sql) => getJob(sql, String(id)));
+    const lastJob = async (cardId: string) => String((await scheduleRow(cardId))?.["lastJobId"]);
+    /** The start goes out and its connection ends before an answer. */
+    async function lose(id: string, more: Record<string, unknown> = {}, ack = loses) {
+      const box = await machine(id, true, ack);
+      await set(box.app, { ...sync, ...more });
+      const run = tick(box.app);
+      const gone = await firstStart(box.messages);
+      box.socket?.close(1000);
+      await run;
+      return { ...box, gone };
+    }
+    const firstStart = async (messages: Message[]) => {
+      for (let i = 0; i < 300 && jobStarts(messages).length < 1; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      return String(jobStarts(messages)[0]?.["jobId"]);
+    };
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 150));
+    /** kitshn restarts, as for a release: every connection ends, and nothing in memory stays. */
+    const restart = async () => {
+      await runInDurableObject(kernel(), (_, state) => state.abort("release")).catch(() => {});
+      await send("/api/state");
+    };
+    const ages = (jobId: string, minutes: number) =>
+      inDb((sql) =>
+        sql.exec("UPDATE jobs SET created_at = created_at - ? WHERE id = ?", minutes * 60_000, jobId),
+      );
+
+    it("sends nothing before accepted, also right after a restart of kitshn", async () => {
+      const box = await machine("lost-order");
+      await set(box.app);
+      for (let time = 0; time < 3; time++) {
+        await restart();
+        const next = await dial(box.id, box.key);
+        const jobId = await firstStart(next.messages);
+        expect(next.messages.slice(0, 2).map(({ type }) => type)).toEqual(["challenge", "accepted"]);
+        expect(next.messages.filter(({ type }) => type.includes("before accepted"))).toEqual([]);
+        for (let i = 0; i < 100 && (await jobOf(jobId))?.state !== "running"; i++) await settled();
+        const event = { kind: "exit", code: 0, signal: null };
+        next.socket.send(JSON.stringify({ type: "job-report", jobId, event }));
+        await settled();
+        expect(await jobOf(jobId)).toMatchObject({ state: "succeeded" });
+        next.socket.close(1000);
+      }
+    });
+
+    it.each([false, true])(
+      "ends it when the machine is back, and starts anew (kitshn restarts: %s)",
+      async (again) => {
+        const box = await lose(`lost-ends-${again}`);
+        if (again) await restart();
+        const next = await dial(box.id, box.key);
+        const started = await firstStart(next.messages);
+        expect(started).not.toBe(box.gone);
+        expect(await jobOf(box.gone)).toMatchObject({
+          state: "lost",
+          summary: expect.stringContaining("The machine never got it, so it did not run."),
+        });
+        // It is no failure of the Action.
+        expect(await scheduleRow(box.app)).toMatchObject({ lastJobId: started, consecutiveFailures: 0 });
+        expect(jobStarts(next.messages)).toHaveLength(1);
+        next.socket.close(1000);
+      },
+    );
+
+    it("counts a missed run as a failure when nothing starts it anew, and the next run decides", async () => {
+      const { trigger: _, ...nightly } = sync;
+      const box = await lose("lost-nightly", { trigger: undefined });
+      await set(box.app, nightly);
+      const next = await dial(box.id, box.key);
+      await settled();
+      expect(jobStarts(next.messages)).toEqual([]);
+      expect(await scheduleRow(box.app)).toMatchObject({
+        lastJobId: box.gone,
+        consecutiveFailures: 1,
+        lastError: "The machine never got it, so it did not run.",
+      });
+      // Another connect counts it once.
+      next.socket.close(1000);
+      const last = await dial(box.id, box.key);
+      await settled();
+      expect(await scheduleRow(box.app)).toMatchObject({ consecutiveFailures: 1 });
+      await tick(box.app);
+      const jobId = await firstStart(last.messages);
+      last.socket.send(
+        JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code: 0, signal: null } }),
+      );
+      await settled();
+      expect(await scheduleRow(box.app)).toMatchObject({ lastStatus: "ok", consecutiveFailures: 0 });
+      last.socket.close(1000);
+    });
+
+    it("says that runs are skipped when the old one of a changed Action cannot be stopped", async () => {
+      const box = await lose("lost-unstoppable");
+      const refuses: Ack = async (message) => (message.type === "job-stop" ? "no answer from it" : undefined);
+      const next = await dial(box.id, box.key, undefined, refuses, "4.25.0");
+      await settled();
+      await ages(box.gone, 5);
+      await set(box.app, { ...sync, run: ["other.sh"] });
+      await tick(box.app);
+      expect(jobStarts(next.messages)).toEqual([]);
+      expect(await scheduleRow(box.app)).toMatchObject({
+        lastOutcome: "skipped:unanswered",
+        consecutiveFailures: 1,
+      });
+      next.socket.close(1000);
+    });
+
+    it("starts nothing beside one that the machine got, and hears how that ends", async () => {
+      // It came, and only the answer got lost.
+      const box = await lose("lost-answer", {}, async (message) => {
+        if (message.type === "job-start") came.add(String(message["jobId"]));
+        return LOST;
+      });
+      await restart();
+      const next = await dial(box.id, box.key);
+      await settled();
+      expect(await jobOf(box.gone)).toMatchObject({ state: "running" });
+      expect(jobStarts(next.messages)).toEqual([]);
+      expect(await scheduleRow(box.app)).toMatchObject({
+        lastOutcome: "skipped:running",
+        consecutiveFailures: 0,
+      });
+      next.socket.close(1000);
+    });
+
+    // A daemon closes a connection that brings a message which it does not know.
+    it.each(["4.25.0", "4.26.0"])(
+      "asks no machine of protocol %s, says that runs are skipped, and starts none",
+      async (protocol) => {
+        const box = await lose(`lost-older-${protocol.replaceAll(".", "-")}`);
+        const next = await dial(box.id, box.key, undefined, atOnce, protocol);
+        await settled();
+        expect(next.messages.some(({ type }) => type === "jobs-known")).toBe(false);
+        await ages(box.gone, 5);
+        for (const _ of [1, 2]) await tick(box.app);
+        expect(await scheduleRow(box.app)).toMatchObject({
+          lastOutcome: "skipped:unanswered",
+          lastStatus: "failing",
+          lastError: expect.stringContaining("did not say whether the last run started"),
+        });
+        expect(await jobOf(box.gone)).toMatchObject({ state: "queued" });
+        expect(jobStarts(next.messages)).toEqual([]);
+        next.socket.close(1000);
+      },
+    );
+
+    it.each([
+      ["the Action changed", {}, { run: ["other.sh"] }, 5, true],
+      ["its longest time is over", { timeoutMs: 600_000 }, { timeoutMs: 600_000 }, 12, true],
+      ["its longest time still runs", { timeoutMs: 600_000 }, { timeoutMs: 600_000 }, 8, false],
+      ["only a stamp changed", {}, {}, 5, false],
+    ])("waits no longer than it has to: %s", async (what, before, after, minutes, starts) => {
+      const box = await lose(`lost-${what.replaceAll(" ", "-").toLowerCase()}`, before);
+      const next = await dial(box.id, box.key, undefined, atOnce, "4.25.0");
+      await settled();
+      await ages(box.gone, minutes);
+      await set(box.app, { ...sync, ...after });
+      await tick(box.app);
+      expect((await lastJob(box.app)) === box.gone).toBe(!starts);
+      expect((await jobOf(box.gone))?.state).toBe(starts ? "canceled" : "queued");
+      // It may still run there, so its stop goes out before the new start.
+      const sent = next.messages.flatMap(({ type }) => (type.startsWith("job-st") ? [type] : []));
+      expect(sent).toEqual(starts ? ["job-stop", "job-start"] : []);
+      next.socket.close(1000);
+    });
+
+    it("never says that it did not run where the card moved to another computer", async () => {
+      const box = await lose("lost-moved");
+      const at = (installation: string) =>
+        dial(box.id, box.key, "boot-new", atOnce, V3_PROTOCOL, installation);
+      for (const _ of [1, 2]) {
+        const next = await at("another-computer");
+        await settled();
+        expect(next.messages.some(({ type }) => type === "jobs-known")).toBe(false);
+        expect(await jobOf(box.gone)).toMatchObject({
+          state: "lost",
+          summary: expect.stringContaining("the computer that this card had before"),
+        });
+        next.socket.close(1000);
+      }
+    });
+
+    it("ends with its stop when the machine does not know it", async () => {
+      const box = await lose("lost-stop");
+      const unknown: Ack = async (message) =>
+        message.type === "job-stop" ? noSuchJob(String(message["jobId"])) : undefined;
+      const next = await dial(box.id, box.key, undefined, unknown, "4.25.0");
+      await settled();
+      const stop = () => op("jobs.stop", { cardId: box.app, jobId: box.gone });
+      // It can still be about to start there.
+      expect((await stop()).ok).toBe(false);
+      await ages(box.gone, 5);
+      expect((await stop()).ok).toBe(true);
+      expect(await jobOf(box.gone)).toMatchObject({ state: "canceled" });
+      await tick(box.app);
+      expect(jobStarts(next.messages)).toHaveLength(1);
+      next.socket.close(1000);
+    });
   });
 
   it("starts wake Actions on each connection and login Actions on a new boot id, with replace stopping the last run", async () => {

@@ -38,6 +38,8 @@ import {
   FIRST_TILES,
   firstViewWire,
   MADE_VIEWS,
+  cardTarget,
+  type MoveTargets,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource, says } from "../ask/demo.ts";
 import { demoRequests } from "../ask/demo-requests.ts";
@@ -92,7 +94,6 @@ import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { demoOrganizer } from "./organize-demo.ts";
-import { moveInput } from "./pending-moves.ts";
 import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
 import { DEMO_PROXY, demoEndpoints } from "./demo-endpoint.ts";
 import { configureInput } from "../viewers/endpoint.ts";
@@ -220,7 +221,7 @@ export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]
  * The machines that reported to the demo tab: attic runs protocol 4.6 on a host without the OS user check, beside the
  * plugin that copies its models, and studio runs an older daemon that reports no mesh and no Compose guard.
  */
-export const demoLiveMachines = (): Record<string, PlaceLive> => ({
+export const demoLiveMachines = (now = Date.now()): Record<string, PlaceLive> => ({
   attic: {
     version: "4.6.0-demo",
     os: "linux arm64",
@@ -230,6 +231,7 @@ export const demoLiveMachines = (): Record<string, PlaceLive> => ({
     mesh: "loopback",
     uidCheck: "unsupported",
     composeGuard: true,
+    buildCache: { docker: "own", last: { at: now - 2 * DAY, freed: 14_250_000_000 } },
   },
   studio: {
     version: "4.4.2",
@@ -585,6 +587,18 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
       return cardOf(cardId)?.placeId === "pi"
         ? refuse("not-found", "No op compose.remove.")
         : { ok: true, data: null };
+    },
+    async cardStays() {
+      await wait();
+      return null;
+    },
+    async removeService() {
+      await wait();
+      return { ok: true, data: {} };
+    },
+    async removeSite() {
+      await wait();
+      return { ok: true, data: {} };
     },
     async teardown() {
       await wait();
@@ -1315,6 +1329,7 @@ export function demoRoomsSource({
     approver: string,
     intent: string | null,
     retry: () => void,
+    moves?: MoveTargets,
   ): OpResult<OpName> => {
     asked += 1;
     const card = snapshot.graph.cards.find((each) => each.id === target.cardId);
@@ -1327,6 +1342,7 @@ export function demoRoomsSource({
       card: card === undefined ? null : { id: card.id, name: cardFace(card).title },
       room: room === undefined ? null : { id: room.id, name: room.name },
       op,
+      ...(moves && { moves }),
       level,
       command,
       decision: says(
@@ -1354,9 +1370,9 @@ export function demoRoomsSource({
     const queued =
       drop(moves.toAnswer, askId) ?? readDemoQueue().made.find((ask) => ask.id === askId) ?? null;
     // The demo agent retries an approved move at once, as an agent does after `ask.read` says approved.
-    const move = queued === null ? null : moveInput(queued);
-    if (answer === "approved" && !onApproved.has(askId) && move?.kind === "card")
-      run({ name: "card.move", input: { cardId: move.id, toRoomId: move.to } }, true);
+    const move = queued?.moves;
+    if (answer === "approved" && !onApproved.has(askId) && move?.what.targetKind === "card")
+      run({ name: "card.move", input: { cardId: move.what.targetId, toRoomId: move.toRoomId } }, true);
     if (answer === "approved") onApproved.get(askId)?.();
     onApproved.delete(askId);
     emit({ type: "ask.answered", askId: askId as AskView["id"], state: answer });
@@ -1529,11 +1545,12 @@ export function demoRoomsSource({
         return makeAsk(
           "card.move",
           "control",
-          `card.move ${JSON.stringify(input)}`,
+          `move the card ${card.id} to the Room ${input.toRoomId}`,
           { cardId: card.id, roomId: card.roomId },
           gate.approverName ?? "an owner",
           null,
           () => void run({ name: "card.move", input }, true),
+          { what: cardTarget(card.id), toRoomId: input.toRoomId },
         );
       }
     }

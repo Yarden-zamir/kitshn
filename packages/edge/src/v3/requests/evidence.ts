@@ -60,7 +60,14 @@ export function verification(
   };
 }
 
-export function callerProof(s: Sessions, plan: Plan, review: Review, row: Row, answer: Answer) {
+export function callerProof(
+  s: Sessions,
+  plan: Plan,
+  review: Review,
+  row: Row,
+  answer: Answer,
+  away?: () => void,
+) {
   const rule = plan.rows.get(row.id);
   if (
     !answer.evidenceRef ||
@@ -71,7 +78,7 @@ export function callerProof(s: Sessions, plan: Plan, review: Review, row: Row, a
     return null;
   const a = verification(plan, review, row, rule, answer.leaf, review.attempt.sessionRef);
   try {
-    const proof = checkProof(s, a, answer.evidenceRef);
+    const proof = checkProof(s, a, answer.evidenceRef, away);
     return proof.expires >= answer.validUntil ? { proof, a, id: answer.evidenceRef } : null;
   } catch (e) {
     if (e instanceof Refused) return null;
@@ -89,6 +96,8 @@ export function answerProofs(
   plan: Plan,
   review: Review,
   candidate?: { row: Row; leaf: string; session: string | null },
+  /** Hears that a recorded yes waits for Cloudflare (`checkProof`). It counts here, and must not release anything. */
+  away?: () => void,
 ) {
   const missing = new Map<string, VerificationRow>();
   const proofs = new Map<string, Verification>();
@@ -124,7 +133,7 @@ export function answerProofs(
     function accept(id: string | undefined, a = own) {
       if (!id) return false;
       try {
-        const proof = checkProof(s, a, id);
+        const proof = checkProof(s, a, id, fresh ? undefined : away);
         if (methods[proof.method] !== method.id) return false;
         proofs.set(id, a);
         if (once) {

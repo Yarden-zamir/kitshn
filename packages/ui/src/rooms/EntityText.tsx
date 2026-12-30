@@ -47,7 +47,9 @@ export function CardChip({
       <span className="entity-chip-icon" aria-hidden="true">
         <CardMark card={card} fallback={face.icon} />
       </span>
-      <span className="clip">{face.title}</span>
+      <span className="clip" dir="auto">
+        {face.title}
+      </span>
     </>
   );
   if (nav?.onOpenCard) {
@@ -101,7 +103,9 @@ export function RoomChip({
   const content = (
     <>
       <RoomSwatch room={room} />
-      <span className="clip">{label}</span>
+      <span className="clip" dir="auto">
+        {label}
+      </span>
     </>
   );
   if (nav?.onFocusRoom) {
@@ -139,7 +143,9 @@ export function MemberChip({
       <span className="entity-chip-icon" aria-hidden="true">
         <Portrait id={member.id} kind={memberIcon(member)} size={22} />
       </span>
-      <span className="clip">{member.name}</span>
+      <span className="clip" dir="auto">
+        {member.name}
+      </span>
     </>
   );
   const open = nav?.onInspectMember ?? nav?.onHighlightMember;

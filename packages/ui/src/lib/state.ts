@@ -142,7 +142,9 @@ const isPlaceLive = (value: unknown) =>
     value.uidCheck === "enforced" ||
     value.uidCheck === "unsupported" ||
     value.uidCheck === "off") &&
-  (value.composeGuard === undefined || typeof value.composeGuard === "boolean");
+  (value.composeGuard === undefined || typeof value.composeGuard === "boolean") &&
+  (value.buildCache === undefined ||
+    (isRecord(value.buildCache) && typeof value.buildCache.docker === "string"));
 const isLiveMachines = (value: unknown) => isRecord(value) && Object.values(value).every(isPlaceLive);
 
 /**

@@ -4,6 +4,7 @@ import { graphTriggers } from "./graph-revision.ts";
 import { identitySchema } from "./identity-schema.ts";
 import { APP_REQUESTS_OF_SEVERAL } from "./oauth-schema.ts";
 import { REQUEST_SCHEMA } from "./request-schema.ts";
+import { there } from "./there.ts";
 
 export const SHARING_SYNC_KEY = "identity-sharing-sync";
 export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
@@ -57,7 +58,7 @@ export const STANDING = "json_type(projection,'$.stands')='array'";
 const standingIndex = `CREATE INDEX IF NOT EXISTS request_standing ON request_operation_refs(parent) WHERE ${STANDING}`;
 /** For a kitshn that has combined approvals already. */
 export const REQUEST_STANDING = {
-  when: "SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_operation_refs'",
+  when: `SELECT 1 WHERE ${there("request_operation_refs")}`,
   run: [standingIndex],
 } as const;
 

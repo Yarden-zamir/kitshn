@@ -27,6 +27,7 @@ import {
   type ViewState,
   type ViewSubject,
   type ViewTiles,
+  leftOnMachine,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -57,8 +58,9 @@ import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import type { Activity } from "../rooms/activity.ts";
 import { newWireCall } from "../rooms/apply.ts";
-import { appKindOf } from "../rooms/app-ops.ts";
+import { appKindOf, mayRemoveWithCard, type AppOpsSource } from "../rooms/app-ops.ts";
 import { AppDeleteDialog } from "../rooms/AppOps.tsx";
+import { resultNotice } from "../lib/plugin-op.ts";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import { cardFace } from "../rooms/face.ts";
 import { MOBILE_BREAKPOINT, toSpan } from "../rooms/grid.ts";
@@ -182,6 +184,9 @@ export interface FrameFacts {
   readonly onRunAction?: (card: Card, action: string) => void;
   /** The app cards whose app this tab removed: their delete needs no warning. */
   readonly removedApps: ReadonlySet<CardId>;
+  readonly onAppRemoved: (cardId: CardId) => void;
+  /** Removes the app of a card before the card goes. */
+  readonly apps: AppOpsSource;
   /**
    * Files, a folder, links or text from outside the page. An explicit drop picks its Room or Folder. A drop beside
    * them only goes to Private. Pause and the card creation gate apply to both.
@@ -630,22 +635,37 @@ export function ViewFrame({
     readonly answered: (answer: ViewAnswer) => void;
   } | null>(null);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting.cardId);
+  const deletingPlace = deletingCard && graph.cards.get(leftOnMachine(deletingCard)?.placeId as CardId);
   const endDeleting = (answer: ViewAnswer) => {
     deleting?.answered(answer);
     setDeleting(null);
   };
-  const deleteCard = async (card: Card): Promise<Answer> => {
+  const deleteCard = async (card: Card, removed = false): Promise<Answer> => {
     const deleted = await store.run("card.delete", { cardId: card.id });
-    if (deleted.ok) store.setNotice(undoable(`Deleted ${cardFace(card).title}.`, [deleted]));
+    const { title } = cardFace(card);
+    if (deleted.ok)
+      store.setNotice(
+        undoable(
+          removed
+            ? `Removed the app and deleted ${title}. Undo brings back only the card.`
+            : `Deleted ${title}.`,
+          [deleted],
+        ),
+      );
+    else if (removed) store.setNotice(cardStays(card, resultNotice(deleted)));
     return answerOf(deleted);
   };
+  /** Its app went just before, so nobody may think that nothing happened. */
+  const cardStays = (card: Card, why: string | null) =>
+    `Removed the app of ${cardFace(card).title}. The card is still there: ${why}`;
   /** Checks the right again: the dialog can have been open for a while. */
-  const confirmDelete = async (card: Card) => {
+  const confirmDelete = async (card: Card, removed: boolean) => {
+    if (removed) facts.onAppRemoved(card.id);
     const refused = refusalOf({ ask: "delete-card", cardId: card.id }, { graph, snapshot });
-    if (refused !== null) store.setNotice(refused);
+    if (refused !== null) store.setNotice(removed ? cardStays(card, refused) : refused);
     const answered = deleting?.answered;
     setDeleting(null);
-    const answer = refused === null ? await deleteCard(card) : TOLD;
+    const answer = refused === null ? await deleteCard(card, removed) : TOLD;
     answered?.(typeof answer === "object" && "refused" in answer ? "refused" : answer);
   };
 
@@ -960,8 +980,8 @@ export function ViewFrame({
       }
       case "delete-card": {
         const card = graph.cards.get(request.cardId)!;
-        // `card.delete` alone leaves an app running, so an app card asks first.
-        const known = appKindOf(card) !== null && !removedApps.has(card.id);
+        // `card.delete` alone leaves an app where it runs, so an app card asks first.
+        const known = (appKindOf(card) !== null || leftOnMachine(card) !== null) && !removedApps.has(card.id);
         if (!known && workloadDriver(card) !== "unknown") return deleteCard(card);
         deleting?.answered("refused");
         return told(await new Promise<ViewAnswer>((answered) => setDeleting({ cardId: card.id, answered })));
@@ -1080,6 +1100,16 @@ export function ViewFrame({
             setMoving(null);
           }}
           heading={`Move ${movingCards.length === 1 ? cardFace(firstMoving).title : `${movingCards.length} cards`} to…`}
+          footer={
+            <Button
+              onClick={() => {
+                moving.chosen("refused");
+                setMoving(null);
+              }}
+            >
+              Cancel
+            </Button>
+          }
         >
           <MoveTo
             graph={graph}
@@ -1103,11 +1133,14 @@ export function ViewFrame({
         <AppDeleteDialog
           card={deletingCard}
           app={appKindOf(deletingCard)}
+          machine={deletingPlace ? cardFace(deletingPlace).title : "its machine"}
+          source={facts.apps}
+          mayRemove={mayRemoveWithCard(graph, snapshot.viewer, deletingCard, now, gateOptionsOf(snapshot))}
           onOpenCard={() => {
             endDeleting("refused");
             onOpenCard(deletingCard.id);
           }}
-          onDelete={() => void confirmDelete(deletingCard)}
+          onDelete={(removed) => void confirmDelete(deletingCard, removed)}
           onClose={() => endDeleting("refused")}
         />
       )}

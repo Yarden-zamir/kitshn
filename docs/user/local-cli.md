@@ -88,11 +88,13 @@ kitshn ready exec.run kitchen
 kitshn ready exec.forward kitchen 8080
 kitshn ready wire.set menu alex --level use --until 2099-01-01T12:00Z
 kitshn ready wire.delete wire-id
+kitshn ready card.delete old-forum
 kitshn ready release.activate menu revision-id --json
 ~~~
 
 - **Session** checks machine access and the agent connection. The server cannot verify the route from your device. When offered, choose **Check again** on the machine Card or run `kitshn connection <machine>` separately. A relay response does not confirm execution. Never send command contents, keys or environment values to a readiness check.
 - **Wire** checks the proposed grant or removal by Wire ID. Specify the level and either `--until` or `--permanent`. Use the same conditions and exact Member IDs as the intended `access grant`. For a recipient that you do not see, the answer says so, and only the request itself tells whether that Member exists. Use the Wire editor or `kitshn access` to review the exact terms and audience.
+- **Deletion of a card** says what keeps the card, such as stored values or a link from another card, in the words of the deletion itself. Somebody who may not delete the card reads only that.
 - **Activation** checks the original caller and the stored release plan. Continue the same revision in the original client. Never send a manifest or artifact to this check.
 
 **Ready to attempt** reserves nothing. Execution checks authority again. If a check fails or the answer is unknown, resolve the missing condition before acting. Repeating a check has no effect on the operation.
