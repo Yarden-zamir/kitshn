@@ -278,7 +278,7 @@ export function changeSegments(summary: string, graph: Graph, times: Times): Seg
         return [
           "Set the build cache of ",
           cardPart(parts[1]!),
-          parts[2] === "off" ? " to off" : ` to at most ${parts[2]} GB`,
+          Number.isInteger(Number(parts[2])) ? ` to at most ${parts[2]} GB` : ` to ${parts[2]}`,
         ];
       break;
     case "organize.createRoomAndMove":

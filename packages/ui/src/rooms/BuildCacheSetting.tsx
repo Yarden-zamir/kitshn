@@ -16,6 +16,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 
 const OPTIONS = [
+  { value: "default", label: "Default" },
   { value: "size", label: "Keep at most" },
   { value: "off", label: "Off" },
 ] as const;
@@ -30,7 +31,7 @@ export function buildCacheStatus(
 ): { readonly value: BuildCache | null; readonly note: string; readonly last: string } {
   const said = live?.buildCache;
   if (said === undefined) {
-    const start = `Nobody set it: ${DEFAULT} where Docker is only for kitshn, and off where others may use it too.`;
+    const start = `${DEFAULT} where Docker runs without root in the account of kitshn, and off everywhere else.`;
     const waits =
       live === undefined
         ? "The last clean-up shows here while the machine is connected."
@@ -53,11 +54,11 @@ export function buildCacheStatus(
       ? "No Docker answers on this machine, so there is nothing to remove."
       : value === "off"
         ? set === null
-          ? "Off, because others may use this Docker too, and their cache would go as well. Choose a size to turn it on."
+          ? "Off, because others may use this Docker too, and their cache would go too. A size turns it on."
           : "kitshn removes no build cache here."
         : said.old
           ? "This Docker is too old: a limit needs Buildx 0.18 and BuildKit 0.17 or later. Until then kitshn removes nothing."
-          : `After a build, what was used longest ago and least often goes first.${shared ? " Cache of others who use this Docker goes too." : ""}`;
+          : `After a build, what was used longest ago and least often goes first, also cache ${shared ? "of others who use this Docker" : "that you make by hand with the account of kitshn"}.`;
   return { value, note, last: lastText };
 }
 
@@ -67,7 +68,7 @@ export function BuildCacheSetting(props: {
   readonly live: PlaceLive | undefined;
   readonly now: number;
   readonly disabled: boolean;
-  readonly onSet: (value: BuildCache) => void;
+  readonly onSet: (value: BuildCache | "default") => void;
 }) {
   const { value, ...now } = buildCacheStatus(props.set, props.live, props.now);
   const size = typeof value === "number" ? value : BUILD_CACHE_GB.default;
@@ -78,23 +79,26 @@ export function BuildCacheSetting(props: {
   // Before Save, the words are about the new size.
   const { note, last } =
     draft === null ? now : buildCacheStatus(isBuildCache(wanted) ? wanted : size, props.live, props.now);
-  // Without a word of the machine, neither choice is the present one. A size waits for Save.
-  const choice = draft !== null ? "size" : value === null ? null : value === "off" ? "off" : "size";
+  // A size waits for Save.
+  const choice =
+    draft !== null ? "size" : props.set === null ? "default" : props.set === "off" ? "off" : "size";
   return (
     <div className="capability-head">
       <span className="muted">Build cache</span>
       <Segmented
         label={`Build cache of ${props.title}`}
         options={OPTIONS}
-        value={choice ?? ""}
+        value={choice}
         disabled={props.disabled}
         onChange={(next) => {
           if (next === "size") return setDraft(String(size));
           setDraft(null);
-          if (props.set !== "off") props.onSet("off");
+          if (next !== (props.set ?? "default")) props.onSet(next);
         }}
       />
-      {props.set === null && value !== null && draft === null && <Tag tone="stone">Default</Tag>}
+      {choice === "default" && value !== null && (
+        <Tag tone="stone">{value === "off" ? "Now · Off" : `Now · At most ${value} GB`}</Tag>
+      )}
       {choice === "size" && (
         <form
           className="build-cache-size"

@@ -1197,6 +1197,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       if (policy?.fresh() && localhost.closeEnded(grants)) host.refreshExposures();
       const wanted = wantedDoors(grants.all());
       void tellLocal();
+      buildCache.settingChanged();
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       // One that stays closed because its port belongs to another card is no failure of the policy.
       if (lanDoors.list().some((door) => door.problem !== null && !door.held))

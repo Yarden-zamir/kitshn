@@ -140,7 +140,12 @@ describe.skipIf(!process.env["KITSHN_REAL_DOCKER"])("a Compose app on a real Doc
     const clean = async (set: 1 | null) => {
       const keeper = new BuildCacheKeeper({
         data: tempFolder(),
-        runner: bunRunner,
+        // The clean-up belongs to Docker itself, whatever builder somebody chose.
+        runner: {
+          ...bunRunner,
+          stream: (argv, onChunk, signal) =>
+            bunRunner.stream(argv, onChunk, signal, { env: { BUILDX_BUILDER: "kitshn-test-none" } }),
+        },
         log: () => {},
         set: () => set,
         onChanged: () => {},

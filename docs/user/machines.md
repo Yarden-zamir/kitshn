@@ -120,11 +120,14 @@ A short wait is no news. Health names an update after 24 hours and the one conne
 
 Docker keeps the steps of each build, so the next one is faster. This cache grows with every build of an app. **Build cache** on the card of the machine says how many GB may stay. After each build, kitshn removes what was used longest ago and least often until the rest fits. What an image uses too stays and does not count.
 
-- **The default is 10 GB** where Docker runs without root in the account of kitshn. Everywhere else it is **Off**, because the clean-up also removes the cache of other programs that build with this Docker. Choose a size to turn it on there.
+- **Default** means 10 GB where Docker runs without root in the account of kitshn. Everywhere else it means off, because others may build with the same Docker, and their cache would go too. The card says which one it is now. Choose a size to turn it on there.
+- **Cache that you make by hand goes too** if you build with the account of kitshn or with the same Docker.
 - **The card says** when the last clean-up was and how much went, or why there was none. The log of kitshn on the machine says why one failed.
 - **It is only a cache.** An app whose cache is gone builds slower once. If the apps that you build need more than the limit together, choose a larger one.
 - **It needs Buildx 0.18 and BuildKit 0.17 or later,** which come with Docker. With older ones, kitshn removes nothing, and the card says so.
-- An agent calls `place.set_build_cache` with a number of GB or `off`. You need `control` of the machine.
+- **It covers the builder of Docker itself.** The cache of another builder that you made with `docker buildx create` stays.
+- **A change stops a clean-up that runs.** What it removed until then does not come back.
+- An agent calls `place.set_build_cache` with a number of GB, `off` or `default`. You need `control` of the machine.
 
 ## If setup stops
 

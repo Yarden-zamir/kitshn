@@ -19,7 +19,9 @@ it("tells a machine how much build cache its card allows, and shows what the mac
     expect(await set(value)).toMatchObject({ ok: true });
     expect((await policy(turn + 2))["buildCache"]).toBe(value);
   }
-  for (const wrong of [0, 1.5, 10_001, "default", null])
+  expect(await set("default")).toMatchObject({ ok: true });
+  expect((await policy(4))["buildCache"]).toBe("default");
+  for (const wrong of [0, 1.5, 10_001, "all", null])
     expect(await set(wrong), String(wrong)).toMatchObject({ ok: false });
 
   const report = { docker: "shared", last: { at: 1_700_000_000_000, freed: 14_250_000_000 } };
@@ -37,4 +39,6 @@ it("tells a machine how much build cache its card allows, and shows what the mac
   };
   await say({ buildCache: report }, report);
   await say({ buildCache: { docker: "own", old: true } }, { docker: "own", old: true });
+  // kitshn takes no such report, and hangs up.
+  await say({ buildCache: { docker: "own", last: { at: 1, freed: -1 } } }, undefined);
 });

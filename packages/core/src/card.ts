@@ -257,6 +257,11 @@ export function buildCacheOf(place: HasCapabilities): BuildCache | null {
   const value = capabilityConfig(place, "place")?.["buildCache"];
   return isBuildCache(value) ? value : null;
 }
+/** The config of a place with this setting. `default` takes the value away, so the machine starts by its Docker again. */
+export function withPlaceSetting(config: JsonObject, setting: JsonObject): JsonObject {
+  const { buildCache, ...rest } = { ...config, ...setting };
+  return buildCache === undefined || buildCache === "default" ? rest : { ...rest, buildCache };
+}
 /**
  * Whose Docker a machine has: `own` runs without root and keeps its data in the home of the user of the daemon, `shared`
  * can be of others too (one of the whole computer, Docker Desktop), and `none` does not answer.

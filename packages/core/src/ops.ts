@@ -985,17 +985,26 @@ export const kernelOps = {
       placeId: CardId,
       buildCache: Schema.Union([
         Schema.Int.check(Schema.isBetween({ minimum: BUILD_CACHE_GB.min, maximum: BUILD_CACHE_GB.max })),
-        Schema.Literal("off"),
+        Schema.Literals(["off", "default"]),
       ]),
     }),
     output: Changed,
     description:
-      "Set how many GB of Docker build cache a machine keeps at most, or off. After each build of an app, kitshn removes what was used longest ago and least often until the rest fits, also cache of other programs that build with this Docker. Until somebody sets it, a machine keeps 10 GB where Docker is only for kitshn, and it is off where others may use the same Docker. state.read shows the last clean-up in liveMachines.",
+      "Set how many GB of Docker build cache a machine keeps at most, or off, or default. After each build of an app, kitshn removes what was used longest ago and least often until the rest fits. That is also cache of others who build with the same Docker, or by hand with the account of kitshn. default: 10 GB where Docker runs without root in the account of kitshn, and off everywhere else, because others may use that Docker. state.read shows the last clean-up in liveMachines.",
     ask: { text: "set the build cache of the machine {placeId} to {buildCache}" },
     shows: {
       placeId: TARGET,
-      buildCache: decides("Build cache", (value: number | "off") =>
-        value === "off" ? said`off` : said`at most ${value} GB`,
+      buildCache: always(
+        decides.line((value: number | "off" | "default") =>
+          value === "off"
+            ? said`Build cache: kitshn removes none on this machine`
+            : [
+                value === "default"
+                  ? said`Build cache: at most ${BUILD_CACHE_GB.default} GB, or off where others may use the same Docker`
+                  : said`Build cache: at most ${value} GB`,
+                said`Cache of everybody who builds with this Docker can go. It does not come back, and their next build is slower`,
+              ],
+        ),
       ),
     },
     after: BY_CALL,

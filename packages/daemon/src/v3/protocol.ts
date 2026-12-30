@@ -778,6 +778,8 @@ const LocalDoorAt = Schema.Struct({
 });
 export type LocalDoorAt = typeof LocalDoorAt.Type;
 
+const Whole = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
 /** How many GB of build cache the machine keeps (`place.set_build_cache`). `default`: nobody set it. */
 const BuildCacheSetting = Schema.Union([
   Schema.Literals(["off", "default"]),
@@ -1190,7 +1192,7 @@ export const DaemonV3Message = Schema.Union([
       Schema.Struct({
         docker: Schema.Literals(MACHINE_DOCKERS),
         old: Schema.optionalKey(Schema.Boolean),
-        last: Schema.optionalKey(Schema.Struct({ at: Schema.Int, freed: Schema.NullOr(Schema.Int) })),
+        last: Schema.optionalKey(Schema.Struct({ at: Whole, freed: Schema.NullOr(Whole) })),
       }),
     ),
   }),

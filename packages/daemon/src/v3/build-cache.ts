@@ -16,6 +16,8 @@ import { errorText } from "./run.ts";
 
 const LOOK_MS = 10_000;
 const PRUNE_MS = 10 * 60_000;
+/** The total comes last. */
+const KEPT = 4000;
 /** The option for a size, since Buildx 0.18. */
 const OPTION = "--max-used-space";
 /** How Buildx refuses the option for a BuildKit older than 0.17. It removes nothing then. */
@@ -31,10 +33,14 @@ function freedBytes(output: string): number | null {
   return Number.isSafeInteger(bytes) ? bytes : null;
 }
 
-/** A broken file only means that the card names no clean-up until the next one. */
+const whole = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** A broken file only means that the card names no clean-up until the next one. kitshn hangs up on a wrong report. */
 function readLast(file: string): Last | null {
   try {
-    return readJson<Last | null>(file, null);
+    const last = readJson<Partial<Last> | null>(file, null);
+    if (!whole(last?.at) || (last!.freed !== null && !whole(last!.freed))) return null;
+    return { at: last!.at!, freed: last!.freed! };
   } catch {
     return null;
   }
@@ -59,8 +65,12 @@ export class BuildCacheKeeper {
   /** Its BuildKit refused the option at the last clean-up. */
   #refused = false;
   #last: Last | null;
+  /** The builder of Docker itself. A build can choose another one, and `docker info` says nothing about that. */
+  #builder: string | null = null;
   #cleaning: Promise<void> | null = null;
   #again = false;
+  /** The clean-up that runs, and the size that it keeps. */
+  #running: { readonly keep: BuildCache; readonly stop: AbortController } | null = null;
 
   constructor(private readonly deps: BuildCacheDeps) {
     this.#file = join(deps.data, "build-cache.json");
@@ -77,26 +87,25 @@ export class BuildCacheKeeper {
     };
   }
 
-  /** Looks whose Docker this is, and whether it can keep a size. Never throws. */
+  /** Looks whose Docker this is, and whether it can keep a size. What a slow Docker does not say stays as it was. Never throws. */
   async look(): Promise<void> {
     const before = JSON.stringify(this.report());
-    const run = (...argv: string[]) =>
-      this.deps.runner.run(["docker", ...argv], { timeoutMs: LOOK_MS }).catch(() => null);
+    const run = (...argv: string[]) => this.deps.runner.run(["docker", ...argv], { timeoutMs: LOOK_MS });
     const format = '{"options":{{json .SecurityOptions}},"root":{{json .DockerRootDir}}}';
-    const info = await run("info", "--format", format);
-    if (info?.code !== 0) {
-      this.#docker = "none";
-      this.#without = false;
-    } else {
-      this.#without = !(await run("builder", "prune", "--help"))?.stdout.includes(OPTION);
-      this.#docker = this.#owner(info.stdout);
-    }
+    const [info, help, context] = await Promise.all([
+      run("info", "--format", format),
+      run("buildx", "prune", "--help"),
+      run("context", "show"),
+    ]);
+    if (!help.timedOut) this.#without = !help.stdout.includes(OPTION);
+    if (!context.timedOut) this.#builder = context.stdout.trim() || null;
+    if (!info.timedOut) this.#docker = info.code === 0 ? this.#owner(info.stdout) : "none";
     if (JSON.stringify(this.report()) !== before) this.deps.onChanged();
   }
 
   /**
    * `own` only for a rootless Docker with its data in the home of this user. A Docker of the whole computer and Docker
-   * Desktop never are. A person can still build with the same account, so the card says that their cache goes too.
+   * Desktop never are. A person can still build with the same account, so the card says that this goes too.
    */
   #owner(info: string): MachineDocker {
     try {
@@ -110,7 +119,10 @@ export class BuildCacheKeeper {
     }
   }
 
-  /** After a build: removes what was used longest ago and least often until the rest fits. Builds that end meanwhile share one more run. */
+  /**
+   * After a build: removes what was used longest ago and least often until the rest fits. Builds that end meanwhile share
+   * one more run.
+   */
   clean(): Promise<void> {
     this.#again = true;
     this.#cleaning ??= (async () => {
@@ -124,23 +136,56 @@ export class BuildCacheKeeper {
     return this.#cleaning;
   }
 
+  /** What the machine keeps now, or null while nothing may go. */
+  #keep(): number | null {
+    const set = this.deps.set();
+    if (set === undefined || this.#docker === null || this.#docker === "none") return null;
+    const keep = buildCacheFor(set, this.#docker);
+    return keep === "off" ? null : keep;
+  }
+
+  /** The card can say something else now. A clean-up that runs for another size stops, and a new size starts again. */
+  settingChanged(): void {
+    if (this.#running === null || this.#running.keep === this.#keep()) return;
+    this.#again = true;
+    this.#running.stop.abort();
+  }
+
   async #clean() {
     await this.look();
-    const set = this.deps.set();
-    if (set === undefined || this.#docker === null || this.#docker === "none" || this.#without) return;
-    const keep = buildCacheFor(set, this.#docker);
-    if (keep === "off") return;
+    const keep = this.#keep();
+    if (keep === null || this.#without || this.#builder === null) return;
     // In bytes, because Docker reads `10GB` here as 10 GiB. What a running build or an image uses stays.
-    const argv = ["docker", "builder", "prune", "--force", OPTION, String(keep * 1e9)] as const;
-    const ran = await this.deps.runner
-      .run(argv, { timeoutMs: PRUNE_MS })
-      .catch((error: unknown) => ({ code: 1, stdout: "", stderr: errorText(error) }));
-    this.#refused = ran.code !== 0 && ran.stderr.includes(REFUSED);
+    const size = [OPTION, String(keep * 1e9)] as const;
+    const argv = ["docker", "buildx", "prune", "--builder", this.#builder, "--force", ...size] as const;
+    const stop = new AbortController();
+    const slow = AbortSignal.timeout(PRUNE_MS);
+    const ran = { stdout: "", stderr: "" };
+    const text = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+    this.#running = { keep, stop };
+    let code: number | null = null;
+    try {
+      code = await this.deps.runner.stream(
+        argv,
+        (bytes, output) => {
+          ran[output] = (ran[output] + text[output].decode(bytes, { stream: true })).slice(-KEPT);
+        },
+        AbortSignal.any([stop.signal, slow]),
+      );
+    } catch (error) {
+      ran.stderr = errorText(error);
+    } finally {
+      this.#running = null;
+    }
+    if (stop.signal.aborted)
+      return this.deps.log("the clean-up of the build cache stopped, because the setting changed");
+    this.#refused = code !== 0 && ran.stderr.includes(REFUSED);
     if (this.#refused) return this.deps.onChanged();
-    const freed = ran.code === 0 ? freedBytes(ran.stdout) : null;
+    const freed = code === 0 ? freedBytes(ran.stdout) : null;
+    const why = slow.aborted ? "it took too long" : (ran.stderr || ran.stdout).trim();
     this.deps.log(
       freed === null
-        ? `the clean-up of the build cache failed: ${(ran.stderr || ran.stdout).trim()}`
+        ? `the clean-up of the build cache failed: ${why}`
         : `build cache: ${storageText(freed)} removed, at most ${keep} GB stay`,
     );
     this.#last = { at: Date.now(), freed };
