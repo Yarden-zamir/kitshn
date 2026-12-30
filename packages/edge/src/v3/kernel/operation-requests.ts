@@ -1340,6 +1340,19 @@ export function deployRequests(hooks: OperationHooks, login: OperationRequest["l
           id,
         )
         .toArray().length > 0,
+    /** Whether the newest answer about this new app gave it no shares. That holds when the caller needs nobody any more. */
+    leftOut: (caller: MemberId, cardId: CardId) =>
+      sessions.sql
+        .exec<{ out: number }>(
+          `SELECT coalesce(json_extract(a.decision,'$.without')='shares',0) AS out
+            FROM request_operation_refs r JOIN request_parents p ON p.id=r.parent JOIN request_answers a ON a.parent=p.id
+            WHERE p.caller=? AND json_extract(projection,'$.review.op')=? AND json_extract(projection,'$.review.app.cardId')=?
+            ORDER BY p.expires_at DESC, out DESC LIMIT 1`,
+          caller,
+          MAKES_APP,
+          cardId,
+        )
+        .toArray()[0]?.out === 1,
     /** Where the open request of this caller puts the new app. */
     askedPlace: (caller: MemberId, cardId: CardId) =>
       sessions.sql
