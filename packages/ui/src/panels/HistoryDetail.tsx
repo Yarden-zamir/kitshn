@@ -1,6 +1,6 @@
 // The detail of one History entry: a change with its access diff, changed fields and Undo; a job with its facts, its
 // output in the Session viewer and Stop; an Ask with its trusted call text apart from the caller's note.
-import type { CardId, Graph, JobId, MemberId } from "@kitshn/core/client";
+import { buildsText, type CardId, type Graph, type JobId, type MemberId } from "@kitshn/core/client";
 import { placeLabel } from "../rooms/face.ts";
 import type {
   ChangeDetail,
@@ -27,6 +27,7 @@ import {
   isActiveJob,
   jobGate,
   jobMachine,
+  jobWord,
   outputOp,
   type JobsSource,
 } from "../rooms/jobs.ts";
@@ -371,8 +372,9 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
     <div className="history-detail-body">
       <dl className="runtime-facts">
         <Fact label="Kind">
-          <span className="mono">{job.kind}</span>
+          <span className="mono">{jobWord(job)}</span>
         </Fact>
+        {job.builds && <Fact label="Builds">{buildsText(job.builds)}</Fact>}
         <Fact label="State">{job.state}</Fact>
         {exit !== null && <Fact label="Exit">{exit}</Fact>}
         {ran !== null && <Fact label="Duration">{duration(ran)}</Fact>}

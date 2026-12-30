@@ -239,7 +239,7 @@ describe("the card panel", () => {
     await waitFor(() => expect(screen.getAllByText("Locked")).toHaveLength(2));
     expect(popups).toBe(0);
     await unlock();
-    const row = await screen.findByRole("listitem", { name: "exec.run running" });
+    const row = await screen.findByRole("listitem", { name: "backfill command running" });
     await waitFor(() => expect(screen.queryByText("Locked")).toBeNull());
     expect(popups).toBe(1);
 
@@ -256,7 +256,7 @@ describe("the card panel", () => {
   it("asks for the passkey on Stop when the login ended after the Jobs loaded", async () => {
     signedIn = true;
     renderOps();
-    const row = await screen.findByRole("listitem", { name: "exec.run running" });
+    const row = await screen.findByRole("listitem", { name: "backfill command running" });
     signedIn = false;
     await userEvent.click(within(row).getByRole("button", { name: "Stop" }));
     await waitFor(() => expect(ran.filter((op) => op === "jobs.stop")).toHaveLength(1));

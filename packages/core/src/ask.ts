@@ -42,8 +42,9 @@ export const afterOf = <I>(after: After<I>, input: I): Aftermath =>
 export const READS = { undo: "nothing", access: "none" } as const satisfies Aftermath;
 /**
  * The call only looks, and nothing of it stays: it answers with what kitshn itself shows of a card, such as its state, its
- * Jobs and its logs. A call that hands out what people put in, such as a secret, a file, the clipboard or a copy of all
- * data, is no such call. Whoever got that keeps it, so its contract says what is lost.
+ * logs, the output of its Jobs, and the rows and keys of a Site, which the Site shows to the same people. A call that hands
+ * out a secret, a file, the clipboard or a copy of all data is no such call. Whoever got that keeps it, so its contract
+ * says what is lost.
  */
 export const leavesNothing = ({ undo, access }: Aftermath): boolean =>
   undo === READS.undo && access === READS.access;

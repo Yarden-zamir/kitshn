@@ -58,6 +58,12 @@
   border-radius: var(--r-tag);
 }
 /* The channel of a line: stdout plain, stderr marked in the danger color, a note of kitshn in the accent. */
+/* Whoever selects lines wants what the program wrote. */
+.stream-at,
+.stream-mark {
+  -webkit-user-select: none;
+  user-select: none;
+}
 .stream-at {
   flex: none;
   color: var(--muted);
