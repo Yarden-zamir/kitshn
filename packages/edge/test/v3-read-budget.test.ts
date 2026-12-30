@@ -39,6 +39,7 @@ import { AccessTable } from "../../daemon/src/v3/grants.ts";
 import { type Policy, V3_PROTOCOL, decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { keptRequests } from "../src/v3/kernel/standing.ts";
 import { publishSeed } from "./kernel.ts";
 import { builtinOperations, OPERATION_SOURCES, OperationUsage } from "../src/v3/kernel/operation-usage.ts";
 import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
@@ -2309,6 +2310,34 @@ it("reads nothing more for guests in a change that ends no share, and two rows b
     expect(store.getMember(sql, "guest1")).not.toBeNull();
   });
 });
+
+it("reads only the pages that a request approved to know which requests stay, however many Sites are live", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, { storage }) => {
+    const { sql } = storage;
+    migrateV3(storage, "activate-identity");
+    const plans: Record<string, string> = {
+      approved: JSON.stringify({ page: true, combinedId: "r1" }),
+      "no page": JSON.stringify({ combinedId: "r2" }),
+      "no request": JSON.stringify({ page: true }),
+      unreadable: "{",
+    };
+    for (let i = 0; i < 40; i++) plans[`site${i}`] = "{}";
+    for (const [id, plan] of Object.entries(plans)) {
+      store.putCard(sql, card(id));
+      for (const current of [1, 0])
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES(?,?,'owner',?,'{}','confirmed',?,?)",
+          id + current,
+          id,
+          `call${current}`,
+          current,
+          current ? plan : plan.replace("r1", "old"),
+        );
+    }
+    const meter = trackSql(sql);
+    expect(keptRequests(meter.sql)).toEqual(["r1"]);
+    expect(meter.cost().rowsRead).toBeLessThanOrEqual(5);
+  }));
 
 it("uses partial indexes for service recovery, placements, active History and Ask deduplication", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
