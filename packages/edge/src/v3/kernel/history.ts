@@ -1,7 +1,8 @@
 // The unified History of the map (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`). Both read
 // the `changes`, `jobs` and `asks` tables as they are: no migration and no write.
 import { goneApp } from "../oauth/connections.ts";
-import type { CapabilityKey, CapabilityRules } from "@kitshn/core";
+import type { ChangeId, OpError, CapabilityKey } from "@kitshn/core";
+import type { LocalCall } from "./operation-references.ts";
 import {
   EVERYONE_MEMBER_ID,
   ACTIVE_JOB_STATES,
@@ -16,7 +17,6 @@ import {
   type WireId,
   type RequestView,
 } from "@kitshn/core";
-import { checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { CHANGES_MEMBERS, NEWEST_FIRST, UNAPPROVED_ASKS, sqlList } from "../db/schema.ts";
@@ -55,13 +55,9 @@ import {
 import { askState, endOf } from "./ask-state.ts";
 import {
   decodePatch,
-  hasDependents,
   rowKey,
   touchedLater,
-  undoProblem,
   undoesNothing,
-  UNDOES_NOTHING,
-  undoMoves,
   type RowPatch,
   type StoredChange,
 } from "./changes.ts";
@@ -1059,10 +1055,6 @@ function graphRow(entry: RowPatch, shown: ShownMember): ChangePatchDiff["before"
   }
 }
 
-/** The sentence of a problem of `undoProblem`, as `change.undo` words it. */
-const undoBlocked = (problem: string | null) =>
-  problem === null ? null : `It cannot be undone: ${problem}.`;
-
 /**
  * One change with the state of each row before and after it. `after` is the `before` of the next change that touched
  * the row, else the live row. Only rows of `rooms`, `cards`, `card_capabilities`, `wires` and `members` are ever in a
@@ -1070,8 +1062,8 @@ const undoBlocked = (problem: string | null) =>
  */
 export async function changeDetail(
   context: Pick<HistoryContext, "sql" | "graph" | "viewer" | "now"> & {
-    readonly checkSiteFiles?: CheckSiteFiles;
-    readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
+    /** Why kitshn would refuse a call now, or null (`refusalOf`). */
+    readonly refusal: (call: LocalCall) => Promise<OpError | null>;
   },
   rawId: string,
 ): Promise<Response> {
@@ -1102,20 +1094,17 @@ export async function changeDetail(
     } as ChangePatchDiff;
   });
   const undoneBy = row.undone_by === null ? null : String(row.undone_by);
-  const reason =
-    row.undo_blocked ??
-    (undoneBy !== null
+  // The Undo itself says it. A passkey is no reason: the page asks for it.
+  const refused =
+    undoneBy === null
+      ? await context.refusal({ op: "change.undo", input: { changeId: String(id) as ChangeId } })
+      : null;
+  const blocked =
+    undoneBy !== null
       ? `Already undone by change #${undoneBy}.`
-      : row.patch === "[]"
-        ? "This change wrote no rows."
-        : next.size > 0
-          ? "A later change modified the same rows."
-          : undoesNothing(sql, patch)
-            ? UNDOES_NOTHING
-            : patch.some((entry) => entry.before === null && hasDependents(sql, graph, entry))
-              ? "Later changes depend on rows this change created."
-              : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
-  const blocked = reason ?? (await checkSiteMoves(sql, context.checkSiteFiles, undoMoves(patch)))();
+      : refused === null || refused.code === "passkey"
+        ? null
+        : refused.message;
   const detail: ChangeDetail = {
     id: String(row.id),
     at: row.at,

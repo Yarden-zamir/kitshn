@@ -1,4 +1,4 @@
-import { reasonFor } from "./identity.ts";
+import { NotSent, reasonFor } from "./identity.ts";
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useHold } from "../lib/reload.ts";
@@ -24,19 +24,14 @@ interface Account {
   readonly member: string;
 }
 
-/** The answer never left this page, such as when somebody closes the window of the passkey. */
-export class NotSent extends Error {
-  constructor(cause?: unknown) {
-    super("Nothing was sent. Press again to answer.", { cause });
-  }
-}
-
 /** Supplied by an authenticated host, never by the notification or URL. All reads bypass caches. */
 export interface RequestSource extends Account {
   /** How the person knows their account. Missing: the Member says it. */
   readonly email?: string;
   readonly load: (opened?: string) => Promise<Account & { readonly requests: readonly RequestView[] }>;
   readonly subscribe: (invalidate: () => void) => () => void;
+  /** This request is on screen, so its answer can come at any moment. */
+  readonly shows?: (requestId: string) => void;
   readonly respond: (response: RequestResponse) => Promise<void>;
   /** Complete the proof exchange here before recording verification. Reject on cancellation. Never resolve on a local
    * biometric result alone. */
@@ -105,6 +100,14 @@ function useLooked(frame: RefObject<HTMLElement | null>, from: boolean) {
   return looked;
 }
 
+/** Whether kitshn can still say something new about it, such as how its command ended. */
+const goesOn = ({ state, ran, run, code }: RequestView) =>
+  state === "pending" ||
+  state === "ready" ||
+  code === "open" ||
+  (ran !== undefined && ["waits", "starts", "runs"].includes(ran)) ||
+  (run !== undefined && ["waits", "starts", "retries"].includes(run.state));
+
 type Status = "loading" | "offline" | "mismatch" | "read";
 
 function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: Props) {
@@ -142,7 +145,11 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   const height = useRef<number | null>(null);
   const looked = useLooked(frame, standing === undefined);
 
+  /** In a list, a request that is over keeps its last text. It reads no more, so it costs the open ones nothing. */
+  const finished = useRef(false);
+
   async function read(token: number, reconnect = false) {
+    if (finished.current) return;
     try {
       if (reconnect) await source.reconnect();
       if (token !== generation.current) return;
@@ -159,6 +166,8 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
         setStatus("mismatch");
         return;
       }
+      const latest = data.requests.find(({ id }) => id === opened);
+      finished.current = standing !== undefined && !(latest && goesOn(latest));
       setList(data.requests);
       setStatus("read");
       setQuiet(!data.requests.some((item) => item.state === "pending"));
@@ -168,6 +177,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   }
 
   function refresh(reconnect = false) {
+    finished.current = false;
     setStatus("loading");
     void read(++generation.current, reconnect);
   }
@@ -181,7 +191,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
     const disconnect = () => {
       connection.current++;
       generation.current++;
-      setStatus("offline");
+      if (!finished.current) setStatus("offline");
     };
     const unseen = whenVisible(reload);
     const unsubscribe = source.subscribe(unseen.run);
@@ -212,6 +222,9 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   }, [over]);
   const text = review && readOf(review);
   if (status === "read" && text && seen === null) see(text);
+  useEffect(() => {
+    if (looked && selected) source.shows?.(selected);
+  }, [looked, selected, source]);
   const others = pending.filter((item) => item.id !== selected);
   const again = useAccessForAWhile(looked ? source.forAWhile : undefined, review, (done) => {
     setNotice(done);
@@ -234,6 +247,7 @@ function Inbox({ source, opened, only, onClose, onEmpty, standing, children }: P
   }
   async function send(request: RequestView, response: RequestResponse): Promise<boolean> {
     if (!(Date.now() < validThrough(request))) {
+      setNotice("Its time was over before you pressed, so nothing was sent.");
       refresh();
       return false;
     }

@@ -4253,15 +4253,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       update: (graph, viewer, placeId, now) =>
         this.connectionsFor(placeId, disconnected(), now)(graph, viewer).update,
       deployment: () => this.deployment(),
-      refusal: async (caller, call, approved) =>
-        refusalOf(
-          this.ctx.storage,
-          caller,
-          call,
-          approved,
-          Date.now(),
-          await this.mapLimits(this.registry()),
-        ),
+      refusal: (caller, call, approved) => this.refusal(caller, call, approved),
       map: (viewer, now) =>
         identitySwitchedOn(this.ctx.storage.sql)
           ? policyMap(identitySnapshot(this.ctx.storage.sql), viewer, now)
@@ -7074,8 +7066,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           passkey: false,
           requirements: [onTopRoom("pause.set")],
         };
+        // A command that waits for its approval asks again and again, and only looks.
+        if (opName === "ask.read") runtime.sessions.lookAhead();
         // Whoever may pause alone waits for nothing outside of kitshn. `run` in op.ts prepares it for everybody else.
-        if (opName !== "pause.set") await runtime.sessions.preparePlanning();
+        else if (opName !== "pause.set") await runtime.sessions.preparePlanning();
         // A verification counts only next to login settings that kitshn read within the last minute.
         else if (
           hasProof(runtime.sessions, actor.id) &&
@@ -7527,13 +7521,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, reads, caller, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
-        checkSiteFiles: this.checkSiteFiles,
         sql,
         graph: reads,
         viewer: memberId,
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
-        capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
+        refusal: (call) => this.refusal({ memberId, passkey: false }, call, true),
         requests: () =>
           pages?.requests?.shown?.(memberId, readingSession(request, pages.sessions, memberId)) ?? null,
       });
@@ -8057,11 +8050,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return error(400, "invalid", `A layout holds at most ${LAYOUT_MAX_CHARS} characters.`);
     // The same places again, such as from a second window, write nothing and wake nobody.
     if (text === JSON.stringify(before)) return Response.json({ ok: true, data: { scope } });
-    if (before === null)
-      store.dropLayouts(
-        sql,
-        [...graph.cards.values()].flatMap((each) => screenTiles(each) ?? []),
-      );
     store.putLayout(sql, scope, layout);
     // Whoever does not see a Screen hears nothing of it, except of the one that everybody starts with.
     const to = startScreen(graph.cards.values())?.id === screen ? "all" : { card: screen };
@@ -8173,6 +8161,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await this.scheduleAlarm(null);
     }
     return outcome;
+  }
+
+  private async refusal(...[caller, call, approved]: Parameters<IntrospectSource["refusal"]>) {
+    const limits = await this.mapLimits(this.registry());
+    return refusalOf(this.ctx.storage, caller, call, approved, Date.now(), limits);
   }
 
   /** For a change of the map, and for the look at what would refuse it (`refusalOf`). */

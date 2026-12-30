@@ -20,6 +20,7 @@ import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { watchBackground } from "./background.ts";
 import { card } from "../src/v3/db/testkit.ts";
+import { until } from "./wait.ts";
 
 /** `actions.configure`, `actions.schedules` and the alarm runs of scheduled Actions, through the production Worker. */
 
@@ -202,11 +203,8 @@ async function dial(
           );
       });
   });
-  const next = async (type: string) => {
-    for (let i = 0; i < 300 && !messages.some((message) => message.type === type); i++)
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    return messages.find((message) => message.type === type);
-  };
+  const next = (type: string) =>
+    until(() => messages.find((message) => message.type === type), `the message ${type}`);
   const challenge = await next("challenge");
   const signature = await signText(key, connectText(HOST, id, String(challenge?.["challenge"])));
   socket.send(JSON.stringify({ type: "answer", signature, protocol }));
@@ -670,8 +668,7 @@ describe("scheduled Actions", () => {
       return { ...box, gone };
     }
     const firstStart = async (messages: Message[]) => {
-      for (let i = 0; i < 300 && jobStarts(messages).length < 1; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(() => jobStarts(messages).length >= 1);
       return String(jobStarts(messages)[0]?.["jobId"]);
     };
     const settled = () => new Promise((resolve) => setTimeout(resolve, 150));
@@ -872,8 +869,7 @@ describe("scheduled Actions", () => {
     box.socket?.close(1000);
     const first = await dial(box.id, box.key, "boot-1");
     const started = async (count: number) => {
-      for (let i = 0; i < 300 && jobStarts(first.messages).length < count; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(() => jobStarts(first.messages).length >= count);
       return jobStarts(first.messages);
     };
     // A new boot id runs the login Action; the connection runs the wake Action.
@@ -912,8 +908,7 @@ describe("scheduled Actions", () => {
 
     // The same boot id again is no login; the wake Action replaces its last run, which still runs.
     const second = await dial(box.id, box.key, "boot-1");
-    for (let i = 0; i < 300 && jobStarts(second.messages).length < 1; i++)
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => jobStarts(second.messages).length >= 1);
     expect(jobStarts(second.messages).map((start) => (start["spec"] as { argv: string[] }).argv[0])).toEqual([
       "sync.sh",
     ]);
@@ -1090,9 +1085,6 @@ describe("overlapping runs of one Action", () => {
     const released = new Promise<void>((resolve) => (release = resolve));
     const ack: Ack = (message) => (message.type === type ? released : Promise.resolve());
     return { ack, release };
-  };
-  const until = async (check: () => boolean | Promise<boolean>) => {
-    for (let i = 0; i < 300 && !(await check()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   };
   const count = (messages: Message[], type: string) =>
     messages.filter((message) => message.type === type).length;
@@ -1286,8 +1278,7 @@ describe("the retest of a key by a command Action", () => {
     });
     expect(link.ok, JSON.stringify(link)).toBe(true);
     const outcome = async (want: string) => {
-      for (let i = 0; i < 100 && (await scheduleRow(box.app))?.["lastOutcome"] !== want; i++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(async () => (await scheduleRow(box.app))?.["lastOutcome"] === want);
       return (await scheduleRow(box.app))?.["lastOutcome"];
     };
 

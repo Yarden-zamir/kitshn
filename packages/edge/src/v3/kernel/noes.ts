@@ -119,13 +119,17 @@ type Kept = {
   at: number;
   text: string;
 };
-/** The Member that a repository has now. The one that asked can be gone, and its name can belong to another repository. */
-function holders(sql: SqlStorage): (no: Pick<Kept, "app" | "caller">) => string | undefined {
-  const repos = sql
+const reposOf = (sql: SqlStorage) =>
+  sql
     .exec<{ id: string; repo: string | null }>(
       "SELECT id, json_extract(body,'$.repoId') AS repo FROM members WHERE verifier='repo'",
     )
     .toArray();
+/** The Member that a repository has now. The one that asked can be gone, and its name can belong to another repository. */
+function holders(
+  sql: SqlStorage,
+  repos = reposOf(sql),
+): (no: Pick<Kept, "app" | "caller">) => string | undefined {
   return ({ app, caller }) => {
     const own = repos.filter(({ repo }) => repo === app.slice(0, app.indexOf(":")));
     const asked = repos.find(({ id }) => id === caller);
@@ -140,18 +144,27 @@ export function noesFor(
   members: readonly Member[],
   now: number,
 ): readonly OwnerNo[] {
+  if (sql.exec("SELECT 1 FROM app_noes LIMIT 1").toArray().length === 0) return [];
+  const seen = new Set<string>(members.map(({ id }) => id));
+  const repos = reposOf(sql);
+  const mine = repos.filter(({ id }) => seen.has(id));
+  // A no stays when its repository goes, so this reads only those of the repositories that the viewer sees. The second
+  // part is for a repository from before kitshn kept its number.
   const rows = sql
     .exec<Kept>(
-      `SELECT app, request, caller, by_member, at, text FROM app_noes WHERE ${A_NO} ORDER BY at DESC`,
+      `SELECT app, request, caller, by_member, at, text FROM json_each(?1) r CROSS JOIN app_noes
+         WHERE app >= r.value||':' AND app < r.value||';' AND ${A_NO}
+       UNION SELECT app, request, caller, by_member, at, text FROM app_noes
+         WHERE ?2 != '[]' AND caller IN (SELECT value FROM json_each(?2)) AND ${A_NO} ORDER BY at DESC`,
+      JSON.stringify(mine.flatMap(({ repo }) => repo ?? [])),
+      JSON.stringify(mine.flatMap(({ id, repo }) => (repo === null ? [id] : []))),
     )
     .toArray();
-  if (rows.length === 0) return [];
-  const seen = new Set<string>(members.map(({ id }) => id));
   const call = { caller: viewer, passkey: true, requirements: [onTopRoom(ASK_AGAIN)] };
   const decides = evaluateRule(graph, call, now).verdict !== "refuse";
   // The words name apps, machines and addresses. A share for this operation alone does not show those.
   const reads = holdsTopRoom(graph, viewer, READ_MAP, now);
-  const holder = holders(sql);
+  const holder = holders(sql, repos);
   return rows.flatMap((no) => {
     const { request, by_member: by, at, text } = no;
     const memberId = holder(no);

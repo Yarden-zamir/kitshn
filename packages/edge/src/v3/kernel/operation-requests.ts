@@ -1609,7 +1609,10 @@ export function requestCommand(
     : restart
       ? starts
         ? "starts"
-        : "refused"
+        : // A change without a Job, such as a share, leaves nothing to look at. Its use of the approval says that it went.
+          !why && consumed(sql, id)
+          ? null
+          : "refused"
       : (press?.ran ?? (why ? "refused" : null));
   return {
     ...("argv" in command ? { command } : {}),
@@ -1706,7 +1709,8 @@ export async function requestStatus(
 ): Promise<OpOutput<"ask.read"> | null> {
   const { sessions } = hooks;
   if (!hooks.enabled() || !operationReference(sessions.sql, id)) return null;
-  await sessions.preparePlanning();
+  // Whoever only looks does not wait for Cloudflare.
+  sessions.lookAhead();
   const identity = { memberId: viewer, plugin: null, preview: false };
   const page = requestAdapter(sessions, operationKernel(hooks), { identity, login: null }, still).promptView(
     id,
