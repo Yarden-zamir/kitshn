@@ -227,6 +227,10 @@ export const viewRequirements = (
 ): Requirement[] =>
   needRequirements(newNeeds(cardView(before), viewOfConfig(config)), startScreenId(cards.values()));
 
+/** The card whose view keeps its shares, for `newNeeds`. Without its Member they are gone, so each one is new again. */
+export const viewBefore = (graph: Pick<Graph, "members" | "cards">, cardId: CardId): Card | undefined =>
+  viewMemberOf(graph, cardId) && graph.cards.get(cardId);
+
 /** Why these shares cannot be made on this map, or null. */
 export function needsProblem(
   needs: readonly ViewNeed[],

@@ -269,3 +269,15 @@ describe("one request for the page and its shares", () => {
     expect(sharesOf(f, data.cardId)).toEqual(["card.move on garden, asks", "view on garden"]);
   });
 });
+
+scenario("gets its shares back only from somebody who has them, after its Member was deleted", async (f) => {
+  const all: ViewNeed = { on: room(KITSHN_ROOM_ID), level: "control", ops: null, asks: false };
+  await setView(f, [all]);
+  expect(await f.op("owner", "member.delete", { memberId: memberOf(f)!.id })).toMatchObject({ ok: true });
+  expect(await setView(f, [all], { name: "Mine" }, "jo")).toMatchObject({
+    error: { code: "refused", message: expect.stringContaining("needs control on room:kitshn") },
+  });
+  expect(sharesOf(f)).toEqual([]);
+  expect(await setView(f, [all], { name: "Mine" })).toMatchObject({ ok: true });
+  expect(sharesOf(f)).toEqual(["control on kitshn"]);
+});

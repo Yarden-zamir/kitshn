@@ -35,7 +35,7 @@ import { askable, coversScope, isApprover, ruleScope } from "./rule-scope.ts";
 import { preservesRequirements, type WireRequirement } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 import type { ScreenName } from "./view-contract.ts";
-import { viewRequirements } from "./card-view.ts";
+import { viewBefore, viewRequirements } from "./card-view.ts";
 
 export { covers, coversScope, isApprover, loginAlone, mayAskThemselves } from "./rule-scope.ts";
 
@@ -484,7 +484,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       if (call.input.capability === "view")
         return [
           base,
-          ...viewRequirements(graph.cards, graph.cards.get(call.input.cardId), call.input.config),
+          ...viewRequirements(graph.cards, viewBefore(graph, call.input.cardId), call.input.config),
         ];
       if (call.input.capability !== "workload") return [base];
       const card = graph.cards.get(call.input.cardId);

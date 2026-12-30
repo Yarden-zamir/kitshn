@@ -116,6 +116,7 @@ import {
   needsProblem,
   newNeeds,
   viewOfConfig,
+  viewBefore,
   viewRequirements,
   signedInWireProblem,
   isSelfReportedSet,
@@ -2132,7 +2133,7 @@ async function run(
   // A new version of a view can need more than its author has. Whoever approves it lends that too, as for a new page.
   const forView = new Set(
     call.op === "card.set_capability" && viewAsked
-      ? viewRequirements(graph.cards, graph.cards.get(call.input.cardId), call.input.config).map(
+      ? viewRequirements(graph.cards, viewBefore(graph, call.input.cardId), call.input.config).map(
           canonicalJson,
         )
       : [],
@@ -7632,7 +7633,7 @@ function viewOfCall(graph: Graph, call: AnyCall): ViewAsked | null {
   const before = cardView(card);
   return {
     view,
-    needs: newNeeds(before, view),
+    needs: newNeeds(cardView(viewBefore(graph, card.id)), view),
     on: { cardId: card.id },
     served: servesView(card),
     had: before !== null,
