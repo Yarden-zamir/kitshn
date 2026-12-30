@@ -19,7 +19,8 @@ import { patchSeen, patchTiles, EMPTY_TILES, tilesSeen } from "./tiles.ts";
 import { card, C, M, leaf, onCard, onRoom, RANDOM_NOW, randomGraph, wire, world } from "./testkit.ts";
 import { evaluateViewRule, viewHalf } from "./view-rule.ts";
 import { asksBefore, viewMay, viewRights } from "./view-rights.ts";
-import { SCREEN_LEVELS, VIEW_REQUESTS } from "./view-contract.ts";
+import { VIEW_REQUESTS } from "./view-asks.ts";
+import { SCREEN_LEVELS } from "./view-contract.ts";
 
 const NAMES = ["card.move", "card.delete", "room.create", "screen.arrange", "action.ring"];
 const PATTERNS = [

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OPERATION_LEVELS } from "./levels.generated.ts";
-import { SCREEN_LEVELS, VIEW_REQUESTS } from "./view-contract.ts";
+import { VIEW_REQUESTS } from "./view-asks.ts";
+import { SCREEN_LEVELS } from "./view-contract.ts";
 
 describe("VIEW_REQUESTS", () => {
   const names = Object.entries(VIEW_REQUESTS);
